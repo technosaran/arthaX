@@ -1,9 +1,9 @@
 /**
- * ArthaX Sovereign Financial Suite — Progressive Web App Service Worker
+ * ArthaX Sovereign Financial Suite: Progressive Web App Service Worker
  * Handles offline caching, asset delivery, and connectivity fallbacks.
  */
 
-const CACHE_NAME = 'arthax-pwa-v1.0.2';
+const CACHE_NAME = 'arthax-pwa-v1.0.3';
 
 const PRECACHE_RESOURCES = [
   '/offline.html',
@@ -53,12 +53,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Ignore chrome-extension, internal next-dev hot reload, or non-origin analytics
+  // Ignore chrome-extension, internal next-dev hot reload, service worker itself, or API/auth calls
   if (
+    url.origin !== self.location.origin ||
     url.protocol === 'chrome-extension:' ||
+    url.pathname === '/sw.js' ||
     url.pathname.includes('/_next/webpack-hmr') ||
-    url.pathname.startsWith('/api/v1/auth') ||
-    url.pathname.startsWith('/auth/v1')
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/auth/')
   ) {
     return;
   }
@@ -67,14 +69,13 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
-        .then((networkResponse) => {
-          return networkResponse;
-        })
+        .then((networkResponse) => networkResponse)
         .catch(async () => {
           const cache = await caches.open(CACHE_NAME);
           const cachedResponse = await cache.match(request);
           if (cachedResponse) return cachedResponse;
-          return cache.match('/offline.html');
+          const offlinePage = await cache.match('/offline.html');
+          return offlinePage || new Response('Offline', { status: 503, statusText: 'Offline' });
         })
     );
     return;
@@ -86,16 +87,16 @@ self.addEventListener('fetch', (event) => {
     url.pathname.match(/\.(png|jpg|jpeg|svg|webp|ico|woff2|woff|ttf|css|js)$/)
   ) {
     event.respondWith(
-      caches.match(request).then((cachedResponse) => {
-        const fetchPromise = fetch(request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return networkResponse;
-        }).catch(() => {
-          // Offline network error handled gracefully
-        });
+      caches.match(request).then(async (cachedResponse) => {
+        const fetchPromise = fetch(request)
+          .then((networkResponse) => {
+            if (networkResponse && networkResponse.status === 200) {
+              const clone = networkResponse.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+            }
+            return networkResponse;
+          })
+          .catch(() => cachedResponse || new Response('', { status: 503, statusText: 'Offline' }));
 
         return cachedResponse || fetchPromise;
       })
@@ -103,10 +104,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // C. Default: Network with Cache Fallback
+  // C. Default: Network with Cache Fallback (always returns valid Response)
   event.respondWith(
     fetch(request).catch(async () => {
-      return caches.match(request);
+      const cached = await caches.match(request);
+      return cached || new Response('', { status: 503, statusText: 'Offline' });
     })
   );
 });

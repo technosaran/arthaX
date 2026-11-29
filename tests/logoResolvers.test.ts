@@ -105,6 +105,10 @@ describe("Bank and Entity Logo Resolvers", () => {
 
       const iciciRupay = getAppleWalletTheme("ICICI Coral RuPay", "Credit");
       expect(iciciRupay.network).toBe("rupay");
+
+      const indianBank = getAppleWalletTheme("Indian Bank Account", "Savings Account");
+      expect(indianBank.id).toBe("indian-bank");
+      expect(getKnownBankMark("Indian Bank Account")).toBe("indianbank");
     });
   });
 

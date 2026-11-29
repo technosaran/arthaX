@@ -1004,7 +1004,7 @@ export default function BudgetsSection() {
               >
                 <span>{mode.label}</span>
                 {mode.alert && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                 )}
               </button>
             ))}
@@ -1106,7 +1106,7 @@ export default function BudgetsSection() {
                       </div>
 
                       <span
-                        className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold border flex-shrink-0"
+                        className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border flex-shrink-0"
                         style={{
                           borderColor: `${statusColor}40`,
                           color: statusColor,
@@ -1228,7 +1228,7 @@ export default function BudgetsSection() {
                     </div>
 
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-mono border flex-shrink-0 ${
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-mono border flex-shrink-0 ${
                         item.spentAmount > 0
                           ? "border-amber-500/40 text-amber-400 bg-amber-500/10 font-bold"
                           : "border-[var(--app-border-subtle)] text-[var(--app-muted)]"
@@ -1630,7 +1630,7 @@ export default function BudgetsSection() {
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-[10px] text-[var(--app-muted)]">—</span>
+                              <span className="text-[10px] text-[var(--app-muted)]">-</span>
                             )}
                           </td>
 
@@ -1954,7 +1954,7 @@ export default function BudgetsSection() {
                     ? drillDownCategory.isOverBudget
                       ? `Over +${formatINR(Math.abs(drillDownCategory.remainingAmount))}`
                       : `${formatINR(drillDownCategory.remainingAmount)} left`
-                    : "—"}
+                    : "-"}
                 </span>
               </div>
               <div className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">

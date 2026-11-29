@@ -278,17 +278,43 @@ function BoiMark({ size, className = "" }: { size: number; className?: string })
 }
 
 function IndianBankMark({ size, className = "" }: { size: number; className?: string }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
-      style={{ width: size, height: size, backgroundColor: "#004B87" }}
+      style={{ width: size, height: size, backgroundColor: "#183883" }}
       title="Indian Bank"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="35" cy="45" r="18" stroke="#E41E26" strokeWidth="7" fill="none" />
-        <circle cx="65" cy="45" r="18" stroke="#FFFFFF" strokeWidth="7" fill="none" />
-        <circle cx="50" cy="68" r="18" stroke="#E41E26" strokeWidth="7" fill="none" />
-      </svg>
+      {!imgFailed ? (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={getLogosDevUrl("indianbank.in", Math.max(size * 2, 128))}
+          alt="Indian Bank"
+          width={size}
+          height={size}
+          className="w-full h-full object-contain"
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+        />
+      ) : (
+        <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+          {[0, 120, 240].map((angle) => (
+            <g key={angle} transform={`rotate(${angle} 50 50)`}>
+              <path
+                d="M32 33 C42 20, 58 20, 69 31 L73 27 L70 40 L59 41 L62 37 C54 29, 44 31, 38 39 Z"
+                fill="#FFFFFF"
+                transform="translate(1.5, 1.5)"
+                opacity="0.9"
+              />
+              <path
+                d="M32 33 C42 20, 58 20, 69 31 L73 27 L70 40 L59 41 L62 37 C54 29, 44 31, 38 39 Z"
+                fill="#FEB135"
+              />
+            </g>
+          ))}
+        </svg>
+      )}
     </div>
   );
 }
@@ -781,7 +807,7 @@ export function getKnownBankMark(name: string): string | null {
   if (/\b(boi|bank\s*of\s*india)\b/i.test(clean)) return "boi";
 
   // 12. Indian Bank
-  if (/\bindian\s*bank\b/i.test(clean)) return "indianbank";
+  if (/\b(indian\s*bank|indianbank|indbank)\b/i.test(clean)) return "indianbank";
 
   // 13. IDBI
   if (/\bidbi\b/i.test(clean)) return "idbi";

@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
-import { apiError, apiUnauthorized, apiForbidden, extractRequestId } from "@/utils/apiResponse";
+import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
 import { getPythonServiceUrl } from "@/utils/pythonService";
+import { rateLimit } from "@/utils/rateLimit";
 import {
   executeNetWorthTS,
   executeTaxRegimesTS,
@@ -65,6 +66,11 @@ export async function GET(
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const rl = await rateLimit(`calc_get:${userId}`, 90, 60);
+  if (!rl.success) {
+    return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);
   }
 
   const { path } = await context.params;
@@ -154,7 +160,7 @@ export async function GET(
     }
 
     return apiError(
-      `Calculation engine unreachable at ${baseUrl}. Ensure the Python analytics microservice is running.`,
+      "Calculation engine is temporarily unavailable. Please try again shortly.",
       "SERVICE_UNAVAILABLE",
       503,
       undefined,
@@ -171,6 +177,11 @@ export async function POST(
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const rl = await rateLimit(`calc_post:${userId}`, 60, 60);
+  if (!rl.success) {
+    return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);
   }
 
   const { path } = await context.params;
@@ -192,7 +203,6 @@ export async function POST(
     body.user_id = userId;
 
     const internalKey = getInternalServiceKey();
-      "";
 
     // Fast 2500ms timeout for Python service so UI never hangs
     const controller = new AbortController();

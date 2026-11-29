@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState } from "react";
 import {
   LayoutDashboard,
   Landmark,
@@ -21,20 +21,12 @@ import {
   LogOut,
   X,
   Trophy,
-  Sun,
-  Moon,
-  Eye,
-  EyeOff,
   ReceiptIndianRupee,
-  Sparkles,
-  Clock,
-  Scale,
+  Scissors,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
-import { useTheme, ThemeMode } from "@/context/ThemeContext";
-import { usePrivacyMode } from "@/utils/privacyMode";
 
 interface SidebarProps {
   activeTab: string;
@@ -61,8 +53,6 @@ export const NAV_ITEMS: NavItemDef[] = [
   { id: "expenses", label: "Expenses", icon: TrendingDown, group: "finance", section: "Cash Flow" },
   { id: "budgets", label: "Budgets", icon: Target, group: "finance", section: "Cash Flow" },
   { id: "ledger", label: "Ledger", icon: BookOpen, group: "finance", section: "Cash Flow" },
-  { id: "forecast", label: "Runway & Forecast", icon: Clock, group: "finance", section: "Cash Flow" },
-  { id: "reconciliation", label: "Reconciliation", icon: Scale, group: "finance", section: "Cash Flow" },
 
   // Investments
   { id: "stocks", label: "Stocks", icon: CandlestickChart, group: "finance", section: "Investments" },
@@ -78,7 +68,7 @@ export const NAV_ITEMS: NavItemDef[] = [
 
   // Tax & Harvesting
   { id: "tax", label: "Tax Overview", icon: ReceiptIndianRupee, group: "tax", section: "Tax & Harvesting" },
-  { id: "tax-harvesting", label: "Tax Harvesting", icon: Sparkles, group: "tax", section: "Tax & Harvesting" },
+  { id: "tax-harvesting", label: "Tax Harvesting", icon: Scissors, group: "tax", section: "Tax & Harvesting" },
 
   // Workspace
   { id: "settings", label: "Settings", icon: Settings, group: "system", section: "Workspace" },
@@ -92,39 +82,8 @@ export default function Sidebar({
 }: SidebarProps) {
   const { signOut } = useAuth();
   const { showToast } = useToast();
-  const { theme, setTheme } = useTheme();
-  const { isPrivacyMasked, togglePrivacyMask: toggleGlobalPrivacy } = usePrivacyMode();
 
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
-
-  const togglePrivacyMask = useCallback(() => {
-    const isMasked = toggleGlobalPrivacy();
-    if (isMasked) {
-      showToast(
-        "Privacy Mode Enabled",
-        "Sensitive financial figures and balances are now blurred for discretion.",
-        "info"
-      );
-    } else {
-      showToast(
-        "Privacy Mode Disabled",
-        "Financial figures and balances are now visible.",
-        "info"
-      );
-    }
-  }, [toggleGlobalPrivacy, showToast]);
-
-  const cycleTheme = useCallback(() => {
-    const nextTheme: ThemeMode = theme === "dark" ? "light" : "dark";
-    setTheme(nextTheme);
-    showToast(
-      nextTheme === "dark" ? "Dark Theme Activated" : "Light Theme Activated",
-      nextTheme === "dark"
-        ? "Switched to deep dark workspace theme."
-        : "Switched to clean daylight theme.",
-      "info"
-    );
-  }, [theme, setTheme, showToast]);
 
   const handleTabSelect = (tabId: string) => {
     setActiveTab(tabId);
@@ -135,7 +94,7 @@ export default function Sidebar({
 
   const overviewItems = NAV_ITEMS.filter((item) => ["dashboard", "accounts"].includes(item.id));
   const cashFlowItems = NAV_ITEMS.filter((item) =>
-    ["income", "expenses", "budgets", "ledger", "forecast", "reconciliation"].includes(item.id)
+    ["income", "expenses", "budgets", "ledger"].includes(item.id)
   );
   const investmentItems = NAV_ITEMS.filter((item) =>
     ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno"].includes(item.id)
@@ -353,91 +312,12 @@ export default function Sidebar({
           </div>
         </nav>
 
-        {/* Footer / Utilities & Session Control */}
+        {/* Footer / Session Control */}
         <div
           className={`p-2 border-t border-[var(--app-border)] flex-shrink-0 space-y-1.5 ${
             collapsed ? "flex flex-col items-center" : ""
           }`}
         >
-          {/* Micro Workspace Utilities (Theme, Privacy) */}
-          {!collapsed ? (
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
-              {/* Theme Toggle */}
-              <button
-                type="button"
-                onClick={cycleTheme}
-                className="flex items-center justify-center py-1.5 rounded-lg hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer"
-                title={theme === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme"}
-                aria-label="Toggle visual theme"
-              >
-                {theme === "dark" ? (
-                  <Moon size={14} className="text-sky-400" />
-                ) : (
-                  <Sun size={14} className="text-amber-500" />
-                )}
-              </button>
-
-              {/* Privacy Mask */}
-              <button
-                type="button"
-                onClick={togglePrivacyMask}
-                className={`flex items-center justify-center py-1.5 rounded-lg transition-all cursor-pointer ${
-                  isPrivacyMasked
-                    ? "text-emerald-400 bg-emerald-500/15"
-                    : "text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)]"
-                }`}
-                title={isPrivacyMasked ? "Reveal Balances" : "Hide Balances (Privacy Mode)"}
-                aria-label="Toggle privacy mode"
-              >
-                {isPrivacyMasked ? <EyeOff size={14} /> : <Eye size={14} />}
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-1">
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={cycleTheme}
-                  onMouseEnter={() => setHoveredItemId("theme-collapsed")}
-                  onMouseLeave={() => setHoveredItemId(null)}
-                  className="w-8 h-8 rounded-xl border border-[var(--app-border-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center cursor-pointer transition-all"
-                  title="Toggle Theme"
-                  aria-label="Toggle visual theme"
-                >
-                  {theme === "dark" ? <Moon size={14} className="text-sky-400" /> : <Sun size={14} className="text-amber-500" />}
-                </button>
-                {hoveredItemId === "theme-collapsed" && (
-                  <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2.5 z-50 px-2 py-1 rounded-md border border-[var(--app-border)] bg-[var(--app-card-elevated)] text-[var(--app-fg)] text-[11px] font-semibold whitespace-nowrap shadow-xl pointer-events-none">
-                    {theme === "dark" ? "Light Mode" : "Dark Mode"}
-                  </div>
-                )}
-              </div>
-
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={togglePrivacyMask}
-                  onMouseEnter={() => setHoveredItemId("privacy-collapsed")}
-                  onMouseLeave={() => setHoveredItemId(null)}
-                  className={`w-8 h-8 rounded-xl border flex items-center justify-center cursor-pointer transition-all ${
-                    isPrivacyMasked
-                      ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-400"
-                      : "border-[var(--app-border-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-muted)]"
-                  }`}
-                  title="Privacy Mode"
-                  aria-label="Toggle privacy mode"
-                >
-                  {isPrivacyMasked ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-                {hoveredItemId === "privacy-collapsed" && (
-                  <div className="absolute left-full top-1/2 -translate-y-1/2 ml-2.5 z-50 px-2 py-1 rounded-md border border-[var(--app-border)] bg-[var(--app-card-elevated)] text-[var(--app-fg)] text-[11px] font-semibold whitespace-nowrap shadow-xl pointer-events-none">
-                    {isPrivacyMasked ? "Reveal Balances" : "Hide Balances"}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           {/* Sign Out Button */}
           <div className="relative w-full">
             <button

@@ -5,12 +5,19 @@ export const updateSession = async (request: NextRequest) => {
   const url = request.nextUrl.clone();
   const pathname = url.pathname;
 
-  // Fast bypass for API routes, auth callbacks, privacy, terms, and static files
+  // Fast bypass for API routes, auth callbacks, metadata/OG images, legal pages, and static files
   if (
     pathname.startsWith("/api") ||
     pathname.startsWith("/auth/callback") ||
     pathname.startsWith("/privacy") ||
     pathname.startsWith("/terms") ||
+    pathname.startsWith("/opengraph-image") ||
+    pathname.startsWith("/twitter-image") ||
+    pathname.startsWith("/apple-icon") ||
+    pathname.startsWith("/icon") ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/robots.txt" ||
+    pathname === "/sitemap.xml" ||
     pathname.startsWith("/_next") ||
     pathname.includes(".")
   ) {
@@ -47,21 +54,21 @@ export const updateSession = async (request: NextRequest) => {
   );
 
   const isAuthRoute = pathname.startsWith("/login") || pathname.startsWith("/auth");
+  const isProtectedAppRoute = pathname === "/settings" || pathname.startsWith("/settings/");
   const isPublicRoute =
     pathname === "/" ||
     pathname.startsWith("/privacy") ||
     pathname.startsWith("/terms");
 
-  // Fast-path 1: Unauthenticated request to private routes (e.g. /settings) without any auth cookies
-  // Instantly redirect to /login without waiting for an external Supabase network round-trip (saves 300-800ms TTFB)
-  if (!hasAuthCookie && !isAuthRoute && !isPublicRoute) {
+  // Fast-path 1: Unauthenticated request to private app routes (e.g. /settings) without any auth cookies.
+  // Unknown routes fall through to Next.js App Router so not-found.tsx renders HTTP 404 properly.
+  if (!hasAuthCookie && isProtectedAppRoute) {
     url.pathname = "/login";
     return NextResponse.redirect(url);
   }
 
-  // Fast-path 2: Unauthenticated request to login/auth or public routes (e.g. /) without any auth cookies
-  // Instantly proceed without waiting for an external Supabase network round-trip
-  if (!hasAuthCookie && (isAuthRoute || isPublicRoute)) {
+  // Fast-path 2: Unauthenticated request without any auth cookies proceeds immediately without Supabase round-trip
+  if (!hasAuthCookie && (isAuthRoute || isPublicRoute || !isProtectedAppRoute)) {
     return supabaseResponse;
   }
 
@@ -89,12 +96,12 @@ export const updateSession = async (request: NextRequest) => {
   } = await supabase.auth.getUser();
 
   // If user is not authenticated and trying to access private application routes (e.g. /settings)
-  if (!user && !isAuthRoute && !isPublicRoute) {
+  if (!user && isProtectedAppRoute) {
     url.pathname = "/login";
     const redirectResponse = NextResponse.redirect(url);
-    // Forward any session cookies refreshed during getUser()
+    // Forward any session cookies refreshed during getUser() preserving all cookie flags
     supabaseResponse.cookies.getAll().forEach((cookie) => {
-      redirectResponse.cookies.set(cookie.name, cookie.value);
+      redirectResponse.cookies.set(cookie);
     });
     return redirectResponse;
   }
@@ -104,7 +111,7 @@ export const updateSession = async (request: NextRequest) => {
     url.pathname = "/";
     const redirectResponse = NextResponse.redirect(url);
     supabaseResponse.cookies.getAll().forEach((cookie) => {
-      redirectResponse.cookies.set(cookie.name, cookie.value);
+      redirectResponse.cookies.set(cookie);
     });
     return redirectResponse;
   }

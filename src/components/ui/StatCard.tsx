@@ -41,7 +41,7 @@ export const StatCard: React.FC<StatCardProps> = ({
     rose: "bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20 dark:border-rose-500/25",
     amber: "bg-amber-500/10 text-amber-800 dark:text-amber-400 border-amber-500/20 dark:border-amber-500/25",
     sky: "bg-sky-500/10 text-sky-700 dark:text-sky-400 border-sky-500/20 dark:border-sky-500/25",
-    violet: "bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/20 dark:border-violet-500/25",
+    violet: "bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/20 dark:border-slate-500/25",
     neutral: "bg-[var(--app-track-bg)] text-[var(--app-muted)] border-[var(--app-border-subtle)]",
   };
 

@@ -855,7 +855,7 @@ export default function BondsSection() {
                               <div className="font-semibold text-[var(--app-fg)] text-xs flex items-center gap-1.5">
                                 <span>{b.name}</span>
                                 {b.tax_status === "TAX_FREE" && (
-                                  <Badge variant="violet" size="xs">
+                                  <Badge variant="emerald" size="xs">
                                     Tax-Free
                                   </Badge>
                                 )}
@@ -1015,7 +1015,7 @@ export default function BondsSection() {
                         <div className="font-semibold text-sm text-[var(--app-fg)] flex items-center gap-1.5">
                           <span>{b.name}</span>
                           {b.tax_status === "TAX_FREE" && (
-                            <Badge variant="violet" size="xs">
+                            <Badge variant="emerald" size="xs">
                               Tax-Free
                             </Badge>
                           )}
@@ -1319,7 +1319,7 @@ export default function BondsSection() {
                         Zerodha Demat
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-[11px]">
-                        {tx.type === "COUPON_PAYOUT" ? "—" : tx.quantity}
+                        {tx.type === "COUPON_PAYOUT" ? "-" : tx.quantity}
                       </td>
                       <td className="py-3 px-4 text-right font-bold text-xs whitespace-nowrap">
                         <span className={tx.type === "COUPON_PAYOUT" ? "text-emerald-400" : "text-[var(--app-fg)]"}>
@@ -1328,7 +1328,7 @@ export default function BondsSection() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-[11px] text-[var(--app-muted)] max-w-xs truncate">
-                        {tx.notes || "—"}
+                        {tx.notes || "-"}
                       </td>
                     </tr>
                   ))}

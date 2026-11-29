@@ -5,6 +5,7 @@ import { apiUnauthorized, apiError, extractRequestId } from "@/utils/apiResponse
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { parseIntParam } from "@/lib/backend/queryParams";
 import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const TransactionSchema = z.object({
@@ -49,7 +50,8 @@ export async function GET(req: NextRequest) {
       .limit(limit);
 
     if (error) {
-      return apiError(error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed to fetch bullion transactions", "BullionTxAPI", { error: error.message });
+      return apiError("Failed to fetch bullion transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     return NextResponse.json(
@@ -57,8 +59,10 @@ export async function GET(req: NextRequest) {
       { headers: { "X-Request-Id": requestId } }
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to fetch transactions";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Unexpected error fetching bullion transactions", "BullionTxAPI", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return apiError("Failed to fetch transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }
 
@@ -239,7 +243,9 @@ export async function POST(req: NextRequest) {
       );
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to record transaction";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Unexpected error recording bullion transaction", "BullionTxAPI", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return apiError("Failed to record transaction.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }

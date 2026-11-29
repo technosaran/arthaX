@@ -46,7 +46,7 @@ async function readUserTaxOverrides(
       return {
         overrides,
         dbPersistenceAvailable,
-        errorResponse: apiError(error.message || "Failed to load tax rules.", "DATABASE_ERROR", 500, undefined, req),
+        errorResponse: apiError("Failed to load tax rules.", "DATABASE_ERROR", 500, undefined, req),
       };
     }
   } else if (data && typeof (data as Record<string, unknown>).tax_rule_overrides === "object") {

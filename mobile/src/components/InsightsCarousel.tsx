@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Alert } from 'react-native';
-import { AlertCircle, TrendingUp, Sparkles, ArrowRight, Zap, Scale } from 'lucide-react-native';
+import { AlertCircle, TrendingUp, ArrowRight, Zap, Scale } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { FinancialInsight } from '../types';
 
@@ -14,7 +14,7 @@ export const InsightsCarousel: React.FC<InsightsCarouselProps> = ({ insights }) 
   return (
     <View style={{ marginBottom: 20 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 12 }}>
-        <Sparkles size={16} color={colors.primary} />
+        <TrendingUp size={16} color={colors.primary} />
         <Text style={{ fontSize: 15, fontWeight: '800', color: colors.text }}>
           Smart Financial Intelligence
         </Text>

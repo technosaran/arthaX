@@ -4,6 +4,7 @@ Defines interface for all bank statement parsers, unified account type detection
 and non-financial document classification.
 """
 
+import re
 from abc import ABC, abstractmethod
 from datetime import date
 from decimal import Decimal
@@ -70,12 +71,24 @@ NON_FINANCIAL_KEYWORDS = [
 
 STATEMENT_INDICATORS = [
     "STATEMENT OF ACCOUNT",
+    "STATEMENT FOR ACCOUNT",
     "ACCOUNT STATEMENT",
+    "STATEMENT FROM",
+    "E-STATEMENT",
+    "ESTATEMENT",
     "A/C STATEMENT",
     "STATEMENT SUMMARY",
+    "ACCOUNT SUMMARY",
+    "ACCOUNT DETAILS",
+    "ACCOUNT ACTIVITY",
+    "STATEMENT PERIOD",
+    "PASSBOOK",
     "TRANSACTION DETAILS",
+    "TRANSACTION HISTORY",
     "CLOSING BALANCE",
     "OPENING BALANCE",
+    "CLOSING BAL",
+    "OPENING BAL",
 ]
 
 
@@ -83,23 +96,268 @@ def is_non_financial_document(text: Optional[str]) -> bool:
     """
     Checks if a document text contains terms/charges/brochures or general
     non-statement documentation rather than bank statement transaction data.
+    Never discards statements that carry actual dated ledger rows and column headers.
     """
     if not text or len(str(text).strip()) < 10:
         return False
     upper = str(text).upper()
 
     has_non_fin = any(k in upper for k in NON_FINANCIAL_KEYWORDS)
-    has_statement_data = any(k in upper for k in STATEMENT_INDICATORS) and any(
-        k in upper for k in ["ACCOUNT NUMBER", "ACCOUNT NO", "A/C NO", "CRN:"]
+    has_account_ref = any(
+        k in upper
+        for k in ["ACCOUNT NUMBER", "ACCOUNT NO", "A/C NO", "AC NO", "A/C", "CRN:", "CIF", "CUST ID", "IFSC", "BRANCH"]
+    )
+    has_statement_data = any(k in upper for k in STATEMENT_INDICATORS) and has_account_ref
+    has_tx_columns = any(
+        k in upper
+        for k in ["WITHDRAWAL", "DEPOSIT", "BALANCE", "TXN DATE", "TRAN DATE", "POST DATE", "VALUE DATE", "PARTICULARS", "CHQ NO", "CHEQUE NO", "DEBIT", "CREDIT"]
+    )
+    has_dated_rows = bool(
+        re.search(
+            r"\b(?:\d{1,2}[/.\-](?:\d{1,2}|[A-Za-z]{3,9})[/.\-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{2,4}|\d{4}-\d{2}-\d{2})\b",
+            upper,
+        )
     )
 
-    if has_non_fin and not has_statement_data:
+    if has_statement_data or (has_tx_columns and has_dated_rows):
+        return False
+    if has_non_fin:
         return True
-    if not has_statement_data and not any(
-        k in upper for k in ["WITHDRAWAL", "DEPOSIT", "BALANCE", "TXN DATE", "VALUE DATE", "PARTICULARS", "CHQ NO", "CHEQUE NO"]
-    ):
+    if not has_tx_columns:
         return True
     return False
+
+
+def extract_pdf_visual_lines(doc) -> List[str]:
+    """
+    Groups PyMuPDF words onto visual horizontal baselines using actual Y midpoints
+    (avoiding fixed-bucket boundary splits) and sorts words left-to-right per line.
+    """
+    all_lines: List[str] = []
+    for page in doc:
+        try:
+            words = page.get_text("words")
+        except Exception:
+            words = None
+
+        if isinstance(words, list) and words and isinstance(words[0], (list, tuple)) and len(words[0]) >= 5:
+            sorted_words = sorted(words, key=lambda w: ((float(w[1]) + float(w[3])) / 2.0, float(w[0])))
+            rows: List[List] = []
+            for w in sorted_words:
+                y_mid = (float(w[1]) + float(w[3])) / 2.0
+                if rows and abs(y_mid - rows[-1][0]) <= 4.5:
+                    rows[-1][1].append(w)
+                else:
+                    rows.append([y_mid, [w]])
+            for _, row_words in rows:
+                row_words.sort(key=lambda w: float(w[0]))
+                line = " ".join(str(w[4]).strip() for w in row_words if str(w[4]).strip())
+                if line:
+                    all_lines.append(line)
+        else:
+            page_txt = page.get_text() or ""
+            for raw in page_txt.splitlines():
+                stripped = raw.strip()
+                if stripped:
+                    all_lines.append(stripped)
+    return all_lines
+
+
+def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_amount_exc):
+    """
+    Extracts structured transaction items from PDF tables using PyMuPDF's table finder.
+    Handles multi-page tables where headers only appear on page 1, multi-line cells,
+    and both separate Debit/Credit columns or Amount + Dr/Cr columns.
+    Returns a list of ParsedTransactionItem (empty list if no tabular data was matched).
+    """
+    from .models import ParsedTransactionItem
+
+    transactions: List[ParsedTransactionItem] = []
+    col_map: Optional[dict] = None
+    expected_cols: Optional[int] = None
+    raw_idx = 0
+
+    def _map_headers(raw_row: List[Optional[str]]) -> Optional[dict]:
+        headers = [" ".join(str(c or "").strip().upper().split()) for c in raw_row]
+        mapped: dict = {}
+        for idx, u in enumerate(headers):
+            if not u:
+                continue
+            if any(k in u for k in ("VALUE DATE", "VAL DATE")):
+                mapped.setdefault("value_date", idx)
+            elif (
+                any(k in u for k in ("TXN DATE", "TRAN DATE", "POST DATE", "POSTING DATE", "TRANSACTION DATE"))
+                or ("DATE" in u and not any(ex in u for ex in ("VALUE", "VAL ", "DUE", "EXPIRY", "BIRTH", "PRINT", "GENERATED")))
+            ):
+                mapped.setdefault("date", idx)
+            elif any(k in u for k in ("PARTICULAR", "NARRATION", "DESCRIPTION", "REMARK", "DETAIL")):
+                mapped.setdefault("narration", idx)
+            elif any(k in u for k in ("CHEQUE", "CHQ", "REF NO", "REFERENCE", "UTR")):
+                mapped.setdefault("ref", idx)
+            elif u in ("DR/CR", "CR/DR", "DR / CR", "CR / DR", "TYPE") or "DR/CR" in u or "CR/DR" in u:
+                mapped.setdefault("type", idx)
+            elif ("DEBIT" in u and "CREDIT" in u) or ("WITHDRAWAL" in u and "DEPOSIT" in u):
+                mapped.setdefault("amount", idx)
+            elif any(k in u for k in ("WITHDRAWAL", "DEBIT", "DR AMT", "DR AMOUNT")) or re.search(r"\bDR\.?\b", u):
+                mapped.setdefault("debit", idx)
+            elif any(k in u for k in ("DEPOSIT", "CREDIT", "CR AMT", "CR AMOUNT")) or re.search(r"\bCR\.?\b", u):
+                mapped.setdefault("credit", idx)
+            elif any(k in u for k in ("BALANCE", "CLOSING BAL", "RUNNING BAL")):
+                mapped.setdefault("balance", idx)
+            elif "AMOUNT" in u or u == "AMT":
+                mapped.setdefault("amount", idx)
+
+        if "date" not in mapped and "value_date" in mapped:
+            mapped["date"] = mapped.pop("value_date")
+        if "date" in mapped and ("debit" in mapped or "credit" in mapped or "amount" in mapped):
+            return mapped
+        return None
+
+    for page in doc:
+        if not hasattr(page, "find_tables"):
+            break
+        try:
+            table_finder = page.find_tables()
+            tables = getattr(table_finder, "tables", None) or []
+        except Exception:
+            tables = []
+
+        for tbl in tables:
+            try:
+                rows = tbl.extract() or []
+            except Exception:
+                continue
+
+            for row in rows:
+                if not row or not any(str(c or "").strip() for c in row):
+                    continue
+                cleaned_cells = [" ".join(str(c or "").replace("\xa0", " ").split()) for c in row]
+
+                detected_map = _map_headers(cleaned_cells)
+                if detected_map is not None:
+                    col_map = detected_map
+                    expected_cols = len(cleaned_cells)
+                    continue
+
+                if col_map is None:
+                    continue
+
+                if expected_cols and len(cleaned_cells) != expected_cols:
+                    # Tolerate minor trailing empty columns if mapped indices still fit
+                    max_idx = max(col_map.values())
+                    if max_idx >= len(cleaned_cells):
+                        continue
+
+                row_upper = " ".join(cleaned_cells).upper()
+                if any(
+                    stop in row_upper
+                    for stop in ("OPENING BALANCE", "CLOSING BALANCE", "BROUGHT FORWARD", "CARRIED FORWARD", "STATEMENT SUMMARY", "TOTAL DEBIT", "TOTAL CREDIT")
+                ):
+                    # Ensure we don't skip genuine transactions whose narration merely mentions balance
+                    date_cell = cleaned_cells[col_map["date"]] if col_map["date"] < len(cleaned_cells) else ""
+                    if not parse_date_fn(date_cell.split()[0] if date_cell else ""):
+                        continue
+
+                date_cell = cleaned_cells[col_map["date"]] if col_map["date"] < len(cleaned_cells) else ""
+                parsed_d = parse_date_fn(date_cell)
+                if not parsed_d and date_cell:
+                    for tok in date_cell.split():
+                        parsed_d = parse_date_fn(tok)
+                        if parsed_d:
+                            break
+                if not parsed_d:
+                    continue
+
+                val_d = parsed_d
+                if "value_date" in col_map and col_map["value_date"] < len(cleaned_cells):
+                    vd_cell = cleaned_cells[col_map["value_date"]]
+                    val_d = parse_date_fn(vd_cell) or parsed_d
+
+                narration = cleaned_cells[col_map["narration"]] if "narration" in col_map and col_map["narration"] < len(cleaned_cells) else ""
+                ref_no = cleaned_cells[col_map["ref"]] if "ref" in col_map and col_map["ref"] < len(cleaned_cells) else None
+                if ref_no == "-" or ref_no == "":
+                    ref_no = None
+
+                debit_amt = Decimal("0.00")
+                credit_amt = Decimal("0.00")
+                bal_amt = None
+
+                if "balance" in col_map and col_map["balance"] < len(cleaned_cells):
+                    bal_cell = cleaned_cells[col_map["balance"]]
+                    if bal_cell:
+                        try:
+                            bal_amt = parse_amount_fn(bal_cell)
+                        except invalid_amount_exc:
+                            bal_amt = None
+
+                direction: Optional[str] = None
+                amount = Decimal("0.00")
+
+                if "debit" in col_map or "credit" in col_map:
+                    try:
+                        if "debit" in col_map and col_map["debit"] < len(cleaned_cells):
+                            debit_amt = parse_amount_fn(cleaned_cells[col_map["debit"]])
+                    except invalid_amount_exc:
+                        debit_amt = Decimal("0.00")
+                    try:
+                        if "credit" in col_map and col_map["credit"] < len(cleaned_cells):
+                            credit_amt = parse_amount_fn(cleaned_cells[col_map["credit"]])
+                    except invalid_amount_exc:
+                        credit_amt = Decimal("0.00")
+
+                    if debit_amt > Decimal("0.00") and credit_amt == Decimal("0.00"):
+                        direction = "DEBIT"
+                        amount = abs(debit_amt)
+                    elif credit_amt > Decimal("0.00") and debit_amt == Decimal("0.00"):
+                        direction = "CREDIT"
+                        amount = abs(credit_amt)
+                    elif debit_amt > Decimal("0.00") or credit_amt > Decimal("0.00"):
+                        direction = "CREDIT" if credit_amt >= debit_amt else "DEBIT"
+                        amount = abs(credit_amt if credit_amt >= debit_amt else debit_amt)
+
+                if direction is None and "amount" in col_map and col_map["amount"] < len(cleaned_cells):
+                    amt_cell = cleaned_cells[col_map["amount"]]
+                    try:
+                        raw_amt = parse_amount_fn(amt_cell)
+                    except invalid_amount_exc:
+                        raw_amt = Decimal("0.00")
+                    if raw_amt != Decimal("0.00"):
+                        type_cell = cleaned_cells[col_map["type"]].upper() if "type" in col_map and col_map["type"] < len(cleaned_cells) else ""
+                        amt_upper = amt_cell.upper()
+                        if "CR" in type_cell or "CREDIT" in type_cell or re.search(r"\bCR\.?\b", amt_upper):
+                            direction = "CREDIT"
+                        elif "DR" in type_cell or "DEBIT" in type_cell or re.search(r"\bDR\.?\b", amt_upper):
+                            direction = "DEBIT"
+                        elif raw_amt < Decimal("0.00"):
+                            direction = "DEBIT"
+                        else:
+                            direction = "DEBIT"
+                        amount = abs(raw_amt)
+
+                if direction is None or amount <= Decimal("0.00"):
+                    continue
+
+                raw_idx += 1
+                if not ref_no and narration:
+                    m_ref = re.search(r"(?:UPI/|IMPS/|NEFT/|UTR:?)(\w{8,25})", narration, re.IGNORECASE)
+                    if m_ref:
+                        ref_no = m_ref.group(1)
+
+                transactions.append(
+                    ParsedTransactionItem(
+                        transaction_date=parsed_d,
+                        value_date=val_d,
+                        amount=amount,
+                        direction=direction,
+                        original_narration=narration or f"{direction} {amount}",
+                        normalized_narration=narration or f"{direction} {amount}",
+                        transaction_reference=ref_no,
+                        balance_after_transaction=bal_amt,
+                        raw_row_index=raw_idx,
+                    )
+                )
+
+    return transactions
 
 
 class BaseBankAdapter(ABC):

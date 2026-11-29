@@ -6,6 +6,7 @@ import { sendWhatsAppTextMessage } from "@/utils/whatsapp";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
+import { rateLimit } from "@/utils/rateLimit";
 
 /**
  * Webhook Verification Handler (GET)
@@ -63,6 +64,15 @@ function verifyMetaSignature(rawBody: string, signatureHeader: string | null, ap
  */
 export async function POST(req: NextRequest) {
   try {
+    const clientIp =
+      req.headers.get("x-real-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      "anonymous";
+    const rl = await rateLimit(`wa_webhook:${clientIp}`, 60, 60);
+    if (!rl.success) {
+      return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
+    }
+
     const rawBody = await req.text();
     const appSecret = process.env.WHATSAPP_APP_SECRET;
     const signature = req.headers.get("x-hub-signature-256");
@@ -184,10 +194,11 @@ export async function POST(req: NextRequest) {
     // 3. Idempotency Check: Prevent duplicate logging on webhook retries
     // -------------------------------------------------------------
     if (messageId) {
+      const escapedMsgId = messageId.replace(/[\\%_]/g, (ch) => `\\${ch}`);
       const { data: existingExpense } = await supabaseAdmin
         .from("expenses")
         .select("id, title, amount")
-        .ilike("notes", `%${messageId}%`)
+        .ilike("notes", `%${escapedMsgId}%`)
         .eq("user_id", userId)
         .limit(1)
         .maybeSingle();
@@ -272,7 +283,7 @@ export async function POST(req: NextRequest) {
 
     if (rpcErr) {
       console.error("[WhatsApp Webhook] Atomic expense creation failed:", rpcErr);
-      return NextResponse.json({ error: "Failed to record expense", details: rpcErr.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to record expense" }, { status: 500 });
     }
 
     const updatedBalance = rpcResult?.new_balance ?? 0;
@@ -330,8 +341,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Internal server error";
     console.error("[WhatsApp Webhook] Error:", err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

@@ -688,7 +688,7 @@ export default function MutualFundsSection() {
                 onClick={() => setFilterType("elss")}
                 className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
                   filterType === "elss"
-                    ? "border-indigo-500 bg-indigo-500/10 text-indigo-400"
+                    ? "border-sky-500 bg-sky-500/10 text-sky-400"
                     : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
                 }`}
               >

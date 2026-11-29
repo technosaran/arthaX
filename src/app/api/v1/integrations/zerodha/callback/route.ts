@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { exchangeRequestToken } from "@/utils/zerodha";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
+import { rateLimit } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 
 export async function GET(req: NextRequest) {
@@ -11,6 +12,20 @@ export async function GET(req: NextRequest) {
   const requestToken = url.searchParams.get("request_token");
   const status = url.searchParams.get("status");
   const baseUrl = getTrustedOrigin(req);
+
+  const clientIp =
+    req.headers.get("x-real-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "anonymous";
+  const rl = await rateLimit(`zerodha_cb:${clientIp}`, 30, 60);
+  if (!rl.success) {
+    return NextResponse.redirect(
+      new URL(
+        `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent("Too many Zerodha callback attempts. Please wait a minute.")}`,
+        baseUrl
+      )
+    );
+  }
 
   if (status !== "success" || !requestToken) {
     const errorMsg = url.searchParams.get("message") || "Authentication was denied or failed";

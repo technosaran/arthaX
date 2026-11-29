@@ -15,7 +15,7 @@ function formatCurrency(val: number): string {
 }
 
 function formatDateDisplay(dateString?: string): string {
-  if (!dateString) return "—";
+  if (!dateString) return "-";
   try {
     const d = new Date(dateString);
     if (isNaN(d.getTime())) return dateString;
@@ -217,8 +217,8 @@ export async function exportLedgerPDF(income: any[], expenses: any[], accounts: 
       e.title + (e.notes ? `\n(${e.notes})` : ""),
       acc ? acc.name : "Cash / Unlinked",
       e.category || "General",
-      e.type === "DEBIT" ? `-${formatCurrency(e.amount)}` : "—",
-      e.type === "CREDIT" ? `+${formatCurrency(e.amount)}` : "—",
+      e.type === "DEBIT" ? `-${formatCurrency(e.amount)}` : "-",
+      e.type === "CREDIT" ? `+${formatCurrency(e.amount)}` : "-",
     ];
   });
 
@@ -485,7 +485,7 @@ export async function exportBudgetsPDF(budgets: any[], expenses: any[]) {
   autoTable(doc, {
     startY: 48,
     head: [["Category", "Allocated Limit", "Current Spent", "Remaining", "Utilization"]],
-    body: tableData.length > 0 ? tableData : [["No category budgets set", "—", "—", "—", "0%"]],
+    body: tableData.length > 0 ? tableData : [["No category budgets set", "-", "-", "-", "0%"]],
     theme: "striped",
     headStyles: {
       fillColor: [21, 24, 31],

@@ -16,7 +16,6 @@ import {
   CheckCircle2,
   ChevronRight,
   ExternalLink,
-  Sparkles,
 } from "lucide-react";
 import { PublicFooter, PublicHeader } from "@/components/PublicChrome";
 import { Card } from "@/components/ui/Card";
@@ -34,9 +33,9 @@ export default function PublicLandingView() {
       <main className="flex-1 max-w-6xl mx-auto w-full px-4 sm:px-8 py-12 sm:py-20 space-y-20">
         {/* Hero Section */}
         <section className="text-center space-y-6 max-w-3xl mx-auto pt-4 sm:pt-8">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-mono font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xs">
-            <Sparkles size={13} />
-            <span>Sovereign Wealth & Portfolio Intelligence</span>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-mono font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xs">
+            <ShieldCheck size={13} />
+            <span>Sovereign Wealth &amp; Portfolio Intelligence</span>
           </div>
 
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.15]">
@@ -120,7 +119,7 @@ export default function PublicLandingView() {
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20">
+              <div className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
                 <PieChart size={22} />
               </div>
               <h3 className="text-base font-bold">Family Office Cashflow</h3>
@@ -164,7 +163,7 @@ export default function PublicLandingView() {
         {/* Google Data Transparency & Limited Use Section */}
         <section id="transparency" className="space-y-6 scroll-mt-24">
           <div className="text-center space-y-2 max-w-xl mx-auto">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
               <ShieldCheck size={14} />
               <span>Google API Compliance</span>
             </div>
@@ -212,7 +211,7 @@ export default function PublicLandingView() {
             {/* Canonical Limited Use Disclosure */}
             <div className="p-5 rounded-xl border border-sky-500/20 bg-sky-500/5 space-y-3">
               <h4 className="text-xs font-bold font-mono uppercase tracking-wider text-sky-400">
-                Google API Services User Data Policy — Limited Use Disclosure
+                Google API Services User Data Policy: Limited Use Disclosure
               </h4>
               <p className="text-xs sm:text-sm font-medium leading-relaxed opacity-90">
                 arthaX&apos;s use and transfer to any other app of information received from Google APIs will adhere to{" "}
@@ -279,7 +278,7 @@ export default function PublicLandingView() {
             </Card>
 
             <Card className="p-6 space-y-2">
-              <Lock size={20} className="text-purple-400" />
+              <Lock size={20} className="text-amber-400" />
               <h3 className="text-sm font-bold">Zero Third-Party Trackers</h3>
               <p className="text-xs opacity-70 leading-relaxed">
                 No third-party tracking scripts, marketing pixels, or invasive session recorders are deployed on arthaX.

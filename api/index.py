@@ -31,7 +31,10 @@ try:
 except ImportError:
     NUMPY_AVAILABLE = False
 
-IS_PROD = os.getenv("NODE_ENV") == "production" or os.getenv("VERCEL_ENV") == "production"
+IS_PROD = (
+    os.getenv("NODE_ENV") == "production"
+    or os.getenv("VERCEL_ENV") in ("production", "preview")
+)
 
 app = FastAPI(
     title="ArthaX Financial Analytics Engine",
@@ -47,19 +50,28 @@ app = FastAPI(
 # ---------------------------------------------------------------------------
 raw_origins = os.getenv("ALLOWED_ORIGINS", "")
 allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+app_url = os.getenv("NEXT_PUBLIC_APP_URL", "").strip().rstrip("/")
 if not allowed_origins:
     allowed_origins = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "https://arthax.vercel.app",
     ]
+if app_url and app_url not in allowed_origins:
+    allowed_origins.append(app_url)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Internal-Service-Key",
+        "X-User-Id",
+        "X-Request-Id",
+    ],
 )
 
 # ---------------------------------------------------------------------------
@@ -74,7 +86,6 @@ def verify_auth_dependency(
         for k in [
             os.getenv("INTERNAL_SERVICE_KEY"),
             os.getenv("CRON_SECRET"),
-            os.getenv("SUPABASE_SERVICE_ROLE_KEY"),
         ]
         if k and k.strip()
     ]
@@ -131,8 +142,8 @@ def verify_auth_dependency(
                     pass
         except HTTPException:
             raise
-        except Exception as err:
-            raise HTTPException(status_code=401, detail=f"Invalid authentication token: {str(err)}")
+        except Exception:
+            raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
 
     raise HTTPException(
         status_code=401,

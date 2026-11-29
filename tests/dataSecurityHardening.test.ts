@@ -37,6 +37,7 @@ vi.mock("@/utils/supabase/admin", () => ({
       };
       const builder = {
         select: () => builder,
+        limit: () => builder,
         insert: () => {
           currentOp = "insert";
           return builder;
@@ -237,5 +238,23 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
     const res = apiSuccess({ ok: true }, undefined, 200, poisonedReq);
     expect(res.headers.get("Cache-Control")).toContain("no-store");
     expect(res.headers.get("Pragma")).toBe("no-cache");
+  });
+
+  it("health endpoint redacts internal telemetry for unauthenticated requests", async () => {
+    const { GET } = await import("@/app/api/health/route");
+    const req = new NextRequest("http://localhost:3000/api/health", {
+      headers: { "x-forwarded-for": "203.0.113.10" },
+    });
+    const res = await GET(req);
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.success).toBe(true);
+    expect(body.services).toBeDefined();
+    expect(body.services.database).toBeDefined();
+    expect(body.services.calculationEngine).toBeDefined();
+    expect(body.services.redis).toBeUndefined();
+    expect(body.services.database.latencyMs).toBeUndefined();
+    expect(body.durationMs).toBeUndefined();
   });
 });

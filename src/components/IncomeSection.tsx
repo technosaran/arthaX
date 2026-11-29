@@ -11,7 +11,6 @@ import {
   Wallet,
   ArrowUpRight,
   Pencil,
-  Sparkles,
   PieChart as PieChartIcon,
   ChevronLeft,
   ChevronRight,
@@ -821,7 +820,7 @@ export default function IncomeSection() {
           <StatCard
             title="Annualized Inflow Pace"
             value={formatINR(totalRawIncome * (isAllTime ? 1 : 12))}
-            icon={<Sparkles size={16} />}
+            icon={<TrendingUp size={16} />}
             iconColor="emerald"
             subtitle={
               isAllTime
@@ -996,7 +995,7 @@ export default function IncomeSection() {
                     {/* Col 2: Category Pill & Frequency */}
                     <div className="col-span-2 flex items-center gap-1.5 flex-wrap">
                       <span
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors shrink-0"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold border transition-colors shrink-0"
                         style={{
                           backgroundColor: `${catColor}15`,
                           borderColor: `${catColor}35`,
@@ -1123,7 +1122,7 @@ export default function IncomeSection() {
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--app-border-subtle)] text-xs">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span
-                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold border"
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
                           style={{
                             backgroundColor: `${catColor}15`,
                             borderColor: `${catColor}35`,

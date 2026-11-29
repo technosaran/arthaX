@@ -722,7 +722,7 @@ export default function InteractiveLineChart({
                 </div>
                 {peakPoint && activePoint.value === peakPoint.value && activePoint.value > 0 && (
                   <span
-                    className="text-[8px] font-extrabold px-1.5 py-0.5 rounded-full uppercase tracking-tight flex items-center gap-1"
+                    className="text-[8px] font-extrabold px-1.5 py-0.5 rounded uppercase tracking-tight flex items-center gap-1"
                     style={{ backgroundColor: `${color}25`, color }}
                   >
                     <Award size={9} />

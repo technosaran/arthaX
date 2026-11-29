@@ -107,3 +107,12 @@ def test_checkpoint_state_structure():
     assert chk["history_id"] == "hist_123456"
     assert chk["items_processed"] == 2
     assert "last_sync_timestamp" in chk
+
+
+def test_indian_bank_new_domain_discovery_and_detection():
+    ingestor = GmailStatementIngestor()
+    default_q = ingestor.build_query()
+    assert "from:indianbank.bank.in" in default_q
+    assert "from:indianbank.co.in" in default_q
+    assert detect_bank_from_metadata("alerts@indianbank.bank.in", "Notification", "statement.pdf") == "INDIAN_BANK"
+    assert detect_bank_from_metadata("noreply@bank.com", "Statement", "idib_dec26.pdf") == "INDIAN_BANK"

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getBaseUrl } from "@/config/seo";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { matchAccount, AccountSummary } from "@/utils/expenseParser";
 import { classifyFinancialMessage } from "@/utils/financeParser";
@@ -175,7 +176,7 @@ export async function POST(req: NextRequest) {
 
     const chatIdStr = String(chatId);
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
-    const webAppUrl = process.env.NEXT_PUBLIC_APP_URL || "https://arthax.vercel.app";
+    const webAppUrl = getBaseUrl();
 
     // Deduplicate updates to prevent double processing
     if (update.update_id) {

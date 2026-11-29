@@ -15,4 +15,15 @@ import uvicorn
 from api.index import app
 
 if __name__ == "__main__":
-    uvicorn.run("api.index:app", host="0.0.0.0", port=8000, reload=True, app_dir=BASE_DIR)
+    uvicorn.run(
+        "api.index:app",
+        host="0.0.0.0",
+        port=8000,
+        reload=True,
+        reload_dirs=[
+            os.path.join(BASE_DIR, "api"),
+            os.path.join(BASE_DIR, "calculation_engine"),
+            os.path.join(BASE_DIR, "python_service"),
+        ],
+        app_dir=BASE_DIR,
+    )

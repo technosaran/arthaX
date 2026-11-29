@@ -4,6 +4,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const SaveBankPasswordSchema = z.object({
@@ -26,7 +27,8 @@ export const GET = createApiRoute({
       .eq("user_id", userId!);
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to load bank password hints", "BankPasswordsAPI", { error: error.message });
+      return apiError("Failed to load bank password settings.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     const bankPasswords = (hints || [])
@@ -142,7 +144,8 @@ export const DELETE = createApiRoute({
       .eq("bank_name", bank);
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to remove bank password hint", "BankPasswordsAPI", { error: error.message });
+      return apiError("Failed to remove statement password.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     await invalidateUserCaches(userId, ["ACCOUNTS", "PORTFOLIO", "LEDGER"]);

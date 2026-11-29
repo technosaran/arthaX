@@ -19,10 +19,8 @@ import {
   Trophy,
   Users,
   BookOpen,
-  Clock,
-  Scale,
   ReceiptIndianRupee,
-  Sparkles,
+  Scissors,
   Settings,
   X,
   ChevronRight,
@@ -61,8 +59,6 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "expenses":
     case "budgets":
     case "ledger":
-    case "forecast":
-    case "reconciliation":
       return "cashflow";
     case "tax":
     case "tax-harvesting":
@@ -290,24 +286,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     active={activeTab === "ledger"}
                     onClick={() => handleSelectModule("ledger")}
                   />
-                  <ModuleItem
-                    icon={Clock}
-                    label="Runway & Forecast"
-                    active={activeTab === "forecast"}
-                    onClick={() => handleSelectModule("forecast")}
-                  />
-                  <ModuleItem
-                    icon={Scale}
-                    label="Reconciliation"
-                    active={activeTab === "reconciliation"}
-                    onClick={() => handleSelectModule("reconciliation")}
-                  />
                 </div>
               </div>
 
               {/* Tax & Workspace */}
               <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-purple-400 mb-2">
+                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-400 mb-2">
                   Tax, Goals & Settings
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -318,7 +302,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("tax")}
                   />
                   <ModuleItem
-                    icon={Sparkles}
+                    icon={Scissors}
                     label="Tax Harvesting"
                     active={activeTab === "tax-harvesting"}
                     onClick={() => handleSelectModule("tax-harvesting")}

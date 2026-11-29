@@ -5,7 +5,6 @@ import { handleGetNetWorth } from "../../src/mcp/tools/netWorth";
 import { handleListAccounts } from "../../src/mcp/tools/accounts";
 import { handleGetHoldings } from "../../src/mcp/tools/holdings";
 import { handleGetBudgets } from "../../src/mcp/tools/budgets";
-import { handleGetForecast } from "../../src/mcp/tools/forecast";
 
 describe("MCP Read Tools", () => {
   it("calculates net worth using embedded calculation engine", async () => {
@@ -122,47 +121,5 @@ describe("MCP Read Tools", () => {
     expect(res.budgets).toHaveLength(1);
     expect(res.budgets[0].spent).toBe(6500);
     expect(res.budgets[0].remaining).toBe(8500);
-  });
-
-  it("calculates runway and cash flow forecast", async () => {
-    const mockDb = {
-      from: vi.fn((table: string) => {
-        if (table === "accounts") {
-          return {
-            select: vi.fn().mockReturnThis(),
-            eq: vi.fn().mockReturnThis(),
-            is: vi.fn().mockResolvedValue({
-              data: [{ id: "a1", balance: 200000, classification: "asset" }],
-              error: null,
-            }),
-          };
-        }
-        if (table === "expenses") {
-          return {
-            select: vi.fn().mockReturnThis(),
-            eq: vi.fn().mockReturnThis(),
-            gte: vi.fn().mockResolvedValue({
-              data: [{ amount: 40000 }, { amount: 10000 }],
-              error: null,
-            }),
-          };
-        }
-        if (table === "recurring_rules") {
-          return {
-            select: vi.fn().mockReturnThis(),
-            eq: vi.fn().mockResolvedValue({
-              data: [{ type: "EXPENSE", amount: 15000, is_active: true }],
-              error: null,
-            }),
-          };
-        }
-        return {} as unknown as ReturnType<SupabaseClient<Database>["from"]>;
-      }),
-    } as unknown as SupabaseClient<Database>;
-
-    const res = await handleGetForecast(mockDb, "user-test", 3);
-    expect(res).toHaveProperty("currentLiquidCash", 200000);
-    expect(res).toHaveProperty("estimatedMonthlyBurn");
-    expect(res).toHaveProperty("runwayMonths");
   });
 });

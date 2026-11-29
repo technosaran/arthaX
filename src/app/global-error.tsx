@@ -61,7 +61,7 @@ export default function GlobalError({
             <button
               type="button"
               onClick={() => window.location.assign("/")}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-white font-medium text-sm transition-colors cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-white font-medium text-sm transition-colors cursor-pointer"
             >
               Reload Dashboard
             </button>

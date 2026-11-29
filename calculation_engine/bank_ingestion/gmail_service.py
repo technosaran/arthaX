@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 from .parser_registry import parser_registry
+from .generic_pdf_adapter import GenericPdfBankAdapter
+from .generic_csv_adapter import GenericCsvBankAdapter
 from .models import StatementParseResult
 from .pdf_decryptor import compute_file_hash, prioritize_passwords_by_hint
 from ..intelligence import classifier, match_internal_transfers, TransactionClassificationInput
@@ -270,7 +272,7 @@ def detect_bank_from_metadata(
         combined = text.lower()
         if "sbi" in combined or "state bank of india" in combined or "sbin" in combined or "yonobysbi" in combined or "yono" in combined:
             return "SBI"
-        if "indianbank" in combined or "indian bank" in combined or "indbank" in combined:
+        if "indianbank" in combined or "indian bank" in combined or "indbank" in combined or "idib" in combined:
             return "INDIAN_BANK"
         if "hdfc" in combined:
             return "HDFC"
@@ -325,7 +327,7 @@ DEFAULT_GMAIL_STATEMENT_QUERY = (
     "OR from:pnb.co.in OR from:pnbindia.in "
     "OR from:bankofbaroda.com OR from:bankofbaroda.co.in OR from:bobfinancial.com "
     "OR from:canarabank.com OR from:unionbankofindia.co.in OR from:idbibank.co.in "
-    "OR from:indianbank.co.in OR from:indianbank.in OR from:indbankonline.com "
+    "OR from:indianbank.co.in OR from:indianbank.in OR from:indianbank.bank.in OR from:alerts.indianbank.co.in OR from:estatement.indianbank.co.in OR from:estatement.indianbank.in OR from:indbankonline.com "
     "OR from:indusind.com OR from:indusindbank.com OR from:idfcfirstbank.com OR from:federalbank.co.in "
     "OR from:yesbank.in OR from:yes.bank.in OR from:rblbank.com OR from:aubank.in "
     "OR from:sc.com OR from:hsbc.co.in OR from:citibank.co.in OR from:americanexpress.com "

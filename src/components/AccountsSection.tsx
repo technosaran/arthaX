@@ -8,10 +8,6 @@ import {
   X,
   PieChart as PieChartIcon,
   ArrowRightLeft,
-  Search,
-  Trash2,
-  Wallet,
-  ChevronLeft,
   AlertCircle,
   AlertTriangle,
   Landmark,
@@ -33,14 +29,12 @@ import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
-import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton, CardSkeleton } from "@/components/ui/Skeleton";
+import { Skeleton } from "@/components/ui/Skeleton";
 
 interface Account {
   id: string;
@@ -89,18 +83,11 @@ export default function AccountsSection() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<"holdings" | "history">("holdings");
 
-  // History and Activity State (Account Section Data Only)
+  // Linked transfer state (used for account deletion impact check)
   const [activityHistory, setActivityHistory] = useState<AccountActivity[]>(initialHistory);
-  const [historyLoading, setHistoryLoading] = useState<boolean>(initialHistory.length === 0);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
-  const [historyTypeFilter, setHistoryTypeFilter] = useState<"all" | "inflow" | "outflow">("all");
-  const [historySearch, setHistorySearch] = useState("");
-  const [visibleCount, setVisibleCount] = useState(25);
-  const [deletingTransferId, setDeletingTransferId] = useState<string | null>(null);
   const [deleteConfirmState, setDeleteConfirmState] = useState<{
     account: Account;
     linkedTransfersCount: number;
@@ -158,7 +145,6 @@ export default function AccountsSection() {
       const cachedHistory = getFromLocalCache<AccountActivity[]>(redisTransfersKey);
       if (cachedHistory && Array.isArray(cachedHistory)) {
         setActivityHistory(cachedHistory);
-        setHistoryLoading(false);
       }
     }
 
@@ -280,7 +266,6 @@ export default function AccountsSection() {
       setErrorMsg("Failed to synchronize accounts.");
     } finally {
       setLoading(false);
-      setHistoryLoading(false);
       inFlightRef.current = false;
       if (pendingRefetchRef.current) {
         pendingRefetchRef.current = false;
@@ -329,108 +314,6 @@ export default function AccountsSection() {
       }
     };
   }, [fetchAccounts]);
-
-  const handleDeleteTransfer = async (transferId: string) => {
-    if (!user || deletingTransferId) return;
-
-    setDeletingTransferId(transferId);
-    try {
-      const supabase = createClient();
-      const { data: res, error } = await supabase.rpc("fn_delete_transfer_atomic", {
-        p_user_id: user.id,
-        p_transfer_id: transferId,
-      });
-
-      if (error) {
-        showToast("Rollback Failed", error.message || "Failed to reverse transfer.", "error");
-      } else {
-        showToast(
-          "Transfer Reversed",
-          `Restored balances for ${res?.from_account || "source"} and ${res?.to_account || "destination"}.`,
-          "success"
-        );
-        if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-        await fetchAccounts(true);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to reverse transfer.";
-      showToast("Rollback Failed", msg, "error");
-    } finally {
-      setDeletingTransferId(null);
-    }
-  };
-
-  const formatHistoryDate = (raw: string) => {
-    try {
-      const d = new Date(raw);
-      if (isNaN(d.getTime())) return raw;
-      return d.toLocaleDateString("en-IN", {
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      });
-    } catch {
-      return raw;
-    }
-  };
-
-  const filteredHistory = useMemo(() => {
-    return activityHistory.filter((item) => {
-      // 1. Account filter
-      if (selectedAccountId) {
-        const matchesAccount =
-          item.fromAccountId === selectedAccountId ||
-          item.toAccountId === selectedAccountId;
-        if (!matchesAccount) return false;
-
-        // Inflow / Outflow filter for selected account
-        if (historyTypeFilter === "inflow" && item.toAccountId !== selectedAccountId) return false;
-        if (historyTypeFilter === "outflow" && item.fromAccountId !== selectedAccountId) return false;
-      }
-
-      // 2. Search query
-      if (historySearch.trim()) {
-        const q = historySearch.toLowerCase();
-        const matches =
-          item.title.toLowerCase().includes(q) ||
-          (item.notes && item.notes.toLowerCase().includes(q)) ||
-          (item.category && item.category.toLowerCase().includes(q)) ||
-          item.fromAccountName.toLowerCase().includes(q) ||
-          item.toAccountName.toLowerCase().includes(q) ||
-          String(item.amount).includes(q);
-        if (!matches) return false;
-      }
-
-      return true;
-    });
-  }, [activityHistory, selectedAccountId, historyTypeFilter, historySearch]);
-
-  const historyStats = useMemo(() => {
-    let totalVolume = 0;
-    let accountInflow = 0;
-    let accountOutflow = 0;
-
-    for (const item of filteredHistory) {
-      totalVolume += item.amount;
-      if (selectedAccountId) {
-        if (item.toAccountId === selectedAccountId) {
-          accountInflow += item.amount;
-        } else if (item.fromAccountId === selectedAccountId) {
-          accountOutflow += item.amount;
-        }
-      }
-    }
-
-    return {
-      totalVolume,
-      accountInflow,
-      accountOutflow,
-      netFlow: accountInflow - accountOutflow,
-      totalCount: filteredHistory.length,
-    };
-  }, [filteredHistory, selectedAccountId]);
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -986,29 +869,8 @@ export default function AccountsSection() {
         </div>
       </div>
 
-      {/* VIEW SELECTOR SEGMENTED CONTROL ON TOP OF ACCOUNTS CARDS */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
-        <SegmentedControl
-          value={viewMode}
-          onChange={(val) => setViewMode(val)}
-          options={[
-            {
-              value: "holdings",
-              label: `Cards & Holdings (${accounts.length})`,
-              icon: <Wallet size={13} />,
-            },
-            {
-              value: "history",
-              label: `Account Transfers (${filteredHistory.length})`,
-              icon: <ArrowRightLeft size={13} />,
-            },
-          ]}
-        />
-      </div>
-
       {/* HOLDINGS & ACCOUNTS GRID VIEW */}
-      {viewMode === "holdings" && (
-        <div className="space-y-4 animate-in fade-in duration-200">
+      <div className="space-y-4 animate-in fade-in duration-200">
           {loading ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               <Skeleton className="h-48 rounded-2xl" />
@@ -1053,319 +915,6 @@ export default function AccountsSection() {
             </div>
           )}
         </div>
-      )}
-
-      {/* ACCOUNT HISTORY & TRANSFERS SECTION (Account Section data only) */}
-      {viewMode === "history" && (
-        <div className="space-y-4 animate-in fade-in duration-200">
-          <div className="flex items-center justify-between pb-1">
-            <button
-              type="button"
-              onClick={() => setViewMode("holdings")}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-400 hover:underline cursor-pointer"
-            >
-              <ChevronLeft size={14} />
-              <span>Back to Accounts</span>
-            </button>
-            <span className="text-xs text-[var(--app-muted)] font-mono">
-              Account Transfer History
-            </span>
-          </div>
-
-          {/* Controls Bar: Filter Pills + Account Filter + Search */}
-          <div
-            className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-xs"
-          >
-            {/* Filter Pills */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0">
-              {selectedAccountId ? (
-                [
-                  { id: "all", label: "All Transfers" },
-                  { id: "inflow", label: "Inflow (Received)" },
-                  { id: "outflow", label: "Outflow (Sent)" },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setHistoryTypeFilter(tab.id as "all" | "inflow" | "outflow")}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-all cursor-pointer whitespace-nowrap ${
-                      historyTypeFilter === tab.id
-                        ? "border-sky-500/50 bg-sky-500/10 text-sky-400 font-bold shadow-xs"
-                        : "border-transparent text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setHistoryTypeFilter("all")}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-500/50 bg-sky-500/10 text-sky-400 font-bold shadow-xs cursor-pointer"
-                >
-                  All Transfers ({activityHistory.length})
-                </button>
-              )}
-            </div>
-
-            {/* Right: Search & Account Selector */}
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                value={selectedAccountId || ""}
-                onChange={(e) => {
-                  setSelectedAccountId(e.target.value || null);
-                  setHistoryTypeFilter("all");
-                }}
-                className="px-3 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none transition-colors cursor-pointer font-medium"
-              >
-                <option value="">All Accounts ({accounts.length})</option>
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name} ({formatINR(a.balance)})
-                  </option>
-                ))}
-              </select>
-
-              <div className="relative">
-                <Search size={13} className="absolute left-2.5 top-2.5 text-[var(--app-muted)]" />
-                <input
-                  type="text"
-                  placeholder="Search transfers..."
-                  value={historySearch}
-                  onChange={(e) => setHistorySearch(e.target.value)}
-                  className="pl-8 pr-7 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none w-36 sm:w-48 font-medium"
-                />
-                {historySearch && (
-                  <button
-                    type="button"
-                    aria-label="Clear transfer search"
-                    onClick={() => setHistorySearch("")}
-                    className="absolute right-2 top-2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Metrics Strip */}
-          <div
-            className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
-          >
-            {selectedAccountId ? (
-              <div className="flex items-center gap-4 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--app-muted)] font-medium">Inflow:</span>
-                  <span className="text-emerald-400 font-bold">+{formatINR(historyStats.accountInflow)}</span>
-                </div>
-                <span className="opacity-20">•</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--app-muted)] font-medium">Outflow:</span>
-                  <span className="text-rose-400 font-bold">-{formatINR(historyStats.accountOutflow)}</span>
-                </div>
-                <span className="opacity-20">•</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--app-muted)] font-medium">Net Transfer:</span>
-                  <span
-                    className={`font-bold ${
-                      historyStats.netFlow >= 0 ? "text-emerald-400" : "text-rose-400"
-                    }`}
-                  >
-                    {historyStats.netFlow >= 0 ? "+" : ""}
-                    {formatINR(historyStats.netFlow)}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center gap-4 flex-wrap">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--app-muted)] font-medium">Total Transferred:</span>
-                  <span className="text-sky-400 font-bold">{formatINR(historyStats.totalVolume)}</span>
-                </div>
-                <span className="opacity-20">•</span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] uppercase text-[var(--app-muted)] font-medium">Flow:</span>
-                  <span className="text-emerald-400 font-bold">Internal Reconciled</span>
-                </div>
-              </div>
-            )}
-
-            <span className="text-[11px] text-[var(--app-muted)]">
-              {filteredHistory.length} {filteredHistory.length === 1 ? "entry" : "entries"}
-            </span>
-          </div>
-
-          {/* History Records Table / Cards */}
-          {historyLoading ? (
-            <CardSkeleton rows={6} />
-          ) : filteredHistory.length === 0 ? (
-            <EmptyState
-              icon={<ArrowRightLeft size={32} className="text-sky-400" />}
-              title="No Account Transfers Found"
-              description={
-                selectedAccountId || historySearch
-                  ? "No internal transfers match your current filter settings."
-                  : "Internal transfers between bank accounts, credit cards, and cash reserves will appear here."
-              }
-              action={
-                selectedAccountId || historySearch ? (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setSelectedAccountId(null);
-                      setHistoryTypeFilter("all");
-                      setHistorySearch("");
-                    }}
-                  >
-                    Clear All Filters
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    icon={<ArrowRightLeft size={14} />}
-                    onClick={() => {
-                      if (accounts.length < 2) {
-                        showToast("Need 2 Accounts", "Please create at least 2 accounts to transfer funds.", "info");
-                        return;
-                      }
-                      setTransferFromId(accounts[0]?.id || "");
-                      setTransferToId(accounts[1]?.id || "");
-                      setIsTransferModalOpen(true);
-                    }}
-                  >
-                    Transfer Funds
-                  </Button>
-                )
-              }
-            />
-          ) : (
-            <div
-              className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] overflow-hidden shadow-xs transition-colors"
-            >
-              {/* Desktop Table Header */}
-              <div
-                className="hidden md:grid grid-cols-12 gap-4 px-5 py-3 text-[11px] font-mono uppercase tracking-wider text-[var(--app-muted)] border-b border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] font-semibold select-none"
-              >
-                <div className="col-span-2">Date</div>
-                <div className="col-span-2">Type</div>
-                <div className="col-span-3">Description</div>
-                <div className="col-span-3">Account Flow</div>
-                <div className="col-span-2 text-right">Amount & Action</div>
-              </div>
-
-              {/* Rows */}
-              <div className="divide-y divide-[var(--app-border-subtle)]">
-                {filteredHistory.slice(0, visibleCount).map((item) => {
-                  let isTransferOutgoing = false;
-                  let isTransferIncoming = false;
-                  if (selectedAccountId) {
-                    if (item.fromAccountId === selectedAccountId) isTransferOutgoing = true;
-                    if (item.toAccountId === selectedAccountId) isTransferIncoming = true;
-                  }
-
-                  return (
-                    <div
-                      key={item.id}
-                      className="p-4 sm:px-5 sm:py-3.5 flex flex-col md:grid md:grid-cols-12 gap-2 md:gap-4 items-start md:items-center hover:bg-[var(--app-card-hover)] transition-colors"
-                    >
-                      {/* Date */}
-                      <div className="col-span-2 flex items-center gap-2">
-                        <span className="text-xs font-mono text-[var(--app-muted)]">
-                          {formatHistoryDate(item.date)}
-                        </span>
-                      </div>
-
-                      {/* Type Badge */}
-                      <div className="col-span-2">
-                        <Badge variant="info">Transfer</Badge>
-                      </div>
-
-                      {/* Description & Category */}
-                      <div className="col-span-3 min-w-0">
-                        <div className="text-xs font-semibold truncate capitalize text-[var(--app-fg)]" title={item.title}>
-                          {item.title}
-                        </div>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <span className="text-[10px] font-mono text-[var(--app-muted)] truncate">
-                            {item.category || "Internal Transfer"}
-                          </span>
-                          {item.notes && (
-                            <span className="text-[10px] text-[var(--app-muted)] opacity-70 truncate" title={item.notes}>
-                              • {item.notes}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Account Flow */}
-                      <div className="col-span-3 min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-medium">
-                          <span className="truncate text-[var(--app-muted)] font-mono text-[11px]" title={item.fromAccountName || ""}>
-                            {item.fromAccountName}
-                          </span>
-                          <span className="text-sky-400 flex-shrink-0">➔</span>
-                          <span className="truncate text-[var(--app-muted)] font-mono text-[11px]" title={item.toAccountName || ""}>
-                            {item.toAccountName}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Amount & Actions */}
-                      <div className="col-span-2 w-full md:w-auto flex items-center justify-between md:justify-end gap-3 self-end md:self-auto">
-                        <div
-                          className={`font-mono text-xs sm:text-sm font-bold tracking-tight tabular-nums whitespace-nowrap ${
-                            isTransferIncoming
-                              ? "text-emerald-400"
-                              : isTransferOutgoing
-                              ? "text-rose-400"
-                              : "text-sky-400"
-                          }`}
-                        >
-                          {isTransferIncoming
-                            ? `+${formatINR(item.amount)}`
-                            : isTransferOutgoing
-                            ? `-${formatINR(item.amount)}`
-                            : formatINR(item.amount)}
-                        </div>
-
-                        {/* Transfer Delete / Rollback Action */}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTransfer(item.id)}
-                          disabled={deletingTransferId === item.id}
-                          title="Reverse transfer and restore balances"
-                          className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:border-rose-500/30 transition-all cursor-pointer disabled:opacity-30"
-                        >
-                          {deletingTransferId === item.id ? (
-                            <Loader2 size={12} className="animate-spin text-rose-400" />
-                          ) : (
-                            <Trash2 size={12} />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {filteredHistory.length > visibleCount && (
-                <div className="p-3 text-center border-t border-[var(--app-border-subtle)]">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setVisibleCount((prev) => prev + 25)}
-                  >
-                    Load More ({filteredHistory.length - visibleCount} remaining)
-                  </Button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* POPUP MODAL: Add New Account */}
       <Modal

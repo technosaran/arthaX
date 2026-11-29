@@ -12,7 +12,7 @@ export function getBaseUrl(): string {
 
 export const siteConfig = {
   name: "arthaX",
-  title: "arthaX — Sovereign Wealth & Portfolio Intelligence Platform",
+  title: "arthaX | Sovereign Wealth & Portfolio Intelligence Platform",
   titleTemplate: "%s | arthaX",
   description:
     "Institutional-grade personal wealth intelligence, multi-asset portfolio tracking (Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold & Silver Bullion, F&O), Zerodha Kite auto-sync, dynamic budgets, and family office ledger.",

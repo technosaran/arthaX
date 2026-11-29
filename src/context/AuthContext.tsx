@@ -280,20 +280,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const updateProfileLocally = useCallback((updates: Partial<UserProfile>) => {
-    setProfile((prev) => {
-      const merged = {
-        name: updates.name !== undefined ? updates.name : (prev?.name || "User"),
-        theme: updates.theme !== undefined ? updates.theme : (prev?.theme || "dark"),
-      };
-      try {
-        if (user?.id) {
-          window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(merged));
-        }
-      } catch {}
-      return merged;
-    });
-  }, []);
+  const updateProfileLocally = useCallback(
+    (updates: Partial<UserProfile>) => {
+      setProfile((prev) => {
+        const merged: UserProfile = {
+          ...(prev || {}),
+          name: updates.name !== undefined ? updates.name : (prev?.name || "User"),
+          theme: updates.theme !== undefined ? updates.theme : (prev?.theme || "dark"),
+          ...(updates.telegram_chat_id !== undefined ? { telegram_chat_id: updates.telegram_chat_id } : {}),
+          ...(updates.telegram_username !== undefined ? { telegram_username: updates.telegram_username } : {}),
+          ...(updates.telegram_link_token !== undefined ? { telegram_link_token: updates.telegram_link_token } : {}),
+        };
+        try {
+          if (user?.id) {
+            window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(merged));
+          }
+        } catch {}
+        return merged;
+      });
+    },
+    [user?.id]
+  );
 
   return (
     <AuthContext.Provider

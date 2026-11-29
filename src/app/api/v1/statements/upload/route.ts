@@ -5,8 +5,9 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { logger } from "@/utils/logger";
 import { reconcileInternalTransfers } from "@/utils/transfers";
+import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
-import { fetchUserPasswordCandidates } from "@/utils/gmail";
+import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonServiceUrl } from "@/utils/pythonService";
 import crypto from "crypto";
 
@@ -153,30 +154,56 @@ export const POST = createApiRoute({
       if (!targetAccountId) {
         const { data: accounts } = await supabaseAdmin
           .from("accounts")
-          .select("id, name, type")
+          .select("id, name, type, last_four")
           .eq("user_id", userId!);
 
-        const matchedAccount = (accounts || []).find((a) =>
-          a.name.toLowerCase().includes(parseResult.bank_name.toLowerCase())
-        );
+        const bankNorm = normalizeBankName(parseResult.bank_name || "BANK");
+        const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
+        const extractedDigits = metadata.account_number_masked?.replace(/\D/g, "") || "";
+        const lastFour = extractedDigits.length >= 3 ? extractedDigits.slice(-4) : null;
+
+        const matchedByLastFour = lastFour
+          ? (accounts || []).find(
+              (a) =>
+                a.last_four === lastFour &&
+                (a.name.toLowerCase().includes(bankNorm.key) || a.name.toLowerCase().includes(bankSpaceKey))
+            )
+          : undefined;
+
+        const matchedAccount =
+          matchedByLastFour ||
+          (accounts || []).find((a) => {
+            if (lastFour && a.last_four && a.last_four !== lastFour) return false;
+            const lowerName = a.name.toLowerCase();
+            return (
+              lowerName.includes(bankNorm.key) ||
+              lowerName.includes(bankSpaceKey) ||
+              lowerName.includes(parseResult.bank_name.toLowerCase())
+            );
+          });
 
         if (matchedAccount) {
           targetAccountId = matchedAccount.id;
         } else {
-          // Create an account for this bank
-          const extractedDigits = metadata.account_number_masked?.replace(/\D/g, "") || "";
-          const { data: newAcc } = await supabaseAdmin
+          const rawAccType = String(metadata.account_type || "").toUpperCase();
+          const isCard = rawAccType === "CREDIT_CARD" || String(parseResult.bank_name || "").toLowerCase().includes("card");
+          const { data: newAcc, error: createAccErr } = await supabaseAdmin
             .from("accounts")
             .insert({
               user_id: userId!,
-              name: `${parseResult.bank_name.toUpperCase()} Account`,
-              type: "Savings Account",
-              balance: Number(metadata.closing_balance),
-              last_four: extractedDigits.length >= 4 ? extractedDigits.slice(-4) : null,
+              name: bankNorm.displayName,
+              type: isCard ? "Credit Card" : "Savings Account",
+              classification: isCard ? "liability" : "asset",
+              balance: Number(metadata.closing_balance || 0),
+              last_four: lastFour,
             })
             .select("id")
             .single();
-          targetAccountId = newAcc?.id;
+          if (createAccErr || !newAcc?.id) {
+            logger.error("Failed to create bank account during statement upload", "StatementUpload", createAccErr);
+            return apiError("Failed to create account card for parsed statement.", "INTERNAL_ERROR", 500, undefined, req);
+          }
+          targetAccountId = newAcc.id;
         }
       }
 
@@ -206,7 +233,7 @@ export const POST = createApiRoute({
 
       if (stmtError) {
         logger.error("Database statement record insert failed", "StatementUpload", stmtError);
-        return apiError(`Failed to record statement in database: ${stmtError.message}`, "INTERNAL_ERROR", 500, undefined, req);
+        return apiError("Failed to record statement in database.", "INTERNAL_ERROR", 500, undefined, req);
       }
 
       // 5. Insert transactions into canonical_transactions with deduplication
@@ -288,54 +315,25 @@ export const POST = createApiRoute({
         importedCount = insertedList.length;
         duplicateCount = rowsToInsert.length - importedCount;
 
-        // Synchronize ONLY newly inserted, non-transfer canonical records via bulk upserts
-        const expenseRowsToUpsert: Array<Record<string, unknown>> = [];
-        const incomeRowsToUpsert: Array<Record<string, unknown>> = [];
+        // Synchronize non-transfer canonical records (including previously imported ones
+        // whose income/expense sync may have been skipped) into ledger tables
+        const syncResult = await syncCanonicalRowsToLedger({
+          supabaseAdmin,
+          userId: userId!,
+          accountId: targetAccountId,
+          canonicalRows: rowsToInsert,
+          dedupToCanonicalIdMap: newCanonicalMap,
+          notePrefix: "Statement import",
+          defaultExpenseCategory: "Food & Dining",
+        });
 
-        for (const row of rowsToInsert) {
-          if (row.is_transfer) continue;
-          const canonicalId = newCanonicalMap.get(row.dedup_hash);
-          if (!canonicalId) continue;
-
-          if (row.direction === "DEBIT") {
-            expenseRowsToUpsert.push({
-              user_id: userId!,
-              account_id: targetAccountId,
-              amount: row.amount,
-              category: row.category || "Food & Dining",
-              expense_date: row.transaction_date,
-              title: row.merchant_name || row.normalized_narration,
-              notes: `Statement import: ${row.original_narration}`,
-              tags: ["statement_import", "verified"],
-              canonical_transaction_id: canonicalId,
-            });
-          } else if (row.direction === "CREDIT") {
-            incomeRowsToUpsert.push({
-              user_id: userId!,
-              account_id: targetAccountId,
-              amount: row.amount,
-              category: row.category === "Salary" ? "Salary" : "Other Income",
-              received_date: row.transaction_date,
-              title: row.counterparty_name || row.normalized_narration,
-              notes: `Statement import: ${row.original_narration}`,
-              tags: ["statement_import", "verified"],
-              canonical_transaction_id: canonicalId,
-            });
-          }
+        if (syncResult.errors.length > 0) {
+          logger.error("Failed to sync uploaded statement into income/expenses", "StatementUpload", undefined, {
+            userId,
+            statementId: stmtRecord.id,
+            errors: syncResult.errors,
+          });
         }
-
-        await Promise.all([
-          expenseRowsToUpsert.length > 0
-            ? supabaseAdmin
-                .from("expenses")
-                .upsert(expenseRowsToUpsert, { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true })
-            : null,
-          incomeRowsToUpsert.length > 0
-            ? supabaseAdmin
-                .from("income")
-                .upsert(incomeRowsToUpsert, { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true })
-            : null,
-        ]);
       }
 
       // 6. Update target account balance ONLY if this statement is the latest verified statement

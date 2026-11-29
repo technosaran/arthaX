@@ -80,4 +80,13 @@ describe("Crypto Navigation & Section Integration", () => {
     expect(cryptoSectionContent).not.toContain('setActiveView("markets")');
     expect(cryptoSectionContent).not.toContain("Binance 24h Ticker Board");
   });
+
+  it("ensures Swap Converter tab and view are completely removed from CryptoSection", () => {
+    const cryptoSectionPath = path.resolve(process.cwd(), "src/components/CryptoSection.tsx");
+    const cryptoSectionContent = fs.readFileSync(cryptoSectionPath, "utf-8");
+
+    expect(cryptoSectionContent).not.toContain("Swap Converter");
+    expect(cryptoSectionContent).not.toContain('setActiveView("swap")');
+    expect(cryptoSectionContent).not.toContain("Instant Binance Swap Estimator");
+  });
 });

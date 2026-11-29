@@ -65,6 +65,7 @@ class StatementParserRegistry:
         fn_lower = filename.lower()
         is_pdf = fn_lower.endswith(".pdf") or content.startswith(b"%PDF")
         best_candidate: Optional[StatementParseResult] = None
+        diagnostic_failure: Optional[StatementParseResult] = None
 
         def _get_failure_adapter(hint: Optional[str]) -> BaseBankAdapter:
             if hint:
@@ -103,10 +104,15 @@ class StatementParserRegistry:
             return res
 
         def _update_best_candidate(cand: Optional[StatementParseResult]):
-            nonlocal best_candidate
+            nonlocal best_candidate, diagnostic_failure
             if cand and cand.transactions:
                 if best_candidate is None or len(cand.transactions) > len(best_candidate.transactions):
                     best_candidate = cand
+            elif cand and cand.errors and diagnostic_failure is None:
+                for err in cand.errors:
+                    if err in ("SCANNED_PDF_OCR_FAILED", "EMPTY_DOCUMENT_TEXT", "NON_FINANCIAL_DOCUMENT"):
+                        diagnostic_failure = cand
+                        break
 
         # 1. If PDF, check if we can inspect decrypted text for high-confidence bank identification
         fn_lower = filename.lower()
@@ -202,6 +208,9 @@ class StatementParserRegistry:
             if not best_candidate.errors and best_candidate.validation and best_candidate.validation.errors:
                 best_candidate.errors = list(best_candidate.validation.errors)
             return _enrich_result(best_candidate)
+
+        if diagnostic_failure is not None:
+            return _enrich_result(diagnostic_failure)
 
         # Standard failure response for unsupported or unparseable format
         err_msg = f"Unsupported or unparseable bank statement format for '{filename}'."

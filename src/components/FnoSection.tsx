@@ -426,8 +426,8 @@ export default function FnoSection() {
             )
           }
           subtitle="Delta Directional & Theta Decay"
-          icon={<Gauge className="text-violet-400" size={18} />}
-          iconColor="violet"
+          icon={<Gauge className="text-amber-400" size={18} />}
+          iconColor="amber"
         />
       </div>
 

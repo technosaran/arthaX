@@ -408,72 +408,108 @@ export async function syncCanonicalTransactionToLedger(
     // Application fallback for test or un-migrated setups
     if (input.isTransfer) {
       // Destination account already verified above
+      if (input.canonicalTxId) {
+        const { data: existingTrans } = await supabaseAdmin
+          .from("transfers")
+          .select("id")
+          .eq("user_id", input.userId)
+          .eq("canonical_transfer_id", input.canonicalTxId)
+          .maybeSingle();
+        if (existingTrans) {
+          return { success: true, type: "transfer", ledgerId: existingTrans.id, isNew: false };
+        }
+      }
+
       const { data: transRec, error: transErr } = await supabaseAdmin
         .from("transfers")
-        .upsert(
-          {
-            user_id: input.userId,
-            from_account_id: input.accountId,
-            to_account_id: input.transferToAccountId,
-            amount: validAmount,
-            currency: "INR",
-            transfer_date: input.transactionDate,
-            notes: input.originalNarration || input.title,
-            canonical_transfer_id: input.canonicalTxId || null,
-          },
-          { onConflict: "user_id,canonical_transfer_id", ignoreDuplicates: true }
-        )
+        .insert({
+          user_id: input.userId,
+          from_account_id: input.accountId,
+          to_account_id: input.transferToAccountId,
+          amount: validAmount,
+          currency: "INR",
+          transfer_date: input.transactionDate,
+          notes: input.originalNarration || input.title,
+          canonical_transfer_id: input.canonicalTxId || null,
+        })
         .select("id")
         .maybeSingle();
 
-      if (transErr) return { success: false, error: transErr.message };
+      if (transErr) {
+        if (transErr.code === "23505") return { success: true, type: "transfer", isNew: false };
+        return { success: false, error: transErr.message };
+      }
       return { success: true, type: "transfer", ledgerId: transRec?.id, isNew: Boolean(transRec?.id) };
     }
 
     // ONLY non-transfer transactions can reach expense or income creation!
     if (input.direction === "DEBIT") {
+      if (input.canonicalTxId) {
+        const { data: existingExp } = await supabaseAdmin
+          .from("expenses")
+          .select("id")
+          .eq("user_id", input.userId)
+          .eq("canonical_transaction_id", input.canonicalTxId)
+          .maybeSingle();
+        if (existingExp) {
+          return { success: true, type: "expense", ledgerId: existingExp.id, isNew: false };
+        }
+      }
+
       const { data: expRec, error: expErr } = await supabaseAdmin
         .from("expenses")
-        .upsert(
-          {
-            user_id: input.userId,
-            account_id: input.accountId,
-            amount: validAmount,
-            category: input.category || "General",
-            expense_date: input.transactionDate,
-            title: input.title,
-            notes: input.originalNarration || input.title,
-            tags: ["statement_import", "verified"],
-            canonical_transaction_id: input.canonicalTxId || null,
-          },
-          { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true }
-        )
+        .insert({
+          user_id: input.userId,
+          account_id: input.accountId,
+          amount: validAmount,
+          category: input.category || "General",
+          expense_date: input.transactionDate,
+          title: input.title,
+          notes: input.originalNarration || input.title,
+          tags: ["statement_import", "verified"],
+          canonical_transaction_id: input.canonicalTxId || null,
+        })
         .select("id")
         .maybeSingle();
 
-      if (expErr) return { success: false, error: expErr.message };
+      if (expErr) {
+        if (expErr.code === "23505") return { success: true, type: "expense", isNew: false };
+        return { success: false, error: expErr.message };
+      }
       return { success: true, type: "expense", ledgerId: expRec?.id, isNew: Boolean(expRec?.id) };
     } else {
+      if (input.canonicalTxId) {
+        const { data: existingInc } = await supabaseAdmin
+          .from("income")
+          .select("id")
+          .eq("user_id", input.userId)
+          .eq("canonical_transaction_id", input.canonicalTxId)
+          .maybeSingle();
+        if (existingInc) {
+          return { success: true, type: "income", ledgerId: existingInc.id, isNew: false };
+        }
+      }
+
       const { data: incRec, error: incErr } = await supabaseAdmin
         .from("income")
-        .upsert(
-          {
-            user_id: input.userId,
-            account_id: input.accountId,
-            amount: validAmount,
-            category: input.category === "Salary" ? "Salary" : "Other Income",
-            received_date: input.transactionDate,
-            title: input.title,
-            notes: input.originalNarration || input.title,
-            tags: ["statement_import", "verified"],
-            canonical_transaction_id: input.canonicalTxId || null,
-          },
-          { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true }
-        )
+        .insert({
+          user_id: input.userId,
+          account_id: input.accountId,
+          amount: validAmount,
+          category: input.category === "Salary" ? "Salary" : "Other Income",
+          received_date: input.transactionDate,
+          title: input.title,
+          notes: input.originalNarration || input.title,
+          tags: ["statement_import", "verified"],
+          canonical_transaction_id: input.canonicalTxId || null,
+        })
         .select("id")
         .maybeSingle();
 
-      if (incErr) return { success: false, error: incErr.message };
+      if (incErr) {
+        if (incErr.code === "23505") return { success: true, type: "income", isNew: false };
+        return { success: false, error: incErr.message };
+      }
       return { success: true, type: "income", ledgerId: incRec?.id, isNew: Boolean(incRec?.id) };
     }
   } catch (err) {

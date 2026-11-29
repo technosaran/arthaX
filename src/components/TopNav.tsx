@@ -181,7 +181,7 @@ export default function TopNav({
         </div>
       </div>
 
-      {/* Center: Mobile Brand Emblem OR Desktop Command Search Pill */}
+      {/* Center: Mobile Brand Emblem */}
       <button
         type="button"
         className="md:hidden flex items-center gap-2 cursor-pointer transition-transform active:scale-95 fintech-focus rounded-xl shrink-0"
@@ -191,23 +191,6 @@ export default function TopNav({
       >
         <Logo size={24} showText={true} />
       </button>
-
-      {onOpenCommandPalette && (
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          className="hidden md:flex items-center justify-between gap-6 w-64 lg:w-80 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)] text-xs text-[var(--app-muted)] transition-all cursor-pointer fintech-focus shadow-2xs"
-          aria-label="Open quick navigation command palette"
-        >
-          <span className="flex items-center gap-2 truncate">
-            <Search size={13} className="text-[var(--app-accent)] shrink-0" />
-            <span className="truncate">Jump to module or action...</span>
-          </span>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono rounded-md border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] shrink-0">
-            ⌘K
-          </kbd>
-        </button>
-      )}
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -244,7 +227,7 @@ export default function TopNav({
           className="w-8 h-8 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus"
           title={`Theme: ${
             theme === "dark" ? "Dark Mode" : "Light Mode"
-          } — Click to switch`}
+          } (Click to switch)`}
           aria-label="Switch visual theme"
         >
           {theme === "dark" ? (
@@ -278,7 +261,7 @@ export default function TopNav({
           <button
             type="button"
             onClick={() => setIsProfileOpen((prev) => !prev)}
-            className="flex items-center gap-2 rounded-full md:rounded-xl md:pl-1.5 md:pr-2.5 md:py-1 border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer shadow-xs active:scale-95 relative fintech-focus"
+            className="flex items-center gap-2 rounded-xl p-1 md:pl-1.5 md:pr-2.5 md:py-1 border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer shadow-xs active:scale-95 relative fintech-focus"
             title={user?.email || displayName || "User Profile"}
             aria-label="Open profile menu"
             aria-expanded={isProfileOpen}
@@ -347,7 +330,7 @@ export default function TopNav({
                     {user?.email || "Personal Account"}
                   </div>
                   <div className="mt-1">
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider rounded-full border text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[9px] font-mono uppercase tracking-wider rounded-md border text-emerald-600 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10">
                       <ShieldCheck size={10} />
                       {isGoogleUser ? "Google Verified" : "Active Session"}
                     </span>

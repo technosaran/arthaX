@@ -425,9 +425,9 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanName.includes("parking")
   ) {
     return {
-      icon: <Car size={iconSize} className="text-purple-400" />,
-      bg: "rgba(168, 85, 247, 0.12)",
-      border: "rgba(168, 85, 247, 0.28)",
+      icon: <Car size={iconSize} className="text-sky-400" />,
+      bg: "rgba(14, 165, 233, 0.12)",
+      border: "rgba(14, 165, 233, 0.28)",
     };
   }
 

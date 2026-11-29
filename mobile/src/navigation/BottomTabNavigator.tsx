@@ -7,7 +7,7 @@ import {
   CreditCard,
   ReceiptText,
   TrendingUp,
-  Sparkles,
+  Compass,
   Settings,
 } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
@@ -87,7 +87,7 @@ export const BottomTabNavigator = () => {
           component={HubScreen}
           options={{
             tabBarLabel: 'Hub',
-            tabBarIcon: ({ color, size }) => <Sparkles size={size - 2} color={color} />,
+            tabBarIcon: ({ color, size }) => <Compass size={size - 2} color={color} />,
           }}
         />
         <Tab.Screen

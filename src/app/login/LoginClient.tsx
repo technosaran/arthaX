@@ -8,11 +8,13 @@ import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import Logo from "@/components/Logo";
+import { siteConfig } from "@/config/seo";
 import {
   Loader2,
   Mail,
   Lock,
   User,
+  UserPlus,
   AlertCircle,
   CheckCircle2,
   Eye,
@@ -22,7 +24,6 @@ import {
   TrendingUp,
   ArrowRight,
   KeyRound,
-  Sparkles,
   Check,
   X as XIcon,
   Circle,
@@ -295,7 +296,7 @@ export default function LoginClient() {
 
   return (
     <div
-      className="min-h-screen w-full flex items-center justify-center relative overflow-hidden p-4 sm:p-6 lg:p-10 select-none"
+      className="min-h-screen w-full flex items-center justify-center relative overflow-x-hidden px-4 pb-6 pt-16 sm:p-6 lg:p-10 select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Background ambient lighting effects */}
@@ -367,7 +368,7 @@ export default function LoginClient() {
               </Card>
 
               <Card className="flex items-start gap-3.5 p-3.5">
-                <div className="p-2 rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20 flex-shrink-0 mt-0.5">
+                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex-shrink-0 mt-0.5">
                   <TrendingUp size={18} />
                 </div>
                 <div>
@@ -605,7 +606,7 @@ export default function LoginClient() {
                   mode === "signin" ? (
                     <ArrowRight size={14} />
                   ) : mode === "signup" ? (
-                    <Sparkles size={14} />
+                    <UserPlus size={14} />
                   ) : (
                     <ArrowRight size={14} />
                   )
@@ -738,7 +739,7 @@ export default function LoginClient() {
                   Terms of Service
                 </Link>
                 <span>•</span>
-                <a href="mailto:support@arthax.app" className="hover:underline hover:text-emerald-400 transition-colors">
+                <a href={`mailto:${siteConfig.links.supportEmail}`} className="hover:underline hover:text-emerald-400 transition-colors">
                   Support
                 </a>
               </div>

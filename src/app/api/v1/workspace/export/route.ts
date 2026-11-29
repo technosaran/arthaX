@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
+import { logger } from "@/utils/logger";
 
 function sanitizeCsvField(val: unknown): string {
   if (val === null || val === undefined) return '""';
@@ -109,8 +110,10 @@ export const GET = createApiRoute({
       // JSON format
       return apiSuccess(exportBundle, undefined, 200, req);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Export failed";
-      return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Workspace export failed", "WorkspaceExportAPI", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return apiError("Failed to export workspace data.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
   },
 });

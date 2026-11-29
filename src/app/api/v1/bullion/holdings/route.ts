@@ -70,7 +70,8 @@ export const GET = createApiRoute({
     ]);
 
     if (holdingsRes.error) {
-      return apiError(holdingsRes.error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed to fetch bullion holdings", "BullionHoldingsAPI", { error: holdingsRes.error.message });
+      return apiError("Failed to fetch bullion holdings.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     return {

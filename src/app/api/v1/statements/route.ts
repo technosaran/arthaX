@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { parseIntParam } from "@/lib/backend/queryParams";
+import { logger } from "@/utils/logger";
 
 export const GET = createApiRoute({
   auth: "required",
@@ -18,7 +19,8 @@ export const GET = createApiRoute({
       .limit(limit);
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to list bank statements", "StatementsAPI", { error: error.message });
+      return apiError("Failed to load bank statements.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     return apiSuccess(

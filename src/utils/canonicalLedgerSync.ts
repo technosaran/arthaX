@@ -1,0 +1,220 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+export interface CanonicalLedgerRowInput {
+  amount: number;
+  category?: string | null;
+  transaction_date: string;
+  direction: "DEBIT" | "CREDIT" | string;
+  original_narration?: string | null;
+  normalized_narration?: string | null;
+  counterparty_name?: string | null;
+  merchant_name?: string | null;
+  is_transfer?: boolean;
+  dedup_hash: string;
+}
+
+export interface SyncCanonicalLedgerParams {
+  supabaseAdmin: SupabaseClient;
+  userId: string;
+  accountId: string | null;
+  canonicalRows: CanonicalLedgerRowInput[];
+  dedupToCanonicalIdMap: Map<string, string>;
+  notePrefix?: string;
+  defaultExpenseCategory?: string;
+}
+
+export interface SyncCanonicalLedgerResult {
+  resolvedCanonicalCount: number;
+  insertedExpenses: number;
+  insertedIncome: number;
+  errors: string[];
+}
+
+const CHUNK_SIZE = 200;
+
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function insertWithDuplicateFallback(
+  supabaseAdmin: SupabaseClient,
+  table: "expenses" | "income",
+  rows: Array<Record<string, unknown>>,
+  errors: string[]
+): Promise<number> {
+  if (rows.length === 0) return 0;
+
+  let insertedCount = 0;
+  for (const batch of chunkArray(rows, CHUNK_SIZE)) {
+    const { error } = await supabaseAdmin.from(table).insert(batch);
+    if (!error) {
+      insertedCount += batch.length;
+      continue;
+    }
+
+    if (error.code === "23505") {
+      // Partial-unique race: fall back row-by-row so non-conflicting rows still land
+      for (const row of batch) {
+        const { error: singleErr } = await supabaseAdmin.from(table).insert(row);
+        if (!singleErr) {
+          insertedCount += 1;
+        } else if (singleErr.code !== "23505") {
+          errors.push(`${table} insert failed: ${singleErr.message}`);
+        }
+      }
+    } else {
+      errors.push(`${table} insert failed: ${error.message}`);
+    }
+  }
+
+  return insertedCount;
+}
+
+/**
+ * Synchronizes non-transfer canonical statement transactions into `expenses` and `income`.
+ *
+ * Uses explicit `canonical_transaction_id` existence checks + `.insert()` instead of
+ * `.upsert(..., { onConflict: "user_id,canonical_transaction_id" })` because the DB enforces
+ * partial unique indexes (`WHERE canonical_transaction_id IS NOT NULL`) which PostgREST's
+ * ON CONFLICT clause cannot infer (PostgreSQL 42P10). Also resolves IDs for already-existing
+ * `canonical_transactions` via `dedup_hash` so previously interrupted/failed syncs self-heal.
+ */
+export async function syncCanonicalRowsToLedger({
+  supabaseAdmin,
+  userId,
+  accountId,
+  canonicalRows,
+  dedupToCanonicalIdMap,
+  notePrefix = "Bank statement import",
+  defaultExpenseCategory = "Other & Contingency",
+}: SyncCanonicalLedgerParams): Promise<SyncCanonicalLedgerResult> {
+  const errors: string[] = [];
+  const resolvedMap = new Map<string, string>(dedupToCanonicalIdMap);
+
+  const nonTransferRows = canonicalRows.filter((row) => !row.is_transfer);
+  if (nonTransferRows.length === 0) {
+    return { resolvedCanonicalCount: 0, insertedExpenses: 0, insertedIncome: 0, errors };
+  }
+
+  // Backfill canonical IDs for any rows that already existed in canonical_transactions
+  const missingHashes = nonTransferRows
+    .map((r) => r.dedup_hash)
+    .filter((hash) => Boolean(hash) && !resolvedMap.has(hash));
+
+  if (missingHashes.length > 0) {
+    for (const hashBatch of chunkArray(Array.from(new Set(missingHashes)), CHUNK_SIZE)) {
+      const { data: existingCanonical, error: lookupErr } = await supabaseAdmin
+        .from("canonical_transactions")
+        .select("id, dedup_hash")
+        .eq("user_id", userId)
+        .in("dedup_hash", hashBatch);
+
+      if (lookupErr) {
+        errors.push(`canonical lookup failed: ${lookupErr.message}`);
+        continue;
+      }
+
+      for (const rec of (existingCanonical || []) as Array<{ id: string; dedup_hash: string }>) {
+        if (rec.id && rec.dedup_hash) {
+          resolvedMap.set(rec.dedup_hash, rec.id);
+        }
+      }
+    }
+  }
+
+  const candidateExpenseRows: Array<Record<string, unknown>> = [];
+  const candidateIncomeRows: Array<Record<string, unknown>> = [];
+  const expenseCanonicalIds: string[] = [];
+  const incomeCanonicalIds: string[] = [];
+
+  for (const row of nonTransferRows) {
+    const canonicalId = resolvedMap.get(row.dedup_hash);
+    if (!canonicalId) continue;
+
+    const dir = String(row.direction || "").toUpperCase();
+    if (dir === "DEBIT") {
+      expenseCanonicalIds.push(canonicalId);
+      candidateExpenseRows.push({
+        user_id: userId,
+        account_id: accountId,
+        amount: row.amount,
+        category: row.category || defaultExpenseCategory,
+        expense_date: row.transaction_date,
+        title: row.merchant_name || row.normalized_narration || "Bank Debit",
+        notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,
+        tags: ["statement_import", "verified"],
+        canonical_transaction_id: canonicalId,
+      });
+    } else if (dir === "CREDIT") {
+      incomeCanonicalIds.push(canonicalId);
+      candidateIncomeRows.push({
+        user_id: userId,
+        account_id: accountId,
+        amount: row.amount,
+        category: row.category === "Salary" ? "Salary" : "Other Income",
+        received_date: row.transaction_date,
+        title: row.counterparty_name || row.normalized_narration || "Bank Credit",
+        notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,
+        tags: ["statement_import", "verified"],
+        canonical_transaction_id: canonicalId,
+      });
+    }
+  }
+
+  const existingExpenseIds = new Set<string>();
+  for (const idBatch of chunkArray(Array.from(new Set(expenseCanonicalIds)), CHUNK_SIZE)) {
+    const { data, error } = await supabaseAdmin
+      .from("expenses")
+      .select("canonical_transaction_id")
+      .eq("user_id", userId)
+      .in("canonical_transaction_id", idBatch);
+
+    if (error) {
+      errors.push(`expenses lookup failed: ${error.message}`);
+    } else {
+      for (const r of (data || []) as Array<{ canonical_transaction_id: string | null }>) {
+        if (r.canonical_transaction_id) existingExpenseIds.add(r.canonical_transaction_id);
+      }
+    }
+  }
+
+  const existingIncomeIds = new Set<string>();
+  for (const idBatch of chunkArray(Array.from(new Set(incomeCanonicalIds)), CHUNK_SIZE)) {
+    const { data, error } = await supabaseAdmin
+      .from("income")
+      .select("canonical_transaction_id")
+      .eq("user_id", userId)
+      .in("canonical_transaction_id", idBatch);
+
+    if (error) {
+      errors.push(`income lookup failed: ${error.message}`);
+    } else {
+      for (const r of (data || []) as Array<{ canonical_transaction_id: string | null }>) {
+        if (r.canonical_transaction_id) existingIncomeIds.add(r.canonical_transaction_id);
+      }
+    }
+  }
+
+  const missingExpenses = candidateExpenseRows.filter(
+    (r) => !existingExpenseIds.has(String(r.canonical_transaction_id))
+  );
+  const missingIncome = candidateIncomeRows.filter(
+    (r) => !existingIncomeIds.has(String(r.canonical_transaction_id))
+  );
+
+  const [insertedExpenses, insertedIncome] = await Promise.all([
+    insertWithDuplicateFallback(supabaseAdmin, "expenses", missingExpenses, errors),
+    insertWithDuplicateFallback(supabaseAdmin, "income", missingIncome, errors),
+  ]);
+
+  return {
+    resolvedCanonicalCount: expenseCanonicalIds.length + incomeCanonicalIds.length,
+    insertedExpenses,
+    insertedIncome,
+    errors,
+  };
+}

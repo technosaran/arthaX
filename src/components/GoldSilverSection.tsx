@@ -564,7 +564,7 @@ export default function GoldSilverSection() {
               size="sm"
               icon={<Plus size={15} />}
               onClick={() => openAddModal("GOLD")}
-              className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-semibold shadow-md shadow-amber-500/20"
+              className="bg-amber-600 hover:bg-amber-700 text-white font-semibold shadow-sm"
             >
               Add Metal Asset
             </Button>
@@ -818,7 +818,7 @@ export default function GoldSilverSection() {
                           <div className="flex items-center gap-2 font-semibold text-[var(--app-fg)]">
                             {isBank && <Lock size={15} className="text-sky-400" />}
                             {isHome && <Home size={15} className="text-emerald-400" />}
-                            {isVault && <Cloud size={15} className="text-violet-400" />}
+                            {isVault && <Cloud size={15} className="text-amber-400" />}
                             {!isBank && !isHome && !isVault && <Building size={15} className="text-amber-400" />}
                             <span>{location}</span>
                             <span className="text-xs text-[var(--app-muted)] font-normal">
@@ -840,7 +840,7 @@ export default function GoldSilverSection() {
                         <div className="w-full h-2 rounded-full bg-[var(--app-track-bg)] overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all duration-500 ${
-                              isBank ? "bg-sky-400" : isHome ? "bg-emerald-400" : "bg-violet-400"
+                              isBank ? "bg-sky-400" : isHome ? "bg-emerald-400" : "bg-amber-400"
                             }`}
                             style={{ width: `${data.percent}%` }}
                           />

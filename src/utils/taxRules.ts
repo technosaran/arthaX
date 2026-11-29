@@ -354,7 +354,7 @@ export function resolveTaxYearPreset(
       financialYear: `${fyStart}-${ayStart}`,
       label: `Tax Year ${fyShort} (AY ${ayShort})`,
       shortLabel: `FY ${String(fyStart).slice(-2)}–${String(ayStart).slice(-2)}`,
-      rulesVersion: `${template.rulesVersion} (Auto-carried forward — editable)`,
+      rulesVersion: `${template.rulesVersion} (Auto-carried forward, editable)`,
       statuteReference: template.statuteReference,
       effectiveFrom: `${fyStart}-04-01`,
       isProjected: true,

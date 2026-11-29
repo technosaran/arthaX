@@ -1231,7 +1231,7 @@ export default function StocksSection() {
                             {formatINR(totalAmount)}
                           </td>
                           <td className="py-3 px-4 text-[var(--app-muted)] max-w-xs truncate">
-                            {txn.notes || "—"}
+                            {txn.notes || "-"}
                           </td>
                         </tr>
                       );

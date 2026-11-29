@@ -4,9 +4,20 @@ import { encryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
+import { rateLimit } from "@/utils/rateLimit";
 
 export async function GET(req: NextRequest) {
   const baseOrigin = getTrustedOrigin(req);
+  const clientIp =
+    req.headers.get("x-real-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "anonymous";
+  const rl = await rateLimit(`gmail_oauth_cb:${clientIp}`, 30, 60);
+  if (!rl.success) {
+    return NextResponse.redirect(
+      `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Too many OAuth callback requests. Please wait a minute.")}`
+    );
+  }
   const { searchParams } = new URL(req.url);
 
   const code = searchParams.get("code");

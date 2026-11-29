@@ -122,7 +122,7 @@ export function startHttpServer(portOverride?: number) {
       } catch (err: any) {
         process.stderr.write(`[arthaX MCP HTTP] SSE connection error: ${err.message}\n`);
         if (!res.headersSent) {
-          sendJsonResponse(res, 500, { error: "Failed to establish SSE transport", details: err.message });
+          sendJsonResponse(res, 500, { error: "Failed to establish SSE transport" });
         }
       }
       return;

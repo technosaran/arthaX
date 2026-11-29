@@ -178,3 +178,108 @@ def test_generic_csv_adapter_and_registry():
     assert result.metadata.opening_balance == Decimal("10000.00")
     assert result.metadata.closing_balance == Decimal("10000.00")
     assert result.validation.is_valid is True
+
+
+# ---------------------------------------------------------------------------
+# 6. Indian Bank PDF Adapter Tests (Masked Account, Newest-First, Month-Name Dates)
+# ---------------------------------------------------------------------------
+def test_indian_bank_pdf_parsing_masked_account_and_multiline_dates():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "INDIAN BANK e-Statement",
+        "Branch: Chennai Main   IFSC: IDIB000C001",
+        "Account No: XXXXXXXX5678",
+        "Opening Balance: 10,000.00   Closing Balance: 14,500.00",
+        "12 Nov 2026 TRANSFER TO UPI/DR/ZOMATO - 500.00 - 14,500.00",
+        "10 Nov 2026 BY NEFT CR SALARY - - 5,000.00 15,000.00",
+        "Terms and Conditions apply. Refer Schedule of Charges on indianbank.in",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=10)
+        y += 18
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    adapter = IndianBankAdapter()
+    assert adapter.can_parse(pdf_bytes, "Statement_Nov2026.pdf") is True
+
+    result = adapter.parse(pdf_bytes, "Statement_Nov2026.pdf")
+    assert result.success is True
+    assert result.metadata.bank_name == "INDIAN_BANK"
+    assert result.metadata.account_number_masked == "******5678"
+    assert result.metadata.ifsc_code == "IDIB000C001"
+    assert len(result.transactions) == 2
+    assert result.transactions[0].direction == "CREDIT"
+    assert result.transactions[0].amount == Decimal("5000.00")
+    assert result.transactions[1].direction == "DEBIT"
+    assert result.transactions[1].amount == Decimal("500.00")
+    assert result.validation.is_valid is True
+
+
+def test_indian_bank_pdf_bordered_table_and_masked_3digit_account():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=620, height=400)
+    page.insert_text((40, 40), "INDIAN BANK - Statement for Account XXXXXXX333", fontsize=11)
+    page.insert_text((40, 58), "IFSC: IDIB000A001   Opening Balance: 10,000.00   Closing Balance: 11,250.00", fontsize=9)
+
+    # Draw bordered table grid: Sl | Date | Particulars | Withdrawal | Deposit | Balance
+    col_x = [30, 65, 145, 345, 430, 515, 595]
+    row_y = [80, 102, 132, 162]
+    for y in row_y:
+        page.draw_line((col_x[0], y), (col_x[-1], y))
+    for x in col_x:
+        page.draw_line((x, row_y[0]), (x, row_y[-1]))
+
+    headers = ["Sl", "Date", "Particulars", "Withdrawal (Dr.)", "Deposit (Cr.)", "Balance"]
+    for i, h in enumerate(headers):
+        page.insert_text((col_x[i] + 4, row_y[0] + 15), h, fontsize=8)
+
+    r1 = ["1", "05 Nov 2026", "UPI/CR/99887766/SALARY\nNOVEMBER PAY", "-", "INR 2,000.00", "12,000.00 Cr."]
+    for i, val in enumerate(r1):
+        page.insert_text((col_x[i] + 4, row_y[1] + 12), val, fontsize=8)
+
+    r2 = ["2", "6/11/2026", "UPI/DR/11223344/SWIGGY", "750.00 Dr.", "-", "11,250.00 Cr."]
+    for i, val in enumerate(r2):
+        page.insert_text((col_x[i] + 4, row_y[2] + 14), val, fontsize=8)
+
+    page.insert_text((40, 210), "Terms and Conditions apply. This is a computer generated statement.", fontsize=8)
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    result = parser_registry.parse_statement(
+        pdf_bytes,
+        "Statement_for_Account_XXXXXXX333.pdf",
+        bank_hint="INDIAN_BANK",
+    )
+    assert result.success is True
+    assert result.bank_name == "INDIAN_BANK"
+    assert result.metadata.account_number_masked == "******333"
+    assert len(result.transactions) == 2
+    assert result.transactions[0].direction == "CREDIT"
+    assert result.transactions[0].amount == Decimal("2000.00")
+    assert result.transactions[1].direction == "DEBIT"
+    assert result.transactions[1].amount == Decimal("750.00")
+    assert result.validation.is_valid is True
+
+
+def test_parser_registry_preserves_empty_or_scanned_diagnostic_error_code():
+    import pymupdf
+
+    doc = pymupdf.open()
+    doc.new_page()
+    empty_pdf = doc.tobytes()
+    doc.close()
+
+    result = parser_registry.parse_statement(
+        empty_pdf,
+        "Statement_for_Account_XXXXXXX333.pdf",
+        bank_hint="INDIAN_BANK",
+    )
+    assert result.success is False
+    assert any(code in result.errors for code in ("EMPTY_DOCUMENT_TEXT", "SCANNED_PDF_OCR_FAILED"))

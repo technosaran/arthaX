@@ -145,7 +145,7 @@ export default function PwaInstallPrompt() {
             <div className="flex-1 min-w-0 pr-1">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-bold text-white tracking-tight">ArthaX Web App</span>
-                <span className="px-1.5 py-0.2 rounded-full text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                <span className="px-1.5 py-0.2 rounded-md text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                   FAST & SECURE
                 </span>
               </div>

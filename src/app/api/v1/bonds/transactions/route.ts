@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess, extractRequestId } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { rateLimit } from "@/utils/rateLimit";
+import { isValidUuid } from "@/lib/backend/queryParams";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const RecordTransactionSchema = z.object({
@@ -27,9 +30,18 @@ export async function GET(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
+  const rl = await rateLimit(`bond_tx_get:${userId}`, 120, 60);
+  if (!rl.success) {
+    return apiRateLimited("Rate limit exceeded. Please wait before retrying.", req);
+  }
+
   try {
     const { searchParams } = new URL(req.url);
     const holdingId = searchParams.get("holding_id");
+
+    if (holdingId && !isValidUuid(holdingId)) {
+      return apiError("Invalid holding_id format", "BAD_REQUEST", 400, undefined, req);
+    }
 
     let query = supabaseAdmin
       .from("bond_transactions")
@@ -44,13 +56,14 @@ export async function GET(req: NextRequest) {
     const { data, error } = await query;
 
     if (error) {
-      return apiError(error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed to fetch bond transactions", "BondTransactions", error);
+      return apiError("Failed to fetch bond transactions", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     return NextResponse.json({ success: true, transactions: data || [] }, { headers: { "X-Request-Id": requestId } });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to fetch bond transactions";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Exception fetching bond transactions", "BondTransactions", err);
+    return apiError("Failed to fetch bond transactions", "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }
 
@@ -60,6 +73,11 @@ export async function POST(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const rl = await rateLimit(`bond_tx_post:${userId}`, 60, 60);
+  if (!rl.success) {
+    return apiRateLimited("Rate limit exceeded. Please wait before retrying.", req);
   }
 
   try {
@@ -127,7 +145,8 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (txErr) {
-      return apiError(txErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed to insert bond transaction", "BondTransactions", txErr);
+      return apiError("Failed to record bond transaction", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     // If Coupon Payout and auto_advance_next_coupon is true, calculate next coupon date
@@ -187,7 +206,7 @@ export async function POST(req: NextRequest) {
 
     return apiSuccess({ message: "Transaction recorded successfully", transaction: tx }, undefined, 201, req);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to record bond transaction";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Exception recording bond transaction", "BondTransactions", err);
+    return apiError("Failed to record bond transaction", "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }

@@ -29,8 +29,7 @@ Follow these steps:
 1. Call 'get_net_worth' to evaluate my total net worth, liquid cash, liabilities, and multi-asset valuations.
 2. Call 'list_accounts' to check my liquid emergency reserves and identify any high-interest debt or credit balances.
 3. Call 'get_budget_status' to inspect my spending velocity, category limits, and any budget overruns this month.
-4. Call 'get_cash_flow_forecast' to assess my current runway in months and projected cash positions.
-5. Provide actionable, high-impact recommendations categorized into: Immediate Liquidity & Safety, Budget Optimization, and Long-Term Asset Allocation.`,
+4. Provide actionable, high-impact recommendations categorized into: Immediate Liquidity & Safety, Budget Optimization, and Long-Term Asset Allocation.`,
           },
         },
       ],

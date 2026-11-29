@@ -37,7 +37,7 @@ export default function PrivacyPolicyPage() {
           {/* Title */}
           <div className="space-y-2">
             <h1 className="text-3xl font-extrabold tracking-tight">Privacy Policy</h1>
-            <p className="text-xs font-mono opacity-60">Last updated: November 13, 2026</p>
+            <p className="text-xs font-mono opacity-60">Last updated: November 29, 2026</p>
         </div>
 
         {/* Core Principles */}
@@ -63,7 +63,7 @@ export default function PrivacyPolicyPage() {
           </Card>
 
           <Card className="p-4 space-y-2">
-            <div className="p-2 w-fit rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20">
+            <div className="p-2 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
               <Lock size={20} />
             </div>
             <h3 className="text-sm font-bold">Encrypted in Transit & Rest</h3>

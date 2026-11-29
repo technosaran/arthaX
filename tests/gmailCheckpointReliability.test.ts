@@ -79,6 +79,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       gt: vi.fn().mockReturnThis(),
       gte: vi.fn().mockReturnThis(),
       is: vi.fn().mockReturnThis(),
+      in: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.queryData ?? [], error: null })),
       order: vi.fn().mockReturnThis(),
       limit: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.queryData ?? [], error: null })),
       maybeSingle: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.maybeSingleData ?? null, error: null })),
@@ -279,5 +280,198 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       expect.objectContaining({ message: expect.stringContaining("Database connection failed") }),
       expect.any(Object)
     );
+  });
+
+  it("auto-creates a new Indian Bank account card when last_four differs and imports transactions on balance discrepancy", async () => {
+    const insertedAccounts: any[] = [];
+    const upsertedStatements: any[] = [];
+    const upsertedCanonical: any[] = [];
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [
+          {
+            success: false,
+            file_name: "indian_bank_new_acc.pdf",
+            file_hash: "hash-indbank-2222",
+            message_id: "msg-indbank-2222",
+            attachment_id: "att-indbank-2222",
+            bank_name: "INDIAN_BANK",
+            email_metadata: { message_id: "msg-indbank-2222", date: "2026-11-28T10:00:00.000Z" },
+            metadata: {
+              bank_name: "INDIAN_BANK",
+              account_number_masked: "******2222",
+              statement_period_start: "2026-11-01",
+              statement_period_end: "2026-11-28",
+              opening_balance: 5000,
+              closing_balance: 4500,
+            },
+            validation: {
+              is_valid: false,
+              total_credits: 0,
+              total_debits: 600,
+              errors: ["Mathematical discrepancy: Difference of 100.00."],
+            },
+            transactions: [
+              {
+                transaction_date: "2026-11-15",
+                value_date: "2026-11-15",
+                amount: 600,
+                direction: "DEBIT",
+                original_narration: "UPI/DR/SWIGGY",
+                normalized_narration: "UPI/DR/SWIGGY",
+                category: "Food & Dining",
+                transaction_type: "EXPENSE",
+                is_transfer: false,
+              },
+            ],
+          },
+        ],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-1",
+            user_id: userId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "accounts") {
+        const chain = createChainedMock({
+          singleData: { id: "new-acc-2222", name: "Indian Bank Account" },
+        });
+        chain.eq = vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: "existing-acc-1111",
+              name: "Indian Bank Account",
+              type: "Savings Account",
+              last_four: "1111",
+              classification: "asset",
+            },
+          ],
+          error: null,
+        });
+        chain.insert = vi.fn().mockImplementation((payload: any) => {
+          insertedAccounts.push(payload);
+          return chain;
+        });
+        return chain;
+      }
+      if (table === "bank_statements") {
+        return createChainedMock({
+          singleData: { id: "stmt-2222" },
+          onUpsert: (data) => upsertedStatements.push(data),
+        });
+      }
+      if (table === "canonical_transactions") {
+        const chain = createChainedMock({
+          onUpsert: (rows) => upsertedCanonical.push(rows),
+        });
+        chain.select = vi.fn().mockImplementation(() =>
+          Promise.resolve({
+            data: [{ id: "canon-tx-1", dedup_hash: upsertedCanonical[0]?.[0]?.dedup_hash || "h1" }],
+            error: null,
+          })
+        );
+        return chain;
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(userId);
+
+    expect(result.success).toBe(true);
+    expect(result.accountsCreated).toContain("Indian Bank Account");
+    expect(insertedAccounts).toHaveLength(1);
+    expect(insertedAccounts[0].name).toBe("Indian Bank Account");
+    expect(insertedAccounts[0].last_four).toBe("2222");
+    expect(upsertedStatements).toHaveLength(1);
+    expect(upsertedStatements[0].reconciliation_status).toBe("DISCREPANCY");
+    expect(upsertedCanonical).toHaveLength(1);
+  });
+
+  it("does not silently mark sync COMPLETED when account auto-creation fails or when a generic 'Account' card exists", async () => {
+    const recordedFailedJobs: any[] = [];
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [
+          {
+            success: true,
+            file_name: "Statement_for_Account_XXXXXXX333.pdf",
+            file_hash: "hash-indbank-err",
+            message_id: "msg-indbank-err",
+            attachment_id: "att-indbank-err",
+            bank_name: "INDIAN_BANK",
+            email_metadata: { message_id: "msg-indbank-err", date: "2026-11-29T07:00:00.000Z" },
+            metadata: {
+              bank_name: "INDIAN_BANK",
+              account_number_masked: "******333",
+              statement_period_start: "2026-11-01",
+              statement_period_end: "2026-11-29",
+              opening_balance: 1000,
+              closing_balance: 1500,
+            },
+            validation: { is_valid: true, total_credits: 500, total_debits: 0, errors: [] },
+            transactions: [
+              {
+                transaction_date: "2026-11-15",
+                amount: 500,
+                direction: "CREDIT",
+                original_narration: "NEFT CR",
+                normalized_narration: "NEFT CR",
+              },
+            ],
+          },
+        ],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-1",
+            user_id: userId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "accounts") {
+        const chain = createChainedMock({
+          errorMap: { single: { message: "RLS or constraint violation creating account" } },
+        });
+        // Even if user has a generic account named "Account", it should NOT match "Indian Bank Account"
+        chain.eq = vi.fn().mockResolvedValue({
+          data: [{ id: "generic-1", name: "Account", type: "Savings Account", last_four: null, classification: "asset" }],
+          error: null,
+        });
+        return chain;
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          onUpsert: (data) => recordedFailedJobs.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(userId);
+
+    expect(result.success).toBe(false);
+    expect(result.status).toBe("FAILED");
+    expect(result.failedCount).toBe(1);
+    expect(result.accountsCreated).toEqual([]);
   });
 });

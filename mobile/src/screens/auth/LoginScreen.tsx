@@ -15,7 +15,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import {
   Shield,
-  Sparkles,
   ArrowRight,
   Lock,
   Mail,
@@ -499,7 +498,7 @@ export const LoginScreen = () => {
                 marginRight: 12,
               }}
             >
-              <Sparkles size={18} color={colors.primary} />
+              <Shield size={18} color={colors.primary} />
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>

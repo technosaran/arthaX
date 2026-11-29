@@ -47,6 +47,9 @@ def parse_date(date_str: str) -> Optional[date]:
         clean,
     ).strip()
 
+    # Strip comma between month and year (e.g. "05 Nov, 2026" -> "05 Nov 2026")
+    clean_no_comma = re.sub(r"([A-Za-z]{3,9}),\s*(\d{2,4})", r"\1 \2", clean_no_time)
+
     formats = [
         # Standard slash and dash
         "%d/%m/%Y",
@@ -55,6 +58,8 @@ def parse_date(date_str: str) -> Optional[date]:
         "%d %b %Y",
         "%d-%m-%y",
         "%d/%m/%y",
+        "%d-%b-%y",
+        "%d %b %y",
         "%Y-%m-%d",
         # Dot separated dates
         "%d.%m.%Y",
@@ -62,11 +67,13 @@ def parse_date(date_str: str) -> Optional[date]:
         "%d.%m.%y",
         "%d.%b.%y",
         "%Y.%m.%d",
-        # Full month names
+        # Full & abbreviated month names
         "%d %B %Y",
         "%d-%B-%Y",
         "%d.%B.%Y",
         "%B %d, %Y",
+        "%b %d, %Y",
+        "%Y/%m/%d",
         "%d %B %y",
         "%d-%B-%y",
         # Explicit datetime fallback
@@ -80,7 +87,7 @@ def parse_date(date_str: str) -> Optional[date]:
         "%Y-%m-%dT%H:%M:%S",
     ]
 
-    candidates = [clean_no_time, clean_no_time.title(), clean, clean.title()]
+    candidates = [clean_no_comma, clean_no_comma.title(), clean_no_time, clean_no_time.title(), clean, clean.title()]
     for cand in candidates:
         for fmt in formats:
             try:
@@ -128,7 +135,7 @@ def parse_amount(val: Any) -> Decimal:
         return txt.strip()
 
     def _strip_trailing_indicators(txt: str) -> str:
-        return re.sub(r"(?i)\s*(?:\((?:cr|dr)\)|cr|dr)\s*$", "", txt).strip()
+        return re.sub(r"(?i)\s*(?:\((?:cr\.?|dr\.?)\)|cr\.?|dr\.?)\s*$", "", txt).strip()
 
     s = _strip_trailing_indicators(s)
     s = _strip_currencies(s)

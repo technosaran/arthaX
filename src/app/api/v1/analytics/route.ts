@@ -372,9 +372,8 @@ export const GET = createApiRoute({
 
       return apiSuccess(summary, { cached: false, month: targetMonth }, 200, req);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to calculate analytics";
       logger.error("Analytics computation failed", "AnalyticsAPI", err, { userId, requestId: req.headers.get("x-request-id") });
-      return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      return apiError("Failed to calculate analytics.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
   },
 });

@@ -697,8 +697,8 @@ export default function GoalsSection() {
             label="Milestones Achieved"
             value={`${stats.completedCount} / ${stats.totalCount}`}
             icon={<Trophy size={18} />}
-            iconColor="violet"
-            subtitle={stats.completedCount > 0 ? "🎉 Goals unlocked & funded!" : "Keep investing consistently"}
+            iconColor="emerald"
+            subtitle={stats.completedCount > 0 ? "Goals unlocked and funded" : "Keep investing consistently"}
           />
         </div>
       )}
@@ -877,18 +877,18 @@ export default function GoalsSection() {
                     {/* Status / Percentage Badge (Top Right) */}
                     <div className="flex items-center gap-1.5 flex-shrink-0 pt-0.5">
                       {isCompleted ? (
-                        <span className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-xs">
+                        <span className="flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-xs">
                           <CheckCircle2 size={13} className="text-emerald-400" />
                           <span>Achieved</span>
                         </span>
                       ) : isPaused ? (
-                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-500/15 text-slate-400 border border-slate-500/30 shadow-xs">
+                        <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-500/15 text-slate-400 border border-slate-500/30 shadow-xs">
                           <Pause size={12} />
                           <span>Paused</span>
                         </span>
                       ) : (
                         <span
-                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-mono font-bold shadow-xs border"
+                          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono font-bold shadow-xs border"
                           style={{
                             backgroundColor: `${accentColor}14`,
                             borderColor: `${accentColor}30`,
@@ -896,7 +896,7 @@ export default function GoalsSection() {
                           }}
                         >
                           <span
-                            className="w-1.5 h-1.5 rounded-full animate-pulse"
+                            className="w-1.5 h-1.5 rounded-full"
                             style={{ backgroundColor: accentColor }}
                           />
                           {progress}%

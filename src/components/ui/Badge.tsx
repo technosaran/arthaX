@@ -75,8 +75,8 @@ export const Badge: React.FC<BadgeProps> = ({
       dotColor: "bg-[var(--app-accent)]",
     },
     violet: {
-      container: "bg-violet-500/10 text-violet-700 dark:text-violet-400 border-violet-500/25",
-      dotColor: "bg-violet-600 dark:bg-violet-400",
+      container: "bg-slate-500/10 text-slate-700 dark:text-slate-300 border-slate-500/25",
+      dotColor: "bg-slate-500",
     },
     neutral: {
       container: "bg-[var(--app-track-bg)] text-[var(--app-muted)] border-[var(--app-border-subtle)]",
@@ -92,7 +92,7 @@ export const Badge: React.FC<BadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full font-mono font-medium border tracking-tight leading-normal select-none ${sizeClass} ${current.container} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded-md font-mono font-medium border tracking-tight leading-normal select-none ${sizeClass} ${current.container} ${className}`}
       {...props}
     >
       {dot && <span className={`w-1.5 h-1.5 rounded-full ${current.dotColor} flex-shrink-0`} />}

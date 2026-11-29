@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData, invalidateCachedData } from "@/utils/redis";
 import { getAuthenticatedUser } from "@/utils/auth";
+import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const NO_CACHE_HEADERS = {
@@ -24,11 +26,19 @@ const PostCacheSchema = z.object({
 });
 
 export async function GET(req: NextRequest) {
-  const { user, userId, error: authError } = await getAuthenticatedUser(req);
+  const { user, userId } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json(
-      { error: "Unauthorized: Active session required to access cache", details: authError },
+      { error: "Unauthorized: Active session required to access cache" },
       { status: 401, headers: NO_CACHE_HEADERS }
+    );
+  }
+
+  const rl = await rateLimit(`cache_get:${userId}`, 120, 60);
+  if (!rl.success) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded. Please try again shortly." },
+      { status: 429, headers: NO_CACHE_HEADERS }
     );
   }
 
@@ -58,11 +68,19 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const { user, userId, error: authError } = await getAuthenticatedUser(req);
+  const { user, userId } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json(
-      { error: "Unauthorized: Active session required to write to cache", details: authError },
+      { error: "Unauthorized: Active session required to write to cache" },
       { status: 401, headers: NO_CACHE_HEADERS }
+    );
+  }
+
+  const rl = await rateLimit(`cache_set:${userId}`, 90, 60);
+  if (!rl.success) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded. Please try again shortly." },
+      { status: 429, headers: NO_CACHE_HEADERS }
     );
   }
 
@@ -102,20 +120,28 @@ export async function POST(req: NextRequest) {
       { headers: NO_CACHE_HEADERS }
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Cache set failed";
+    logger.error("Cache set failed", "CacheRoute", err);
     return NextResponse.json(
-      { error: message },
+      { error: "Cache write failed" },
       { status: 500, headers: NO_CACHE_HEADERS }
     );
   }
 }
 
 export async function DELETE(req: NextRequest) {
-  const { user, userId, error: authError } = await getAuthenticatedUser(req);
+  const { user, userId } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json(
-      { error: "Unauthorized: Active session required to invalidate cache", details: authError },
+      { error: "Unauthorized: Active session required to invalidate cache" },
       { status: 401, headers: NO_CACHE_HEADERS }
+    );
+  }
+
+  const rl = await rateLimit(`cache_del:${userId}`, 60, 60);
+  if (!rl.success) {
+    return NextResponse.json(
+      { error: "Rate limit exceeded. Please try again shortly." },
+      { status: 429, headers: NO_CACHE_HEADERS }
     );
   }
 
@@ -159,9 +185,9 @@ export async function DELETE(req: NextRequest) {
       { headers: NO_CACHE_HEADERS }
     );
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Cache invalidation failed";
+    logger.error("Cache invalidation failed", "CacheRoute", err);
     return NextResponse.json(
-      { error: message },
+      { error: "Cache invalidation failed" },
       { status: 500, headers: NO_CACHE_HEADERS }
     );
   }

@@ -117,7 +117,7 @@ function getRelationshipBadgeVariant(rel: string): { variant: BadgeVariant; labe
     return { variant: "amber", label: rel };
   }
   if (r.includes("sibling") || r.includes("brother") || r.includes("sister")) {
-    return { variant: "violet", label: rel };
+    return { variant: "neutral", label: rel };
   }
   return { variant: "sky", label: rel || "Family" };
 }
@@ -125,7 +125,7 @@ function getRelationshipBadgeVariant(rel: string): { variant: BadgeVariant; labe
 const AVATAR_COLORS = [
   "#10B981", // Modern Vibrant Emerald
   "#3B82F6", // Blue
-  "#8B5CF6", // Purple
+  "#0EA5E9", // Sky
   "#EC4899", // Pink
   "#F59E0B", // Amber
   "#06B6D4", // Cyan
@@ -393,7 +393,7 @@ export default function FamilySection() {
   }, [filteredFamilyHistory]);
 
   const formatHistoryDate = useCallback((dateStr: string) => {
-    if (!dateStr) return "—";
+    if (!dateStr) return "-";
     try {
       const d = new Date(dateStr);
       return d.toLocaleDateString("en-IN", {
@@ -1438,7 +1438,7 @@ export default function FamilySection() {
 
                             <td className="py-3 px-4 text-right font-mono text-[11px]">
                               {allowance === 0 ? (
-                                <span className="opacity-40">—</span>
+                                <span className="opacity-40">-</span>
                               ) : remaining <= 0 ? (
                                 <span className="font-bold text-emerald-400">Target Met ✓</span>
                               ) : (
@@ -1469,7 +1469,7 @@ export default function FamilySection() {
                             </td>
 
                             <td className="py-3 px-4 max-w-[180px] truncate text-xs opacity-70">
-                              {member.notes || <span className="opacity-30">—</span>}
+                              {member.notes || <span className="opacity-30">-</span>}
                             </td>
 
                             <td className="py-3 px-4 text-center">

@@ -3,6 +3,7 @@ import { apiSuccess, apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const TransactionSchema = z.object({
@@ -89,8 +90,14 @@ export const GET = createApiRoute({
 
     const [expRes, incRes] = await Promise.all([expensesPromise, incomePromise]);
 
-    if (expRes.error) return apiError(expRes.error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
-    if (incRes.error) return apiError(incRes.error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    if (expRes.error) {
+      logger.error("Failed to fetch expenses", "TransactionsAPI", { error: expRes.error.message });
+      return apiError("Failed to fetch expenses.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
+    if (incRes.error) {
+      logger.error("Failed to fetch income", "TransactionsAPI", { error: incRes.error.message });
+      return apiError("Failed to fetch income.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     const unifiedList = [
       ...(expRes.data || []).map((e) => ({
@@ -141,7 +148,10 @@ export const POST = createApiRoute({
         p_notes: data.notes || null,
         p_tags: data.tags || [],
       });
-      if (rpcErr) return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      if (rpcErr) {
+        logger.error("Failed to record expense RPC", "TransactionsAPI", { error: rpcErr.message });
+        return apiError("Failed to record expense.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
       rpcResponse = result;
     } else {
       const { data: result, error: rpcErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
@@ -155,7 +165,10 @@ export const POST = createApiRoute({
         p_notes: data.notes || null,
         p_tags: data.tags || [],
       });
-      if (rpcErr) return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      if (rpcErr) {
+        logger.error("Failed to record income RPC", "TransactionsAPI", { error: rpcErr.message });
+        return apiError("Failed to record income.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
       rpcResponse = result;
     }
 
@@ -186,14 +199,20 @@ export const DELETE = createApiRoute({
         p_expense_id: id,
         p_user_id: userId!,
       });
-      if (rpcErr) return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      if (rpcErr) {
+        logger.error("Failed to delete expense RPC", "TransactionsAPI", { error: rpcErr.message });
+        return apiError("Failed to delete expense.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
       result = rpcResult;
     } else {
       const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_delete_income_atomic", {
         p_income_id: id,
         p_user_id: userId!,
       });
-      if (rpcErr) return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      if (rpcErr) {
+        logger.error("Failed to delete income RPC", "TransactionsAPI", { error: rpcErr.message });
+        return apiError("Failed to delete income.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
       result = rpcResult;
     }
 

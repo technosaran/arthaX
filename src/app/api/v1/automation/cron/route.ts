@@ -61,7 +61,7 @@ async function handleAutomationCron(req: NextRequest) {
           .update({
             status: "FAILED",
             completed_at: new Date().toISOString(),
-            error_message: "Execution timed out (>15m) — marked failed by automation supervisor",
+            error_message: "Execution timed out (>15m); marked failed by automation supervisor",
           })
           .eq("id", job.id);
       }
@@ -182,7 +182,7 @@ async function handleAutomationCron(req: NextRequest) {
   } catch (err: unknown) {
     logger.error("Unexpected error in automation cron runner", "AutomationCron", err);
     return NextResponse.json(
-      { status: "error", error: err instanceof Error ? err.message : "Automation cron error" },
+      { status: "error", error: "Automation cron error" },
       { status: 500 }
     );
   } finally {

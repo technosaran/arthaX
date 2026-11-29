@@ -2,17 +2,20 @@
 
 import React, { useState, useEffect } from "react";
 import dynamic from "next/dynamic";
-import Sidebar from "@/components/Sidebar";
-import TopNav from "@/components/TopNav";
-import MobileBottomNav from "@/components/MobileBottomNav";
-import DashboardSection from "@/components/DashboardSection";
-import CommandPalette from "@/components/CommandPalette";
 import { useAuth } from "@/context/AuthContext";
 import Logo from "@/components/Logo";
 import PublicLandingView from "@/components/PublicLandingView";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 import { siteConfig } from "@/config/seo";
 import { Loader2 } from "lucide-react";
+
+const Sidebar = dynamic(() => import("@/components/Sidebar"));
+const TopNav = dynamic(() => import("@/components/TopNav"));
+const MobileBottomNav = dynamic(() => import("@/components/MobileBottomNav"));
+const CommandPalette = dynamic(() => import("@/components/CommandPalette"));
+const DashboardSection = dynamic(() => import("@/components/DashboardSection"), {
+  loading: () => <TabLoadingFallback />,
+});
 
 const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
   dashboard: {
@@ -62,14 +65,6 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
   ledger: {
     title: "Ledger",
     description: "Inspect double-entry transaction records across every linked account.",
-  },
-  forecast: {
-    title: "Cashflow Forecast",
-    description: "Project forward liquidity, recurring obligations, and upcoming cash balances.",
-  },
-  reconciliation: {
-    title: "Statement Reconciliation",
-    description: "Verify imported statements and resolve unmatched banking or brokerage entries.",
   },
   goals: {
     title: "Financial Goals",
@@ -178,12 +173,6 @@ const TaxSection = dynamic(() => import("@/components/TaxSection"), {
 const SettingsSection = dynamic(() => import("@/components/SettingsSection"), {
   loading: TabLoadingFallback,
 });
-const ReconciliationSection = dynamic(() => import("@/components/ReconciliationSection"), {
-  loading: TabLoadingFallback,
-});
-const CashflowForecastSection = dynamic(() => import("@/components/CashflowForecastSection"), {
-  loading: TabLoadingFallback,
-});
 
 const VALID_TABS = new Set([
   "dashboard",
@@ -204,8 +193,6 @@ const VALID_TABS = new Set([
   "tax-harvesting",
   "settings",
   "profile",
-  "reconciliation",
-  "forecast",
 ]);
 
 function normalizeTab(raw: string | null): string {
@@ -464,16 +451,6 @@ export default function HomeClient() {
           {(visitedTabs.settings || visitedTabs.profile) && (
             <div className={`h-full w-full ${activeTab === "settings" || activeTab === "profile" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
               <SettingsSection initialTab={activeTab === "profile" ? "profile" : "statements"} />
-            </div>
-          )}
-          {visitedTabs.reconciliation && (
-            <div className={`h-full w-full ${activeTab === "reconciliation" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
-              <ReconciliationSection />
-            </div>
-          )}
-          {visitedTabs.forecast && (
-            <div className={`h-full w-full ${activeTab === "forecast" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
-              <CashflowForecastSection />
             </div>
           )}
         </main>

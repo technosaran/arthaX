@@ -69,6 +69,42 @@ export function generateBankPasswordPermutations(identity: BankingIdentityDetail
   const rawName = (identity.name || "").trim().replace(/[^a-zA-Z]/g, "");
   const name4 = rawName.slice(0, 4);
 
+  const cleanAcc = (identity.accountNumber || "").trim();
+  const accDigits = cleanAcc.replace(/\D/g, "");
+  const accLast4 = accDigits.length >= 4 ? accDigits.slice(-4) : "";
+  const accLast5 = accDigits.length >= 5 ? accDigits.slice(-5) : "";
+
+  // 0. High-priority primary formats across major banks (keeps critical Indian Bank / SBI / HDFC / ICICI / Axis formats within 20-candidate limit)
+  if (cleanAcc) {
+    candidates.add(cleanAcc);
+  }
+  if (pan) {
+    candidates.add(pan);
+  }
+  if (dob) {
+    const ddmm = `${dob.dd}${dob.mm}`;
+    const ddmmyyyy = `${dob.dd}${dob.mm}${dob.yyyy}`;
+    if (phoneLast4) {
+      candidates.add(`${ddmm}@${phoneLast4}`);
+      candidates.add(`${ddmmyyyy}${phoneLast4}`);
+      candidates.add(`${phoneLast4}${ddmmyyyy}`);
+    }
+    if (phoneLast5) {
+      candidates.add(`${ddmm}${phoneLast5}`);
+      candidates.add(`${phoneLast5}${ddmm}`);
+    }
+    if (pan.length >= 5) {
+      candidates.add(`${pan.slice(0, 5)}${ddmm}`);
+    }
+    if (name4.length >= 4) {
+      candidates.add(`${name4.toLowerCase()}${ddmm}`);
+    }
+    candidates.add(ddmmyyyy);
+  }
+  if (name4.length >= 4 && accLast4) {
+    candidates.add(`${name4.toUpperCase()}${accLast4}`);
+  }
+
   // 1. Phone + DOB combinations (SBI standard, SBI YONO, Indian Bank, Bank of Baroda)
   if (dob) {
     const ddmm = `${dob.dd}${dob.mm}`;
@@ -160,11 +196,6 @@ export function generateBankPasswordPermutations(identity: BankingIdentityDetail
   }
 
   // 7. Account Number permutations (Indian Bank, Axis, etc.)
-  const cleanAcc = (identity.accountNumber || "").trim();
-  const accDigits = cleanAcc.replace(/\D/g, "");
-  const accLast4 = accDigits.length >= 4 ? accDigits.slice(-4) : "";
-  const accLast5 = accDigits.length >= 5 ? accDigits.slice(-5) : "";
-
   if (cleanAcc) {
     candidates.add(cleanAcc);
   }

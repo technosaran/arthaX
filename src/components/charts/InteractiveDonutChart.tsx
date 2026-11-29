@@ -253,8 +253,7 @@ export default function InteractiveDonutChart({
         >
           {icon || <PieChartIcon size={26} className="opacity-50 text-[var(--app-accent)]" />}
           <div
-            className="absolute inset-0 rounded-full border border-dashed border-[var(--app-border)] animate-spin"
-            style={{ animationDuration: "14s" }}
+            className="absolute inset-0 rounded-full border border-dashed border-[var(--app-border)]"
           />
         </div>
         <p className="font-bold text-xs tracking-tight">{emptyMessage}</p>
@@ -449,10 +448,10 @@ export default function InteractiveDonutChart({
                 {activeSegmentFormatted}
               </span>
 
-              {/* Percentage Pill & Pinned Tag */}
+              {/* Percentage Badge & Pinned Tag */}
               <div className="flex items-center gap-1 mt-0.5">
                 <span
-                  className="text-[9.5px] font-bold font-mono px-2 py-0.5 rounded-full border tracking-tight"
+                  className="text-[9.5px] font-bold font-mono px-2 py-0.5 rounded-md border tracking-tight"
                   style={{
                     backgroundColor: `${activeSegment.color}20`,
                     color: activeSegment.color,
@@ -488,7 +487,7 @@ export default function InteractiveDonutChart({
                 {formattedCenterTotal}
               </span>
               <span className="text-[9px] font-mono opacity-60 flex items-center justify-center gap-1.5 mt-0.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                 {validSegments.length}{" "}
                 {validSegments.length === 1
                   ? unitLabel

@@ -21,9 +21,9 @@ export default function NotFound() {
 
       <main className="flex-1 flex items-center justify-center px-4 sm:px-8 py-16 sm:py-24">
         <div className="max-w-xl w-full text-center space-y-6 rounded-3xl border border-[var(--app-border)] bg-[var(--app-card)] p-6 sm:p-10 shadow-sm">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-xs font-semibold">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-xs font-semibold">
             <Compass size={14} />
-            <span>404 — Route Not Found</span>
+            <span>404: Route Not Found</span>
           </div>
 
           <div className="space-y-3">

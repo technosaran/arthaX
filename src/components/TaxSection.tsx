@@ -4,7 +4,7 @@ import React, { useState, useMemo, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ReceiptIndianRupee,
-  Sparkles,
+  Scissors,
   Calculator,
   TrendingDown,
   ShieldCheck,
@@ -461,7 +461,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
       subtitle: isLoading
         ? "Calculating savings..."
         : `${taxData?.harvestingOpportunities.length || 0} loss positions eligible to harvest`,
-      icon: <Sparkles className="text-emerald-400" size={18} />,
+      icon: <Calculator className="text-emerald-400" size={18} />,
       color: "emerald",
     },
     {
@@ -639,7 +639,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
             <span>Tax &amp; Tax Harvesting</span>
           </span>
         }
-        description={`Current Indian Tax System (${activePreset.rulesVersion}) — auto-updates annually & on Budget releases`}
+        description={`Current Indian Tax System (${activePreset.rulesVersion}): auto-updates annually and on Budget releases`}
         actions={
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-semibold">
@@ -741,13 +741,13 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                 <span className="flex items-center gap-1.5">
                   <span>Tax Harvesting</span>
                   {Boolean(taxData?.harvestingOpportunities?.length) && (
-                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-400">
+                    <span className="px-1.5 py-0.2 rounded-md text-[10px] font-bold bg-emerald-500/20 text-emerald-400">
                       {taxData!.harvestingOpportunities.length}
                     </span>
                   )}
                 </span>
               ),
-              icon: <Sparkles size={14} />,
+              icon: <Scissors size={14} />,
             },
             { value: "overview", label: "Tax Overview", icon: <ReceiptIndianRupee size={14} /> },
             { value: "rules", label: "Tax Rules & Auto-Sync", icon: <ShieldCheck size={14} /> },
@@ -800,7 +800,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
               <Button
                 variant="primary"
                 size="sm"
-                icon={<Sparkles size={13} />}
+                icon={<Calculator size={13} />}
                 disabled={simulationMetrics.count === 0}
                 onClick={() =>
                   showToast(
@@ -979,7 +979,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                     </div>
 
                     <div className="flex items-center gap-1.5 text-[11px] text-[var(--app-muted)]">
-                      <Sparkles size={12} className="text-amber-400 flex-shrink-0" />
+                      <Scissors size={12} className="text-amber-400 flex-shrink-0" />
                       <span className="truncate">
                         {opp.gainType === "VDA_LOSS_UNOFFSETTABLE"
                           ? "Sec 115BBH: VDA losses cannot be offset against capital gains."

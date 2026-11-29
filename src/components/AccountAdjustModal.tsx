@@ -144,7 +144,7 @@ function AccountAdjustModalContent({
   const [category, setCategory] = useState(defaults.category);
   const [title, setTitle] = useState(defaults.title);
   const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
-  const [notes, setNotes] = useState("");
+  const [notes] = useState("");
   const [exactBalanceInput, setExactBalanceInput] = useState(() => account.balance.toString());
   const [submitting, setSubmitting] = useState(false);
 
@@ -644,7 +644,7 @@ function AccountAdjustModalContent({
                       key={val}
                       type="button"
                       onClick={() => handlePreset(val)}
-                      className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-emerald-500/20 text-[var(--app-fg)] hover:text-emerald-700 dark:hover:text-emerald-300 border border-[var(--app-border-subtle)] hover:border-emerald-500/30 transition-all cursor-pointer"
+                      className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-emerald-500/20 text-[var(--app-fg)] hover:text-emerald-700 dark:hover:text-emerald-300 border border-[var(--app-border-subtle)] hover:border-emerald-500/30 transition-all cursor-pointer"
                     >
                       +{formatINR(val)}
                     </button>
@@ -783,7 +783,7 @@ function AccountAdjustModalContent({
                       key={val}
                       type="button"
                       onClick={() => handlePreset(val)}
-                      className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-rose-500/20 text-[var(--app-fg)] hover:text-rose-700 dark:hover:text-rose-300 border border-[var(--app-border-subtle)] hover:border-rose-500/30 transition-all cursor-pointer"
+                      className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-rose-500/20 text-[var(--app-fg)] hover:text-rose-700 dark:hover:text-rose-300 border border-[var(--app-border-subtle)] hover:border-rose-500/30 transition-all cursor-pointer"
                     >
                       -{formatINR(val)}
                     </button>
@@ -888,7 +888,7 @@ function AccountAdjustModalContent({
                         key={val}
                         type="button"
                         onClick={() => handlePreset(val)}
-                        className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-sky-500/20 text-[var(--app-fg)] hover:text-sky-700 dark:hover:text-sky-300 border border-[var(--app-border-subtle)] hover:border-sky-500/30 transition-all cursor-pointer"
+                        className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[var(--app-card-subtle)] hover:bg-sky-500/20 text-[var(--app-fg)] hover:text-sky-700 dark:hover:text-sky-300 border border-[var(--app-border-subtle)] hover:border-sky-500/30 transition-all cursor-pointer"
                       >
                         {adjustType === "add" ? "+" : "-"}
                         {formatINR(val)}

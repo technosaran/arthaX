@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { syncUserGmailStatements } from "@/utils/gmail";
+import { logger } from "@/utils/logger";
 
 /**
  * GET: Check Gmail statement discovery status and last sync telemetry
@@ -18,7 +19,8 @@ export const GET = createApiRoute({
       .maybeSingle();
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to check Gmail integration status", "GmailSyncAPI", { error: error.message });
+      return apiError("Failed to load Gmail sync status.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     if (!integration) {

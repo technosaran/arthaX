@@ -128,4 +128,45 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
     expect(icon192.bytes).toBeLessThan(25_000);
     expect(appleIcon.bytes).toBeLessThan(20_000);
   });
+
+  it("keeps metadata/OG routes unblocked in middleware and cross-origin readable in proxy CSP", () => {
+    const middleware = readRel("src/utils/supabase/middleware.ts");
+    const proxy = readRel("src/proxy.ts");
+    const layout = readRel("src/app/layout.tsx");
+    const seo = readRel("src/config/seo.ts");
+    const ogAlt = readRel("src/app/opengraph-image.alt.txt");
+    const twAlt = readRel("src/app/twitter-image.alt.txt");
+
+    expect(middleware).toContain('"/opengraph-image"');
+    expect(middleware).toContain('"/twitter-image"');
+    expect(middleware).toContain("isProtectedAppRoute");
+    expect(proxy).toContain("cross-origin");
+    expect(proxy).toContain('isDev ? " \'unsafe-eval\'" : ""');
+    expect(layout).toContain('sizes: "512x512"');
+    expect(seo).not.toContain("—");
+    expect(ogAlt).not.toContain("—");
+    expect(twAlt).not.toContain("—");
+  });
+
+  it("avoids purple/indigo UI chrome, pill badges, and Sparkles across shell and public components", () => {
+    const uiFiles = [
+      "src/components/ui/Badge.tsx",
+      "src/components/ui/StatCard.tsx",
+      "src/components/McpIntegrationCard.tsx",
+      "src/components/Sidebar.tsx",
+      "src/components/TopNav.tsx",
+      "src/components/MobileBottomNav.tsx",
+      "src/components/PublicLandingView.tsx",
+      "src/app/login/LoginClient.tsx",
+      "src/app/not-found.tsx",
+      "src/app/privacy/page.tsx",
+    ];
+    for (const rel of uiFiles) {
+      const src = readRel(rel);
+      expect(src, `${rel} should not contain Sparkles`).not.toContain("Sparkles");
+      expect(src, `${rel} should not contain purple/indigo UI classes`).not.toMatch(
+        /(text|bg|border)-(purple|indigo)-\d+/
+      );
+    }
+  });
 });

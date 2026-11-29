@@ -4,6 +4,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { generateBankPasswordPermutations, BankingIdentityDetails } from "@/utils/bankPasswords";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const ConnectGmailSchema = z.object({
@@ -43,7 +44,8 @@ export const GET = createApiRoute({
     ]);
 
     if (intRes.error) {
-      return apiError(intRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to fetch Gmail integration", "GmailAPI", { error: intRes.error.message });
+      return apiError("Failed to load Gmail integration status.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     const integration = intRes.data;

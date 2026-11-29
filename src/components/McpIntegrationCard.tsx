@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { useToast } from "@/context/ToastContext";
+import { getBaseUrl } from "@/config/seo";
 
 export type ConnectionMode = "remote" | "local";
 export type ClientPreset = "claude" | "cursor" | "muse";
@@ -14,7 +15,7 @@ export type ClientPreset = "claude" | "cursor" | "muse";
 export function getMcpRemoteConfig(
   _client: ClientPreset,
   token: string = "YOUR_PERSONAL_MCP_TOKEN",
-  hostUrl: string = "https://arthax.vercel.app"
+  hostUrl: string = getBaseUrl()
 ): string {
   const endpoint = `${hostUrl}/api/v1/mcp`;
   const displayToken = token || "YOUR_PERSONAL_MCP_TOKEN";
@@ -120,7 +121,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
   const hostUrl =
     typeof window !== "undefined" && window.location.origin
       ? window.location.origin
-      : "https://arthax.vercel.app";
+      : getBaseUrl();
 
   const currentConfig = getMcpRemoteConfig(
     selectedClient,
@@ -152,7 +153,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       {/* Header */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-purple-500/10 text-purple-400 border border-purple-500/20 flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/20 flex items-center justify-center shrink-0">
             <Bot size={18} />
           </div>
           <div>
@@ -196,7 +197,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
             size="sm"
             onClick={handleCopyConfig}
             disabled={!personalToken}
-            className="h-8 px-3 text-xs flex items-center gap-1.5 text-purple-600 dark:text-purple-400 border-purple-500/30 hover:bg-purple-500/10"
+            className="h-8 px-3 text-xs flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10"
           >
             {copiedConfig ? <CheckCircle2 size={13} className="text-emerald-400" /> : <Copy size={13} />}
             <span>{copiedConfig ? "Copied!" : "Copy Configuration"}</span>
@@ -215,7 +216,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       <p className="text-[11px] text-[var(--app-muted)]">
         {selectedClient === "claude" && (
           <>
-            Paste into your <code className="font-mono text-[10px] text-purple-600 dark:text-purple-300 px-1 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">claude_desktop_config.json</code> file and restart Claude.
+            Paste into your <code className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300 px-1 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">claude_desktop_config.json</code> file and restart Claude.
           </>
         )}
         {selectedClient === "cursor" && (

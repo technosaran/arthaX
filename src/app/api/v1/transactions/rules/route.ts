@@ -2,6 +2,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const CreateClassificationRuleSchema = z.object({
@@ -22,7 +23,8 @@ export const GET = createApiRoute({
       .order("created_at", { ascending: false });
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to fetch classification rules", "ClassificationRulesAPI", { error: error.message });
+      return apiError("Failed to load classification rules.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     return apiSuccess(rules || [], undefined, 200, req);

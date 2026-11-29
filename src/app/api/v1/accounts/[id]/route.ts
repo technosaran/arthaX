@@ -90,9 +90,10 @@ async function inspectAccountAndLinks(
   ]);
 
   if (transfersCountRes.error) {
+    logger.error("Failed to check linked transfers", "AccountByIdAPI", { error: transfersCountRes.error.message });
     return {
       errorResponse: apiError(
-        transfersCountRes.error.message || "Failed to check linked transfers.",
+        "Failed to check linked transfers.",
         "DATABASE_ERROR",
         500,
         undefined,
@@ -101,9 +102,10 @@ async function inspectAccountAndLinks(
     };
   }
   if (statementsCountRes.error) {
+    logger.error("Failed to check linked statements", "AccountByIdAPI", { error: statementsCountRes.error.message });
     return {
       errorResponse: apiError(
-        statementsCountRes.error.message || "Failed to check linked statements.",
+        "Failed to check linked statements.",
         "DATABASE_ERROR",
         500,
         undefined,

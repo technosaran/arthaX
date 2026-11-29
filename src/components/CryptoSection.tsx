@@ -34,8 +34,6 @@ import {
   CalculatedCryptoTrade,
   CryptoTradeStats,
   ExitedCryptoAsset,
-  calculateCryptoSwap,
-  SwapQuoteResult,
 } from "@/utils/binance";
 
 const DONUT_COLORS = [
@@ -51,8 +49,6 @@ const DONUT_COLORS = [
   "#A855F7", // Purple
 ];
 
-const SWAP_COINS = ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "AVAX", "USDT", "USDC"];
-
 interface CryptoSectionProps {
   onNavigate?: (tab: string) => void;
 }
@@ -63,7 +59,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
   // Navigation view within CryptoSection
   const [activeView, setActiveView] = useState<
-    "holdings" | "swap" | "trades" | "exited"
+    "holdings" | "trades" | "exited"
   >("holdings");
 
   // Loading & syncing states
@@ -73,11 +69,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
   // Search state
   const [searchQuery, setSearchQuery] = useState("");
-
-  // Swap converter states
-  const [swapFrom, setSwapFrom] = useState("BTC");
-  const [swapTo, setSwapTo] = useState("USDT");
-  const [swapAmount, setSwapAmount] = useState<string>("0.1");
 
   // Portfolio state
   const [portfolio, setPortfolio] = useState<{
@@ -338,24 +329,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     return segments;
   }, [portfolio.assets, formatUSD]);
 
-  // Swap Quote computation
-  const swapQuote: SwapQuoteResult = useMemo(() => {
-    const amt = parseFloat(swapAmount) || 0;
-    const tickerMap: Record<string, any> = {};
-
-    if (marketData.marketSummary?.allTickers) {
-      for (const t of marketData.marketSummary.allTickers) {
-        tickerMap[t.symbol] = {
-          symbol: t.symbol,
-          lastPrice: String(t.lastPrice),
-          priceChangePercent: String(t.change24h),
-        };
-      }
-    }
-
-    return calculateCryptoSwap(swapFrom, swapTo, amt, tickerMap);
-  }, [swapFrom, swapTo, swapAmount, marketData.marketSummary]);
-
   return (
     <main
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
@@ -431,7 +404,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
               : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
           }`}
         >
-          <History size={14} className={activeView === "trades" ? "text-purple-400" : ""} />
+          <History size={14} className={activeView === "trades" ? "text-amber-400" : ""} />
           <span>Trade History</span>
         </button>
 
@@ -446,19 +419,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
         >
           <Layers size={14} className={activeView === "exited" ? "text-amber-400" : ""} />
           <span>Exited Positions</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveView("swap")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeView === "swap"
-              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
-              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-          }`}
-        >
-          <ArrowRightLeft size={14} className={activeView === "swap" ? "text-indigo-400" : ""} />
-          <span>Swap Converter</span>
         </button>
       </div>
 
@@ -530,7 +490,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
             )
           }
           icon={<Layers size={18} />}
-          iconColor="violet"
+          iconColor="amber"
           subtitle="Non-zero spot wallet holdings"
         />
 
@@ -854,139 +814,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
 
       {/* ========================================================================= */}
-      {/* TAB 4: SWAP CONVERTER */}
-      {/* ========================================================================= */}
-      {activeView === "swap" && (
-        <div className="max-w-xl mx-auto space-y-6">
-          <div
-            className="rounded-2xl border p-6 space-y-6"
-            style={{
-              backgroundColor: "var(--app-card)",
-              borderColor: "var(--app-border)",
-            }}
-          >
-            <div>
-              <h2 className="text-lg font-bold text-[var(--app-fg)] flex items-center gap-2">
-                <ArrowRightLeft size={20} className="text-indigo-400" />
-                <span>Instant Binance Swap Estimator</span>
-              </h2>
-              <p className="text-xs text-[var(--app-muted)]">
-                Compute live exchange values and 0.1% spot fees directly from Binance order books
-              </p>
-            </div>
-
-            {/* Input "You Pay" */}
-            <div className="space-y-2 p-4 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)]">
-              <div className="flex items-center justify-between text-xs text-[var(--app-muted)]">
-                <span>You Pay</span>
-                <span>Select Asset</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <input
-                  type="number"
-                  step="any"
-                  value={swapAmount}
-                  onChange={(e) => setSwapAmount(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full bg-transparent text-xl font-bold font-mono text-[var(--app-fg)] focus:outline-hidden"
-                />
-                <select
-                  value={swapFrom}
-                  onChange={(e) => setSwapFrom(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-xs font-mono font-bold text-[var(--app-fg)]"
-                >
-                  {SWAP_COINS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-      {/* Quick Amount Buttons */}
-              <div className="flex flex-wrap items-center gap-2 pt-2">
-                {["0.05", "0.1", "0.5", "1.0", "5.0"].map((quick) => (
-                  <button
-                    key={quick}
-                    type="button"
-                    onClick={() => setSwapAmount(quick)}
-                    className="px-2 py-0.5 rounded text-[10px] font-mono bg-[var(--app-card)] text-[var(--app-muted)] hover:text-[var(--app-fg)] border border-[var(--app-border-subtle)] cursor-pointer"
-                  >
-                    {quick}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Flip Button */}
-            <div className="flex justify-center -my-2">
-              <button
-                type="button"
-                aria-label="Swap source and target assets"
-                onClick={() => {
-                  const prevFrom = swapFrom;
-                  setSwapFrom(swapTo);
-                  setSwapTo(prevFrom);
-                }}
-                className="w-9 h-9 rounded-full bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center justify-center transition-transform hover:scale-110 shadow-xs cursor-pointer"
-              >
-                <ArrowRightLeft size={14} />
-              </button>
-            </div>
-
-            {/* Output "You Receive" */}
-            <div className="space-y-2 p-4 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)]">
-              <div className="flex items-center justify-between text-xs text-[var(--app-muted)]">
-                <span>You Receive (Estimated)</span>
-                <span>Target Asset</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <div className="w-full text-xl font-bold font-mono text-emerald-400">
-                  {swapQuote.toAmount.toLocaleString("en-US", { maximumFractionDigits: 6 })}
-                </div>
-                <select
-                  value={swapTo}
-                  onChange={(e) => setSwapTo(e.target.value)}
-                  className="px-3 py-2 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-xs font-mono font-bold text-[var(--app-fg)]"
-                >
-                  {SWAP_COINS.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Conversion Details */}
-            <div className="space-y-2 p-4 rounded-xl border border-[var(--app-border-subtle)] text-xs font-mono">
-              <div className="flex items-center justify-between text-[var(--app-muted)]">
-                <span>Exchange Rate:</span>
-                <span className="font-semibold text-[var(--app-fg)]">
-                  1 {swapFrom} = {swapQuote.executionPrice} {swapTo}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--app-muted)]">
-                <span>Inverse Rate:</span>
-                <span className="font-semibold text-[var(--app-fg)]">
-                  1 {swapTo} = {swapQuote.invertedPrice} {swapFrom}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--app-muted)]">
-                <span>Binance 0.1% Spot Fee:</span>
-                <span className="text-amber-400">${swapQuote.estimatedFeeUsd}</span>
-              </div>
-              <div className="flex items-center justify-between text-[var(--app-muted)]">
-                <span>Routing:</span>
-                <span className="text-sky-400">{swapQuote.route}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB 5: TRADE HISTORY & EXITED ASSETS */}
+      {/* TAB 4: TRADE HISTORY & EXITED ASSETS */}
       {/* ========================================================================= */}
       {(activeView === "trades" || activeView === "exited") && (
         <div className="space-y-6">
@@ -1016,7 +844,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                 </span>
               }
               icon={<ArrowRightLeft size={18} />}
-              iconColor="violet"
+              iconColor="sky"
               subtitle="Capital inflow vs outflow"
             />
 

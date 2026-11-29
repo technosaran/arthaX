@@ -49,7 +49,7 @@ import {
   exportAccountsPDF,
   exportMasterPortfolioPDF,
 } from "@/utils/pdfExport";
-import { invalidateCacheKeys, getFromLocalCache, saveToLocalCache } from "@/utils/cacheClient";
+import { invalidateCacheKeys, invalidateAllFinancialCache, getFromLocalCache, saveToLocalCache } from "@/utils/cacheClient";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
@@ -318,10 +318,15 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
   const [savingIdentity, setSavingIdentity] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<{
     statementsCount: number;
+    messagesScanned?: number;
+    skippedNonFinancial?: number;
     transactionsExtracted: number;
     transactionsImported?: number;
     duplicatesSkipped?: number;
     accountsCreated: string[];
+    failedCount?: number;
+    status?: string;
+    error?: string;
     message?: string;
   } | null>(null);
   const inFlightGmailRef = useRef(false);
@@ -1122,34 +1127,87 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
       }
 
       const syncData = json.data || json;
+      const statementsFound = syncData.statementsCount || 0;
+      const scannedCount = typeof syncData.messagesScanned === "number" ? syncData.messagesScanned : statementsFound;
+      const skippedNonFin = typeof syncData.skippedNonFinancial === "number" ? syncData.skippedNonFinancial : 0;
       const extractedCount =
         typeof syncData.transactionsExtracted === "number" && syncData.transactionsExtracted > 0
           ? syncData.transactionsExtracted
           : (syncData.transactionsImported ?? 0);
       const importedCount = syncData.transactionsImported ?? 0;
       const duplicatesCount = syncData.duplicatesSkipped ?? 0;
+      const accountsCreatedList: string[] = Array.isArray(syncData.accountsCreated) ? syncData.accountsCreated : [];
+      const failedCount = typeof syncData.failedCount === "number" ? syncData.failedCount : 0;
+      const syncStatus = syncData.status as string | undefined;
+      const syncError = typeof syncData.error === "string" ? syncData.error : undefined;
+      const hasPartialFailures = syncStatus === "PARTIAL" || failedCount > 0;
 
       setLastSyncResult({
-        statementsCount: syncData.statementsCount || 0,
+        statementsCount: statementsFound,
+        messagesScanned: scannedCount,
+        skippedNonFinancial: skippedNonFin,
         transactionsExtracted: extractedCount,
         transactionsImported: importedCount,
         duplicatesSkipped: duplicatesCount,
-        accountsCreated: syncData.accountsCreated || [],
+        accountsCreated: accountsCreatedList,
+        failedCount,
+        status: syncStatus,
+        error: syncError,
         message: syncData.message,
       });
 
-      let successDetail = `Processed ${syncData.statementsCount || 0} statement(s), extracted ${extractedCount} transaction(s).`;
-      if (syncData.accountsCreated && syncData.accountsCreated.length > 0) {
-        successDetail += ` Auto-created accounts: ${syncData.accountsCreated.join(", ")}.`;
+      if (statementsFound === 0) {
+        showToast(
+          "No New Statements Found",
+          `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV bank statements.`,
+          "info"
+        );
+      } else if (hasPartialFailures && importedCount === 0 && accountsCreatedList.length === 0) {
+        showToast(
+          "Statement Parsing Failed",
+          syncError || `${failedCount} statement(s) could not be parsed; no new transactions or account cards were created.`,
+          "error"
+        );
+      } else if (extractedCount === 0 && importedCount === 0 && accountsCreatedList.length === 0) {
+        showToast(
+          "No Transactions Extracted",
+          skippedNonFin > 0
+            ? `Found ${statementsFound} PDF(s), skipped ${skippedNonFin} non-statement or image-only PDF(s). Try uploading directly in Accounts if scanned.`
+            : `Processed ${statementsFound} statement(s) but extracted 0 transactions.`,
+          "info"
+        );
+      } else if (hasPartialFailures) {
+        let partialDetail = `Imported ${importedCount} transaction(s) from ${statementsFound - failedCount} statement(s).`;
+        if (accountsCreatedList.length > 0) {
+          partialDetail += ` Auto-created: ${accountsCreatedList.join(", ")}.`;
+        }
+        if (syncError) {
+          partialDetail += ` Issue: ${syncError}`;
+        }
+        showToast("Statements Partially Synced", partialDetail, "warning");
+      } else if (importedCount === 0 && accountsCreatedList.length === 0 && duplicatesCount > 0) {
+        showToast(
+          "Statements Already Up to Date",
+          `Processed ${statementsFound} statement(s); all ${duplicatesCount} extracted transaction(s) were already imported.`,
+          "info"
+        );
+      } else {
+        let successDetail = `Processed ${statementsFound} statement(s), imported ${importedCount} new transaction(s).`;
+        if (accountsCreatedList.length > 0) {
+          successDetail += ` Auto-created accounts: ${accountsCreatedList.join(", ")}.`;
+        }
+        if (overrideOptions?.bankPasswords && Object.keys(overrideOptions.bankPasswords).length > 0) {
+          successDetail += ` Password(s) saved for future statements.`;
+        }
+        showToast("Statements Synced!", successDetail, "success");
       }
-      if (overrideOptions?.bankPasswords && Object.keys(overrideOptions.bankPasswords).length > 0) {
-        successDetail += ` Password(s) saved for future statements.`;
-      }
-      showToast("Statements Synced!", successDetail, "success");
 
       // Dismiss password modal if it was open
       setPasswordModalState((prev) => ({ ...prev, isOpen: false }));
 
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
@@ -1778,7 +1836,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
         escapeCSV(item.title),
         escapeCSV(item.category),
         escapeCSV(acc ? acc.name : "Unlinked"),
-        escapeCSV(acc ? acc.type : "—"),
+        escapeCSV(acc ? acc.type : "-"),
         debitVal,
         creditVal,
         escapeCSV(item.notes || ""),
@@ -2112,7 +2170,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
       desc: "Connected accounts, cash balance, and statements",
       count: counts.accounts,
       icon: Landmark,
-      iconColor: "text-indigo-400 bg-indigo-500/10 border-indigo-500/20",
+      iconColor: "text-sky-400 bg-sky-500/10 border-sky-500/20",
       pdfFn: handleExportAccountsPDF,
       csvFn: handleExportAccountsCSV,
       pdfTarget: "accounts_pdf",
@@ -2245,7 +2303,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
             <Card className="p-6 sm:p-7 space-y-6">
               <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)]">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 flex items-center justify-center flex-shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
                     <User size={16} />
                   </div>
                   <div>
@@ -2391,7 +2449,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--app-bg)] border border-[var(--app-border-subtle)] text-[10px] font-mono text-[var(--app-muted)]">
+                      <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--app-bg)] border border-[var(--app-border-subtle)] text-[10px] font-mono text-[var(--app-muted)]">
                         <Lock size={10} className="text-emerald-400" />
                         <span>AES-256 GCM</span>
                       </div>
@@ -2492,7 +2550,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                       <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
                         <div className="flex items-center justify-between">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="w-6 h-6 rounded-lg bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 flex items-center justify-center">
+                            <div className="w-6 h-6 rounded-lg bg-sky-500/10 text-sky-400 border border-sky-500/20 flex items-center justify-center">
                               <Landmark size={13} />
                             </div>
                             <span className="text-[11px] font-medium opacity-75">Account Number</span>
@@ -2889,7 +2947,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                   </span>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-mono opacity-80 truncate select-all">
-                      {user?.id || "—"}
+                      {user?.id || "-"}
                     </span>
                     <button
                       type="button"
@@ -3312,6 +3370,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                           <option value={7}>Last 7 days</option>
                           <option value={30}>Last 30 days</option>
                           <option value={90}>Last 90 days</option>
+                          <option value={365}>Last 1 year</option>
                         </select>
                         {gmailStatus.syncStatus === "EXPIRED" && (
                           <Button
@@ -3358,33 +3417,66 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                   {/* Sync results banner (strictly live data — no synthetic fallback) */}
                   {(() => {
                     const jobStats = gmailStatus?.latestJob?.stats;
+                    const jobStatus = gmailStatus?.latestJob?.status;
                     const displayResult =
                       lastSyncResult ||
-                      (gmailStatus?.latestJob?.status === "COMPLETED" && jobStats
+                      ((jobStatus === "COMPLETED" || jobStatus === "PARTIAL") && jobStats
                         ? {
                             statementsCount: jobStats.statementsCount ?? 0,
                             transactionsExtracted:
                               jobStats.transactionsExtracted ??
                               jobStats.transactionsImported ??
+                              jobStats.duplicatesSkipped ??
                               0,
                             transactionsImported: jobStats.transactionsImported,
                             duplicatesSkipped: jobStats.duplicatesSkipped,
                             accountsCreated: Array.isArray(jobStats.accountsCreated)
                               ? jobStats.accountsCreated
                               : [],
+                            failedCount: jobStats.failedCount ?? 0,
+                            status: jobStatus,
+                            error: gmailStatus?.latestJob?.error_message || undefined,
                           }
                         : null);
 
                     if (!displayResult) return null;
 
+                    const hasWarnings = displayResult.status === "PARTIAL" || (displayResult.failedCount || 0) > 0;
+
                     return (
-                      <div className="p-3.5 rounded-xl border border-emerald-500/20 bg-emerald-500/5 text-xs space-y-2 animate-in fade-in duration-200">
-                        <div className="font-semibold text-emerald-400 flex items-center gap-1.5">
-                          <CheckCircle2 size={14} />
-                          <span>Discovery &amp; Ingestion Completed</span>
+                      <div
+                        className={`p-3.5 rounded-xl border text-xs space-y-2 animate-in fade-in duration-200 ${
+                          hasWarnings
+                            ? "border-amber-500/30 bg-amber-500/5"
+                            : "border-emerald-500/20 bg-emerald-500/5"
+                        }`}
+                      >
+                        <div
+                          className={`font-semibold flex items-center gap-1.5 ${
+                            hasWarnings ? "text-amber-400" : "text-emerald-400"
+                          }`}
+                        >
+                          {hasWarnings ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
+                          <span>
+                            {hasWarnings ? "Discovery & Ingestion Completed with Warnings" : "Discovery & Ingestion Completed"}
+                          </span>
                         </div>
                         <div className="text-[11px] opacity-80 space-y-1">
+                          {"messagesScanned" in displayResult && displayResult.messagesScanned !== undefined && (
+                            <div>Messages matched in Gmail: <strong>{displayResult.messagesScanned}</strong></div>
+                          )}
                           <div>Found and processed: <strong>{displayResult.statementsCount}</strong> bank statement(s)</div>
+                          {(displayResult.failedCount || 0) > 0 && (
+                            <div className="text-amber-400 font-medium">
+                              Failed to parse: <strong>{displayResult.failedCount}</strong> statement(s)
+                              {displayResult.error ? ` — ${displayResult.error}` : ""}
+                            </div>
+                          )}
+                          {"skippedNonFinancial" in displayResult && (displayResult.skippedNonFinancial || 0) > 0 && (
+                            <div className="text-amber-400">
+                              Skipped <strong>{displayResult.skippedNonFinancial}</strong> non-statement or unreadable attachment(s).
+                            </div>
+                          )}
                           <div>Extracted: <strong>{displayResult.transactionsExtracted}</strong> transaction(s) {displayResult.transactionsImported !== undefined && (
                             <span className="opacity-75 font-normal">({displayResult.transactionsImported} new imported{displayResult.duplicatesSkipped ? `, ${displayResult.duplicatesSkipped} verified duplicates` : ""})</span>
                           )}</div>

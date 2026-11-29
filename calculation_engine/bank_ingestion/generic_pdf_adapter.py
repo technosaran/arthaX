@@ -12,7 +12,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 
-from .base_adapter import BaseBankAdapter
+from .base_adapter import (
+    BaseBankAdapter,
+    detect_account_type_from_text,
+    extract_pdf_visual_lines,
+    extract_pdf_table_transactions,
+)
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -31,7 +36,14 @@ def detect_bank_name_from_text(text: str) -> str:
         return "AXIS"
     if "KOTAK" in upper or "KKBK" in upper:
         return "KOTAK"
-    if "INDIAN BANK" in upper or "IDIB" in upper:
+    if (
+        "INDIAN BANK" in upper
+        or "INDIANBANK" in upper
+        or "INDBANK" in upper
+        or "ALLAHABAD BANK" in upper
+        or "INDOASIS" in upper
+        or "IDIB" in upper
+    ):
         return "INDIAN_BANK"
     if "PUNJAB NATIONAL BANK" in upper or "PNB" in upper:
         return "PNB"
@@ -101,73 +113,86 @@ class GenericPdfBankAdapter(BaseBankAdapter):
                         ),
                         error_code="SCANNED_PDF_OCR_FAILED",
                     )
-        finally:
-            if not doc.is_closed:
-                doc.close()
 
-        if len(full_text.strip()) < 30:
-            return self._build_empty_failure(
-                filename=filename,
-                file_hash=file_hash,
-                error_msg="Document contains no readable text or transaction data.",
-                error_code="EMPTY_DOCUMENT_TEXT",
+            if len(full_text.strip()) < 30:
+                return self._build_empty_failure(
+                    filename=filename,
+                    file_hash=file_hash,
+                    error_msg="Document contains no readable text or transaction data.",
+                    error_code="EMPTY_DOCUMENT_TEXT",
+                )
+
+            detected_bank = detect_bank_name_from_text(full_text)
+            account_type = detect_account_type_from_text(full_text)
+
+            account_number = None
+            m_acc = re.search(
+                r"(?i)(?:account\s*number|a/c\s*no\.?|account\s*no)[\s:]*([X*\d][X*\d\s\-]{4,24}\d{3,4})",
+                full_text,
+            ) or re.search(r"Account[_\s\-]*([X*]+\d{3,4})", filename, re.IGNORECASE)
+            if m_acc:
+                digits = re.sub(r"\D", "", m_acc.group(1))
+                if len(digits) >= 3:
+                    account_number = digits
+
+            ifsc_code = None
+            m_ifsc = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", full_text)
+            if m_ifsc:
+                ifsc_code = m_ifsc.group(1)
+
+            # 1. Try structured PDF table extraction first
+            transactions: List[ParsedTransactionItem] = extract_pdf_table_transactions(
+                doc, parse_date, parse_amount, InvalidAmountError
             )
 
-        detected_bank = detect_bank_name_from_text(full_text)
-        lines = full_text.splitlines()
+            # 2. Fall back to visual-line extraction
+            if not transactions:
+                lines = extract_pdf_visual_lines(doc)
+                date_re = re.compile(
+                    r"^\s*(?:\d{1,4}\s+)?(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{2,4}|\d{1,2}[\s/.\-][A-Za-z]{3,9},?[\s/.\-]\d{2,4}|\d{4}-\d{2}-\d{2})(?:\s+(.*))?$"
+                )
 
-        account_number = None
-        m_acc = re.search(r"(?i)(?:account\s*number|a/c\s*no\.?|account\s*no)[\s:]*([0-9]{9,18})", full_text)
-        if m_acc:
-            account_number = m_acc.group(1)
+                current_tx: Optional[Dict[str, Any]] = None
 
-        ifsc_code = None
-        m_ifsc = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", full_text)
-        if m_ifsc:
-            ifsc_code = m_ifsc.group(1)
+                for idx, line in enumerate(lines):
+                    line_str = line.strip()
+                    if not line_str:
+                        continue
 
-        date_re = re.compile(
-            r"^\s*(\d{2}[/-]\d{2}[/-]\d{2,4}|\d{2}-[A-Za-z]{3}-\d{2,4}|\d{4}-\d{2}-\d{2})"
-        )
+                    m_date = date_re.match(line_str)
+                    if m_date:
+                        d = parse_date(m_date.group(1))
+                        if d:
+                            if current_tx:
+                                parsed = self._finalize_generic_tx(current_tx)
+                                if parsed:
+                                    transactions.append(parsed)
+                                current_tx = None
 
-        transactions: List[ParsedTransactionItem] = []
-        current_tx: Optional[Dict[str, Any]] = None
+                            trailing = (m_date.group(2) or "").strip()
+                            current_tx = {
+                                "date": d,
+                                "raw_idx": idx,
+                                "lines": [trailing] if trailing else [line_str],
+                            }
+                            continue
+                    if current_tx:
+                        upper = line_str.upper()
+                        if not any(k in upper for k in ["STATEMENT SUMMARY", "PAGE ", "TOTAL", "CLOSING BALANCE", "DISCLAIMER"]):
+                            current_tx["lines"].append(line_str)
+                        else:
+                            parsed = self._finalize_generic_tx(current_tx)
+                            if parsed:
+                                transactions.append(parsed)
+                            current_tx = None
 
-        for idx, line in enumerate(lines):
-            line_str = line.strip()
-            if not line_str:
-                continue
-
-            m_date = date_re.match(line_str)
-            if m_date:
                 if current_tx:
                     parsed = self._finalize_generic_tx(current_tx)
                     if parsed:
                         transactions.append(parsed)
-                    current_tx = None
-
-                tokens = line_str.split()
-                d = parse_date(tokens[0])
-                if d:
-                    current_tx = {
-                        "date": d,
-                        "raw_idx": idx,
-                        "lines": [line_str],
-                    }
-            elif current_tx:
-                upper = line_str.upper()
-                if not any(k in upper for k in ["STATEMENT SUMMARY", "PAGE ", "TOTAL", "CLOSING BALANCE", "DISCLAIMER"]):
-                    current_tx["lines"].append(line_str)
-                else:
-                    parsed = self._finalize_generic_tx(current_tx)
-                    if parsed:
-                        transactions.append(parsed)
-                    current_tx = None
-
-        if current_tx:
-            parsed = self._finalize_generic_tx(current_tx)
-            if parsed:
-                transactions.append(parsed)
+        finally:
+            if not doc.is_closed:
+                doc.close()
 
         if not transactions:
             return self._build_empty_failure(
@@ -207,6 +232,7 @@ class GenericPdfBankAdapter(BaseBankAdapter):
 
         metadata = StatementMetadata(
             bank_name=detected_bank,
+            account_type=account_type,
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
             statement_period_start=p_start,
             statement_period_end=p_end,
@@ -239,14 +265,18 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         inline_dir = None
         for t in reversed(tokens):
             t_up = t.upper()
-            if t_up in ("CR", "(CR)", "DR", "(DR)"):
+            if t_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
                 inline_dir = "CREDIT" if "CR" in t_up else "DEBIT"
                 continue
-            stripped = re.sub(r"(?i)(?:CR|DR|\(CR\)|\(DR\)|₹|RS\.?|INR)$", "", t.replace(",", "")).strip("()")
-            if re.match(r"^\d+(?:,\d{2,3})*\.\d{2}$|^\d+\.\d{2}$", stripped):
-                if t_up.endswith("CR") or t_up.endswith("(CR)"):
+            if t_up in ("INR", "RS", "RS.", "₹"):
+                continue
+            stripped = t.replace(",", "").replace("₹", "").strip()
+            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
+            stripped = re.sub(r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$", "", stripped).strip("()")
+            if re.match(r"^[+-]?\d+(?:\.\d{1,2})?$", stripped) and ("." in t or not amt_candidates):
+                if re.search(r"(?i)CR\.?\)?$", t_up):
                     inline_dir = inline_dir or "CREDIT"
-                elif t_up.endswith("DR") or t_up.endswith("(DR)"):
+                elif re.search(r"(?i)DR\.?\)?$", t_up):
                     inline_dir = inline_dir or "DEBIT"
                 try:
                     amt_candidates.append(parse_amount(stripped))

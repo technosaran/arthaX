@@ -21,6 +21,7 @@ export type CardThemeId =
   | "icici-ruby"
   | "axis-plum"
   | "kotak-ruby"
+  | "indian-bank"
   | "demat-cyan"
   | "credit-matte"
   | "amex-gold"
@@ -157,6 +158,22 @@ export function getAppleWalletTheme(name: string, type: string): AppleWalletCard
       accentColor: "#ef4444",
       badgeText: "DEBIT CARD",
       subLabel: "811 SAVINGS",
+    });
+  }
+
+  // 6b. Indian Bank
+  if (clean.includes("indian bank") || clean.includes("indianbank") || clean.includes("indbank")) {
+    return withNetwork({
+      id: "indian-bank",
+      name: "Indian Bank Royal Navy",
+      bgGradient: "linear-gradient(145deg, #0a1b44 0%, #183883 50%, #071330 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(254, 177, 53, 0.26) 0%, transparent 62%)",
+      borderColor: "rgba(254, 177, 53, 0.32)",
+      chipVariant: "gold",
+      network: "rupay",
+      accentColor: "#FEB135",
+      badgeText: "DEBIT CARD",
+      subLabel: "SAVINGS ACCOUNT",
     });
   }
 
@@ -399,8 +416,8 @@ function AmexLogo() {
 
 function CashBadge() {
   return (
-    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 backdrop-blur-md select-none">
-      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 backdrop-blur-md select-none">
+      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
       <span className="text-[9px] font-mono font-bold tracking-wider text-emerald-300 uppercase">
         LIQUID CASH
       </span>
@@ -410,8 +427,8 @@ function CashBadge() {
 
 function DematBadge() {
   return (
-    <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 backdrop-blur-md select-none shadow-[0_0_10px_rgba(6,182,212,0.2)]">
-      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(6,182,212,0.9)] animate-pulse" />
+    <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-cyan-500/10 border border-cyan-500/25 backdrop-blur-md select-none">
+      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
       <span className="text-[9px] font-mono font-bold tracking-widest text-cyan-300 uppercase">
         CDSL • NSE • BSE
       </span>
@@ -658,7 +675,7 @@ export default function AppleWalletCard({
               }}
               title="Sync Zerodha Margins & Holdings"
               disabled={isSyncing}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/35 active:scale-95 text-cyan-300 backdrop-blur-md border border-cyan-500/30 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/35 active:scale-95 text-cyan-300 backdrop-blur-md border border-cyan-500/30 transition-all shadow-sm cursor-pointer disabled:opacity-50"
             >
               <RefreshCw size={11} className={isSyncing ? "animate-spin" : ""} />
               <span>{isSyncing ? "Syncing..." : "Sync"}</span>

@@ -37,7 +37,7 @@ export default function TermsPage() {
           {/* Title */}
           <div className="space-y-2">
             <h1 className="text-3xl font-extrabold tracking-tight">Terms of Service</h1>
-            <p className="text-xs font-mono opacity-60">Last updated: November 13, 2026</p>
+            <p className="text-xs font-mono opacity-60">Last updated: November 29, 2026</p>
         </div>
 
         {/* Detailed Content */}

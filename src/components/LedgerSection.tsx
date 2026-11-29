@@ -885,17 +885,17 @@ export default function LedgerSection() {
 
                       {/* Debit */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
-                        {!isCredit ? `-${formatINR(entry.amount)}` : <span className="opacity-20">—</span>}
+                        {!isCredit ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
                       </td>
 
                       {/* Credit */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
-                        {isCredit ? `+${formatINR(entry.amount)}` : <span className="opacity-20">—</span>}
+                        {isCredit ? `+${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
                       </td>
 
                       {/* Running Balance */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-bold">
-                        {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "—"}
+                        {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
                       </td>
 
                       {/* Actions: Delete & Reverse */}

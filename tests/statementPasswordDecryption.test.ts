@@ -357,6 +357,31 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       expect(candidates[1]).toBe(customSbiPwd);
       expect(candidates.length).toBeLessThanOrEqual(20);
     });
+
+    it("keeps Indian Bank account number inside the 20-candidate budget when full identity JSON is stored", async () => {
+      const identityPayload = JSON.stringify({
+        name: "Saran Kumar",
+        pan: "ABCDE1234F",
+        dob: "1995-08-15",
+        phone: "9876543210",
+        accountNumber: "601234567890",
+      });
+      const encIdentity = encryptSensitiveData(identityPayload, "statement-passwords");
+
+      mockedSupabase.from = vi.fn().mockReturnValue({
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockResolvedValue({
+            data: [{ encrypted_secret: encIdentity, hint_pattern: "BANKING_IDENTITY" }],
+            error: null,
+          }),
+        }),
+      }) as any;
+
+      const candidates = await fetchUserPasswordCandidates(userId);
+      expect(candidates.length).toBeLessThanOrEqual(20);
+      expect(candidates).toContain("601234567890");
+      expect(candidates).toContain("150819953210");
+    });
   });
 
   describe("UI Component Integration Integrity", () => {

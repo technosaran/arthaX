@@ -3,6 +3,7 @@ import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { reconcileInternalTransfers } from "@/utils/transfers";
+import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonServiceUrl } from "@/utils/pythonService";
@@ -177,6 +178,8 @@ export interface GmailSyncOptions {
 export interface GmailSyncResult {
   success: boolean;
   statementsCount: number;
+  messagesScanned?: number;
+  skippedNonFinancial?: number;
   transactionsImported: number;
   transactionsExtracted?: number;
   duplicatesSkipped: number;
@@ -226,7 +229,7 @@ export function normalizeBankName(bankName: string): { key: string; displayName:
   if (lower.includes("union")) {
     return { key: "union", displayName: "Union Bank of India" };
   }
-  if (lower.includes("indian bank") || lower.includes("indbank")) {
+  if (lower.includes("indian_bank") || lower.includes("indian bank") || lower.includes("indianbank") || lower.includes("indbank") || lower === "idib") {
     return { key: "indian_bank", displayName: "Indian Bank Account" };
   }
   if (lower.includes("indusind") || lower.includes("indus")) {
@@ -589,7 +592,24 @@ export async function syncUserGmailStatements(
 
     const statements: any[] = pyData?.statements || [];
 
+    const isStatementFatalFailure = (s: any): boolean => {
+      if (s?.success) return false;
+      const stmtErrors = Array.isArray(s?.errors) ? s.errors.map(String) : [];
+      const hasFatalError =
+        s?.error_code === "PASSWORD_REQUIRED" ||
+        s?.error_code === "PASSWORD_INCORRECT" ||
+        s?.error_code === "CORRUPTED_PDF" ||
+        s?.error_code === "UNSUPPORTED_FORMAT" ||
+        s?.error_code === "NON_FINANCIAL_DOCUMENT" ||
+        stmtErrors.some((e: string) =>
+          /password|corrupt|unsupported|non-financial|informational|no valid transactions/i.test(e)
+        );
+      const hasExtracted = Array.isArray(s?.transactions) && s.transactions.length > 0;
+      return hasFatalError || !hasExtracted;
+    };
+
     const accountsCreated: string[] = [];
+    const persistenceFailedStatements: any[] = [];
     let totalImported = 0;
     let totalDuplicates = 0;
 
@@ -606,8 +626,13 @@ export async function syncUserGmailStatements(
       const fileName = stmt.file_name || "gmail_statement.pdf";
       const bankName = stmt.bank_name || stmt.detected_bank || "BANK";
 
-      // If statement failed in extraction or decryption, record failed attachment job
-      if (!stmt.success) {
+      // If statement failed due to fatal/decryption error or extracted zero transactions, record failed attachment job
+      if (isStatementFatalFailure(stmt)) {
+        const stmtErrList = Array.isArray(stmt.errors) ? stmt.errors.map(String) : [];
+        const resolvedErrorCode =
+          stmt.error_code ||
+          stmtErrList.find((e: string) => /^[A-Z0-9_]{3,50}$/.test(e)) ||
+          null;
         const { error: failJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
             user_id: userId,
@@ -617,7 +642,8 @@ export async function syncUserGmailStatements(
             file_hash: stmt.file_hash || null,
             bank_name: bankName,
             status: "FAILED",
-            error_message: (stmt.errors || []).join("; ") || "Statement ingestion failed",
+            error_code: resolvedErrorCode,
+            error_message: stmtErrList.join("; ") || "Statement ingestion failed",
             retry_count: 1,
             metadata: stmt.email_metadata || {},
             updated_at: new Date().toISOString(),
@@ -656,29 +682,39 @@ export async function syncUserGmailStatements(
       const bankNameLower = (bankName || "").toLowerCase();
       const isCreditCard = rawAccType === "CREDIT_CARD" || bankNameLower.includes("card");
 
-      // Match existing account by last_four & bank keyword, or bank name
+      // Match existing account by last_four & bank keyword, or non-conflicting bank name
+      const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
+      const matchesBankKeyword = (accName: string) => {
+        const aLower = accName.toLowerCase().trim();
+        if (!aLower) return false;
+        return (
+          (bankNorm.key.length >= 3 && aLower.includes(bankNorm.key)) ||
+          (bankSpaceKey.length >= 3 && aLower.includes(bankSpaceKey)) ||
+          aLower.includes(bankNorm.displayName.toLowerCase()) ||
+          (bankNorm.key === "sbi" && (aLower.includes("sbi") || aLower.includes("state bank"))) ||
+          (bankNorm.key === "indian_bank" && (aLower.includes("indian bank") || aLower.includes("indianbank") || aLower.includes("indbank") || aLower.includes("idib"))) ||
+          (bankNorm.key === "hdfc" && aLower.includes("hdfc")) ||
+          (bankNorm.key === "icici" && aLower.includes("icici")) ||
+          (bankNorm.key === "axis" && aLower.includes("axis")) ||
+          (bankNorm.key === "kotak" && aLower.includes("kotak"))
+        );
+      };
+
       let targetAccountId = (accounts || []).find((a) => {
         if (maskedLastFour && a.last_four && a.last_four === maskedLastFour) {
-          return (
-            a.name.toLowerCase().includes(bankNorm.key) ||
-            bankNorm.displayName.toLowerCase().includes(a.name.toLowerCase())
-          );
+          return matchesBankKeyword(a.name);
         }
         return false;
       })?.id;
 
       if (!targetAccountId) {
-        // Find matching accounts by bank keywords, prioritizing account classification/type if card
+        // Find matching accounts by bank keywords ONLY when last_four does not conflict
+        // so a brand-new account with a different account number creates a separate card
         const candidates = (accounts || []).filter((a) => {
-          const aLower = a.name.toLowerCase();
-          return (
-            aLower.includes(bankNorm.key) ||
-            (bankNorm.key === "sbi" && (aLower.includes("sbi") || aLower.includes("state bank"))) ||
-            (bankNorm.key === "hdfc" && aLower.includes("hdfc")) ||
-            (bankNorm.key === "icici" && aLower.includes("icici")) ||
-            (bankNorm.key === "axis" && aLower.includes("axis")) ||
-            (bankNorm.key === "kotak" && aLower.includes("kotak"))
-          );
+          if (maskedLastFour && a.last_four && a.last_four !== maskedLastFour) {
+            return false;
+          }
+          return matchesBankKeyword(a.name);
         });
 
         if (isCreditCard) {
@@ -696,7 +732,7 @@ export async function syncUserGmailStatements(
       if (!targetAccountId) {
         const initialBal = validateMonetaryAmount(meta.closing_balance || 0, {
           fieldName: "Initial statement balance",
-          allowNegative: false,
+          allowNegative: true,
         });
 
         let accountType: string = "Savings Account";
@@ -760,6 +796,13 @@ export async function syncUserGmailStatements(
             userId,
             bankName,
           });
+          persistenceFailedStatements.push({
+            file_name: fileName,
+            bank_name: bankName,
+            error_code: "ACCOUNT_CREATE_FAILED",
+            errors: [createAccErr.message || "Failed to auto-create bank account"],
+            email_metadata: stmt.email_metadata || {},
+          });
           continue;
         }
         targetAccountId = newAcc?.id;
@@ -808,6 +851,13 @@ export async function syncUserGmailStatements(
         logger.error("Failed to record bank statement in database", "GmailService", stmtErr, {
           userId,
           fileHash,
+        });
+        persistenceFailedStatements.push({
+          file_name: fileName,
+          bank_name: bankName,
+          error_code: "STATEMENT_SAVE_FAILED",
+          errors: [stmtErr.message || "Failed to record bank statement in database"],
+          email_metadata: stmt.email_metadata || {},
         });
         continue;
       }
@@ -900,63 +950,23 @@ export async function syncUserGmailStatements(
         totalImported += insertedCount;
         totalDuplicates += canonicalRows.length - insertedCount;
 
-        // Synchronize ONLY newly inserted non-transfer canonical records via bulk upserts
-        const expenseRows: Array<Record<string, unknown>> = [];
-        const incomeRows: Array<Record<string, unknown>> = [];
+        // Synchronize non-transfer canonical records (including previously imported ones
+        // whose income/expense sync may have been skipped or interrupted) into ledger tables
+        const syncResult = await syncCanonicalRowsToLedger({
+          supabaseAdmin,
+          userId,
+          accountId: targetAccountId,
+          canonicalRows,
+          dedupToCanonicalIdMap: newCanonicalMap,
+          notePrefix: "Bank statement import",
+          defaultExpenseCategory: "Other & Contingency",
+        });
 
-        for (const row of canonicalRows) {
-          if (row.is_transfer) continue;
-          const canonicalId = newCanonicalMap.get(row.dedup_hash);
-          if (!canonicalId) continue;
-
-          if (row.direction === "DEBIT") {
-            expenseRows.push({
-              user_id: userId,
-              account_id: targetAccountId,
-              amount: row.amount,
-              category: row.category,
-              expense_date: row.transaction_date,
-              title: row.merchant_name || row.normalized_narration,
-              notes: `Bank statement import: ${row.original_narration}`,
-              tags: ["statement_import", "verified"],
-              canonical_transaction_id: canonicalId,
-            });
-          } else if (row.direction === "CREDIT") {
-            incomeRows.push({
-              user_id: userId,
-              account_id: targetAccountId,
-              amount: row.amount,
-              category: row.category === "Salary" ? "Salary" : "Other Income",
-              received_date: row.transaction_date,
-              title: row.counterparty_name || row.normalized_narration,
-              notes: `Bank statement import: ${row.original_narration}`,
-              tags: ["statement_import", "verified"],
-              canonical_transaction_id: canonicalId,
-            });
-          }
-        }
-
-        const [expSyncRes, incSyncRes] = await Promise.all([
-          expenseRows.length > 0
-            ? supabaseAdmin
-                .from("expenses")
-                .upsert(expenseRows, { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true })
-            : { error: null },
-          incomeRows.length > 0
-            ? supabaseAdmin
-                .from("income")
-                .upsert(incomeRows, { onConflict: "user_id,canonical_transaction_id", ignoreDuplicates: true })
-            : { error: null },
-        ]);
-
-        if (expSyncRes.error) {
-          logger.error("Failed to sync expenses from canonical transactions", "GmailService", expSyncRes.error, {
-            count: expenseRows.length,
-          });
-        }
-        if (incSyncRes.error) {
-          logger.error("Failed to sync income from canonical transactions", "GmailService", incSyncRes.error, {
-            count: incomeRows.length,
+        if (syncResult.errors.length > 0) {
+          logger.error("Failed to sync canonical transactions into income/expenses", "GmailService", undefined, {
+            userId,
+            statementId: stmtId,
+            errors: syncResult.errors,
           });
         }
       }
@@ -1018,12 +1028,15 @@ export async function syncUserGmailStatements(
       );
     };
 
-    const failedStatements = statements.filter((s: any) => !s.success);
+    const failedStatements = [
+      ...statements.filter((s: any) => isStatementFatalFailure(s)),
+      ...persistenceFailedStatements,
+    ];
     const actionableFailedStatements = failedStatements.filter((f: any) => !isNonFinancialFailure(f));
     const financialStatements = statements.filter((s: any) => !isNonFinancialFailure(s));
     const hasFailures = actionableFailedStatements.length > 0;
     const finalJobStatus: "COMPLETED" | "PARTIAL" | "FAILED" = hasFailures
-      ? (actionableFailedStatements.length === financialStatements.length && totalImported === 0 ? "FAILED" : "PARTIAL")
+      ? (actionableFailedStatements.length === financialStatements.length && totalImported === 0 && accountsCreated.length === 0 ? "FAILED" : "PARTIAL")
       : "COMPLETED";
 
     let failureSummary: string | null = null;
@@ -1113,8 +1126,10 @@ export async function syncUserGmailStatements(
       }
       if (unparseableFiles.length > 0) {
         const uniqueFiles = [...new Set(unparseableFiles)];
+        const filePreview = uniqueFiles.slice(0, 2).join(", ");
+        const suffix = uniqueFiles.length > 2 ? ` (+${uniqueFiles.length - 2} more)` : "";
         summaryParts.push(
-          `${uniqueFiles.length} non-standard statement(s) could not be parsed.`
+          `${uniqueFiles.length} statement(s) could not be parsed (${filePreview}${suffix}).`
         );
       }
       if (otherErrors.length > 0) {
@@ -1163,6 +1178,8 @@ export async function syncUserGmailStatements(
       getUserCacheKey(userId, CACHE_KEYS.TRANSFERS),
     ]);
 
+    const totalExtracted = statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0);
+
     // Update job record
     if (jobRecord) {
       await supabaseAdmin
@@ -1174,9 +1191,11 @@ export async function syncUserGmailStatements(
           stats: {
             statementsCount: statements.length,
             failedCount: actionableFailedStatements.length,
+            transactionsExtracted: totalExtracted,
             transactionsImported: totalImported,
             duplicatesSkipped: totalDuplicates,
             transfersMatched: transfersMatchedCount,
+            accountsCreated,
           },
         })
         .eq("id", jobRecord.id)
@@ -1194,11 +1213,11 @@ export async function syncUserGmailStatements(
       .eq("id", integration.id)
       .eq("user_id", userId);
 
-    const totalExtracted = statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0);
-
     return {
       success: !hasFailures,
       statementsCount: statements.length,
+      messagesScanned: typeof pyData?.messages_scanned === "number" ? pyData.messages_scanned : statements.length,
+      skippedNonFinancial: failedStatements.filter(isNonFinancialFailure).length,
       transactionsImported: totalImported,
       transactionsExtracted: totalExtracted,
       duplicatesSkipped: totalDuplicates,

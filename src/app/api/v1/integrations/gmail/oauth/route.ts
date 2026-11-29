@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { rateLimit } from "@/utils/rateLimit";
 import {
   getOAuthStateSigningSecret,
   createSignedOAuthState,
@@ -18,6 +19,13 @@ export async function GET(req: NextRequest) {
   const auth = await getAuthenticatedUser(req);
   if (!auth.user || !auth.userId) {
     return NextResponse.redirect(`${baseOrigin}/login?next=/?tab=settings`);
+  }
+
+  const rl = await rateLimit(`gmail_oauth:${auth.userId}`, 20, 60);
+  if (!rl.success) {
+    return NextResponse.redirect(
+      `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Too many OAuth attempts. Please wait a minute and retry.")}`
+    );
   }
 
   const clientId = process.env.GOOGLE_CLIENT_ID || process.env.GMAIL_CLIENT_ID;

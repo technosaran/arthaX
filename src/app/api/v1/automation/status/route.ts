@@ -66,7 +66,7 @@ export const GET = createApiRoute({
           .limit(50),
         supabaseAdmin
           .from("statement_attachment_jobs")
-          .select("id, file_name, detected_bank, status, error_code, error_message, updated_at")
+          .select("id, filename, bank_name, status, error_code, error_message, updated_at")
           .eq("user_id", userId!)
           .order("updated_at", { ascending: false })
           .limit(25),
@@ -109,7 +109,9 @@ export const GET = createApiRoute({
       const banksRequiringPassword = Array.from(
         new Set(
           passwordRequiredJobs
-            .map((j) => (j.detected_bank || "BANK").trim().toUpperCase())
+            .map((j: Record<string, unknown>) =>
+              String(j.bank_name || j.detected_bank || "BANK").trim().toUpperCase()
+            )
             .filter(Boolean)
         )
       );

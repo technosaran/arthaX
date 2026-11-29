@@ -1,6 +1,7 @@
 import { ImageResponse } from "next/og";
+import { getBaseUrl } from "@/config/seo";
 
-export const alt = "arthaX — Sovereign Wealth & Portfolio Intelligence Platform";
+export const alt = "arthaX | Sovereign Wealth & Portfolio Intelligence Platform";
 export const size = {
   width: 1200,
   height: 630,
@@ -106,8 +107,8 @@ export default async function Image() {
               display: "flex",
               alignItems: "center",
               gap: "8px",
-              padding: "8px 18px",
-              borderRadius: "9999px",
+              padding: "8px 16px",
+              borderRadius: "8px",
               backgroundColor: "rgba(16, 185, 129, 0.1)",
               border: "1px solid rgba(16, 185, 129, 0.3)",
               color: "#34d399",
@@ -201,7 +202,7 @@ export default async function Image() {
               fontWeight: 600,
             }}
           >
-            arthax.vercel.app
+            {new URL(getBaseUrl()).host}
           </span>
         </div>
       </div>

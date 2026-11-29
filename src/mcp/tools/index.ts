@@ -11,7 +11,6 @@ import { handleGetNetWorth } from "./netWorth";
 import { handleListAccounts } from "./accounts";
 import { handleGetHoldings } from "./holdings";
 import { handleGetBudgets } from "./budgets";
-import { handleGetForecast } from "./forecast";
 import { handleQueryTransactions } from "./transactions";
 import {
   handleRecordExpense,
@@ -130,39 +129,6 @@ export function registerMcpTools(
     async ({ month }) => {
       try {
         const result = await handleGetBudgets(db, userId, month);
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(result, null, 2),
-            },
-          ],
-        };
-      } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
-      }
-    }
-  );
-
-  // 5. Cash Flow & Runway Forecast Tool
-  server.tool(
-    "get_cash_flow_forecast",
-    "Forecast liquid cash runway and projected monthly balances based on historical burn rate and active recurring rules.",
-    {
-      monthsAhead: z
-        .number()
-        .min(1)
-        .max(12)
-        .optional()
-        .default(3)
-        .describe("Number of months ahead to project (1 to 12)"),
-    },
-    async ({ monthsAhead }) => {
-      try {
-        const result = await handleGetForecast(db, userId, monthsAhead);
         return {
           content: [
             {

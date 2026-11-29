@@ -4,6 +4,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { generateBankPasswordPermutations, BankingIdentityDetails } from "@/utils/bankPasswords";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const IdentitySchema = z.object({
@@ -28,7 +29,8 @@ export const GET = createApiRoute({
       .eq("user_id", userId!);
 
     if (error) {
-      return apiError(error.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to load user identity hints", "UserIdentityAPI", { error: error.message });
+      return apiError("Failed to load identity settings.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     const identityHint = hints?.find((h) => h.hint_pattern === "BANKING_IDENTITY");

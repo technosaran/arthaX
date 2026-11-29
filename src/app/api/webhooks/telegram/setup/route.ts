@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { setTelegramWebhook, getTelegramWebhookInfo, deleteTelegramWebhook, setTelegramBotCommands } from "@/utils/telegram";
 import { constantTimeCompare } from "@/utils/crypto";
+import { getTrustedOrigin } from "@/utils/oauthSecurity";
+import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 
 /**
  * Validates admin authorization for Telegram webhook maintenance.
@@ -33,6 +36,11 @@ function verifyAdminAuth(req: NextRequest): boolean {
  */
 
 export async function GET(req: NextRequest) {
+  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  if (!rl.success) {
+    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+  }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
   }
@@ -42,6 +50,11 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  if (!rl.success) {
+    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+  }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
   }
@@ -52,12 +65,11 @@ export async function POST(req: NextRequest) {
       body = (await req.json()) as typeof body;
     } catch {}
 
-    // Infer default URL from request host if not explicitly provided
+    // Always anchor inferred webhook URL to trusted server origin (prevents Host Header Poisoning)
     let webhookUrl = body.webhook_url;
     if (!webhookUrl) {
-      const host = req.headers.get("x-forwarded-host") || req.headers.get("host") || "localhost:3000";
-      const proto = req.headers.get("x-forwarded-proto") || (host.includes("localhost") ? "http" : "https");
-      webhookUrl = `${proto}://${host}/api/webhooks/telegram`;
+      const trustedOrigin = getTrustedOrigin(req);
+      webhookUrl = `${trustedOrigin}/api/webhooks/telegram`;
     }
 
     const secretToken = body.secret_token || process.env.TELEGRAM_WEBHOOK_SECRET;
@@ -76,12 +88,17 @@ export async function POST(req: NextRequest) {
       commands: commandsRes,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Error configuring Telegram webhook";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logger.error("Error configuring Telegram webhook", "TelegramSetup", err);
+    return NextResponse.json({ error: "Error configuring Telegram webhook" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: NextRequest) {
+  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
+  if (!rl.success) {
+    return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
+  }
   if (!verifyAdminAuth(req)) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
   }

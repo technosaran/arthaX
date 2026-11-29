@@ -4,6 +4,7 @@ import { calculateZerodhaCharges } from "@/utils/fnoCalculations";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { isValidUuid } from "@/lib/backend/queryParams";
+import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 // Validation schemas for F&O positions
@@ -58,8 +59,8 @@ export const GET = createApiRoute({
     ]);
 
     if (positionsRes.error) {
-      console.error("[F&O API] Error fetching positions:", positionsRes.error);
-      return apiError(positionsRes.error.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Error fetching F&O positions", "FnoAPI", { error: positionsRes.error.message });
+      return apiError("Failed to fetch F&O positions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     return apiSuccess(
@@ -303,7 +304,8 @@ export const PUT = createApiRoute({
       .maybeSingle();
 
     if (err) {
-      return apiError(err.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Error updating F&O position", "FnoAPI", { error: err.message });
+      return apiError("Failed to update F&O position.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!updated) {
       return apiNotFound("Position not found or unauthorized", req);
