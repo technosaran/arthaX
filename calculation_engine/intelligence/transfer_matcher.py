@@ -14,9 +14,14 @@ from .models import TransferMatchResult
 
 TOLERANCE = Decimal("0.01")
 MAX_SETTLEMENT_WINDOW_DAYS = 3
+SELF_TRANSFER_KEYWORDS = (
+    "SELF", "OWN A/C", "OWN ACCOUNT", "INTER_ACCOUNT", "INTER ACCOUNT",
+    "INTERNAL TRANSFER", "FUNDS TRF", "SWEEP", "TO OWN", "FROM OWN",
+)
 TRANSFER_KEYWORDS = (
     "TRANSFER", "TRF", "SWEEP", "FT", "NEFT", "RTGS", "IMPS",
-    "SELF", "OWN A/C", "TO A/C", "FROM A/C", "OWN ACCOUNT", "FUNDS TRF"
+    "SELF", "OWN A/C", "TO A/C", "FROM A/C", "OWN ACCOUNT", "FUNDS TRF",
+    "INTER_ACCOUNT", "INTER ACCOUNT",
 )
 
 
@@ -56,16 +61,21 @@ def evaluate_transfer_evidence(deb: Dict[str, Any], cr: Dict[str, Any]) -> Tuple
 
     has_d_keyword = any(kw in d_narr for kw in TRANSFER_KEYWORDS)
     has_c_keyword = any(kw in c_narr for kw in TRANSFER_KEYWORDS)
+    has_self_transfer = any(kw in d_narr or kw in c_narr for kw in SELF_TRANSFER_KEYWORDS)
 
     # 2. Both legs contain explicit transfer narration keywords
     if has_d_keyword and has_c_keyword:
         return True, Decimal("0.9500"), "Dual-leg transfer narration confirmation"
 
-    # 3. One leg has explicit transfer narration keyword
-    if has_d_keyword or has_c_keyword:
-        return True, Decimal("0.8500"), "Single-leg transfer narration confirmation"
+    # 3. Explicit self-transfer / own-account phrase on a leg
+    if has_self_transfer:
+        return True, Decimal("0.9000"), "Explicit self-transfer / own-account indicator"
 
-    # 4. Ambiguous: No reference match and no transfer narration keywords
+    # 4. Single-leg generic keyword only -> weak candidate (do NOT auto-match)
+    if has_d_keyword or has_c_keyword:
+        return False, Decimal("0.5500"), "Weak candidate: single-leg generic transfer keyword without reference or dual confirmation"
+
+    # 5. Ambiguous: No reference match and no transfer narration keywords
     # Coincidental amounts (e.g. two separate ₹500 purchases) MUST NOT be falsely matched
     return False, Decimal("0.0000"), "Insufficient evidence: coincidental amount without transfer identifiers"
 

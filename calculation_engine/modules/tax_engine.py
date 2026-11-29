@@ -192,16 +192,32 @@ def get_current_indian_ay(now: Optional[datetime] = None) -> str:
 
 
 def normalize_assessment_year(raw: Optional[str] = None) -> str:
-    """Normalizes AY strings like '2026-27' or 'AY 2026-2027' to 'YYYY-YYYY'."""
-    if not raw:
+    """
+    Normalizes AY strings like '2026-27' or 'AY 2026-2027' to 'YYYY-YYYY'.
+    Raises ValueError on malformed or non-consecutive assessment years instead of silently substituting.
+    """
+    if raw is None or str(raw).strip() == "":
         return get_current_indian_ay()
     cleaned = _AY_PREFIX.sub("", str(raw).strip())
     if m := _AY_RE_SHORT.match(cleaned):
         start = int(m.group(1))
+        end_short = int(m.group(2))
+        if not (2000 <= start <= 2100) or ((start + 1) % 100) != end_short:
+            raise ValueError(
+                f"Invalid assessment year {raw!r}: end year suffix must follow start year (e.g. '2026-27')."
+            )
         return f"{start}-{start + 1}"
     if m := _AY_RE_FULL.match(cleaned):
-        return f"{m.group(1)}-{m.group(2)}"
-    return get_current_indian_ay()
+        start = int(m.group(1))
+        end = int(m.group(2))
+        if not (2000 <= start <= 2100) or end != start + 1:
+            raise ValueError(
+                f"Invalid assessment year {raw!r}: expected consecutive years (e.g. '2026-2027')."
+            )
+        return f"{start}-{end}"
+    raise ValueError(
+        f"Unsupported assessment year format: {raw!r}. Expected 'YYYY-YY' or 'YYYY-YYYY'."
+    )
 
 
 def get_fiscal_year_date_range(assessment_year: str) -> Tuple[str, str, str]:
@@ -422,22 +438,28 @@ class TaxEngine(BaseCalculator):
                 if current_lot["remaining_qty"] <= Decimal("0"):
                     queue.popleft()
 
-            # If sell could not be matched with historical buys, record with available cost or zero basis
+            # If sell could not be matched with historical buys, record incomplete cost basis separately
+            # rather than fabricating an unverified 85% acquisition cost into definitive tax liability.
             if unfilled_sell > Decimal("0"):
-                cost_estimate = unfilled_sell * sell_price * Decimal("0.85") # fallback flag
-                gain = (unfilled_sell * sell_price) - cost_estimate
+                sell_proceeds = unfilled_sell * sell_price
+                cost_estimate = sell_proceeds * Decimal("0.85")
+                gain_estimate = sell_proceeds - cost_estimate
                 realized_trades.append({
                     "symbol": sym,
                     "asset_class": asset_class,
                     "quantity": float(unfilled_sell),
-                    "buy_price": float(sell_price * Decimal("0.85")),
+                    "unmatched_quantity": float(unfilled_sell),
+                    "buy_price": None,
                     "sell_price": float(sell_price),
-                    "buy_amount": float(cost_estimate),
-                    "sell_amount": float(unfilled_sell * sell_price),
-                    "gain": float(gain),
-                    "buy_date": s_date.isoformat(),
+                    "buy_amount": None,
+                    "sell_amount": float(sell_proceeds),
+                    "gain": 0.0,
+                    "estimated_cost_basis": float(cost_estimate),
+                    "estimated_gain": float(gain_estimate),
+                    "buy_date": None,
                     "sell_date": s_date.isoformat(),
                     "holding_days": 0,
+                    "cost_basis_status": "INCOMPLETE",
                     "is_estimated_cost_basis": True,
                 })
 
@@ -504,7 +526,31 @@ class TaxEngine(BaseCalculator):
         bul_threshold = int(bul_rules["holding_threshold_days"])
         bond_threshold = int(bond_rules["holding_threshold_days"])
 
+        unmatched_sell_lots: List[Dict[str, Any]] = []
+        total_unmatched_sell_proceeds = Decimal("0.00")
+        total_reference_estimated_gain = Decimal("0.00")
+
         for trade in realized_trades:
+            is_incomplete_basis = bool(
+                trade.get("is_estimated_cost_basis")
+                or str(trade.get("cost_basis_status") or "").upper() == "INCOMPLETE"
+            )
+            if is_incomplete_basis:
+                proceeds = to_decimal(trade.get("sell_amount", 0))
+                est_gain = to_decimal(trade.get("estimated_gain", trade.get("gain", 0)))
+                total_unmatched_sell_proceeds += proceeds
+                total_reference_estimated_gain += est_gain
+                unmatched_sell_lots.append({
+                    "symbol": str(trade.get("symbol") or "UNKNOWN"),
+                    "assetClass": str(trade.get("asset_class") or "equity"),
+                    "sellDate": trade.get("sell_date"),
+                    "unmatchedQuantity": float(trade.get("unmatched_quantity") or trade.get("quantity") or 0),
+                    "sellProceeds": float(quantize_currency(proceeds)),
+                    "referenceEstimatedGain": float(quantize_currency(est_gain)),
+                    "costBasisStatus": "INCOMPLETE",
+                })
+                continue
+
             net_gain = to_decimal(trade.get("gain", 0))
             if "gain" not in trade and "sell_amount" in trade and "buy_amount" in trade:
                 net_gain = to_decimal(trade.get("sell_amount", 0)) - to_decimal(trade.get("buy_amount", 0))
@@ -698,6 +744,11 @@ class TaxEngine(BaseCalculator):
                 f"Note: You have ₹{crypto_losses:,.2f} in cryptocurrency losses. Section 115BBH strictly prohibits setting off crypto losses against capital gains from stocks, mutual funds, or other crypto."
             )
 
+        if unmatched_sell_lots:
+            advice.append(
+                f"Action Required: {len(unmatched_sell_lots)} sell lot(s) totaling ₹{total_unmatched_sell_proceeds:,.2f} lack historical buy cost basis and are excluded from verified tax liability until you enter the original acquisition cost."
+            )
+
         # Optional: Include Income Tax Old vs New Regime Comparison if gross income provided
         regime_comparison = None
         gross_salary = inputs.get("gross_salary") or inputs.get("annual_income")
@@ -716,6 +767,7 @@ class TaxEngine(BaseCalculator):
 
         adjusted_taxable_ltcg = taxable_equity_ltcg
         adjusted_stcg = adjusted_equity_stcg
+        cost_basis_status = "INCOMPLETE_COST_BASIS" if unmatched_sell_lots else "COMPLETE"
         return {
             "disclaimer": build_disclaimer(rules),
             "assessmentYear": rules["assessment_year"],
@@ -726,6 +778,15 @@ class TaxEngine(BaseCalculator):
             "taxRulesVersion": rules["version"],
             "statuteReference": rules["statute_reference"],
             "isCustomized": rules["is_customized"],
+            "costBasisStatus": cost_basis_status,
+            "verifiedTaxReady": len(unmatched_sell_lots) == 0,
+            "unmatchedSellLots": unmatched_sell_lots,
+            "estimatedUnmatchedSummary": {
+                "count": len(unmatched_sell_lots),
+                "totalProceeds": float(quantize_currency(total_unmatched_sell_proceeds)),
+                "referenceEstimatedGain": float(quantize_currency(total_reference_estimated_gain)),
+                "includedInDefinitiveTax": False,
+            },
             "realized": {
                 "equityLtcgGain": float(quantize_currency(equity_ltcg_gain)),
                 "equityLtcgTaxable": float(quantize_currency(adjusted_taxable_ltcg)),

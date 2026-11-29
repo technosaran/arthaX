@@ -19,6 +19,9 @@ class ParsedTransactionItem(BaseModel):
     transaction_reference: Optional[str] = None
     balance_after_transaction: Optional[Decimal] = None
     raw_row_index: int = 0
+    direction_confidence: float = 1.0
+    direction_reason: str = "EXPLICIT"
+    requires_review: bool = False
     raw_metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -46,12 +49,16 @@ class ValidationResult(BaseModel):
     reported_closing_balance: Decimal
     discrepancy_amount: Decimal
     transaction_count: int
+    opening_balance_source: str = "EXPLICIT"  # EXPLICIT, RUNNING_BALANCE_CHAIN, UNVERIFIED
+    reconciliation_tier: str = "RECONCILED"  # RECONCILED, VALIDATED_CHAIN, REVIEW_REQUIRED, DISCREPANCY
+    ambiguous_rows_count: int = 0
     errors: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
 
 
 class StatementParseResult(BaseModel):
     success: bool
+    status: str = "PARSED"  # PARSED, VALIDATED, RECONCILED, REVIEW_REQUIRED, FAILED
     bank_name: str
     metadata: StatementMetadata
     transactions: List[ParsedTransactionItem]

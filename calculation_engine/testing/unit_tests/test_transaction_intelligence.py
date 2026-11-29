@@ -142,6 +142,50 @@ def test_transfer_matcher_detects_twin_legs():
     assert m.days_difference == 1
 
 
+def test_transfer_matcher_rejects_single_leg_generic_keyword_without_reference():
+    txs = [
+        {
+            "id": "tx_deb_weak",
+            "account_id": "acc_sbi_1",
+            "amount": Decimal("5000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 11, 1),
+            "narration": "NEFT TRANSFER TO VENDOR",
+        },
+        {
+            "id": "tx_cred_weak",
+            "account_id": "acc_hdfc_2",
+            "amount": Decimal("5000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 11, 2),
+            "narration": "CASHBACK REWARD CREDIT",
+        },
+    ]
+    assert match_internal_transfers(txs) == []
+
+
+def test_classifier_assigns_counterparty_type():
+    merchant_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("450.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/6319827361/SWIGGY/swiggy@icici/FOODORDER",
+            transaction_date=date(2026, 11, 5),
+        )
+    )
+    assert merchant_res.counterparty_type == "MERCHANT"
+
+    p2p_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("2000.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/123456789012/Rahul Sharma/rahul@okhdfcbank/Dinner split",
+            transaction_date=date(2026, 11, 6),
+        )
+    )
+    assert p2p_res.counterparty_type == "INDIVIDUAL"
+
+
 def test_transfer_matcher_ignores_same_account():
     # An adjustment on the same account is NOT an inter-account transfer
     txs = [

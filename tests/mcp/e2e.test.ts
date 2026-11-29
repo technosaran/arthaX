@@ -47,8 +47,8 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     expect(toolNames).toContain("list_accounts");
     expect(toolNames).toContain("get_portfolio_holdings");
     expect(toolNames).toContain("get_budget_status");
-    expect(toolNames).toContain("get_cash_flow_forecast");
     expect(toolNames).toContain("query_transactions");
+    expect(toolNames).not.toContain("get_cash_flow_forecast");
     expect(toolNames).toContain("record_expense");
     expect(toolNames).toContain("record_income");
     expect(toolNames).toContain("record_transfer");

@@ -84,34 +84,75 @@ class ReconciliationEngine(BaseCalculator):
                 "actual": f"{len(duplicate_incomes)} duplicates",
             })
 
+        canonical_transactions: List[Dict[str, Any]] = inputs.get("canonical_transactions", []) or []
+
+        def _is_transfer_row(row: Dict[str, Any]) -> bool:
+            tx_type = str(row.get("transaction_type") or "").strip().lower()
+            return tx_type in ("transfer", "transfer_in", "transfer_out") or bool(row.get("transfer_id"))
+
         # ---------------------------------------------------------------------
-        # Check 2: Transaction Totals vs Category Aggregation Check
+        # Check 2: Independent Ledger vs Canonical Parity & Entry Integrity
         # ---------------------------------------------------------------------
         checks_performed += 1
-        raw_expense_sum = Decimal("0.00")
-        category_sums = defaultdict(Decimal)
+        non_transfer_expense_sum = Decimal("0.00")
+        non_transfer_income_sum = Decimal("0.00")
+        invalid_amount_entries = 0
 
         for exp in expenses:
-            tx_type = str(exp.get("transaction_type") or "expense").lower()
-            if tx_type in ("transfer_out", "transfer") or exp.get("transfer_id"):
-                continue
             amt = to_decimal(exp.get("amount", 0))
-            raw_expense_sum += amt
-            cat = str(exp.get("category") or "Other").strip()
-            category_sums[cat] += amt
+            if amt <= Decimal("0.00"):
+                invalid_amount_entries += 1
+            if not _is_transfer_row(exp):
+                non_transfer_expense_sum += amt
 
-        cat_aggregate_sum = sum(category_sums.values(), Decimal("0.00"))
-        delta_expense_cat = abs(raw_expense_sum - cat_aggregate_sum)
+        for inc in income:
+            amt = to_decimal(inc.get("amount", 0))
+            if amt <= Decimal("0.00"):
+                invalid_amount_entries += 1
+            if not _is_transfer_row(inc):
+                non_transfer_income_sum += amt
 
-        if delta_expense_cat > Decimal("0.01"):
+        if invalid_amount_entries > 0:
             discrepancies.append({
-                "check_name": "EXPENSE_CATEGORY_AGGREGATION_MISMATCH",
+                "check_name": "NON_POSITIVE_LEDGER_AMOUNTS",
                 "severity": "HIGH",
-                "details": f"Sum of transaction amounts ({raw_expense_sum}) does not match category sum ({cat_aggregate_sum})",
-                "expected": str(quantize_currency(raw_expense_sum)),
-                "actual": str(quantize_currency(cat_aggregate_sum)),
-                "difference": str(quantize_currency(delta_expense_cat)),
+                "details": f"Found {invalid_amount_entries} ledger entry/entries with amount <= 0.00",
+                "expected": "> 0.00",
+                "actual": f"{invalid_amount_entries} invalid row(s)",
             })
+
+        if canonical_transactions:
+            canon_debit_sum = Decimal("0.00")
+            canon_credit_sum = Decimal("0.00")
+            for ct in canonical_transactions:
+                if ct.get("is_transfer"):
+                    continue
+                ct_amt = to_decimal(ct.get("amount", 0))
+                ct_dir = str(ct.get("direction") or "").upper()
+                if ct_dir == "DEBIT":
+                    canon_debit_sum += ct_amt
+                elif ct_dir == "CREDIT":
+                    canon_credit_sum += ct_amt
+
+            if abs(canon_debit_sum - non_transfer_expense_sum) > Decimal("0.01"):
+                discrepancies.append({
+                    "check_name": "CANONICAL_VS_EXPENSE_LEDGER_MISMATCH",
+                    "severity": "HIGH",
+                    "details": f"Canonical non-transfer debits ({canon_debit_sum}) differ from expenses ledger ({non_transfer_expense_sum})",
+                    "expected": str(quantize_currency(canon_debit_sum)),
+                    "actual": str(quantize_currency(non_transfer_expense_sum)),
+                    "difference": str(quantize_currency(abs(canon_debit_sum - non_transfer_expense_sum))),
+                })
+
+            if abs(canon_credit_sum - non_transfer_income_sum) > Decimal("0.01"):
+                discrepancies.append({
+                    "check_name": "CANONICAL_VS_INCOME_LEDGER_MISMATCH",
+                    "severity": "HIGH",
+                    "details": f"Canonical non-transfer credits ({canon_credit_sum}) differ from income ledger ({non_transfer_income_sum})",
+                    "expected": str(quantize_currency(canon_credit_sum)),
+                    "actual": str(quantize_currency(non_transfer_income_sum)),
+                    "difference": str(quantize_currency(abs(canon_credit_sum - non_transfer_income_sum))),
+                })
 
         # ---------------------------------------------------------------------
         # Check 3: Transfer Integrity & Orphaned Reference Detection
@@ -173,11 +214,15 @@ class ReconciliationEngine(BaseCalculator):
         })
 
         for inc in income:
+            if _is_transfer_row(inc):
+                continue
             a_id = inc.get("account_id")
             if a_id:
                 account_flows[str(a_id)]["income"] += to_decimal(inc.get("amount", 0))
 
         for exp in expenses:
+            if _is_transfer_row(exp):
+                continue
             a_id = exp.get("account_id")
             if a_id:
                 account_flows[str(a_id)]["expenses"] += to_decimal(exp.get("amount", 0))
@@ -199,6 +244,8 @@ class ReconciliationEngine(BaseCalculator):
             opening_bal = to_decimal(acc.get("opening_balance", acc.get("initial_balance", 0)))
             has_opening_declared = "opening_balance" in acc or "initial_balance" in acc
             classification = str(acc.get("classification") or "asset").lower()
+            acc_type = str(acc.get("type") or "").lower()
+            is_liability = classification == "liability" or "credit" in acc_type or "loan" in acc_type
 
             flows = account_flows.get(acc_id, {
                 "income": Decimal("0.00"),
@@ -207,7 +254,12 @@ class ReconciliationEngine(BaseCalculator):
                 "transfers_out": Decimal("0.00"),
             })
 
-            net_flow = flows["income"] - flows["expenses"] + flows["transfers_in"] - flows["transfers_out"]
+            if is_liability:
+                # For liability balances (outstanding debt), expenses/transfers_out increase debt,
+                # while repayments (transfers_in / income credits) reduce debt.
+                net_flow = flows["expenses"] - flows["income"] - flows["transfers_in"] + flows["transfers_out"]
+            else:
+                net_flow = flows["income"] - flows["expenses"] + flows["transfers_in"] - flows["transfers_out"]
             expected_closing = opening_bal + net_flow
             variance = recorded_bal - expected_closing
 
@@ -289,33 +341,37 @@ class ReconciliationEngine(BaseCalculator):
                 })
 
         # ---------------------------------------------------------------------
-        # Check 6: Double-Entry Transfer Conservation & In-Flight Rebalancing
+        # Check 6: Independent Double-Entry Transfer Conservation Check
+        # Validates that transfers between owned accounts balance independently
+        # via per-account legs (missing legs / incomplete transfers fail) and
+        # checks that transfer-tagged ledger rows don't duplicate transfers.
         # ---------------------------------------------------------------------
         checks_performed += 1
-        total_transfer_outflow = Decimal("0.00")
-        total_transfer_inflow = Decimal("0.00")
-        unlinked_transfers = []
+        owned_in = sum((account_flows[aid]["transfers_in"] for aid in account_ids), Decimal("0.00"))
+        owned_out = sum((account_flows[aid]["transfers_out"] for aid in account_ids), Decimal("0.00"))
+        incomplete_transfers = [
+            tr.get("id") or "unknown"
+            for tr in transfers
+            if not str(tr.get("from_account_id") or "") or not str(tr.get("to_account_id") or "")
+        ]
 
-        for t in transfers:
-            amt = to_decimal(t.get("amount", 0))
-            from_acc = str(t.get("from_account_id") or "")
-            to_acc = str(t.get("to_account_id") or "")
-            
-            total_transfer_outflow += amt
-            total_transfer_inflow += amt
-
-            if from_acc and from_acc not in account_ids:
-                unlinked_transfers.append({"transfer_id": t.get("id"), "missing_account": from_acc, "role": "FROM"})
-            if to_acc and to_acc not in account_ids:
-                unlinked_transfers.append({"transfer_id": t.get("id"), "missing_account": to_acc, "role": "TO"})
-
-        if unlinked_transfers:
+        if incomplete_transfers:
             discrepancies.append({
-                "check_name": "ORPHANED_TRANSFER_ACCOUNT_REFERENCE",
+                "check_name": "INCOMPLETE_TRANSFER_LEGS",
                 "severity": "HIGH",
-                "details": f"Found {len(unlinked_transfers)} transfers referencing non-existent account IDs: {unlinked_transfers[:3]}",
-                "expected": "All transfer accounts must exist in user account registry",
-                "actual": f"{len(unlinked_transfers)} orphaned references",
+                "details": f"Found {len(incomplete_transfers)} transfer(s) missing source or destination account leg",
+                "expected": "Both from_account_id and to_account_id present",
+                "actual": f"{len(incomplete_transfers)} incomplete transfer(s)",
+            })
+
+        if account_ids and abs(owned_in - owned_out) > Decimal("0.01"):
+            discrepancies.append({
+                "check_name": "INTER_ACCOUNT_TRANSFER_IMBALANCE",
+                "severity": "HIGH",
+                "details": f"Owned-account transfer inflows ({owned_in}) do not balance outflows ({owned_out})",
+                "expected": str(quantize_currency(owned_out)),
+                "actual": str(quantize_currency(owned_in)),
+                "difference": str(quantize_currency(abs(owned_in - owned_out))),
             })
 
         # Summary Status

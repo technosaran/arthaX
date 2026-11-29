@@ -30,6 +30,7 @@ class ClassificationResult(BaseModel):
     merchant_category: Optional[str] = None
     counterparty_name: Optional[str] = None
     counterparty_identifier: Optional[str] = None
+    counterparty_type: str = "UNKNOWN"  # MERCHANT, INDIVIDUAL, OWN_ACCOUNT, FAMILY_MEMBER, BANK, BROKER, GOVERNMENT, UNKNOWN
     channel: str = "OTHER"
     is_transfer: bool = False
     is_refund: bool = False

@@ -304,3 +304,37 @@ def test_tax_regime_corporate_nps_and_surcharge():
     # High net worth surcharge (> 50L) must be triggered
     assert new_regime["surcharge"] > 0
     assert old_regime["surcharge"] > 0
+
+
+def test_unmatched_sell_excluded_from_definitive_tax_and_invalid_ay_rejected():
+    import pytest
+
+    engine = TaxEngine()
+
+    # 1. Invalid assessment year raises ValueError instead of silently falling back
+    with pytest.raises(ValueError):
+        engine.execute({"assessment_year": "invalid-ay-format"})
+
+    with pytest.raises(ValueError):
+        engine.compare_regimes(gross_income=Decimal("1000000"), assessment_year="2025-2027")
+
+    # 2. Unmatched sell lot is separated from verified tax and flagged as INCOMPLETE_COST_BASIS
+    result = engine.execute({
+        "assessment_year": "2026-2027",
+        "transactions": [
+            {"symbol": "INFY", "type": "BUY", "quantity": 10, "price": 1000.0, "date": "2025-01-01", "asset_class": "equity"},
+            {"symbol": "INFY", "type": "SELL", "quantity": 10, "price": 1500.0, "date": "2025-06-01", "asset_class": "equity"},
+            {"symbol": "ORPHAN", "type": "SELL", "quantity": 5, "price": 2000.0, "date": "2025-07-01", "asset_class": "equity"},
+        ],
+    })
+    data = result["data"]
+    assert data["costBasisStatus"] == "INCOMPLETE_COST_BASIS"
+    assert data["verifiedTaxReady"] is False
+    # Verified gain/tax covers ONLY matched INFY lot (5,000 * 20% = 1,000), never 0.85 estimate for ORPHAN
+    assert data["realized"]["equityStcgGain"] == 5000.00
+    assert data["realized"]["equityStcgTax"] == 1000.00
+    assert data["realized"]["totalEstimatedTax"] == 1000.00
+    assert len(data["unmatchedSellLots"]) == 1
+    assert data["unmatchedSellLots"][0]["symbol"] == "ORPHAN"
+    assert data["estimatedUnmatchedSummary"]["includedInDefinitiveTax"] is False
+    assert data["estimatedUnmatchedSummary"]["totalProceeds"] == 10000.00

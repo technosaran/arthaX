@@ -42,7 +42,42 @@ class TransactionClassifier:
     def _normalize_narration(self, raw: str) -> str:
         return " ".join(str(raw or "").split())
 
+    def _infer_counterparty_type(
+        self,
+        res: ClassificationResult,
+        tx: TransactionClassificationInput,
+        upper: str,
+        vpa: Optional[str],
+    ) -> str:
+        t_type = (res.transaction_type or "").upper()
+        cat = (res.category or "").lower()
+
+        if res.is_transfer or t_type in ("SELF_TRANSFER", "INTERNAL_TRANSFER"):
+            return "OWN_ACCOUNT"
+        if t_type in ("TAX", "STATUTORY") or any(k in upper for k in ("INCOME TAX", "GST", "TIN", "CHALLAN", "GOVT", "PASSPORT", "MUNICIPAL")):
+            return "GOVERNMENT"
+        if t_type in ("BANK_CHARGES", "INTEREST_INCOME", "ATM_WITHDRAWAL") or "interest" in cat or "bank charge" in cat:
+            return "BANK"
+        if t_type in ("INVESTMENT_PURCHASE", "INVESTMENT", "DIVIDEND") or any(k in upper for k in ("ZERODHA", "GROWW", "UPSTOX", "ANGEL", "CDSL", "NSDL", "CLEARING CORP")):
+            return "BROKER"
+        if tx.family_members and res.counterparty_name:
+            cp_low = res.counterparty_name.lower()
+            if any(str(m.get("name", "")).lower() in cp_low for m in tx.family_members if m.get("name")):
+                return "FAMILY_MEMBER"
+        if t_type in ("P2P_TRANSFER", "P2P_CREDIT"):
+            return "INDIVIDUAL"
+        if res.merchant_name or (vpa and ".merchant" in vpa.lower()) or t_type in ("FOOD_DINING", "TRAVEL", "UTILITIES", "INSURANCE", "MERCHANT_EXPENSE", "REFUND"):
+            return "MERCHANT"
+        return "UNKNOWN"
+
     def classify(self, tx: TransactionClassificationInput) -> ClassificationResult:
+        res = self._classify_waterfall(tx)
+        if res.counterparty_type == "UNKNOWN":
+            upper = self._normalize_narration(tx.original_narration).upper()
+            res.counterparty_type = self._infer_counterparty_type(res, tx, upper, res.counterparty_identifier)
+        return res
+
+    def _classify_waterfall(self, tx: TransactionClassificationInput) -> ClassificationResult:
         narration = self._normalize_narration(tx.original_narration)
         upper = narration.upper()
         direction = (tx.direction or "DEBIT").upper()

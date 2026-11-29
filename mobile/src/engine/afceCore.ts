@@ -67,7 +67,8 @@ export function calculateNetWorth(
   mutualFunds: MutualFundHolding[],
   crypto: CryptoHolding[],
   bonds: BondHolding[],
-  bullionTotal: number = 440000
+  bullionTotal: number = 0,
+  cashflowMetrics?: Partial<Pick<CashFlowMetrics, 'savingsRate' | 'genuineExpense'>>
 ): NetWorthSummary {
   let liquidCash = 0;
   let totalLiabilities = 0;
@@ -77,7 +78,7 @@ export function calculateNetWorth(
     if (acc.type === 'CREDIT_CARD' || acc.type === 'LOAN') {
       totalLiabilities = addMoney(totalLiabilities, Math.abs(bal));
     } else if (acc.type !== 'INVESTMENT') {
-      liquidCash = addMoney(liquidCash, Math.max(0, bal));
+      liquidCash = addMoney(liquidCash, bal);
     }
   }
 
@@ -97,6 +98,9 @@ export function calculateNetWorth(
 
   const totalAssets = addMoney(liquidCash, investmentsTotal);
   const netWorth = subMoney(totalAssets, totalLiabilities);
+  const burnRate = roundMoney(cashflowMetrics?.genuineExpense ?? 0);
+  const savingsRate = roundMoney(cashflowMetrics?.savingsRate ?? 0);
+  const dailyBurn = burnRate > 0 ? burnRate / 30 : 0;
 
   return {
     totalAssets,
@@ -106,9 +110,9 @@ export function calculateNetWorth(
     investmentsTotal,
     creditOutstanding: totalLiabilities,
     currency: 'INR',
-    monthlySavingsRate: 42.5,
-    monthlyBurnRate: 95000,
-    projectedRunwayDays: liquidCash > 0 ? Math.round(liquidCash / 3166) : 0, // based on ~95k monthly burn
+    monthlySavingsRate: savingsRate,
+    monthlyBurnRate: burnRate,
+    projectedRunwayDays: liquidCash > 0 && dailyBurn > 0 ? Math.round(liquidCash / dailyBurn) : 0,
   };
 }
 
@@ -202,11 +206,12 @@ export function calculateBudgetPacing(spentAmount: number, budgetLimit: number):
  */
 export function calculateTaxHarvesting(
   stocks: StockHolding[],
-  mutualFunds: MutualFundHolding[]
+  mutualFunds: MutualFundHolding[],
+  realized?: { ltcgRealized?: number; stcgRealized?: number }
 ): TaxHarvestingMetrics {
   const ltcgExemptionLimit = 125000; // Section 112A annual exemption
-  const ltcgRealized = 78000;
-  const stcgRealized = 12000;
+  const ltcgRealized = roundMoney(realized?.ltcgRealized ?? 0);
+  const stcgRealized = roundMoney(realized?.stcgRealized ?? 0);
 
   const ltcgExemptionRemaining = Math.max(0, subMoney(ltcgExemptionLimit, ltcgRealized));
   const ltcgTaxable = Math.max(0, subMoney(ltcgRealized, ltcgExemptionLimit));
@@ -216,7 +221,7 @@ export function calculateTaxHarvesting(
   const stcgTax = mulMoney(stcgRealized, 0.2);
   const estimatedTaxPayable = addMoney(ltcgTax, stcgTax);
 
-  // Identify loss harvesting candidates
+  // Identify loss harvesting candidates across stocks and mutual funds
   const harvestingCandidates: Array<{ name: string; unrealizedLoss: number }> = [];
   let potentialLoss = 0;
 
@@ -225,6 +230,14 @@ export function calculateTaxHarvesting(
       const loss = Math.abs(s.totalPnl);
       potentialLoss = addMoney(potentialLoss, loss);
       harvestingCandidates.push({ name: s.symbol, unrealizedLoss: loss });
+    }
+  }
+
+  for (const mf of mutualFunds) {
+    if (mf.pnl < 0) {
+      const loss = Math.abs(mf.pnl);
+      potentialLoss = addMoney(potentialLoss, loss);
+      harvestingCandidates.push({ name: mf.fundName, unrealizedLoss: loss });
     }
   }
 

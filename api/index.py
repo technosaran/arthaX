@@ -75,80 +75,13 @@ app.add_middleware(
 )
 
 # ---------------------------------------------------------------------------
-# Authentication & Authorization Dependency
+# Authentication & Authorization Dependency (shared with calculation_routes)
 # ---------------------------------------------------------------------------
-def verify_auth_dependency(
-    authorization: Optional[str] = Header(None),
-    x_internal_service_key: Optional[str] = Header(None),
-) -> dict:
-    valid_internal_keys = [
-        k.strip()
-        for k in [
-            os.getenv("INTERNAL_SERVICE_KEY"),
-            os.getenv("CRON_SECRET"),
-        ]
-        if k and k.strip()
-    ]
-    if x_internal_service_key and valid_internal_keys:
-        provided = x_internal_service_key.strip()
-        for key in valid_internal_keys:
-            if hmac.compare_digest(provided, key):
-                return {"user_id": "internal_service", "auth_method": "service_key"}
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
-    if not IS_PROD and (os.getenv("DISABLE_AUTH") == "1" or not authorization):
-        return {"user_id": "dev_user", "auth_method": "development_bypass"}
-
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-        try:
-            jwt_secret = os.getenv("SUPABASE_JWT_SECRET")
-            if not jwt_secret and IS_PROD:
-                raise HTTPException(
-                    status_code=500,
-                    detail="Server configuration error: SUPABASE_JWT_SECRET is required for authenticated verification",
-                )
-
-            if jwt_secret:
-                try:
-                    import jwt
-                    payload = jwt.decode(
-                        token,
-                        jwt_secret,
-                        algorithms=["HS256"],
-                        audience="authenticated",
-                        options={"verify_exp": True, "verify_signature": True},
-                    )
-                    sub = payload.get("sub")
-                    if not sub:
-                        raise HTTPException(status_code=401, detail="Invalid token: missing subject claim")
-                    return {"user_id": sub, "auth_method": "supabase_jwt_verified"}
-                except ImportError:
-                    raise HTTPException(
-                        status_code=500,
-                        detail="Cryptographic dependency missing: pyjwt is required for secure authentication",
-                    )
-            elif not IS_PROD:
-                try:
-                    import jwt
-                    payload = jwt.decode(
-                        token,
-                        options={"verify_signature": False, "verify_exp": True},
-                        algorithms=["HS256"],
-                    )
-                    sub = payload.get("sub")
-                    if sub:
-                        return {"user_id": sub, "auth_method": "dev_unverified_jwt"}
-                except Exception:
-                    pass
-        except HTTPException:
-            raise
-        except Exception:
-            raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
-
-    raise HTTPException(
-        status_code=401,
-        detail="Unauthorized: Valid authentication token or service key required",
-    )
+from calculation_engine.api.auth import verify_auth_dependency  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Data Models with Bounds & Validation

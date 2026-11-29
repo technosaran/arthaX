@@ -5,8 +5,15 @@ health status, validation metrics dashboard, and audit history.
 """
 
 from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, HTTPException, Query, Header
+from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from pydantic import BaseModel, Field
+
+from .auth import (
+    verify_auth_dependency,
+    resolve_authorized_user_id,
+    require_admin_or_service,
+    is_production_env,
+)
 
 from ..modules.expense_engine import ExpenseEngine
 from ..modules.income_engine import IncomeEngine
@@ -148,83 +155,132 @@ class TransactionClassifyBatchRequest(CalculationBaseRequest):
 # ---------------------------------------------------------------------------
 # API Endpoints
 # ---------------------------------------------------------------------------
-def resolve_user_id(payload_user_id: Optional[str], x_user_id: Optional[str]) -> Optional[str]:
-    if x_user_id and payload_user_id and x_user_id != payload_user_id:
-        raise HTTPException(status_code=403, detail="Forbidden: Cannot override authenticated user ID")
-    return x_user_id or payload_user_id
+def resolve_user_id(
+    payload_user_id: Optional[str],
+    x_user_id: Optional[str],
+    auth: Optional[dict] = None,
+) -> Optional[str]:
+    if auth is None:
+        if x_user_id and payload_user_id and x_user_id != payload_user_id:
+            raise HTTPException(status_code=403, detail="Forbidden: Cannot override authenticated user ID")
+        return x_user_id or payload_user_id
+    return resolve_authorized_user_id(auth, payload_user_id=payload_user_id, x_user_id=x_user_id)
 
 
 @router.post("/calculations/expenses")
-def calculate_expenses(payload: ExpensesCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_expenses(
+    payload: ExpensesCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return expense_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/income")
-def calculate_income(payload: IncomeCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_income(
+    payload: IncomeCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return income_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/budget")
-def calculate_budget(payload: BudgetCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_budget(
+    payload: BudgetCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return budget_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/networth")
-def calculate_networth(payload: NetWorthCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_networth(
+    payload: NetWorthCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return networth_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/investments")
-def calculate_investments(payload: InvestmentCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_investments(
+    payload: InvestmentCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return investment_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/portfolio")
-def calculate_portfolio(payload: PortfolioCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_portfolio(
+    payload: PortfolioCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return portfolio_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/reconciliation")
-def calculate_reconciliation(payload: ReconciliationCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_reconciliation(
+    payload: ReconciliationCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     return reconciliation_engine.execute(inputs, user_id=user_id)
 
 
 @router.post("/calculations/tax")
-def calculate_tax(payload: TaxCalculationRequest, x_user_id: Optional[str] = Header(None)):
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+def calculate_tax(
+    payload: TaxCalculationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return tax_engine.execute(inputs, user_id=user_id)
+    try:
+        return tax_engine.execute(inputs, user_id=user_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=422, detail=str(ve))
 
 
 @router.post("/calculations/tax/regimes")
-def calculate_tax_regimes(payload: TaxRegimeComparisonRequest, x_user_id: Optional[str] = Header(None)):
+def calculate_tax_regimes(
+    payload: TaxRegimeComparisonRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    resolve_user_id(payload.user_id, x_user_id, auth)
     from decimal import Decimal
-    res = tax_engine.compare_regimes(
-        gross_income=Decimal(str(payload.gross_income)),
-        deductions_80c=Decimal(str(payload.deductions_80c or 0)),
-        deductions_80d=Decimal(str(payload.deductions_80d or 0)),
-        nps_80ccd_1b=Decimal(str(payload.nps_80ccd_1b or 0)),
-        nps_80ccd_2=Decimal(str(payload.nps_80ccd_2 or 0)),
-        home_loan_interest_24b=Decimal(str(payload.home_loan_interest_24b or 0)),
-        hra_exemption=Decimal(str(payload.hra_exemption or 0)),
-        other_deductions=Decimal(str(payload.other_deductions or 0)),
-        assessment_year=payload.assessment_year,
-        custom_rules=payload.custom_rules,
-    )
+    try:
+        res = tax_engine.compare_regimes(
+            gross_income=Decimal(str(payload.gross_income)),
+            deductions_80c=Decimal(str(payload.deductions_80c or 0)),
+            deductions_80d=Decimal(str(payload.deductions_80d or 0)),
+            nps_80ccd_1b=Decimal(str(payload.nps_80ccd_1b or 0)),
+            nps_80ccd_2=Decimal(str(payload.nps_80ccd_2 or 0)),
+            home_loan_interest_24b=Decimal(str(payload.home_loan_interest_24b or 0)),
+            hra_exemption=Decimal(str(payload.hra_exemption or 0)),
+            other_deductions=Decimal(str(payload.other_deductions or 0)),
+            assessment_year=payload.assessment_year,
+            custom_rules=payload.custom_rules,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=422, detail=str(ve))
     return {"success": True, "result": res}
 
 
@@ -249,7 +305,7 @@ def calculation_engine_health():
 
 
 @router.get("/calculations/validation")
-def get_validation_dashboard():
+def get_validation_dashboard(_auth: dict = Depends(require_admin_or_service)):
     """
     Returns calculation accuracy pass rates, total executed, failed details,
     and execution latency for the admin/developer dashboard.
@@ -264,13 +320,21 @@ def get_history(
     status: Optional[str] = Query(None),
     user_id: Optional[str] = Query(None),
     x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
 ):
     """
     Returns immutable calculation audit trail records scoped strictly to the requesting user.
     """
-    effective_user_id = x_user_id or user_id
     if x_user_id and user_id and x_user_id != user_id:
         raise HTTPException(status_code=403, detail="Forbidden: Cannot query another user's calculation history.")
+
+    auth_method = auth.get("auth_method")
+    if auth_method == "internal_service" or auth.get("is_admin") or (
+        auth_method == "development_bypass" and not is_production_env()
+    ):
+        effective_user_id = x_user_id or user_id
+    else:
+        effective_user_id = resolve_authorized_user_id(auth, payload_user_id=user_id, x_user_id=x_user_id)
 
     return {
         "history": get_calculation_history(limit=limit, calculation_type=type, status=status, user_id=effective_user_id)
@@ -281,11 +345,16 @@ def get_history(
 # Statement Parsing & Transaction Intelligence Endpoints
 # ---------------------------------------------------------------------------
 @router.post("/statements/parse")
-def parse_bank_statement(payload: StatementParseRequest):
+def parse_bank_statement(
+    payload: StatementParseRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
     """
     Parses bank statement content (PDF or CSV), performs mathematical balance validation,
     and runs hybrid classification on all extracted transactions.
     """
+    resolve_user_id(payload.user_id, x_user_id, auth)
     import base64
     try:
         content_bytes = base64.b64decode(payload.content_base64)
@@ -341,10 +410,15 @@ def parse_bank_statement(payload: StatementParseRequest):
 
 
 @router.post("/transactions/classify")
-def classify_batch_transactions(payload: TransactionClassifyBatchRequest):
+def classify_batch_transactions(
+    payload: TransactionClassifyBatchRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
     """
     Classifies a batch of transactions and detects internal transfers across user accounts.
     """
+    resolve_user_id(payload.user_id, x_user_id, auth)
     from decimal import Decimal
     classified = []
     for raw in payload.transactions:
@@ -399,13 +473,17 @@ def classify_batch_transactions(payload: TransactionClassifyBatchRequest):
 
 
 @router.post("/statements/gmail/sync")
-def sync_gmail_statements(payload: GmailSyncRequest, x_user_id: Optional[str] = Header(None)):
+def sync_gmail_statements(
+    payload: GmailSyncRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
     """
     Synchronizes bank statements from user's Gmail mailbox using the Gmail REST API,
     extracts attachments, decrypts password-protected statements, validates balances,
     and classifies all extracted transactions.
     """
-    user_id = resolve_user_id(payload.user_id, x_user_id)
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     ingestor = GmailStatementIngestor(access_token=payload.access_token)
     try:
         res = ingestor.sync_statements(

@@ -166,6 +166,50 @@ describe("Zerodha Multi-Owner Session Deduplication & Unified Automation Cron", 
     expect(body.zerodhaSync.results[0].stocksSynced).toBe(5);
   });
 
+  it("reports partial or failed overallStatus when recurringJobs or zerodhaSync fails", async () => {
+    process.env.CRON_SECRET = "cron-secret-123";
+    process.env.RUN_SUB_CRONS_IN_TEST = "1";
+
+    vi.doMock("@/utils/recurringJobs", () => ({
+      runRecurringJobs: vi.fn().mockResolvedValue({ success: false, processed: 0, errors: ["DB timeout"] }),
+      computeNextRunDate: vi.fn(),
+    }));
+
+    vi.doMock("@/utils/zerodhaCron", () => ({
+      runZerodhaCronSync: vi.fn().mockResolvedValue({ status: "completed", success: true, results: [] }),
+    }));
+
+    vi.doMock("@/utils/taxAutoUpdater", () => ({
+      checkAndAutoUpdateTaxRules: vi.fn().mockResolvedValue({ updated: false }),
+    }));
+
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        from: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          lt: vi.fn().mockResolvedValue({ data: [], error: null }),
+          neq: vi.fn().mockResolvedValue({ data: [], error: null }),
+        }),
+      },
+    }));
+
+    vi.doMock("@/utils/rateLimit", () => ({
+      checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+    }));
+
+    const { GET } = await import("@/app/api/v1/automation/cron/route");
+    const req = new NextRequest("https://arthax.vercel.app/api/v1/automation/cron", {
+      method: "GET",
+      headers: { authorization: "Bearer cron-secret-123" },
+    });
+
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.status).toBe("partial");
+  });
+
   it("queries api_key (not api_key_encrypted) in /api/v1/automation/status", async () => {
     const selectedCols: string[] = [];
 

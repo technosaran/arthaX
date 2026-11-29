@@ -18,6 +18,7 @@ from .base_adapter import (
     is_non_financial_document,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
+    resolve_transaction_directions_and_balances,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
@@ -388,24 +389,6 @@ class IndianBankAdapter(BaseBankAdapter):
             if not transactions:
                 return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from Indian Bank PDF.")
 
-            # Preserve chronological order cleanly even if statement lists newest-first
-            if len(transactions) >= 2 and transactions[0].transaction_date > transactions[-1].transaction_date:
-                transactions.reverse()
-            transactions.sort(key=lambda t: t.transaction_date)
-
-            # Infer ambiguous DEBIT/CREDIT directions from consecutive running balances when clear
-            for i in range(1, len(transactions)):
-                prev_bal = transactions[i - 1].balance_after_transaction
-                curr = transactions[i]
-                if prev_bal is not None and curr.balance_after_transaction is not None and curr.amount > Decimal("0.00"):
-                    if abs((prev_bal - curr.amount) - curr.balance_after_transaction) <= Decimal("0.05"):
-                        curr.direction = "DEBIT"
-                    elif abs((prev_bal + curr.amount) - curr.balance_after_transaction) <= Decimal("0.05"):
-                        curr.direction = "CREDIT"
-
-            period_start = transactions[0].transaction_date
-            period_end = transactions[-1].transaction_date
-
             # Parse explicit header/footer Opening and Closing Balance if present
             explicit_open = None
             m_open = re.search(
@@ -431,18 +414,29 @@ class IndianBankAdapter(BaseBankAdapter):
                 except InvalidAmountError:
                     pass
 
+            # Sort chronologically, infer ambiguous rows from running balance, and detect breaks
+            transactions, ambiguous_rows, chain_breaks, is_chain_complete = resolve_transaction_directions_and_balances(
+                transactions, explicit_opening_balance=explicit_open
+            )
+
+            period_start = transactions[0].transaction_date
+            period_end = transactions[-1].transaction_date
+
             first_bal = transactions[0].balance_after_transaction
             last_bal = transactions[-1].balance_after_transaction
 
             if explicit_open is not None:
                 opening_balance = explicit_open
-            elif first_bal is not None:
+                opening_balance_source = "EXPLICIT"
+            elif is_chain_complete and first_bal is not None:
                 if transactions[0].direction == "CREDIT":
                     opening_balance = first_bal - transactions[0].amount
                 else:
                     opening_balance = first_bal + transactions[0].amount
+                opening_balance_source = "RUNNING_BALANCE_CHAIN"
             else:
                 opening_balance = Decimal("0.00")
+                opening_balance_source = "UNVERIFIED"
 
             closing_balance = explicit_close if explicit_close is not None else (last_bal if last_bal is not None else Decimal("0.00"))
 
@@ -458,9 +452,41 @@ class IndianBankAdapter(BaseBankAdapter):
             )
 
             validation = validate_statement_math(metadata, transactions)
+            validation.opening_balance_source = opening_balance_source
+            validation.ambiguous_rows_count = len(ambiguous_rows)
+
+            if chain_breaks:
+                validation.warnings.extend([f"Running-balance break: {b}" for b in chain_breaks[:5]])
+
+            if ambiguous_rows:
+                validation.is_valid = False
+                validation.errors.append(
+                    f"AMBIGUOUS_TRANSACTION_DIRECTION: {len(ambiguous_rows)} row(s) lack clear DEBIT/CREDIT evidence and require manual review."
+                )
+
+            if opening_balance_source == "UNVERIFIED":
+                validation.is_valid = False
+                validation.errors.append(
+                    "OPENING_BALANCE_MISSING: Statement lacks an explicit opening balance and complete running-balance chain; manual review required."
+                )
+            elif opening_balance_source == "RUNNING_BALANCE_CHAIN":
+                validation.warnings.append(
+                    "Opening balance was inferred from verified running-balance chain."
+                )
+
+            if not validation.is_valid:
+                validation.reconciliation_tier = "REVIEW_REQUIRED" if (ambiguous_rows or opening_balance_source == "UNVERIFIED") else "DISCREPANCY"
+                parse_status = "REVIEW_REQUIRED"
+            elif opening_balance_source == "EXPLICIT" and not chain_breaks:
+                validation.reconciliation_tier = "RECONCILED"
+                parse_status = "RECONCILED"
+            else:
+                validation.reconciliation_tier = "VALIDATED_CHAIN"
+                parse_status = "VALIDATED"
 
             return StatementParseResult(
                 success=validation.is_valid,
+                status=parse_status,
                 bank_name=self.BANK_NAME,
                 metadata=metadata,
                 transactions=transactions,
@@ -469,6 +495,7 @@ class IndianBankAdapter(BaseBankAdapter):
                 file_hash=file_hash,
                 file_name=filename,
                 errors=validation.errors,
+                raw_metadata={"ambiguous_rows": ambiguous_rows} if ambiguous_rows else {},
             )
         finally:
             doc.close()
@@ -523,6 +550,10 @@ class IndianBankAdapter(BaseBankAdapter):
             return None
 
         upper_text = combined_text.upper()
+        dir_ambiguous = False
+        dir_confidence = 1.0
+        dir_reason = "EXPLICIT"
+
         if len(numeric_tokens) >= 3:
             bal = numeric_tokens[0]
             cred = numeric_tokens[1]
@@ -530,12 +561,17 @@ class IndianBankAdapter(BaseBankAdapter):
             if deb > Decimal("0.00") and cred == Decimal("0.00"):
                 amt = deb
                 direction = "DEBIT"
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
             elif cred > Decimal("0.00") and deb == Decimal("0.00"):
                 amt = cred
                 direction = "CREDIT"
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
             else:
-                amt = cred if cred > 0 else deb
-                direction = "CREDIT" if cred > 0 else "DEBIT"
+                amt = cred if cred >= deb else deb
+                direction = "CREDIT" if cred >= deb else "DEBIT"
+                dir_confidence = 0.0
+                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
+                dir_ambiguous = True
         else:
             bal = numeric_tokens[0] if len(numeric_tokens) >= 2 else None
             amt = numeric_tokens[1] if len(numeric_tokens) >= 2 else numeric_tokens[0]
@@ -543,18 +579,30 @@ class IndianBankAdapter(BaseBankAdapter):
             prev_is_dir = trail_dir if not saw_dash_slot else None
             if "DR" in amt_tok:
                 direction = "DEBIT"
+                dir_reason = "EXPLICIT_DR_TOKEN"
             elif "CR" in amt_tok:
                 direction = "CREDIT"
+                dir_reason = "EXPLICIT_CR_TOKEN"
             elif prev_is_dir and len(numeric_tokens) == 1:
                 direction = prev_is_dir
+                dir_reason = "TRAILING_CR_DR_MARKER"
             elif any(k in upper_text for k in ["ATM", "WDL", "WITHDRAWAL", "POS", "PURCHASE", "TRANSFER TO", "TO TRANSFER", "PAID TO", "BILLPAY", "CREDIT CARD", "UPI/DR", "DEBIT"]):
                 direction = "DEBIT"
-            elif any(k in upper_text for k in ["TRANSFER FROM", "BY TRANSFER", "SALARY", "INTEREST", "DIVIDEND", "REFUND", "DEPOSIT", "UPI/CR", "NEFT CR", "IMPS CR"]):
+                dir_confidence = 0.85
+                dir_reason = "NARRATION_DEBIT_CUE"
+            elif any(k in upper_text for k in ["TRANSFER FROM", "BY TRANSFER", "TRANSFER RECEIVED", "SALARY", "INTEREST", "DIVIDEND", "REFUND", "DEPOSIT", "UPI/CR", "NEFT CR", "IMPS CR"]):
                 direction = "CREDIT"
+                dir_confidence = 0.85
+                dir_reason = "NARRATION_CREDIT_CUE"
             elif "CREDIT" in upper_text and "CREDIT CARD" not in upper_text:
                 direction = "CREDIT"
+                dir_confidence = 0.80
+                dir_reason = "NARRATION_CREDIT_CUE"
             else:
                 direction = "DEBIT"
+                dir_confidence = 0.0
+                dir_reason = "AMBIGUOUS_VISUAL_LINE"
+                dir_ambiguous = True
 
         ref_no = None
         m_ref = re.search(r"(?:UPI/|IMPS/|NEFT/|UTR:?)(\w{8,25})", combined_text, re.IGNORECASE)
@@ -573,6 +621,10 @@ class IndianBankAdapter(BaseBankAdapter):
             transaction_reference=ref_no,
             balance_after_transaction=bal,
             raw_row_index=tx_dict["raw_idx"],
+            direction_confidence=dir_confidence,
+            direction_reason=dir_reason,
+            requires_review=dir_ambiguous,
+            raw_metadata={"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {},
         )
 
     def _build_empty_failure(

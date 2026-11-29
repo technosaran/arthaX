@@ -71,19 +71,19 @@ async function handleAutomationCron(req: NextRequest) {
     // 2. Run independent sub-crons (Recurring rules, Zerodha holdings, Statutory Indian Tax check) concurrently
     const shouldRunSubCrons = !isTest || process.env.RUN_SUB_CRONS_IN_TEST === "1";
 
-    let recurringJobs: unknown = null;
-    let zerodhaSync: unknown = null;
-    let taxRules: unknown = null;
+    let recurringJobs: { success?: boolean; errors?: string[]; [key: string]: unknown } | null = null;
+    let zerodhaSync: { success?: boolean; status?: string; [key: string]: unknown } | null = null;
+    let taxRules: { success?: boolean; error?: string; [key: string]: unknown } | null = null;
 
     if (shouldRunSubCrons) {
       const [recOutcome, zOutcome, taxOutcome] = await Promise.allSettled([
         runRecurringJobs(),
         runZerodhaCronSync({ skipLock: true }),
-        checkAndAutoUpdateTaxRules().catch(() => null),
+        checkAndAutoUpdateTaxRules(),
       ]);
 
       if (recOutcome.status === "fulfilled") {
-        recurringJobs = recOutcome.value;
+        recurringJobs = recOutcome.value as unknown as { success?: boolean; errors?: string[]; [key: string]: unknown };
       } else {
         const msg = recOutcome.reason instanceof Error ? recOutcome.reason.message : String(recOutcome.reason);
         logger.error("Recurring job execution failed inside unified cron", "AutomationCron", recOutcome.reason);
@@ -91,15 +91,20 @@ async function handleAutomationCron(req: NextRequest) {
       }
 
       if (zOutcome.status === "fulfilled") {
-        zerodhaSync = zOutcome.value;
+        zerodhaSync = zOutcome.value as unknown as { success?: boolean; status?: string; [key: string]: unknown };
       } else {
         const msg = zOutcome.reason instanceof Error ? zOutcome.reason.message : String(zOutcome.reason);
         logger.error("Zerodha sync failed inside unified cron", "AutomationCron", zOutcome.reason);
-        zerodhaSync = { success: false, error: msg };
+        zerodhaSync = { success: false, status: "failed", error: msg };
       }
 
       if (taxOutcome.status === "fulfilled") {
-        taxRules = taxOutcome.value;
+        const val = taxOutcome.value as unknown as Record<string, unknown> | null | undefined;
+        taxRules = val ? { success: true, ...val } : { success: true };
+      } else {
+        const msg = taxOutcome.reason instanceof Error ? taxOutcome.reason.message : String(taxOutcome.reason);
+        logger.error("Tax rule auto-update failed inside unified cron", "AutomationCron", taxOutcome.reason);
+        taxRules = { success: false, error: msg };
       }
     }
 
@@ -157,9 +162,22 @@ async function handleAutomationCron(req: NextRequest) {
       });
     }
 
-    const hasFailure = results.some((r) => !r.success);
+    const subJobOutcomes: boolean[] = results.map((r) => Boolean(r.success));
+    if (recurringJobs !== null) {
+      const recOk = recurringJobs.success !== false && !(Array.isArray(recurringJobs.errors) && recurringJobs.errors.length > 0);
+      subJobOutcomes.push(recOk);
+    }
+    if (zerodhaSync !== null) {
+      const zOk = zerodhaSync.success !== false && zerodhaSync.status !== "failed";
+      subJobOutcomes.push(zOk);
+    }
+    if (taxRules !== null) {
+      subJobOutcomes.push(taxRules.success !== false);
+    }
+
+    const hasFailure = subJobOutcomes.some((ok) => !ok);
     const overallStatus =
-      results.length > 0 && results.every((r) => !r.success)
+      subJobOutcomes.length > 0 && subJobOutcomes.every((ok) => !ok)
         ? "failed"
         : hasFailure
         ? "partial"

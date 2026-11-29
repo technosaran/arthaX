@@ -5,6 +5,7 @@ export interface RateLimitResult {
   limit: number;
   remaining: number;
   reset: number; // Unix timestamp in seconds when the window resets
+  backend?: "redis" | "memory" | "fail_closed";
 }
 
 // In-memory fallback map for environments without Redis or during Redis network blips
@@ -38,8 +39,10 @@ if (typeof setInterval !== "undefined") {
 }
 
 /**
- * Universal Distributed Rate Limiter
- * Uses Upstash Redis when configured, with seamless in-memory sliding window fallback.
+ * Universal Rate Limiter
+ * Uses Upstash Redis fixed-window counter (`INCR` + `TTL`) when configured, with an
+ * in-memory per-instance fallback for development or transient Redis outages.
+ * Returns `backend: "redis" | "memory" | "fail_closed"` so callers can verify durability.
  *
  * @param identifier Unique key (e.g., ip:endpoint or user_id:action)
  * @param limit Maximum allowed requests within the time window
@@ -48,12 +51,13 @@ if (typeof setInterval !== "undefined") {
 export async function rateLimit(
   identifier: string,
   limit: number = 60,
-  windowSeconds: number = 60
+  windowSeconds: number = 60,
+  options?: { failClosed?: boolean }
 ): Promise<RateLimitResult> {
   const now = Date.now();
   const resetUnix = Math.ceil((now + windowSeconds * 1000) / 1000);
 
-  // 1. Upstash Redis distributed path (pipelined INCR + TTL to prevent orphan keys without expiry)
+  // 1. Upstash Redis distributed fixed-window counter
   if (isRedisConfigured && redis) {
     try {
       const key = `arthax:ratelimit:${identifier}`;
@@ -75,13 +79,31 @@ export async function rateLimit(
         limit,
         remaining,
         reset: effectiveReset,
+        backend: "redis",
       };
     } catch (err) {
-      console.warn(`[RateLimit] Redis error for ${identifier}, falling back to memory:`, err);
+      console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
+      if (options?.failClosed) {
+        return {
+          success: false,
+          limit,
+          remaining: 0,
+          reset: resetUnix,
+          backend: "fail_closed",
+        };
+      }
     }
+  } else if (options?.failClosed) {
+    return {
+      success: false,
+      limit,
+      remaining: 0,
+      reset: resetUnix,
+      backend: "fail_closed",
+    };
   }
 
-  // 2. In-memory fallback path
+  // 2. Per-instance in-memory fallback (non-distributed)
   const record = inMemoryStore.get(identifier);
   if (!record || record.resetAt <= now) {
     pruneMemoryStoreIfNeeded(now);
@@ -91,6 +113,7 @@ export async function rateLimit(
       limit,
       remaining: limit - 1,
       reset: resetUnix,
+      backend: "memory",
     };
   }
 
@@ -101,6 +124,7 @@ export async function rateLimit(
     limit,
     remaining,
     reset: Math.ceil(record.resetAt / 1000),
+    backend: "memory",
   };
 }
 
@@ -108,10 +132,12 @@ export async function rateLimit(
  * Atomic Idempotency Guard
  * Returns true if this is the first time the key is seen (claim accepted),
  * or false if this is a duplicate replay within the TTL window.
+ * When `failClosed` is enabled, unavailable distributed coordination rejects claims safely.
  */
 export async function checkAndSetIdempotency(
   key: string,
-  ttlSeconds: number = 86400
+  ttlSeconds: number = 86400,
+  options?: { failClosed?: boolean }
 ): Promise<boolean> {
   if (!key) return true;
 
@@ -122,8 +148,11 @@ export async function checkAndSetIdempotency(
       const setSuccess = await redis.set(redisKey, "1", { nx: true, ex: ttlSeconds });
       return Boolean(setSuccess);
     } catch (err) {
-      console.warn(`[Idempotency] Redis check failed for ${key}, falling back to memory:`, err);
+      console.warn(`[Idempotency] Redis check failed for ${key}:`, err);
+      if (options?.failClosed) return false;
     }
+  } else if (options?.failClosed) {
+    return false;
   }
 
   const memoryKey = `idemp:${key}`;

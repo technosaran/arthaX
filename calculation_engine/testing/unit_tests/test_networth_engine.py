@@ -93,3 +93,27 @@ def test_overdraft_negative_bank_balance(engine):
     # Total assets: 10000 - 5000 = 5000.00
     assert res["total_assets"] == "5000.00"
     assert res["net_worth"] == "5000.00"
+
+
+def test_crypto_static_or_stale_fx_degrades_pricing_fidelity(engine):
+    payload_static = {
+        "accounts": [{"name": "Bank", "balance": "10000.00", "classification": "asset"}],
+        "crypto": [{"asset": "BTC", "total_quantity": "0.1", "current_price_usd": "90000.00", "total_value_usd": "9000.00"}],
+    }
+    res_static = engine.calculate(payload_static)
+    meta_static = res_static["valuation_metadata"]
+    assert meta_static["pricing_fidelity"] == "PARTIAL_FALLBACK"
+    assert meta_static["fx_valuation"]["source"] == "STATIC_FALLBACK"
+    assert meta_static["fx_valuation"]["is_stale"] is True
+    assert len(meta_static["valuation_warnings"]) >= 1
+
+    payload_stale = {
+        "accounts": [{"name": "Bank", "balance": "10000.00", "classification": "asset"}],
+        "crypto": [{"asset": "BTC", "total_quantity": "0.1", "current_price_usd": "90000.00", "total_value_usd": "9000.00"}],
+        "usd_inr_rate": "85.20",
+        "usd_inr_rate_source": "LIVE_VERIFIED",
+        "usd_inr_rate_timestamp": "2020-01-01T00:00:00Z",
+    }
+    res_stale = engine.calculate(payload_stale)
+    assert res_stale["valuation_metadata"]["pricing_fidelity"] == "PARTIAL_FALLBACK"
+    assert res_stale["valuation_metadata"]["fx_valuation"]["is_stale"] is True

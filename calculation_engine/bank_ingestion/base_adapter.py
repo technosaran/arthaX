@@ -8,9 +8,9 @@ import re
 from abc import ABC, abstractmethod
 from datetime import date
 from decimal import Decimal
-from typing import Optional, List
+from typing import Optional, List, Dict, Any, Tuple
 
-from .models import StatementParseResult, StatementMetadata
+from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .statement_validator import validate_statement_math
 
 
@@ -292,6 +292,9 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
 
                 direction: Optional[str] = None
                 amount = Decimal("0.00")
+                dir_confidence = 1.0
+                dir_reason = "EXPLICIT"
+                dir_ambiguous = False
 
                 if "debit" in col_map or "credit" in col_map:
                     try:
@@ -308,12 +311,18 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                     if debit_amt > Decimal("0.00") and credit_amt == Decimal("0.00"):
                         direction = "DEBIT"
                         amount = abs(debit_amt)
+                        dir_reason = "EXPLICIT_DEBIT_COLUMN"
                     elif credit_amt > Decimal("0.00") and debit_amt == Decimal("0.00"):
                         direction = "CREDIT"
                         amount = abs(credit_amt)
-                    elif debit_amt > Decimal("0.00") or credit_amt > Decimal("0.00"):
-                        direction = "CREDIT" if credit_amt >= debit_amt else "DEBIT"
+                        dir_reason = "EXPLICIT_CREDIT_COLUMN"
+                    elif debit_amt > Decimal("0.00") and credit_amt > Decimal("0.00"):
+                        # Both columns populated: preserve ambiguity for running-balance/review check
+                        direction = "DEBIT"
                         amount = abs(credit_amt if credit_amt >= debit_amt else debit_amt)
+                        dir_confidence = 0.0
+                        dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
+                        dir_ambiguous = True
 
                 if direction is None and "amount" in col_map and col_map["amount"] < len(cleaned_cells):
                     amt_cell = cleaned_cells[col_map["amount"]]
@@ -326,12 +335,22 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                         amt_upper = amt_cell.upper()
                         if "CR" in type_cell or "CREDIT" in type_cell or re.search(r"\bCR\.?\b", amt_upper):
                             direction = "CREDIT"
+                            dir_confidence = 0.98
+                            dir_reason = "EXPLICIT_CR_MARKER"
                         elif "DR" in type_cell or "DEBIT" in type_cell or re.search(r"\bDR\.?\b", amt_upper):
                             direction = "DEBIT"
+                            dir_confidence = 0.98
+                            dir_reason = "EXPLICIT_DR_MARKER"
                         elif raw_amt < Decimal("0.00"):
                             direction = "DEBIT"
+                            dir_confidence = 0.95
+                            dir_reason = "NEGATIVE_AMOUNT_SIGN"
                         else:
+                            # Defer direction to running-balance / secondary narration resolver
                             direction = "DEBIT"
+                            dir_confidence = 0.0
+                            dir_reason = "AMBIGUOUS_SINGLE_AMOUNT"
+                            dir_ambiguous = True
                         amount = abs(raw_amt)
 
                 if direction is None or amount <= Decimal("0.00"):
@@ -354,10 +373,139 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                         transaction_reference=ref_no,
                         balance_after_transaction=bal_amt,
                         raw_row_index=raw_idx,
+                        direction_confidence=dir_confidence,
+                        direction_reason=dir_reason,
+                        requires_review=dir_ambiguous,
+                        raw_metadata={"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {},
                     )
                 )
 
     return transactions
+
+
+def _infer_secondary_narration_direction(narration: str) -> Optional[Tuple[str, float, str]]:
+    """Secondary narration heuristic for ambiguous rows when explicit markers/running balance are absent."""
+    upper = (narration or "").upper()
+    if any(
+        k in upper
+        for k in (
+            "TRANSFER FROM",
+            "BY TRANSFER",
+            "TRANSFER RECEIVED",
+            "SALARY",
+            "INTEREST",
+            "DIVIDEND",
+            "REFUND",
+            "CASHBACK",
+            "REVERSAL",
+            "DEPOSIT",
+            "CREDITED",
+            "UPI/CR",
+            "NEFT CR",
+            "IMPS CR",
+        )
+    ):
+        return ("CREDIT", 0.78, "NARRATION_CREDIT_CUE")
+    if any(
+        k in upper
+        for k in (
+            "ATM",
+            "WDL",
+            "WITHDRAWAL",
+            "POS",
+            "PURCHASE",
+            "TRANSFER TO",
+            "TO TRANSFER",
+            "PAID TO",
+            "BILLPAY",
+            "DEBITED",
+            "UPI/DR",
+        )
+    ):
+        return ("DEBIT", 0.78, "NARRATION_DEBIT_CUE")
+    return None
+
+
+def resolve_transaction_directions_and_balances(
+    transactions: List[ParsedTransactionItem],
+    explicit_opening_balance: Optional[Decimal] = None,
+) -> Tuple[List[ParsedTransactionItem], List[Dict[str, Any]], List[str], bool]:
+    """
+    Resolves ambiguous row directions via consecutive running balances first, then secondary
+    narration cues, and flags any remaining unresolvable rows instead of guessing DEBIT.
+    Also verifies consecutive running-balance continuity across chronological rows.
+
+    Returns:
+        (transactions, ambiguous_rows, chain_breaks, is_chain_complete)
+    """
+    if not transactions:
+        return [], [], [], False
+
+    if len(transactions) >= 2 and transactions[0].transaction_date > transactions[-1].transaction_date:
+        transactions.reverse()
+    transactions.sort(key=lambda t: t.transaction_date)
+
+    ambiguous_rows: List[Dict[str, Any]] = []
+    chain_breaks: List[str] = []
+    bal_tol = Decimal("0.05")
+
+    for i, curr in enumerate(transactions):
+        is_ambig = bool(curr.raw_metadata.get("direction_ambiguous") or curr.requires_review)
+        prev_bal = explicit_opening_balance if i == 0 else transactions[i - 1].balance_after_transaction
+
+        if prev_bal is not None and curr.balance_after_transaction is not None and curr.amount > Decimal("0.00"):
+            exp_debit = prev_bal - curr.amount
+            exp_credit = prev_bal + curr.amount
+            matches_debit = abs(exp_debit - curr.balance_after_transaction) <= bal_tol
+            matches_credit = abs(exp_credit - curr.balance_after_transaction) <= bal_tol
+
+            if matches_debit and not matches_credit:
+                curr.direction = "DEBIT"
+                curr.direction_confidence = 0.99
+                curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
+                curr.requires_review = False
+                curr.raw_metadata.pop("direction_ambiguous", None)
+                is_ambig = False
+            elif matches_credit and not matches_debit:
+                curr.direction = "CREDIT"
+                curr.direction_confidence = 0.99
+                curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
+                curr.requires_review = False
+                curr.raw_metadata.pop("direction_ambiguous", None)
+                is_ambig = False
+            elif not is_ambig:
+                chain_breaks.append(
+                    f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
+                    f"prev={prev_bal}, {curr.direction} {curr.amount}, got bal={curr.balance_after_transaction}"
+                )
+
+        if is_ambig:
+            cue = _infer_secondary_narration_direction(curr.original_narration)
+            if cue is not None:
+                curr.direction, curr.direction_confidence, curr.direction_reason = cue
+                curr.requires_review = False
+                curr.raw_metadata.pop("direction_ambiguous", None)
+            else:
+                curr.requires_review = True
+                curr.direction_confidence = 0.0
+                curr.direction_reason = curr.direction_reason or "AMBIGUOUS_UNRESOLVED"
+                ambiguous_rows.append(
+                    {
+                        "raw_row_index": curr.raw_row_index,
+                        "transaction_date": curr.transaction_date.isoformat(),
+                        "amount": str(curr.amount),
+                        "narration": curr.original_narration,
+                        "reason": curr.direction_reason,
+                    }
+                )
+
+    is_chain_complete = (
+        len(transactions) >= 2
+        and all(tx.balance_after_transaction is not None for tx in transactions)
+        and len(chain_breaks) == 0
+        and len(ambiguous_rows) == 0
+    )
+    return transactions, ambiguous_rows, chain_breaks, is_chain_complete
 
 
 class BaseBankAdapter(ABC):

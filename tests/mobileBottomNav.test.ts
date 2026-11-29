@@ -4,6 +4,7 @@ import { getMobileNavGroup, MOBILE_NAV_DESTINATIONS } from "@/components/MobileB
 describe("MobileBottomNav Navigation Mapping", () => {
   it("maps main financial tabs to appropriate primary dock categories", () => {
     expect(getMobileNavGroup("dashboard")).toBe("dashboard");
+    expect(getMobileNavGroup("accounts")).toBe("portfolio");
     expect(getMobileNavGroup("stocks")).toBe("portfolio");
     expect(getMobileNavGroup("mutual-funds")).toBe("portfolio");
     expect(getMobileNavGroup("bonds")).toBe("portfolio");
@@ -14,8 +15,6 @@ describe("MobileBottomNav Navigation Mapping", () => {
     expect(getMobileNavGroup("income")).toBe("cashflow");
     expect(getMobileNavGroup("budgets")).toBe("cashflow");
     expect(getMobileNavGroup("ledger")).toBe("cashflow");
-    expect(getMobileNavGroup("forecast")).toBe("cashflow");
-    expect(getMobileNavGroup("reconciliation")).toBe("cashflow");
     expect(getMobileNavGroup("tax")).toBe("more");
     expect(getMobileNavGroup("tax-harvesting")).toBe("more");
     expect(getMobileNavGroup("goals")).toBe("more");

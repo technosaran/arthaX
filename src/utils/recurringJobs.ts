@@ -130,64 +130,45 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
     }
 
     try {
-      let execError: { message?: string } | null = null;
-
-      if (rule.flow_type === "expense") {
-        const { error: expErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
-          p_user_id: rule.user_id,
-          p_title: `${rule.title} (Auto)`,
-          p_amount: Number(rule.amount),
-          p_category: rule.category,
-          p_account_id: rule.account_id || null,
-          p_expense_date: rule.next_run_date || todayStr,
-          p_notes: "Automatically recorded via ArthaX Recurring Automation",
-          p_tags: ["recurring", "automated"],
-        });
-        execError = expErr;
-      } else if (rule.flow_type === "income") {
-        const { error: incErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
-          p_user_id: rule.user_id,
-          p_title: `${rule.title} (Auto)`,
-          p_amount: Number(rule.amount),
-          p_category: rule.category,
-          p_frequency: rule.frequency || "monthly",
-          p_account_id: rule.account_id || null,
-          p_received_date: rule.next_run_date || todayStr,
-          p_notes: "Automatically recorded via ArthaX Recurring Automation",
-          p_tags: ["recurring", "automated"],
-        });
-        execError = incErr;
-      }
-
-      if (execError) {
-        await safeReleaseIdempotency(idempotencyKey);
-        errors.push(`Rule ${rule.id}: ${execError.message || "RPC failed"}`);
-        continue;
-      }
-
+      const scheduledDate = rule.next_run_date || todayStr;
       // Compute next schedule date; if catch-up date is still before todayStr, advance iteratively capped safely
-      let nextDate = computeNextRunDate(rule.next_run_date, rule.frequency);
+      let nextDate = computeNextRunDate(scheduledDate, rule.frequency);
       let safetyHops = 0;
       while (nextDate < todayStr && safetyHops < 24) {
         nextDate = computeNextRunDate(nextDate, rule.frequency);
         safetyHops += 1;
       }
 
-      const { error: updErr } = await supabaseAdmin
-        .from("recurring_rules")
-        .update({
-          next_run_date: nextDate,
-          last_run_at: new Date().toISOString(),
-        })
-        .eq("id", rule.id)
-        .eq("user_id", rule.user_id);
+      // Execute occurrence claim, ledger write, account balance update, and schedule advance
+      // inside a single atomic PostgreSQL transaction.
+      const { data: atomicRes, error: atomicErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
+        p_recurring_rule_id: rule.id,
+        p_user_id: rule.user_id,
+        p_scheduled_date: scheduledDate,
+        p_next_run_date: nextDate,
+        p_title: `${rule.title} (Auto)`,
+        p_flow_type: rule.flow_type || "expense",
+        p_amount: Number(rule.amount),
+        p_category: rule.category,
+        p_frequency: rule.frequency || "monthly",
+        p_account_id: rule.account_id || null,
+        p_notes: "Automatically recorded via ArthaX Recurring Automation",
+        p_tags: ["recurring", "automated"],
+      });
 
-      if (updErr) {
-        errors.push(`Rule ${rule.id} schedule update: ${updErr.message}`);
-      } else {
-        processedCount += 1;
-        if (rule.user_id) touchedUsers.add(rule.user_id);
+      if (atomicErr) {
+        await safeReleaseIdempotency(idempotencyKey);
+        errors.push(`Rule ${rule.id}: ${atomicErr.message || "Atomic execution RPC failed"}`);
+        continue;
       }
+
+      if (atomicRes && typeof atomicRes === "object" && (atomicRes as { already_executed?: boolean }).already_executed) {
+        skippedIdempotent += 1;
+        continue;
+      }
+
+      processedCount += 1;
+      if (rule.user_id) touchedUsers.add(rule.user_id);
     } catch (e: unknown) {
       await safeReleaseIdempotency(idempotencyKey);
       const errMsg = e instanceof Error ? e.message : String(e);

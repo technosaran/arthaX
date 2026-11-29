@@ -283,3 +283,86 @@ def test_parser_registry_preserves_empty_or_scanned_diagnostic_error_code():
     )
     assert result.success is False
     assert any(code in result.errors for code in ("EMPTY_DOCUMENT_TEXT", "SCANNED_PDF_OCR_FAILED"))
+
+
+def test_generic_pdf_missing_opening_balance_not_self_validating():
+    import pymupdf
+    from calculation_engine.bank_ingestion.generic_pdf_adapter import GenericPdfBankAdapter
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "FEDERAL BANK - Account Statement",
+        "Account Number: XXXXXX9012   IFSC: FDRL0001001",
+        "Closing Balance: 25,000.00",
+        "05 Nov 2026 UPI/DR/SWIGGY 500.00 Dr",
+        "10 Nov 2026 SALARY CREDIT 10,000.00 Cr",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=10)
+        y += 18
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = GenericPdfBankAdapter().parse(pdf_bytes, "federal_statement.pdf")
+    # Without explicit opening balance or complete running-balance chain, MUST NOT pass validation
+    assert res.validation.is_valid is False
+    assert res.success is False
+    assert res.status == "REVIEW_REQUIRED"
+    assert res.validation.opening_balance_source == "UNVERIFIED"
+    assert any("OPENING_BALANCE_MISSING" in err for err in res.validation.errors)
+
+
+def test_generic_pdf_ambiguous_row_rejected_instead_of_guessing_debit():
+    import pymupdf
+    from calculation_engine.bank_ingestion.generic_pdf_adapter import GenericPdfBankAdapter
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "CANARA BANK Statement",
+        "Opening Balance: 10,000.00   Closing Balance: 15,000.00",
+        "15 Nov 2026 Transfer xyz reference 5,000.00",  # No CR/DR, no running balance, no clear cue
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=10)
+        y += 18
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = GenericPdfBankAdapter().parse(pdf_bytes, "canara_ambig.pdf")
+    assert res.validation.is_valid is False
+    assert res.status == "REVIEW_REQUIRED"
+    assert res.validation.ambiguous_rows_count == 1
+    assert res.transactions[0].requires_review is True
+    assert any("AMBIGUOUS_TRANSACTION_DIRECTION" in err for err in res.validation.errors)
+
+
+def test_table_both_debit_and_credit_positive_flagged_ambiguous_without_running_balance():
+    import pymupdf
+    from calculation_engine.bank_ingestion.generic_pdf_adapter import GenericPdfBankAdapter
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=620, height=320)
+    page.insert_text((40, 40), "PNB Statement   Opening Balance: 10,000.00   Closing Balance: 11,000.00", fontsize=9)
+    col_x = [30, 120, 320, 420, 520, 595]
+    row_y = [70, 95, 130]
+    for y in row_y:
+        page.draw_line((col_x[0], y), (col_x[-1], y))
+    for x in col_x:
+        page.draw_line((x, row_y[0]), (x, row_y[-1]))
+
+    for i, h in enumerate(["Date", "Particulars", "Debit", "Credit", "Balance"]):
+        page.insert_text((col_x[i] + 4, row_y[0] + 15), h, fontsize=8)
+    for i, val in enumerate(["15 Nov 2026", "NEFT Misc Entry", "1,000.00", "2,000.00", "-"]):
+        page.insert_text((col_x[i] + 4, row_y[1] + 15), val, fontsize=8)
+
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = GenericPdfBankAdapter().parse(pdf_bytes, "pnb_both_cols.pdf")
+    assert res.validation.is_valid is False
+    assert res.validation.ambiguous_rows_count == 1
+    assert res.transactions[0].direction_reason == "BOTH_DEBIT_AND_CREDIT_POSITIVE"

@@ -39,7 +39,37 @@ class NetWorthEngine(BaseCalculator):
         bonds: List[Dict[str, Any]] = inputs.get("bonds", [])
         bullion: List[Dict[str, Any]] = inputs.get("bullion", [])
         crypto: List[Dict[str, Any]] = inputs.get("crypto", [])
-        usd_inr_rate: Decimal = to_decimal(inputs.get("usd_inr_rate", "84.50"))
+        raw_fx = inputs.get("usd_inr_rate")
+        fx_source = str(inputs.get("usd_inr_rate_source") or ("EXPLICIT" if raw_fx is not None else "STATIC_FALLBACK"))
+        fx_timestamp_raw = inputs.get("usd_inr_rate_timestamp")
+        fx_is_stale = False
+        fx_age_hours: Optional[float] = None
+        fx_warning: Optional[str] = None
+
+        if raw_fx is None or to_decimal(raw_fx) <= Decimal("0"):
+            usd_inr_rate = Decimal("84.50")
+            fx_source = "STATIC_FALLBACK"
+            fx_is_stale = True
+        else:
+            usd_inr_rate = to_decimal(raw_fx)
+            if fx_timestamp_raw:
+                try:
+                    parsed_fx_ts = datetime.fromisoformat(str(fx_timestamp_raw).replace("Z", "+00:00"))
+                    if parsed_fx_ts.tzinfo is None:
+                        parsed_fx_ts = parsed_fx_ts.replace(tzinfo=timezone.utc)
+                    fx_age_hours = round((datetime.now(timezone.utc) - parsed_fx_ts).total_seconds() / 3600.0, 2)
+                    if fx_age_hours > 24.0:
+                        fx_is_stale = True
+                except Exception:
+                    fx_is_stale = True
+
+        if crypto and (fx_source == "STATIC_FALLBACK" or fx_is_stale):
+            fx_warning = (
+                "Crypto INR valuation uses a static/stale USD-INR rate and may not reflect live market FX."
+                if fx_source == "STATIC_FALLBACK"
+                else f"Crypto USD-INR FX rate is stale ({fx_age_hours}h old)."
+            )
+
         preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
 
         # 1. Accounts: Liquid Assets vs Liabilities
@@ -313,8 +343,18 @@ class NetWorthEngine(BaseCalculator):
             + unpriced_crypto_count
         )
 
+        has_fx_fallback = bool(crypto and (fx_source == "STATIC_FALLBACK" or fx_is_stale))
+        pricing_fidelity = "PARTIAL_FALLBACK" if (total_unpriced > 0 or has_fx_fallback) else "FULL_MARKET"
+        valuation_warnings: List[str] = []
+        if total_unpriced > 0:
+            valuation_warnings.append(
+                f"{total_unpriced} holding(s) lack live market quotes and fell back to cost basis."
+            )
+        if fx_warning:
+            valuation_warnings.append(fx_warning)
+
         valuation_metadata = {
-            "pricing_fidelity": "FULL_MARKET" if total_unpriced == 0 else "PARTIAL_FALLBACK",
+            "pricing_fidelity": pricing_fidelity,
             "unpriced_holdings_count": total_unpriced,
             "unpriced_details": {
                 "stocks": unpriced_stocks_count,
@@ -324,6 +364,15 @@ class NetWorthEngine(BaseCalculator):
                 "crypto": unpriced_crypto_count,
             },
             "usd_inr_exchange_rate": str(usd_inr_rate),
+            "fx_valuation": {
+                "rate": str(usd_inr_rate),
+                "source": fx_source,
+                "timestamp": fx_timestamp_raw,
+                "age_hours": fx_age_hours,
+                "is_stale": fx_is_stale,
+                "warning": fx_warning,
+            },
+            "valuation_warnings": valuation_warnings,
             "valuation_timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
