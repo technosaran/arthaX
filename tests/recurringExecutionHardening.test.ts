@@ -349,8 +349,125 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
     }));
 
     const { runRecurringJobs } = await import("@/utils/recurringJobs");
-    const res = await runRecurringJobs();
+    const res = await runRecurringJobs({ maxOccurrencesPerRule: 1 });
     expect(res.processed).toBe(1);
     expect(res.catchupPendingRules).toEqual(["r-catchup"]);
+  });
+
+  it("executes resumable catch-up batches for 1, 10, 400, 401, and 1,000 overdue occurrences with unique per-occurrence keys", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const mig0009 = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/20261130000009_fix_recurring_catchup_and_provenance_audit.sql"),
+      "utf8"
+    );
+    expect(mig0009).toContain("v_effective_next := v_effective_scheduled + 1;");
+    expect(mig0009).not.toMatch(/EXIT WHEN .* 400/i);
+
+    const { getLocalDateString } = await import("@/utils/monthUtils");
+    const istToday = getLocalDateString(new Date(), "Asia/Kolkata");
+    const todayMs = Date.parse(`${istToday}T00:00:00Z`);
+    const daysAgoIso = (n: number) => new Date(todayMs - n * 86400000).toISOString().slice(0, 10);
+
+    for (const overdueCount of [1, 10, 400, 401, 1000]) {
+      vi.resetModules();
+      let ruleNextRun = daysAgoIso(overdueCount - 1);
+      const executedDates = new Set<string>();
+      const claimedKeys = new Set<string>();
+      let balance = 100000;
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          from: vi.fn().mockImplementation((table: string) => {
+            if (table === "recurring_rules") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    lte: vi.fn().mockImplementation(async () => ({
+                      data:
+                        ruleNextRun <= istToday
+                          ? [
+                              {
+                                id: `rule-${overdueCount}`,
+                                user_id: "u1",
+                                title: "Daily SIP",
+                                transaction_type: "expense",
+                                amount: 10,
+                                category: "Invest",
+                                frequency: "daily",
+                                next_run_date: ruleNextRun,
+                                is_active: true,
+                              },
+                            ]
+                          : [],
+                      error: null,
+                    })),
+                  }),
+                }),
+              };
+            }
+            return { insert: vi.fn().mockResolvedValue({ error: null }) };
+          }),
+          rpc: vi.fn().mockImplementation(async (_fn: string, params: { p_scheduled_date: string }) => {
+            if (params.p_scheduled_date !== ruleNextRun) {
+              return { data: null, error: { message: "Scheduled date mismatch" } };
+            }
+            const nextMs = Date.parse(`${ruleNextRun}T00:00:00Z`) + 86400000;
+            const nextIso = new Date(nextMs).toISOString().slice(0, 10);
+            if (executedDates.has(ruleNextRun)) {
+              ruleNextRun = nextIso;
+              return {
+                data: {
+                  executed: false,
+                  already_executed: true,
+                  next_run_date: nextIso,
+                  catchup_remaining: nextIso <= istToday,
+                },
+                error: null,
+              };
+            }
+            executedDates.add(ruleNextRun);
+            balance -= 10;
+            ruleNextRun = nextIso;
+            return {
+              data: {
+                executed: true,
+                already_executed: false,
+                next_run_date: nextIso,
+                catchup_remaining: nextIso <= istToday,
+              },
+              error: null,
+            };
+          }),
+        },
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        checkAndSetIdempotency: vi.fn().mockImplementation(async (k: string) => {
+          if (claimedKeys.has(k)) return false;
+          claimedKeys.add(k);
+          return true;
+        }),
+        releaseIdempotency: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      vi.doMock("@/lib/backend/cacheInvalidation", () => ({
+        invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      const { runRecurringJobs } = await import("@/utils/recurringJobs");
+      let total = 0;
+      for (let i = 0; i < 5; i++) {
+        const res = await runRecurringJobs({ maxOccurrencesPerRule: 400 });
+        total += res.processed;
+        if (!res.catchupPendingRules?.length) break;
+      }
+
+      expect(total).toBe(overdueCount);
+      expect(executedDates.size).toBe(overdueCount);
+      expect(claimedKeys.size).toBe(overdueCount);
+      expect(balance).toBe(100000 - overdueCount * 10);
+      expect(ruleNextRun > istToday).toBe(true);
+    }
   });
 });

@@ -403,3 +403,176 @@ def test_distributed_redis_dlq_lease_contention_atomic_recovery_and_dead_letter(
     assert len(redis_lists[cl._REDIS_PROCESSING_KEY]) == 0
     metrics = get_validation_metrics()
     assert metrics["redis_dead_letter_count"] == 1
+
+
+def test_renewable_lease_atomic_eval_release_quarantine_and_dead_letter_replay(tmp_path, monkeypatch):
+    spool_file = tmp_path / "adv_dist_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://real-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    from calculation_engine.audit import calculation_logger as cl
+    from calculation_engine.audit.calculation_logger import (
+        get_dead_letter_audit_logs,
+        get_quarantined_audit_logs,
+        replay_dead_letter_audit_logs,
+    )
+
+    now_epoch = 1_700_000_000.0
+    monkeypatch.setattr(cl.time, "time", lambda: now_epoch)
+
+    active_peer_item = json.dumps({
+        "event_id": "evt-peer-active",
+        "calculation_id": "calc-peer-active",
+        "calculation_type": "TAX",
+        "user_id": "u-peer",
+        "version": "2.0.0",
+        "execution_time_ms": 3.0,
+        "status": "SUCCESS",
+        "timestamp": "2026-11-29T10:00:00Z",
+    })
+    abandoned_item = json.dumps({
+        "event_id": "evt-abandoned",
+        "calculation_id": "calc-abandoned",
+        "calculation_type": "TAX",
+        "user_id": "u-abandoned",
+        "version": "2.0.0",
+        "execution_time_ms": 4.0,
+        "status": "SUCCESS",
+        "timestamp": "2026-11-29T10:00:00Z",
+    })
+    bad_json_item = "{not-valid-json"
+
+    redis_lists = {
+        cl._REDIS_DLQ_KEY: [],
+        cl._REDIS_PROCESSING_KEY: [active_peer_item, abandoned_item, bad_json_item],
+        cl._REDIS_DEAD_KEY: [
+            json.dumps({
+                "event_id": "evt-dead-1",
+                "calculation_id": "calc-dead-replay-1",
+                "calculation_type": "NETWORTH",
+                "user_id": "u-dead",
+                "version": "2.0.0",
+                "execution_time_ms": 6.0,
+                "status": "FAILED",
+                "timestamp": "2026-11-29T09:00:00Z",
+                "dlq_retry_count": cl._MAX_DLQ_ITEM_RETRIES,
+            })
+        ],
+        cl._REDIS_QUARANTINE_KEY: [],
+    }
+    redis_hashes = {
+        cl._REDIS_PROCESSING_CLAIMS_KEY: {
+            # Active claim (only 5s old < 30s reclaim threshold) owned by another worker
+            cl._claim_id_for_raw(active_peer_item): json.dumps({"owner": "other-worker", "claimed_at": now_epoch - 5.0}),
+            # Stale abandoned claim (60s old >= 30s threshold)
+            cl._claim_id_for_raw(abandoned_item): json.dumps({"owner": "crashed-worker", "claimed_at": now_epoch - 60.0}),
+        }
+    }
+    redis_kv = {}
+    eval_calls = []
+    db_rows = []
+    ack_mode = {"fail_lrem_dead": False}
+
+    def fake_urlopen(req, timeout=2.0):
+        url = req.full_url
+        if "upstash.io" in url:
+            cmd = json.loads(req.data.decode("utf-8"))
+            op = cmd[0]
+            if op == "SET":
+                k, val = cmd[1], cmd[2]
+                if "NX" in cmd and k in redis_kv:
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                redis_kv[k] = val
+                return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+            if op == "EVAL":
+                script, _nkeys, key, arg1 = cmd[1], cmd[2], cmd[3], cmd[4]
+                eval_calls.append((script, key, arg1))
+                if "expire" in script:
+                    if redis_kv.get(key) == arg1:
+                        return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                    return _DummyHTTPResp(200, json.dumps({"result": 0}))
+                if "del" in script:
+                    if redis_kv.get(key) == arg1:
+                        del redis_kv[key]
+                        return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                    return _DummyHTTPResp(200, json.dumps({"result": 0}))
+            if op == "HGET":
+                return _DummyHTTPResp(200, json.dumps({"result": redis_hashes.get(cmd[1], {}).get(cmd[2])}))
+            if op == "HSET":
+                redis_hashes.setdefault(cmd[1], {})[cmd[2]] = cmd[3]
+                return _DummyHTTPResp(200, json.dumps({"result": 1}))
+            if op == "HDEL":
+                redis_hashes.get(cmd[1], {}).pop(cmd[2], None)
+                return _DummyHTTPResp(200, json.dumps({"result": 1}))
+            if op == "RPUSH":
+                redis_lists.setdefault(cmd[1], []).append(cmd[2])
+                return _DummyHTTPResp(200, json.dumps({"result": len(redis_lists[cmd[1]])}))
+            if op == "LRANGE":
+                return _DummyHTTPResp(200, json.dumps({"result": list(redis_lists.get(cmd[1], []))}))
+            if op == "RPOPLPUSH":
+                src, dst = cmd[1], cmd[2]
+                if not redis_lists[src]:
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                item = redis_lists[src].pop()
+                redis_lists[dst].insert(0, item)
+                return _DummyHTTPResp(200, json.dumps({"result": item}))
+            if op == "LREM":
+                if cmd[1] == cl._REDIS_DEAD_KEY and ack_mode["fail_lrem_dead"]:
+                    return _DummyHTTPResp(200, json.dumps({"result": 0}))
+                lst = redis_lists.get(cmd[1], [])
+                if cmd[3] in lst:
+                    lst.remove(cmd[3])
+                    return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                return _DummyHTTPResp(200, json.dumps({"result": 0}))
+        if "supabase.co" in url:
+            if req.get_method() == "POST":
+                db_rows.extend(json.loads(req.data.decode("utf-8")))
+                return _DummyHTTPResp(201)
+            return _DummyHTTPResp(200, json.dumps(db_rows))
+        raise AssertionError(f"Unexpected HTTP: {url}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    # 1. Verify atomic Lua lease renew & release behavior (wrong owner returns False without deleting peer's lease)
+    redis_kv[cl._REDIS_FLUSH_LEASE_KEY] = "peer-owner-token"
+    assert cl._renew_distributed_flush_lease(("https://mock-redis.upstash.io", "redis-tok"), "wrong-owner") is False
+    assert cl._release_distributed_flush_lease(("https://mock-redis.upstash.io", "redis-tok"), "wrong-owner") is False
+    assert redis_kv[cl._REDIS_FLUSH_LEASE_KEY] == "peer-owner-token"
+    assert cl._renew_distributed_flush_lease(("https://mock-redis.upstash.io", "redis-tok"), "peer-owner-token") is True
+    assert cl._release_distributed_flush_lease(("https://mock-redis.upstash.io", "redis-tok"), "peer-owner-token") is True
+    assert cl._REDIS_FLUSH_LEASE_KEY not in redis_kv
+
+    # 2. Flush recovers abandoned item, skips active peer claim, and preserves malformed JSON in quarantine queue
+    res = flush_pending_audit_logs()
+    assert res == {"flushed": 1, "remaining": 1}
+    assert any(r["calculation_id"] == "calc-abandoned" for r in db_rows)
+    assert not any(r["calculation_id"] == "calc-peer-active" for r in db_rows)
+    assert redis_lists[cl._REDIS_PROCESSING_KEY] == [active_peer_item]
+    quarantined = get_quarantined_audit_logs()
+    assert len(quarantined) == 1
+    assert quarantined[0]["quarantine_reason"] == "MALFORMED_JSON_PAYLOAD"
+    assert quarantined[0]["raw_payload"] == bad_json_item
+
+    # 3. Dead-letter inspection & replay + ACK failure detection
+    dead_before = get_dead_letter_audit_logs()
+    assert len(dead_before) == 1
+    assert dead_before[0]["calculation_id"] == "calc-dead-replay-1"
+
+    ack_mode["fail_lrem_dead"] = True
+    rep_ack_fail = replay_dead_letter_audit_logs()
+    assert rep_ack_fail["replayed"] == 1
+    assert rep_ack_fail["ack_failures"] == 1
+    assert rep_ack_fail["remaining_dead"] == 1
+
+    ack_mode["fail_lrem_dead"] = False
+    rep_clean = replay_dead_letter_audit_logs()
+    assert rep_clean == {"inspected": 1, "replayed": 1, "failed": 0, "ack_failures": 0, "remaining_dead": 0}
+    metrics = get_validation_metrics()
+    assert metrics["redis_quarantine_count"] == 1
+    assert metrics["redis_dead_letter_count"] == 0

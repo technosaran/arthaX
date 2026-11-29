@@ -162,6 +162,37 @@ describe("Multi-Tenant Isolation, Auth Fail-Closed, & DB RLS Security Verificati
     await deleteMfHoldings(delReq);
     expect(eqCalls).toContainEqual(["id", USER_B_HOLDING_ID]);
     expect(eqCalls).toContainEqual(["user_id", USER_A]);
+
+    // Adversarial POST/PUT attempting to inject server-only provenance fields must fail strict Zod validation (400)
+    const advPost = await postMfHoldings(
+      new NextRequest("http://localhost:3000/api/v1/mutual-funds/holdings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scheme_code: "120716",
+          scheme_name: "Injected Provenance Scheme",
+          units: 10,
+          avg_nav: 100,
+          classification_source: "AMFI_VERIFIED",
+          source_reference: "120716",
+          verified_by: "AMFI",
+        }),
+      })
+    );
+    expect(advPost.status).toBe(422);
+
+    const advPut = await putMfHoldings(
+      new NextRequest("http://localhost:3000/api/v1/mutual-funds/holdings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: USER_B_HOLDING_ID,
+          classification_source: "RTA_VERIFIED",
+          provenance_record: { forged: true },
+        }),
+      })
+    );
+    expect(advPut.status).toBe(422);
   });
 
   it("verifies SQL hardening migrations enable RLS and install mutual-fund provenance guard trigger", () => {

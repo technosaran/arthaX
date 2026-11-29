@@ -87,11 +87,19 @@ export function computeNextRunDate(currentDateStr: string, frequency: string): s
   return `${String(targetYear).padStart(4, "0")}-${String(targetMonth).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
 }
 
+export interface RecurringJobsOptions {
+  maxOccurrencesPerRule?: number;
+  maxTotalExecutions?: number;
+}
+
 /**
- * Executes all active due recurring rules in Asia/Kolkata (IST) with per-occurrence idempotency
+ * Executes all active due recurring rules in Asia/Kolkata (IST) using bounded,
+ * resumable chronological catch-up batches with unique per-occurrence idempotency keys
  * and cache invalidation.
  */
-export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
+export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<RecurringJobsSummary> {
+  const maxPerRule = Math.max(1, Math.min(1000, options?.maxOccurrencesPerRule ?? 400));
+  const maxTotal = Math.max(maxPerRule, Math.min(5000, options?.maxTotalExecutions ?? 2000));
   const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
   const timestamp = new Date().toISOString();
 
@@ -125,67 +133,96 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
   const touchedUsers = new Set<string>();
 
   for (const rule of dueRules) {
-    const idempotencyKey = `recurring_rule_exec:${rule.id}:${rule.next_run_date}`;
-    const lockClaimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7);
-    if (!lockClaimed) {
-      skippedIdempotent += 1;
-      continue;
-    }
+    let currentScheduled: string = rule.next_run_date || todayStr;
+    let ruleExecCount = 0;
 
-    try {
-      const scheduledDate = rule.next_run_date || todayStr;
-
-      // Execute occurrence claim, authoritative rule validation, ledger write,
-      // account balance update, and schedule computation inside a single atomic
-      // PostgreSQL transaction. Schedule advancement (next_run_date) is computed
-      // deterministically inside SQL from recurring_rules (never passed by callers).
-      const { data: atomicRes, error: atomicErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
-        p_recurring_rule_id: rule.id,
-        p_user_id: rule.user_id,
-        p_scheduled_date: scheduledDate,
-        p_tags: ["recurring", "automated"],
-      });
-
-      if (atomicErr) {
-        await safeReleaseIdempotency(idempotencyKey);
-        errors.push(`Rule ${rule.id}: ${atomicErr.message || "Atomic execution RPC failed"}`);
-        continue;
+    while (ruleExecCount < maxPerRule && processedCount < maxTotal) {
+      const idempotencyKey = `recurring_rule_exec:${rule.id}:${currentScheduled}`;
+      const lockClaimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7);
+      if (!lockClaimed) {
+        skippedIdempotent += 1;
+        break;
       }
 
-      if (atomicRes && typeof atomicRes === "object") {
-        const resObj = atomicRes as {
-          executed?: boolean;
-          already_executed?: boolean;
-          reason?: string;
-          catchup_remaining?: boolean;
-          next_run_date?: string;
-        };
-        if (resObj.catchup_remaining) {
+      try {
+        // Execute single occurrence claim, authoritative rule validation, ledger write,
+        // account balance update, and single-period schedule advance atomically inside PostgreSQL.
+        const { data: atomicRes, error: atomicErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
+          p_recurring_rule_id: rule.id,
+          p_user_id: rule.user_id,
+          p_scheduled_date: currentScheduled,
+          p_tags: ["recurring", "automated"],
+        });
+
+        if (atomicErr) {
+          await safeReleaseIdempotency(idempotencyKey);
+          errors.push(`Rule ${rule.id} (${currentScheduled}): ${atomicErr.message || "Atomic execution RPC failed"}`);
+          break;
+        }
+
+        const resObj =
+          atomicRes && typeof atomicRes === "object"
+            ? (atomicRes as {
+                executed?: boolean;
+                already_executed?: boolean;
+                reason?: string;
+                catchup_remaining?: boolean;
+                next_run_date?: string;
+              })
+            : null;
+
+        if (resObj?.already_executed) {
+          skippedIdempotent += 1;
+          if (typeof resObj.next_run_date === "string" && resObj.next_run_date > currentScheduled && resObj.next_run_date <= todayStr) {
+            currentScheduled = resObj.next_run_date;
+            ruleExecCount += 1;
+            continue;
+          }
+          break;
+        }
+
+        if (resObj?.executed === false) {
+          await safeReleaseIdempotency(idempotencyKey);
+          if (!(resObj.reason === "RULE_NOT_YET_DUE" && ruleExecCount > 0)) {
+            errors.push(`Rule ${rule.id}: skipped (${resObj.reason || "NOT_EXECUTED"})`);
+          }
+          break;
+        }
+
+        processedCount += 1;
+        ruleExecCount += 1;
+        if (rule.user_id) touchedUsers.add(rule.user_id);
+
+        if (typeof resObj?.next_run_date === "string") {
+          if (resObj.next_run_date > currentScheduled && resObj.next_run_date <= todayStr) {
+            if (ruleExecCount >= maxPerRule || processedCount >= maxTotal) {
+              catchupPendingRules.push(rule.id);
+              logger.warn(
+                `Recurring rule ${rule.id} reached batch catch-up limit (${ruleExecCount}); next_run_date=${resObj.next_run_date} remains due for follow-up run.`,
+                "RecurringJobs"
+              );
+              break;
+            }
+            currentScheduled = resObj.next_run_date;
+            continue;
+          }
+          break;
+        }
+
+        if (resObj?.catchup_remaining) {
           catchupPendingRules.push(rule.id);
           logger.warn(
-            `Recurring rule ${rule.id} hit catch-up hop cap; next_run_date=${resObj.next_run_date || "unknown"} remains due for follow-up run.`,
+            `Recurring rule ${rule.id} signaled catchup_remaining without next_run_date; follow-up run required.`,
             "RecurringJobs"
           );
         }
-        if (resObj.already_executed) {
-          skippedIdempotent += 1;
-          continue;
-        }
-        if (resObj.executed === false) {
-          // Release idempotency lock when execution did not occur (e.g., temporarily inactive
-          // or not-yet-due rule) so recovery/reactivation is not blocked for 7 days.
-          await safeReleaseIdempotency(idempotencyKey);
-          errors.push(`Rule ${rule.id}: skipped (${resObj.reason || "NOT_EXECUTED"})`);
-          continue;
-        }
+        break;
+      } catch (e: unknown) {
+        await safeReleaseIdempotency(idempotencyKey);
+        const errMsg = e instanceof Error ? e.message : String(e);
+        errors.push(`Rule ${rule.id} (${currentScheduled}) exception: ${errMsg}`);
+        break;
       }
-
-      processedCount += 1;
-      if (rule.user_id) touchedUsers.add(rule.user_id);
-    } catch (e: unknown) {
-      await safeReleaseIdempotency(idempotencyKey);
-      const errMsg = e instanceof Error ? e.message : String(e);
-      errors.push(`Rule ${rule.id} exception: ${errMsg}`);
     }
   }
 

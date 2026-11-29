@@ -10,49 +10,56 @@ import {
 } from "@/utils/money";
 import { z } from "zod";
 
-const AddMutualFundSchema = z.object({
-  scheme_code: z.string().min(1, "Scheme code is required"),
-  scheme_name: z.string().min(1, "Scheme name is required").max(300),
-  fund_house: z.string().default("Other"),
-  category: z.string().default("Equity"),
-  sub_category: z.string().optional().nullable(),
-  plan_type: z.enum(["Direct", "Regular"]).default("Direct"),
-  dividend_option: z.enum(["Growth", "IDCW", "Bonus"]).default("Growth"),
-  folio_number: z.string().default("COIN_DEMAT"),
-  units: z.number().positive("Units must be greater than 0"),
-  avg_nav: z.number().nonnegative("NAV must be non-negative"),
-  invested_amount: z.number().nonnegative().optional(),
-  current_nav: z.number().nonnegative().optional(),
-  nav_date: z.string().optional().nullable(),
-  isin: z.string().optional().nullable(),
-  is_sip_active: z.boolean().default(false),
-  sip_amount: z.number().min(0).default(0),
-  sip_frequency: z.enum(["WEEKLY", "MONTHLY", "QUARTERLY"]).default("MONTHLY"),
-  sip_day: z.number().min(1).max(31).default(1),
-  sip_step_up_percent: z.number().min(0).default(0),
-  account_id: z.string().uuid().optional().nullable(),
-  notes: z.string().max(500).optional().nullable(),
-  transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-});
+const AddMutualFundSchema = z
+  .object({
+    scheme_code: z.string().min(1, "Scheme code is required"),
+    scheme_name: z.string().min(1, "Scheme name is required").max(300),
+    fund_house: z.string().default("Other"),
+    category: z.string().default("Equity"),
+    sub_category: z.string().optional().nullable(),
+    plan_type: z.enum(["Direct", "Regular"]).default("Direct"),
+    dividend_option: z.enum(["Growth", "IDCW", "Bonus"]).default("Growth"),
+    folio_number: z.string().default("COIN_DEMAT"),
+    units: z.number().positive("Units must be greater than 0"),
+    avg_nav: z.number().nonnegative("NAV must be non-negative"),
+    invested_amount: z.number().nonnegative().optional(),
+    current_nav: z.number().nonnegative().optional(),
+    nav_date: z.string().optional().nullable(),
+    isin: z.string().optional().nullable(),
+    is_sip_active: z.boolean().default(false),
+    sip_amount: z.number().min(0).default(0),
+    sip_frequency: z.enum(["WEEKLY", "MONTHLY", "QUARTERLY"]).default("MONTHLY"),
+    sip_day: z.number().min(1).max(31).default(1),
+    sip_step_up_percent: z.number().min(0).default(0),
+    account_id: z.string().uuid().optional().nullable(),
+    notes: z.string().max(500).optional().nullable(),
+    transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  })
+  .strict();
 
-const UpdateMutualFundSchema = z.object({
-  id: z.string().uuid("Invalid holding ID"),
-  scheme_name: z.string().min(1).max(300).optional(),
-  fund_house: z.string().optional(),
-  category: z.string().optional(),
-  folio_number: z.string().optional(),
-  units: z.number().min(0).optional(),
-  avg_nav: z.number().min(0).optional(),
-  invested_amount: z.number().min(0).optional(),
-  current_nav: z.number().min(0).optional(),
-  is_sip_active: z.boolean().optional(),
-  sip_amount: z.number().min(0).optional(),
-  sip_frequency: z.enum(["WEEKLY", "MONTHLY", "QUARTERLY"]).optional(),
-  sip_day: z.number().min(1).max(31).optional(),
-  sip_step_up_percent: z.number().min(0).optional(),
-  account_id: z.string().uuid().optional().nullable(),
-  notes: z.string().max(500).optional().nullable(),
-});
+const UpdateMutualFundSchema = z
+  .object({
+    id: z.string().uuid("Invalid holding ID"),
+    scheme_code: z.string().min(1).optional(),
+    scheme_name: z.string().min(1).max(300).optional(),
+    fund_house: z.string().optional(),
+    category: z.string().optional(),
+    sub_category: z.string().optional().nullable(),
+    folio_number: z.string().optional(),
+    units: z.number().min(0).optional(),
+    avg_nav: z.number().min(0).optional(),
+    invested_amount: z.number().min(0).optional(),
+    current_nav: z.number().min(0).optional(),
+    equity_allocation_pct: z.number().min(0).max(100).optional().nullable(),
+    is_sip_active: z.boolean().optional(),
+    sip_amount: z.number().min(0).optional(),
+    sip_frequency: z.enum(["WEEKLY", "MONTHLY", "QUARTERLY"]).optional(),
+    sip_day: z.number().min(1).max(31).optional(),
+    sip_step_up_percent: z.number().min(0).optional(),
+    account_id: z.string().uuid().optional().nullable(),
+    notes: z.string().max(500).optional().nullable(),
+  })
+  .strict();
 
 // GET: Fetch all mutual fund holdings and transactions for the authenticated user
 export const GET = createApiRoute({
@@ -196,6 +203,11 @@ export const POST = createApiRoute({
           notes: notes || null,
           classification_source: "USER_DECLARED",
           verified_by: "USER",
+          verified_at: null,
+          source_reference: null,
+          classification_date: null,
+          classification_version: null,
+          provenance_record: null,
         })
         .select()
         .single();
@@ -243,10 +255,20 @@ export const PUT = createApiRoute({
       ...updates,
       updated_at: new Date().toISOString(),
     };
-    if (updates.category !== undefined) {
+    if (
+      updates.category !== undefined ||
+      updates.sub_category !== undefined ||
+      updates.scheme_code !== undefined ||
+      updates.scheme_name !== undefined ||
+      updates.equity_allocation_pct !== undefined
+    ) {
       updatePayload.classification_source = "USER_DECLARED";
       updatePayload.verified_by = "USER";
       updatePayload.verified_at = null;
+      updatePayload.source_reference = null;
+      updatePayload.classification_date = null;
+      updatePayload.classification_version = null;
+      updatePayload.provenance_record = null;
     }
 
     if (updates.units !== undefined && updates.avg_nav !== undefined && updates.invested_amount === undefined) {
