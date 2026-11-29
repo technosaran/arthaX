@@ -56,6 +56,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     maybeSingleData?: any;
     queryData?: any[];
     onUpdate?: (data: any) => void;
+    onUpsert?: (data: any) => void;
   }) {
     const chain: any = {
       select: vi.fn().mockReturnThis(),
@@ -64,7 +65,10 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
         if (options?.onUpdate) options.onUpdate(data);
         return chain;
       }),
-      upsert: vi.fn().mockReturnThis(),
+      upsert: vi.fn().mockImplementation((data: any) => {
+        if (options?.onUpsert) options.onUpsert(data);
+        return chain;
+      }),
       delete: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
       gt: vi.fn().mockReturnThis(),
@@ -214,7 +218,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     expect(accountUpdated).toBe(false);
   });
 
-  it("does not update account balance when statement validation fails with discrepancy", async () => {
+  it("blocks silent import and does not update account balance when statement validation fails with discrepancy", async () => {
     const { getAuthenticatedUser } = await import("@/utils/auth");
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
       user: { id: userId } as any,
@@ -226,9 +230,15 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({
+        success: false,
+        parsing_success: true,
+        validation_passed: false,
+        reconciliation_status: "DISCREPANCY",
+        import_eligible: false,
         result: {
           bank_name: "SBI",
           parser_version: "2.1.0",
+          import_eligible: false,
           metadata: {
             statement_period_start: "2026-03-01",
             statement_period_end: "2026-03-31",
@@ -237,6 +247,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
           },
           validation: {
             is_valid: false,
+            reconciliation_tier: "DISCREPANCY",
             total_credits: 10000,
             total_debits: 2000,
             errors: ["Mathematical discrepancy: opening + credits - debits != closing"],
@@ -247,12 +258,20 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     } as any);
 
     let accountUpdated = false;
+    let canonicalUpserted = false;
 
     vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
       if (table === "accounts") {
         return createChainedMock({
           onUpdate: () => {
             accountUpdated = true;
+          },
+        });
+      }
+      if (table === "canonical_transactions") {
+        return createChainedMock({
+          onUpsert: () => {
+            canonicalUpserted = true;
           },
         });
       }
@@ -267,7 +286,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
 
     const formData = new FormData();
     formData.append("file", new File(["test pdf content"], "sbi_mar_2026.pdf", { type: "application/pdf" }));
-    formData.append("accountId", targetAccountId);
+    formData.append("account_id", targetAccountId);
 
     const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
       method: "POST",
@@ -275,9 +294,14 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     });
 
     const res = await uploadStatement(req);
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(body.importEligible).toBe(false);
+    expect(body.importedCount).toBe(0);
 
-    // Verified: Discrepant statement does not touch account balance
+    // Verified: Discrepant statement does not touch account balance or canonical ledger
     expect(accountUpdated).toBe(false);
+    expect(canonicalUpserted).toBe(false);
   });
 });

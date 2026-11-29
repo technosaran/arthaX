@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   calculateNetWorth,
+  calculateGenuineCashFlow,
   calculateTaxHarvesting,
   verifyStatementChecksum,
 } from "../mobile/src/engine/afceCore";
+import {
+  toCents,
+  addMoney,
+  subMoney,
+  mulMoney,
+  divMoney,
+} from "../mobile/src/engine/money";
+import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
 
 describe("Mobile AFCE Core Integrity", () => {
   it("never injects hardcoded bullion or fake savings/burn figures when calculating net worth", () => {
@@ -92,5 +101,137 @@ describe("Mobile AFCE Core Integrity", () => {
     const broken = verifyStatementChecksum(10000, 14000, 8000, 3000);
     expect(broken.isBalanced).toBe(false);
     expect(broken.variance).toBe(1000);
+  });
+
+  it("parses decimal strings to integer paise without IEEE-754 drift and preserves rounding/negatives/overflow safety", () => {
+    expect(toCents("19.99")).toBe(1999);
+    expect(toCents("1.005")).toBe(101);
+    expect(toCents("-1.005")).toBe(-101);
+    expect(toCents("₹1,25,000.75")).toBe(12500075);
+    expect(addMoney(0.1, 0.2)).toBe(0.3);
+    expect(subMoney("100.00", "100.005")).toBe(-0.01);
+    expect(mulMoney("1000.00", "0.125")).toBe(125);
+    expect(divMoney("100.00", 3)).toBe(33.33);
+    expect(() => toCents("999999999999999")).toThrow(RangeError);
+  });
+
+  it("excludes only genuine internal transfers without misclassifying broad narration words like 'transfer' or 'self'", () => {
+    const cashflow = calculateGenuineCashFlow([
+      {
+        id: "t1",
+        user_id: "u1",
+        account_id: "a1",
+        transaction_date: "2026-11-01",
+        amount: 50000,
+        currency: "INR",
+        direction: "CREDIT",
+        original_narration: "NEFT TRANSFER SALARY EMPLOYER",
+        normalized_narration: "neft transfer salary employer",
+      },
+      {
+        id: "t2",
+        user_id: "u1",
+        account_id: "a1",
+        transaction_date: "2026-11-02",
+        amount: 1000,
+        currency: "INR",
+        direction: "DEBIT",
+        original_narration: "SELF HELP CHARITY DONATION",
+        normalized_narration: "self help charity donation",
+      },
+      {
+        id: "t3",
+        user_id: "u1",
+        account_id: "a1",
+        transaction_date: "2026-11-03",
+        amount: 10000,
+        currency: "INR",
+        direction: "DEBIT",
+        original_narration: "SELF TRANSFER TO SAVINGS",
+        normalized_narration: "self transfer to savings",
+      },
+    ]);
+
+    expect(cashflow.genuineIncome).toBe(50000);
+    expect(cashflow.genuineExpense).toBe(1000);
+    expect(cashflow.internalTransfersTotal).toBe(10000);
+  });
+
+  it("excludes Debt MFs (slab rate) and Crypto VDA (115BBH) from equity loss harvesting potential", () => {
+    const res = calculateTaxHarvesting(
+      [],
+      [
+        {
+          id: "m1",
+          fundName: "Nifty 50 Equity Direct",
+          amfiCode: "120716",
+          investedValue: 20000,
+          currentValue: 18000,
+          pnl: -2000,
+          xirr: -10,
+          nav: 180,
+          folioNumber: "F1",
+        },
+        {
+          id: "m2",
+          fundName: "HDFC Liquid Debt Fund",
+          amfiCode: "119091",
+          investedValue: 50000,
+          currentValue: 48500,
+          pnl: -1500,
+          xirr: -3,
+          nav: 97,
+          folioNumber: "F2",
+          fundCategory: "DEBT",
+        },
+      ],
+      { ltcgRealized: 130000, stcgRealized: 10000 },
+      {
+        crypto: [
+          {
+            id: "c1",
+            symbol: "BTC",
+            name: "Bitcoin",
+            holdings: 0.1,
+            currentPrice: 5000000,
+            currentValue: 500000,
+            avgBuyPrice: 6000000,
+            totalPnl: -100000,
+            pnlPercentage: -16.6,
+            dayChangePercentage: 0,
+          },
+        ],
+      }
+    );
+
+    expect(res.taxLossHarvestingPotential).toBe(2000);
+    expect(res.harvestingCandidates).toHaveLength(1);
+    expect(res.ineligibleCandidates).toHaveLength(2);
+    expect(res.estimatedTaxPayable).toBe(2625); // 12.5% of 5000 (625) + 20% of 10000 (2000)
+  });
+
+  it("matches web executeNetWorthTS output for identical accounts and holdings", () => {
+    const mobileNw = calculateNetWorth(
+      [
+        { id: "a1", user_id: "u1", name: "HDFC", type: "SAVINGS", institution: "HDFC", current_balance: 100000, currency: "INR", is_active: true, updated_at: "2026-11-29" },
+        { id: "a2", user_id: "u1", name: "CC", type: "CREDIT_CARD", institution: "ICICI", current_balance: 12500.5, currency: "INR", is_active: true, updated_at: "2026-11-29" },
+      ],
+      [{ id: "s1", symbol: "TCS", name: "TCS", quantity: 10, avgPrice: 3000, ltp: 3500, currentValue: 35000, totalPnl: 5000, pnlPercentage: 16.67, dayChangePercentage: 0 }],
+      [],
+      [],
+      []
+    );
+    const webNw = executeNetWorthTS({
+      accounts: [
+        { id: "a1", name: "HDFC", type: "Savings Account", classification: "asset", balance: 100000 },
+        { id: "a2", name: "CC", type: "Credit Card", classification: "liability", balance: 12500.5 },
+      ],
+      stocks: [{ quantity: 10, current_price: 3500, avg_buy_price: 3000 }],
+    });
+
+    expect(mobileNw.liquidCash).toBe(Number(webNw.total_liquid_accounts));
+    expect(mobileNw.totalLiabilities).toBe(Number(webNw.total_liabilities));
+    expect(mobileNw.totalAssets).toBe(Number(webNw.total_assets));
+    expect(mobileNw.netWorth).toBe(Number(webNw.net_worth));
   });
 });

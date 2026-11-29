@@ -449,10 +449,7 @@ export async function syncUserGmailStatements(
 
   const pythonServiceUrl = options?.baseUrl || getPythonServiceUrl();
 
-  const internalKey =
-    process.env.INTERNAL_SERVICE_KEY ||
-    process.env.CRON_SECRET ||
-    "";
+  const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
 
   // Determine bounded batch size (min 5, max 100, default 25)
   const batchLimit = Math.min(Math.max(options?.maxMessages ?? 25, 5), 100);
@@ -664,6 +661,69 @@ export async function syncUserGmailStatements(
       const validation = stmt.validation || {};
       const txs = stmt.transactions || [];
       const fileHash = stmt.file_hash;
+
+      const reconciliationTier = String(
+        validation?.reconciliation_tier ||
+          stmt?.reconciliation_status ||
+          (validation?.is_valid ? "RECONCILED" : "DISCREPANCY")
+      ).toUpperCase();
+      const explicitEligible = stmt?.import_eligible;
+      const isImportEligible = Boolean(
+        (explicitEligible !== undefined ? explicitEligible : true) &&
+          validation?.is_valid === true &&
+          reconciliationTier !== "REVIEW_REQUIRED" &&
+          reconciliationTier !== "DISCREPANCY" &&
+          reconciliationTier !== "FAILED" &&
+          Number(validation?.ambiguous_rows_count ?? 0) === 0
+      );
+
+      // Guardrail: REVIEW_REQUIRED and DISCREPANCY statements must NEVER be silently
+      // imported into accounts, canonical_transactions, or ledger tables.
+      if (!isImportEligible) {
+        const blockCode = reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY";
+        const errList = Array.isArray(validation?.errors) && validation.errors.length > 0
+          ? validation.errors.map(String)
+          : Array.isArray(stmt.errors) && stmt.errors.length > 0
+          ? stmt.errors.map(String)
+          : [`Statement requires manual review (${blockCode})`];
+
+        const { error: blockJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
+          {
+            user_id: userId,
+            message_id: messageId,
+            attachment_id: attachmentId,
+            filename: fileName,
+            file_hash: fileHash || null,
+            bank_name: bankName,
+            status: "FAILED",
+            error_code: blockCode,
+            error_message: errList.join("; "),
+            retry_count: 1,
+            metadata: {
+              ...(stmt.email_metadata || {}),
+              reconciliation_status: blockCode,
+              import_eligible: false,
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,message_id,attachment_id" }
+        );
+        if (blockJobErr) {
+          logger.error("Failed to record blocked statement attachment job", "GmailService", blockJobErr, {
+            userId,
+            messageId,
+            attachmentId,
+          });
+        }
+        persistenceFailedStatements.push({
+          file_name: fileName,
+          bank_name: bankName,
+          error_code: blockCode,
+          errors: errList,
+          email_metadata: stmt.email_metadata || {},
+        });
+        continue;
+      }
 
       // Match or resolve user account
       const { data: accounts, error: accErr } = await supabaseAdmin

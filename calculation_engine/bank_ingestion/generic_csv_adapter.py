@@ -5,11 +5,12 @@ Works with HDFC, ICICI, Axis, Kotak, and custom export formats.
 """
 
 import csv
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict
 
-from .base_adapter import BaseBankAdapter
+from .base_adapter import BaseBankAdapter, detect_account_type_from_text
 from .generic_pdf_adapter import detect_bank_name_from_text
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import compute_file_hash
@@ -51,6 +52,16 @@ class GenericCsvBankAdapter(BaseBankAdapter):
 
         inferred_bank = detect_bank_name_from_text("\n".join(lines[:35]) + f"\n{filename}")
         effective_bank = inferred_bank if inferred_bank != "BANK" else self.BANK_NAME
+        explicit_open = None
+        for line in lines[:35]:
+            if "OPENING BALANCE" in line.upper():
+                m_op = re.search(r"(-?[\d,]+\.\d{2})", line)
+                if m_op:
+                    try:
+                        explicit_open = parse_amount(m_op.group(1))
+                        break
+                    except InvalidAmountError:
+                        pass
 
         header_idx = -1
         col_map: Dict[str, int] = {}
@@ -119,17 +130,33 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             try:
                 debit_amt = parse_amount(row[col_map["debit"]]) if "debit" in col_map and col_map["debit"] < len(row) else Decimal("0.00")
                 credit_amt = parse_amount(row[col_map["credit"]]) if "credit" in col_map and col_map["credit"] < len(row) else Decimal("0.00")
-                bal_amt = parse_amount(row[col_map["balance"]]) if "balance" in col_map and col_map["balance"] < len(row) else None
+                bal_raw = row[col_map["balance"]].strip() if "balance" in col_map and col_map["balance"] < len(row) else ""
+                bal_amt = (
+                    parse_amount(bal_raw)
+                    if (bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
+                    else None
+                )
             except InvalidAmountError as ae:
                 parsing_errors.append(f"Row {raw_row_idx}: {str(ae)}")
                 continue
 
-            if debit_amt > Decimal("0.00"):
+            dir_ambig = False
+            dir_conf = 1.0
+            dir_reason = "EXPLICIT"
+            if debit_amt > Decimal("0.00") and credit_amt == Decimal("0.00"):
                 direction = "DEBIT"
                 amount = debit_amt
-            elif credit_amt > Decimal("0.00"):
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+            elif credit_amt > Decimal("0.00") and debit_amt == Decimal("0.00"):
                 direction = "CREDIT"
                 amount = credit_amt
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+            elif debit_amt > Decimal("0.00") and credit_amt > Decimal("0.00"):
+                direction = "DEBIT"
+                amount = credit_amt if credit_amt >= debit_amt else debit_amt
+                dir_ambig = True
+                dir_conf = 0.0
+                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
             elif "amount" in col_map and col_map["amount"] < len(row):
                 raw_amt_cell = row[col_map["amount"]].strip()
                 try:
@@ -143,15 +170,22 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                 cell_upper = raw_amt_cell.upper()
                 if any(tok in type_indicator for tok in ("DR", "DEBIT", "WITHDRAWAL")) or "(DR)" in cell_upper or cell_upper.endswith("DR"):
                     direction = "DEBIT"
+                    dir_reason = "EXPLICIT_DR_COLUMN"
                     amount = abs(raw_amt)
                 elif any(tok in type_indicator for tok in ("CR", "CREDIT", "DEPOSIT")) or "(CR)" in cell_upper or cell_upper.endswith("CR"):
                     direction = "CREDIT"
+                    dir_reason = "EXPLICIT_CR_COLUMN"
                     amount = abs(raw_amt)
                 elif raw_amt < 0 or (raw_amt_cell.startswith("(") and raw_amt_cell.endswith(")")):
                     direction = "DEBIT"
+                    dir_conf = 0.95
+                    dir_reason = "NEGATIVE_AMOUNT_SIGN"
                     amount = abs(raw_amt)
                 else:
-                    direction = "CREDIT"
+                    direction = "DEBIT"
+                    dir_conf = 0.0
+                    dir_reason = "AMBIGUOUS_SINGLE_AMOUNT"
+                    dir_ambig = True
                     amount = abs(raw_amt)
             else:
                 continue
@@ -168,6 +202,14 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                     transaction_reference=ref_no if ref_no else None,
                     balance_after_transaction=bal_amt,
                     raw_row_index=raw_row_idx,
+                    direction_confidence=dir_conf,
+                    direction_reason=dir_reason,
+                    requires_review=dir_ambig,
+                    raw_metadata={
+                        "raw_row": row,
+                        "raw_row_index": raw_row_idx,
+                        **({"direction_ambiguous": True} if dir_ambig else {}),
+                    },
                 )
             )
 
@@ -177,46 +219,16 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                 err_msg += f" Encountered {len(parsing_errors)} malformed amount error(s)."
             return self._build_empty_failure(filename, file_hash, err_msg)
 
-        transactions.sort(key=lambda t: t.transaction_date)
-        period_start = transactions[0].transaction_date
-        period_end = transactions[-1].transaction_date
-
-        first_bal = transactions[0].balance_after_transaction
-        last_bal = transactions[-1].balance_after_transaction
-
-        if first_bal is not None:
-            if transactions[0].direction == "CREDIT":
-                opening_balance = first_bal - transactions[0].amount
-            else:
-                opening_balance = first_bal + transactions[0].amount
-        else:
-            opening_balance = Decimal("0.00")
-
-        closing_balance = last_bal if last_bal is not None else Decimal("0.00")
-
-        metadata = StatementMetadata(
-            bank_name=effective_bank,
-            statement_period_start=period_start,
-            statement_period_end=period_end,
-            opening_balance=opening_balance,
-            closing_balance=closing_balance,
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-        if parsing_errors:
-            validation.errors.extend(parsing_errors)
-            validation.is_valid = False
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=effective_bank,
-            metadata=metadata,
-            transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
+        return self.finalize_statement_parse(
+            filename=filename,
             file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            bank_name=effective_bank,
+            account_number_masked=None,
+            account_type=detect_account_type_from_text("\n".join(lines[:35])),
+            transactions=transactions,
+            explicit_opening_balance=explicit_open,
+            explicit_closing_balance=None,
+            parsing_errors=parsing_errors,
         )
 
     def _build_empty_failure(

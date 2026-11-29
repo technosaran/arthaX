@@ -36,6 +36,15 @@ export interface BudgetPacingResult {
   alertMessage?: string;
 }
 
+export interface TaxHarvestingCandidate {
+  name: string;
+  unrealizedLoss: number;
+  assetClass?: 'EQUITY' | 'EQUITY_MF' | 'DEBT_MF' | 'CRYPTO_VDA';
+  taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE' | 'VDA_NO_LOSS_SETOFF';
+  eligible?: boolean;
+  reason?: string;
+}
+
 export interface TaxHarvestingMetrics {
   ltcgRealized: number;
   ltcgExemptionLimit: number;
@@ -44,7 +53,8 @@ export interface TaxHarvestingMetrics {
   stcgRealized: number;
   estimatedTaxPayable: number;
   taxLossHarvestingPotential: number;
-  harvestingCandidates: Array<{ name: string; unrealizedLoss: number }>;
+  harvestingCandidates: Array<TaxHarvestingCandidate>;
+  ineligibleCandidates?: Array<TaxHarvestingCandidate>;
 }
 
 export interface ReconciliationChecksumResult {
@@ -126,11 +136,22 @@ export function calculateGenuineCashFlow(transactions: CanonicalTransaction[]): 
   let internalTransfersTotal = 0;
 
   for (const tx of transactions) {
-    const amount = roundMoney(tx.amount);
+    const amount = roundMoney(Math.abs(roundMoney(tx.amount)));
+    const normalizedLower = (tx.normalized_narration || '').toLowerCase();
+    const catLower = (tx.category || '').toLowerCase();
+    const subCatLower = (tx.subcategory || '').toLowerCase();
+    const hasTransferTag = (tx.tags || []).some((t) => t.toLowerCase() === 'transfer' || t.toLowerCase() === 'internal_transfer');
+    const isExplicitSelfTransferCue =
+      /\b(?:self[\s\-]*transfer|transfer\s*(?:to|from)\s*self|own\s*account|internal\s*transfer|inter[\s\-]?account|credit\s*card\s*(?:bill\s*)?pay(?:ment)?)\b/i.test(
+        normalizedLower
+      );
+
     const isTransfer =
-      tx.is_transfer ||
-      tx.category?.toLowerCase() === 'transfer' ||
-      /transfer|self|own account/i.test(tx.normalized_narration);
+      Boolean(tx.is_transfer) ||
+      catLower === 'transfer' ||
+      subCatLower === 'transfer' ||
+      hasTransferTag ||
+      isExplicitSelfTransferCue;
 
     if (isTransfer) {
       internalTransfersTotal = addMoney(internalTransfersTotal, amount);
@@ -205,39 +226,88 @@ export function calculateBudgetPacing(spentAmount: number, budgetLimit: number):
  * Short-term losses can be booked to offset capital gains.
  */
 export function calculateTaxHarvesting(
-  stocks: StockHolding[],
-  mutualFunds: MutualFundHolding[],
-  realized?: { ltcgRealized?: number; stcgRealized?: number }
+  stocks: Array<StockHolding & { isLongTerm?: boolean }>,
+  mutualFunds: Array<MutualFundHolding & { fundCategory?: 'EQUITY' | 'DEBT' | 'HYBRID'; taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE'; isLongTerm?: boolean }>,
+  realized?: { ltcgRealized?: number; stcgRealized?: number },
+  options?: { crypto?: CryptoHolding[] }
 ): TaxHarvestingMetrics {
-  const ltcgExemptionLimit = 125000; // Section 112A annual exemption
-  const ltcgRealized = roundMoney(realized?.ltcgRealized ?? 0);
-  const stcgRealized = roundMoney(realized?.stcgRealized ?? 0);
+  const ltcgExemptionLimit = 125000; // Section 112A annual exemption (Equity / Equity MF)
+  const ltcgRealized = roundMoney(Math.max(0, roundMoney(realized?.ltcgRealized ?? 0)));
+  const stcgRealized = roundMoney(Math.max(0, roundMoney(realized?.stcgRealized ?? 0)));
 
   const ltcgExemptionRemaining = Math.max(0, subMoney(ltcgExemptionLimit, ltcgRealized));
   const ltcgTaxable = Math.max(0, subMoney(ltcgRealized, ltcgExemptionLimit));
 
-  // 12.5% on LTCG above 1.25L, 20% on STCG
+  // 12.5% on Equity LTCG above 1.25L, 20% on Equity STCG (Sec 111A / Budget 2024+)
   const ltcgTax = mulMoney(ltcgTaxable, 0.125);
   const stcgTax = mulMoney(stcgRealized, 0.2);
   const estimatedTaxPayable = addMoney(ltcgTax, stcgTax);
 
-  // Identify loss harvesting candidates across stocks and mutual funds
-  const harvestingCandidates: Array<{ name: string; unrealizedLoss: number }> = [];
+  // Identify loss harvesting candidates separated by asset tax treatment:
+  // - Equities & Equity MFs: eligible against capital gains (LTCG/STCG offset rules)
+  // - Debt MFs (post-April 2023): SLAB_RATE (cannot harvest under Section 112A/111A capital-gains basket, tracked separately)
+  // - Crypto / VDA (Section 115BBH): strictly ineligible for loss harvesting/set-off
+  const harvestingCandidates: Array<TaxHarvestingCandidate> = [];
+  const ineligibleCandidates: Array<TaxHarvestingCandidate> = [];
   let potentialLoss = 0;
 
   for (const s of stocks) {
-    if (s.totalPnl < 0) {
-      const loss = Math.abs(s.totalPnl);
+    const pnl = roundMoney(s.totalPnl);
+    if (pnl < 0) {
+      const loss = Math.abs(pnl);
       potentialLoss = addMoney(potentialLoss, loss);
-      harvestingCandidates.push({ name: s.symbol, unrealizedLoss: loss });
+      harvestingCandidates.push({
+        name: s.symbol,
+        unrealizedLoss: loss,
+        assetClass: 'EQUITY',
+        taxTreatment: 'EQUITY_112A',
+        eligible: true,
+      });
     }
   }
 
   for (const mf of mutualFunds) {
-    if (mf.pnl < 0) {
-      const loss = Math.abs(mf.pnl);
-      potentialLoss = addMoney(potentialLoss, loss);
-      harvestingCandidates.push({ name: mf.fundName, unrealizedLoss: loss });
+    const pnl = roundMoney(mf.pnl);
+    if (pnl < 0) {
+      const loss = Math.abs(pnl);
+      const isDebtByMeta =
+        mf.fundCategory === 'DEBT' ||
+        mf.taxTreatment === 'SLAB_RATE' ||
+        /\b(?:debt|liquid|overnight|gilt|money market|corporate bond|ultra short)\b/i.test(mf.fundName || '');
+
+      if (isDebtByMeta) {
+        ineligibleCandidates.push({
+          name: mf.fundName,
+          unrealizedLoss: loss,
+          assetClass: 'DEBT_MF',
+          taxTreatment: 'SLAB_RATE',
+          eligible: false,
+          reason: 'DEBT_MF_SLAB_RATE_SEPARATE_BUCKET',
+        });
+      } else {
+        potentialLoss = addMoney(potentialLoss, loss);
+        harvestingCandidates.push({
+          name: mf.fundName,
+          unrealizedLoss: loss,
+          assetClass: 'EQUITY_MF',
+          taxTreatment: 'EQUITY_112A',
+          eligible: true,
+        });
+      }
+    }
+  }
+
+  for (const c of options?.crypto || []) {
+    const pnl = roundMoney(c.totalPnl);
+    if (pnl < 0) {
+      ineligibleCandidates.push({
+        name: c.symbol || c.name,
+        unrealizedLoss: Math.abs(pnl),
+        assetClass: 'CRYPTO_VDA',
+        taxTreatment: 'VDA_NO_LOSS_SETOFF',
+        eligible: false,
+        reason: 'SEC_115BBH_VDA_NO_LOSS_HARVEST',
+      });
     }
   }
 
@@ -250,6 +320,7 @@ export function calculateTaxHarvesting(
     estimatedTaxPayable,
     taxLossHarvestingPotential: potentialLoss,
     harvestingCandidates,
+    ineligibleCandidates,
   };
 }
 

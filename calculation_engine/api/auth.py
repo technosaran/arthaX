@@ -1,7 +1,8 @@
 """
-Shared FastAPI Authentication & Tenant Authorization Helpers.
-Ensures route handlers bind user_id strictly to verified JWT claims and only allow
-header/payload user_id overrides for verified internal service-key callers.
+Shared FastAPI Authentication & Scoped Tenant Authorization Helpers.
+- Validates HS256 Supabase JWTs (signature, exp, nbf, aud, iss, sub, authenticated/service_role).
+- Enforces strict privilege separation between ADMIN_API_KEY, INTERNAL_SERVICE_KEY, and CRON_SECRET.
+- Binds user_id strictly to verified JWT claims unless called by a scoped service principal.
 """
 
 import base64
@@ -10,15 +11,33 @@ import hmac
 import json
 import os
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, FrozenSet, Iterable, Optional, Set
 from fastapi import Depends, Header, HTTPException
+
+
+ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated", "service_role"})
 
 
 def is_production_env() -> bool:
     return (
         os.getenv("NODE_ENV") == "production"
         or os.getenv("VERCEL_ENV") in ("production", "preview")
+        or bool(os.getenv("VERCEL"))
     )
+
+
+def _get_expected_jwt_issuer() -> Optional[str]:
+    explicit = (os.getenv("SUPABASE_JWT_ISSUER") or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    supa_url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip().rstrip("/")
+    if supa_url and "dummy" not in supa_url.lower():
+        return f"{supa_url}/auth/v1"
+    return None
+
+
+def _get_expected_jwt_audience() -> str:
+    return (os.getenv("SUPABASE_JWT_AUDIENCE") or "authenticated").strip() or "authenticated"
 
 
 def _b64url_decode(segment: str) -> bytes:
@@ -31,28 +50,38 @@ def _decode_hs256_jwt(
     secret: Optional[str],
     verify_signature: bool = True,
     expected_audience: Optional[str] = "authenticated",
+    expected_issuer: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Decodes and verifies an HS256 JWT. Uses PyJWT when available and falls back to
-    constant-time stdlib HMAC-SHA256 verification so cryptographic checks work reliably
-    across all Python runtimes.
+    Decodes and verifies an HS256 JWT. Validates signature, expiration (required when
+    verifying signature), not-before, audience, issuer (when configured), subject, and role.
     """
     try:
         import jwt  # type: ignore
 
+        options: Dict[str, Any] = {
+            "verify_signature": verify_signature,
+            "verify_exp": True,
+            "verify_nbf": True,
+            "verify_aud": bool(verify_signature and expected_audience),
+            "verify_iss": bool(verify_signature and expected_issuer),
+        }
         if verify_signature:
-            return jwt.decode(
+            options["require"] = ["exp", "sub", "aud"]
+            payload = jwt.decode(
                 token,
                 secret,
                 algorithms=["HS256"],
-                audience=expected_audience,
-                options={"verify_exp": True, "verify_signature": True},
+                audience=expected_audience if expected_audience else None,
+                issuer=expected_issuer if expected_issuer else None,
+                options=options,
             )
-        return jwt.decode(
-            token,
-            options={"verify_signature": False, "verify_exp": True},
-            algorithms=["HS256"],
-        )
+        else:
+            payload = jwt.decode(
+                token,
+                options={"verify_signature": False, "verify_exp": True},
+                algorithms=["HS256"],
+            )
     except ImportError:
         parts = token.split(".")
         if len(parts) != 3:
@@ -73,9 +102,17 @@ def _decode_hs256_jwt(
                 raise ValueError("Invalid JWT signature")
 
         payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+        now = time.time()
+
         exp = payload.get("exp")
-        if exp is not None and float(exp) < time.time():
+        if verify_signature and exp is None:
+            raise ValueError("JWT missing required exp claim")
+        if exp is not None and float(exp) < now:
             raise ValueError("JWT expired")
+
+        nbf = payload.get("nbf")
+        if nbf is not None and float(nbf) > now + 30:
+            raise ValueError("JWT not yet valid")
 
         if verify_signature and expected_audience:
             aud = payload.get("aud")
@@ -85,38 +122,69 @@ def _decode_hs256_jwt(
             elif aud != expected_audience:
                 raise ValueError("Invalid JWT audience")
 
-        return payload
+        if verify_signature and expected_issuer:
+            iss = (payload.get("iss") or "").rstrip("/")
+            if iss != expected_issuer.rstrip("/"):
+                raise ValueError("Invalid JWT issuer")
+
+    if verify_signature:
+        role = str(payload.get("role") or "").strip().lower()
+        if role not in ALLOWED_JWT_ROLES:
+            raise ValueError(f"Unsupported JWT role: {role or 'missing'}")
+
+    return payload
 
 
 def verify_auth_dependency(
     authorization: Optional[str] = Header(None),
     x_internal_service_key: Optional[str] = Header(None),
+    x_admin_key: Optional[str] = Header(None),
+    x_cron_secret: Optional[str] = Header(None),
 ) -> dict:
     is_prod = is_production_env()
 
-    valid_internal_keys = [
-        k.strip()
-        for k in (
-            os.getenv("INTERNAL_SERVICE_KEY"),
-            os.getenv("CRON_SECRET"),
-            os.getenv("ADMIN_API_KEY"),
-        )
-        if k and k.strip()
-    ]
-    if x_internal_service_key and valid_internal_keys:
-        provided = x_internal_service_key.strip()
-        for key in valid_internal_keys:
-            if hmac.compare_digest(provided, key):
-                return {
-                    "user_id": "internal_service",
-                    "auth_method": "internal_service",
-                    "is_admin": True,
-                }
+    # 1. Administrator API Key (strictly via X-Admin-Key -> admin + global scopes)
+    admin_key = (os.getenv("ADMIN_API_KEY") or "").strip()
+    if x_admin_key:
+        if admin_key and hmac.compare_digest(x_admin_key.strip(), admin_key):
+            return {
+                "user_id": "admin_service",
+                "auth_method": "admin_api_key",
+                "is_admin": True,
+                "scopes": ["admin", "metrics:read", "history:global", "service:tenant_act"],
+            }
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid admin API key")
 
+    # 2. Internal Service Key (strictly via X-Internal-Service-Key -> tenant-scoped proxy only)
+    #    CRON_SECRET and ADMIN_API_KEY are never accepted here.
+    internal_key = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
+    if x_internal_service_key:
+        if internal_key and hmac.compare_digest(x_internal_service_key.strip(), internal_key):
+            return {
+                "user_id": "internal_service",
+                "auth_method": "internal_service",
+                "is_admin": False,
+                "scopes": ["service:tenant_act"],
+            }
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid internal service key")
+
+    # 3. Cron Secret (isolated strictly to cron execution scope)
+    cron_secret = (os.getenv("CRON_SECRET") or "").strip()
+    if x_cron_secret:
+        if cron_secret and hmac.compare_digest(x_cron_secret.strip(), cron_secret):
+            return {
+                "user_id": "cron_service",
+                "auth_method": "cron_service",
+                "is_admin": False,
+                "scopes": ["cron:execute"],
+            }
+        raise HTTPException(status_code=401, detail="Unauthorized: Invalid cron secret")
+
+    # 4. Bearer Supabase User JWT
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         try:
-            jwt_secret = os.getenv("SUPABASE_JWT_SECRET")
+            jwt_secret = (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
             if not jwt_secret and is_prod:
                 raise HTTPException(
                     status_code=500,
@@ -124,42 +192,88 @@ def verify_auth_dependency(
                 )
 
             if jwt_secret:
-                payload = _decode_hs256_jwt(token, jwt_secret, verify_signature=True)
-                sub = payload.get("sub")
+                payload = _decode_hs256_jwt(
+                    token,
+                    jwt_secret,
+                    verify_signature=True,
+                    expected_audience=_get_expected_jwt_audience(),
+                    expected_issuer=_get_expected_jwt_issuer(),
+                )
+                sub = str(payload.get("sub") or "").strip()
                 if not sub:
                     raise HTTPException(status_code=401, detail="Invalid token: missing subject claim")
+                role = str(payload.get("role") or "").strip().lower()
                 admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
+                is_admin = bool(admin_uid and sub == admin_uid)
+                scopes = ["tenant:self"]
+                if is_admin:
+                    scopes.extend(["admin", "metrics:read", "history:global"])
                 return {
-                    "user_id": str(sub),
+                    "user_id": sub,
                     "auth_method": "supabase_jwt_verified",
-                    "is_admin": bool(admin_uid and str(sub) == admin_uid),
+                    "role": role,
+                    "is_admin": is_admin,
+                    "scopes": scopes,
                 }
             elif not is_prod:
-                payload = _decode_hs256_jwt(token, secret=None, verify_signature=False, expected_audience=None)
-                sub = payload.get("sub")
+                payload = _decode_hs256_jwt(
+                    token,
+                    secret=None,
+                    verify_signature=False,
+                    expected_audience=None,
+                    expected_issuer=None,
+                )
+                sub = str(payload.get("sub") or "").strip()
                 if sub:
                     admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
+                    is_admin = bool(admin_uid and sub == admin_uid)
+                    scopes = ["tenant:self"]
+                    if is_admin:
+                        scopes.extend(["admin", "metrics:read", "history:global"])
                     return {
-                        "user_id": str(sub),
+                        "user_id": sub,
                         "auth_method": "dev_unverified_jwt",
-                        "is_admin": bool(admin_uid and str(sub) == admin_uid),
+                        "role": str(payload.get("role") or "authenticated"),
+                        "is_admin": is_admin,
+                        "scopes": scopes,
                     }
         except HTTPException:
             raise
         except Exception:
             raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
 
+    # 5. Non-production local dev/pytest fallback when no auth header provided
     if not is_prod and (os.getenv("DISABLE_AUTH") == "1" or not authorization):
         return {
             "user_id": "dev_user",
             "auth_method": "development_bypass",
             "is_admin": False,
+            "scopes": ["tenant:self", "service:tenant_act", "metrics:read", "history:global"],
         }
 
     raise HTTPException(
         status_code=401,
         detail="Unauthorized: Valid authentication token or service key required",
     )
+
+
+def has_scope(auth: dict, required: Iterable[str]) -> bool:
+    auth_scopes: Set[str] = set(auth.get("scopes") or [])
+    if "admin" in auth_scopes or auth.get("is_admin"):
+        return True
+    return any(scope in auth_scopes for scope in required)
+
+
+def require_scope(*required_scopes: str):
+    def _dep(auth: dict = Depends(verify_auth_dependency)) -> dict:
+        if has_scope(auth, required_scopes):
+            return auth
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: Required scope ({', '.join(required_scopes)}) missing",
+        )
+
+    return _dep
 
 
 def resolve_authorized_user_id(
@@ -169,16 +283,20 @@ def resolve_authorized_user_id(
 ) -> Optional[str]:
     """
     Binds execution user_id strictly to authenticated identity.
+    - Cron-scoped tokens cannot access user calculation endpoints.
     - Regular JWT users cannot spoof another user via X-User-Id or payload user_id.
-    - Verified internal_service callers may specify a target user_id (without conflicting headers).
+    - Verified internal_service / admin_api_key callers may specify a target user_id (without conflicting headers).
     """
+    auth_method = auth.get("auth_method")
+    if auth_method == "cron_service":
+        raise HTTPException(status_code=403, detail="Forbidden: Cron credential cannot invoke user-scoped routes")
+
     if x_user_id and payload_user_id and x_user_id != payload_user_id:
         raise HTTPException(status_code=403, detail="Forbidden: Conflicting user IDs supplied")
 
-    auth_method = auth.get("auth_method")
     auth_uid = auth.get("user_id")
 
-    if auth_method == "internal_service":
+    if auth_method in ("internal_service", "admin_api_key") and has_scope(auth, ("service:tenant_act", "admin")):
         return x_user_id or payload_user_id or auth_uid
 
     if auth_method == "development_bypass" and not is_production_env():
@@ -193,10 +311,10 @@ def resolve_authorized_user_id(
 
 
 def require_admin_or_service(auth: dict = Depends(verify_auth_dependency)) -> dict:
-    """Restricts global dashboard metrics / unscoped administrative views."""
+    """Restricts global dashboard metrics / unscoped administrative views strictly to admin principals."""
     auth_method = auth.get("auth_method")
-    if auth_method == "internal_service" or auth.get("is_admin"):
+    if auth_method == "cron_service":
+        raise HTTPException(status_code=403, detail="Forbidden: Cron credential cannot access admin metrics")
+    if auth.get("is_admin") or has_scope(auth, ("admin", "metrics:read")):
         return auth
-    if auth_method == "development_bypass" and not is_production_env():
-        return auth
-    raise HTTPException(status_code=403, detail="Forbidden: Administrator or internal service access required")
+    raise HTTPException(status_code=403, detail="Forbidden: Administrator API key or admin privileges required")

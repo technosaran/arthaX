@@ -283,8 +283,8 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                 bal_amt = None
 
                 if "balance" in col_map and col_map["balance"] < len(cleaned_cells):
-                    bal_cell = cleaned_cells[col_map["balance"]]
-                    if bal_cell:
+                    bal_cell = cleaned_cells[col_map["balance"]].strip()
+                    if bal_cell and bal_cell.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
                         try:
                             bal_amt = parse_amount_fn(bal_cell)
                         except invalid_amount_exc:
@@ -376,7 +376,11 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                         direction_confidence=dir_confidence,
                         direction_reason=dir_reason,
                         requires_review=dir_ambiguous,
-                        raw_metadata={"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {},
+                        raw_metadata={
+                            "raw_row_index": raw_idx,
+                            "raw_cells": cleaned_cells,
+                            **({"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {}),
+                        },
                     )
                 )
 
@@ -432,7 +436,8 @@ def resolve_transaction_directions_and_balances(
 ) -> Tuple[List[ParsedTransactionItem], List[Dict[str, Any]], List[str], bool]:
     """
     Resolves ambiguous row directions via consecutive running balances first, then secondary
-    narration cues, and flags any remaining unresolvable rows instead of guessing DEBIT.
+    narration cues (ONLY when running balance does not contradict), and flags unresolvable
+    or contradictory rows instead of guessing DEBIT or letting narration override balances.
     Also verifies consecutive running-balance continuity across chronological rows.
 
     Returns:
@@ -451,6 +456,7 @@ def resolve_transaction_directions_and_balances(
 
     for i, curr in enumerate(transactions):
         is_ambig = bool(curr.raw_metadata.get("direction_ambiguous") or curr.requires_review)
+        is_inferred = bool(curr.direction_confidence < 0.95 and not is_ambig)
         prev_bal = explicit_opening_balance if i == 0 else transactions[i - 1].balance_after_transaction
 
         if prev_bal is not None and curr.balance_after_transaction is not None and curr.amount > Decimal("0.00"):
@@ -460,27 +466,72 @@ def resolve_transaction_directions_and_balances(
             matches_credit = abs(exp_credit - curr.balance_after_transaction) <= bal_tol
 
             if matches_debit and not matches_credit:
-                curr.direction = "DEBIT"
-                curr.direction_confidence = 0.99
-                curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
-                curr.requires_review = False
-                curr.raw_metadata.pop("direction_ambiguous", None)
-                is_ambig = False
+                if is_ambig:
+                    curr.direction = "DEBIT"
+                    curr.direction_confidence = 0.99
+                    curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
+                    curr.requires_review = False
+                    curr.raw_metadata.pop("direction_ambiguous", None)
+                    is_ambig = False
+                elif is_inferred and curr.direction != "DEBIT":
+                    curr.direction = "DEBIT"
+                    curr.direction_confidence = 0.99
+                    curr.direction_reason = "RUNNING_BALANCE_OVERRIDDEN_NARRATION"
+                    curr.requires_review = False
+                elif not is_inferred and curr.direction != "DEBIT":
+                    chain_breaks.append(
+                        f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
+                        f"explicit CREDIT contradicts running balance (prev={prev_bal}, amt={curr.amount}, got bal={curr.balance_after_transaction})"
+                    )
+                    curr.requires_review = True
+                    curr.direction_confidence = 0.0
+                    curr.direction_reason = "CONTRADICTORY_RUNNING_BALANCE"
+                    is_ambig = True
             elif matches_credit and not matches_debit:
-                curr.direction = "CREDIT"
-                curr.direction_confidence = 0.99
-                curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
-                curr.requires_review = False
-                curr.raw_metadata.pop("direction_ambiguous", None)
-                is_ambig = False
-            elif not is_ambig:
+                if is_ambig:
+                    curr.direction = "CREDIT"
+                    curr.direction_confidence = 0.99
+                    curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
+                    curr.requires_review = False
+                    curr.raw_metadata.pop("direction_ambiguous", None)
+                    is_ambig = False
+                elif is_inferred and curr.direction != "CREDIT":
+                    curr.direction = "CREDIT"
+                    curr.direction_confidence = 0.99
+                    curr.direction_reason = "RUNNING_BALANCE_OVERRIDDEN_NARRATION"
+                    curr.requires_review = False
+                elif not is_inferred and curr.direction != "CREDIT":
+                    chain_breaks.append(
+                        f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
+                        f"explicit DEBIT contradicts running balance (prev={prev_bal}, amt={curr.amount}, got bal={curr.balance_after_transaction})"
+                    )
+                    curr.requires_review = True
+                    curr.direction_confidence = 0.0
+                    curr.direction_reason = "CONTRADICTORY_RUNNING_BALANCE"
+                    is_ambig = True
+            elif not (matches_debit and matches_credit):
                 chain_breaks.append(
                     f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
                     f"prev={prev_bal}, {curr.direction} {curr.amount}, got bal={curr.balance_after_transaction}"
                 )
+                if is_ambig or is_inferred:
+                    curr.requires_review = True
+                    curr.direction_confidence = 0.0
+                    curr.direction_reason = "RUNNING_BALANCE_CONTRADICTION"
+                    ambiguous_rows.append(
+                        {
+                            "raw_row_index": curr.raw_row_index,
+                            "transaction_date": curr.transaction_date.isoformat(),
+                            "amount": str(curr.amount),
+                            "narration": curr.original_narration,
+                            "reason": curr.direction_reason,
+                        }
+                    )
+                    continue
 
         if is_ambig:
-            cue = _infer_secondary_narration_direction(curr.original_narration)
+            # Running balance did not contradict (no prev/curr running balance pair available)
+            cue = _infer_secondary_narration_direction(curr.original_narration) if curr.direction_reason != "CONTRADICTORY_RUNNING_BALANCE" else None
             if cue is not None:
                 curr.direction, curr.direction_confidence, curr.direction_reason = cue
                 curr.requires_review = False
@@ -500,10 +551,13 @@ def resolve_transaction_directions_and_balances(
                 )
 
     is_chain_complete = (
-        len(transactions) >= 2
-        and all(tx.balance_after_transaction is not None for tx in transactions)
+        all(tx.balance_after_transaction is not None for tx in transactions)
         and len(chain_breaks) == 0
         and len(ambiguous_rows) == 0
+        and (
+            len(transactions) >= 2
+            or (len(transactions) == 1 and transactions[0].direction_confidence >= 0.95)
+        )
     )
     return transactions, ambiguous_rows, chain_breaks, is_chain_complete
 
@@ -524,6 +578,150 @@ class BaseBankAdapter(ABC):
         passwords: Optional[List[str]] = None,
     ) -> StatementParseResult:
         """Parses the statement content and returns normalized result."""
+
+    def finalize_statement_parse(
+        self,
+        *,
+        filename: str,
+        file_hash: str,
+        bank_name: Optional[str] = None,
+        account_number_masked: Optional[str] = None,
+        account_type: Optional[str] = "SAVINGS",
+        transactions: List[ParsedTransactionItem],
+        explicit_opening_balance: Optional[Decimal] = None,
+        explicit_closing_balance: Optional[Decimal] = None,
+        reported_total_credits: Optional[Decimal] = None,
+        reported_total_debits: Optional[Decimal] = None,
+        ifsc_code: Optional[str] = None,
+        parsing_errors: Optional[List[str]] = None,
+        raw_metadata: Optional[Dict[str, Any]] = None,
+    ) -> StatementParseResult:
+        """
+        Shared non-manufacturing statement reconciliation & validation pipeline for all CSV/PDF adapters.
+        - Resolves directions via running balances first (never overrides contradictory running balances).
+        - Never synthesizes opening_balance = closing_balance - total_credits + total_debits.
+        - Enforces explicit status tiers: RECONCILED, VALIDATED_CHAIN, REVIEW_REQUIRED, DISCREPANCY.
+        """
+        resolved_bank = bank_name or self.BANK_NAME
+        transactions, ambiguous_rows, chain_breaks, is_chain_complete = resolve_transaction_directions_and_balances(
+            transactions,
+            explicit_opening_balance=explicit_opening_balance,
+        )
+
+        first_d = transactions[0].transaction_date
+        last_d = transactions[-1].transaction_date
+        p_start = min(first_d, last_d)
+        p_end = max(first_d, last_d)
+
+        first_bal = transactions[0].balance_after_transaction
+        last_bal = transactions[-1].balance_after_transaction
+
+        if explicit_opening_balance is not None:
+            op_bal = explicit_opening_balance
+            opening_balance_source = "EXPLICIT"
+        elif is_chain_complete and first_bal is not None:
+            if transactions[0].direction == "CREDIT":
+                op_bal = first_bal - transactions[0].amount
+            else:
+                op_bal = first_bal + transactions[0].amount
+            opening_balance_source = "RUNNING_BALANCE_CHAIN"
+        else:
+            op_bal = Decimal("0.00")
+            opening_balance_source = "UNVERIFIED"
+
+        closing_balance_missing = False
+        if explicit_closing_balance is not None:
+            cl_bal = explicit_closing_balance
+        elif last_bal is not None:
+            cl_bal = last_bal
+        else:
+            cl_bal = Decimal("0.00")
+            closing_balance_missing = True
+
+        metadata = StatementMetadata(
+            bank_name=resolved_bank,
+            account_number_masked=account_number_masked,
+            account_type=account_type,
+            statement_period_start=p_start,
+            statement_period_end=p_end,
+            opening_balance=op_bal,
+            closing_balance=cl_bal,
+            total_credits=reported_total_credits or Decimal("0.00"),
+            total_debits=reported_total_debits or Decimal("0.00"),
+            ifsc_code=ifsc_code,
+        )
+
+        validation = validate_statement_math(metadata, transactions)
+        validation.opening_balance_source = opening_balance_source
+        validation.ambiguous_rows_count = len(ambiguous_rows)
+
+        if parsing_errors:
+            validation.errors.extend(parsing_errors)
+            validation.is_valid = False
+
+        if chain_breaks:
+            validation.is_valid = False
+            validation.errors.extend([f"RUNNING_BALANCE_BREAK: {b}" for b in chain_breaks[:5]])
+
+        if ambiguous_rows:
+            validation.is_valid = False
+            validation.errors.append(
+                f"AMBIGUOUS_TRANSACTION_DIRECTION: {len(ambiguous_rows)} row(s) lack clear DEBIT/CREDIT evidence and require manual review."
+            )
+
+        if opening_balance_source == "UNVERIFIED":
+            validation.is_valid = False
+            validation.errors.append(
+                "OPENING_BALANCE_MISSING: Statement lacks an explicit opening balance and complete running-balance chain; manual review required."
+            )
+        elif opening_balance_source == "RUNNING_BALANCE_CHAIN":
+            validation.warnings.append(
+                "Opening balance was not printed explicitly; inferred from verified running-balance chain."
+            )
+
+        if closing_balance_missing:
+            validation.is_valid = False
+            validation.errors.append(
+                "CLOSING_BALANCE_MISSING: Statement lacks an explicit or running closing balance; manual review required."
+            )
+
+        if not validation.is_valid:
+            if ambiguous_rows or opening_balance_source == "UNVERIFIED" or closing_balance_missing:
+                validation.reconciliation_tier = "REVIEW_REQUIRED"
+                parse_status = "REVIEW_REQUIRED"
+            else:
+                validation.reconciliation_tier = "DISCREPANCY"
+                parse_status = "DISCREPANCY"
+        elif opening_balance_source == "EXPLICIT" and not chain_breaks:
+            validation.reconciliation_tier = "RECONCILED"
+            parse_status = "RECONCILED"
+        else:
+            validation.reconciliation_tier = "VALIDATED_CHAIN"
+            parse_status = "VALIDATED"
+
+        merged_raw: Dict[str, Any] = dict(raw_metadata or {})
+        if ambiguous_rows:
+            merged_raw["ambiguous_rows"] = ambiguous_rows
+        if chain_breaks:
+            merged_raw["chain_breaks"] = chain_breaks
+
+        return StatementParseResult(
+            success=validation.is_valid,
+            status=parse_status,
+            parsing_success=True,
+            validation_passed=validation.is_valid,
+            reconciliation_status=validation.reconciliation_tier,
+            import_eligible=bool(validation.is_valid and validation.ambiguous_rows_count == 0),
+            bank_name=resolved_bank,
+            metadata=metadata,
+            transactions=transactions,
+            validation=validation,
+            parser_version=self.PARSER_VERSION,
+            file_hash=file_hash,
+            file_name=filename,
+            errors=list(validation.errors),
+            raw_metadata=merged_raw,
+        )
 
     def _build_empty_failure(
         self,

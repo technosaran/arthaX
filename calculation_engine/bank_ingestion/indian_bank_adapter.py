@@ -116,6 +116,7 @@ class IndianBankAdapter(BaseBankAdapter):
         account_masked = _extract_account_masked(text)
         account_type = detect_account_type_from_text(text)
         ifsc_code = None
+        opening_balance = None
         header_index = -1
 
         for i, line in enumerate(lines[:30]):
@@ -124,6 +125,13 @@ class IndianBankAdapter(BaseBankAdapter):
                 m = re.search(r"(IDIB[A-Z0-9]{7})", upper)
                 if m:
                     ifsc_code = m.group(1)
+            if "OPENING BALANCE" in upper:
+                m_op = re.search(r"(-?[\d,]+\.\d{2})", line)
+                if m_op:
+                    try:
+                        opening_balance = parse_amount(m_op.group(1))
+                    except InvalidAmountError:
+                        pass
             if "DATE" in upper and ("PARTICULARS" in upper or "WITHDRAWAL" in upper):
                 header_index = i
                 break
@@ -187,17 +195,33 @@ class IndianBankAdapter(BaseBankAdapter):
             try:
                 debit_amt = parse_amount(withdrawal_str)
                 credit_amt = parse_amount(deposit_str)
-                bal_amt = parse_amount(balance_str) if balance_str else None
+                bal_clean = balance_str.strip()
+                bal_amt = (
+                    parse_amount(bal_clean)
+                    if (bal_clean and bal_clean.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
+                    else None
+                )
             except InvalidAmountError as ae:
                 parsing_errors.append(f"Row {raw_row_idx}: {str(ae)}")
                 continue
 
-            if debit_amt > Decimal("0.00"):
+            dir_ambig = False
+            dir_conf = 1.0
+            dir_reason = "EXPLICIT"
+            if debit_amt > Decimal("0.00") and credit_amt == Decimal("0.00"):
                 direction = "DEBIT"
                 amount = debit_amt
-            elif credit_amt > Decimal("0.00"):
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+            elif credit_amt > Decimal("0.00") and debit_amt == Decimal("0.00"):
                 direction = "CREDIT"
                 amount = credit_amt
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+            elif debit_amt > Decimal("0.00") and credit_amt > Decimal("0.00"):
+                direction = "DEBIT"
+                amount = credit_amt if credit_amt >= debit_amt else debit_amt
+                dir_ambig = True
+                dir_conf = 0.0
+                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
             else:
                 continue
 
@@ -218,6 +242,14 @@ class IndianBankAdapter(BaseBankAdapter):
                     transaction_reference=ref_no,
                     balance_after_transaction=bal_amt,
                     raw_row_index=raw_row_idx,
+                    direction_confidence=dir_conf,
+                    direction_reason=dir_reason,
+                    requires_review=dir_ambig,
+                    raw_metadata={
+                        "raw_row": row,
+                        "raw_row_index": raw_row_idx,
+                        **({"direction_ambiguous": True} if dir_ambig else {}),
+                    },
                 )
             )
 
@@ -227,49 +259,17 @@ class IndianBankAdapter(BaseBankAdapter):
                 err_msg += f" Encountered {len(parsing_errors)} malformed amount error(s)."
             return self._build_empty_failure(filename, file_hash, err_msg)
 
-        transactions.sort(key=lambda t: t.transaction_date)
-        period_start = transactions[0].transaction_date
-        period_end = transactions[-1].transaction_date
-
-        first_bal = transactions[0].balance_after_transaction
-        last_bal = transactions[-1].balance_after_transaction
-
-        if first_bal is not None:
-            if transactions[0].direction == "CREDIT":
-                opening_balance = first_bal - transactions[0].amount
-            else:
-                opening_balance = first_bal + transactions[0].amount
-        else:
-            opening_balance = Decimal("0.00")
-
-        closing_balance = last_bal if last_bal is not None else Decimal("0.00")
-
-        metadata = StatementMetadata(
-            bank_name=self.BANK_NAME,
-            account_type=account_type,
-            account_number_masked=account_masked,
-            statement_period_start=period_start,
-            statement_period_end=period_end,
-            opening_balance=opening_balance,
-            closing_balance=closing_balance,
-            ifsc_code=ifsc_code,
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-        if parsing_errors:
-            validation.errors.extend(parsing_errors)
-            validation.is_valid = False
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=self.BANK_NAME,
-            metadata=metadata,
-            transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
+        return self.finalize_statement_parse(
+            filename=filename,
             file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            bank_name=self.BANK_NAME,
+            account_number_masked=account_masked,
+            account_type=account_type,
+            transactions=transactions,
+            explicit_opening_balance=opening_balance,
+            explicit_closing_balance=None,
+            ifsc_code=ifsc_code,
+            parsing_errors=parsing_errors,
         )
 
     def _parse_pdf(
@@ -415,87 +415,16 @@ class IndianBankAdapter(BaseBankAdapter):
                     pass
 
             # Sort chronologically, infer ambiguous rows from running balance, and detect breaks
-            transactions, ambiguous_rows, chain_breaks, is_chain_complete = resolve_transaction_directions_and_balances(
-                transactions, explicit_opening_balance=explicit_open
-            )
-
-            period_start = transactions[0].transaction_date
-            period_end = transactions[-1].transaction_date
-
-            first_bal = transactions[0].balance_after_transaction
-            last_bal = transactions[-1].balance_after_transaction
-
-            if explicit_open is not None:
-                opening_balance = explicit_open
-                opening_balance_source = "EXPLICIT"
-            elif is_chain_complete and first_bal is not None:
-                if transactions[0].direction == "CREDIT":
-                    opening_balance = first_bal - transactions[0].amount
-                else:
-                    opening_balance = first_bal + transactions[0].amount
-                opening_balance_source = "RUNNING_BALANCE_CHAIN"
-            else:
-                opening_balance = Decimal("0.00")
-                opening_balance_source = "UNVERIFIED"
-
-            closing_balance = explicit_close if explicit_close is not None else (last_bal if last_bal is not None else Decimal("0.00"))
-
-            metadata = StatementMetadata(
-                bank_name=self.BANK_NAME,
-                account_type=account_type,
-                account_number_masked=account_masked,
-                statement_period_start=period_start,
-                statement_period_end=period_end,
-                opening_balance=opening_balance,
-                closing_balance=closing_balance,
-                ifsc_code=ifsc,
-            )
-
-            validation = validate_statement_math(metadata, transactions)
-            validation.opening_balance_source = opening_balance_source
-            validation.ambiguous_rows_count = len(ambiguous_rows)
-
-            if chain_breaks:
-                validation.warnings.extend([f"Running-balance break: {b}" for b in chain_breaks[:5]])
-
-            if ambiguous_rows:
-                validation.is_valid = False
-                validation.errors.append(
-                    f"AMBIGUOUS_TRANSACTION_DIRECTION: {len(ambiguous_rows)} row(s) lack clear DEBIT/CREDIT evidence and require manual review."
-                )
-
-            if opening_balance_source == "UNVERIFIED":
-                validation.is_valid = False
-                validation.errors.append(
-                    "OPENING_BALANCE_MISSING: Statement lacks an explicit opening balance and complete running-balance chain; manual review required."
-                )
-            elif opening_balance_source == "RUNNING_BALANCE_CHAIN":
-                validation.warnings.append(
-                    "Opening balance was inferred from verified running-balance chain."
-                )
-
-            if not validation.is_valid:
-                validation.reconciliation_tier = "REVIEW_REQUIRED" if (ambiguous_rows or opening_balance_source == "UNVERIFIED") else "DISCREPANCY"
-                parse_status = "REVIEW_REQUIRED"
-            elif opening_balance_source == "EXPLICIT" and not chain_breaks:
-                validation.reconciliation_tier = "RECONCILED"
-                parse_status = "RECONCILED"
-            else:
-                validation.reconciliation_tier = "VALIDATED_CHAIN"
-                parse_status = "VALIDATED"
-
-            return StatementParseResult(
-                success=validation.is_valid,
-                status=parse_status,
-                bank_name=self.BANK_NAME,
-                metadata=metadata,
-                transactions=transactions,
-                validation=validation,
-                parser_version=self.PARSER_VERSION,
+            return self.finalize_statement_parse(
+                filename=filename,
                 file_hash=file_hash,
-                file_name=filename,
-                errors=validation.errors,
-                raw_metadata={"ambiguous_rows": ambiguous_rows} if ambiguous_rows else {},
+                bank_name=self.BANK_NAME,
+                account_number_masked=account_masked,
+                account_type=account_type,
+                transactions=transactions,
+                explicit_opening_balance=explicit_open,
+                explicit_closing_balance=explicit_close,
+                ifsc_code=ifsc,
             )
         finally:
             doc.close()
@@ -624,7 +553,11 @@ class IndianBankAdapter(BaseBankAdapter):
             direction_confidence=dir_confidence,
             direction_reason=dir_reason,
             requires_review=dir_ambiguous,
-            raw_metadata={"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {},
+            raw_metadata={
+                "raw_row_index": tx_dict["raw_idx"],
+                "raw_line": combined_text,
+                **({"direction_ambiguous": True} if dir_ambiguous else {}),
+            },
         )
 
     def _build_empty_failure(

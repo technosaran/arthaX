@@ -56,10 +56,7 @@ export const POST = createApiRoute({
       }
 
       // 2. Send to Python Calculation & Parsing Engine
-      const internalKey =
-        process.env.INTERNAL_SERVICE_KEY ||
-        process.env.CRON_SECRET ||
-        "";
+      const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
 
       const base64Content = buffer.toString("base64");
       const defaultCandidates = await fetchUserPasswordCandidates(userId!).catch(() => []);
@@ -148,6 +145,74 @@ export const POST = createApiRoute({
       const metadata = parseResult.metadata;
       const validation = parseResult.validation;
       const transactions = parseResult.transactions || [];
+
+      const reconciliationTier = String(
+        validation?.reconciliation_tier ||
+          parseResult?.reconciliation_status ||
+          pyData?.reconciliation_status ||
+          (validation?.is_valid ? "RECONCILED" : "DISCREPANCY")
+      ).toUpperCase();
+
+      const explicitEligible = parseResult?.import_eligible ?? pyData?.import_eligible;
+      const isImportEligible = Boolean(
+        (explicitEligible !== undefined ? explicitEligible : true) &&
+          validation?.is_valid === true &&
+          reconciliationTier !== "REVIEW_REQUIRED" &&
+          reconciliationTier !== "DISCREPANCY" &&
+          reconciliationTier !== "FAILED" &&
+          Number(validation?.ambiguous_rows_count ?? 0) === 0
+      );
+
+      // Guardrail: REVIEW_REQUIRED and DISCREPANCY statements must NEVER be silently
+      // imported into canonical/ledger tables or mutate/create account balances.
+      if (!isImportEligible) {
+        if (accountId) {
+          await supabaseAdmin.from("bank_statements").insert({
+            user_id: userId!,
+            account_id: accountId,
+            bank_name: parseResult.bank_name,
+            statement_source: "MANUAL_UPLOAD",
+            file_name: file.name,
+            file_hash: fileHash,
+            period_start: metadata.statement_period_start,
+            period_end: metadata.statement_period_end,
+            opening_balance: Number(metadata.opening_balance),
+            closing_balance: Number(metadata.closing_balance),
+            total_credits: Number(validation?.total_credits || 0),
+            total_debits: Number(validation?.total_debits || 0),
+            transaction_count: transactions.length,
+            reconciliation_status: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+            reconciliation_error:
+              Array.isArray(validation?.errors) && validation.errors.length > 0
+                ? validation.errors.join("; ")
+                : "Statement validation failed; manual review required before import.",
+            parser_version: parseResult.parser_version,
+          });
+        }
+
+        const errDetail =
+          Array.isArray(validation?.errors) && validation.errors.length > 0
+            ? validation.errors.join("; ")
+            : "Statement failed mathematical reconciliation or contains ambiguous rows.";
+
+        return NextResponse.json(
+          {
+            success: false,
+            code: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+            error: `Statement blocked from automatic import (${reconciliationTier}): ${errDetail}`,
+            parsingSuccess: Boolean(pyData?.parsing_success ?? parseResult?.parsing_success ?? true),
+            validationPassed: false,
+            reconciliationStatus: reconciliationTier,
+            importEligible: false,
+            validation,
+            importedCount: 0,
+            totalExtracted: transactions.length,
+            bankName: parseResult.bank_name,
+            result: parseResult,
+          },
+          { status: 422 }
+        );
+      }
 
       // 3. Resolve Target Account ID (Use provided, or create / match bank account)
       let targetAccountId = accountId;

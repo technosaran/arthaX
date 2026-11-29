@@ -21,21 +21,28 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _make_jwt(sub: str, secret: str = TEST_JWT_SECRET) -> str:
+def _make_jwt(
+    sub: str,
+    secret: str = TEST_JWT_SECRET,
+    *,
+    role: str = "authenticated",
+    aud: str = "authenticated",
+    iss: str | None = None,
+    exp_offset_sec: int | None = 3600,
+) -> str:
     now = datetime.now(timezone.utc)
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
-    payload = _b64url(
-        json.dumps(
-            {
-                "sub": sub,
-                "aud": "authenticated",
-                "role": "authenticated",
-                "iat": int(now.timestamp()),
-                "exp": int((now + timedelta(hours=1)).timestamp()),
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
+    claims: dict = {
+        "sub": sub,
+        "aud": aud,
+        "role": role,
+        "iat": int(now.timestamp()),
+    }
+    if exp_offset_sec is not None:
+        claims["exp"] = int((now + timedelta(seconds=exp_offset_sec)).timestamp())
+    if iss is not None:
+        claims["iss"] = iss
+    payload = _b64url(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
     sig = _b64url(hmac.new(secret.encode("utf-8"), f"{header}.{payload}".encode("ascii"), hashlib.sha256).digest())
     return f"{header}.{payload}.{sig}"
 
@@ -47,10 +54,11 @@ def client():
 
 def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("SUPABASE_JWT_ISSUER", "https://example.supabase.co/auth/v1")
     monkeypatch.setenv("NODE_ENV", "production")
 
-    token_a = _make_jwt("user-alpha-111")
-    token_b = _make_jwt("user-beta-222")
+    token_a = _make_jwt("user-alpha-111", iss="https://example.supabase.co/auth/v1")
+    token_b = _make_jwt("user-beta-222", iss="https://example.supabase.co/auth/v1")
 
     # Seed one calculation each for User A and User B using their respective valid JWTs
     res_seed_a = client.post(
@@ -124,16 +132,102 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     unauth_post = client.post("/api/calculations/expenses", json={"transactions": []})
     assert unauth_post.status_code == 401
 
-    # 6. Regular user cannot read global validation metrics -> 403; internal service key -> 200
+    # 6. Regular user cannot read global validation metrics -> 403
     reg_val = client.get(
         "/api/calculations/validation",
         headers={"Authorization": f"Bearer {token_a}"},
     )
     assert reg_val.status_code == 403
 
+    # 7. Scope separation: INTERNAL_SERVICE_KEY vs CRON_SECRET vs ADMIN_API_KEY
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-internal-key-secret")
-    svc_val = client.get(
-        "/api/calculations/validation",
+    monkeypatch.setenv("CRON_SECRET", "test-cron-secret")
+    monkeypatch.setenv("ADMIN_API_KEY", "test-admin-api-key")
+
+    # CRON_SECRET cannot impersonate internal service or read validation/history or invoke calculation endpoints
+    assert (
+        client.get("/api/calculations/validation", headers={"X-Internal-Service-Key": "test-cron-secret"}).status_code
+        == 401
+    )
+    assert client.get("/api/calculations/validation", headers={"X-Cron-Secret": "test-cron-secret"}).status_code == 403
+    assert client.get("/api/calculations/history", headers={"X-Cron-Secret": "test-cron-secret"}).status_code == 403
+    assert (
+        client.post(
+            "/api/calculations/expenses",
+            headers={"X-Cron-Secret": "test-cron-secret", "X-User-Id": "user-alpha-111"},
+            json={"transactions": []},
+        ).status_code
+        == 403
+    )
+
+    # INTERNAL_SERVICE_KEY has tenant-act scope only (not admin validation or unscoped global history)
+    assert (
+        client.get("/api/calculations/validation", headers={"X-Internal-Service-Key": "test-internal-key-secret"}).status_code
+        == 403
+    )
+    assert (
+        client.get("/api/calculations/history", headers={"X-Internal-Service-Key": "test-internal-key-secret"}).status_code
+        == 403
+    )
+    scoped_svc_hist = client.get(
+        "/api/calculations/history?user_id=user-alpha-111",
         headers={"X-Internal-Service-Key": "test-internal-key-secret"},
     )
-    assert svc_val.status_code == 200
+    assert scoped_svc_hist.status_code == 200
+    assert all(r["user_id"] == "user-alpha-111" for r in scoped_svc_hist.json()["history"])
+
+    # ADMIN_API_KEY grants access to validation metrics and global history
+    assert client.get("/api/calculations/validation", headers={"X-Admin-Key": "test-admin-api-key"}).status_code == 200
+    assert client.get("/api/calculations/history", headers={"X-Admin-Key": "test-admin-api-key"}).status_code == 200
+
+
+def test_jwt_strict_claims_and_all_routes_require_auth(client, monkeypatch):
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setenv("SUPABASE_JWT_ISSUER", "https://example.supabase.co/auth/v1")
+    monkeypatch.setenv("NODE_ENV", "production")
+
+    valid_tok = _make_jwt("user-alpha-111", iss="https://example.supabase.co/auth/v1")
+    wrong_iss = _make_jwt("user-alpha-111", iss="https://evil.example.com/auth/v1")
+    missing_iss = _make_jwt("user-alpha-111", iss=None)
+    wrong_aud = _make_jwt("user-alpha-111", aud="anon", iss="https://example.supabase.co/auth/v1")
+    anon_role = _make_jwt("user-alpha-111", role="anon", iss="https://example.supabase.co/auth/v1")
+    no_exp = _make_jwt("user-alpha-111", exp_offset_sec=None, iss="https://example.supabase.co/auth/v1")
+    expired = _make_jwt("user-alpha-111", exp_offset_sec=-120, iss="https://example.supabase.co/auth/v1")
+    bad_sig = _make_jwt("user-alpha-111", secret="wrong-secret-000", iss="https://example.supabase.co/auth/v1")
+
+    assert (
+        client.get("/api/calculations/history", headers={"Authorization": f"Bearer {valid_tok}"}).status_code == 200
+    )
+    for bad in (wrong_iss, missing_iss, wrong_aud, anon_role, no_exp, expired, bad_sig):
+        r = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {bad}"})
+        assert r.status_code == 401
+
+    # Verify all non-health POST endpoints reject unauthenticated requests in production
+    protected_posts = [
+        ("/api/calculations/expenses", {"transactions": []}),
+        ("/api/calculations/income", {"income_records": []}),
+        ("/api/calculations/budget", {"budgets": [], "expenses": []}),
+        ("/api/calculations/networth", {"accounts": []}),
+        ("/api/calculations/investments", {"holdings": []}),
+        ("/api/calculations/portfolio", {"holdings": []}),
+        ("/api/calculations/reconciliation", {"accounts": [], "expenses": [], "income": []}),
+        ("/api/calculations/tax", {"transactions": []}),
+        ("/api/calculations/tax/regimes", {"gross_income": 1000000}),
+        ("/api/transactions/classify", {"transactions": []}),
+        ("/api/py/forecast/runway", {"liquid_cash": 1000, "monthly_expenses": [100]}),
+        ("/api/py/categorize", {"title": "coffee"}),
+        ("/api/py/analytics/anomalies", {"transactions": [{"amount": 100}]}),
+        ("/api/py/analytics/tax", {"realized_trades": []}),
+    ]
+    for path, body in protected_posts:
+        assert client.post(path, json=body).status_code == 401
+
+    # Spoofed X-User-Id on /api/py/* endpoints is blocked with 403
+    assert (
+        client.post(
+            "/api/py/forecast/runway",
+            headers={"Authorization": f"Bearer {valid_tok}", "X-User-Id": "victim-999"},
+            json={"liquid_cash": 1000, "monthly_expenses": [100]},
+        ).status_code
+        == 403
+    )

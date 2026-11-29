@@ -156,8 +156,10 @@ class ExpenseEngine(BaseCalculator):
 
             is_refund = (
                 amt_raw < Decimal("0")
+                or bool(tx.get("is_refund"))
                 or tx_type in ("refund", "refund_payout", "reversal")
                 or "refund" in str(tx.get("title", "")).lower()
+                or "reversal" in str(tx.get("title", "")).lower()
             )
 
             if is_refund:

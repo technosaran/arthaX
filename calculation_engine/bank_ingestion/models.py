@@ -6,7 +6,7 @@ Canonical data models for statement ingestion, parsed transactions, and validati
 from decimal import Decimal
 from datetime import date
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ParsedTransactionItem(BaseModel):
@@ -58,7 +58,11 @@ class ValidationResult(BaseModel):
 
 class StatementParseResult(BaseModel):
     success: bool
-    status: str = "PARSED"  # PARSED, VALIDATED, RECONCILED, REVIEW_REQUIRED, FAILED
+    status: str = "PARSED"  # PARSED, VALIDATED, RECONCILED, REVIEW_REQUIRED, DISCREPANCY, FAILED
+    parsing_success: Optional[bool] = None
+    validation_passed: Optional[bool] = None
+    reconciliation_status: Optional[str] = None  # RECONCILED, VALIDATED_CHAIN, REVIEW_REQUIRED, DISCREPANCY, FAILED
+    import_eligible: Optional[bool] = None
     bank_name: str
     metadata: StatementMetadata
     transactions: List[ParsedTransactionItem]
@@ -68,3 +72,56 @@ class StatementParseResult(BaseModel):
     file_name: str
     errors: List[str] = Field(default_factory=list)
     raw_metadata: Dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _derive_lifecycle_flags(self) -> "StatementParseResult":
+        has_txs = len(self.transactions) > 0
+        if self.parsing_success is None:
+            self.parsing_success = has_txs
+
+        if not self.parsing_success or not has_txs:
+            self.parsing_success = False
+            self.validation_passed = False
+            self.validation.is_valid = False
+            self.reconciliation_status = "FAILED"
+            self.validation.reconciliation_tier = "FAILED"
+            if self.status in ("PARSED", "VALIDATED", "RECONCILED"):
+                self.status = "FAILED"
+            self.import_eligible = False
+            self.success = False
+            return self
+
+        val_ok = bool(self.validation.is_valid)
+        self.validation_passed = val_ok
+
+        if not val_ok:
+            if (
+                self.validation.ambiguous_rows_count > 0
+                or self.validation.opening_balance_source == "UNVERIFIED"
+                or self.status == "REVIEW_REQUIRED"
+                or self.validation.reconciliation_tier == "REVIEW_REQUIRED"
+            ):
+                tier = "REVIEW_REQUIRED"
+            else:
+                tier = "DISCREPANCY"
+        else:
+            if self.validation.reconciliation_tier in ("RECONCILED", "VALIDATED_CHAIN"):
+                tier = self.validation.reconciliation_tier
+            else:
+                tier = "RECONCILED" if self.validation.opening_balance_source == "EXPLICIT" else "VALIDATED_CHAIN"
+
+        self.reconciliation_status = tier
+        self.validation.reconciliation_tier = tier
+
+        if self.status == "PARSED":
+            self.status = "VALIDATED" if tier == "VALIDATED_CHAIN" else tier
+
+        eligible = bool(
+            self.parsing_success
+            and self.validation_passed
+            and tier in ("RECONCILED", "VALIDATED_CHAIN")
+            and self.validation.ambiguous_rows_count == 0
+        )
+        self.import_eligible = eligible
+        self.success = eligible
+        return self

@@ -21,16 +21,20 @@ function validateCalcSubPath(segments: string[] | undefined): string | null {
 }
 
 function getInternalServiceKey(): string {
-  return process.env.INTERNAL_SERVICE_KEY || process.env.CRON_SECRET || "";
+  return (process.env.INTERNAL_SERVICE_KEY || "").trim();
+}
+
+function getAdminApiKey(): string {
+  return (process.env.ADMIN_API_KEY || "").trim();
 }
 
 function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
-  const adminKey = process.env.ADMIN_API_KEY || process.env.CRON_SECRET;
+  const adminKey = getAdminApiKey();
   const headerKey =
     req.headers.get("x-admin-key") ||
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
 
-  if (adminKey && headerKey && constantTimeCompare(headerKey.trim(), adminKey.trim())) {
+  if (adminKey && headerKey && constantTimeCompare(headerKey.trim(), adminKey)) {
     return true;
   }
 
@@ -99,6 +103,7 @@ export async function GET(
   }
 
   const internalKey = getInternalServiceKey();
+  const adminKey = isDeveloperOrAdmin(req, userId) ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl(req.nextUrl.origin);
   const targetUrl = `${baseUrl}/api/py/calculations/${subPath}${effectiveSearch}`;
@@ -111,6 +116,7 @@ export async function GET(
         "X-Request-Id": requestId,
         "X-User-Id": userId,
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(adminKey ? { "X-Admin-Key": adminKey } : {}),
       },
     });
 

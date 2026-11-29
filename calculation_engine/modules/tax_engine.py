@@ -494,12 +494,12 @@ class TaxEngine(BaseCalculator):
         buy_lots = inputs.get("buy_lots", [])
         sell_orders = inputs.get("sell_orders", [])
 
-        if not realized_trades and not (buy_lots and sell_orders) and inputs.get("transactions"):
+        if not realized_trades and not (buy_lots or sell_orders) and inputs.get("transactions"):
             txs = inputs.get("transactions", [])
             buy_lots = [t for t in txs if str(t.get("type", "")).upper() == "BUY"]
             sell_orders = [t for t in txs if str(t.get("type", "")).upper() == "SELL"]
 
-        if not realized_trades and (buy_lots and sell_orders):
+        if not realized_trades and sell_orders:
             realized_trades = self.match_lots_fifo(buy_lots, sell_orders)
 
         if filter_by_fy and realized_trades:

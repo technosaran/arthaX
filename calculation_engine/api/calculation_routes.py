@@ -12,6 +12,7 @@ from .auth import (
     verify_auth_dependency,
     resolve_authorized_user_id,
     require_admin_or_service,
+    has_scope,
     is_production_env,
 )
 
@@ -325,14 +326,25 @@ def get_history(
     """
     Returns immutable calculation audit trail records scoped strictly to the requesting user.
     """
+    if auth.get("auth_method") == "cron_service":
+        raise HTTPException(status_code=403, detail="Forbidden: Cron credential cannot query calculation history.")
+
     if x_user_id and user_id and x_user_id != user_id:
         raise HTTPException(status_code=403, detail="Forbidden: Cannot query another user's calculation history.")
 
     auth_method = auth.get("auth_method")
-    if auth_method == "internal_service" or auth.get("is_admin") or (
+    if auth.get("is_admin") or has_scope(auth, ("admin", "history:global")) or (
         auth_method == "development_bypass" and not is_production_env()
     ):
         effective_user_id = x_user_id or user_id
+    elif auth_method == "internal_service" and has_scope(auth, ("service:tenant_act",)):
+        target_uid = x_user_id or user_id
+        if not target_uid:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Internal service callers must specify a target user_id for calculation history.",
+            )
+        effective_user_id = target_uid
     else:
         effective_user_id = resolve_authorized_user_id(auth, payload_user_id=user_id, x_user_id=x_user_id)
 
@@ -367,7 +379,7 @@ def parse_bank_statement(
         passwords=payload.passwords,
     )
 
-    if not parse_result.success and not parse_result.transactions:
+    if not parse_result.parsing_success or not parse_result.transactions:
         raise HTTPException(
             status_code=422,
             detail={
@@ -375,6 +387,10 @@ def parse_bank_statement(
                 "errors": parse_result.errors,
                 "bank_name": parse_result.bank_name,
                 "file_hash": parse_result.file_hash,
+                "parsing_success": False,
+                "validation_passed": False,
+                "reconciliation_status": parse_result.reconciliation_status or "FAILED",
+                "import_eligible": False,
             },
         )
 
@@ -406,7 +422,15 @@ def parse_bank_statement(
 
     res_dict = parse_result.model_dump()
     res_dict["transactions"] = classified_txs
-    return {"success": True, "result": res_dict}
+    outer_success = bool(parse_result.validation_passed and parse_result.import_eligible)
+    return {
+        "success": outer_success,
+        "parsing_success": bool(parse_result.parsing_success),
+        "validation_passed": bool(parse_result.validation_passed),
+        "reconciliation_status": parse_result.reconciliation_status,
+        "import_eligible": bool(parse_result.import_eligible),
+        "result": res_dict,
+    }
 
 
 @router.post("/transactions/classify")

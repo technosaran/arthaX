@@ -68,6 +68,8 @@ app.add_middleware(
     allow_headers=[
         "Authorization",
         "Content-Type",
+        "X-Admin-Key",
+        "X-Cron-Secret",
         "X-Internal-Service-Key",
         "X-User-Id",
         "X-Request-Id",
@@ -81,7 +83,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from calculation_engine.api.auth import verify_auth_dependency  # noqa: E402
+from calculation_engine.api.auth import (  # noqa: E402
+    verify_auth_dependency,
+    resolve_authorized_user_id,
+)
 
 # ---------------------------------------------------------------------------
 # Data Models with Bounds & Validation
@@ -417,22 +422,42 @@ def health_check():
 
 @app.post("/api/py/forecast/runway", response_model=RunwayResponse)
 @app.post("/forecast/runway", response_model=RunwayResponse)
-def calculate_runway(payload: RunwayRequest, auth=Depends(verify_auth_dependency)):
+def calculate_runway(
+    payload: RunwayRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth=Depends(verify_auth_dependency),
+):
+    resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return calculate_runway_logic(payload.liquid_cash, payload.monthly_expenses)
 
 @app.post("/api/py/categorize", response_model=CategorizationResponse)
 @app.post("/categorize", response_model=CategorizationResponse)
-def categorize_transaction(payload: TransactionToCategorize, auth=Depends(verify_auth_dependency)):
+def categorize_transaction(
+    payload: TransactionToCategorize,
+    x_user_id: Optional[str] = Header(None),
+    auth=Depends(verify_auth_dependency),
+):
+    resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return categorize_transaction_logic(payload.title)
 
 @app.post("/api/py/analytics/anomalies")
 @app.post("/analytics/anomalies")
-def detect_anomalies(payload: AnomalyDetectionRequest, auth=Depends(verify_auth_dependency)):
+def detect_anomalies(
+    payload: AnomalyDetectionRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth=Depends(verify_auth_dependency),
+):
+    resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return detect_anomalies_logic(payload.transactions)
 
 @app.post("/api/py/analytics/tax")
 @app.post("/analytics/tax")
-def calculate_cgt_and_harvesting(payload: TaxAnalysisRequest, auth=Depends(verify_auth_dependency)):
+def calculate_cgt_and_harvesting(
+    payload: TaxAnalysisRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth=Depends(verify_auth_dependency),
+):
+    resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return calculate_cgt_and_harvesting_logic(payload)
 
 # ---------------------------------------------------------------------------

@@ -282,10 +282,11 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     );
   });
 
-  it("auto-creates a new Indian Bank account card when last_four differs and imports transactions on balance discrepancy", async () => {
+  it("blocks auto-creating accounts and blocks silent canonical import on DISCREPANCY or REVIEW_REQUIRED", async () => {
     const insertedAccounts: any[] = [];
     const upsertedStatements: any[] = [];
     const upsertedCanonical: any[] = [];
+    const recordedJobs: any[] = [];
 
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
@@ -293,6 +294,8 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         statements: [
           {
             success: false,
+            import_eligible: false,
+            reconciliation_status: "DISCREPANCY",
             file_name: "indian_bank_new_acc.pdf",
             file_hash: "hash-indbank-2222",
             message_id: "msg-indbank-2222",
@@ -309,6 +312,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
             },
             validation: {
               is_valid: false,
+              reconciliation_tier: "DISCREPANCY",
               total_credits: 0,
               total_debits: 600,
               errors: ["Mathematical discrepancy: Difference of 100.00."],
@@ -371,6 +375,11 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           onUpsert: (data) => upsertedStatements.push(data),
         });
       }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          onUpsert: (data) => recordedJobs.push(data),
+        });
+      }
       if (table === "canonical_transactions") {
         const chain = createChainedMock({
           onUpsert: (rows) => upsertedCanonical.push(rows),
@@ -388,14 +397,13 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
 
     const result = await syncUserGmailStatements(userId);
 
-    expect(result.success).toBe(true);
-    expect(result.accountsCreated).toContain("Indian Bank Account");
-    expect(insertedAccounts).toHaveLength(1);
-    expect(insertedAccounts[0].name).toBe("Indian Bank Account");
-    expect(insertedAccounts[0].last_four).toBe("2222");
-    expect(upsertedStatements).toHaveLength(1);
-    expect(upsertedStatements[0].reconciliation_status).toBe("DISCREPANCY");
-    expect(upsertedCanonical).toHaveLength(1);
+    expect(result.status).toBe("FAILED");
+    expect(insertedAccounts).toHaveLength(0);
+    expect(upsertedStatements).toHaveLength(0);
+    expect(upsertedCanonical).toHaveLength(0);
+    expect(recordedJobs).toHaveLength(1);
+    expect(recordedJobs[0].status).toBe("FAILED");
+    expect(recordedJobs[0].error_code).toBe("DISCREPANCY");
   });
 
   it("does not silently mark sync COMPLETED when account auto-creation fails or when a generic 'Account' card exists", async () => {

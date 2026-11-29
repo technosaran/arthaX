@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import pymupdf
 
-from .base_adapter import BaseBankAdapter
+from .base_adapter import BaseBankAdapter, detect_account_type_from_text
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -142,13 +142,33 @@ class KotakBankAdapter(BaseBankAdapter):
             narration = row[narration_col].strip() if narration_col < len(row) else ""
             ref_no = row[ref_col].strip() if (ref_col != -1 and ref_col < len(row)) else None
 
+            dir_ambig = False
+            dir_conf = 1.0
+            dir_reason = "EXPLICIT"
             if amt_col != -1 and amt_col < len(row):
                 try:
-                    amt = parse_amount(row[amt_col])
+                    raw_amt = parse_amount(row[amt_col])
                 except InvalidAmountError:
                     continue
-                type_indicator = row[type_col].strip().upper() if (type_col != -1 and type_col < len(row)) else "DR"
-                direction = "CREDIT" if ("CR" in type_indicator or "DEPOSIT" in type_indicator) else "DEBIT"
+                if raw_amt == Decimal("0.00"):
+                    continue
+                amt = abs(raw_amt)
+                type_indicator = row[type_col].strip().upper() if (type_col != -1 and type_col < len(row)) else ""
+                if "CR" in type_indicator or "CREDIT" in type_indicator or "DEPOSIT" in type_indicator:
+                    direction = "CREDIT"
+                    dir_reason = "EXPLICIT_CR_COLUMN"
+                elif "DR" in type_indicator or "DEBIT" in type_indicator or "WITHDRAWAL" in type_indicator:
+                    direction = "DEBIT"
+                    dir_reason = "EXPLICIT_DR_COLUMN"
+                elif raw_amt < Decimal("0.00"):
+                    direction = "DEBIT"
+                    dir_conf = 0.95
+                    dir_reason = "NEGATIVE_AMOUNT_SIGN"
+                else:
+                    direction = "DEBIT"
+                    dir_conf = 0.0
+                    dir_reason = "AMBIGUOUS_SINGLE_AMOUNT"
+                    dir_ambig = True
             else:
                 try:
                     debit_amt = parse_amount(row[debit_col]) if (debit_col != -1 and debit_col < len(row)) else Decimal("0.00")
@@ -162,21 +182,29 @@ class KotakBankAdapter(BaseBankAdapter):
                 if debit_amt > 0 and credit_amt == 0:
                     direction = "DEBIT"
                     amt = debit_amt
+                    dir_reason = "EXPLICIT_DEBIT_COLUMN"
                 elif credit_amt > 0 and debit_amt == 0:
                     direction = "CREDIT"
                     amt = credit_amt
+                    dir_reason = "EXPLICIT_CREDIT_COLUMN"
+                elif debit_amt > 0 and credit_amt > 0:
+                    direction = "DEBIT"
+                    amt = credit_amt if credit_amt >= debit_amt else debit_amt
+                    dir_ambig = True
+                    dir_conf = 0.0
+                    dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
                 else:
                     continue
 
             bal = None
             if balance_col != -1 and balance_col < len(row):
-                try:
-                    bal = parse_amount(row[balance_col])
-                    closing_balance = bal
-                    if reported_opening is None:
-                        reported_opening = (bal + amt) if direction == "DEBIT" else (bal - amt)
-                except InvalidAmountError:
-                    pass
+                bal_raw = row[balance_col].strip()
+                if bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
+                    try:
+                        bal = parse_amount(bal_raw)
+                        closing_balance = bal
+                    except InvalidAmountError:
+                        pass
 
             transactions.append(
                 ParsedTransactionItem(
@@ -189,42 +217,30 @@ class KotakBankAdapter(BaseBankAdapter):
                     transaction_reference=ref_no,
                     balance_after_transaction=bal,
                     raw_row_index=row_idx,
+                    direction_confidence=dir_conf,
+                    direction_reason=dir_reason,
+                    requires_review=dir_ambig,
+                    raw_metadata={
+                        "raw_row": row,
+                        "raw_row_index": row_idx,
+                        **({"direction_ambiguous": True} if dir_ambig else {}),
+                    },
                 )
             )
 
         if not transactions:
             return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from Kotak CSV.")
 
-        first_d = transactions[0].transaction_date
-        last_d = transactions[-1].transaction_date
-        p_start = min(first_d, last_d)
-        p_end = max(first_d, last_d)
-
-        op_bal = reported_opening if reported_opening is not None else Decimal("0.00")
-        cl_bal = closing_balance if closing_balance is not None else op_bal
-
-        metadata = StatementMetadata(
+        return self.finalize_statement_parse(
+            filename=filename,
+            file_hash=file_hash,
             bank_name=self.BANK_NAME,
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            statement_period_start=p_start,
-            statement_period_end=p_end,
-            opening_balance=op_bal,
-            closing_balance=cl_bal,
-            ifsc_code=ifsc_code or "KKBK0000001",
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=self.BANK_NAME,
-            metadata=metadata,
+            account_type=detect_account_type_from_text(text),
             transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
-            file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            explicit_opening_balance=opening_balance,
+            explicit_closing_balance=closing_balance,
+            ifsc_code=ifsc_code or "KKBK0000001",
         )
 
     def _parse_pdf(
@@ -296,57 +312,32 @@ class KotakBankAdapter(BaseBankAdapter):
         if not transactions:
             return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from Kotak PDF.")
 
-        first_d = transactions[0].transaction_date
-        last_d = transactions[-1].transaction_date
-        p_start = min(first_d, last_d)
-        p_end = max(first_d, last_d)
-
         cl_bal = None
-        m_cl = re.search(r"(?i)closing\s*balance[\s:]*([0-9,]+\.[0-9]{2})", full_text)
+        m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
         if m_cl:
             try:
                 cl_bal = parse_amount(m_cl.group(1))
             except InvalidAmountError:
                 pass
 
-        if cl_bal is None:
-            cl_bal = transactions[-1].balance_after_transaction or Decimal("0.00")
-
         op_bal = None
-        m_op = re.search(r"(?i)opening\s*balance[\s:]*([0-9,]+\.[0-9]{2})", full_text)
+        m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
         if m_op:
             try:
                 op_bal = parse_amount(m_op.group(1))
             except InvalidAmountError:
                 pass
 
-        if op_bal is None:
-            total_cr = sum(t.amount for t in transactions if t.direction == "CREDIT")
-            total_dr = sum(t.amount for t in transactions if t.direction == "DEBIT")
-            op_bal = cl_bal - total_cr + total_dr
-
-        metadata = StatementMetadata(
+        return self.finalize_statement_parse(
+            filename=filename,
+            file_hash=file_hash,
             bank_name=self.BANK_NAME,
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            statement_period_start=p_start,
-            statement_period_end=p_end,
-            opening_balance=op_bal,
-            closing_balance=cl_bal,
-            ifsc_code=ifsc_code or "KKBK0000001",
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=self.BANK_NAME,
-            metadata=metadata,
+            account_type=detect_account_type_from_text(full_text),
             transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
-            file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            explicit_opening_balance=op_bal,
+            explicit_closing_balance=cl_bal,
+            ifsc_code=ifsc_code or "KKBK0000001",
         )
 
     def _finalize_pdf_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
@@ -358,7 +349,7 @@ class KotakBankAdapter(BaseBankAdapter):
         amt_candidates = []
         for t in reversed(tokens):
             clean_t = t.replace(",", "")
-            if re.match(r"^\d+\.\d{2}$", clean_t):
+            if re.match(r"^-?\d+\.\d{2}$", clean_t):
                 amt_candidates.append(parse_amount(clean_t))
             elif amt_candidates:
                 break
@@ -370,21 +361,31 @@ class KotakBankAdapter(BaseBankAdapter):
         amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
         upper_c = combined.upper()
-        if "CR" in upper_c and "DR" not in upper_c:
+        dir_ambig = False
+        dir_conf = 1.0
+        dir_reason = "EXPLICIT"
+        if re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b", upper_c):
             direction = "CREDIT"
-        elif "DR" in upper_c:
+            dir_reason = "EXPLICIT_CR_MARKER"
+        elif re.search(r"\bDR\b", upper_c):
             direction = "DEBIT"
-        elif "DEPOSIT" in upper_c:
+            dir_reason = "EXPLICIT_DR_MARKER"
+        elif any(k in upper_c for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):
             direction = "CREDIT"
+            dir_conf = 0.85
+            dir_reason = "NARRATION_CREDIT_CUE"
         else:
             direction = "DEBIT"
+            dir_conf = 0.0
+            dir_reason = "AMBIGUOUS_VISUAL_LINE"
+            dir_ambig = True
 
         ref_no = None
         m_ref = re.search(r"\b(\d{12})\b", combined) or re.search(r"(UPI/\d+|NEFT[A-Z0-9]+|IMPS/\d+)", combined)
         if m_ref:
             ref_no = m_ref.group(1)
 
-        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^[\d,.]+$", t)])
+        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^-?[\d,.]+$", t)])
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],
@@ -396,6 +397,14 @@ class KotakBankAdapter(BaseBankAdapter):
             transaction_reference=ref_no,
             balance_after_transaction=bal,
             raw_row_index=tx_dict["raw_idx"],
+            direction_confidence=dir_conf,
+            direction_reason=dir_reason,
+            requires_review=dir_ambig,
+            raw_metadata={
+                "raw_row_index": tx_dict["raw_idx"],
+                "raw_line": combined,
+                **({"direction_ambiguous": True} if dir_ambig else {}),
+            },
         )
 
     def _build_empty_failure(

@@ -222,6 +222,13 @@ class SbiBankAdapter(BaseBankAdapter):
                 m = re.search(r"(SBIN\d{7})", upper)
                 if m:
                     ifsc_code = m.group(1)
+            if "OPENING BALANCE" in upper:
+                m = re.search(r"(-?[\d,]+\.\d{2})", line)
+                if m:
+                    try:
+                        opening_balance = parse_amount(m.group(1))
+                    except InvalidAmountError:
+                        pass
             if "TXN DATE" in upper and "DESCRIPTION" in upper:
                 header_index = i
                 break
@@ -277,17 +284,33 @@ class SbiBankAdapter(BaseBankAdapter):
             try:
                 debit_amt = parse_amount(debit_str)
                 credit_amt = parse_amount(credit_str)
-                bal_amt = parse_amount(bal_str) if bal_str else None
+                bal_clean = bal_str.strip()
+                bal_amt = (
+                    parse_amount(bal_clean)
+                    if (bal_clean and bal_clean.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
+                    else None
+                )
             except InvalidAmountError as ae:
                 parsing_errors.append(f"Row {raw_row_idx}: {str(ae)}")
                 continue
 
-            if debit_amt > Decimal("0.00"):
+            dir_ambig = False
+            dir_conf = 1.0
+            dir_reason = "EXPLICIT"
+            if debit_amt > Decimal("0.00") and credit_amt == Decimal("0.00"):
                 direction = "DEBIT"
                 amount = debit_amt
-            elif credit_amt > Decimal("0.00"):
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+            elif credit_amt > Decimal("0.00") and debit_amt == Decimal("0.00"):
                 direction = "CREDIT"
                 amount = credit_amt
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+            elif debit_amt > Decimal("0.00") and credit_amt > Decimal("0.00"):
+                direction = "DEBIT"
+                amount = credit_amt if credit_amt >= debit_amt else debit_amt
+                dir_ambig = True
+                dir_conf = 0.0
+                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
             else:
                 continue
 
@@ -303,6 +326,14 @@ class SbiBankAdapter(BaseBankAdapter):
                     transaction_reference=ref_no if ref_no else None,
                     balance_after_transaction=bal_amt,
                     raw_row_index=raw_row_idx,
+                    direction_confidence=dir_conf,
+                    direction_reason=dir_reason,
+                    requires_review=dir_ambig,
+                    raw_metadata={
+                        "raw_row": row,
+                        "raw_row_index": raw_row_idx,
+                        **({"direction_ambiguous": True} if dir_ambig else {}),
+                    },
                 )
             )
 
@@ -312,51 +343,17 @@ class SbiBankAdapter(BaseBankAdapter):
                 err_msg += f" Encountered {len(parsing_errors)} malformed amount error(s)."
             return self._build_empty_failure(filename, file_hash, err_msg)
 
-        transactions.sort(key=lambda t: t.transaction_date)
-        period_start = transactions[0].transaction_date
-        period_end = transactions[-1].transaction_date
-
-        first_bal = transactions[0].balance_after_transaction
-        last_bal = transactions[-1].balance_after_transaction
-
-        if first_bal is not None:
-            if transactions[0].direction == "CREDIT":
-                opening_balance = first_bal - transactions[0].amount
-            else:
-                opening_balance = first_bal + transactions[0].amount
-        else:
-            opening_balance = Decimal("0.00")
-
-        closing_balance = last_bal if last_bal is not None else Decimal("0.00")
-
-        account_type = detect_account_type_from_text(text)
-
-        metadata = StatementMetadata(
+        return self.finalize_statement_parse(
+            filename=filename,
+            file_hash=file_hash,
             bank_name=self.BANK_NAME,
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            account_type=account_type,
-            statement_period_start=period_start,
-            statement_period_end=period_end,
-            opening_balance=opening_balance,
-            closing_balance=closing_balance,
-            ifsc_code=ifsc_code,
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-        if parsing_errors:
-            validation.errors.extend(parsing_errors)
-            validation.is_valid = False
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=self.BANK_NAME,
-            metadata=metadata,
+            account_type=detect_account_type_from_text(text),
             transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
-            file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            explicit_opening_balance=opening_balance,
+            explicit_closing_balance=None,
+            ifsc_code=ifsc_code,
+            parsing_errors=parsing_errors,
         )
 
     def _parse_pdf(
@@ -443,47 +440,32 @@ class SbiBankAdapter(BaseBankAdapter):
                 # Fall back to vertical cell layout (standard in SBI YONO e-statements)
                 return self._parse_vertical_pdf(doc, filename, file_hash, account_number, ifsc)
 
-            transactions.sort(key=lambda t: t.transaction_date)
-            period_start = transactions[0].transaction_date
-            period_end = transactions[-1].transaction_date
+            explicit_open = None
+            m_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+            if m_op:
+                try:
+                    explicit_open = parse_amount(m_op.group(1))
+                except InvalidAmountError:
+                    pass
 
-            first_bal = transactions[0].balance_after_transaction
-            last_bal = transactions[-1].balance_after_transaction
+            explicit_close = None
+            m_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+            if m_cl:
+                try:
+                    explicit_close = parse_amount(m_cl.group(1))
+                except InvalidAmountError:
+                    pass
 
-            if first_bal is not None:
-                if transactions[0].direction == "CREDIT":
-                    opening_balance = first_bal - transactions[0].amount
-                else:
-                    opening_balance = first_bal + transactions[0].amount
-            else:
-                opening_balance = Decimal("0.00")
-
-            closing_balance = last_bal if last_bal is not None else Decimal("0.00")
-
-            account_type = detect_account_type_from_text(full_text)
-            metadata = StatementMetadata(
+            return self.finalize_statement_parse(
+                filename=filename,
+                file_hash=file_hash,
                 bank_name=self.BANK_NAME,
                 account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-                account_type=account_type,
-                statement_period_start=period_start,
-                statement_period_end=period_end,
-                opening_balance=opening_balance,
-                closing_balance=closing_balance,
-                ifsc_code=ifsc,
-            )
-
-            validation = validate_statement_math(metadata, transactions)
-
-            return StatementParseResult(
-                success=validation.is_valid,
-                bank_name=self.BANK_NAME,
-                metadata=metadata,
+                account_type=detect_account_type_from_text(full_text),
                 transactions=transactions,
-                validation=validation,
-                parser_version=self.PARSER_VERSION,
-                file_hash=file_hash,
-                file_name=filename,
-                errors=validation.errors,
+                explicit_opening_balance=explicit_open,
+                explicit_closing_balance=explicit_close,
+                ifsc_code=ifsc,
             )
         finally:
             doc.close()
@@ -492,12 +474,24 @@ class SbiBankAdapter(BaseBankAdapter):
         combined_text = tx_dict["full_line"] + " " + " ".join(tx_dict["narration_parts"])
         tokens = combined_text.split()
 
-        # Find numbers from the end of tokens: balance, credit/debit
+        # Find numbers from the end of tokens: balance, credit/debit (skipping standalone DR/CR tokens)
         numeric_tokens = []
+        trail_dir: Optional[str] = None
         for tok in reversed(tokens):
-            clean_tok = tok.replace(",", "").replace("Cr", "").replace("Dr", "")
+            tok_up = tok.upper()
+            if tok_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
+                trail_dir = "CREDIT" if "CR" in tok_up else "DEBIT"
+                continue
+            if tok_up in ("INR", "RS", "RS.", "₹"):
+                continue
+            clean_tok = tok.replace(",", "").replace("₹", "")
+            clean_tok = re.sub(r"(?i)(?:CR\.?|DR\.?)$", "", clean_tok).strip()
             try:
                 val = Decimal(clean_tok)
+                if "CR" in tok_up:
+                    trail_dir = trail_dir or "CREDIT"
+                elif "DR" in tok_up:
+                    trail_dir = trail_dir or "DEBIT"
                 numeric_tokens.append(val)
                 if len(numeric_tokens) >= 3:
                     break
@@ -508,8 +502,10 @@ class SbiBankAdapter(BaseBankAdapter):
         if not numeric_tokens:
             return None
 
-        # Standard SBI table has: [Debit, Credit, Balance] or [Amount, Balance]
         upper_text = combined_text.upper()
+        dir_ambig = False
+        dir_conf = 1.0
+        dir_reason = "EXPLICIT"
         if len(numeric_tokens) >= 3:
             bal = numeric_tokens[0]
             cred = numeric_tokens[1]
@@ -517,35 +513,53 @@ class SbiBankAdapter(BaseBankAdapter):
             if deb > Decimal("0.00") and cred == Decimal("0.00"):
                 amt = deb
                 direction = "DEBIT"
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
             elif cred > Decimal("0.00") and deb == Decimal("0.00"):
                 amt = cred
                 direction = "CREDIT"
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+            elif deb > Decimal("0.00") and cred > Decimal("0.00"):
+                amt = cred if cred >= deb else deb
+                direction = "CREDIT" if cred >= deb else "DEBIT"
+                dir_ambig = True
+                dir_conf = 0.0
+                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
             else:
-                amt = cred if cred > 0 else deb
-                direction = "CREDIT" if cred > 0 else "DEBIT"
+                return None
         else:
             bal = numeric_tokens[0]
             amt = numeric_tokens[1] if len(numeric_tokens) > 1 else Decimal("0.00")
             amt_tok = tokens[-2].upper() if len(tokens) >= 2 else ""
-            if "DR" in amt_tok:
+            if trail_dir == "DEBIT" or "DR" in amt_tok:
                 direction = "DEBIT"
-            elif "CR" in amt_tok:
+                dir_reason = "EXPLICIT_DR_TOKEN"
+            elif trail_dir == "CREDIT" or "CR" in amt_tok:
                 direction = "CREDIT"
+                dir_reason = "EXPLICIT_CR_TOKEN"
             elif any(k in upper_text for k in ["ATM", "WDL", "WITHDRAWAL", "POS", "PURCHASE", "TRANSFER TO", "TO TRANSFER", "PAID TO", "BILLPAY", "CREDIT CARD"]):
                 direction = "DEBIT"
+                dir_conf = 0.85
+                dir_reason = "NARRATION_DEBIT_CUE"
             elif any(k in upper_text for k in ["TRANSFER FROM", "BY TRANSFER", "SALARY", "INTEREST", "DIVIDEND", "REFUND", "DEPOSIT"]):
                 direction = "CREDIT"
+                dir_conf = 0.85
+                dir_reason = "NARRATION_CREDIT_CUE"
             elif "CREDIT" in upper_text and "CREDIT CARD" not in upper_text:
                 direction = "CREDIT"
+                dir_conf = 0.80
+                dir_reason = "NARRATION_CREDIT_CUE"
             else:
                 direction = "DEBIT"
+                dir_conf = 0.0
+                dir_reason = "AMBIGUOUS_VISUAL_LINE"
+                dir_ambig = True
 
         ref_no = None
         m_ref = re.search(r"(?:UPI/|CMS/|NEFT/|IMPS/|CHQ\s*:?\s*)(\w{8,25})", combined_text, re.IGNORECASE)
         if m_ref:
             ref_no = m_ref.group(1)
 
-        clean_narration = " ".join([t for t in tokens if not re.match(r"^[\d,.]+$", t)])
+        clean_narration = " ".join([t for t in tokens if not re.match(r"^-?[\d,.]+$", t)])
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],
@@ -557,6 +571,14 @@ class SbiBankAdapter(BaseBankAdapter):
             transaction_reference=ref_no,
             balance_after_transaction=bal,
             raw_row_index=tx_dict["raw_idx"],
+            direction_confidence=dir_conf,
+            direction_reason=dir_reason,
+            requires_review=dir_ambig,
+            raw_metadata={
+                "raw_row_index": tx_dict["raw_idx"],
+                "raw_line": combined_text,
+                **({"direction_ambiguous": True} if dir_ambig else {}),
+            },
         )
 
     def _parse_vertical_pdf(
@@ -647,8 +669,25 @@ class SbiBankAdapter(BaseBankAdapter):
 
                         narration = " ".join(narration_tokens).strip()
 
-                        direction = "CREDIT" if credit > Decimal("0.00") else "DEBIT"
-                        amt = credit if credit > Decimal("0.00") else debit
+                        dir_ambig = False
+                        dir_conf = 1.0
+                        dir_reason = "EXPLICIT"
+                        if credit > Decimal("0.00") and debit == Decimal("0.00"):
+                            direction = "CREDIT"
+                            amt = credit
+                            dir_reason = "EXPLICIT_CREDIT_COLUMN"
+                        elif debit > Decimal("0.00") and credit == Decimal("0.00"):
+                            direction = "DEBIT"
+                            amt = debit
+                            dir_reason = "EXPLICIT_DEBIT_COLUMN"
+                        elif credit > Decimal("0.00") and debit > Decimal("0.00"):
+                            direction = "CREDIT" if credit >= debit else "DEBIT"
+                            amt = credit if credit >= debit else debit
+                            dir_ambig = True
+                            dir_conf = 0.0
+                            dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
+                        else:
+                            amt = Decimal("0.00")
 
                         if amt > Decimal("0.00"):
                             raw_row_idx += 1
@@ -663,6 +702,14 @@ class SbiBankAdapter(BaseBankAdapter):
                                     transaction_reference=ref_no,
                                     balance_after_transaction=bal,
                                     raw_row_index=raw_row_idx,
+                                    direction_confidence=dir_conf,
+                                    direction_reason=dir_reason,
+                                    requires_review=dir_ambig,
+                                    raw_metadata={
+                                        "raw_row_index": raw_row_idx,
+                                        "raw_tokens": clean_tokens,
+                                        **({"direction_ambiguous": True} if dir_ambig else {}),
+                                    },
                                 )
                             )
                 else:
@@ -678,48 +725,16 @@ class SbiBankAdapter(BaseBankAdapter):
                 )
             return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from SBI PDF.")
 
-        transactions.sort(key=lambda t: t.transaction_date)
-        period_start = transactions[0].transaction_date
-        period_end = transactions[-1].transaction_date
-
-        first_bal = transactions[0].balance_after_transaction
-        last_bal = transactions[-1].balance_after_transaction
-
-        if first_bal is not None:
-            if transactions[0].direction == "CREDIT":
-                opening_balance = first_bal - transactions[0].amount
-            else:
-                opening_balance = first_bal + transactions[0].amount
-        else:
-            opening_balance = Decimal("0.00")
-
-        closing_balance = last_bal if last_bal is not None else Decimal("0.00")
-
-        account_type = detect_account_type_from_text(full_text)
-        metadata = StatementMetadata(
+        return self.finalize_statement_parse(
+            filename=filename,
+            file_hash=file_hash,
             bank_name=self.BANK_NAME,
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            account_type=account_type,
-            statement_period_start=period_start,
-            statement_period_end=period_end,
-            opening_balance=opening_balance,
-            closing_balance=closing_balance,
-            currency="INR",
-            ifsc_code=ifsc,
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-
-        return StatementParseResult(
-            success=validation.is_valid,
-            bank_name=self.BANK_NAME,
-            metadata=metadata,
+            account_type=detect_account_type_from_text(full_text),
             transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
-            file_hash=file_hash,
-            file_name=filename,
-            errors=validation.errors,
+            explicit_opening_balance=None,
+            explicit_closing_balance=None,
+            ifsc_code=ifsc,
         )
 
     def _build_empty_failure(

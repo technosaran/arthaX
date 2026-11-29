@@ -1,15 +1,18 @@
 """
-Financial Calculation Engine - Audit Logger & History Store
+Financial Calculation Engine - Durable Audit Logger & History Store
 Maintains a versioned, append-only calculation audit trail backed by PostgreSQL
-(when configured) with an in-memory ring buffer fallback for low-latency dev/testing.
+with idempotent synchronous retries, durable local JSONL spool recovery on DB
+outage/serverless termination, and strict separation of persistent vs in-memory metrics.
 """
 
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from collections import deque
 import json
 import os
+import tempfile
 import threading
+import time
 import urllib.request
 import urllib.parse
 
@@ -18,31 +21,41 @@ _AUDIT_LOCK = threading.Lock()
 _MAX_AUDIT_HISTORY = 2000
 _CALCULATION_HISTORY: deque = deque(maxlen=_MAX_AUDIT_HISTORY)
 
-# Metrics counters
+# In-memory process-local metrics counters (explicitly labeled as ephemeral)
 _METRICS = {
     "total_executed": 0,
     "successful": 0,
     "failed": 0,
     "module_counts": {},
+    "persisted_to_postgres": 0,
+    "persistence_failures": 0,
+    "retry_attempts": 0,
 }
 
+_MAX_WRITE_ATTEMPTS = 3
+_RETRY_BACKOFF_BASE_SEC = 0.05
 
-def _get_supabase_audit_creds() -> Optional[tuple[str, str]]:
-    if os.getenv("PYTEST_CURRENT_TEST"):
+
+def _get_spool_file_path() -> str:
+    explicit = (os.getenv("ARTHAX_AUDIT_SPOOL_PATH") or "").strip()
+    if explicit:
+        return explicit
+    return os.path.join(tempfile.gettempdir(), "arthax_calc_audit_spool.jsonl")
+
+
+def _get_supabase_audit_creds() -> Optional[Tuple[str, str]]:
+    # In pytest, only hit Supabase REST when explicitly opted in by test suites
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_AUDIT_TEST_DB_ENABLED") != "1":
         return None
     url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip().rstrip("/")
     key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-    if url and key and "dummy" not in url:
+    if url and key and "dummy" not in url.lower():
         return url, key
     return None
 
 
-def _persist_audit_async(record: Dict[str, Any]) -> None:
-    creds = _get_supabase_audit_creds()
-    if not creds:
-        return
-    url, key = creds
-    payload = {
+def _to_db_row(record: Dict[str, Any]) -> Dict[str, Any]:
+    return {
         "calculation_id": record["calculation_id"],
         "user_id": record["user_id"],
         "calculation_type": record["calculation_type"],
@@ -54,25 +67,144 @@ def _persist_audit_async(record: Dict[str, Any]) -> None:
         "created_at": record["timestamp"],
     }
 
-    def _send():
+
+def _read_spool_records() -> List[Dict[str, Any]]:
+    path = _get_spool_file_path()
+    if not os.path.exists(path):
+        return []
+    records: List[Dict[str, Any]] = []
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    records.append(json.loads(s))
+                except Exception:
+                    continue
+    except Exception:
+        return []
+    return records
+
+
+def _write_spool_records(records: List[Dict[str, Any]]) -> None:
+    path = _get_spool_file_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if not records:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        return
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(json.dumps(rec, default=str) + "\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+
+def _append_spool_record(record: Dict[str, Any]) -> None:
+    existing = _read_spool_records()
+    seen = {r.get("calculation_id") for r in existing}
+    if record.get("calculation_id") not in seen:
+        existing.append(record)
+        _write_spool_records(existing[-_MAX_AUDIT_HISTORY:])
+
+
+def _post_rows_with_retry(url: str, key: str, rows: List[Dict[str, Any]]) -> Tuple[bool, int]:
+    """
+    Synchronously posts one or more audit rows to PostgreSQL with idempotent upsert
+    (`on_conflict=calculation_id`) and bounded retries so serverless termination
+    never loses completed/failed calculation logs.
+    """
+    if not rows:
+        return True, 0
+    payload = json.dumps([_to_db_row(r) for r in rows]).encode("utf-8")
+    endpoint = f"{url}/rest/v1/calculation_audit_logs?on_conflict=calculation_id"
+    attempts = 0
+    for attempt in range(_MAX_WRITE_ATTEMPTS):
+        attempts += 1
         try:
             req = urllib.request.Request(
-                f"{url}/rest/v1/calculation_audit_logs",
-                data=json.dumps(payload).encode("utf-8"),
+                endpoint,
+                data=payload,
                 headers={
                     "apikey": key,
                     "Authorization": f"Bearer {key}",
                     "Content-Type": "application/json",
-                    "Prefer": "return=minimal",
+                    "Prefer": "resolution=ignore-duplicates,return=minimal",
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=2.0):
-                pass
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                status_code = getattr(resp, "status", 200)
+                if 200 <= status_code < 300:
+                    return True, attempts - 1
         except Exception:
-            pass
+            if attempt + 1 < _MAX_WRITE_ATTEMPTS:
+                delay = _RETRY_BACKOFF_BASE_SEC * (2 ** attempt)
+                if os.getenv("PYTEST_CURRENT_TEST"):
+                    delay = min(delay, 0.005)
+                time.sleep(delay)
+    return False, attempts - 1
 
-    threading.Thread(target=_send, daemon=True).start()
+
+def flush_pending_audit_logs() -> Dict[str, int]:
+    """
+    Drains any previously spooled audit records that failed earlier DB writes.
+    Returns counts of flushed and remaining records.
+    """
+    creds = _get_supabase_audit_creds()
+    with _AUDIT_LOCK:
+        pending = _read_spool_records()
+    if not pending:
+        return {"flushed": 0, "remaining": 0}
+    if not creds:
+        return {"flushed": 0, "remaining": len(pending)}
+
+    url, key = creds
+    ok, retries = _post_rows_with_retry(url, key, pending)
+    with _AUDIT_LOCK:
+        _METRICS["retry_attempts"] += retries
+        if ok:
+            flushed_ids = {r.get("calculation_id") for r in pending}
+            current = _read_spool_records()
+            remaining = [r for r in current if r.get("calculation_id") not in flushed_ids]
+            _write_spool_records(remaining)
+            _METRICS["persisted_to_postgres"] += len(pending)
+            return {"flushed": len(pending), "remaining": len(remaining)}
+        else:
+            _METRICS["persistence_failures"] += 1
+            return {"flushed": 0, "remaining": len(pending)}
+
+
+def _persist_audit_durable(record: Dict[str, Any]) -> bool:
+    creds = _get_supabase_audit_creds()
+    if not creds:
+        return False
+
+    url, key = creds
+    # Flush any prior backlog first so records remain recoverable in order
+    flush_pending_audit_logs()
+
+    ok, retries = _post_rows_with_retry(url, key, [record])
+    with _AUDIT_LOCK:
+        _METRICS["retry_attempts"] += retries
+        if ok:
+            _METRICS["persisted_to_postgres"] += 1
+            return True
+        _METRICS["persistence_failures"] += 1
+        _append_spool_record(record)
+        return False
 
 
 def record_calculation_audit(
@@ -86,7 +218,8 @@ def record_calculation_audit(
     result_summary: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Appends an immutable audit record to persistent storage and the local ring buffer.
+    Appends an immutable audit record to durable PostgreSQL storage (synchronously
+    with retries + local spool fallback) and the local ring buffer.
     """
     record = {
         "calculation_id": calculation_id,
@@ -111,7 +244,8 @@ def record_calculation_audit(
         mod_counts = _METRICS["module_counts"]
         mod_counts[calculation_type] = mod_counts.get(calculation_type, 0) + 1
 
-    _persist_audit_async(record)
+    persisted = _persist_audit_durable(record)
+    record["persisted"] = persisted
     return record
 
 
@@ -123,13 +257,30 @@ def get_calculation_history(
 ) -> List[Dict[str, Any]]:
     """
     Retrieves filtered calculation history entries, newest first.
-    Queries PostgreSQL when configured; falls back cleanly to the local ring buffer.
+    Queries PostgreSQL when configured and merges any un-flushed spooled entries;
+    falls back cleanly to the local ring buffer.
     """
+    merged: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    # Include un-flushed spooled records first so recent outages remain visible
+    for r in reversed(_read_spool_records()):
+        if calculation_type and str(r.get("calculation_type", "")).upper() != calculation_type.upper():
+            continue
+        if status and str(r.get("status", "")).upper() != status.upper():
+            continue
+        if user_id and r.get("user_id") != user_id:
+            continue
+        cid = r.get("calculation_id")
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            merged.append({**r, "source": "local_spool"})
+
     creds = _get_supabase_audit_creds()
     if creds:
         url, key = creds
         try:
-            params: List[tuple[str, str]] = [
+            params: List[Tuple[str, str]] = [
                 ("select", "calculation_id,calculation_type,user_id,version,status,error,execution_time_ms,result_summary,created_at"),
                 ("order", "created_at.desc"),
                 ("limit", str(limit)),
@@ -150,27 +301,32 @@ def get_calculation_history(
             with urllib.request.urlopen(req, timeout=2.5) as resp:
                 rows = json.loads(resp.read().decode("utf-8"))
                 if isinstance(rows, list):
-                    return [
-                        {
-                            "calculation_id": r["calculation_id"],
-                            "calculation_type": r["calculation_type"],
-                            "user_id": r["user_id"],
-                            "version": r["version"],
-                            "execution_time_ms": float(r.get("execution_time_ms") or 0),
-                            "status": r["status"],
-                            "error": r.get("error"),
-                            "result_summary": r.get("result_summary") or {},
-                            "timestamp": r.get("created_at"),
-                        }
-                        for r in rows
-                    ]
+                    for r in rows:
+                        cid = r["calculation_id"]
+                        if cid in seen_ids:
+                            continue
+                        seen_ids.add(cid)
+                        merged.append(
+                            {
+                                "calculation_id": cid,
+                                "calculation_type": r["calculation_type"],
+                                "user_id": r["user_id"],
+                                "version": r["version"],
+                                "execution_time_ms": float(r.get("execution_time_ms") or 0),
+                                "status": r["status"],
+                                "error": r.get("error"),
+                                "result_summary": r.get("result_summary") or {},
+                                "timestamp": r.get("created_at"),
+                                "source": "postgresql",
+                            }
+                        )
+                    return merged[:limit]
         except Exception:
             pass
 
     with _AUDIT_LOCK:
         records = list(_CALCULATION_HISTORY)
 
-    results = []
     for r in reversed(records):
         if calculation_type and r["calculation_type"].upper() != calculation_type.upper():
             continue
@@ -178,44 +334,117 @@ def get_calculation_history(
             continue
         if user_id and r["user_id"] != user_id:
             continue
-        results.append(r)
-        if len(results) >= limit:
+        cid = r.get("calculation_id")
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            merged.append({**r, "source": "in_memory"})
+        if len(merged) >= limit:
             break
 
-    return results
+    return merged[:limit]
+
+
+def _fetch_persistent_metrics(url: str, key: str) -> Optional[Dict[str, Any]]:
+    try:
+        req = urllib.request.Request(
+            f"{url}/rest/v1/calculation_audit_logs?select=calculation_type,status,execution_time_ms&order=created_at.desc&limit=2000",
+            headers={"apikey": key, "Authorization": f"Bearer {key}"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(rows, list):
+                return None
+            total = len(rows)
+            succ = sum(1 for r in rows if str(r.get("status", "")).upper() == "SUCCESS")
+            fail = total - succ
+            pass_rate = round((succ / total * 100.0), 2) if total > 0 else 100.0
+            times = [float(r.get("execution_time_ms") or 0.0) for r in rows[:100]]
+            avg_ms = round(sum(times) / len(times), 2) if times else 0.0
+            breakdown: Dict[str, int] = {}
+            for r in rows:
+                t = str(r.get("calculation_type") or "UNKNOWN")
+                breakdown[t] = breakdown.get(t, 0) + 1
+            return {
+                "available": True,
+                "source": "postgresql",
+                "total_calculations_executed": total,
+                "successful_calculations": succ,
+                "failed_calculations": fail,
+                "validation_pass_rate_percent": pass_rate,
+                "average_execution_time_ms": avg_ms,
+                "module_wise_breakdown": breakdown,
+            }
+    except Exception:
+        return None
 
 
 def get_validation_metrics() -> Dict[str, Any]:
     """
-    Returns global validation summary for the developer/admin dashboard.
+    Returns validation summary strictly distinguishing persistent PostgreSQL metrics
+    from ephemeral process-local memory counters and unsynced spool backlog.
     """
+    creds = _get_supabase_audit_creds()
+    persistent = _fetch_persistent_metrics(*creds) if creds else None
+    spool_count = len(_read_spool_records())
+
     with _AUDIT_LOCK:
-        total = _METRICS["total_executed"]
-        succ = _METRICS["successful"]
-        fail = _METRICS["failed"]
-        pass_rate = round((succ / total * 100.0), 2) if total > 0 else 100.0
-
+        mem_total = _METRICS["total_executed"]
+        mem_succ = _METRICS["successful"]
+        mem_fail = _METRICS["failed"]
+        mem_pass_rate = round((mem_succ / mem_total * 100.0), 2) if mem_total > 0 else 100.0
         recent_times = [r["execution_time_ms"] for r in list(_CALCULATION_HISTORY)[-100:]]
-        avg_time = round(sum(recent_times) / len(recent_times), 2) if recent_times else 0.0
+        mem_avg_time = round(sum(recent_times) / len(recent_times), 2) if recent_times else 0.0
 
-        return {
-            "total_calculations_executed": total,
-            "successful_calculations": succ,
-            "failed_calculations": fail,
-            "validation_pass_rate_percent": pass_rate,
-            "average_execution_time_ms": avg_time,
+        in_memory_summary = {
+            "source": "in_memory_ephemeral",
+            "total_calculations_executed": mem_total,
+            "successful_calculations": mem_succ,
+            "failed_calculations": mem_fail,
+            "validation_pass_rate_percent": mem_pass_rate,
+            "average_execution_time_ms": mem_avg_time,
             "module_wise_breakdown": dict(_METRICS["module_counts"]),
-            "latest_validation_timestamp": datetime.now(timezone.utc).isoformat(),
             "history_buffer_size": len(_CALCULATION_HISTORY),
-            "storage_backend": "postgres_with_memory_buffer" if _get_supabase_audit_creds() else "memory_buffer",
+            "persisted_to_postgres": _METRICS["persisted_to_postgres"],
+            "persistence_failures": _METRICS["persistence_failures"],
+            "retry_attempts": _METRICS["retry_attempts"],
         }
+
+    if persistent:
+        primary = persistent
+        metrics_scope = "persistent_postgres" if spool_count == 0 else "hybrid_postgres_with_pending_spool"
+        storage_backend = "postgres_durable_with_spool"
+    else:
+        primary = in_memory_summary
+        metrics_scope = "in_memory_ephemeral"
+        storage_backend = "postgres_unreachable_spool_fallback" if creds else "memory_buffer_only"
+
+    return {
+        "total_calculations_executed": primary["total_calculations_executed"],
+        "successful_calculations": primary["successful_calculations"],
+        "failed_calculations": primary["failed_calculations"],
+        "validation_pass_rate_percent": primary["validation_pass_rate_percent"],
+        "average_execution_time_ms": primary["average_execution_time_ms"],
+        "module_wise_breakdown": primary["module_wise_breakdown"],
+        "latest_validation_timestamp": datetime.now(timezone.utc).isoformat(),
+        "history_buffer_size": in_memory_summary["history_buffer_size"],
+        "pending_spool_count": spool_count,
+        "storage_backend": storage_backend,
+        "metrics_scope": metrics_scope,
+        "persistent_metrics": persistent or {"available": False, "source": "postgresql"},
+        "in_memory_metrics": in_memory_summary,
+    }
 
 
 def clear_audit_history_for_testing():
-    """Testing helper to reset metrics and buffer."""
+    """Testing helper to reset metrics, buffer, and spool file."""
     with _AUDIT_LOCK:
         _CALCULATION_HISTORY.clear()
         _METRICS["total_executed"] = 0
         _METRICS["successful"] = 0
         _METRICS["failed"] = 0
         _METRICS["module_counts"].clear()
+        _METRICS["persisted_to_postgres"] = 0
+        _METRICS["persistence_failures"] = 0
+        _METRICS["retry_attempts"] = 0
+        _write_spool_records([])

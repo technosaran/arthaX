@@ -139,6 +139,14 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
         safetyHops += 1;
       }
 
+      const resolvedFlowType = String(rule.transaction_type || rule.flow_type || "expense").trim().toLowerCase();
+      const fromAccountId = rule.from_account_id || rule.account_id || null;
+      const toAccountId = rule.to_account_id || null;
+      const primaryAccountId =
+        resolvedFlowType === "income"
+          ? toAccountId || fromAccountId
+          : fromAccountId || toAccountId;
+
       // Execute occurrence claim, ledger write, account balance update, and schedule advance
       // inside a single atomic PostgreSQL transaction.
       const { data: atomicRes, error: atomicErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
@@ -147,13 +155,14 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
         p_scheduled_date: scheduledDate,
         p_next_run_date: nextDate,
         p_title: `${rule.title} (Auto)`,
-        p_flow_type: rule.flow_type || "expense",
+        p_flow_type: resolvedFlowType,
         p_amount: Number(rule.amount),
         p_category: rule.category,
         p_frequency: rule.frequency || "monthly",
-        p_account_id: rule.account_id || null,
+        p_account_id: primaryAccountId,
         p_notes: "Automatically recorded via ArthaX Recurring Automation",
         p_tags: ["recurring", "automated"],
+        ...(toAccountId ? { p_to_account_id: toAccountId } : {}),
       });
 
       if (atomicErr) {
@@ -162,9 +171,16 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
         continue;
       }
 
-      if (atomicRes && typeof atomicRes === "object" && (atomicRes as { already_executed?: boolean }).already_executed) {
-        skippedIdempotent += 1;
-        continue;
+      if (atomicRes && typeof atomicRes === "object") {
+        const resObj = atomicRes as { executed?: boolean; already_executed?: boolean; reason?: string };
+        if (resObj.already_executed) {
+          skippedIdempotent += 1;
+          continue;
+        }
+        if (resObj.executed === false) {
+          errors.push(`Rule ${rule.id}: skipped (${resObj.reason || "NOT_EXECUTED"})`);
+          continue;
+        }
       }
 
       processedCount += 1;

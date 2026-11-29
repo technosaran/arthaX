@@ -130,6 +130,10 @@ Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Debit,Credit,Bala
     assert res.status_code == 200
     json_data = res.json()
     assert json_data["success"] is True
+    assert json_data["parsing_success"] is True
+    assert json_data["validation_passed"] is True
+    assert json_data["import_eligible"] is True
+    assert json_data["reconciliation_status"] in ("RECONCILED", "VALIDATED_CHAIN")
     result = json_data["result"]
     assert result["bank_name"] == "SBI"
     assert len(result["transactions"]) == 2
@@ -140,6 +144,43 @@ Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Debit,Credit,Bala
     tx_sal = result["transactions"][1]
     assert tx_sal["category"] == "Salary"
     assert tx_sal["transaction_type"] == "SALARY"
+
+
+def test_statement_parse_api_validation_failure_outer_success_false(client):
+    import base64
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    y = 50
+    for ln in [
+        "CANARA BANK - Account Statement",
+        "Account Number: XXXXXX4321",
+        "Opening Balance: 10,000.00   Closing Balance: 25,000.00",
+        "05 Nov 2026 Miscellaneous Transfer 5,000.00",
+    ]:
+        page.insert_text((40, y), ln, fontsize=10)
+        y += 18
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/statements/parse",
+        json={
+            "user_id": "test_user_1",
+            "filename": "canara_unverified.pdf",
+            "content_base64": base64.b64encode(pdf_bytes).decode("utf-8"),
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["success"] is False
+    assert body["parsing_success"] is True
+    assert body["validation_passed"] is False
+    assert body["import_eligible"] is False
+    assert body["reconciliation_status"] in ("REVIEW_REQUIRED", "DISCREPANCY")
+    assert body["result"]["success"] is False
+    assert body["result"]["import_eligible"] is False
 
 
 def test_transactions_classify_batch_api(client):

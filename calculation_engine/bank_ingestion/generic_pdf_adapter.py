@@ -200,117 +200,38 @@ class GenericPdfBankAdapter(BaseBankAdapter):
                 filename, file_hash, f"No statement transactions could be identified in PDF '{filename}'."
             )
 
-        # Opening balance detection (NEVER manufacture from closing - CR + DR)
+        # Opening & closing balance detection (NEVER manufacture from closing - CR + DR)
         explicit_op_bal = None
-        m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*([0-9,]+\.[0-9]{2})", full_text)
+        m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
         if m_op:
             try:
                 explicit_op_bal = parse_amount(m_op.group(1))
             except InvalidAmountError:
                 pass
 
-        # Resolve directions using running balances first, and detect ambiguous/broken rows
-        transactions, ambiguous_rows, chain_breaks, is_chain_complete = resolve_transaction_directions_and_balances(
-            transactions, explicit_opening_balance=explicit_op_bal
-        )
-
-        first_d = transactions[0].transaction_date
-        last_d = transactions[-1].transaction_date
-        p_start = min(first_d, last_d)
-        p_end = max(first_d, last_d)
-
-        # Closing balance detection
         cl_bal = None
-        m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*([0-9,]+\.[0-9]{2})", full_text)
+        m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
         if m_cl:
             try:
                 cl_bal = parse_amount(m_cl.group(1))
             except InvalidAmountError:
                 pass
 
-        if cl_bal is None:
-            cl_bal = transactions[-1].balance_after_transaction or Decimal("0.00")
-
-        opening_balance_source = "EXPLICIT"
-        if explicit_op_bal is not None:
-            op_bal = explicit_op_bal
-        elif (
-            is_chain_complete
-            and len(transactions) >= 2
-            and transactions[0].balance_after_transaction is not None
-        ):
-            first_bal = transactions[0].balance_after_transaction
-            if transactions[0].direction == "CREDIT":
-                op_bal = first_bal - transactions[0].amount
-            else:
-                op_bal = first_bal + transactions[0].amount
-            opening_balance_source = "RUNNING_BALANCE_CHAIN"
-        else:
-            op_bal = Decimal("0.00")
-            opening_balance_source = "UNVERIFIED"
-
-        metadata = StatementMetadata(
-            bank_name=detected_bank,
-            account_type=account_type,
-            account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            statement_period_start=p_start,
-            statement_period_end=p_end,
-            opening_balance=op_bal,
-            closing_balance=cl_bal,
-            ifsc_code=ifsc_code,
-        )
-
-        validation = validate_statement_math(metadata, transactions)
-        validation.opening_balance_source = opening_balance_source
-        validation.ambiguous_rows_count = len(ambiguous_rows)
-
-        if chain_breaks:
-            validation.warnings.extend([f"Running-balance break: {b}" for b in chain_breaks[:5]])
-
-        if ambiguous_rows:
-            validation.is_valid = False
-            validation.errors.append(
-                f"AMBIGUOUS_TRANSACTION_DIRECTION: {len(ambiguous_rows)} row(s) lack clear DEBIT/CREDIT evidence and require manual review."
-            )
-
-        if opening_balance_source == "UNVERIFIED":
-            validation.is_valid = False
-            validation.errors.append(
-                "OPENING_BALANCE_MISSING: Statement lacks an explicit opening balance and complete running-balance chain; manual review required."
-            )
-        elif opening_balance_source == "RUNNING_BALANCE_CHAIN":
-            validation.warnings.append(
-                "Opening balance was not printed explicitly; inferred from verified running-balance chain."
-            )
-
-        if not validation.is_valid:
-            validation.reconciliation_tier = "REVIEW_REQUIRED" if (ambiguous_rows or opening_balance_source == "UNVERIFIED") else "DISCREPANCY"
-            parse_status = "REVIEW_REQUIRED"
-        elif opening_balance_source == "EXPLICIT" and not chain_breaks:
-            validation.reconciliation_tier = "RECONCILED"
-            parse_status = "RECONCILED"
-        else:
-            validation.reconciliation_tier = "VALIDATED_CHAIN"
-            parse_status = "VALIDATED"
-
         raw_meta: Dict[str, Any] = {}
         if is_ocr:
             raw_meta["ocr_applied"] = True
             raw_meta["ocr_confidence"] = ocr_confidence
-        if ambiguous_rows:
-            raw_meta["ambiguous_rows"] = ambiguous_rows
 
-        return StatementParseResult(
-            success=validation.is_valid,
-            status=parse_status,
-            bank_name=detected_bank,
-            metadata=metadata,
-            transactions=transactions,
-            validation=validation,
-            parser_version=self.PARSER_VERSION,
+        return self.finalize_statement_parse(
+            filename=filename,
             file_hash=file_hash,
-            file_name=filename,
-            errors=list(validation.errors),
+            bank_name=detected_bank,
+            account_number_masked=f"******{account_number[-4:]}" if account_number else None,
+            account_type=account_type,
+            transactions=transactions,
+            explicit_opening_balance=explicit_op_bal,
+            explicit_closing_balance=cl_bal,
+            ifsc_code=ifsc_code,
             raw_metadata=raw_meta,
         )
 
@@ -397,7 +318,11 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             direction_confidence=dir_confidence,
             direction_reason=dir_reason,
             requires_review=dir_ambiguous,
-            raw_metadata={"direction_ambiguous": dir_ambiguous} if dir_ambiguous else {},
+            raw_metadata={
+                "raw_row_index": tx_dict["raw_idx"],
+                "raw_line": combined,
+                **({"direction_ambiguous": True} if dir_ambiguous else {}),
+            },
         )
 
     def _build_empty_failure(
