@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
+import { encryptSensitiveData, decryptSensitiveData, createServiceDelegationToken } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { reconcileInternalTransfers } from "@/utils/transfers";
@@ -450,6 +450,7 @@ export async function syncUserGmailStatements(
   const pythonServiceUrl = options?.baseUrl || getPythonServiceUrl();
 
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
+  const delegationToken = createServiceDelegationToken(userId, internalKey);
 
   // Determine bounded batch size (min 5, max 100, default 25)
   const batchLimit = Math.min(Math.max(options?.maxMessages ?? 25, 5), 100);
@@ -477,6 +478,7 @@ export async function syncUserGmailStatements(
           Accept: "application/json",
           "X-User-Id": userId,
           ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+          ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
         body: JSON.stringify({
           user_id: userId,
@@ -555,6 +557,7 @@ export async function syncUserGmailStatements(
               Accept: "application/json",
               "X-User-Id": userId,
               ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+              ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
             },
             body: JSON.stringify({
               user_id: userId,

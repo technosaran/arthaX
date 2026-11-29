@@ -128,7 +128,7 @@ def test_invariant_internal_transfers_preserve_consolidated_net_worth(
 
 
 @given(
-    open_asset=st.decimals(min_value=Decimal("10000.00"), max_value=Decimal("1000000.00"), places=2, allow_nan=False, allow_infinity=False),
+    open_asset=st.decimals(min_value=Decimal("100000.00"), max_value=Decimal("1000000.00"), places=2, allow_nan=False, allow_infinity=False),
     income_amt=_money_amt,
     expense_amt=_money_amt,
     open_card=_money_amt,

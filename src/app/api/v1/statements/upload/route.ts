@@ -9,6 +9,7 @@ import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonServiceUrl } from "@/utils/pythonService";
+import { createServiceDelegationToken } from "@/utils/crypto";
 import crypto from "crypto";
 
 export const POST = createApiRoute({
@@ -57,6 +58,7 @@ export const POST = createApiRoute({
 
       // 2. Send to Python Calculation & Parsing Engine
       const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
+      const delegationToken = createServiceDelegationToken(userId!, internalKey);
 
       const base64Content = buffer.toString("base64");
       const defaultCandidates = await fetchUserPasswordCandidates(userId!).catch(() => []);
@@ -71,16 +73,18 @@ export const POST = createApiRoute({
       };
 
       const pyServiceUrl = getPythonServiceUrl();
+      const parseHeaders: Record<string, string> = {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-User-Id": userId!,
+        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+      };
       let pyRes: Response;
       try {
         pyRes = await fetch(`${pyServiceUrl}/api/py/statements/parse`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            "X-User-Id": userId!,
-            ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-          },
+          headers: parseHeaders,
           body: JSON.stringify(pyPayload),
         });
       } catch (fetchErr) {
@@ -90,12 +94,7 @@ export const POST = createApiRoute({
           try {
             pyRes = await fetch(`${pyServiceUrl}/api/py/statements/parse`, {
               method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Accept: "application/json",
-                "X-User-Id": userId!,
-                ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-              },
+              headers: parseHeaders,
               body: JSON.stringify(pyPayload),
             });
           } catch {

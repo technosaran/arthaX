@@ -139,3 +139,81 @@ def test_spool_recovery_across_serverless_cold_start_and_metrics_separation(tmp_
     assert metrics_recovered["persistent_metrics"]["available"] is True
     assert metrics_recovered["persistent_metrics"]["failed_calculations"] == 1
     assert metrics_recovered["in_memory_metrics"]["total_calculations_executed"] == 0
+    assert metrics_recovered["is_complete_history"] is True
+    assert metrics_recovered["degraded_mode"] is False
+
+
+def test_missing_credentials_preserves_spool_and_redis_dlq_recovers_after_memory_wipe(tmp_path, monkeypatch):
+    spool_file = tmp_path / "missing_creds_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.delenv("ARTHAX_AUDIT_TEST_DB_ENABLED", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    redis_list = []
+    db_rows = []
+
+    def fake_urlopen(req, timeout=2.0):
+        url = req.full_url
+        if "upstash.io" in url:
+            cmd = json.loads(req.data.decode("utf-8"))
+            if cmd[0] == "RPUSH":
+                redis_list.append(cmd[2])
+                return _DummyHTTPResp(200, json.dumps({"result": len(redis_list)}))
+            if cmd[0] == "LRANGE":
+                return _DummyHTTPResp(200, json.dumps({"result": list(redis_list)}))
+            if cmd[0] == "LTRIM":
+                start = int(cmd[2])
+                del redis_list[:start]
+                return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+        if "supabase.co" in url:
+            if req.get_method() == "POST":
+                db_rows.extend(json.loads(req.data.decode("utf-8")))
+                return _DummyHTTPResp(201)
+            return _DummyHTTPResp(200, json.dumps(db_rows))
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    rec = record_calculation_audit(
+        calculation_id="calc-no-creds-1",
+        calculation_type="EXPENSE",
+        user_id="user-nocreds",
+        version="2.0.0",
+        execution_time_ms=4.2,
+        status="SUCCESS",
+        result_summary={"net": "1200.00"},
+    )
+    assert rec["persisted"] is False
+    assert os.path.exists(spool_file)
+    assert len(redis_list) == 1
+
+    metrics_degraded = get_validation_metrics()
+    assert metrics_degraded["degraded_mode"] is True
+    assert metrics_degraded["is_complete_history"] is False
+    assert metrics_degraded["persistence_degraded"] is True
+    assert metrics_degraded["last_persistence_error"] == "SUPABASE_CREDENTIALS_UNAVAILABLE"
+    assert metrics_degraded["pending_spool_count"] == 1
+    assert metrics_degraded["pending_redis_dlq_count"] == 1
+    assert metrics_degraded["in_memory_metrics"]["is_complete_history"] is False
+
+    # Even if BOTH memory and ephemeral local /tmp spool disappear on another serverless instance,
+    # Redis DLQ still recovers and replays the record once Supabase creds return!
+    from calculation_engine.audit import calculation_logger as cl
+    with cl._AUDIT_LOCK:
+        cl._CALCULATION_HISTORY.clear()
+        cl._write_spool_records([])
+
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://real-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+
+    flushed = flush_pending_audit_logs()
+    assert flushed == {"flushed": 1, "remaining": 0}
+    assert len(db_rows) == 1
+    assert db_rows[0]["calculation_id"] == "calc-no-creds-1"
+    assert len(redis_list) == 0

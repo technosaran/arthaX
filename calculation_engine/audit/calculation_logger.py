@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 from collections import deque
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -16,13 +17,16 @@ import time
 import urllib.request
 import urllib.parse
 
+_AUDIT_LOG = logging.getLogger("arthax.audit")
+_REDIS_DLQ_KEY = "arthax:calc_audit_dlq"
+
 # Thread-safe in-memory ring buffer for recent calculations (last 2000 events)
 _AUDIT_LOCK = threading.Lock()
 _MAX_AUDIT_HISTORY = 2000
 _CALCULATION_HISTORY: deque = deque(maxlen=_MAX_AUDIT_HISTORY)
 
 # In-memory process-local metrics counters (explicitly labeled as ephemeral)
-_METRICS = {
+_METRICS: Dict[str, Any] = {
     "total_executed": 0,
     "successful": 0,
     "failed": 0,
@@ -30,6 +34,7 @@ _METRICS = {
     "persisted_to_postgres": 0,
     "persistence_failures": 0,
     "retry_attempts": 0,
+    "last_persistence_error": None,
 }
 
 _MAX_WRITE_ATTEMPTS = 3
@@ -88,6 +93,95 @@ def _read_spool_records() -> List[Dict[str, Any]]:
     return records
 
 
+def _get_redis_dlq_creds() -> Optional[Tuple[str, str]]:
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED") != "1":
+        return None
+    url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+    if url and token:
+        return url, token
+    return None
+
+
+def _push_redis_dlq(record: Dict[str, Any]) -> bool:
+    creds = _get_redis_dlq_creds()
+    if not creds:
+        return False
+    url, token = creds
+    try:
+        payload = json.dumps(["RPUSH", _REDIS_DLQ_KEY, json.dumps(record, default=str)]).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return 200 <= getattr(resp, "status", 200) < 300
+    except Exception as exc:
+        _AUDIT_LOG.warning("Failed pushing audit fallback record to Redis DLQ: %s", exc)
+        return False
+
+
+def _read_redis_dlq() -> List[Dict[str, Any]]:
+    creds = _get_redis_dlq_creds()
+    if not creds:
+        return []
+    url, token = creds
+    try:
+        payload = json.dumps(["LRANGE", _REDIS_DLQ_KEY, 0, _MAX_AUDIT_HISTORY - 1]).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+            items = body.get("result") if isinstance(body, dict) else None
+            if not isinstance(items, list):
+                return []
+            out: List[Dict[str, Any]] = []
+            for raw in items:
+                try:
+                    out.append(json.loads(raw) if isinstance(raw, str) else raw)
+                except Exception:
+                    continue
+            return out
+    except Exception:
+        return []
+
+
+def _clear_redis_dlq(count: int) -> None:
+    if count <= 0:
+        return
+    creds = _get_redis_dlq_creds()
+    if not creds:
+        return
+    url, token = creds
+    try:
+        payload = json.dumps(["LTRIM", _REDIS_DLQ_KEY, count, -1]).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5):
+            pass
+    except Exception as exc:
+        _AUDIT_LOG.warning("Failed trimming drained Redis DLQ records: %s", exc)
+
+
 def _write_spool_records(records: List[Dict[str, Any]]) -> None:
     path = _get_spool_file_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -103,6 +197,11 @@ def _write_spool_records(records: List[Dict[str, Any]]) -> None:
         with open(tmp_path, "w", encoding="utf-8") as fh:
             for rec in records:
                 fh.write(json.dumps(rec, default=str) + "\n")
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -160,36 +259,67 @@ def _post_rows_with_retry(url: str, key: str, rows: List[Dict[str, Any]]) -> Tup
 
 def flush_pending_audit_logs() -> Dict[str, int]:
     """
-    Drains any previously spooled audit records that failed earlier DB writes.
+    Drains any previously spooled or Redis-DLQ audit records that failed earlier DB writes.
     Returns counts of flushed and remaining records.
     """
     creds = _get_supabase_audit_creds()
     with _AUDIT_LOCK:
-        pending = _read_spool_records()
-    if not pending:
+        spool_pending = _read_spool_records()
+    redis_pending = _read_redis_dlq()
+
+    # Merge unique pending records by calculation_id preserving insertion order
+    merged_pending: List[Dict[str, Any]] = []
+    seen_ids = set()
+    for rec in redis_pending + spool_pending:
+        cid = rec.get("calculation_id")
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            merged_pending.append(rec)
+
+    if not merged_pending:
         return {"flushed": 0, "remaining": 0}
     if not creds:
-        return {"flushed": 0, "remaining": len(pending)}
+        return {"flushed": 0, "remaining": len(merged_pending)}
 
     url, key = creds
-    ok, retries = _post_rows_with_retry(url, key, pending)
+    ok, retries = _post_rows_with_retry(url, key, merged_pending)
     with _AUDIT_LOCK:
         _METRICS["retry_attempts"] += retries
         if ok:
-            flushed_ids = {r.get("calculation_id") for r in pending}
-            current = _read_spool_records()
-            remaining = [r for r in current if r.get("calculation_id") not in flushed_ids]
-            _write_spool_records(remaining)
-            _METRICS["persisted_to_postgres"] += len(pending)
-            return {"flushed": len(pending), "remaining": len(remaining)}
+            flushed_ids = {r.get("calculation_id") for r in merged_pending}
+            current_spool = _read_spool_records()
+            remaining_spool = [r for r in current_spool if r.get("calculation_id") not in flushed_ids]
+            _write_spool_records(remaining_spool)
+            _clear_redis_dlq(len(redis_pending))
+            _METRICS["persisted_to_postgres"] += len(merged_pending)
+            _METRICS["last_persistence_error"] = None
+            return {"flushed": len(merged_pending), "remaining": len(remaining_spool)}
         else:
             _METRICS["persistence_failures"] += 1
-            return {"flushed": 0, "remaining": len(pending)}
+            _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_FLUSH_FAILED"
+            _AUDIT_LOG.critical(
+                "Audit log flush to PostgreSQL failed (%d pending records retained in durable fallback).",
+                len(merged_pending),
+            )
+            return {"flushed": 0, "remaining": len(merged_pending)}
 
 
 def _persist_audit_durable(record: Dict[str, Any]) -> bool:
     creds = _get_supabase_audit_creds()
     if not creds:
+        # Never discard records when Supabase credentials are absent: preserve in durable
+        # Redis DLQ (when configured) and local JSONL spool, and record degraded telemetry.
+        redis_ok = _push_redis_dlq(record)
+        with _AUDIT_LOCK:
+            _METRICS["persistence_failures"] += 1
+            _METRICS["last_persistence_error"] = "SUPABASE_CREDENTIALS_UNAVAILABLE"
+            _append_spool_record(record)
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            _AUDIT_LOG.critical(
+                "Supabase audit credentials unavailable for calculation_id=%s; preserved in fallback (redis_dlq=%s).",
+                record.get("calculation_id"),
+                redis_ok,
+            )
         return False
 
     url, key = creds
@@ -203,8 +333,16 @@ def _persist_audit_durable(record: Dict[str, Any]) -> bool:
             _METRICS["persisted_to_postgres"] += 1
             return True
         _METRICS["persistence_failures"] += 1
+        _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_WRITE_FAILED"
         _append_spool_record(record)
-        return False
+    redis_ok = _push_redis_dlq(record)
+    _AUDIT_LOG.critical(
+        "Failed persisting calculation_id=%s to PostgreSQL after %d attempts; preserved in spool & redis_dlq=%s.",
+        record.get("calculation_id"),
+        _MAX_WRITE_ATTEMPTS,
+        redis_ok,
+    )
+    return False
 
 
 def record_calculation_audit(
@@ -263,7 +401,20 @@ def get_calculation_history(
     merged: List[Dict[str, Any]] = []
     seen_ids = set()
 
-    # Include un-flushed spooled records first so recent outages remain visible
+    # Include un-flushed Redis DLQ & spooled records first so recent outages remain visible
+    redis_dlq = _read_redis_dlq()
+    for r in reversed(redis_dlq):
+        if calculation_type and str(r.get("calculation_type", "")).upper() != calculation_type.upper():
+            continue
+        if status and str(r.get("status", "")).upper() != status.upper():
+            continue
+        if user_id and r.get("user_id") != user_id:
+            continue
+        cid = r.get("calculation_id")
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            merged.append({**r, "source": "redis_dlq"})
+
     for r in reversed(_read_spool_records()):
         if calculation_type and str(r.get("calculation_type", "")).upper() != calculation_type.upper():
             continue
@@ -387,6 +538,7 @@ def get_validation_metrics() -> Dict[str, Any]:
     creds = _get_supabase_audit_creds()
     persistent = _fetch_persistent_metrics(*creds) if creds else None
     spool_count = len(_read_spool_records())
+    redis_dlq_count = len(_read_redis_dlq())
 
     with _AUDIT_LOCK:
         mem_total = _METRICS["total_executed"]
@@ -395,9 +547,12 @@ def get_validation_metrics() -> Dict[str, Any]:
         mem_pass_rate = round((mem_succ / mem_total * 100.0), 2) if mem_total > 0 else 100.0
         recent_times = [r["execution_time_ms"] for r in list(_CALCULATION_HISTORY)[-100:]]
         mem_avg_time = round(sum(recent_times) / len(recent_times), 2) if recent_times else 0.0
+        last_err = _METRICS["last_persistence_error"]
 
         in_memory_summary = {
             "source": "in_memory_ephemeral",
+            "is_complete_history": False,
+            "note": "Ephemeral process-local diagnostic counters; not complete across serverless instances.",
             "total_calculations_executed": mem_total,
             "successful_calculations": mem_succ,
             "failed_calculations": mem_fail,
@@ -410,14 +565,22 @@ def get_validation_metrics() -> Dict[str, Any]:
             "retry_attempts": _METRICS["retry_attempts"],
         }
 
+    is_complete_history = bool(persistent is not None and spool_count == 0 and redis_dlq_count == 0)
+    degraded_mode = persistent is None
+    persistence_degraded = bool(degraded_mode or spool_count > 0 or redis_dlq_count > 0 or in_memory_summary["persistence_failures"] > 0)
+
     if persistent:
         primary = persistent
-        metrics_scope = "persistent_postgres" if spool_count == 0 else "hybrid_postgres_with_pending_spool"
+        metrics_scope = "persistent_postgres" if (spool_count == 0 and redis_dlq_count == 0) else "hybrid_postgres_with_pending_spool"
         storage_backend = "postgres_durable_with_spool"
     else:
         primary = in_memory_summary
         metrics_scope = "in_memory_ephemeral"
-        storage_backend = "postgres_unreachable_spool_fallback" if creds else "memory_buffer_only"
+        storage_backend = (
+            "redis_dlq_and_spool_fallback"
+            if redis_dlq_count > 0
+            else ("postgres_unreachable_spool_fallback" if creds else "degraded_spool_and_ephemeral_memory")
+        )
 
     return {
         "total_calculations_executed": primary["total_calculations_executed"],
@@ -429,9 +592,14 @@ def get_validation_metrics() -> Dict[str, Any]:
         "latest_validation_timestamp": datetime.now(timezone.utc).isoformat(),
         "history_buffer_size": in_memory_summary["history_buffer_size"],
         "pending_spool_count": spool_count,
+        "pending_redis_dlq_count": redis_dlq_count,
         "storage_backend": storage_backend,
         "metrics_scope": metrics_scope,
-        "persistent_metrics": persistent or {"available": False, "source": "postgresql"},
+        "degraded_mode": degraded_mode,
+        "persistence_degraded": persistence_degraded,
+        "is_complete_history": is_complete_history,
+        "last_persistence_error": last_err,
+        "persistent_metrics": persistent or {"available": False, "source": "postgresql", "is_complete_history": False},
         "in_memory_metrics": in_memory_summary,
     }
 
@@ -447,4 +615,5 @@ def clear_audit_history_for_testing():
         _METRICS["persisted_to_postgres"] = 0
         _METRICS["persistence_failures"] = 0
         _METRICS["retry_attempts"] = 0
+        _METRICS["last_persistence_error"] = None
         _write_spool_records([])

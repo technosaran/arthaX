@@ -85,35 +85,34 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
     expect(summary.success).toBe(true);
     expect(summary.processed).toBe(3);
 
-    expect(rpcMock).toHaveBeenNthCalledWith(
-      1,
-      "fn_execute_recurring_rule_atomic",
-      expect.objectContaining({
-        p_recurring_rule_id: "r-exp",
-        p_flow_type: "expense",
-        p_account_id: "acc-bank-1",
-      })
-    );
-    expect(rpcMock).toHaveBeenNthCalledWith(
-      2,
-      "fn_execute_recurring_rule_atomic",
-      expect.objectContaining({
-        p_recurring_rule_id: "r-inc",
-        p_flow_type: "income",
-        p_account_id: "acc-bank-2",
-        p_to_account_id: "acc-bank-2",
-      })
-    );
-    expect(rpcMock).toHaveBeenNthCalledWith(
-      3,
-      "fn_execute_recurring_rule_atomic",
-      expect.objectContaining({
-        p_recurring_rule_id: "r-tr",
-        p_flow_type: "transfer",
-        p_account_id: "acc-bank-1",
-        p_to_account_id: "acc-inv-3",
-      })
-    );
+    expect(rpcMock).toHaveBeenNthCalledWith(1, "fn_execute_recurring_rule_atomic", {
+      p_recurring_rule_id: "r-exp",
+      p_user_id: "u1",
+      p_scheduled_date: "2026-11-01",
+      p_next_run_date: expect.any(String),
+      p_tags: ["recurring", "automated"],
+    });
+    expect(rpcMock).toHaveBeenNthCalledWith(2, "fn_execute_recurring_rule_atomic", {
+      p_recurring_rule_id: "r-inc",
+      p_user_id: "u1",
+      p_scheduled_date: "2026-11-01",
+      p_next_run_date: expect.any(String),
+      p_tags: ["recurring", "automated"],
+    });
+    expect(rpcMock).toHaveBeenNthCalledWith(3, "fn_execute_recurring_rule_atomic", {
+      p_recurring_rule_id: "r-tr",
+      p_user_id: "u1",
+      p_scheduled_date: "2026-11-01",
+      p_next_run_date: expect.any(String),
+      p_tags: ["recurring", "automated"],
+    });
+    // Ensure caller never supplies financial override params (p_amount / p_flow_type / p_account_id)
+    for (const [, payload] of rpcMock.mock.calls) {
+      expect(payload).not.toHaveProperty("p_amount");
+      expect(payload).not.toHaveProperty("p_flow_type");
+      expect(payload).not.toHaveProperty("p_account_id");
+      expect(payload).not.toHaveProperty("p_to_account_id");
+    }
   });
 
   it("relies on database occurrence uniqueness under concurrent/replayed calls, handles deactivated rules, and releases lock on failure for retry", async () => {

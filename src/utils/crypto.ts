@@ -295,3 +295,55 @@ export function constantTimeCompare(a: string | null | undefined, b: string | nu
   const hashB = crypto.createHash("sha256").update(b).digest();
   return crypto.timingSafeEqual(hashA, hashB);
 }
+
+/**
+ * Mints a short-lived (default 120s, capped at 300s), signed HS256 per-user
+ * delegation assertion token for server-to-server calls to the Python calculation
+ * engine, preventing arbitrary X-User-Id impersonation if an internal header leaks.
+ * Never call from browser/client code.
+ */
+export function createServiceDelegationToken(
+  userId: string,
+  internalKey?: string,
+  ttlSeconds: number = 120
+): string {
+  const cleanUserId = (userId || "").trim();
+  const baseSecret = (
+    process.env.SERVICE_DELEGATION_SECRET ||
+    internalKey ||
+    process.env.INTERNAL_SERVICE_KEY ||
+    ""
+  ).trim();
+  if (!cleanUserId || !baseSecret) {
+    return "";
+  }
+
+  const signingKey = crypto
+    .createHmac("sha256", baseSecret)
+    .update("arthax-service-delegation-v1")
+    .digest();
+
+  const now = Math.floor(Date.now() / 1000);
+  const boundedTtl = Math.min(Math.max(10, Math.floor(ttlSeconds)), 300);
+
+  const b64url = (obj: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+
+  const headerB64 = b64url({ alg: "HS256", typ: "JWT" });
+  const payloadB64 = b64url({
+    sub: cleanUserId,
+    iss: "arthax-nextjs",
+    aud: "arthax-calc-engine",
+    scope: "service:tenant_act",
+    iat: now,
+    exp: now + boundedTtl,
+    jti: crypto.randomBytes(12).toString("hex"),
+  });
+
+  const sig = crypto
+    .createHmac("sha256", signingKey)
+    .update(`${headerB64}.${payloadB64}`)
+    .digest("base64url");
+
+  return `${headerB64}.${payloadB64}.${sig}`;
+}

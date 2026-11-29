@@ -16,6 +16,7 @@ from fastapi import Depends, Header, HTTPException
 
 
 ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated", "service_role"})
+_MAX_DELEGATION_TTL_SECONDS = 300
 
 
 def is_production_env() -> bool:
@@ -40,9 +41,99 @@ def _get_expected_jwt_audience() -> str:
     return (os.getenv("SUPABASE_JWT_AUDIENCE") or "authenticated").strip() or "authenticated"
 
 
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
 def _b64url_decode(segment: str) -> bytes:
     pad = "=" * ((4 - len(segment) % 4) % 4)
     return base64.urlsafe_b64decode(segment + pad)
+
+
+def _get_delegation_signing_key(internal_key: Optional[str] = None) -> Optional[bytes]:
+    secret = (
+        os.getenv("SERVICE_DELEGATION_SECRET")
+        or internal_key
+        or os.getenv("INTERNAL_SERVICE_KEY")
+        or ""
+    ).strip()
+    if not secret:
+        return None
+    return hmac.new(secret.encode("utf-8"), b"arthax-service-delegation-v1", hashlib.sha256).digest()
+
+
+def create_service_delegation_token(
+    user_id: str,
+    internal_key: Optional[str] = None,
+    ttl_seconds: int = 120,
+) -> str:
+    """Mints a short-lived HS256 per-user service delegation JWT matching Next.js server assertions."""
+    clean_uid = (user_id or "").strip()
+    key = _get_delegation_signing_key(internal_key)
+    if not clean_uid or not key:
+        return ""
+    now = int(time.time())
+    bounded_ttl = min(max(10, int(ttl_seconds)), _MAX_DELEGATION_TTL_SECONDS)
+    header_b64 = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    payload_b64 = _b64url_encode(
+        json.dumps(
+            {
+                "sub": clean_uid,
+                "iss": "arthax-nextjs",
+                "aud": "arthax-calc-engine",
+                "scope": "service:tenant_act",
+                "iat": now,
+                "exp": now + bounded_ttl,
+                "jti": os.urandom(12).hex(),
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+    )
+    sig = hmac.new(key, f"{header_b64}.{payload_b64}".encode("ascii"), hashlib.sha256).digest()
+    return f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}"
+
+
+def _verify_service_delegation_token(token: str, internal_key: Optional[str] = None) -> str:
+    key = _get_delegation_signing_key(internal_key)
+    if not key:
+        raise ValueError("Service delegation signing secret unavailable")
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        raise ValueError("Invalid service delegation token format")
+    header_b64, payload_b64, sig_b64 = parts
+    header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
+    if header.get("alg") != "HS256":
+        raise ValueError("Unsupported delegation token algorithm")
+
+    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
+    expected_sig = hmac.new(key, signing_input, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected_sig, _b64url_decode(sig_b64)):
+        raise ValueError("Invalid delegation token signature")
+
+    payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
+    now = time.time()
+    exp = payload.get("exp")
+    iat = payload.get("iat")
+    if exp is None or iat is None:
+        raise ValueError("Delegation token missing iat/exp claims")
+    if float(exp) < now:
+        raise ValueError("Delegation token expired")
+    if float(exp) - float(iat) > _MAX_DELEGATION_TTL_SECONDS:
+        raise ValueError("Delegation token TTL exceeds maximum allowed window")
+    nbf = payload.get("nbf")
+    if nbf is not None and float(nbf) > now + 30:
+        raise ValueError("Delegation token not yet valid")
+    if payload.get("iss") != "arthax-nextjs":
+        raise ValueError("Invalid delegation token issuer")
+    if payload.get("aud") != "arthax-calc-engine":
+        raise ValueError("Invalid delegation token audience")
+    if payload.get("scope") != "service:tenant_act":
+        raise ValueError("Invalid delegation token scope")
+
+    sub = str(payload.get("sub") or "").strip()
+    if not sub or sub in ("internal_service", "admin_service", "cron_service", "*"):
+        raise ValueError("Invalid delegation token subject")
+    return sub
 
 
 def _decode_hs256_jwt(
@@ -138,6 +229,7 @@ def _decode_hs256_jwt(
 def verify_auth_dependency(
     authorization: Optional[str] = Header(None),
     x_internal_service_key: Optional[str] = Header(None),
+    x_service_delegation_token: Optional[str] = Header(None),
     x_admin_key: Optional[str] = Header(None),
     x_cron_secret: Optional[str] = Header(None),
 ) -> dict:
@@ -151,17 +243,24 @@ def verify_auth_dependency(
                 "user_id": "admin_service",
                 "auth_method": "admin_api_key",
                 "is_admin": True,
-                "scopes": ["admin", "metrics:read", "history:global", "service:tenant_act"],
+                "scopes": ["admin", "metrics:read", "history:global"],
             }
         raise HTTPException(status_code=401, detail="Unauthorized: Invalid admin API key")
 
-    # 2. Internal Service Key (strictly via X-Internal-Service-Key -> tenant-scoped proxy only)
+    # 2. Internal Service Key (strictly via X-Internal-Service-Key -> requires signed per-user delegation)
     #    CRON_SECRET and ADMIN_API_KEY are never accepted here.
     internal_key = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
     if x_internal_service_key:
         if internal_key and hmac.compare_digest(x_internal_service_key.strip(), internal_key):
+            delegated_uid: Optional[str] = None
+            if x_service_delegation_token:
+                try:
+                    delegated_uid = _verify_service_delegation_token(x_service_delegation_token, internal_key)
+                except Exception:
+                    raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired service delegation token")
             return {
-                "user_id": "internal_service",
+                "user_id": delegated_uid or "internal_service",
+                "delegated_user_id": delegated_uid,
                 "auth_method": "internal_service",
                 "is_admin": False,
                 "scopes": ["service:tenant_act"],
@@ -296,7 +395,20 @@ def resolve_authorized_user_id(
 
     auth_uid = auth.get("user_id")
 
-    if auth_method in ("internal_service", "admin_api_key") and has_scope(auth, ("service:tenant_act", "admin")):
+    if auth_method == "internal_service":
+        delegated_uid = auth.get("delegated_user_id")
+        if not delegated_uid:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Signed per-user X-Service-Delegation-Token is required for tenant delegation",
+            )
+        if x_user_id and x_user_id != delegated_uid:
+            raise HTTPException(status_code=403, detail="Forbidden: X-User-Id does not match signed service delegation subject")
+        if payload_user_id and payload_user_id != delegated_uid:
+            raise HTTPException(status_code=403, detail="Forbidden: Payload user_id does not match signed service delegation subject")
+        return delegated_uid
+
+    if auth_method == "admin_api_key" and has_scope(auth, ("admin",)):
         return x_user_id or payload_user_id or auth_uid
 
     if auth_method == "development_bypass" and not is_production_env():

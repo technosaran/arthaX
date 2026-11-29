@@ -39,9 +39,11 @@ export interface BudgetPacingResult {
 export interface TaxHarvestingCandidate {
   name: string;
   unrealizedLoss: number;
-  assetClass?: 'EQUITY' | 'EQUITY_MF' | 'DEBT_MF' | 'CRYPTO_VDA';
-  taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE' | 'VDA_NO_LOSS_SETOFF';
+  assetClass?: 'EQUITY' | 'EQUITY_MF' | 'DEBT_MF' | 'HYBRID_MF' | 'CRYPTO_VDA' | 'UNKNOWN_MF';
+  taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE' | 'VDA_NO_LOSS_SETOFF' | 'REVIEW_REQUIRED';
+  holdingPeriodStatus?: 'LONG_TERM' | 'SHORT_TERM' | 'UNVERIFIED';
   eligible?: boolean;
+  requiresReview?: boolean;
   reason?: string;
 }
 
@@ -51,10 +53,26 @@ export interface TaxHarvestingMetrics {
   ltcgExemptionRemaining: number;
   ltcgTaxable: number;
   stcgRealized: number;
+  nonEquityRealizedGain?: number;
+  cryptoVdaGain?: number;
   estimatedTaxPayable: number;
+  taxBreakdown?: {
+    equityLtcgTax: number;
+    equityStcgTax: number;
+    nonEquityTax: number;
+    cryptoVdaTax: number;
+    baseTaxPayable: number;
+    surchargeAmount: number;
+    healthAndEducationCess: number;
+    totalTaxWithCess: number;
+  };
   taxLossHarvestingPotential: number;
+  unrealizedHarvestingLoss?: number;
+  realizedLegallyUsableLoss?: number;
+  lossClassificationNote?: string;
   harvestingCandidates: Array<TaxHarvestingCandidate>;
   ineligibleCandidates?: Array<TaxHarvestingCandidate>;
+  reviewRequiredCandidates?: Array<TaxHarvestingCandidate>;
 }
 
 export interface ReconciliationChecksumResult {
@@ -221,46 +239,145 @@ export function calculateBudgetPacing(spentAmount: number, budgetLimit: number):
 }
 
 /**
- * 4. Tax Harvesting & Capital Gains Engine (Section 112A)
- * Indian Income Tax Act: LTCG equity exempt up to ₹1,25,000, 12.5% thereafter.
- * Short-term losses can be booked to offset capital gains.
+ * 4. Tax Harvesting & Capital Gains Engine (Section 112A / 111A / 50AA / 115BBH)
+ * - Strictly requires verified equity classification for Mutual Funds (unknown -> REVIEW_REQUIRED, not eligible).
+ * - Hybrid MFs are classified by verified equityAllocationPct (>= 65% = Equity 112A, < 65% = non-equity, unverified = REVIEW_REQUIRED).
+ * - Separates equity (112A/111A), non-equity slab gains, and Crypto VDA (115BBH) realized gains & includes optional surcharge/cess.
+ * - Explicitly distinguishes unrealized harvesting losses from legally usable realized tax losses.
  */
 export function calculateTaxHarvesting(
-  stocks: Array<StockHolding & { isLongTerm?: boolean }>,
-  mutualFunds: Array<MutualFundHolding & { fundCategory?: 'EQUITY' | 'DEBT' | 'HYBRID'; taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE'; isLongTerm?: boolean }>,
-  realized?: { ltcgRealized?: number; stcgRealized?: number },
-  options?: { crypto?: CryptoHolding[] }
+  stocks: Array<StockHolding & { isLongTerm?: boolean; holdingDays?: number }>,
+  mutualFunds: Array<
+    MutualFundHolding & {
+      fundCategory?: 'EQUITY' | 'DEBT' | 'HYBRID' | 'UNKNOWN';
+      taxTreatment?: 'EQUITY_112A' | 'SLAB_RATE' | 'SPECIFIED_50AA' | 'HYBRID_EQUITY' | 'HYBRID_DEBT' | 'REVIEW_REQUIRED';
+      equityAllocationPct?: number;
+      isLongTerm?: boolean;
+      holdingDays?: number;
+    }
+  >,
+  realized?: {
+    ltcgRealized?: number;
+    stcgRealized?: number;
+    equityLtcgRealized?: number;
+    equityStcgRealized?: number;
+    nonEquityRealizedGain?: number;
+    cryptoVdaGain?: number;
+    realizedCapitalLossUsable?: number;
+    realizedTrades?: Array<{
+      assetClass: 'EQUITY' | 'EQUITY_MF' | 'DEBT_MF' | 'HYBRID_MF' | 'CRYPTO_VDA' | 'UNKNOWN';
+      gain: number;
+      holdingDays?: number;
+      equityAllocationPct?: number;
+    }>;
+  },
+  options?: {
+    crypto?: CryptoHolding[];
+    taxSlabRate?: number;
+    surchargeRate?: number;
+    includeCess?: boolean;
+  }
 ): TaxHarvestingMetrics {
   const ltcgExemptionLimit = 125000; // Section 112A annual exemption (Equity / Equity MF)
-  const ltcgRealized = roundMoney(Math.max(0, roundMoney(realized?.ltcgRealized ?? 0)));
-  const stcgRealized = roundMoney(Math.max(0, roundMoney(realized?.stcgRealized ?? 0)));
+
+  let equityLtcgNet = roundMoney(realized?.equityLtcgRealized ?? realized?.ltcgRealized ?? 0);
+  let equityStcgNet = roundMoney(realized?.equityStcgRealized ?? realized?.stcgRealized ?? 0);
+  let nonEquityNet = roundMoney(realized?.nonEquityRealizedGain ?? 0);
+  let cryptoVdaGain = roundMoney(Math.max(0, roundMoney(realized?.cryptoVdaGain ?? 0)));
+  let realizedLegallyUsableLoss = roundMoney(Math.max(0, roundMoney(realized?.realizedCapitalLossUsable ?? 0)));
+
+  if (Array.isArray(realized?.realizedTrades) && realized.realizedTrades.length > 0) {
+    for (const trade of realized.realizedTrades) {
+      const gain = roundMoney(trade.gain);
+      const cls = trade.assetClass;
+      const days = typeof trade.holdingDays === 'number' ? trade.holdingDays : undefined;
+
+      if (cls === 'CRYPTO_VDA') {
+        // Section 115BBH: gains taxed flat 30%, losses cannot set off any gain
+        if (gain > 0) cryptoVdaGain = addMoney(cryptoVdaGain, gain);
+        continue;
+      }
+
+      if (cls === 'DEBT_MF') {
+        if (gain >= 0) nonEquityNet = addMoney(nonEquityNet, gain);
+        else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        continue;
+      }
+
+      const isHybridEquity =
+        cls === 'HYBRID_MF' && typeof trade.equityAllocationPct === 'number' && trade.equityAllocationPct >= 65;
+
+      if (cls === 'EQUITY' || cls === 'EQUITY_MF' || isHybridEquity) {
+        const isLongTerm = days !== undefined ? days >= 365 : true;
+        if (isLongTerm) {
+          if (gain >= 0) equityLtcgNet = addMoney(equityLtcgNet, gain);
+          else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        } else {
+          if (gain >= 0) equityStcgNet = addMoney(equityStcgNet, gain);
+          else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        }
+        continue;
+      }
+
+      if (cls === 'HYBRID_MF' && typeof trade.equityAllocationPct === 'number' && trade.equityAllocationPct < 65) {
+        if (gain >= 0) nonEquityNet = addMoney(nonEquityNet, gain);
+        else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+      }
+      // UNKNOWN assetClass trades are intentionally not folded into Section 111A/112A buckets
+    }
+  }
+
+  const ltcgRealized = roundMoney(Math.max(0, equityLtcgNet));
+  const stcgRealized = roundMoney(Math.max(0, equityStcgNet));
+  const nonEquityRealizedGain = roundMoney(Math.max(0, nonEquityNet));
 
   const ltcgExemptionRemaining = Math.max(0, subMoney(ltcgExemptionLimit, ltcgRealized));
   const ltcgTaxable = Math.max(0, subMoney(ltcgRealized, ltcgExemptionLimit));
 
-  // 12.5% on Equity LTCG above 1.25L, 20% on Equity STCG (Sec 111A / Budget 2024+)
-  const ltcgTax = mulMoney(ltcgTaxable, 0.125);
-  const stcgTax = mulMoney(stcgRealized, 0.2);
-  const estimatedTaxPayable = addMoney(ltcgTax, stcgTax);
+  const slabRate = typeof options?.taxSlabRate === 'number' ? Math.max(0, Math.min(0.45, options.taxSlabRate)) : 0.3;
+  const surchargeRate = typeof options?.surchargeRate === 'number' ? Math.max(0, Math.min(0.37, options.surchargeRate)) : 0;
 
-  // Identify loss harvesting candidates separated by asset tax treatment:
-  // - Equities & Equity MFs: eligible against capital gains (LTCG/STCG offset rules)
-  // - Debt MFs (post-April 2023): SLAB_RATE (cannot harvest under Section 112A/111A capital-gains basket, tracked separately)
-  // - Crypto / VDA (Section 115BBH): strictly ineligible for loss harvesting/set-off
+  // 12.5% on Equity LTCG above 1.25L, 20% on Equity STCG (Sec 111A), slab on Debt/Non-Equity, 30% flat on Crypto VDA
+  const equityLtcgTax = mulMoney(ltcgTaxable, 0.125);
+  const equityStcgTax = mulMoney(stcgRealized, 0.2);
+  const nonEquityTax = mulMoney(nonEquityRealizedGain, slabRate);
+  const cryptoVdaTax = mulMoney(cryptoVdaGain, 0.3);
+  const baseTaxPayable = sumMoney([equityLtcgTax, equityStcgTax, nonEquityTax, cryptoVdaTax]);
+  const surchargeAmount = surchargeRate > 0 ? mulMoney(baseTaxPayable, surchargeRate) : 0;
+  const taxPlusSurcharge = addMoney(baseTaxPayable, surchargeAmount);
+  const healthAndEducationCess = mulMoney(taxPlusSurcharge, 0.04);
+  const totalTaxWithCess = addMoney(taxPlusSurcharge, healthAndEducationCess);
+
+  const estimatedTaxPayable =
+    options?.includeCess || surchargeRate > 0 ? totalTaxWithCess : baseTaxPayable;
+
+  // Identify unrealized loss harvesting candidates strictly by verified tax classification
   const harvestingCandidates: Array<TaxHarvestingCandidate> = [];
   const ineligibleCandidates: Array<TaxHarvestingCandidate> = [];
-  let potentialLoss = 0;
+  const reviewRequiredCandidates: Array<TaxHarvestingCandidate> = [];
+  let unrealizedHarvestingLoss = 0;
 
   for (const s of stocks) {
     const pnl = roundMoney(s.totalPnl);
     if (pnl < 0) {
       const loss = Math.abs(pnl);
-      potentialLoss = addMoney(potentialLoss, loss);
+      const holdingPeriodStatus: TaxHarvestingCandidate['holdingPeriodStatus'] =
+        typeof s.holdingDays === 'number'
+          ? s.holdingDays >= 365
+            ? 'LONG_TERM'
+            : 'SHORT_TERM'
+          : typeof s.isLongTerm === 'boolean'
+            ? s.isLongTerm
+              ? 'LONG_TERM'
+              : 'SHORT_TERM'
+            : 'UNVERIFIED';
+      unrealizedHarvestingLoss = addMoney(unrealizedHarvestingLoss, loss);
       harvestingCandidates.push({
         name: s.symbol,
         unrealizedLoss: loss,
         assetClass: 'EQUITY',
         taxTreatment: 'EQUITY_112A',
+        holdingPeriodStatus,
         eligible: true,
       });
     }
@@ -268,33 +385,122 @@ export function calculateTaxHarvesting(
 
   for (const mf of mutualFunds) {
     const pnl = roundMoney(mf.pnl);
-    if (pnl < 0) {
-      const loss = Math.abs(pnl);
-      const isDebtByMeta =
-        mf.fundCategory === 'DEBT' ||
-        mf.taxTreatment === 'SLAB_RATE' ||
-        /\b(?:debt|liquid|overnight|gilt|money market|corporate bond|ultra short)\b/i.test(mf.fundName || '');
+    if (pnl >= 0) continue;
 
-      if (isDebtByMeta) {
-        ineligibleCandidates.push({
-          name: mf.fundName,
-          unrealizedLoss: loss,
-          assetClass: 'DEBT_MF',
-          taxTreatment: 'SLAB_RATE',
-          eligible: false,
-          reason: 'DEBT_MF_SLAB_RATE_SEPARATE_BUCKET',
-        });
-      } else {
-        potentialLoss = addMoney(potentialLoss, loss);
+    const loss = Math.abs(pnl);
+    const nameLower = (mf.fundName || '').toLowerCase();
+    const holdingPeriodStatus: TaxHarvestingCandidate['holdingPeriodStatus'] =
+      typeof mf.holdingDays === 'number'
+        ? mf.holdingDays >= 365
+          ? 'LONG_TERM'
+          : 'SHORT_TERM'
+        : typeof mf.isLongTerm === 'boolean'
+          ? mf.isLongTerm
+            ? 'LONG_TERM'
+            : 'SHORT_TERM'
+          : 'UNVERIFIED';
+
+    const isDebtByMeta =
+      mf.fundCategory === 'DEBT' ||
+      mf.taxTreatment === 'SLAB_RATE' ||
+      mf.taxTreatment === 'SPECIFIED_50AA' ||
+      /\b(?:debt|liquid|overnight|gilt|money\s*market|corporate\s*bond|ultra\s*short|dynamic\s*bond|banking\s*&\s*psu)\b/i.test(
+        nameLower
+      );
+
+    if (isDebtByMeta) {
+      ineligibleCandidates.push({
+        name: mf.fundName,
+        unrealizedLoss: loss,
+        assetClass: 'DEBT_MF',
+        taxTreatment: 'SLAB_RATE',
+        holdingPeriodStatus,
+        eligible: false,
+        reason: 'DEBT_MF_SLAB_RATE_SEPARATE_BUCKET',
+      });
+      continue;
+    }
+
+    const isHybridByMeta =
+      mf.fundCategory === 'HYBRID' ||
+      mf.taxTreatment === 'HYBRID_EQUITY' ||
+      mf.taxTreatment === 'HYBRID_DEBT' ||
+      /\b(?:hybrid|balanced\s*advantage|aggressive\s*hybrid|conservative\s*hybrid|equity\s*savings|multi\s*asset|arbitrage)\b/i.test(
+        nameLower
+      );
+
+    if (isHybridByMeta) {
+      const hasEquityPct = typeof mf.equityAllocationPct === 'number' && !Number.isNaN(mf.equityAllocationPct);
+      if (mf.taxTreatment === 'HYBRID_EQUITY' || (hasEquityPct && mf.equityAllocationPct! >= 65)) {
+        unrealizedHarvestingLoss = addMoney(unrealizedHarvestingLoss, loss);
         harvestingCandidates.push({
           name: mf.fundName,
           unrealizedLoss: loss,
-          assetClass: 'EQUITY_MF',
+          assetClass: 'HYBRID_MF',
           taxTreatment: 'EQUITY_112A',
+          holdingPeriodStatus,
           eligible: true,
         });
+      } else if (mf.taxTreatment === 'HYBRID_DEBT' || (hasEquityPct && mf.equityAllocationPct! < 65)) {
+        ineligibleCandidates.push({
+          name: mf.fundName,
+          unrealizedLoss: loss,
+          assetClass: 'HYBRID_MF',
+          taxTreatment: 'SLAB_RATE',
+          holdingPeriodStatus,
+          eligible: false,
+          reason: 'HYBRID_NON_EQUITY_ALLOCATION_UNDER_65_PCT',
+        });
+      } else {
+        const rev: TaxHarvestingCandidate = {
+          name: mf.fundName,
+          unrealizedLoss: loss,
+          assetClass: 'HYBRID_MF',
+          taxTreatment: 'REVIEW_REQUIRED',
+          holdingPeriodStatus,
+          eligible: false,
+          requiresReview: true,
+          reason: 'HYBRID_EQUITY_ALLOCATION_UNVERIFIED_REVIEW_REQUIRED',
+        };
+        ineligibleCandidates.push(rev);
+        reviewRequiredCandidates.push(rev);
       }
+      continue;
     }
+
+    const isVerifiedEquity =
+      mf.fundCategory === 'EQUITY' ||
+      mf.taxTreatment === 'EQUITY_112A' ||
+      /\b(?:equity|nifty|sensex|elss|flexi\s*cap|multi\s*cap|large\s*cap|mid\s*cap|small\s*cap|focused\s*fund|index\s*fund|sectoral|thematic)\b/i.test(
+        nameLower
+      );
+
+    if (isVerifiedEquity && mf.fundCategory !== 'UNKNOWN' && mf.taxTreatment !== 'REVIEW_REQUIRED') {
+      unrealizedHarvestingLoss = addMoney(unrealizedHarvestingLoss, loss);
+      harvestingCandidates.push({
+        name: mf.fundName,
+        unrealizedLoss: loss,
+        assetClass: 'EQUITY_MF',
+        taxTreatment: 'EQUITY_112A',
+        holdingPeriodStatus,
+        eligible: true,
+      });
+      continue;
+    }
+
+    // Never assume an unclassified / unknown Mutual Fund qualifies for Equity harvesting!
+    const unknownRev: TaxHarvestingCandidate = {
+      name: mf.fundName,
+      unrealizedLoss: loss,
+      assetClass: 'UNKNOWN_MF',
+      taxTreatment: 'REVIEW_REQUIRED',
+      holdingPeriodStatus,
+      eligible: false,
+      requiresReview: true,
+      reason: 'UNKNOWN_FUND_CLASSIFICATION_REVIEW_REQUIRED',
+    };
+    ineligibleCandidates.push(unknownRev);
+    reviewRequiredCandidates.push(unknownRev);
   }
 
   for (const c of options?.crypto || []) {
@@ -317,10 +523,27 @@ export function calculateTaxHarvesting(
     ltcgExemptionRemaining,
     ltcgTaxable,
     stcgRealized,
+    nonEquityRealizedGain,
+    cryptoVdaGain,
     estimatedTaxPayable,
-    taxLossHarvestingPotential: potentialLoss,
+    taxBreakdown: {
+      equityLtcgTax,
+      equityStcgTax,
+      nonEquityTax,
+      cryptoVdaTax,
+      baseTaxPayable,
+      surchargeAmount,
+      healthAndEducationCess,
+      totalTaxWithCess,
+    },
+    taxLossHarvestingPotential: unrealizedHarvestingLoss,
+    unrealizedHarvestingLoss,
+    realizedLegallyUsableLoss,
+    lossClassificationNote:
+      'Unrealized harvesting losses require an executed sale before March 31 to become legally usable tax losses; Crypto VDA losses cannot set off any gains.',
     harvestingCandidates,
     ineligibleCandidates,
+    reviewRequiredCandidates,
   };
 }
 

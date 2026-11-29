@@ -234,4 +234,80 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(mobileNw.totalAssets).toBe(Number(webNw.total_assets));
     expect(mobileNw.netWorth).toBe(Number(webNw.net_worth));
   });
+
+  it("marks unknown and unverified hybrid Mutual Funds as REVIEW_REQUIRED instead of assuming Equity, and separates realized tax buckets + cess", () => {
+    const res = calculateTaxHarvesting(
+      [],
+      [
+        {
+          id: "mf-unknown",
+          fundName: "Mystery Growth Regular Direct",
+          amfiCode: "999001",
+          investedValue: 30000,
+          currentValue: 25000,
+          pnl: -5000,
+          xirr: -16,
+          nav: 100,
+          folioNumber: "U1",
+        },
+        {
+          id: "mf-hybrid-unverified",
+          fundName: "Balanced Advantage Hybrid Plan",
+          amfiCode: "999002",
+          investedValue: 40000,
+          currentValue: 36000,
+          pnl: -4000,
+          xirr: -10,
+          nav: 90,
+          folioNumber: "H1",
+          fundCategory: "HYBRID",
+        },
+        {
+          id: "mf-hybrid-equity",
+          fundName: "Aggressive Hybrid Verified 70%",
+          amfiCode: "999003",
+          investedValue: 50000,
+          currentValue: 47000,
+          pnl: -3000,
+          xirr: -6,
+          nav: 94,
+          folioNumber: "H2",
+          fundCategory: "HYBRID",
+          equityAllocationPct: 70,
+        },
+        {
+          id: "mf-hybrid-debt",
+          fundName: "Conservative Hybrid Verified 25%",
+          amfiCode: "999004",
+          investedValue: 60000,
+          currentValue: 58000,
+          pnl: -2000,
+          xirr: -3,
+          nav: 96,
+          folioNumber: "H3",
+          fundCategory: "HYBRID",
+          equityAllocationPct: 25,
+        },
+      ],
+      {
+        equityLtcgRealized: 135000, // 10,000 taxable @ 12.5% = 1,250
+        equityStcgRealized: 5000,   // @ 20% = 1,000
+        nonEquityRealizedGain: 10000, // @ 30% slab = 3,000
+        cryptoVdaGain: 10000,         // @ 30% flat = 3,000
+        realizedCapitalLossUsable: 4500,
+      },
+      { includeCess: true }
+    );
+
+    expect(res.harvestingCandidates).toHaveLength(1);
+    expect(res.harvestingCandidates[0].name).toBe("Aggressive Hybrid Verified 70%");
+    expect(res.taxLossHarvestingPotential).toBe(3000);
+    expect(res.unrealizedHarvestingLoss).toBe(3000);
+    expect(res.realizedLegallyUsableLoss).toBe(4500);
+    expect(res.reviewRequiredCandidates).toHaveLength(2);
+    expect(res.reviewRequiredCandidates?.every((c) => c.taxTreatment === "REVIEW_REQUIRED" && c.eligible === false)).toBe(true);
+    expect(res.taxBreakdown?.baseTaxPayable).toBe(8250); // 1250 + 1000 + 3000 + 3000
+    expect(res.taxBreakdown?.healthAndEducationCess).toBe(330); // 4% of 8250
+    expect(res.estimatedTaxPayable).toBe(8580);
+  });
 });

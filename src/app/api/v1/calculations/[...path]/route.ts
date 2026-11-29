@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypto";
 import { getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import {
@@ -103,6 +103,7 @@ export async function GET(
   }
 
   const internalKey = getInternalServiceKey();
+  const delegationToken = createServiceDelegationToken(userId, internalKey);
   const adminKey = isDeveloperOrAdmin(req, userId) ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl(req.nextUrl.origin);
@@ -116,6 +117,7 @@ export async function GET(
         "X-Request-Id": requestId,
         "X-User-Id": userId,
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         ...(adminKey ? { "X-Admin-Key": adminKey } : {}),
       },
     });
@@ -209,6 +211,7 @@ export async function POST(
     body.user_id = userId;
 
     const internalKey = getInternalServiceKey();
+    const delegationToken = createServiceDelegationToken(userId, internalKey);
 
     // Fast 2500ms timeout for Python service so UI never hangs
     const controller = new AbortController();
@@ -223,6 +226,7 @@ export async function POST(
         "X-Request-Id": requestId,
         "X-User-Id": userId,
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
       },
       body: JSON.stringify(body),
     });

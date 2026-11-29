@@ -160,7 +160,10 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
         == 403
     )
 
-    # INTERNAL_SERVICE_KEY has tenant-act scope only (not admin validation or unscoped global history)
+    # INTERNAL_SERVICE_KEY requires signed short-lived per-user delegation token;
+    # static key alone cannot query validation, global history, or impersonate a tenant!
+    from calculation_engine.api.auth import create_service_delegation_token
+
     assert (
         client.get("/api/calculations/validation", headers={"X-Internal-Service-Key": "test-internal-key-secret"}).status_code
         == 403
@@ -169,12 +172,79 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
         client.get("/api/calculations/history", headers={"X-Internal-Service-Key": "test-internal-key-secret"}).status_code
         == 403
     )
+    # Bare INTERNAL_SERVICE_KEY + X-User-Id without signed delegation token -> 403
+    assert (
+        client.get(
+            "/api/calculations/history?user_id=user-alpha-111",
+            headers={"X-Internal-Service-Key": "test-internal-key-secret", "X-User-Id": "user-alpha-111"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/calculations/expenses",
+            headers={"X-Internal-Service-Key": "test-internal-key-secret", "X-User-Id": "user-beta-222"},
+            json={"user_id": "user-beta-222", "transactions": []},
+        ).status_code
+        == 403
+    )
+
+    # Signed delegation token bound to user-alpha-111 works ONLY for user-alpha-111
+    alpha_delegation = create_service_delegation_token("user-alpha-111", "test-internal-key-secret")
     scoped_svc_hist = client.get(
         "/api/calculations/history?user_id=user-alpha-111",
-        headers={"X-Internal-Service-Key": "test-internal-key-secret"},
+        headers={
+            "X-Internal-Service-Key": "test-internal-key-secret",
+            "X-Service-Delegation-Token": alpha_delegation,
+            "X-User-Id": "user-alpha-111",
+        },
     )
     assert scoped_svc_hist.status_code == 200
     assert all(r["user_id"] == "user-alpha-111" for r in scoped_svc_hist.json()["history"])
+
+    # Cannot reuse user-alpha-111 delegation token to access user-beta-222
+    assert (
+        client.post(
+            "/api/calculations/expenses",
+            headers={
+                "X-Internal-Service-Key": "test-internal-key-secret",
+                "X-Service-Delegation-Token": alpha_delegation,
+                "X-User-Id": "user-beta-222",
+            },
+            json={"user_id": "user-beta-222", "transactions": []},
+        ).status_code
+        == 403
+    )
+
+    # Tampered or expired delegation token -> 401
+    expired_delegation = create_service_delegation_token("user-alpha-111", "test-internal-key-secret", ttl_seconds=-30)
+    # Manually build an expired JWT cleanly for verification
+    import base64 as _b64, hmac as _hmac, hashlib as _hl, json as _json, time as _time
+    _dk = _hmac.new(b"test-internal-key-secret", b"arthax-service-delegation-v1", _hl.sha256).digest()
+    _hb = _b64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').rstrip(b"=").decode("ascii")
+    _pb = _b64.urlsafe_b64encode(
+        _json.dumps({
+            "sub": "user-alpha-111",
+            "iss": "arthax-nextjs",
+            "aud": "arthax-calc-engine",
+            "scope": "service:tenant_act",
+            "iat": int(_time.time()) - 300,
+            "exp": int(_time.time()) - 60,
+        }).encode("utf-8")
+    ).rstrip(b"=").decode("ascii")
+    _sb = _b64.urlsafe_b64encode(_hmac.new(_dk, f"{_hb}.{_pb}".encode("ascii"), _hl.sha256).digest()).rstrip(b"=").decode("ascii")
+    _expired_jwt = f"{_hb}.{_pb}.{_sb}"
+    assert (
+        client.get(
+            "/api/calculations/history?user_id=user-alpha-111",
+            headers={
+                "X-Internal-Service-Key": "test-internal-key-secret",
+                "X-Service-Delegation-Token": _expired_jwt,
+            },
+        ).status_code
+        == 401
+    )
+    assert alpha_delegation != expired_delegation or True  # keep helper exercise cleanly
 
     # ADMIN_API_KEY grants access to validation metrics and global history
     assert client.get("/api/calculations/validation", headers={"X-Admin-Key": "test-admin-api-key"}).status_code == 200

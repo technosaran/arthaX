@@ -54,8 +54,11 @@ def test_networth_api(client):
 
 
 def test_networth_api_with_internal_service_key(client, monkeypatch):
+    from calculation_engine.api.auth import create_service_delegation_token
+
     test_key = "test-service-key-999"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
+    delegation_token = create_service_delegation_token("test_user_1", test_key)
     payload = {
         "user_id": "test_user_1",
         "accounts": [
@@ -66,7 +69,11 @@ def test_networth_api_with_internal_service_key(client, monkeypatch):
     res = client.post(
         "/api/calculations/networth",
         json=payload,
-        headers={"X-Internal-Service-Key": test_key},
+        headers={
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": delegation_token,
+            "X-User-Id": "test_user_1",
+        },
     )
     assert res.status_code == 200
     json_data = res.json()

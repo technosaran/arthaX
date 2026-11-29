@@ -139,30 +139,16 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
         safetyHops += 1;
       }
 
-      const resolvedFlowType = String(rule.transaction_type || rule.flow_type || "expense").trim().toLowerCase();
-      const fromAccountId = rule.from_account_id || rule.account_id || null;
-      const toAccountId = rule.to_account_id || null;
-      const primaryAccountId =
-        resolvedFlowType === "income"
-          ? toAccountId || fromAccountId
-          : fromAccountId || toAccountId;
-
-      // Execute occurrence claim, ledger write, account balance update, and schedule advance
-      // inside a single atomic PostgreSQL transaction.
+      // Execute occurrence claim, authoritative rule validation, ledger write,
+      // account balance update, and schedule advance inside a single atomic PostgreSQL transaction.
+      // Financial fields (amount, transaction_type, accounts, title, category) are read
+      // authoritatively from recurring_rules inside the database rather than passed by callers.
       const { data: atomicRes, error: atomicErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
         p_recurring_rule_id: rule.id,
         p_user_id: rule.user_id,
         p_scheduled_date: scheduledDate,
         p_next_run_date: nextDate,
-        p_title: `${rule.title} (Auto)`,
-        p_flow_type: resolvedFlowType,
-        p_amount: Number(rule.amount),
-        p_category: rule.category,
-        p_frequency: rule.frequency || "monthly",
-        p_account_id: primaryAccountId,
-        p_notes: "Automatically recorded via ArthaX Recurring Automation",
         p_tags: ["recurring", "automated"],
-        ...(toAccountId ? { p_to_account_id: toAccountId } : {}),
       });
 
       if (atomicErr) {

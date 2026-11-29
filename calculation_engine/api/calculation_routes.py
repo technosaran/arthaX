@@ -337,14 +337,12 @@ def get_history(
         auth_method == "development_bypass" and not is_production_env()
     ):
         effective_user_id = x_user_id or user_id
-    elif auth_method == "internal_service" and has_scope(auth, ("service:tenant_act",)):
-        target_uid = x_user_id or user_id
-        if not target_uid:
-            raise HTTPException(
-                status_code=403,
-                detail="Forbidden: Internal service callers must specify a target user_id for calculation history.",
-            )
-        effective_user_id = target_uid
+    elif auth_method == "internal_service":
+        effective_user_id = resolve_authorized_user_id(
+            auth,
+            payload_user_id=user_id,
+            x_user_id=x_user_id,
+        )
     else:
         effective_user_id = resolve_authorized_user_id(auth, payload_user_id=user_id, x_user_id=x_user_id)
 
