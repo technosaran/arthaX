@@ -235,3 +235,36 @@ def test_invariant_missing_cost_basis_never_produces_definitive_tax():
     assert out["verifiedTaxReady"] is False
     assert out["realized"]["totalEstimatedTax"] == 0.0
     assert len(out["unmatchedSellLots"]) == 1
+
+
+@given(
+    from_bal=st.decimals(min_value=Decimal("0.00"), max_value=Decimal("1000000.00"), places=2),
+    to_bal=st.decimals(min_value=Decimal("0.00"), max_value=Decimal("1000000.00"), places=2),
+    transfer_amt=st.decimals(min_value=Decimal("0.01"), max_value=Decimal("50000.00"), places=2),
+)
+def test_property_internal_transfer_conserves_net_worth_and_cashflow(from_bal, to_bal, transfer_amt):
+    """Transferring between two asset accounts must strictly conserve total assets and leave genuine cashflow unchanged."""
+    from calculation_engine.modules.networth_engine import NetWorthEngine
+    from calculation_engine.modules.expense_engine import ExpenseEngine
+
+    nw = NetWorthEngine()
+    before = nw.calculate({
+        "accounts": [
+            {"name": "Bank A", "classification": "asset", "balance": str(from_bal)},
+            {"name": "Bank B", "classification": "asset", "balance": str(to_bal)},
+        ]
+    })
+    after = nw.calculate({
+        "accounts": [
+            {"name": "Bank A", "classification": "asset", "balance": str(from_bal - transfer_amt)},
+            {"name": "Bank B", "classification": "asset", "balance": str(to_bal + transfer_amt)},
+        ]
+    })
+    assert Decimal(before["net_worth"]) == Decimal(after["net_worth"])
+
+    exp = ExpenseEngine().calculate({
+        "expenses": [
+            {"amount": str(transfer_amt), "category": "Transfer", "transaction_type": "transfer_out", "date": "2026-11-15"}
+        ]
+    })
+    assert Decimal(exp["total_net_expense"]) == Decimal("0.00")

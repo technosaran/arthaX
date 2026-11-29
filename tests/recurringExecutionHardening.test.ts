@@ -196,4 +196,109 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
     expect(ledgerEntries.filter((e) => e.ruleId === "r-fail-then-retry")).toHaveLength(1);
     expect(ledgerEntries.filter((e) => e.ruleId === "r-deactivated")).toHaveLength(0);
   });
+
+  it("computes daily, weekly, biweekly, monthly, quarterly, half-yearly, yearly, month-end, and leap-year schedules accurately", async () => {
+    const { computeNextRunDate } = await import("@/utils/recurringJobs");
+
+    expect(computeNextRunDate("2026-11-29", "daily")).toBe("2026-11-30");
+    expect(computeNextRunDate("2026-11-29", "weekly")).toBe("2026-12-06");
+    expect(computeNextRunDate("2026-11-29", "biweekly")).toBe("2026-12-13");
+    expect(computeNextRunDate("2026-11-29", "fortnightly")).toBe("2026-12-13");
+    expect(computeNextRunDate("2026-11-15", "monthly")).toBe("2026-12-15");
+    expect(computeNextRunDate("2026-11-15", "quarterly")).toBe("2027-02-15");
+    expect(computeNextRunDate("2026-11-15", "half-yearly")).toBe("2027-05-15");
+    expect(computeNextRunDate("2026-11-15", "semi-annual")).toBe("2027-05-15");
+    expect(computeNextRunDate("2026-11-15", "yearly")).toBe("2027-11-15");
+
+    // Month-end & leap-year boundaries
+    expect(computeNextRunDate("2024-01-31", "monthly")).toBe("2024-02-29");
+    expect(computeNextRunDate("2025-01-31", "monthly")).toBe("2025-02-28");
+    expect(computeNextRunDate("2024-02-29", "yearly")).toBe("2025-02-28");
+    expect(computeNextRunDate("2026-03-31", "monthly")).toBe("2026-04-30");
+  });
+
+  it("enforces strict IST due-date boundaries (today/yesterday allowed, tomorrow/future rejected) and hardens SQL migration grants & overloads", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const migrationSql = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/20261130000005_strict_recurring_due_date_and_grants.sql"),
+      "utf-8"
+    );
+
+    // Must drop all historical vulnerable overloads and keep ONLY 4-arg signature without p_next_run_date
+    expect(migrationSql).toContain("DROP FUNCTION IF EXISTS public.fn_execute_recurring_rule_atomic(\n  uuid, text, date, date, text, text, numeric, text, text, uuid, text, text[], uuid\n);");
+    expect(migrationSql).toContain("DROP FUNCTION IF EXISTS public.fn_execute_recurring_rule_atomic(\n  uuid, text, date, date, text[]\n);");
+    expect(migrationSql).not.toMatch(/p_next_run_date\s+date/i);
+
+    // Must enforce strict due-date boundary (never v_ist_today + 1)
+    expect(migrationSql).toContain("IF v_effective_scheduled > v_ist_today THEN");
+    expect(migrationSql).not.toMatch(/v_effective_scheduled\s*>\s*\(?\s*v_ist_today\s*\+\s*1/i);
+
+    // Must lock accounts in deterministic UUID order, verify caller role / auth.uid(), and restrict grants
+    expect(migrationSql).toContain("IF v_caller_role <> 'service_role' AND (auth.uid() IS NULL OR auth.uid()::text <> p_user_id)");
+    expect(migrationSql).toContain("IF v_from_acc_id < v_to_acc_id THEN");
+    expect(migrationSql).toContain("REVOKE ALL ON FUNCTION public.fn_execute_recurring_rule_atomic(uuid, text, date, text[]) FROM PUBLIC;");
+    expect(migrationSql).toContain("REVOKE ALL ON FUNCTION public.fn_execute_recurring_rule_atomic(uuid, text, date, text[]) FROM anon;");
+    expect(migrationSql).toContain("GRANT EXECUTE ON FUNCTION public.fn_execute_recurring_rule_atomic(uuid, text, date, text[]) TO authenticated, service_role;");
+
+    // Verify runRecurringJobs passes ONLY today/yesterday rules and releases lock if RPC returns RULE_NOT_YET_DUE
+    const { getLocalDateString } = await import("@/utils/monthUtils");
+    const istToday = getLocalDateString(new Date(), "Asia/Kolkata");
+    const dt = new Date(`${istToday}T00:00:00Z`);
+    const yesterday = new Date(dt.getTime() - 86400000).toISOString().slice(0, 10);
+    const tomorrow = new Date(dt.getTime() + 86400000).toISOString().slice(0, 10);
+    const nextWeek = new Date(dt.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+
+    const releaseMock = vi.fn().mockResolvedValue(undefined);
+    const rpcMock = vi.fn().mockImplementation(async (_fn: string, params: { p_scheduled_date: string }) => {
+      if (params.p_scheduled_date > istToday) {
+        return { data: { executed: false, already_executed: false, reason: "RULE_NOT_YET_DUE" }, error: null };
+      }
+      return { data: { executed: true, already_executed: false }, error: null };
+    });
+
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        from: vi.fn().mockImplementation((table: string) => {
+          if (table === "recurring_rules") {
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  lte: vi.fn().mockResolvedValue({
+                    data: [
+                      { id: "r-today", user_id: "u1", title: "Today", transaction_type: "expense", amount: 100, category: "Food", frequency: "daily", next_run_date: istToday, is_active: true },
+                      { id: "r-yesterday", user_id: "u1", title: "Catchup", transaction_type: "expense", amount: 200, category: "Food", frequency: "daily", next_run_date: yesterday, is_active: true },
+                      { id: "r-tomorrow", user_id: "u1", title: "Tomorrow", transaction_type: "expense", amount: 300, category: "Food", frequency: "daily", next_run_date: tomorrow, is_active: true },
+                      { id: "r-future", user_id: "u1", title: "Future", transaction_type: "expense", amount: 400, category: "Food", frequency: "daily", next_run_date: nextWeek, is_active: true },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }
+          return { insert: vi.fn().mockResolvedValue({ error: null }) };
+        }),
+        rpc: rpcMock,
+      },
+    }));
+
+    vi.doMock("@/utils/rateLimit", () => ({
+      checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+      releaseIdempotency: releaseMock,
+    }));
+    vi.doMock("@/lib/backend/cacheInvalidation", () => ({
+      invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { runRecurringJobs } = await import("@/utils/recurringJobs");
+    const res = await runRecurringJobs();
+
+    expect(res.processed).toBe(2); // today + yesterday ONLY
+    expect(res.errors).toHaveLength(2); // tomorrow + future rejected
+    expect(releaseMock).toHaveBeenCalledWith(`recurring_rule_exec:r-tomorrow:${tomorrow}`);
+    expect(releaseMock).toHaveBeenCalledWith(`recurring_rule_exec:r-future:${nextWeek}`);
+    expect(releaseMock).not.toHaveBeenCalledWith(`recurring_rule_exec:r-today:${istToday}`);
+    expect(releaseMock).not.toHaveBeenCalledWith(`recurring_rule_exec:r-yesterday:${yesterday}`);
+  });
 });

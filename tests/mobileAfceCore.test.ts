@@ -380,4 +380,146 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.potentialUnverifiedHoldingLoss).toBe(1500);
     expect(res.reviewRequiredCandidates).toHaveLength(2);
   });
+
+  it("enforces date-aware Indian ITA holding rules (Section 50AA, Finance Act 2024, unlisted equity, Gold ETF, balanced hybrid, Intl MF) and rejects unverified/user-declared/stale metadata", () => {
+    const res = calculateTaxHarvesting(
+      [
+        {
+          id: "s-unlisted",
+          symbol: "UNLISTED_CO",
+          name: "Unlisted Co",
+          assetClass: "UNLISTED_EQUITY",
+          quantity: 10,
+          avgPrice: 1000,
+          ltp: 800,
+          currentValue: 8000,
+          totalPnl: -2000,
+          pnlPercentage: -20,
+          dayChangePercentage: 0,
+          holdingDays: 500, // < 730 days => STCL slab rate (not 12m equity!)
+        },
+      ],
+      [
+        {
+          id: "mf-user-declared",
+          fundName: "User Claimed Equity Fund",
+          amfiCode: "120001",
+          investedValue: 20000,
+          currentValue: 17000,
+          pnl: -3000,
+          xirr: -15,
+          nav: 85,
+          folioNumber: "U1",
+          fundCategory: "EQUITY",
+          classificationSource: "USER_DECLARED",
+          classificationDate: "2026-11-29",
+          holdingDays: 450,
+        },
+        {
+          id: "mf-stale",
+          fundName: "Stale AMFI Equity Fund",
+          amfiCode: "120002",
+          investedValue: 20000,
+          currentValue: 18000,
+          pnl: -2000,
+          xirr: -10,
+          nav: 90,
+          folioNumber: "U2",
+          fundCategory: "EQUITY",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2024-01-01",
+          holdingDays: 450,
+        },
+        {
+          id: "mf-placeholder-ref",
+          fundName: "Bad Ref Fund",
+          amfiCode: "UNKNOWN",
+          investedValue: 10000,
+          currentValue: 9000,
+          pnl: -1000,
+          xirr: -10,
+          nav: 90,
+          folioNumber: "U3",
+          fundCategory: "EQUITY",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          holdingDays: 450,
+        },
+        {
+          id: "mf-debt-50aa",
+          fundName: "Verified Debt Post-50AA",
+          amfiCode: "119091",
+          investedValue: 50000,
+          currentValue: 48000,
+          pnl: -2000,
+          xirr: -4,
+          nav: 96,
+          folioNumber: "D1",
+          fundCategory: "DEBT",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2023-06-01",
+          holdingDays: 1200,
+        },
+        {
+          id: "mf-debt-grandfathered",
+          fundName: "Verified Debt Pre-50AA",
+          amfiCode: "119092",
+          investedValue: 50000,
+          currentValue: 47000,
+          pnl: -3000,
+          xirr: -6,
+          nav: 94,
+          folioNumber: "D2",
+          fundCategory: "DEBT",
+          classificationSource: "RTA_VERIFIED",
+          sourceReference: "CAMS-RTA-9981",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2022-01-15",
+          holdingDays: 1600,
+        },
+        {
+          id: "mf-intl-post25",
+          fundName: "Verified US Nasdaq FoF",
+          amfiCode: "145001",
+          investedValue: 30000,
+          currentValue: 26000,
+          pnl: -4000,
+          xirr: -13.3,
+          nav: 86,
+          folioNumber: "I1",
+          fundCategory: "INTL_MF",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2024-01-01", // > 24m as of 2026-11-29 (>= 2025-04-01 amendment)
+        },
+      ],
+      {
+        realizedTrades: [
+          // Pre-FA24 Equity LTCG (10% above 1L or 12.5% mixed): let's test pre-FA24 STCG 15% + non-equity 24m
+          { assetClass: "EQUITY_MF", gain: 10000, acquisitionDate: "2023-01-01", saleDate: "2024-06-01", holdingDays: 517 }, // pre-FA24 112A (within 1.25L exempt)
+          { assetClass: "EQUITY_MF", gain: 10000, acquisitionDate: "2024-01-01", saleDate: "2024-06-01", holdingDays: 152 }, // pre-FA24 111A @ 15% = 1500
+          { assetClass: "GOLD_ETF", gain: 20000, acquisitionDate: "2024-01-01", saleDate: "2025-06-01", holdingDays: 517 }, // post-2025-04-01 Gold ETF 12m LTCG @ 12.5% = 2500
+          { assetClass: "DEBT_MF", gain: 10000, acquisitionDate: "2023-05-01", saleDate: "2026-06-01", holdingDays: 1127 }, // 50AA deemed STCG @ 30% = 3000
+          { assetClass: "UNKNOWN", gain: 5000 },
+        ],
+      },
+      { referenceDate: "2026-11-29" }
+    );
+
+    expect(res.confirmedHarvestingCandidates).toHaveLength(0);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "User Claimed Equity Fund" && c.taxTreatmentStatus === "USER_DECLARED_UNVERIFIED")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "Stale AMFI Equity Fund" && c.metadataStatus === "STALE")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "Bad Ref Fund" && c.metadataStatus === "UNVERIFIED")).toBe(true);
+    expect(res.ineligibleCandidates?.find((c) => c.name === "Verified Debt Post-50AA")?.holdingPeriodStatus).toBe("DEEMED_SHORT_TERM_50AA");
+    expect(res.ineligibleCandidates?.find((c) => c.name === "Verified Debt Pre-50AA")?.taxTreatment).toBe("NON_EQUITY_LTCG_12_5");
+    expect(res.ineligibleCandidates?.find((c) => c.name === "Verified US Nasdaq FoF")?.taxTreatment).toBe("NON_EQUITY_LTCG_12_5");
+    expect(res.ineligibleCandidates?.find((c) => c.name === "UNLISTED_CO")?.taxTreatment).toBe("SLAB_RATE");
+
+    expect(res.reviewRequiredRealizedTrades).toHaveLength(1);
+    expect(res.taxBreakdown?.equityStcgTax).toBe(1500);
+    expect(res.taxBreakdown?.nonEquityLtcgTax).toBe(2500);
+    expect(res.taxBreakdown?.nonEquityTax).toBe(3000);
+    expect(res.estimatedTaxPayable).toBe(7000);
+  });
 });

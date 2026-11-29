@@ -1,8 +1,10 @@
 """
 Financial Calculation Engine - Durable Audit Logger & History Store
 Maintains a versioned, append-only calculation audit trail backed by PostgreSQL
-with idempotent synchronous retries, durable local JSONL spool recovery on DB
-outage/serverless termination, and strict separation of persistent vs in-memory metrics.
+as the primary durable store, Upstash Redis DLQ as a serverless-durable fallback,
+and a best-effort ephemeral local JSONL spool (explicitly flagged as non-durable
+across serverless container termination), with strict separation of persistent vs
+in-memory metrics.
 """
 
 from datetime import datetime, timezone
@@ -22,6 +24,7 @@ _REDIS_DLQ_KEY = "arthax:calc_audit_dlq"
 
 # Thread-safe in-memory ring buffer for recent calculations (last 2000 events)
 _AUDIT_LOCK = threading.Lock()
+_FLUSH_LOCK = threading.Lock()
 _MAX_AUDIT_HISTORY = 2000
 _CALCULATION_HISTORY: deque = deque(maxlen=_MAX_AUDIT_HISTORY)
 
@@ -260,48 +263,52 @@ def _post_rows_with_retry(url: str, key: str, rows: List[Dict[str, Any]]) -> Tup
 def flush_pending_audit_logs() -> Dict[str, int]:
     """
     Drains any previously spooled or Redis-DLQ audit records that failed earlier DB writes.
+    Serialized via _FLUSH_LOCK so concurrent callers cannot double-trim the Redis DLQ.
     Returns counts of flushed and remaining records.
     """
-    creds = _get_supabase_audit_creds()
-    with _AUDIT_LOCK:
-        spool_pending = _read_spool_records()
-    redis_pending = _read_redis_dlq()
+    with _FLUSH_LOCK:
+        creds = _get_supabase_audit_creds()
+        with _AUDIT_LOCK:
+            spool_pending = _read_spool_records()
+        redis_pending = _read_redis_dlq()
 
-    # Merge unique pending records by calculation_id preserving insertion order
-    merged_pending: List[Dict[str, Any]] = []
-    seen_ids = set()
-    for rec in redis_pending + spool_pending:
-        cid = rec.get("calculation_id")
-        if cid not in seen_ids:
-            seen_ids.add(cid)
-            merged_pending.append(rec)
+        # Merge unique pending records by calculation_id preserving insertion order
+        merged_pending: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for rec in redis_pending + spool_pending:
+            cid = rec.get("calculation_id")
+            if cid not in seen_ids:
+                seen_ids.add(cid)
+                merged_pending.append(rec)
 
-    if not merged_pending:
-        return {"flushed": 0, "remaining": 0}
-    if not creds:
-        return {"flushed": 0, "remaining": len(merged_pending)}
-
-    url, key = creds
-    ok, retries = _post_rows_with_retry(url, key, merged_pending)
-    with _AUDIT_LOCK:
-        _METRICS["retry_attempts"] += retries
-        if ok:
-            flushed_ids = {r.get("calculation_id") for r in merged_pending}
-            current_spool = _read_spool_records()
-            remaining_spool = [r for r in current_spool if r.get("calculation_id") not in flushed_ids]
-            _write_spool_records(remaining_spool)
-            _clear_redis_dlq(len(redis_pending))
-            _METRICS["persisted_to_postgres"] += len(merged_pending)
-            _METRICS["last_persistence_error"] = None
-            return {"flushed": len(merged_pending), "remaining": len(remaining_spool)}
-        else:
-            _METRICS["persistence_failures"] += 1
-            _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_FLUSH_FAILED"
-            _AUDIT_LOG.critical(
-                "Audit log flush to PostgreSQL failed (%d pending records retained in durable fallback).",
-                len(merged_pending),
-            )
+        if not merged_pending:
+            return {"flushed": 0, "remaining": 0}
+        if not creds:
             return {"flushed": 0, "remaining": len(merged_pending)}
+
+        url, key = creds
+        ok, retries = _post_rows_with_retry(url, key, merged_pending)
+        with _AUDIT_LOCK:
+            _METRICS["retry_attempts"] += retries
+            if ok:
+                flushed_ids = {r.get("calculation_id") for r in merged_pending}
+                current_spool = _read_spool_records()
+                remaining_spool = [r for r in current_spool if r.get("calculation_id") not in flushed_ids]
+                _write_spool_records(remaining_spool)
+                _clear_redis_dlq(len(redis_pending))
+                _METRICS["persisted_to_postgres"] += len(merged_pending)
+                _METRICS["last_persistence_error"] = None
+                return {"flushed": len(merged_pending), "remaining": len(remaining_spool)}
+            else:
+                _METRICS["persistence_failures"] += 1
+                _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_FLUSH_FAILED"
+                _AUDIT_LOG.critical(
+                    "Audit log flush to PostgreSQL failed (%d pending records; redis_dlq_count=%d, ephemeral_spool_count=%d).",
+                    len(merged_pending),
+                    len(redis_pending),
+                    len(spool_pending),
+                )
+                return {"flushed": 0, "remaining": len(merged_pending)}
 
 
 def _persist_audit_durable(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -385,8 +392,9 @@ def record_calculation_audit(
     result_summary: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    Appends an immutable audit record to durable PostgreSQL storage (synchronously
-    with retries + local spool fallback) and the local ring buffer.
+    Appends an immutable audit record to PostgreSQL (synchronously with retries),
+    falling back to Upstash Redis DLQ (serverless-durable) and best-effort ephemeral
+    local spool when primary storage is unreachable, plus the local ring buffer.
     """
     record = {
         "calculation_id": calculation_id,
@@ -618,6 +626,26 @@ def get_validation_metrics() -> Dict[str, Any]:
     durable_fallback_configured = bool(creds or redis_creds)
     ephemeral_only_loss_risk = bool(persistent is None and spool_count > 0 and redis_dlq_count == 0)
 
+    operational_alerts: List[Dict[str, str]] = []
+    if ephemeral_only_loss_risk:
+        operational_alerts.append({
+            "code": "EPHEMERAL_ONLY_LOSS_RISK",
+            "severity": "CRITICAL",
+            "message": (
+                f"{spool_count} audit record(s) exist only in ephemeral local filesystem spool; "
+                "both PostgreSQL and Redis DLQ are unavailable and records may be lost on serverless termination."
+            ),
+        })
+    elif persistence_degraded:
+        operational_alerts.append({
+            "code": "AUDIT_PERSISTENCE_DEGRADED",
+            "severity": "WARNING" if redis_dlq_count > 0 else "CRITICAL",
+            "message": (
+                f"Audit persistence degraded (degraded_mode={degraded_mode}, "
+                f"redis_dlq={redis_dlq_count}, ephemeral_spool={spool_count}, last_error={last_err})."
+            ),
+        })
+
     return {
         "total_calculations_executed": primary["total_calculations_executed"],
         "successful_calculations": primary["successful_calculations"],
@@ -635,6 +663,7 @@ def get_validation_metrics() -> Dict[str, Any]:
         "persistence_degraded": persistence_degraded,
         "durable_fallback_configured": durable_fallback_configured,
         "ephemeral_only_loss_risk": ephemeral_only_loss_risk,
+        "operational_alerts": operational_alerts,
         "is_complete_history": is_complete_history,
         "last_persistence_error": last_err,
         "persistent_metrics": persistent or {"available": False, "source": "postgresql", "is_complete_history": False},

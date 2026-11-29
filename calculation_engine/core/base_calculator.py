@@ -4,11 +4,14 @@ Abstract base class providing timing, deterministic execution, and audit trail h
 """
 
 from abc import ABC, abstractmethod
+import logging
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 from pydantic import BaseModel
+
+_CALC_LOG = logging.getLogger("arthax.calculator")
 
 
 class CalculationMetadata(BaseModel):
@@ -19,6 +22,7 @@ class CalculationMetadata(BaseModel):
     timestamp: str
     status: str
     user_id: Optional[str] = None
+    audit_durability: Optional[Dict[str, Any]] = None
 
 
 class BaseCalculator(ABC):
@@ -38,6 +42,7 @@ class BaseCalculator(ABC):
         status = "SUCCESS"
         error_msg = None
 
+        audit_durability: Optional[Dict[str, Any]] = None
         try:
             result = self.calculate(inputs, context=context)
         except Exception as e:
@@ -46,18 +51,39 @@ class BaseCalculator(ABC):
             raise e
         finally:
             elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 3)
-            # Record audit event
-            from ..audit.calculation_logger import record_calculation_audit
-            record_calculation_audit(
-                calculation_id=calc_id,
-                calculation_type=self.CALCULATION_TYPE,
-                user_id=user_id or "anonymous",
-                version=self.ENGINE_VERSION,
-                execution_time_ms=elapsed_ms,
-                status=status,
-                error=error_msg,
-                result_summary=self.summarize_result(result) if status == "SUCCESS" else None,
-            )
+            # Record audit event without ever masking the underlying financial calculation exception
+            try:
+                from ..audit.calculation_logger import record_calculation_audit
+                audit_rec = record_calculation_audit(
+                    calculation_id=calc_id,
+                    calculation_type=self.CALCULATION_TYPE,
+                    user_id=user_id or "anonymous",
+                    version=self.ENGINE_VERSION,
+                    execution_time_ms=elapsed_ms,
+                    status=status,
+                    error=error_msg,
+                    result_summary=self.summarize_result(result) if status == "SUCCESS" else None,
+                )
+                audit_durability = {
+                    "persisted": bool(audit_rec.get("persisted")),
+                    "durably_preserved": bool(audit_rec.get("durably_preserved")),
+                    "serverless_durable": bool(audit_rec.get("serverless_durable")),
+                    "persistence_tier": audit_rec.get("persistence_tier"),
+                }
+            except Exception as audit_exc:
+                _CALC_LOG.critical(
+                    "Calculation audit hook failed for calculation_id=%s type=%s: %s",
+                    calc_id,
+                    self.CALCULATION_TYPE,
+                    audit_exc,
+                )
+                audit_durability = {
+                    "persisted": False,
+                    "durably_preserved": False,
+                    "serverless_durable": False,
+                    "persistence_tier": "audit_hook_failed",
+                    "error": str(audit_exc),
+                }
 
         metadata = CalculationMetadata(
             calculation_id=calc_id,
@@ -67,6 +93,7 @@ class BaseCalculator(ABC):
             timestamp=datetime.now(timezone.utc).isoformat(),
             status=status,
             user_id=user_id,
+            audit_durability=audit_durability,
         )
 
         return {

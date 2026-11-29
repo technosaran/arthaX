@@ -338,3 +338,74 @@ def test_unmatched_sell_excluded_from_definitive_tax_and_invalid_ay_rejected():
     assert data["unmatchedSellLots"][0]["symbol"] == "ORPHAN"
     assert data["estimatedUnmatchedSummary"]["includedInDefinitiveTax"] is False
     assert data["estimatedUnmatchedSummary"]["totalProceeds"] == 10000.00
+
+
+def test_date_aware_indian_mf_and_unverified_holding_classification():
+    engine = TaxEngine()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+
+    res = engine.execute({
+        "assessment_year": "2026-2027",
+        "tax_slab_rate": 0.30,
+        "realized_trades": [
+            # Grandfathered pre-50AA debt MF sold post-FA24 (>= 24m) => 12.5% non-equity LTCG
+            {
+                "symbol": "PRE_50AA_DEBT",
+                "asset_class": "debt_mf",
+                "buy_date": "2022-01-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 100000,
+                "sell_amount": 120000,
+            },
+            # Post-50AA debt MF => deemed STCG at 30% slab rate
+            {
+                "symbol": "POST_50AA_DEBT",
+                "asset_class": "debt_mf",
+                "buy_date": "2023-05-01",
+                "sell_date": "2026-06-01",
+                "buy_amount": 100000,
+                "sell_amount": 110000,
+            },
+            # Unverified generic mutual_fund => REVIEW_REQUIRED, not assumed equity
+            {
+                "symbol": "MYSTERY_MF",
+                "asset_class": "mutual_fund",
+                "buy_date": "2023-01-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 50000,
+                "sell_amount": 80000,
+            },
+        ],
+        "unrealized_holdings": [
+            # Stock missing buy_date => potentialUnverifiedHoldingCandidates, NOT confirmed
+            {
+                "id": "u1",
+                "symbol": "MISSING_DATE",
+                "asset_class": "equity",
+                "invested_amount": 50000.0,
+                "current_value": 40000.0,
+            },
+            # User-declared MF => reviewRequiredCandidates, NOT confirmed
+            {
+                "id": "u2",
+                "symbol": "USER_DECLARED_MF",
+                "asset_class": "equity_mf",
+                "classification_source": "USER_DECLARED",
+                "classification_date": today_iso,
+                "buy_date": "2023-01-01",
+                "invested_amount": 50000.0,
+                "current_value": 42000.0,
+            },
+        ],
+    })
+    data = res["data"]
+    assert data["realized"]["nonEquityLtcgGain"] == 20000.00
+    assert data["realized"]["nonEquityLtcgTax"] == 2500.00
+    assert data["realized"]["debtGain"] == 10000.00
+    assert data["realized"]["debtTax"] == 3000.00
+    assert data["realized"]["equityLtcgGain"] == 0.00
+    assert len(data["reviewRequiredRealizedTrades"]) == 1
+    assert data["totalHarvestableLoss"] == 0.00
+    assert data["potentialUnverifiedHoldingLoss"] == 10000.00
+    assert len(data["potentialUnverifiedHoldingCandidates"]) == 1
+    assert len(data["reviewRequiredCandidates"]) == 2

@@ -261,3 +261,33 @@ def test_postgres_and_redis_failure_never_reports_durably_preserved(tmp_path, mo
     assert metrics["degraded_mode"] is True
     assert metrics["is_complete_history"] is False
     assert metrics["last_persistence_error"] == "POSTGRES_WRITE_AND_REDIS_DLQ_FAILED"
+    assert any(a["code"] == "EPHEMERAL_ONLY_LOSS_RISK" and a["severity"] == "CRITICAL" for a in metrics["operational_alerts"])
+
+
+def test_audit_hook_failure_never_hides_financial_calculation_exception(monkeypatch):
+    from calculation_engine.audit import calculation_logger as cl
+
+    def broken_audit(*args, **kwargs):
+        raise RuntimeError("Unexpected audit sink failure")
+
+    monkeypatch.setattr(cl, "record_calculation_audit", broken_audit)
+
+    class _CalcFail(BaseCalculator):
+        CALCULATION_TYPE = "TAX"
+
+        def calculate(self, inputs, context=None):
+            raise ValueError("Real calculation error must surface")
+
+    with pytest.raises(ValueError, match="Real calculation error must surface"):
+        _CalcFail().execute({}, user_id="user-audit-err")
+
+    class _CalcOk(BaseCalculator):
+        CALCULATION_TYPE = "TAX"
+
+        def calculate(self, inputs, context=None):
+            return {"ok": True}
+
+    ok_res = _CalcOk().execute({}, user_id="user-audit-err")
+    assert ok_res["data"] == {"ok": True}
+    assert ok_res["metadata"]["audit_durability"]["persistence_tier"] == "audit_hook_failed"
+    assert ok_res["metadata"]["audit_durability"]["durably_preserved"] is False

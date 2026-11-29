@@ -27,10 +27,18 @@ export interface TaxHarvestingOpportunity {
   currentValue: number;
   unrealizedLoss: number;
   holdingPeriodMonths: number;
-  gainType: "LTCG" | "STCG" | "VDA_LOSS_UNOFFSETTABLE";
+  gainType: "LTCG" | "STCG" | "VDA_LOSS_UNOFFSETTABLE" | "REVIEW_REQUIRED";
   potentialTaxSavings: number;
   effectiveTaxRate: number;
   recommendation: string;
+  holdingPeriodVerified?: boolean;
+  metadataStatus?: "VERIFIED" | "USER_DECLARED" | "STALE" | "UNVERIFIED";
+  classificationSource?: string;
+  sourceReference?: string;
+  classificationDate?: string;
+  applicableRule?: string;
+  requiresReview?: boolean;
+  reason?: string;
 }
 
 export interface TaxAnalysisPayload {
@@ -52,6 +60,8 @@ export interface TaxAnalysisPayload {
     equityStcgTax: number;
     debtGain: number;
     debtTax: number;
+    nonEquityLtcgGain?: number;
+    nonEquityLtcgTax?: number;
     bullionLtcgGain: number;
     bullionLtcgTax: number;
     bullionStcgGain: number;
@@ -69,6 +79,9 @@ export interface TaxAnalysisPayload {
     totalEstimatedTax: number;
   };
   harvestingOpportunities: TaxHarvestingOpportunity[];
+  potentialUnverifiedOpportunities?: TaxHarvestingOpportunity[];
+  reviewRequiredOpportunities?: TaxHarvestingOpportunity[];
+  reviewRequiredRealizedTrades?: Array<{ symbol: string; assetClass: string; gain: number; reason: string }>;
   totalHarvestableLoss: number;
   totalPotentialTaxSavings: number;
   autoUpdateStatus?: Pick<AutoTaxUpdateRecord, "source" | "checkedAt" | "updated" | "citations">;
@@ -80,9 +93,224 @@ interface FifoLot {
   quantity: number;
   price: number;
   timestampMs: number;
+  dateStr: string;
 }
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
+const SEC_50AA_EFFECTIVE_DATE = "2023-04-01";
+const FINANCE_ACT_2024_EFFECTIVE_DATE = "2024-07-23";
+const SEC_50AA_AMENDMENT_EFFECTIVE_DATE = "2025-04-01";
+const PLACEHOLDER_REF_RE = /^(unknown|n\/a|na|none|null|undefined|-|0+)$/i;
+
+type ResolvedMfCategory = "EQUITY_MF" | "DEBT_MF" | "HYBRID_MF" | "INTL_MF" | "GOLD_ETF" | "UNKNOWN_MF";
+
+interface MfProvenanceInfo {
+  mappedCategory: ResolvedMfCategory;
+  metadataStatus: "VERIFIED" | "USER_DECLARED" | "STALE" | "UNVERIFIED";
+  classificationSource: "AMFI_VERIFIED" | "RTA_VERIFIED" | "USER_DECLARED" | "UNVERIFIED";
+  sourceReference?: string;
+  classificationDate?: string;
+  equityAllocationPct?: number;
+  reason?: string;
+}
+
+function evaluateMfProvenance(fund: Record<string, unknown>, evalIso: string): MfProvenanceInfo {
+  const rawSource = String(fund.classification_source || "UNVERIFIED").toUpperCase();
+  const classificationSource: MfProvenanceInfo["classificationSource"] =
+    rawSource === "AMFI_VERIFIED" || rawSource === "RTA_VERIFIED" || rawSource === "USER_DECLARED"
+      ? rawSource
+      : "UNVERIFIED";
+
+  const sourceRef = String(
+    fund.source_reference || (classificationSource === "AMFI_VERIFIED" ? fund.scheme_code || "" : "")
+  ).trim();
+  const hasValidSourceRef = Boolean(sourceRef) && !PLACEHOLDER_REF_RE.test(sourceRef);
+  const clsDateRaw = fund.classification_date ? String(fund.classification_date).slice(0, 10) : undefined;
+  const clsDateMs = clsDateRaw && /^\d{4}-\d{2}-\d{2}$/.test(clsDateRaw) ? Date.parse(`${clsDateRaw}T00:00:00Z`) : NaN;
+  const evalMs = Date.parse(`${evalIso}T00:00:00Z`);
+  const ageMs = !Number.isNaN(clsDateMs) && !Number.isNaN(evalMs) ? evalMs - clsDateMs : NaN;
+  const isFresh = !Number.isNaN(ageMs) && ageMs <= 365 * MS_PER_DAY && ageMs >= -MS_PER_DAY;
+  const isStale = !Number.isNaN(ageMs) && ageMs > 365 * MS_PER_DAY;
+
+  const metadataStatus: MfProvenanceInfo["metadataStatus"] =
+    classificationSource === "USER_DECLARED"
+      ? "USER_DECLARED"
+      : (classificationSource === "AMFI_VERIFIED" || classificationSource === "RTA_VERIFIED") && hasValidSourceRef && isFresh
+        ? "VERIFIED"
+        : isStale
+          ? "STALE"
+          : "UNVERIFIED";
+
+  const equityPct =
+    typeof fund.equity_allocation_pct === "number" && !Number.isNaN(fund.equity_allocation_pct)
+      ? fund.equity_allocation_pct
+      : undefined;
+
+  if (metadataStatus !== "VERIFIED") {
+    return {
+      mappedCategory: "UNKNOWN_MF",
+      metadataStatus,
+      classificationSource,
+      ...(hasValidSourceRef ? { sourceReference: sourceRef } : {}),
+      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
+      ...(equityPct !== undefined ? { equityAllocationPct: equityPct } : {}),
+      reason:
+        metadataStatus === "USER_DECLARED"
+          ? "USER_DECLARED_METADATA_REQUIRES_VERIFICATION"
+          : metadataStatus === "STALE"
+            ? "STALE_FUND_METADATA_REQUIRES_REFRESH"
+            : "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED",
+    };
+  }
+
+  // Only inspect explicit verified category / asset_class fields (never scheme_name heuristics)
+  const rawCat = `${String(fund.asset_class || "")} ${String(fund.category || "")} ${String(fund.sub_category || "")}`
+    .trim()
+    .toLowerCase();
+
+  let mappedCategory: ResolvedMfCategory = "UNKNOWN_MF";
+  if (rawCat.includes("intl") || rawCat.includes("international") || rawCat.includes("overseas")) {
+    mappedCategory = "INTL_MF";
+  } else if (rawCat.includes("gold") || rawCat.includes("silver") || rawCat.includes("etf") || rawCat.includes("commodity")) {
+    mappedCategory = "GOLD_ETF";
+  } else if (rawCat.includes("hybrid") || rawCat.includes("balanced") || rawCat.includes("multi asset")) {
+    mappedCategory = "HYBRID_MF";
+  } else if (rawCat.includes("debt") || rawCat.includes("liquid") || rawCat.includes("gilt") || rawCat.includes("overnight")) {
+    mappedCategory = "DEBT_MF";
+  } else if (rawCat.includes("equity") || rawCat.includes("elss") || rawCat.includes("flexi") || rawCat.includes("cap") || rawCat.includes("index")) {
+    mappedCategory = "EQUITY_MF";
+  }
+
+  if (mappedCategory === "UNKNOWN_MF") {
+    return {
+      mappedCategory,
+      metadataStatus: "UNVERIFIED",
+      classificationSource,
+      sourceReference: sourceRef,
+      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
+      reason: "UNKNOWN_FUND_CATEGORY_REVIEW_REQUIRED",
+    };
+  }
+
+  if (mappedCategory === "HYBRID_MF" && equityPct === undefined) {
+    return {
+      mappedCategory,
+      metadataStatus,
+      classificationSource,
+      sourceReference: sourceRef,
+      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
+      reason: "HYBRID_EQUITY_ALLOCATION_UNVERIFIED_REVIEW_REQUIRED",
+    };
+  }
+
+  return {
+    mappedCategory,
+    metadataStatus,
+    classificationSource,
+    sourceReference: sourceRef,
+    ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
+    ...(equityPct !== undefined ? { equityAllocationPct: equityPct } : {}),
+  };
+}
+
+function classifyMfOutcome(params: {
+  category: Exclude<ResolvedMfCategory, "UNKNOWN_MF">;
+  equityAllocationPct?: number;
+  acquisitionDate?: string | null;
+  saleDate: string;
+  holdingDays?: number;
+  rules: TaxRuleSet;
+  slabRate: number;
+}): {
+  status: "EQUITY_LTCG" | "EQUITY_STCG" | "NON_EQUITY_LTCG_12_5" | "NON_EQUITY_LTCG_INDEXED_20" | "SLAB_RATE" | "REVIEW_REQUIRED";
+  isLtcg: boolean;
+  taxRate: number;
+  applicableRule: string;
+} {
+  const { category, equityAllocationPct, acquisitionDate, saleDate, holdingDays, rules, slabRate } = params;
+  const isPostFa24 = saleDate >= FINANCE_ACT_2024_EFFECTIVE_DATE;
+  const isPost50aaAmend = saleDate >= SEC_50AA_AMENDMENT_EFFECTIVE_DATE;
+  const acqIso = acquisitionDate ? acquisitionDate.slice(0, 10) : null;
+
+  let days = holdingDays;
+  if (days === undefined && acqIso && /^\d{4}-\d{2}-\d{2}$/.test(acqIso)) {
+    const diff = Date.parse(`${saleDate}T00:00:00Z`) - Date.parse(`${acqIso}T00:00:00Z`);
+    if (!Number.isNaN(diff) && diff >= 0) days = Math.floor(diff / MS_PER_DAY);
+  }
+
+  if (
+    category === "EQUITY_MF" ||
+    (category === "HYBRID_MF" && typeof equityAllocationPct === "number" && equityAllocationPct >= 65)
+  ) {
+    if (days === undefined) {
+      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_111A_112A_HOLDING_REQUIRED" };
+    }
+    const lt = days >= rules.equity.ltcgThresholdDays;
+    return {
+      status: lt ? "EQUITY_LTCG" : "EQUITY_STCG",
+      isLtcg: lt,
+      taxRate: lt ? rules.equity.ltcgRate : rules.equity.stcgRate,
+      applicableRule: lt ? "ITA_SEC_112A_EQUITY_MF" : "ITA_SEC_111A_EQUITY_MF",
+    };
+  }
+
+  if (category === "GOLD_ETF") {
+    if (!isPost50aaAmend) {
+      if (!acqIso) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
+      if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
+        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_GOLD_ETF_PRE_2025_SLAB_RATE" };
+      }
+    }
+    const threshold = isPostFa24 ? 365 : 1095;
+    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_GOLD_ETF_HOLDING_REQUIRED" };
+    const lt = days >= threshold;
+    return {
+      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
+      isLtcg: lt,
+      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
+      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_LISTED_GOLD_ETF_12M" : "ITA_PRE_FA2_GOLD_ETF_36M") : "ITA_STCG_SLAB_RATE",
+    };
+  }
+
+  if (category === "HYBRID_MF" && typeof equityAllocationPct === "number" && equityAllocationPct >= 35 && equityAllocationPct < 65) {
+    const threshold = isPostFa24 ? 730 : 1095;
+    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_HYBRID_24M_HOLDING_REQUIRED" };
+    const lt = days >= threshold;
+    return {
+      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
+      isLtcg: lt,
+      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
+      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_BALANCED_HYBRID_24M" : "ITA_PRE_FA2_BALANCED_HYBRID_36M") : "ITA_STCG_SLAB_RATE",
+    };
+  }
+
+  if (!acqIso) {
+    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
+  }
+  if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
+    if (category === "INTL_MF" && isPost50aaAmend) {
+      if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_INTL_MF_24M_HOLDING_REQUIRED" };
+      const lt = days >= 730;
+      return {
+        status: lt ? "NON_EQUITY_LTCG_12_5" : "SLAB_RATE",
+        isLtcg: lt,
+        taxRate: lt ? 0.125 : slabRate,
+        applicableRule: lt ? "ITA_FA2_2024_INTL_MF_POST_2025_24M_12_5PCT" : "ITA_STCG_SLAB_RATE",
+      };
+    }
+    return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_SPECIFIED_MF_SLAB_RATE" };
+  }
+
+  const grandfatheredThreshold = isPostFa24 ? 730 : 1095;
+  if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_PRE_50AA_HOLDING_REQUIRED" };
+  const lt = days >= grandfatheredThreshold;
+  return {
+    status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
+    isLtcg: lt,
+    taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
+    applicableRule: lt ? (isPostFa24 ? "ITA_PRE_50AA_FA2_24M_12_5PCT" : "ITA_PRE_50AA_36M_INDEXED_20PCT") : "ITA_STCG_SLAB_RATE",
+  };
+}
 
 const PostTaxAnalysisSchema = z.object({
   assessmentYear: z.string().optional(),
@@ -142,15 +370,17 @@ interface FifoProcessorConfig<T> {
   getPrice: (row: T) => number;
   getRawDate: (row: T) => string | null | undefined;
   requirePositivePrice?: boolean;
-  onRealized: (key: string, gain: number, holdingDays: number) => void;
+  onRealized: (key: string, gain: number, holdingDays: number, buyDateStr?: string, sellDateStr?: string) => void;
 }
 
 /**
- * Shared FIFO inventory matcher that builds cost basis from all prior BUY lots
- * and records realized gains strictly for disposals settling within [fyStart, fyEnd].
+ * Shared FIFO inventory matcher that builds cost basis from all prior BUY lots,
+ * records realized gains strictly for disposals settling within [fyStart, fyEnd],
+ * and returns the earliest open BUY lot date per key for holding-period verification.
  */
-function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): void {
-  if (!cfg.rows?.length) return;
+function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string> {
+  const openBuyDateByKey = new Map<string, string>();
+  if (!cfg.rows?.length) return openBuyDateByKey;
   const inventory = new Map<string, FifoLot[]>();
   const qtyPrecision = cfg.qtyPrecision ?? 6;
   const epsilon = cfg.epsilon ?? 0.000001;
@@ -168,7 +398,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): void {
 
     if (side === "BUY") {
       const lots = inventory.get(key) || [];
-      lots.push({ quantity: qty, price, timestampMs: Date.parse(txDateStr) });
+      lots.push({ quantity: qty, price, timestampMs: Date.parse(txDateStr), dateStr: txDateStr });
       inventory.set(key, lots);
       continue;
     }
@@ -184,7 +414,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): void {
       if (inSelectedFy) {
         const gain = subMoney(mulMoney(matched, price), mulMoney(matched, lot.price));
         const holdingDays = Math.max(0, Math.floor((sellMs - lot.timestampMs) / MS_PER_DAY));
-        cfg.onRealized(key, gain, holdingDays);
+        cfg.onRealized(key, gain, holdingDays, lot.dateStr, txDateStr);
       }
       lot.quantity = Math.max(0, +(lot.quantity - matched).toFixed(qtyPrecision));
       unfilled = Math.max(0, +(unfilled - matched).toFixed(qtyPrecision));
@@ -193,48 +423,84 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): void {
 
     if (unfilled > epsilon && inSelectedFy && cfg.unmatchedCostRatio != null) {
       const saleProceeds = mulMoney(unfilled, price);
-      cfg.onRealized(key, subMoney(saleProceeds, mulMoney(saleProceeds, cfg.unmatchedCostRatio)), 0);
+      cfg.onRealized(key, subMoney(saleProceeds, mulMoney(saleProceeds, cfg.unmatchedCostRatio)), 0, undefined, txDateStr);
     }
   }
+
+  for (const [k, lots] of inventory.entries()) {
+    if (lots.length > 0) {
+      openBuyDateByKey.set(k, lots[0].dateStr);
+    }
+  }
+  return openBuyDateByKey;
 }
 
 interface HarvestingParams {
   id: string;
   symbol: string;
   assetClass: TaxHarvestingOpportunity["assetClass"];
-  createdAt?: string | null;
+  verifiedBuyDate?: string | null;
   invested: number;
   currentValue: number;
-  isLtcg: (diffDays: number) => boolean;
-  taxRate: (isLtcg: boolean) => number;
+  isLtcg: (diffDays: number, buyDateStr: string) => boolean;
+  taxRate: (isLtcg: boolean, buyDateStr: string) => number;
   recommendation: (loss: number, savings: number, gainType: "LTCG" | "STCG") => string;
   nowMs: number;
   fallbackIso: string;
+  applicableRule?: string;
 }
 
-function buildHarvestingOpportunity(p: HarvestingParams): TaxHarvestingOpportunity | null {
+function buildHarvestingOpportunity(p: HarvestingParams): {
+  confirmed?: TaxHarvestingOpportunity;
+  unverified?: TaxHarvestingOpportunity;
+} | null {
   if (!(p.currentValue < p.invested && p.invested > 0)) return null;
   const loss = subMoney(p.invested, p.currentValue);
-  const buyDateStr = toIsoDateOnly(p.createdAt, p.fallbackIso);
+  if (!p.verifiedBuyDate) {
+    return {
+      unverified: {
+        id: p.id,
+        symbol: p.symbol,
+        assetClass: p.assetClass,
+        buyDate: "",
+        investedAmount: roundMoney(p.invested),
+        currentValue: roundMoney(p.currentValue),
+        unrealizedLoss: loss,
+        holdingPeriodMonths: 0,
+        gainType: "REVIEW_REQUIRED",
+        potentialTaxSavings: 0,
+        effectiveTaxRate: 0,
+        holdingPeriodVerified: false,
+        requiresReview: true,
+        reason: "HOLDING_PERIOD_UNVERIFIED_POTENTIAL_ONLY",
+        recommendation: `Potential unrealized loss of ₹${loss.toLocaleString("en-IN")} requires a verified purchase date before confirming tax-loss harvesting.`,
+      },
+    };
+  }
+  const buyDateStr = toIsoDateOnly(p.verifiedBuyDate, p.fallbackIso);
   const diffDays = Math.max(0, Math.floor((p.nowMs - Date.parse(buyDateStr)) / MS_PER_DAY));
-  const isLtcg = p.isLtcg(diffDays);
+  const isLtcg = p.isLtcg(diffDays, buyDateStr);
   const gainType: "LTCG" | "STCG" = isLtcg ? "LTCG" : "STCG";
-  const rate = p.taxRate(isLtcg);
+  const rate = p.taxRate(isLtcg, buyDateStr);
   const savings = roundMoney(mulMoney(loss, rate));
 
   return {
-    id: p.id,
-    symbol: p.symbol,
-    assetClass: p.assetClass,
-    buyDate: buyDateStr,
-    investedAmount: roundMoney(p.invested),
-    currentValue: roundMoney(p.currentValue),
-    unrealizedLoss: loss,
-    holdingPeriodMonths: Math.round((diffDays / 30.4) * 10) / 10,
-    gainType,
-    potentialTaxSavings: savings,
-    effectiveTaxRate: Math.round(rate * 1000) / 10,
-    recommendation: p.recommendation(loss, savings, gainType),
+    confirmed: {
+      id: p.id,
+      symbol: p.symbol,
+      assetClass: p.assetClass,
+      buyDate: buyDateStr,
+      investedAmount: roundMoney(p.invested),
+      currentValue: roundMoney(p.currentValue),
+      unrealizedLoss: loss,
+      holdingPeriodMonths: Math.round((diffDays / 30.4) * 10) / 10,
+      gainType,
+      potentialTaxSavings: savings,
+      effectiveTaxRate: Math.round(rate * 1000) / 10,
+      holdingPeriodVerified: true,
+      ...(p.applicableRule ? { applicableRule: p.applicableRule } : {}),
+      recommendation: p.recommendation(loss, savings, gainType),
+    },
   };
 }
 
@@ -285,7 +551,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("mutual_fund_holdings")
-      .select("id, scheme_code, scheme_name, asset_class, category, units, avg_nav, current_nav, invested_amount, current_value, created_at")
+      .select("*")
       .eq("user_id", userId),
     supabaseAdmin
       .from("bond_holdings")
@@ -329,112 +595,19 @@ async function computeTaxAnalysis(
 
   const nowMs = Date.now();
   const fallbackIso = new Date(nowMs).toISOString().split("T")[0];
-  const harvestingOpportunities: TaxHarvestingOpportunity[] = [];
-  let totalHarvestableLoss = 0;
-  let totalPotentialTaxSavings = 0;
 
-  const pushOpportunity = (opp: TaxHarvestingOpportunity | null) => {
-    if (!opp) return;
-    harvestingOpportunities.push(opp);
-    totalHarvestableLoss = addMoney(totalHarvestableLoss, opp.unrealizedLoss);
-    totalPotentialTaxSavings = addMoney(totalPotentialTaxSavings, opp.potentialTaxSavings);
-  };
-
-  for (const s of stocksRes.data || []) {
-    const qty = Number(s.quantity || 0);
-    pushOpportunity(
-      buildHarvestingOpportunity({
-        id: s.id,
-        symbol: s.symbol,
-        assetClass: "equity",
-        createdAt: s.created_at,
-        invested: mulMoney(qty, Number(s.avg_buy_price || 0)),
-        currentValue: mulMoney(qty, Number(s.current_price || s.avg_buy_price || 0)),
-        isLtcg: (d) => d >= rules.equity.ltcgThresholdDays,
-        taxRate: (ltcg) => (ltcg ? rules.equity.ltcgRate : rules.equity.stcgRate),
-        recommendation: (loss, savings, gt) =>
-          `Harvest ₹${loss.toLocaleString("en-IN")} in ${gt} loss by booking before March 31st to save up to ₹${savings.toLocaleString("en-IN")} in tax.`,
-        nowMs,
-        fallbackIso,
-      })
-    );
+  const mfProvenanceByCode = new Map<string, MfProvenanceInfo>();
+  for (const fund of (mfRes.data || []) as Array<Record<string, unknown>>) {
+    const prov = evaluateMfProvenance(fund, fallbackIso);
+    const code = String(fund.scheme_code || "").trim().toUpperCase();
+    if (code) mfProvenanceByCode.set(code, prov);
   }
-
-  const mfDebtByCode = new Map<string, boolean>();
-  for (const fund of mfRes.data || []) {
-    const isDebt =
-      (fund.asset_class || "").toLowerCase().includes("debt") ||
-      (fund.category || "").toLowerCase().includes("debt");
-    if (fund.scheme_code) mfDebtByCode.set(String(fund.scheme_code).toUpperCase(), isDebt);
-
-    const units = Number(fund.units || 0);
-    const curNav = Number(fund.current_nav || fund.avg_nav || 0);
-    pushOpportunity(
-      buildHarvestingOpportunity({
-        id: fund.id,
-        symbol: fund.scheme_name,
-        assetClass: isDebt ? "debt_fund" : "mutual_fund",
-        createdAt: fund.created_at,
-        invested: Number(fund.invested_amount || mulMoney(units, Number(fund.avg_nav || 0)) || 0),
-        currentValue: Number(fund.current_value || mulMoney(units, curNav) || 0),
-        isLtcg: (d) => !isDebt && d >= rules.equity.ltcgThresholdDays,
-        taxRate: (ltcg) => (isDebt ? slabRate : ltcg ? rules.equity.ltcgRate : rules.equity.stcgRate),
-        recommendation: (loss, savings) =>
-          `Switch or redeem to harvest ₹${loss.toLocaleString("en-IN")} loss, reducing your taxable capital gains by up to ₹${savings.toLocaleString("en-IN")}.`,
-        nowMs,
-        fallbackIso,
-      })
-    );
-  }
-
-  for (const bul of bullionRes.data || []) {
-    const invested = Number(bul.total_buy_price || 0);
-    const curRate = Number(bul.current_rate_per_gram || 0);
-    pushOpportunity(
-      buildHarvestingOpportunity({
-        id: bul.id,
-        symbol: `${bul.metal || "Gold"} Bullion`,
-        assetClass: "bullion",
-        createdAt: bul.created_at,
-        invested,
-        currentValue: curRate > 0 ? mulMoney(Number(bul.weight_grams || 0), curRate) : invested,
-        isLtcg: (d) => d >= rules.bullion.ltcgThresholdDays,
-        taxRate: (ltcg) => (ltcg ? rules.bullion.ltcgRate : slabRate),
-        recommendation: (loss, savings) =>
-          `Harvest ₹${loss.toLocaleString("en-IN")} bullion loss to offset other capital gains and save ~₹${savings.toLocaleString("en-IN")}.`,
-        nowMs,
-        fallbackIso,
-      })
-    );
-  }
-
-  for (const bond of bondsRes.data || []) {
-    const qty = Number(bond.quantity || 1);
-    const avgPrice = Number(bond.avg_buy_price || 1000);
-    const curPrice = Number(bond.current_price) > 0 ? Number(bond.current_price) : avgPrice;
-    pushOpportunity(
-      buildHarvestingOpportunity({
-        id: bond.id,
-        symbol: bond.name || bond.isin || "Bond",
-        assetClass: "debt_fund",
-        createdAt: bond.created_at,
-        invested: Number(bond.invested_amount || mulMoney(qty, avgPrice)),
-        currentValue: mulMoney(qty, curPrice),
-        isLtcg: (d) => d >= rules.bondsListed.ltcgThresholdDays,
-        taxRate: (ltcg) => (ltcg ? rules.bondsListed.ltcgRate : slabRate),
-        recommendation: (loss, savings) =>
-          `Harvest ₹${loss.toLocaleString("en-IN")} bond loss to offset gains and save ~₹${savings.toLocaleString("en-IN")}.`,
-        nowMs,
-        fallbackIso,
-      })
-    );
-  }
-
-  harvestingOpportunities.sort((a, b) => b.potentialTaxSavings - a.potentialTaxSavings);
 
   let equityLtcgGain = 0;
   let equityStcgGain = 0;
   let debtGain = 0;
+  let nonEquityLtcg12_5Gain = 0;
+  let nonEquityLtcgIndexedGain = 0;
   let bullionLtcgGain = 0;
   let bullionStcgGain = 0;
   let bondsLtcgGain = 0;
@@ -442,8 +615,9 @@ async function computeTaxAnalysis(
   let cryptoGain = 0;
   let cryptoLosses = 0;
   let fnoIncome = 0;
+  const reviewRequiredRealizedTrades: Array<{ symbol: string; assetClass: string; gain: number; reason: string }> = [];
 
-  processFifoRealized({
+  const openStockBuyDate = processFifoRealized({
     rows: stockTxRes.data,
     fyStart,
     fyEnd,
@@ -463,7 +637,7 @@ async function computeTaxAnalysis(
     },
   });
 
-  processFifoRealized({
+  const openMfBuyDate = processFifoRealized({
     rows: mfTxRes.data,
     fyStart,
     fyEnd,
@@ -478,14 +652,48 @@ async function computeTaxAnalysis(
     getQty: (tx) => Number(tx.units || 0),
     getPrice: (tx) => Number(tx.nav || 0),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
-    onRealized: (code, gain, days) => {
-      if (mfDebtByCode.get(code)) debtGain = addMoney(debtGain, gain);
-      else if (days >= rules.equity.ltcgThresholdDays) equityLtcgGain = addMoney(equityLtcgGain, gain);
-      else equityStcgGain = addMoney(equityStcgGain, gain);
+    onRealized: (code, gain, days, buyDateStr, sellDateStr) => {
+      const prov = mfProvenanceByCode.get(code);
+      if (!prov || prov.metadataStatus !== "VERIFIED" || prov.mappedCategory === "UNKNOWN_MF" || prov.reason) {
+        reviewRequiredRealizedTrades.push({
+          symbol: code,
+          assetClass: "UNKNOWN_MF",
+          gain,
+          reason: prov?.reason || "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED",
+        });
+        return;
+      }
+      const outcome = classifyMfOutcome({
+        category: prov.mappedCategory,
+        equityAllocationPct: prov.equityAllocationPct,
+        acquisitionDate: buyDateStr,
+        saleDate: sellDateStr || fallbackIso,
+        holdingDays: days,
+        rules,
+        slabRate,
+      });
+      if (outcome.status === "REVIEW_REQUIRED") {
+        reviewRequiredRealizedTrades.push({
+          symbol: code,
+          assetClass: prov.mappedCategory,
+          gain,
+          reason: outcome.applicableRule,
+        });
+      } else if (outcome.status === "EQUITY_LTCG") {
+        equityLtcgGain = addMoney(equityLtcgGain, gain);
+      } else if (outcome.status === "EQUITY_STCG") {
+        equityStcgGain = addMoney(equityStcgGain, gain);
+      } else if (outcome.status === "NON_EQUITY_LTCG_12_5") {
+        nonEquityLtcg12_5Gain = addMoney(nonEquityLtcg12_5Gain, gain);
+      } else if (outcome.status === "NON_EQUITY_LTCG_INDEXED_20") {
+        nonEquityLtcgIndexedGain = addMoney(nonEquityLtcgIndexedGain, gain);
+      } else {
+        debtGain = addMoney(debtGain, gain);
+      }
     },
   });
 
-  processFifoRealized({
+  const openBullionBuyDate = processFifoRealized({
     rows: bullionTxRes.data,
     fyStart,
     fyEnd,
@@ -504,7 +712,7 @@ async function computeTaxAnalysis(
     },
   });
 
-  processFifoRealized({
+  const openBondBuyDate = processFifoRealized({
     rows: bondTxRes.data,
     fyStart,
     fyEnd,
@@ -525,6 +733,224 @@ async function computeTaxAnalysis(
       else bondsStcgGain = addMoney(bondsStcgGain, gain);
     },
   });
+
+  const harvestingOpportunities: TaxHarvestingOpportunity[] = [];
+  const potentialUnverifiedOpportunities: TaxHarvestingOpportunity[] = [];
+  const reviewRequiredOpportunities: TaxHarvestingOpportunity[] = [];
+  let totalHarvestableLoss = 0;
+  let totalPotentialTaxSavings = 0;
+
+  const pushResult = (res: { confirmed?: TaxHarvestingOpportunity; unverified?: TaxHarvestingOpportunity } | null) => {
+    if (!res) return;
+    if (res.confirmed) {
+      harvestingOpportunities.push(res.confirmed);
+      totalHarvestableLoss = addMoney(totalHarvestableLoss, res.confirmed.unrealizedLoss);
+      totalPotentialTaxSavings = addMoney(totalPotentialTaxSavings, res.confirmed.potentialTaxSavings);
+    }
+    if (res.unverified) {
+      potentialUnverifiedOpportunities.push(res.unverified);
+      reviewRequiredOpportunities.push(res.unverified);
+    }
+  };
+
+  for (const s of (stocksRes.data || []) as Array<Record<string, unknown>>) {
+    const qty = Number(s.quantity || 0);
+    const sym = String(s.symbol || "").trim().toUpperCase();
+    const verifiedBuy = (s.purchase_date as string | undefined) || openStockBuyDate.get(sym) || null;
+    pushResult(
+      buildHarvestingOpportunity({
+        id: String(s.id),
+        symbol: String(s.symbol),
+        assetClass: "equity",
+        verifiedBuyDate: verifiedBuy,
+        invested: mulMoney(qty, Number(s.avg_buy_price || 0)),
+        currentValue: mulMoney(qty, Number(s.current_price || s.avg_buy_price || 0)),
+        isLtcg: (d) => d >= rules.equity.ltcgThresholdDays,
+        taxRate: (ltcg) => (ltcg ? rules.equity.ltcgRate : rules.equity.stcgRate),
+        recommendation: (loss, savings, gt) =>
+          `Harvest ₹${loss.toLocaleString("en-IN")} in ${gt} loss by booking before March 31st to save up to ₹${savings.toLocaleString("en-IN")} in tax.`,
+        nowMs,
+        fallbackIso,
+      })
+    );
+  }
+
+  for (const fund of (mfRes.data || []) as Array<Record<string, unknown>>) {
+    const units = Number(fund.units || 0);
+    const curNav = Number(fund.current_nav || fund.avg_nav || 0);
+    const invested = Number(fund.invested_amount || mulMoney(units, Number(fund.avg_nav || 0)) || 0);
+    const currentValue = Number(fund.current_value || mulMoney(units, curNav) || 0);
+    if (!(currentValue < invested && invested > 0)) continue;
+
+    const loss = subMoney(invested, currentValue);
+    const code = String(fund.scheme_code || fund.scheme_name || "").trim().toUpperCase();
+    const prov = mfProvenanceByCode.get(code) || evaluateMfProvenance(fund, fallbackIso);
+
+    if (prov.metadataStatus !== "VERIFIED" || prov.mappedCategory === "UNKNOWN_MF" || prov.reason) {
+      reviewRequiredOpportunities.push({
+        id: String(fund.id),
+        symbol: String(fund.scheme_name),
+        assetClass: "mutual_fund",
+        buyDate: "",
+        investedAmount: roundMoney(invested),
+        currentValue: roundMoney(currentValue),
+        unrealizedLoss: loss,
+        holdingPeriodMonths: 0,
+        gainType: "REVIEW_REQUIRED",
+        potentialTaxSavings: 0,
+        effectiveTaxRate: 0,
+        holdingPeriodVerified: false,
+        metadataStatus: prov.metadataStatus,
+        classificationSource: prov.classificationSource,
+        ...(prov.sourceReference ? { sourceReference: prov.sourceReference } : {}),
+        ...(prov.classificationDate ? { classificationDate: prov.classificationDate } : {}),
+        requiresReview: true,
+        reason: prov.reason || "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED",
+        recommendation: `Verify AMFI/RTA category metadata for ${String(fund.scheme_name)} before harvesting ₹${loss.toLocaleString("en-IN")} unrealized loss.`,
+      });
+      continue;
+    }
+
+    const verifiedBuy = (fund.purchase_date as string | undefined) || openMfBuyDate.get(code) || null;
+    if (!verifiedBuy) {
+      const unverifiedOpp: TaxHarvestingOpportunity = {
+        id: String(fund.id),
+        symbol: String(fund.scheme_name),
+        assetClass: prov.mappedCategory === "DEBT_MF" ? "debt_fund" : "mutual_fund",
+        buyDate: "",
+        investedAmount: roundMoney(invested),
+        currentValue: roundMoney(currentValue),
+        unrealizedLoss: loss,
+        holdingPeriodMonths: 0,
+        gainType: "REVIEW_REQUIRED",
+        potentialTaxSavings: 0,
+        effectiveTaxRate: 0,
+        holdingPeriodVerified: false,
+        metadataStatus: prov.metadataStatus,
+        classificationSource: prov.classificationSource,
+        sourceReference: prov.sourceReference,
+        classificationDate: prov.classificationDate,
+        requiresReview: true,
+        reason: "HOLDING_PERIOD_UNVERIFIED_POTENTIAL_ONLY",
+        recommendation: `Potential loss of ₹${loss.toLocaleString("en-IN")} requires purchase date verification (e.g. Section 50AA cutoff check).`,
+      };
+      potentialUnverifiedOpportunities.push(unverifiedOpp);
+      reviewRequiredOpportunities.push(unverifiedOpp);
+      continue;
+    }
+
+    const mfCat = prov.mappedCategory;
+    const outcome = classifyMfOutcome({
+      category: mfCat,
+      equityAllocationPct: prov.equityAllocationPct,
+      acquisitionDate: verifiedBuy,
+      saleDate: fallbackIso,
+      rules,
+      slabRate,
+    });
+    if (outcome.status === "REVIEW_REQUIRED") {
+      reviewRequiredOpportunities.push({
+        id: String(fund.id),
+        symbol: String(fund.scheme_name),
+        assetClass: mfCat === "DEBT_MF" ? "debt_fund" : "mutual_fund",
+        buyDate: verifiedBuy,
+        investedAmount: roundMoney(invested),
+        currentValue: roundMoney(currentValue),
+        unrealizedLoss: loss,
+        holdingPeriodMonths: 0,
+        gainType: "REVIEW_REQUIRED",
+        potentialTaxSavings: 0,
+        effectiveTaxRate: 0,
+        holdingPeriodVerified: false,
+        metadataStatus: prov.metadataStatus,
+        classificationSource: prov.classificationSource,
+        sourceReference: prov.sourceReference,
+        classificationDate: prov.classificationDate,
+        applicableRule: outcome.applicableRule,
+        requiresReview: true,
+        reason: outcome.applicableRule,
+        recommendation: `Verify holding details for ${String(fund.scheme_name)} (${outcome.applicableRule}).`,
+      });
+      continue;
+    }
+
+    const isEquityBucket = outcome.status === "EQUITY_LTCG" || outcome.status === "EQUITY_STCG";
+    const diffDays = Math.max(0, Math.floor((nowMs - Date.parse(toIsoDateOnly(verifiedBuy, fallbackIso))) / MS_PER_DAY));
+    const gainType: "LTCG" | "STCG" = outcome.isLtcg ? "LTCG" : "STCG";
+    const savings = roundMoney(mulMoney(loss, outcome.taxRate));
+    const opp: TaxHarvestingOpportunity = {
+      id: String(fund.id),
+      symbol: String(fund.scheme_name),
+      assetClass: isEquityBucket ? "mutual_fund" : "debt_fund",
+      buyDate: toIsoDateOnly(verifiedBuy, fallbackIso),
+      investedAmount: roundMoney(invested),
+      currentValue: roundMoney(currentValue),
+      unrealizedLoss: loss,
+      holdingPeriodMonths: Math.round((diffDays / 30.4) * 10) / 10,
+      gainType,
+      potentialTaxSavings: savings,
+      effectiveTaxRate: Math.round(outcome.taxRate * 1000) / 10,
+      holdingPeriodVerified: true,
+      metadataStatus: prov.metadataStatus,
+      classificationSource: prov.classificationSource,
+      sourceReference: prov.sourceReference,
+      classificationDate: prov.classificationDate,
+      applicableRule: outcome.applicableRule,
+      recommendation: `Switch or redeem to harvest ₹${loss.toLocaleString("en-IN")} loss, reducing your taxable capital gains by up to ₹${savings.toLocaleString("en-IN")}.`,
+    };
+    harvestingOpportunities.push(opp);
+    totalHarvestableLoss = addMoney(totalHarvestableLoss, loss);
+    totalPotentialTaxSavings = addMoney(totalPotentialTaxSavings, savings);
+  }
+
+  for (const bul of (bullionRes.data || []) as Array<Record<string, unknown>>) {
+    const invested = Number(bul.total_buy_price || 0);
+    const curRate = Number(bul.current_rate_per_gram || 0);
+    const metalKey = String(bul.metal || "GOLD").trim().toUpperCase();
+    const verifiedBuy = (bul.purchase_date as string | undefined) || openBullionBuyDate.get(metalKey) || null;
+    pushResult(
+      buildHarvestingOpportunity({
+        id: String(bul.id),
+        symbol: `${bul.metal || "Gold"} Bullion`,
+        assetClass: "bullion",
+        verifiedBuyDate: verifiedBuy,
+        invested,
+        currentValue: curRate > 0 ? mulMoney(Number(bul.weight_grams || 0), curRate) : invested,
+        isLtcg: (d) => d >= rules.bullion.ltcgThresholdDays,
+        taxRate: (ltcg) => (ltcg ? rules.bullion.ltcgRate : slabRate),
+        recommendation: (loss, savings) =>
+          `Harvest ₹${loss.toLocaleString("en-IN")} bullion loss to offset other capital gains and save ~₹${savings.toLocaleString("en-IN")}.`,
+        nowMs,
+        fallbackIso,
+      })
+    );
+  }
+
+  for (const bond of (bondsRes.data || []) as Array<Record<string, unknown>>) {
+    const qty = Number(bond.quantity || 1);
+    const avgPrice = Number(bond.avg_buy_price || 1000);
+    const curPrice = Number(bond.current_price) > 0 ? Number(bond.current_price) : avgPrice;
+    const isinKey = String(bond.isin || "").trim().toUpperCase();
+    const verifiedBuy = (bond.purchase_date as string | undefined) || (isinKey ? openBondBuyDate.get(isinKey) : null) || null;
+    pushResult(
+      buildHarvestingOpportunity({
+        id: String(bond.id),
+        symbol: String(bond.name || bond.isin || "Bond"),
+        assetClass: "debt_fund",
+        verifiedBuyDate: verifiedBuy,
+        invested: Number(bond.invested_amount || mulMoney(qty, avgPrice)),
+        currentValue: mulMoney(qty, curPrice),
+        isLtcg: (d) => d >= rules.bondsListed.ltcgThresholdDays,
+        taxRate: (ltcg) => (ltcg ? rules.bondsListed.ltcgRate : slabRate),
+        recommendation: (loss, savings) =>
+          `Harvest ₹${loss.toLocaleString("en-IN")} bond loss to offset gains and save ~₹${savings.toLocaleString("en-IN")}.`,
+        nowMs,
+        fallbackIso,
+      })
+    );
+  }
+
+  harvestingOpportunities.sort((a, b) => b.potentialTaxSavings - a.potentialTaxSavings);
 
   for (const trade of fnoTradesRes.data || []) {
     const dt = toIsoDateOnly(trade.trade_date || trade.created_at, fallbackIso);
@@ -566,6 +992,11 @@ async function computeTaxAnalysis(
   const equityLtcgTax = roundMoney(mulMoney(equityLtcgTaxable, rules.equity.ltcgRate));
   const equityStcgTax = roundMoney(mulMoney(Math.max(0, adjustedEquityStcg), rules.equity.stcgRate));
 
+  const nonEquityLtcgGain = addMoney(nonEquityLtcg12_5Gain, nonEquityLtcgIndexedGain);
+  const nonEquityLtcgTax = addMoney(
+    roundMoney(mulMoney(Math.max(0, nonEquityLtcg12_5Gain), 0.125)),
+    roundMoney(mulMoney(Math.max(0, nonEquityLtcgIndexedGain), 0.2))
+  );
   const debtTax = roundMoney(mulMoney(Math.max(0, debtGain), slabRate));
   const bullionLtcgTax = roundMoney(mulMoney(Math.max(0, bullionLtcgGain), rules.bullion.ltcgRate));
   const bullionStcgTax = roundMoney(mulMoney(Math.max(0, bullionStcgGain), slabRate));
@@ -581,6 +1012,7 @@ async function computeTaxAnalysis(
     sumMoney([
       equityLtcgGain,
       equityStcgGain,
+      nonEquityLtcgGain,
       debtGain,
       bullionLtcgGain,
       bullionStcgGain,
@@ -594,6 +1026,7 @@ async function computeTaxAnalysis(
     sumMoney([
       equityLtcgTax,
       equityStcgTax,
+      nonEquityLtcgTax,
       debtTax,
       bullionLtcgTax,
       bullionStcgTax,
@@ -629,7 +1062,12 @@ async function computeTaxAnalysis(
   }
   if (totalHarvestableLoss > 0) {
     advice.push(
-      `Found ${harvestingOpportunities.length} harvestable positions with ₹${totalHarvestableLoss.toLocaleString("en-IN")} total unrealized loss, saving up to ₹${totalPotentialTaxSavings.toLocaleString("en-IN")} in tax if harvested.`
+      `Found ${harvestingOpportunities.length} verified harvestable positions with ₹${totalHarvestableLoss.toLocaleString("en-IN")} total unrealized loss, saving up to ₹${totalPotentialTaxSavings.toLocaleString("en-IN")} in tax if harvested.`
+    );
+  }
+  if (reviewRequiredOpportunities.length > 0 || reviewRequiredRealizedTrades.length > 0) {
+    advice.push(
+      `Review Required: ${reviewRequiredOpportunities.length} unrealized holding(s) and ${reviewRequiredRealizedTrades.length} realized MF trade(s) lack verified AMFI/RTA metadata or purchase dates and were excluded from confirmed tax calculations.`
     );
   }
 
@@ -652,6 +1090,8 @@ async function computeTaxAnalysis(
       equityStcgTax,
       debtGain: roundMoney(debtGain),
       debtTax,
+      nonEquityLtcgGain: roundMoney(nonEquityLtcgGain),
+      nonEquityLtcgTax,
       bullionLtcgGain: roundMoney(bullionLtcgGain),
       bullionLtcgTax,
       bullionStcgGain: roundMoney(bullionStcgGain),
@@ -669,6 +1109,9 @@ async function computeTaxAnalysis(
       totalEstimatedTax,
     },
     harvestingOpportunities,
+    potentialUnverifiedOpportunities,
+    reviewRequiredOpportunities,
+    reviewRequiredRealizedTrades,
     totalHarvestableLoss: roundMoney(totalHarvestableLoss),
     totalPotentialTaxSavings: roundMoney(totalPotentialTaxSavings),
     ...(autoRecord

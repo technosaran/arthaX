@@ -370,4 +370,83 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     );
     expect(postTaxRes.status).toBe(200);
   });
+
+  it("never assumes unverified Mutual Funds are Equity and excludes holdings lacking verified purchase dates from confirmed harvesting", async () => {
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "stock_holdings") {
+        return createQueryChain([
+          {
+            id: "s-unverified",
+            symbol: "INFY",
+            quantity: 10,
+            avg_buy_price: 2000,
+            current_price: 1700,
+            created_at: "2024-01-01T00:00:00Z", // created_at alone is not a verified purchase transaction
+          },
+        ]);
+      }
+      if (table === "mutual_fund_holdings") {
+        return createQueryChain([
+          {
+            id: "mf-unverified-default",
+            scheme_code: "120716",
+            scheme_name: "Nifty 50 ELSS Tax Saver Equity Index Fund",
+            category: "Equity",
+            units: 100,
+            avg_nav: 200,
+            current_nav: 160,
+            invested_amount: 20000,
+            current_value: 16000,
+            created_at: "2024-01-01T00:00:00Z",
+          },
+          {
+            id: "mf-verified-eq",
+            scheme_code: "120717",
+            scheme_name: "Verified Index Fund",
+            category: "Equity",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120717",
+            classification_date: new Date().toISOString().slice(0, 10),
+            units: 100,
+            avg_nav: 150,
+            current_nav: 120,
+            invested_amount: 15000,
+            current_value: 12000,
+            created_at: "2024-01-01T00:00:00Z",
+          },
+        ]);
+      }
+      if (table === "mutual_fund_transactions") {
+        return createQueryChain([
+          {
+            scheme_code: "120717",
+            scheme_name: "Verified Index Fund",
+            type: "BUY",
+            units: 100,
+            nav: 150,
+            transaction_date: "2024-02-01",
+          },
+        ]);
+      }
+      return createQueryChain([]);
+    });
+
+    const res = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax"));
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    // Only the AMFI_VERIFIED MF with verified BUY lot is confirmed (loss = 3000)
+    expect(json.data.harvestingOpportunities).toHaveLength(1);
+    expect(json.data.harvestingOpportunities[0].symbol).toBe("Verified Index Fund");
+    expect(json.data.totalHarvestableLoss).toBe(3000);
+    // Unverified-date stock + unverified-metadata MF are segregated into reviewRequiredOpportunities
+    expect(json.data.reviewRequiredOpportunities.length).toBeGreaterThanOrEqual(2);
+    expect(json.data.reviewRequiredOpportunities.some((o: { symbol: string }) => o.symbol === "INFY")).toBe(true);
+    expect(
+      json.data.reviewRequiredOpportunities.some(
+        (o: { symbol: string }) => o.symbol === "Nifty 50 ELSS Tax Saver Equity Index Fund"
+      )
+    ).toBe(true);
+  });
 });

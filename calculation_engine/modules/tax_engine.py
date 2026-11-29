@@ -353,6 +353,169 @@ def build_disclaimer(rules: Dict[str, Any]) -> str:
 DISCLAIMER_TEXT = build_disclaimer(TAX_RULES_BY_AY[LATEST_STATUTORY_AY])
 
 
+SEC_50AA_EFFECTIVE = date(2023, 4, 1)
+FA2_2024_EFFECTIVE = date(2024, 7, 23)
+SEC_50AA_AMEND_EFFECTIVE = date(2025, 4, 1)
+_PLACEHOLDER_REFS = {"", "unknown", "n/a", "na", "none", "null", "undefined", "-"}
+
+
+def _evaluate_mf_provenance(item: Dict[str, Any], eval_date: date) -> Tuple[bool, str, str]:
+    """
+    Validates AMFI/RTA provenance when mutual-fund classification metadata is supplied.
+    Returns (is_verified, metadata_status, reason).
+    """
+    raw_src = str(item.get("classification_source") or "").strip().upper()
+    if not raw_src:
+        # Generic 'mutual_fund' or 'unknown_mf' without any verified source must be reviewed
+        return False, "UNVERIFIED", "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED"
+    if raw_src == "USER_DECLARED":
+        return False, "USER_DECLARED", "USER_DECLARED_METADATA_REQUIRES_VERIFICATION"
+    if raw_src not in ("AMFI_VERIFIED", "RTA_VERIFIED"):
+        return False, "UNVERIFIED", "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED"
+
+    src_ref = str(item.get("source_reference") or (item.get("amfi_code") if raw_src == "AMFI_VERIFIED" else "") or "").strip()
+    if src_ref.lower() in _PLACEHOLDER_REFS:
+        return False, "UNVERIFIED", "MISSING_SOURCE_REFERENCE_REVIEW_REQUIRED"
+
+    cls_dt = parse_iso_date(item.get("classification_date"))
+    if cls_dt is None:
+        return False, "UNVERIFIED", "MISSING_CLASSIFICATION_DATE_REVIEW_REQUIRED"
+    age_days = (eval_date - cls_dt).days
+    if age_days > 365:
+        return False, "STALE", "STALE_FUND_METADATA_REQUIRES_REFRESH"
+    if age_days < -1:
+        return False, "UNVERIFIED", "INVALID_CLASSIFICATION_DATE_REVIEW_REQUIRED"
+    return True, "VERIFIED", "VERIFIED"
+
+
+def _resolve_date_aware_holding(
+    asset: str,
+    buy_dt: Optional[date],
+    eval_dt: date,
+    holding_days: Optional[int],
+    eq_threshold: int,
+    bul_threshold: int,
+    bond_threshold: int,
+    equity_allocation_pct: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Date-aware Indian ITA capital gains classification (IN-ITA-FA2-2024-v2).
+    """
+    is_post_fa24 = eval_dt >= FA2_2024_EFFECTIVE
+    is_post_50aa_amend = eval_dt >= SEC_50AA_AMEND_EFFECTIVE
+    resolved_days = holding_days
+    if resolved_days is None and buy_dt is not None and eval_dt >= buy_dt:
+        resolved_days = (eval_dt - buy_dt).days
+
+    if asset in ("equity", "stock", "equity_mf") or (
+        asset == "hybrid_mf" and equity_allocation_pct is not None and equity_allocation_pct >= 65
+    ):
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_SEC_111A_112A_HOLDING_REQUIRED", "threshold": eq_threshold}
+        lt = resolved_days >= eq_threshold
+        return {
+            "status": "EQUITY_LTCG" if lt else "EQUITY_STCG",
+            "is_long_term": lt,
+            "threshold": eq_threshold,
+            "rule": "ITA_SEC_112A_EQUITY" if lt else "ITA_SEC_111A_EQUITY",
+        }
+
+    if asset == "unlisted_equity":
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_UNLISTED_24M_HOLDING_REQUIRED", "threshold": 730}
+        lt = resolved_days >= 730
+        return {
+            "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
+            "is_long_term": lt,
+            "threshold": 730,
+            "rule": "ITA_SEC_112_UNLISTED_24M" if lt else "ITA_STCG_SLAB_RATE",
+        }
+
+    if asset == "gold_etf":
+        if not is_post_50aa_amend:
+            if buy_dt is None:
+                return {"status": "UNVERIFIED", "rule": "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED", "threshold": None}
+            if buy_dt >= SEC_50AA_EFFECTIVE:
+                return {"status": "SLAB_RATE", "is_long_term": False, "threshold": None, "rule": "ITA_SEC_50AA_GOLD_ETF_PRE_2025_SLAB_RATE"}
+        threshold = 365 if is_post_fa24 else 1095
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_GOLD_ETF_HOLDING_REQUIRED", "threshold": threshold}
+        lt = resolved_days >= threshold
+        return {
+            "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
+            "is_long_term": lt,
+            "threshold": threshold,
+            "rule": "ITA_FA2_2024_LISTED_GOLD_ETF_12M" if lt else "ITA_STCG_SLAB_RATE",
+        }
+
+    if asset == "hybrid_mf":
+        if equity_allocation_pct is None:
+            return {"status": "UNVERIFIED", "rule": "HYBRID_EQUITY_ALLOCATION_UNVERIFIED_REVIEW_REQUIRED", "threshold": None}
+        if 35 <= equity_allocation_pct < 65:
+            threshold = 730 if is_post_fa24 else 1095
+            if resolved_days is None:
+                return {"status": "UNVERIFIED", "rule": "ITA_HYBRID_24M_HOLDING_REQUIRED", "threshold": threshold}
+            lt = resolved_days >= threshold
+            return {
+                "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
+                "is_long_term": lt,
+                "threshold": threshold,
+                "rule": "ITA_FA2_2024_BALANCED_HYBRID_24M" if lt else "ITA_STCG_SLAB_RATE",
+            }
+        # < 35% equity falls into Section 50AA below
+
+    if asset in ("debt_fund", "debt_mf", "specified_mutual_fund", "debt", "intl_mf", "hybrid_mf"):
+        if buy_dt is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED", "threshold": None}
+        if buy_dt >= SEC_50AA_EFFECTIVE:
+            if asset == "intl_mf" and is_post_50aa_amend:
+                if resolved_days is None:
+                    return {"status": "UNVERIFIED", "rule": "ITA_INTL_MF_24M_HOLDING_REQUIRED", "threshold": 730}
+                lt = resolved_days >= 730
+                return {
+                    "status": "NON_EQUITY_LTCG_12_5" if lt else "SLAB_RATE",
+                    "is_long_term": lt,
+                    "threshold": 730,
+                    "rule": "ITA_FA2_2024_INTL_MF_POST_2025_24M_12_5PCT" if lt else "ITA_STCG_SLAB_RATE",
+                }
+            return {"status": "SLAB_RATE", "is_long_term": False, "threshold": None, "rule": "ITA_SEC_50AA_SPECIFIED_MF_SLAB_RATE"}
+
+        gf_threshold = 730 if is_post_fa24 else 1095
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_PRE_50AA_HOLDING_REQUIRED", "threshold": gf_threshold}
+        lt = resolved_days >= gf_threshold
+        return {
+            "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
+            "is_long_term": lt,
+            "threshold": gf_threshold,
+            "rule": "ITA_PRE_50AA_FA2_24M_12_5PCT" if (lt and is_post_fa24) else ("ITA_PRE_50AA_36M_INDEXED_20PCT" if lt else "ITA_STCG_SLAB_RATE"),
+        }
+
+    if asset in ("bond", "bonds", "bonds_listed"):
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_BOND_HOLDING_REQUIRED", "threshold": bond_threshold}
+        lt = resolved_days >= bond_threshold
+        return {
+            "status": "BOND_LTCG" if lt else "BOND_STCG",
+            "is_long_term": lt,
+            "threshold": bond_threshold,
+            "rule": "ITA_BOND_LTCG" if lt else "ITA_STCG_SLAB_RATE",
+        }
+
+    if asset in ("bullion", "gold", "silver"):
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_BULLION_HOLDING_REQUIRED", "threshold": bul_threshold}
+        lt = resolved_days >= bul_threshold
+        return {
+            "status": "BULLION_LTCG" if lt else "BULLION_STCG",
+            "is_long_term": lt,
+            "threshold": bul_threshold,
+            "rule": "ITA_BULLION_LTCG" if lt else "ITA_STCG_SLAB_RATE",
+        }
+
+    return {"status": "UNVERIFIED", "rule": "UNKNOWN_ASSET_CLASS_REQUIRES_REVIEW", "threshold": None}
+
+
 class TaxEngine(BaseCalculator):
     CALCULATION_TYPE = "TAX"
 
@@ -514,6 +677,8 @@ class TaxEngine(BaseCalculator):
         equity_ltcg_gain = Decimal("0.00")
         equity_stcg_gain = Decimal("0.00")
         debt_gain = Decimal("0.00")
+        non_equity_ltcg_12_5_gain = Decimal("0.00")
+        non_equity_ltcg_indexed_gain = Decimal("0.00")
         bullion_ltcg_gain = Decimal("0.00")
         bullion_stcg_gain = Decimal("0.00")
         bonds_ltcg_gain = Decimal("0.00")
@@ -527,6 +692,7 @@ class TaxEngine(BaseCalculator):
         bond_threshold = int(bond_rules["holding_threshold_days"])
 
         unmatched_sell_lots: List[Dict[str, Any]] = []
+        review_required_realized_trades: List[Dict[str, Any]] = []
         total_unmatched_sell_proceeds = Decimal("0.00")
         total_reference_estimated_gain = Decimal("0.00")
 
@@ -555,38 +721,76 @@ class TaxEngine(BaseCalculator):
             if "gain" not in trade and "sell_amount" in trade and "buy_amount" in trade:
                 net_gain = to_decimal(trade.get("sell_amount", 0)) - to_decimal(trade.get("buy_amount", 0))
 
+            b_dt = parse_iso_date(trade.get("buy_date"))
+            s_dt = parse_iso_date(trade.get("sell_date")) or now.date()
             holding_days = trade.get("holding_days")
-            if holding_days is None:
-                b_dt = parse_iso_date(trade.get("buy_date"))
-                s_dt = parse_iso_date(trade.get("sell_date"))
-                holding_days = (s_dt - b_dt).days if (s_dt and b_dt) else 0
+            if holding_days is None and b_dt is not None and s_dt >= b_dt:
+                holding_days = (s_dt - b_dt).days
 
             asset = str(trade.get("asset_class") or "equity").lower()
 
-            if asset in ("equity", "stock", "mutual_fund", "equity_mf"):
-                if holding_days >= eq_threshold:
-                    equity_ltcg_gain += net_gain
-                else:
-                    equity_stcg_gain += net_gain
-            elif asset in ("debt_fund", "debt_mf", "specified_mutual_fund", "debt"):
-                debt_gain += net_gain
-            elif asset in ("bullion", "gold", "silver"):
-                if holding_days >= bul_threshold:
-                    bullion_ltcg_gain += net_gain
-                else:
-                    bullion_stcg_gain += net_gain
-            elif asset in ("bond", "bonds", "bonds_listed"):
-                if holding_days >= bond_threshold:
-                    bonds_ltcg_gain += net_gain
-                else:
-                    bonds_stcg_gain += net_gain
-            elif asset in ("crypto", "cryptocurrency", "vda", "bitcoin", "ethereum"):
+            if asset in ("crypto", "cryptocurrency", "vda", "bitcoin", "ethereum"):
                 if net_gain > Decimal("0.00"):
                     crypto_gain += net_gain
                 else:
                     crypto_losses += abs(net_gain)
-            elif asset in ("fno", "derivative", "option", "future"):
+                continue
+            if asset in ("fno", "derivative", "option", "future"):
                 fno_income += net_gain
+                continue
+
+            if asset in ("mutual_fund", "unknown_mf") or (
+                asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf")
+                and "classification_source" in trade
+            ):
+                verified, _status, reason = _evaluate_mf_provenance(trade, s_dt)
+                if not verified or asset in ("mutual_fund", "unknown_mf"):
+                    review_required_realized_trades.append({
+                        "symbol": str(trade.get("symbol") or "UNKNOWN"),
+                        "assetClass": asset,
+                        "gain": float(quantize_currency(net_gain)),
+                        "reason": reason if not verified else "UNVERIFIED_MUTUAL_FUND_CATEGORY_REVIEW_REQUIRED",
+                    })
+                    continue
+
+            eq_pct = trade.get("equity_allocation_pct")
+            eq_pct_f = float(eq_pct) if eq_pct is not None else None
+            outcome = _resolve_date_aware_holding(
+                asset=asset,
+                buy_dt=b_dt,
+                eval_dt=s_dt,
+                holding_days=int(holding_days) if holding_days is not None else None,
+                eq_threshold=eq_threshold,
+                bul_threshold=bul_threshold,
+                bond_threshold=bond_threshold,
+                equity_allocation_pct=eq_pct_f,
+            )
+            status = outcome["status"]
+            if status == "UNVERIFIED":
+                review_required_realized_trades.append({
+                    "symbol": str(trade.get("symbol") or "UNKNOWN"),
+                    "assetClass": asset,
+                    "gain": float(quantize_currency(net_gain)),
+                    "reason": outcome["rule"],
+                })
+            elif status == "EQUITY_LTCG":
+                equity_ltcg_gain += net_gain
+            elif status == "EQUITY_STCG":
+                equity_stcg_gain += net_gain
+            elif status == "NON_EQUITY_LTCG_12_5":
+                non_equity_ltcg_12_5_gain += net_gain
+            elif status == "NON_EQUITY_LTCG_INDEXED_20":
+                non_equity_ltcg_indexed_gain += net_gain
+            elif status == "SLAB_RATE":
+                debt_gain += net_gain
+            elif status == "BULLION_LTCG":
+                bullion_ltcg_gain += net_gain
+            elif status == "BULLION_STCG":
+                bullion_stcg_gain += net_gain
+            elif status == "BOND_LTCG":
+                bonds_ltcg_gain += net_gain
+            elif status == "BOND_STCG":
+                bonds_stcg_gain += net_gain
 
         # 3. Inter-Asset Loss Set-Off Rules (Sections 70 & 71)
         # STCL can offset both STCG and LTCG.
@@ -607,6 +811,11 @@ class TaxEngine(BaseCalculator):
         equity_ltcg_tax = taxable_equity_ltcg * eq_rules["ltcg_rate"]
         equity_stcg_tax = max(Decimal("0.00"), adjusted_equity_stcg) * eq_rules["stcg_rate"]
 
+        non_equity_ltcg_gain = non_equity_ltcg_12_5_gain + non_equity_ltcg_indexed_gain
+        non_equity_ltcg_tax = (
+            max(Decimal("0.00"), non_equity_ltcg_12_5_gain) * Decimal("0.125")
+            + max(Decimal("0.00"), non_equity_ltcg_indexed_gain) * Decimal("0.20")
+        )
         debt_tax = max(Decimal("0.00"), debt_gain) * slab_rate_dec
         bullion_ltcg_tax = max(Decimal("0.00"), bullion_ltcg_gain) * bul_rules["ltcg_rate"]
         bullion_stcg_tax = max(Decimal("0.00"), bullion_stcg_gain) * slab_rate_dec
@@ -625,6 +834,7 @@ class TaxEngine(BaseCalculator):
         total_realized_gains = (
             equity_ltcg_gain
             + equity_stcg_gain
+            + non_equity_ltcg_gain
             + debt_gain
             + bullion_ltcg_gain
             + bullion_stcg_gain
@@ -637,6 +847,7 @@ class TaxEngine(BaseCalculator):
         total_estimated_tax = (
             equity_ltcg_tax
             + equity_stcg_tax
+            + non_equity_ltcg_tax
             + debt_tax
             + bullion_ltcg_tax
             + bullion_stcg_tax
@@ -649,8 +860,11 @@ class TaxEngine(BaseCalculator):
         # 5. Analyze Unrealized Holdings for Tax-Loss Harvesting Opportunities
         unrealized_holdings: List[Dict[str, Any]] = inputs.get("unrealized_holdings", [])
         harvesting_opportunities = []
+        potential_unverified_holding_candidates: List[Dict[str, Any]] = []
+        review_required_candidates: List[Dict[str, Any]] = []
         total_harvestable_loss = Decimal("0.00")
         total_potential_tax_savings = Decimal("0.00")
+        potential_unverified_loss = Decimal("0.00")
 
         for holding in unrealized_holdings:
             inv = to_decimal(holding.get("invested_amount", 0))
@@ -659,47 +873,138 @@ class TaxEngine(BaseCalculator):
             if cur < inv and inv > Decimal("0.00"):
                 loss = inv - cur
                 b_dt = parse_iso_date(holding.get("buy_date"))
-                holding_days = (now.date() - b_dt).days if b_dt else 0
-                months = round(holding_days / 30.4, 1)
+                explicit_days = holding.get("holding_days")
+                holding_days = int(explicit_days) if explicit_days is not None else ((now.date() - b_dt).days if b_dt else None)
+                months = round(holding_days / 30.4, 1) if holding_days is not None else 0.0
 
                 asset = str(holding.get("asset_class") or "equity").lower()
-                is_equity = asset in ("equity", "stock", "mutual_fund", "equity_mf")
-                is_bond = asset in ("bond", "bonds", "bonds_listed")
                 is_crypto = asset in ("crypto", "cryptocurrency", "vda")
-                is_debt = asset in ("debt", "debt_fund", "debt_mf")
 
                 if is_crypto and not crypto_rules.get("allow_loss_setoff", False):
-                    # Under Sec 115BBH, crypto losses cannot be harvested to offset any gains
                     tax_rate = Decimal("0.00")
                     gain_type = "VDA_LOSS_UNOFFSETTABLE"
                     potential_savings = Decimal("0.00")
                     rec = "Under Section 115BBH, Virtual Digital Asset (Crypto) losses cannot be set off against any gains or carried forward."
+                    harvesting_opportunities.append({
+                        "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                        "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                        "assetClass": holding.get("asset_class", "equity"),
+                        "buyDate": holding.get("buy_date") or "",
+                        "investedAmount": float(quantize_currency(inv)),
+                        "currentValue": float(quantize_currency(cur)),
+                        "unrealizedLoss": float(quantize_currency(loss)),
+                        "holdingPeriodMonths": months,
+                        "gainType": gain_type,
+                        "potentialTaxSavings": float(quantize_currency(potential_savings)),
+                        "effectiveTaxRate": float(quantize_currency(tax_rate * Decimal("100"))),
+                        "recommendation": rec,
+                    })
+                    continue
                 elif is_crypto:
                     tax_rate = crypto_rules["effective_rate"]
                     gain_type = "VDA"
                     potential_savings = loss * tax_rate
                     rec = f"Harvest ₹{loss:,.2f} VDA loss under custom rule override to save ~₹{potential_savings:,.2f}."
-                elif is_debt:
+                    harvesting_opportunities.append({
+                        "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                        "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                        "assetClass": holding.get("asset_class", "equity"),
+                        "buyDate": holding.get("buy_date") or "",
+                        "investedAmount": float(quantize_currency(inv)),
+                        "currentValue": float(quantize_currency(cur)),
+                        "unrealizedLoss": float(quantize_currency(loss)),
+                        "holdingPeriodMonths": months,
+                        "gainType": gain_type,
+                        "potentialTaxSavings": float(quantize_currency(potential_savings)),
+                        "effectiveTaxRate": float(quantize_currency(tax_rate * Decimal("100"))),
+                        "recommendation": rec,
+                    })
+                    total_harvestable_loss += loss
+                    total_potential_tax_savings += potential_savings
+                    continue
+
+                if asset in ("mutual_fund", "unknown_mf") or (
+                    asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf")
+                    and "classification_source" in holding
+                ):
+                    verified, meta_status, meta_reason = _evaluate_mf_provenance(holding, now.date())
+                    if not verified or asset in ("mutual_fund", "unknown_mf"):
+                        rev = {
+                            "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                            "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                            "assetClass": asset,
+                            "unrealizedLoss": float(quantize_currency(loss)),
+                            "taxTreatment": "REVIEW_REQUIRED",
+                            "taxTreatmentStatus": "USER_DECLARED_UNVERIFIED" if meta_status == "USER_DECLARED" else "REVIEW_REQUIRED",
+                            "metadataStatus": meta_status,
+                            "eligible": False,
+                            "requiresReview": True,
+                            "reason": meta_reason if not verified else "UNVERIFIED_MUTUAL_FUND_CATEGORY_REVIEW_REQUIRED",
+                        }
+                        review_required_candidates.append(rev)
+                        continue
+
+                eq_pct = holding.get("equity_allocation_pct")
+                eq_pct_f = float(eq_pct) if eq_pct is not None else None
+                outcome = _resolve_date_aware_holding(
+                    asset=asset,
+                    buy_dt=b_dt,
+                    eval_dt=now.date(),
+                    holding_days=holding_days,
+                    eq_threshold=eq_threshold,
+                    bul_threshold=bul_threshold,
+                    bond_threshold=bond_threshold,
+                    equity_allocation_pct=eq_pct_f,
+                )
+
+                if outcome["status"] == "UNVERIFIED":
+                    potential_unverified_loss += loss
+                    rev = {
+                        "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                        "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                        "assetClass": holding.get("asset_class", asset),
+                        "unrealizedLoss": float(quantize_currency(loss)),
+                        "taxTreatment": "REVIEW_REQUIRED",
+                        "taxTreatmentStatus": "POTENTIAL_UNVERIFIED_HOLDING",
+                        "holdingPeriodStatus": "UNVERIFIED",
+                        "eligible": False,
+                        "requiresReview": True,
+                        "reason": outcome["rule"],
+                    }
+                    potential_unverified_holding_candidates.append(rev)
+                    review_required_candidates.append(rev)
+                    continue
+
+                st = outcome["status"]
+                if st == "SLAB_RATE":
                     tax_rate = slab_rate_dec
                     gain_type = "SLAB"
-                    potential_savings = loss * tax_rate
-                    rec = f"Harvest ₹{loss:,.2f} debt fund loss to offset other capital gains and save up to ₹{potential_savings:,.2f}."
-                elif is_bond:
-                    is_long_term = holding_days >= bond_threshold
-                    gain_type = "LTCG" if is_long_term else "STCG"
-                    tax_rate = bond_rules["ltcg_rate"] if is_long_term else slab_rate_dec
-                    potential_savings = loss * tax_rate
-                    rec = f"Harvest ₹{loss:,.2f} bond loss to offset taxable {gain_type} gains and save ~₹{potential_savings:,.2f} in taxes."
+                    rec = f"Harvest ₹{loss:,.2f} debt/non-equity loss to offset other gains and save up to ₹{(loss * tax_rate):,.2f}."
+                elif st == "NON_EQUITY_LTCG_12_5":
+                    tax_rate = Decimal("0.125")
+                    gain_type = "LTCG"
+                    rec = f"Harvest ₹{loss:,.2f} non-equity LTCG loss to offset taxable LTCG gains and save ~₹{(loss * tax_rate):,.2f}."
+                elif st == "NON_EQUITY_LTCG_INDEXED_20":
+                    tax_rate = Decimal("0.20")
+                    gain_type = "LTCG"
+                    rec = f"Harvest ₹{loss:,.2f} non-equity LTCG loss to offset taxable LTCG gains and save ~₹{(loss * tax_rate):,.2f}."
+                elif st in ("BOND_LTCG", "BOND_STCG"):
+                    is_lt = st == "BOND_LTCG"
+                    gain_type = "LTCG" if is_lt else "STCG"
+                    tax_rate = bond_rules["ltcg_rate"] if is_lt else slab_rate_dec
+                    rec = f"Harvest ₹{loss:,.2f} bond loss to offset taxable {gain_type} gains and save ~₹{(loss * tax_rate):,.2f} in taxes."
+                elif st in ("BULLION_LTCG", "BULLION_STCG"):
+                    is_lt = st == "BULLION_LTCG"
+                    gain_type = "LTCG" if is_lt else "STCG"
+                    tax_rate = bul_rules["ltcg_rate"] if is_lt else slab_rate_dec
+                    rec = f"Harvest ₹{loss:,.2f} bullion loss to offset taxable {gain_type} gains and save ~₹{(loss * tax_rate):,.2f} in taxes."
                 else:
-                    is_long_term = (holding_days >= eq_threshold) if is_equity else (holding_days >= bul_threshold)
-                    gain_type = "LTCG" if is_long_term else "STCG"
-                    if is_long_term:
-                        tax_rate = eq_rules["ltcg_rate"] if is_equity else bul_rules["ltcg_rate"]
-                    else:
-                        tax_rate = eq_rules["stcg_rate"] if is_equity else slab_rate_dec
-                    potential_savings = loss * tax_rate
-                    rec = f"Harvest ₹{loss:,.2f} loss to offset taxable {gain_type} gains and save ~₹{potential_savings:,.2f} in taxes."
+                    is_lt = st == "EQUITY_LTCG"
+                    gain_type = "LTCG" if is_lt else "STCG"
+                    tax_rate = eq_rules["ltcg_rate"] if is_lt else eq_rules["stcg_rate"]
+                    rec = f"Harvest ₹{loss:,.2f} loss to offset taxable {gain_type} gains and save ~₹{(loss * tax_rate):,.2f} in taxes."
 
+                potential_savings = loss * tax_rate
                 harvesting_opportunities.append({
                     "id": str(holding.get("id") or holding.get("symbol") or "holding"),
                     "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
@@ -712,12 +1017,11 @@ class TaxEngine(BaseCalculator):
                     "gainType": gain_type,
                     "potentialTaxSavings": float(quantize_currency(potential_savings)),
                     "effectiveTaxRate": float(quantize_currency(tax_rate * Decimal("100"))),
+                    "applicableRule": outcome["rule"],
                     "recommendation": rec,
                 })
-
-                if not is_crypto or crypto_rules.get("allow_loss_setoff", False):
-                    total_harvestable_loss += loss
-                    total_potential_tax_savings += potential_savings
+                total_harvestable_loss += loss
+                total_potential_tax_savings += potential_savings
 
         # Sort opportunities by potential tax savings descending
         harvesting_opportunities.sort(key=lambda x: x["potentialTaxSavings"], reverse=True)
@@ -781,6 +1085,7 @@ class TaxEngine(BaseCalculator):
             "costBasisStatus": cost_basis_status,
             "verifiedTaxReady": len(unmatched_sell_lots) == 0,
             "unmatchedSellLots": unmatched_sell_lots,
+            "reviewRequiredRealizedTrades": review_required_realized_trades,
             "estimatedUnmatchedSummary": {
                 "count": len(unmatched_sell_lots),
                 "totalProceeds": float(quantize_currency(total_unmatched_sell_proceeds)),
@@ -793,6 +1098,8 @@ class TaxEngine(BaseCalculator):
                 "equityLtcgTax": float(quantize_currency(equity_ltcg_tax)),
                 "equityStcgGain": float(quantize_currency(adjusted_stcg)),
                 "equityStcgTax": float(quantize_currency(equity_stcg_tax)),
+                "nonEquityLtcgGain": float(quantize_currency(non_equity_ltcg_gain)),
+                "nonEquityLtcgTax": float(quantize_currency(non_equity_ltcg_tax)),
                 "debtGain": float(quantize_currency(debt_gain)),
                 "debtTax": float(quantize_currency(debt_tax)),
                 "bullionLtcgGain": float(quantize_currency(bullion_ltcg_gain)),
@@ -812,6 +1119,9 @@ class TaxEngine(BaseCalculator):
                 "totalEstimatedTax": float(quantize_currency(total_estimated_tax)),
             },
             "harvestingOpportunities": harvesting_opportunities,
+            "potentialUnverifiedHoldingCandidates": potential_unverified_holding_candidates,
+            "reviewRequiredCandidates": review_required_candidates,
+            "potentialUnverifiedHoldingLoss": float(quantize_currency(potential_unverified_loss)),
             "totalHarvestableLoss": float(quantize_currency(total_harvestable_loss)),
             "totalPotentialTaxSavings": float(quantize_currency(total_potential_tax_savings)),
             "regimeComparison": regime_comparison,
