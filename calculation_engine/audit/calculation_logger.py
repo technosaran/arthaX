@@ -222,39 +222,26 @@ def _acquire_distributed_flush_lease(creds: Tuple[str, str], owner_id: str, ttl_
 
 def _renew_distributed_flush_lease(creds: Tuple[str, str], owner_id: str, ttl_sec: int = _FLUSH_LEASE_TTL_SEC) -> bool:
     """
-    Atomically renews the lease ONLY if still owned by owner_id via Lua EVAL.
-    Returns True when ownership is confirmed & extended, False if lease was lost/expired.
+    Atomically renews the lease ONLY if still owned by owner_id via Redis Lua EVAL.
+    Returns True ONLY when atomic Lua EVAL confirms ownership and extends TTL; never falls back to GET+EXPIRE.
     """
     ok, res = _exec_redis_cmd(
         creds,
         ["EVAL", _LUA_RENEW_LEASE, 1, _REDIS_FLUSH_LEASE_KEY, owner_id, str(int(ttl_sec))],
     )
-    if ok:
-        return str(res) == "1"
-    # Only if Redis endpoint lacks Lua EVAL (minimal test mocks), verify GET+EXPIRE
-    g_ok, current = _exec_redis_cmd(creds, ["GET", _REDIS_FLUSH_LEASE_KEY])
-    if not g_ok or current != owner_id:
-        return False
-    e_ok, e_res = _exec_redis_cmd(creds, ["EXPIRE", _REDIS_FLUSH_LEASE_KEY, int(ttl_sec)])
-    return bool(e_ok and str(e_res) in ("1", "True", "true", "OK"))
+    return bool(ok and str(res) == "1")
 
 
 def _release_distributed_flush_lease(creds: Tuple[str, str], owner_id: str) -> bool:
     """
-    Atomically verifies ownership and releases the distributed flush lease via Lua EVAL.
-    Returns True if this worker owned and deleted the lease, False if ownership was already lost.
+    Atomically verifies ownership and releases the distributed flush lease via Redis Lua EVAL.
+    Returns True ONLY when atomic Lua EVAL deletes our own lease; never falls back to GET+DEL.
     """
     ok, res = _exec_redis_cmd(
         creds,
         ["EVAL", _LUA_RELEASE_LEASE, 1, _REDIS_FLUSH_LEASE_KEY, owner_id],
     )
-    if ok:
-        return str(res) == "1"
-    g_ok, current = _exec_redis_cmd(creds, ["GET", _REDIS_FLUSH_LEASE_KEY])
-    if g_ok and current == owner_id:
-        d_ok, d_res = _exec_redis_cmd(creds, ["DEL", _REDIS_FLUSH_LEASE_KEY])
-        return bool(d_ok and int(d_res or 0) >= 1)
-    return False
+    return bool(ok and str(res) == "1")
 
 
 def _claim_id_for_raw(raw: str) -> str:
@@ -265,12 +252,14 @@ def _quarantine_malformed_record(
     redis_creds: Tuple[str, str],
     raw_payload: str,
     reason: str,
+    source_key: str = _REDIS_PROCESSING_KEY,
 ) -> bool:
-    """Preserves malformed/corrupt queue entries in quarantine before removing from :processing."""
+    """Preserves malformed/corrupt queue entries in quarantine before removing from source_key."""
     envelope = json.dumps(
         {
             "quarantined_at": datetime.now(timezone.utc).isoformat(),
             "quarantine_reason": reason,
+            "source_queue": source_key,
             "raw_payload": raw_payload,
         },
         default=str,
@@ -278,9 +267,13 @@ def _quarantine_malformed_record(
     pushed, _ = _exec_redis_cmd(redis_creds, ["RPUSH", _REDIS_QUARANTINE_KEY, envelope])
     if not pushed:
         _AUDIT_LOG.critical("Failed pushing malformed audit record to quarantine queue (%s).", reason)
+        if source_key == _REDIS_PROCESSING_KEY:
+            # Release active processing claim so next flush cycle can immediately retry quarantine
+            _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, _claim_id_for_raw(raw_payload)])
         return False
-    _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw_payload])
-    _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, _claim_id_for_raw(raw_payload)])
+    _exec_redis_cmd(redis_creds, ["LREM", source_key, 1, raw_payload])
+    if source_key == _REDIS_PROCESSING_KEY:
+        _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, _claim_id_for_raw(raw_payload)])
     return True
 
 
@@ -367,24 +360,39 @@ def _flush_redis_distributed(
     lease_lost: Optional[threading.Event] = None,
 ) -> Tuple[bool, int, int]:
     """
-    Processes Redis DLQ + abandoned :processing records using atomic RPOPLPUSH,
+    Processes Redis DLQ + abandoned :processing records under confirmed exclusive lease
+    ownership using atomic RPOPLPUSH, synchronous lease checks before DB writes,
     claim heartbeats, malformed-record quarantine, and post-commit LREM ACKs.
-    Stops immediately if distributed lease ownership is lost.
-    Returns (supported, flushed_count, remaining_dlq_count).
+    Returns (lease_ok, flushed_count, remaining_dlq_count).
     """
     url, key = supabase_creds
     owner = worker_id or str(uuid.uuid4())
     flushed = 0
+    last_renew_mono = time.monotonic()
 
-    # 1. Atomically move waiting DLQ items into :processing (detects RPOPLPUSH support first)
-    rpoplpush_supported = True
-    for _ in range(_MAX_AUDIT_HISTORY):
+    def _verify_lease_still_held(force: bool = False) -> bool:
+        nonlocal last_renew_mono
         if lease_lost is not None and lease_lost.is_set():
+            return False
+        now_m = time.monotonic()
+        if force or (now_m - last_renew_mono >= max(0.05, _FLUSH_LEASE_RENEW_INTERVAL_SEC)):
+            if not _renew_distributed_flush_lease(redis_creds, owner, _FLUSH_LEASE_TTL_SEC):
+                if lease_lost is not None:
+                    lease_lost.set()
+                return False
+            last_renew_mono = now_m
+        return True
+
+    # 1. Atomically move waiting DLQ items into :processing while holding exclusive lease
+    for _ in range(_MAX_AUDIT_HISTORY):
+        if not _verify_lease_still_held():
             break
         ok, popped = _exec_redis_cmd(redis_creds, ["RPOPLPUSH", _REDIS_DLQ_KEY, _REDIS_PROCESSING_KEY])
         if not ok:
-            rpoplpush_supported = False
-            break
+            if lease_lost is not None:
+                lease_lost.set()
+            _AUDIT_LOG.critical("Redis RPOPLPUSH failed/timed out during audit DLQ claim; stopping worker=%s.", owner)
+            return False, 0, len(_read_redis_list_raw(_REDIS_DLQ_KEY)) + len(_read_redis_list_raw(_REDIS_PROCESSING_KEY))
         if popped is None:
             break
         raw_popped = popped if isinstance(popped, str) else json.dumps(popped, default=str)
@@ -398,15 +406,12 @@ def _flush_redis_distributed(
             ],
         )
 
-    if not rpoplpush_supported:
-        return False, 0, len(_read_redis_dlq())
-
     # 2. Recover/process items in :processing list, skipping fresh active claims from peers
     claimed_raw_items: List[str] = _read_redis_list_raw(_REDIS_PROCESSING_KEY)
     now_ts = time.time()
 
     for raw in claimed_raw_items:
-        if lease_lost is not None and lease_lost.is_set():
+        if not _verify_lease_still_held():
             _AUDIT_LOG.warning("Stopping audit DLQ flush for worker=%s after lease ownership loss.", owner)
             break
 
@@ -424,7 +429,7 @@ def _flush_redis_distributed(
             except Exception:
                 pass
 
-        # Stamp or reclaim processing claim for this worker before handling item
+        # Stamp or reclaim processing claim before handling item
         _exec_redis_cmd(
             redis_creds,
             [
@@ -438,11 +443,11 @@ def _flush_redis_distributed(
         try:
             rec = json.loads(raw) if isinstance(raw, str) else raw
         except Exception:
-            _quarantine_malformed_record(redis_creds, raw, "MALFORMED_JSON_PAYLOAD")
+            _quarantine_malformed_record(redis_creds, raw, "MALFORMED_JSON_PAYLOAD", _REDIS_PROCESSING_KEY)
             continue
 
         if not isinstance(rec, dict) or not rec.get("calculation_id") or not rec.get("calculation_type") or not rec.get("user_id") or not rec.get("status"):
-            _quarantine_malformed_record(redis_creds, raw, "INVALID_AUDIT_RECORD_SCHEMA")
+            _quarantine_malformed_record(redis_creds, raw, "INVALID_AUDIT_RECORD_SCHEMA", _REDIS_PROCESSING_KEY)
             continue
 
         cid = rec["calculation_id"]
@@ -451,7 +456,8 @@ def _flush_redis_distributed(
             _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, claim_id])
             continue
 
-        if lease_lost is not None and lease_lost.is_set():
+        # Re-verify exclusive lease ownership atomically via Lua EVAL immediately prior to durable Postgres commit
+        if not _verify_lease_still_held(force=True):
             break
 
         ok, retries = _post_rows_with_retry(url, key, [rec])
@@ -460,10 +466,13 @@ def _flush_redis_distributed(
         if ok:
             # Acknowledge ONLY after Postgres durable write succeeds
             ack_ok, ack_res = _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
-            _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, claim_id])
             seen_flushed_ids.add(cid)
             flushed += 1
-            if not ack_ok or int(ack_res or 0) == 0:
+            if ack_ok and int(ack_res or 0) > 0:
+                _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, claim_id])
+            else:
+                # Preserve expired claim deletion so item stays cleanly replayable if LREM failed
+                _exec_redis_cmd(redis_creds, ["HDEL", _REDIS_PROCESSING_CLAIMS_KEY, claim_id])
                 _AUDIT_LOG.critical(
                     "Audit Postgres commit succeeded for calculation_id=%s, but Redis LREM ACK failed/missed (idempotent replay safe).",
                     cid,
@@ -484,20 +493,23 @@ def _flush_redis_distributed(
                 )
 
     remaining = len(_read_redis_list_raw(_REDIS_DLQ_KEY)) + len(_read_redis_list_raw(_REDIS_PROCESSING_KEY))
-    return True, flushed, remaining
+    return not (lease_lost is not None and lease_lost.is_set()), flushed, remaining
 
 
 def _run_with_renewable_lease(
     redis_creds: Tuple[str, str],
     lease_owner: str,
     lease_lost: threading.Event,
-    renew_interval_sec: float = _FLUSH_LEASE_RENEW_INTERVAL_SEC,
+    renew_interval_sec: Optional[float] = None,
+    lease_ttl_sec: Optional[int] = None,
 ) -> Tuple[threading.Event, threading.Thread]:
     stop_event = threading.Event()
+    interval = _FLUSH_LEASE_RENEW_INTERVAL_SEC if renew_interval_sec is None else max(0.02, renew_interval_sec)
+    ttl = _FLUSH_LEASE_TTL_SEC if lease_ttl_sec is None else max(1, int(lease_ttl_sec))
 
     def _renew_loop() -> None:
-        while not stop_event.wait(max(0.05, renew_interval_sec)):
-            if not _renew_distributed_flush_lease(redis_creds, lease_owner, _FLUSH_LEASE_TTL_SEC):
+        while not stop_event.wait(interval):
+            if not _renew_distributed_flush_lease(redis_creds, lease_owner, ttl):
                 lease_lost.set()
                 break
 
@@ -510,7 +522,7 @@ def flush_pending_audit_logs() -> Dict[str, int]:
     """
     Drains previously spooled or Redis-DLQ audit records using an atomic renewable
     distributed Redis lease (`SET NX EX` + Lua `EVAL` renew/release) + `RPOPLPUSH`
-    processing queue + post-commit `LREM` ACK, quarantining malformed items instead of dropping them.
+    processing queue + post-commit `LREM` ACK, failing closed if lease acquisition fails.
     """
     with _FLUSH_LOCK:
         creds = _get_supabase_audit_creds()
@@ -533,44 +545,34 @@ def flush_pending_audit_logs() -> Dict[str, int]:
         if redis_creds:
             lease_owner = str(uuid.uuid4())
             lease_state = _acquire_distributed_flush_lease(redis_creds, lease_owner)
-            if lease_state == "CONTENDED":
+            if lease_state != "ACQUIRED":
+                with _AUDIT_LOCK:
+                    _METRICS["last_persistence_error"] = (
+                        "REDIS_DISTRIBUTED_LEASE_CONTENDED"
+                        if lease_state == "CONTENDED"
+                        else "REDIS_DISTRIBUTED_LEASE_UNAVAILABLE"
+                    )
+                if lease_state != "CONTENDED":
+                    _AUDIT_LOG.critical(
+                        "Failing closed: refusing to process shared Redis audit queue because lease acquisition returned %s.",
+                        lease_state,
+                    )
                 pending_est = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY)) + len(spool_pending)
                 return {"flushed": 0, "remaining": pending_est}
 
             lease_lost = threading.Event()
-            renew_stop: Optional[threading.Event] = None
-            renew_thread: Optional[threading.Thread] = None
-            if lease_state == "ACQUIRED":
-                renew_stop, renew_thread = _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
+            renew_stop, renew_thread = _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
 
             try:
-                supported, r_flushed, r_rem = _flush_redis_distributed(
+                _lease_ok, r_flushed, r_rem = _flush_redis_distributed(
                     creds, redis_creds, flushed_ids, worker_id=lease_owner, lease_lost=lease_lost
                 )
-                if supported:
-                    redis_flushed = r_flushed
-                    redis_remaining = r_rem
-                else:
-                    # Fallback when talking to minimal Redis mock that omits RPOPLPUSH/LREM
-                    redis_pending = _read_redis_dlq()
-                    if redis_pending:
-                        ok, retries = _post_rows_with_retry(url, key, redis_pending)
-                        with _AUDIT_LOCK:
-                            _METRICS["retry_attempts"] += retries
-                        if ok:
-                            for r in redis_pending:
-                                flushed_ids.add(r.get("calculation_id"))
-                            _clear_redis_dlq(len(redis_pending))
-                            redis_flushed = len(redis_pending)
-                        else:
-                            redis_remaining = len(redis_pending)
+                redis_flushed = r_flushed
+                redis_remaining = r_rem
             finally:
-                if renew_stop is not None:
-                    renew_stop.set()
-                if renew_thread is not None:
-                    renew_thread.join(timeout=1.0)
-                if lease_state == "ACQUIRED":
-                    _release_distributed_flush_lease(redis_creds, lease_owner)
+                renew_stop.set()
+                renew_thread.join(timeout=1.0)
+                _release_distributed_flush_lease(redis_creds, lease_owner)
 
         # Flush remaining local spool entries not already flushed from Redis
         remaining_to_flush_spool = [r for r in spool_pending if r.get("calculation_id") not in flushed_ids]
@@ -622,8 +624,8 @@ def replay_dead_letter_audit_logs(
     limit: int = 100,
 ) -> Dict[str, Any]:
     """
-    Replays dead-letter audit records back into PostgreSQL with exclusive lease coordination
-    and post-commit LREM acknowledgement. Records failing Postgres persistence remain in :dead.
+    Replays dead-letter audit records back into PostgreSQL with exclusive renewable lease
+    coordination and post-commit LREM acknowledgement. Fails closed if lease cannot be acquired.
     """
     with _FLUSH_LOCK:
         creds = _get_supabase_audit_creds()
@@ -633,15 +635,24 @@ def replay_dead_letter_audit_logs(
 
         lease_owner = str(uuid.uuid4())
         lease_state = _acquire_distributed_flush_lease(redis_creds, lease_owner)
-        if lease_state == "CONTENDED":
-            return {"inspected": 0, "replayed": 0, "failed": 0, "ack_failures": 0, "lease_contended": True, "remaining_dead": len(get_dead_letter_audit_logs())}
+        if lease_state != "ACQUIRED":
+            if lease_state != "CONTENDED":
+                _AUDIT_LOG.critical(
+                    "Failing closed: refusing dead-letter replay because lease acquisition returned %s.",
+                    lease_state,
+                )
+            return {
+                "inspected": 0,
+                "replayed": 0,
+                "failed": 0,
+                "ack_failures": 0,
+                "lease_contended": lease_state == "CONTENDED",
+                "lease_unavailable": lease_state != "ACQUIRED",
+                "remaining_dead": len(get_dead_letter_audit_logs()),
+            }
 
         lease_lost = threading.Event()
-        renew_stop, renew_thread = (
-            _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
-            if lease_state == "ACQUIRED"
-            else (None, None)
-        )
+        renew_stop, renew_thread = _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
         target_set = set(calculation_ids) if calculation_ids else None
         url, key = creds
         inspected = 0
@@ -652,19 +663,23 @@ def replay_dead_letter_audit_logs(
         try:
             raw_dead = _read_redis_list_raw(_REDIS_DEAD_KEY)[:max(1, limit)]
             for raw in raw_dead:
-                if lease_lost.is_set():
+                if lease_lost.is_set() or not _renew_distributed_flush_lease(redis_creds, lease_owner, _FLUSH_LEASE_TTL_SEC):
+                    lease_lost.set()
                     break
                 try:
                     rec = json.loads(raw)
                 except Exception:
-                    _quarantine_malformed_record(redis_creds, raw, "CORRUPT_DEAD_LETTER_JSON")
+                    _quarantine_malformed_record(redis_creds, raw, "CORRUPT_DEAD_LETTER_JSON", _REDIS_DEAD_KEY)
                     continue
-                if not isinstance(rec, dict) or not rec.get("calculation_id"):
-                    _quarantine_malformed_record(redis_creds, raw, "CORRUPT_DEAD_LETTER_SCHEMA")
+                if not isinstance(rec, dict) or not rec.get("calculation_id") or not rec.get("calculation_type") or not rec.get("user_id") or not rec.get("status"):
+                    _quarantine_malformed_record(redis_creds, raw, "CORRUPT_DEAD_LETTER_SCHEMA", _REDIS_DEAD_KEY)
                     continue
                 if target_set is not None and rec["calculation_id"] not in target_set:
                     continue
 
+                if lease_lost.is_set() or not _renew_distributed_flush_lease(redis_creds, lease_owner, _FLUSH_LEASE_TTL_SEC):
+                    lease_lost.set()
+                    break
                 inspected += 1
                 ok, retries = _post_rows_with_retry(url, key, [rec])
                 with _AUDIT_LOCK:
@@ -677,12 +692,9 @@ def replay_dead_letter_audit_logs(
                 else:
                     failed += 1
         finally:
-            if renew_stop is not None:
-                renew_stop.set()
-            if renew_thread is not None:
-                renew_thread.join(timeout=1.0)
-            if lease_state == "ACQUIRED":
-                _release_distributed_flush_lease(redis_creds, lease_owner)
+            renew_stop.set()
+            renew_thread.join(timeout=1.0)
+            _release_distributed_flush_lease(redis_creds, lease_owner)
 
         return {
             "inspected": inspected,

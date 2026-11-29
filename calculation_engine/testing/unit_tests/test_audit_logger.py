@@ -154,22 +154,63 @@ def test_missing_credentials_preserves_spool_and_redis_dlq_recovers_after_memory
     monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
     clear_audit_history_for_testing()
 
-    redis_list = []
+    from collections import defaultdict
+    redis_queues = defaultdict(list)
+    redis_list = redis_queues["arthax:calc_audit_dlq"]
+    redis_kv = {}
+    redis_hashes = defaultdict(dict)
     db_rows = []
 
     def fake_urlopen(req, timeout=2.0):
         url = req.full_url
         if "upstash.io" in url:
             cmd = json.loads(req.data.decode("utf-8"))
-            if cmd[0] == "RPUSH":
-                redis_list.append(cmd[2])
-                return _DummyHTTPResp(200, json.dumps({"result": len(redis_list)}))
-            if cmd[0] == "LRANGE":
-                return _DummyHTTPResp(200, json.dumps({"result": list(redis_list)}))
-            if cmd[0] == "LTRIM":
-                start = int(cmd[2])
-                del redis_list[:start]
+            op = cmd[0]
+            if op == "SET":
+                k, val = cmd[1], cmd[2]
+                if "NX" in cmd and k in redis_kv:
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                redis_kv[k] = val
                 return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+            if op == "EVAL":
+                script, key, arg1 = cmd[1], cmd[3], cmd[4]
+                if "expire" in script:
+                    return _DummyHTTPResp(200, json.dumps({"result": 1 if redis_kv.get(key) == arg1 else 0}))
+                if "del" in script:
+                    if redis_kv.get(key) == arg1:
+                        del redis_kv[key]
+                        return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                    return _DummyHTTPResp(200, json.dumps({"result": 0}))
+            if op == "RPUSH":
+                redis_queues[cmd[1]].append(cmd[2])
+                return _DummyHTTPResp(200, json.dumps({"result": len(redis_queues[cmd[1]])}))
+            if op == "LRANGE":
+                return _DummyHTTPResp(200, json.dumps({"result": list(redis_queues[cmd[1]])}))
+            if op == "LTRIM":
+                start = int(cmd[2])
+                del redis_queues[cmd[1]][:start]
+                return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+            if op == "RPOPLPUSH":
+                src, dst = cmd[1], cmd[2]
+                if not redis_queues[src]:
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                item = redis_queues[src].pop()
+                redis_queues[dst].insert(0, item)
+                return _DummyHTTPResp(200, json.dumps({"result": item}))
+            if op == "LREM":
+                lst = redis_queues[cmd[1]]
+                if cmd[3] in lst:
+                    lst.remove(cmd[3])
+                    return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                return _DummyHTTPResp(200, json.dumps({"result": 0}))
+            if op == "HGET":
+                return _DummyHTTPResp(200, json.dumps({"result": redis_hashes[cmd[1]].get(cmd[2])}))
+            if op == "HSET":
+                redis_hashes[cmd[1]][cmd[2]] = cmd[3]
+                return _DummyHTTPResp(200, json.dumps({"result": 1}))
+            if op == "HDEL":
+                redis_hashes[cmd[1]].pop(cmd[2], None)
+                return _DummyHTTPResp(200, json.dumps({"result": 1}))
         if "supabase.co" in url:
             if req.get_method() == "POST":
                 db_rows.extend(json.loads(req.data.decode("utf-8")))
@@ -342,6 +383,16 @@ def test_distributed_redis_dlq_lease_contention_atomic_recovery_and_dead_letter(
             if op == "DEL":
                 redis_kv.pop(cmd[1], None)
                 return _DummyHTTPResp(200, json.dumps({"result": 1}))
+            if op == "EVAL":
+                script, key, arg1 = cmd[1], cmd[3], cmd[4]
+                if "expire" in script:
+                    return _DummyHTTPResp(200, json.dumps({"result": 1 if redis_kv.get(key) == arg1 else 0}))
+                if "del" in script:
+                    if redis_kv.get(key) == arg1:
+                        del redis_kv[key]
+                        return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                    return _DummyHTTPResp(200, json.dumps({"result": 0}))
+                return _DummyHTTPResp(200, json.dumps({"result": 0}))
             if op == "RPUSH":
                 redis_lists[cmd[1]].append(cmd[2])
                 return _DummyHTTPResp(200, json.dumps({"result": len(redis_lists[cmd[1]])}))
@@ -576,3 +627,287 @@ def test_renewable_lease_atomic_eval_release_quarantine_and_dead_letter_replay(t
     metrics = get_validation_metrics()
     assert metrics["redis_quarantine_count"] == 1
     assert metrics["redis_dead_letter_count"] == 0
+
+
+def test_real_tcp_redis_fail_closed_lease_expiry_renewal_concurrency_and_quarantine_safety(tmp_path, monkeypatch):
+    """
+    Exercises REAL ThreadingHTTPServer TCP Redis REST + Postgres REST endpoints with:
+    - Real wall-clock TTL expiry & Lua EVAL renewal/release semantics
+    - Fail-closed abort when SET NX times out / returns HTTP 500
+    - Concurrent worker race ensuring zero duplicate Postgres inserts
+    - Stale lease expiry stopping mid-batch worker immediately
+    - Failed quarantine write preserving original malformed record in :processing
+    """
+    from collections import defaultdict
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    import time
+
+    from calculation_engine.audit import calculation_logger as cl
+    from calculation_engine.audit.calculation_logger import (
+        flush_pending_audit_logs,
+        replay_dead_letter_audit_logs,
+        clear_audit_history_for_testing,
+    )
+
+    state_lock = threading.RLock()
+    kv_store = {}
+    queues = defaultdict(list)
+    hashes = defaultdict(dict)
+    pg_rows = []
+    server_cfg = {
+        "redis_set_fail": False,
+        "redis_set_timeout": False,
+        "quarantine_fail": False,
+        "pg_delay_sec": 0.0,
+    }
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _send(self, code: int, obj):
+            body = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw_body = self.rfile.read(length).decode("utf-8")
+            if self.path.startswith("/rest/v1/calculation_audit_logs"):
+                if server_cfg["pg_delay_sec"] > 0:
+                    time.sleep(server_cfg["pg_delay_sec"])
+                rows = json.loads(raw_body)
+                with state_lock:
+                    existing_ids = {r["calculation_id"] for r in pg_rows}
+                    for row in rows:
+                        if row["calculation_id"] not in existing_ids:
+                            pg_rows.append(row)
+                            existing_ids.add(row["calculation_id"])
+                return self._send(201, {"inserted": len(rows)})
+
+            # Upstash REST Redis JSON array endpoint
+            cmd = json.loads(raw_body)
+            op = cmd[0]
+            with state_lock:
+                # Prune expired keys using real monotonic clock
+                now_m = time.monotonic()
+                for k in list(kv_store.keys()):
+                    val, exp = kv_store[k]
+                    if exp is not None and now_m >= exp:
+                        del kv_store[k]
+
+                if op == "SET":
+                    if server_cfg["redis_set_timeout"]:
+                        time.sleep(0.25)
+                    if server_cfg["redis_set_fail"]:
+                        return self._send(500, {"error": "Redis cluster error"})
+                    k, val = cmd[1], cmd[2]
+                    ex = int(cmd[cmd.index("EX") + 1]) if "EX" in cmd else None
+                    exp_at = (time.monotonic() + ex) if ex is not None else None
+                    if "NX" in cmd and k in kv_store:
+                        return self._send(200, {"result": None})
+                    kv_store[k] = (val, exp_at)
+                    return self._send(200, {"result": "OK"})
+
+                if op == "EVAL":
+                    script, key, arg1 = cmd[1], cmd[3], cmd[4]
+                    cur = kv_store.get(key)
+                    if cur is None or cur[0] != arg1:
+                        return self._send(200, {"result": 0})
+                    if "expire" in script:
+                        ttl = int(cmd[5])
+                        kv_store[key] = (cur[0], time.monotonic() + ttl)
+                        return self._send(200, {"result": 1})
+                    if "del" in script:
+                        del kv_store[key]
+                        return self._send(200, {"result": 1})
+                    return self._send(200, {"result": 0})
+
+                if op == "RPUSH":
+                    if cmd[1] == cl._REDIS_QUARANTINE_KEY and server_cfg["quarantine_fail"]:
+                        return self._send(500, {"error": "Quarantine write failure"})
+                    queues[cmd[1]].append(cmd[2])
+                    return self._send(200, {"result": len(queues[cmd[1]])})
+
+                if op == "LRANGE":
+                    return self._send(200, {"result": list(queues[cmd[1]])})
+
+                if op == "RPOPLPUSH":
+                    src, dst = cmd[1], cmd[2]
+                    if not queues[src]:
+                        return self._send(200, {"result": None})
+                    item = queues[src].pop()
+                    queues[dst].insert(0, item)
+                    return self._send(200, {"result": item})
+
+                if op == "LREM":
+                    lst = queues[cmd[1]]
+                    if cmd[3] in lst:
+                        lst.remove(cmd[3])
+                        return self._send(200, {"result": 1})
+                    return self._send(200, {"result": 0})
+
+                if op == "HGET":
+                    return self._send(200, {"result": hashes[cmd[1]].get(cmd[2])})
+
+                if op == "HSET":
+                    hashes[cmd[1]][cmd[2]] = cmd[3]
+                    return self._send(200, {"result": 1})
+
+                if op == "HDEL":
+                    hashes[cmd[1]].pop(cmd[2], None)
+                    return self._send(200, {"result": 1})
+
+            return self._send(400, {"error": f"Unsupported cmd {op}"})
+
+        def do_GET(self):
+            with state_lock:
+                return self._send(200, list(pg_rows))
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+
+    spool_file = tmp_path / "tcp_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", base_url)
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-key")
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", base_url)
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    try:
+        # 1. Fail closed when lease acquisition returns HTTP 500 or fails: queues untouched
+        sample_rec = json.dumps({
+            "event_id": "evt-tcp-1",
+            "calculation_id": "calc-tcp-1",
+            "calculation_type": "TAX",
+            "user_id": "u-tcp",
+            "version": "2.0.0",
+            "execution_time_ms": 2.0,
+            "status": "SUCCESS",
+            "timestamp": "2026-11-29T10:00:00Z",
+        })
+        queues[cl._REDIS_DLQ_KEY].append(sample_rec)
+        queues[cl._REDIS_DEAD_KEY].append(sample_rec)
+        server_cfg["redis_set_fail"] = True
+
+        res_fail = flush_pending_audit_logs()
+        assert res_fail["flushed"] == 0
+        assert len(queues[cl._REDIS_DLQ_KEY]) == 1
+        assert len(pg_rows) == 0
+
+        rep_fail = replay_dead_letter_audit_logs()
+        assert rep_fail["replayed"] == 0
+        assert rep_fail["lease_unavailable"] is True
+        assert len(queues[cl._REDIS_DEAD_KEY]) == 1
+        server_cfg["redis_set_fail"] = False
+        queues[cl._REDIS_DEAD_KEY].clear()
+
+        # 2. Failed quarantine RPUSH must preserve original malformed payload in :processing
+        queues[cl._REDIS_PROCESSING_KEY].append("{bad-json-tcp")
+        server_cfg["quarantine_fail"] = True
+        flush_pending_audit_logs()
+        assert "{bad-json-tcp" in queues[cl._REDIS_PROCESSING_KEY]
+        assert len(queues[cl._REDIS_QUARANTINE_KEY]) == 0
+        # calc-tcp-1 WAS flushed cleanly though!
+        assert len(pg_rows) == 1
+        server_cfg["quarantine_fail"] = False
+        flush_pending_audit_logs()
+        assert "{bad-json-tcp" not in queues[cl._REDIS_PROCESSING_KEY]
+        assert len(queues[cl._REDIS_QUARANTINE_KEY]) == 1
+
+        # 3. Lease renewal keeps worker alive past short TTL, whereas forced lease loss stops mid-batch!
+        monkeypatch.setattr(cl, "_FLUSH_LEASE_TTL_SEC", 1)
+        monkeypatch.setattr(cl, "_FLUSH_LEASE_RENEW_INTERVAL_SEC", 0.05)
+        rec_a = json.dumps({
+            "event_id": "evt-lease-a",
+            "calculation_id": "calc-lease-a",
+            "calculation_type": "TAX",
+            "user_id": "u-lease",
+            "version": "2.0.0",
+            "execution_time_ms": 1.0,
+            "status": "SUCCESS",
+            "timestamp": "2026-11-29T10:01:00Z",
+        })
+        rec_b = json.dumps({
+            "event_id": "evt-lease-b",
+            "calculation_id": "calc-lease-b",
+            "calculation_type": "TAX",
+            "user_id": "u-lease",
+            "version": "2.0.0",
+            "execution_time_ms": 1.0,
+            "status": "SUCCESS",
+            "timestamp": "2026-11-29T10:02:00Z",
+        })
+        queues[cl._REDIS_DLQ_KEY].extend([rec_a, rec_b])
+        server_cfg["pg_delay_sec"] = 0.08
+        res_renew = flush_pending_audit_logs()
+        assert res_renew["flushed"] == 2
+        server_cfg["pg_delay_sec"] = 0.0
+
+        # Simulate stale ownership / lease loss: worker B steals lease during _flush_redis_distributed -> worker A stops immediately!
+        queues[cl._REDIS_PROCESSING_KEY].extend([
+            json.dumps({
+                "event_id": "evt-stale-1",
+                "calculation_id": "calc-stale-1",
+                "calculation_type": "TAX",
+                "user_id": "u-stale",
+                "version": "2.0.0",
+                "execution_time_ms": 1.0,
+                "status": "SUCCESS",
+                "timestamp": "2026-11-29T10:03:00Z",
+            })
+        ])
+        lease_lost_ev = threading.Event()
+        kv_store[cl._REDIS_FLUSH_LEASE_KEY] = ("worker-B", time.monotonic() + 30)
+        # Worker-A tries _flush_redis_distributed while worker-B owns lease -> stopped on pre-commit lease check!
+        lease_ok, flushed_cnt, _rem = cl._flush_redis_distributed(
+            (base_url, "test-key"),
+            (base_url, "redis-tok"),
+            set(),
+            worker_id="worker-A",
+            lease_lost=lease_lost_ev,
+        )
+        assert lease_ok is False
+        assert flushed_cnt == 0
+        assert not any(r["calculation_id"] == "calc-stale-1" for r in pg_rows)
+
+        # 4. Concurrent multi-worker flush race on 8 records -> exact once-only delivery to pg_rows
+        kv_store.clear()
+        queues[cl._REDIS_PROCESSING_KEY].clear()
+        for i in range(8):
+            queues[cl._REDIS_DLQ_KEY].append(json.dumps({
+                "event_id": f"evt-conc-{i}",
+                "calculation_id": f"calc-conc-{i}",
+                "calculation_type": "TAX",
+                "user_id": "u-conc",
+                "version": "2.0.0",
+                "execution_time_ms": 1.0,
+                "status": "SUCCESS",
+                "timestamp": "2026-11-29T10:05:00Z",
+            }))
+
+        results = []
+        def _worker():
+            results.append(flush_pending_audit_logs())
+
+        threads = [threading.Thread(target=_worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        conc_pg = [r for r in pg_rows if r["calculation_id"].startswith("calc-conc-")]
+        assert len(conc_pg) == 8
+        assert sum(r["flushed"] for r in results) == 8
+    finally:
+        srv.shutdown()
+        srv.server_close()

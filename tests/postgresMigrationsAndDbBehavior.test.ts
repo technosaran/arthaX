@@ -445,4 +445,167 @@ describe("Real PostgreSQL Migration Verification, Resumable Recurring Catch-up &
 
     await db.close();
   }, 30000);
+
+  it("verifies all 7 recurring frequencies, leap-year/month-end dates, concurrent execution, and partial batch failure recovery in real Postgres", async () => {
+    const db = await setupRealisticPostgresDb();
+    const userId = "22222222-2222-4222-8222-222222222222";
+
+    const execAsService = async (ruleId: string, scheduledDate: string) => {
+      await db.exec("BEGIN; SET LOCAL request.jwt.claim.role = 'service_role';");
+      try {
+        const r = await db.query<{ res: Record<string, unknown> }>(
+          `SELECT public.fn_execute_recurring_rule_atomic($1::uuid, $2::text, $3::date, $4::text[]) AS res`,
+          [ruleId, userId, scheduledDate, ["recurring"]]
+        );
+        await db.exec("COMMIT;");
+        return r.rows[0].res;
+      } catch (e) {
+        await db.exec("ROLLBACK;");
+        throw e;
+      }
+    };
+
+    const accId = (
+      await db.query<{ id: string }>(
+        "INSERT INTO public.accounts (user_id, name, balance, classification) VALUES ($1, 'Main Bank', 100000, 'asset') RETURNING id",
+        [userId]
+      )
+    ).rows[0].id;
+
+    // 1. Verify all 7 frequencies + leap-year & month-end boundaries directly inside PostgreSQL
+    const scheduleVectors: Array<{ freq: string; start: string; expectedNext: string }> = [
+      { freq: "daily", start: "2024-02-28", expectedNext: "2024-02-29" },
+      { freq: "weekly", start: "2024-02-25", expectedNext: "2024-03-03" },
+      { freq: "fortnightly", start: "2024-02-18", expectedNext: "2024-03-03" },
+      { freq: "monthly", start: "2024-01-31", expectedNext: "2024-02-29" }, // Leap year Feb 29 clamping!
+      { freq: "monthly", start: "2025-01-31", expectedNext: "2025-02-28" }, // Non-leap Feb 28 clamping!
+      { freq: "quarterly", start: "2025-11-30", expectedNext: "2026-02-28" },
+      { freq: "half-yearly", start: "2025-08-31", expectedNext: "2026-02-28" },
+      { freq: "yearly", start: "2024-02-29", expectedNext: "2025-02-28" },
+    ];
+
+    for (const vec of scheduleVectors) {
+      const rId = (
+        await db.query<{ id: string }>(
+          `INSERT INTO public.recurring_rules
+           (user_id, title, transaction_type, amount, category, frequency, from_account_id, next_run_date, is_active)
+           VALUES ($1, $2, 'expense', 100, 'Test', $3, $4, $5::date, true) RETURNING id`,
+          [userId, `Freq-${vec.freq}-${vec.start}`, vec.freq, accId, vec.start]
+        )
+      ).rows[0].id;
+
+      const res = await execAsService(rId, vec.start);
+      expect(res.executed).toBe(true);
+      expect(res.next_run_date).toBe(vec.expectedNext);
+
+      // Replaying the exact same date fails scheduled-date match cleanly without duplicating ledger rows!
+      await expect(execAsService(rId, vec.start)).rejects.toThrow(/does not match authoritative next_run_date/i);
+    }
+
+    // Balance after 8 valid single executions of ₹100 = 100000 - 800 = 99200
+    const midBal = (await db.query<{ b: string }>("SELECT balance::text AS b FROM public.accounts WHERE id = $1", [accId])).rows[0].b;
+    expect(Number(midBal)).toBe(99200);
+
+    // 2. Partial batch failure (fails at occurrence #5 of 10 overdue occurrences) + Concurrent execution safety
+    const istToday = (
+      await db.query<{ today: string }>("SELECT ((timezone('Asia/Kolkata', now()))::date)::text AS today")
+    ).rows[0].today;
+    const istTodayMs = Date.parse(`${istToday}T00:00:00Z`);
+    const partialStart = new Date(istTodayMs - 9 * 86400000).toISOString().slice(0, 10); // 10 overdue days
+    const failOnDate = new Date(istTodayMs - 5 * 86400000).toISOString().slice(0, 10); // 5th overdue date
+
+    const partialAccId = (
+      await db.query<{ id: string }>(
+        "INSERT INTO public.accounts (user_id, name, balance, classification) VALUES ($1, 'Partial Test Acc', 10000, 'asset') RETURNING id",
+        [userId]
+      )
+    ).rows[0].id;
+
+    const partialRuleId = (
+      await db.query<{ id: string }>(
+        `INSERT INTO public.recurring_rules
+         (user_id, title, transaction_type, amount, category, frequency, from_account_id, next_run_date, is_active)
+         VALUES ($1, 'Partial-Failure-Rule', 'expense', 250, 'Bills', 'daily', $2, $3::date, true) RETURNING id`,
+        [userId, partialAccId, partialStart]
+      )
+    ).rows[0].id;
+
+    let failSimulated = true;
+    const lockKeys = new Set<string>();
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        from: vi.fn().mockImplementation((table: string) => {
+          if (table === "recurring_rules") {
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  lte: vi.fn().mockImplementation(async (_col: string, dStr: string) => {
+                    const q = await db.query(
+                      `SELECT id, user_id, title, transaction_type, amount, category, frequency,
+                              from_account_id, to_account_id, notes, next_run_date::text AS next_run_date, is_active
+                       FROM public.recurring_rules
+                       WHERE id = $1 AND is_active = true AND next_run_date <= $2::date`,
+                      [partialRuleId, dStr]
+                    );
+                    return { data: q.rows, error: null };
+                  }),
+                }),
+              }),
+            };
+          }
+          return { insert: vi.fn().mockResolvedValue({ error: null }) };
+        }),
+        rpc: vi.fn().mockImplementation(async (_fn: string, params: { p_recurring_rule_id: string; p_scheduled_date: string }) => {
+          if (failSimulated && params.p_scheduled_date === failOnDate) {
+            return { data: null, error: { message: "Simulated transient DB timeout on occurrence 5" } };
+          }
+          try {
+            const r = await execAsService(params.p_recurring_rule_id, params.p_scheduled_date);
+            return { data: r, error: null };
+          } catch (e: unknown) {
+            return { data: null, error: { message: e instanceof Error ? e.message : String(e) } };
+          }
+        }),
+      },
+    }));
+    vi.doMock("@/utils/rateLimit", () => ({
+      checkAndSetIdempotency: vi.fn().mockImplementation(async (k: string) => {
+        if (lockKeys.has(k)) return false;
+        lockKeys.add(k);
+        return true;
+      }),
+      releaseIdempotency: vi.fn().mockImplementation(async (k: string) => {
+        lockKeys.delete(k);
+      }),
+    }));
+    vi.doMock("@/lib/backend/cacheInvalidation", () => ({
+      invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    vi.resetModules();
+    const { runRecurringJobs } = await import("@/utils/recurringJobs");
+
+    // Batch 1 fails on occurrence #5: exactly 4 committed, next_run_date stays at occurrence #5!
+    const partialRes = await runRecurringJobs();
+    expect(partialRes.processed).toBe(4);
+    expect(partialRes.errors).toHaveLength(1);
+    const stuckNextRun = (
+      await db.query<{ d: string }>("SELECT next_run_date::text AS d FROM public.recurring_rules WHERE id = $1", [partialRuleId])
+    ).rows[0].d;
+    expect(stuckNextRun).toBe(failOnDate);
+
+    // Recover failure & run TWO workers concurrently: remaining 6 occurrences execute once total = 10!
+    failSimulated = false;
+    const [raceA, raceB] = await Promise.all([runRecurringJobs(), runRecurringJobs()]);
+    expect(raceA.processed + raceB.processed).toBe(6);
+
+    const totalExp = (await db.query<{ c: string }>("SELECT count(*)::text AS c FROM public.expenses WHERE recurring_rule_id = $1", [partialRuleId])).rows[0].c;
+    const totalExec = (await db.query<{ c: string }>("SELECT count(*)::text AS c FROM public.recurring_rule_executions WHERE recurring_rule_id = $1", [partialRuleId])).rows[0].c;
+    const endBal = (await db.query<{ b: string }>("SELECT balance::text AS b FROM public.accounts WHERE id = $1", [partialAccId])).rows[0].b;
+    expect(Number(totalExp)).toBe(10);
+    expect(Number(totalExec)).toBe(10);
+    expect(Number(endBal)).toBe(10000 - 10 * 250);
+
+    await db.close();
+  }, 30000);
 });
