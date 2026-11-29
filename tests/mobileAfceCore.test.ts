@@ -459,7 +459,7 @@ describe("Mobile AFCE Core Integrity", () => {
           classificationSource: "AMFI_VERIFIED",
           classificationDate: "2026-11-29",
           purchaseDate: "2023-06-01",
-          holdingDays: 1200,
+          holdingDays: 1277,
         },
         {
           id: "mf-debt-grandfathered",
@@ -476,7 +476,7 @@ describe("Mobile AFCE Core Integrity", () => {
           sourceReference: "CAMS-RTA-9981",
           classificationDate: "2026-11-29",
           purchaseDate: "2022-01-15",
-          holdingDays: 1600,
+          holdingDays: 1779,
         },
         {
           id: "mf-intl-post25",
@@ -521,5 +521,126 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.taxBreakdown?.nonEquityLtcgTax).toBe(2500);
     expect(res.taxBreakdown?.nonEquityTax).toBe(3000);
     expect(res.estimatedTaxPayable).toBe(7000);
+  });
+
+  it("separates Silver/Commodity ETFs and rejects invalid dates, chronological inversions, holding-day conflicts, and self-attested provenance", () => {
+    const res = calculateTaxHarvesting(
+      [
+        {
+          id: "s-inverted-date",
+          symbol: "INVERTED",
+          name: "Inverted Date Stock",
+          quantity: 10,
+          avgPrice: 1000,
+          ltp: 800,
+          currentValue: 8000,
+          totalPnl: -2000,
+          pnlPercentage: -20,
+          dayChangePercentage: 0,
+          purchaseDate: "2026-12-15", // future relative to referenceDate 2026-11-29
+        },
+        {
+          id: "s-conflict",
+          symbol: "CONFLICT",
+          name: "Conflict Stock",
+          quantity: 10,
+          avgPrice: 1000,
+          ltp: 800,
+          currentValue: 8000,
+          totalPnl: -2000,
+          pnlPercentage: -20,
+          dayChangePercentage: 0,
+          purchaseDate: "2026-10-01",
+          holdingDays: 500, // contradicts purchaseDate (59 days)
+        },
+        {
+          id: "s-bad-cal",
+          symbol: "BADCAL",
+          name: "Bad Calendar Stock",
+          quantity: 10,
+          avgPrice: 1000,
+          ltp: 800,
+          currentValue: 8000,
+          totalPnl: -2000,
+          pnlPercentage: -20,
+          dayChangePercentage: 0,
+          purchaseDate: "2026-02-30", // impossible calendar date
+        },
+      ],
+      [
+        {
+          id: "mf-generic-etf",
+          fundName: "Generic ETF",
+          amfiCode: "120901",
+          investedValue: 10000,
+          currentValue: 8000,
+          pnl: -2000,
+          xirr: -20,
+          nav: 80,
+          folioNumber: "G1",
+          fundCategory: "ETF",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2024-01-01",
+        },
+        {
+          id: "mf-spoofed-by-user",
+          fundName: "User Spoofed AMFI Fund",
+          amfiCode: "120902",
+          investedValue: 10000,
+          currentValue: 8000,
+          pnl: -2000,
+          xirr: -20,
+          nav: 80,
+          folioNumber: "G2",
+          fundCategory: "EQUITY",
+          classificationSource: "AMFI_VERIFIED",
+          verifiedBy: "USER",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2024-01-01",
+        },
+        {
+          id: "mf-silver-etf",
+          fundName: "ICICI Silver ETF",
+          amfiCode: "120903",
+          investedValue: 10000,
+          currentValue: 9000,
+          pnl: -1000,
+          xirr: -10,
+          nav: 90,
+          folioNumber: "S1",
+          fundCategory: "SILVER_ETF",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2024-01-01",
+        },
+        {
+          id: "mf-commodity-etf",
+          fundName: "Commodity Basket ETF",
+          amfiCode: "120904",
+          investedValue: 10000,
+          currentValue: 9000,
+          pnl: -1000,
+          xirr: -10,
+          nav: 90,
+          folioNumber: "C1",
+          fundCategory: "COMMODITY_ETF",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          purchaseDate: "2025-06-01", // 18 months -> STCG (<24m) for non-gold/silver commodity ETF
+        },
+      ],
+      undefined,
+      { referenceDate: "2026-11-29" }
+    );
+
+    expect(res.confirmedHarvestingCandidates).toHaveLength(0);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "INVERTED" && c.applicableRule === "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "CONFLICT" && c.applicableRule === "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "BADCAL" && c.applicableRule === "INVALID_ACQUISITION_DATE_REVIEW_REQUIRED")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "Generic ETF" && c.reason === "GENERIC_ETF_CLASSIFICATION_REQUIRES_REVIEW")).toBe(true);
+    expect(res.reviewRequiredCandidates?.some((c) => c.name === "User Spoofed AMFI Fund" && c.metadataStatus === "USER_DECLARED")).toBe(true);
+    expect(res.ineligibleCandidates?.find((c) => c.name === "ICICI Silver ETF")?.applicableRule).toBe("ITA_FA2_2024_LISTED_SILVER_ETF_12M");
+    expect(res.ineligibleCandidates?.find((c) => c.name === "Commodity Basket ETF")?.holdingPeriodStatus).toBe("SHORT_TERM");
   });
 });

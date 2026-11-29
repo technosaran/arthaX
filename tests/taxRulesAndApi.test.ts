@@ -449,4 +449,179 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
       )
     ).toBe(true);
   });
+
+  it("separates Equity/Nifty/Sensex/Gold/Silver/International ETFs, rejects generic ETF/provenance spoofing/holding conflicts, and refuses unmatched 85% FIFO cost fabrication", async () => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "stock_transactions") {
+        return createQueryChain([
+          // Unmatched orphan sell should NOT fabricate 0.85 cost basis / 15% taxable gain
+          { symbol: "GHOST", type: "SELL", quantity: 10, price: 1000, transaction_date: "2026-06-01" },
+        ]);
+      }
+      if (table === "mutual_fund_holdings") {
+        return createQueryChain([
+          {
+            id: "mf-nifty-etf",
+            scheme_code: "120601",
+            scheme_name: "Nippon Nifty 50 ETF",
+            category: "Equity ETF",
+            sub_category: "Nifty 50",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120601",
+            classification_date: todayIso,
+            units: 100,
+            avg_nav: 200,
+            current_nav: 170,
+            invested_amount: 20000,
+            current_value: 17000,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-sensex-etf",
+            scheme_code: "120602",
+            scheme_name: "BSE Sensex ETF",
+            category: "Sensex ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120602",
+            classification_date: todayIso,
+            units: 50,
+            avg_nav: 400,
+            current_nav: 360,
+            invested_amount: 20000,
+            current_value: 18000,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-generic-etf",
+            scheme_code: "120603",
+            scheme_name: "Ambiguous Basket ETF",
+            category: "ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120603",
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-spoofed-user",
+            scheme_code: "120604",
+            scheme_name: "Self Attested Equity Fund",
+            category: "Equity",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120604",
+            verified_by: "USER",
+            server_verified: false,
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-conflict-days",
+            scheme_code: "120605",
+            scheme_name: "Conflicting Holding Days ETF",
+            category: "Equity ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120605",
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2026-10-01",
+            holding_days: 500, // conflicts with purchase_date vs today
+          },
+          {
+            id: "mf-gold-etf",
+            scheme_code: "120606",
+            scheme_name: "Gold BeES",
+            category: "Gold ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120606",
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-silver-etf",
+            scheme_code: "120607",
+            scheme_name: "Silver ETF",
+            category: "Silver ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120607",
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2024-01-01",
+          },
+          {
+            id: "mf-intl-etf",
+            scheme_code: "120608",
+            scheme_name: "Motilal Nasdaq 100 ETF",
+            category: "International ETF",
+            classification_source: "AMFI_VERIFIED",
+            source_reference: "120608",
+            classification_date: todayIso,
+            units: 10,
+            avg_nav: 100,
+            current_nav: 80,
+            invested_amount: 1000,
+            current_value: 800,
+            purchase_date: "2024-01-01",
+          },
+        ]);
+      }
+      return createQueryChain([]);
+    });
+
+    const res = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028"));
+    const json = await res.json();
+    expect(res.status).toBe(200);
+
+    // Unmatched GHOST sell flagged as INCOMPLETE_COST_BASIS with 0 fabricated STCG
+    expect(json.data.costBasisStatus).toBe("INCOMPLETE_COST_BASIS");
+    expect(json.data.realized.equityStcgGain).toBe(0);
+    expect(json.data.unmatchedSellLots).toHaveLength(1);
+    expect(json.data.unmatchedSellLots[0].symbol).toBe("GHOST");
+
+    // Nifty ETF + Sensex ETF stay equity (not misclassified as Gold ETF!)
+    const niftyOpp = json.data.harvestingOpportunities.find((o: { symbol: string }) => o.symbol === "Nippon Nifty 50 ETF");
+    const sensexOpp = json.data.harvestingOpportunities.find((o: { symbol: string }) => o.symbol === "BSE Sensex ETF");
+    expect(niftyOpp?.assetClass).toBe("mutual_fund");
+    expect(niftyOpp?.applicableRule).toBe("ITA_SEC_112A_EQUITY_MF");
+    expect(sensexOpp?.assetClass).toBe("mutual_fund");
+    expect(sensexOpp?.applicableRule).toBe("ITA_SEC_112A_EQUITY_MF");
+
+    // Gold/Silver/Intl ETFs map distinctly to non-equity rules
+    const goldOpp = json.data.harvestingOpportunities.find((o: { symbol: string }) => o.symbol === "Gold BeES");
+    const silverOpp = json.data.harvestingOpportunities.find((o: { symbol: string }) => o.symbol === "Silver ETF");
+    const intlOpp = json.data.harvestingOpportunities.find((o: { symbol: string }) => o.symbol === "Motilal Nasdaq 100 ETF");
+    expect(goldOpp?.applicableRule).toBe("ITA_FA2_2024_LISTED_GOLD_ETF_12M");
+    expect(silverOpp?.applicableRule).toBe("ITA_FA2_2024_LISTED_SILVER_ETF_12M");
+    expect(intlOpp?.applicableRule).toBe("ITA_FA2_2024_INTL_MF_POST_2025_24M_12_5PCT");
+
+    // Generic ETF, spoofed USER provenance, and conflicting holdingDays all go to reviewRequiredOpportunities
+    const revSymbols = json.data.reviewRequiredOpportunities.map((o: { symbol: string }) => o.symbol);
+    expect(revSymbols).toContain("Ambiguous Basket ETF");
+    expect(revSymbols).toContain("Self Attested Equity Fund");
+    expect(revSymbols).toContain("Conflicting Holding Days ETF");
+  });
 });

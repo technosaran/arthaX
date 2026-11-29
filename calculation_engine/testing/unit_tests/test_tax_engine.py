@@ -409,3 +409,132 @@ def test_date_aware_indian_mf_and_unverified_holding_classification():
     assert data["potentialUnverifiedHoldingLoss"] == 10000.00
     assert len(data["potentialUnverifiedHoldingCandidates"]) == 1
     assert len(data["reviewRequiredCandidates"]) == 2
+
+
+def test_fifo_missing_dates_asset_isolation_corporate_actions_and_brokerage():
+    """
+    Verifies Phase 2D:
+    - Missing buy_date or sell_date NEVER falls back to date.today() (emits MISSING_DATE instead).
+    - Asset classes remain strictly isolated during FIFO matching.
+    - Stock split/bonus adjustments preserve total cost basis across multiplied units.
+    - Deductible buy/sell brokerage is factored cleanly without inflating gains.
+    - Same-day BUY-before-SELL deterministic ordering works.
+    """
+    engine = TaxEngine()
+
+    # 1. Missing buy/sell dates emit explicit MISSING_DATE without date.today() fabrication
+    missing = engine.match_lots_fifo(
+        buy_lots=[
+            {"symbol": "NODATE_BUY", "quantity": 10, "price": 100.0},
+            {"symbol": "VALID_SYM", "quantity": 10, "price": 100.0, "buy_date": "2024-01-01"},
+        ],
+        sell_orders=[
+            {"symbol": "VALID_SYM", "quantity": 5, "price": 150.0},  # missing sell_date
+            {"symbol": "NODATE_BUY", "quantity": 5, "price": 150.0, "sell_date": "2024-06-01"},
+        ],
+    )
+    missing_reasons = {r.get("reason") for r in missing}
+    assert "MISSING_BUY_DATE_REVIEW_REQUIRED" in missing_reasons
+    assert "MISSING_SELL_DATE_REVIEW_REQUIRED" in missing_reasons
+    assert "UNMATCHED_SELL_INSUFFICIENT_FIFO_INVENTORY" in missing_reasons
+    for row in missing:
+        assert row.get("buy_date") is None or row.get("buy_date") == "2024-01-01"
+
+    # 2. Split (2:1) + brokerage + asset class isolation + same-day execution
+    matched = engine.match_lots_fifo(
+        buy_lots=[
+            {"symbol": "HDFC", "asset_class": "equity", "quantity": 10, "price": 1000.0, "buy_date": "2023-01-01", "split_ratio": 2, "brokerage": 20.0},
+            {"symbol": "HDFC", "asset_class": "bond", "quantity": 10, "price": 500.0, "buy_date": "2023-01-01"},
+            {"symbol": "SAMEDAY", "asset_class": "equity", "quantity": 5, "price": 100.0, "buy_date": "2025-05-01"},
+        ],
+        sell_orders=[
+            {"symbol": "HDFC", "asset_class": "bond", "quantity": 10, "price": 550.0, "sell_date": "2025-02-01"},
+            {"symbol": "HDFC", "asset_class": "equity", "quantity": 20, "price": 600.0, "sell_date": "2025-02-01", "brokerage": 30.0},
+            {"symbol": "SAMEDAY", "asset_class": "equity", "quantity": 5, "price": 120.0, "sell_date": "2025-05-01"},
+        ],
+    )
+    bond_trade = next(t for t in matched if t["symbol"] == "HDFC" and t["asset_class"] == "bond")
+    eq_trade = next(t for t in matched if t["symbol"] == "HDFC" and t["asset_class"] == "equity")
+    sd_trade = next(t for t in matched if t["symbol"] == "SAMEDAY")
+
+    assert bond_trade["gain"] == 500.0  # (550 - 500) * 10
+    # Equity buy cost = 10*1000 + 20 = 10,020 across 20 split units; sell proceeds = 20*600 - 30 = 11,970; gain = 1,950
+    assert eq_trade["gain"] == 1950.0
+    assert sd_trade["gain"] == 100.0
+    assert sd_trade["holding_days"] == 0
+
+
+def test_python_etf_separation_provenance_spoofing_and_date_conflicts():
+    engine = TaxEngine()
+    today_iso = datetime.now().strftime("%Y-%m-%d")
+
+    res = engine.execute({
+        "assessment_year": "2026-2027",
+        "realized_trades": [
+            # Valid Silver ETF >= 365d sold post-2025-04-01 => NON_EQUITY_LTCG_12_5
+            {
+                "symbol": "SILVERBEES",
+                "asset_class": "silver_etf",
+                "classification_source": "AMFI_VERIFIED",
+                "source_reference": "120801",
+                "classification_date": today_iso,
+                "buy_date": "2024-01-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 100000,
+                "sell_amount": 120000,
+            },
+            # Generic 'etf' rejected to review
+            {
+                "symbol": "GENERIC_ETF",
+                "asset_class": "etf",
+                "classification_source": "AMFI_VERIFIED",
+                "source_reference": "120802",
+                "classification_date": today_iso,
+                "buy_date": "2024-01-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 10000,
+                "sell_amount": 15000,
+            },
+            # Self-attested verified_by="USER" rejected
+            {
+                "symbol": "SPOOFED_MF",
+                "asset_class": "equity_mf",
+                "classification_source": "AMFI_VERIFIED",
+                "source_reference": "120803",
+                "verified_by": "USER",
+                "classification_date": today_iso,
+                "buy_date": "2024-01-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 10000,
+                "sell_amount": 15000,
+            },
+            # Chronological date inversion rejected
+            {
+                "symbol": "TIME_TRAVEL",
+                "asset_class": "equity",
+                "buy_date": "2026-06-01",
+                "sell_date": "2025-06-01",
+                "buy_amount": 10000,
+                "sell_amount": 15000,
+            },
+            # Conflicting holding_days vs dates rejected
+            {
+                "symbol": "CONFLICT_DAYS",
+                "asset_class": "equity",
+                "buy_date": "2026-01-01",
+                "sell_date": "2026-03-01",
+                "holding_days": 500,
+                "buy_amount": 10000,
+                "sell_amount": 15000,
+            },
+        ],
+    })
+    data = res["data"]
+    assert data["realized"]["nonEquityLtcgGain"] == 20000.0
+    assert data["realized"]["nonEquityLtcgTax"] == 2500.0
+    assert data["realized"]["equityLtcgGain"] == 0.0
+    reasons = {r["reason"] for r in data["reviewRequiredRealizedTrades"]}
+    assert "GENERIC_OR_UNKNOWN_INSTRUMENT_CATEGORY_REVIEW_REQUIRED" in reasons
+    assert "USER_DECLARED_METADATA_REQUIRES_VERIFICATION" in reasons
+    assert "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED" in reasons
+    assert "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED" in reasons

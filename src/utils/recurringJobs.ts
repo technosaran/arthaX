@@ -20,6 +20,7 @@ export interface RecurringJobsSummary {
   success: boolean;
   processed: number;
   skippedIdempotent?: number;
+  catchupPendingRules?: string[];
   errors: string[];
   message?: string;
   timestamp: string;
@@ -110,6 +111,7 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
       success: true,
       processed: 0,
       skippedIdempotent: 0,
+      catchupPendingRules: [],
       errors: [],
       message: "No due recurring transactions for today.",
       timestamp,
@@ -119,6 +121,7 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
   let processedCount = 0;
   let skippedIdempotent = 0;
   const errors: string[] = [];
+  const catchupPendingRules: string[] = [];
   const touchedUsers = new Set<string>();
 
   for (const rule of dueRules) {
@@ -150,7 +153,20 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
       }
 
       if (atomicRes && typeof atomicRes === "object") {
-        const resObj = atomicRes as { executed?: boolean; already_executed?: boolean; reason?: string };
+        const resObj = atomicRes as {
+          executed?: boolean;
+          already_executed?: boolean;
+          reason?: string;
+          catchup_remaining?: boolean;
+          next_run_date?: string;
+        };
+        if (resObj.catchup_remaining) {
+          catchupPendingRules.push(rule.id);
+          logger.warn(
+            `Recurring rule ${rule.id} hit catch-up hop cap; next_run_date=${resObj.next_run_date || "unknown"} remains due for follow-up run.`,
+            "RecurringJobs"
+          );
+        }
         if (resObj.already_executed) {
           skippedIdempotent += 1;
           continue;
@@ -201,6 +217,7 @@ export async function runRecurringJobs(): Promise<RecurringJobsSummary> {
     success: errors.length === 0,
     processed: processedCount,
     skippedIdempotent,
+    catchupPendingRules,
     errors,
     timestamp: new Date().toISOString(),
   };

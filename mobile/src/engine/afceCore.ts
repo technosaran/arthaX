@@ -49,6 +49,8 @@ export interface TaxHarvestingCandidate {
     | 'HYBRID_MF'
     | 'INTL_MF'
     | 'GOLD_ETF'
+    | 'SILVER_ETF'
+    | 'COMMODITY_ETF'
     | 'CRYPTO_VDA'
     | 'UNKNOWN_MF';
   taxTreatment?:
@@ -283,13 +285,23 @@ const FINANCE_ACT_2024_EFFECTIVE_DATE = '2024-07-23';
 const SEC_50AA_AMENDMENT_EFFECTIVE_DATE = '2025-04-01';
 
 const PLACEHOLDER_SOURCE_RE = /^(unknown|n\/a|na|none|null|undefined|-|0+)$/i;
+const AMFI_SCHEME_CODE_RE = /^\d{5,7}$/;
+const UNTRUSTED_VERIFIER_RE = /^(user|client|self|manual|browser)$/i;
 
 function parseIsoDayMs(iso?: string): number | null {
   if (!iso || typeof iso !== 'string') return null;
   const trimmed = iso.trim().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
-  const ms = Date.parse(`${trimmed}T00:00:00Z`);
-  return Number.isNaN(ms) ? null : ms;
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return null;
+  }
+  return dt.getTime();
 }
 
 function isoDateOnOrAfter(aIso?: string, bIso?: string): boolean | null {
@@ -303,7 +315,16 @@ function isoDateOnOrAfter(aIso?: string, bIso?: string): boolean | null {
  * Date-aware Indian Income Tax capital-gains holding period & rule classifier.
  */
 function resolveIndianTaxHoldingOutcome(params: {
-  assetClass: 'EQUITY' | 'UNLISTED_EQUITY' | 'EQUITY_MF' | 'DEBT_MF' | 'HYBRID_MF' | 'INTL_MF' | 'GOLD_ETF';
+  assetClass:
+    | 'EQUITY'
+    | 'UNLISTED_EQUITY'
+    | 'EQUITY_MF'
+    | 'DEBT_MF'
+    | 'HYBRID_MF'
+    | 'INTL_MF'
+    | 'GOLD_ETF'
+    | 'SILVER_ETF'
+    | 'COMMODITY_ETF';
   equityAllocationPct?: number;
   acquisitionDate?: string;
   saleDate?: string;
@@ -318,15 +339,63 @@ function resolveIndianTaxHoldingOutcome(params: {
 } {
   const { assetClass, equityAllocationPct, acquisitionDate, saleDate, holdingDays, isLongTerm } = params;
   const effectiveEvalDate = saleDate || new Date().toISOString().slice(0, 10);
+  const evalMs = parseIsoDayMs(effectiveEvalDate);
+  if (evalMs === null) {
+    return {
+      holdingPeriodStatus: 'UNVERIFIED',
+      holdingThresholdDays: null,
+      taxTreatment: 'REVIEW_REQUIRED',
+      applicableRule: 'INVALID_SALE_DATE_REVIEW_REQUIRED',
+      equityCgEligible: false,
+    };
+  }
 
-  let resolvedDays: number | undefined =
-    typeof holdingDays === 'number' && !Number.isNaN(holdingDays) && holdingDays >= 0 ? holdingDays : undefined;
-  if (resolvedDays === undefined && acquisitionDate) {
+  let resolvedDays: number | undefined;
+  const rawHoldingDays =
+    typeof holdingDays === 'number' && !Number.isNaN(holdingDays) ? holdingDays : undefined;
+
+  if (acquisitionDate !== undefined && String(acquisitionDate).trim() !== '') {
     const acqMs = parseIsoDayMs(acquisitionDate);
-    const evalMs = parseIsoDayMs(effectiveEvalDate);
-    if (acqMs !== null && evalMs !== null && evalMs >= acqMs) {
-      resolvedDays = Math.floor((evalMs - acqMs) / (1000 * 60 * 60 * 24));
+    if (acqMs === null) {
+      return {
+        holdingPeriodStatus: 'UNVERIFIED',
+        holdingThresholdDays: null,
+        taxTreatment: 'REVIEW_REQUIRED',
+        applicableRule: 'INVALID_ACQUISITION_DATE_REVIEW_REQUIRED',
+        equityCgEligible: false,
+      };
     }
+    if (evalMs < acqMs) {
+      return {
+        holdingPeriodStatus: 'UNVERIFIED',
+        holdingThresholdDays: null,
+        taxTreatment: 'REVIEW_REQUIRED',
+        applicableRule: 'CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED',
+        equityCgEligible: false,
+      };
+    }
+    const dateDerivedDays = Math.floor((evalMs - acqMs) / (1000 * 60 * 60 * 24));
+    if (rawHoldingDays !== undefined && Math.abs(rawHoldingDays - dateDerivedDays) > 1) {
+      return {
+        holdingPeriodStatus: 'UNVERIFIED',
+        holdingThresholdDays: null,
+        taxTreatment: 'REVIEW_REQUIRED',
+        applicableRule: 'HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED',
+        equityCgEligible: false,
+      };
+    }
+    resolvedDays = dateDerivedDays;
+  } else if (rawHoldingDays !== undefined) {
+    if (rawHoldingDays < 0) {
+      return {
+        holdingPeriodStatus: 'UNVERIFIED',
+        holdingThresholdDays: null,
+        taxTreatment: 'REVIEW_REQUIRED',
+        applicableRule: 'INVALID_HOLDING_DAYS_REVIEW_REQUIRED',
+        equityCgEligible: false,
+      };
+    }
+    resolvedDays = rawHoldingDays;
   }
 
   const soldPostFa2024 = isoDateOnOrAfter(effectiveEvalDate, FINANCE_ACT_2024_EFFECTIVE_DATE);
@@ -404,7 +473,8 @@ function resolveIndianTaxHoldingOutcome(params: {
     };
   }
 
-  if (assetClass === 'GOLD_ETF') {
+  if (assetClass === 'GOLD_ETF' || assetClass === 'SILVER_ETF') {
+    const metalTag = assetClass === 'SILVER_ETF' ? 'SILVER_ETF' : 'GOLD_ETF';
     if (soldPost50aaAmendment === false) {
       const acqPost50AA = isoDateOnOrAfter(acquisitionDate, SEC_50AA_EFFECTIVE_DATE);
       if (acqPost50AA === null) {
@@ -421,7 +491,7 @@ function resolveIndianTaxHoldingOutcome(params: {
           holdingPeriodStatus: 'DEEMED_SHORT_TERM_50AA',
           holdingThresholdDays: null,
           taxTreatment: 'SEC_50AA_DEEMED_STCG',
-          applicableRule: 'ITA_SEC_50AA_GOLD_ETF_PRE_2025_SLAB_RATE',
+          applicableRule: `ITA_SEC_50AA_${metalTag}_PRE_2025_SLAB_RATE`,
           equityCgEligible: false,
         };
       }
@@ -433,7 +503,7 @@ function resolveIndianTaxHoldingOutcome(params: {
         holdingPeriodStatus: 'UNVERIFIED',
         holdingThresholdDays: threshold,
         taxTreatment: 'REVIEW_REQUIRED',
-        applicableRule: 'ITA_GOLD_ETF_HOLDING_REQUIRED',
+        applicableRule: `ITA_${metalTag}_HOLDING_REQUIRED`,
         equityCgEligible: false,
       };
     }
@@ -444,8 +514,55 @@ function resolveIndianTaxHoldingOutcome(params: {
       taxTreatment: lt ? (isPostFa24 ? 'NON_EQUITY_LTCG_12_5' : 'NON_EQUITY_LTCG_INDEXED_20') : 'SLAB_RATE',
       applicableRule: lt
         ? isPostFa24
-          ? 'ITA_FA2_2024_LISTED_GOLD_ETF_12M'
-          : 'ITA_PRE_FA2_GOLD_ETF_36M'
+          ? `ITA_FA2_2024_LISTED_${metalTag}_12M`
+          : `ITA_PRE_FA2_${metalTag}_36M`
+        : 'ITA_STCG_SLAB_RATE',
+      equityCgEligible: false,
+    };
+  }
+
+  if (assetClass === 'COMMODITY_ETF') {
+    if (soldPost50aaAmendment === false) {
+      const acqPost50AA = isoDateOnOrAfter(acquisitionDate, SEC_50AA_EFFECTIVE_DATE);
+      if (acqPost50AA === null) {
+        return {
+          holdingPeriodStatus: 'UNVERIFIED',
+          holdingThresholdDays: null,
+          taxTreatment: 'REVIEW_REQUIRED',
+          applicableRule: 'ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED',
+          equityCgEligible: false,
+        };
+      }
+      if (acqPost50AA === true) {
+        return {
+          holdingPeriodStatus: 'DEEMED_SHORT_TERM_50AA',
+          holdingThresholdDays: null,
+          taxTreatment: 'SEC_50AA_DEEMED_STCG',
+          applicableRule: 'ITA_SEC_50AA_COMMODITY_ETF_PRE_2025_SLAB_RATE',
+          equityCgEligible: false,
+        };
+      }
+    }
+
+    const threshold = isPostFa24 ? 730 : 1095;
+    if (resolvedDays === undefined) {
+      return {
+        holdingPeriodStatus: 'UNVERIFIED',
+        holdingThresholdDays: threshold,
+        taxTreatment: 'REVIEW_REQUIRED',
+        applicableRule: 'ITA_COMMODITY_ETF_HOLDING_REQUIRED',
+        equityCgEligible: false,
+      };
+    }
+    const lt = resolvedDays >= threshold;
+    return {
+      holdingPeriodStatus: lt ? 'LONG_TERM' : 'SHORT_TERM',
+      holdingThresholdDays: threshold,
+      taxTreatment: lt ? (isPostFa24 ? 'NON_EQUITY_LTCG_12_5' : 'NON_EQUITY_LTCG_INDEXED_20') : 'SLAB_RATE',
+      applicableRule: lt
+        ? isPostFa24
+          ? 'ITA_FA2_2024_COMMODITY_ETF_24M_12_5PCT'
+          : 'ITA_PRE_FA2_COMMODITY_ETF_36M'
         : 'ITA_STCG_SLAB_RATE',
       equityCgEligible: false,
     };
@@ -566,7 +683,7 @@ export function calculateTaxHarvesting(
   >,
   mutualFunds: Array<
     MutualFundHolding & {
-      fundCategory?: 'EQUITY' | 'DEBT' | 'HYBRID' | 'INTL_MF' | 'GOLD_ETF' | 'UNKNOWN';
+      fundCategory?: 'EQUITY' | 'DEBT' | 'HYBRID' | 'INTL_MF' | 'GOLD_ETF' | 'SILVER_ETF' | 'COMMODITY_ETF' | 'ETF' | 'UNKNOWN';
       taxTreatment?:
         | 'EQUITY_112A'
         | 'EQUITY_111A'
@@ -580,6 +697,8 @@ export function calculateTaxHarvesting(
       sourceReference?: string;
       classificationDate?: string;
       classificationVersion?: string;
+      verifiedBy?: string;
+      serverVerified?: boolean;
       equityAllocationPct?: number;
       isLongTerm?: boolean;
       holdingDays?: number;
@@ -604,6 +723,8 @@ export function calculateTaxHarvesting(
         | 'HYBRID_MF'
         | 'INTL_MF'
         | 'GOLD_ETF'
+        | 'SILVER_ETF'
+        | 'COMMODITY_ETF'
         | 'CRYPTO_VDA'
         | 'UNKNOWN';
       gain: number;
@@ -827,17 +948,24 @@ export function calculateTaxHarvesting(
 
     const loss = Math.abs(pnl);
     const rawSource = mf.classificationSource || 'UNVERIFIED';
+    const verifiedBy = mf.verifiedBy ? String(mf.verifiedBy).trim() : '';
+    const explicitUntrusted =
+      mf.serverVerified === false || (verifiedBy !== '' && UNTRUSTED_VERIFIER_RE.test(verifiedBy));
     const sourceRef = (mf.sourceReference || (rawSource === 'AMFI_VERIFIED' ? mf.amfiCode : '') || '').trim();
-    const hasValidSourceRef = Boolean(sourceRef) && !PLACEHOLDER_SOURCE_RE.test(sourceRef);
+    const hasValidSourceRef =
+      Boolean(sourceRef) &&
+      !PLACEHOLDER_SOURCE_RE.test(sourceRef) &&
+      (rawSource !== 'AMFI_VERIFIED' || AMFI_SCHEME_CODE_RE.test(sourceRef));
     const clsDateMs = parseIsoDayMs(mf.classificationDate);
     const isFresh = clsDateMs !== null && evalMs - clsDateMs <= 365 * 24 * 60 * 60 * 1000 && clsDateMs <= evalMs + 86400000;
     const isExternalSourceVerified =
+      !explicitUntrusted &&
       (rawSource === 'AMFI_VERIFIED' || rawSource === 'RTA_VERIFIED') &&
       hasValidSourceRef &&
       isFresh;
 
     const metadataStatus: TaxHarvestingCandidate['metadataStatus'] =
-      rawSource === 'USER_DECLARED'
+      rawSource === 'USER_DECLARED' || explicitUntrusted
         ? 'USER_DECLARED'
         : rawSource === 'AMFI_VERIFIED' || rawSource === 'RTA_VERIFIED'
           ? isExternalSourceVerified
@@ -847,13 +975,21 @@ export function calculateTaxHarvesting(
               : 'UNVERIFIED'
           : 'UNVERIFIED';
 
-    if (metadataStatus !== 'VERIFIED' || !mf.fundCategory || mf.fundCategory === 'UNKNOWN' || mf.taxTreatment === 'REVIEW_REQUIRED') {
+    if (
+      metadataStatus !== 'VERIFIED' ||
+      !mf.fundCategory ||
+      mf.fundCategory === 'UNKNOWN' ||
+      mf.fundCategory === 'ETF' ||
+      mf.taxTreatment === 'REVIEW_REQUIRED'
+    ) {
       const revReason =
         metadataStatus === 'USER_DECLARED'
           ? 'USER_DECLARED_METADATA_REQUIRES_VERIFICATION'
           : metadataStatus === 'STALE'
             ? 'STALE_FUND_METADATA_REQUIRES_REFRESH'
-            : 'UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED';
+            : mf.fundCategory === 'ETF'
+              ? 'GENERIC_ETF_CLASSIFICATION_REQUIRES_REVIEW'
+              : 'UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED';
       const unknownRev: TaxHarvestingCandidate = {
         name: mf.fundName,
         unrealizedLoss: loss,
@@ -862,7 +998,7 @@ export function calculateTaxHarvesting(
         taxTreatmentStatus: metadataStatus === 'USER_DECLARED' ? 'USER_DECLARED_UNVERIFIED' : 'REVIEW_REQUIRED',
         holdingPeriodStatus: 'UNVERIFIED',
         classificationVersion: mf.classificationVersion || INDIAN_TAX_RULE_VERSION,
-        classificationSource: rawSource,
+        classificationSource: explicitUntrusted ? 'USER_DECLARED' : rawSource,
         ...(sourceRef ? { sourceReference: sourceRef } : {}),
         ...(mf.classificationDate ? { classificationDate: mf.classificationDate } : {}),
         metadataStatus,
@@ -875,7 +1011,7 @@ export function calculateTaxHarvesting(
       continue;
     }
 
-    const mappedCategory: 'EQUITY_MF' | 'DEBT_MF' | 'HYBRID_MF' | 'INTL_MF' | 'GOLD_ETF' =
+    const mappedCategory: 'EQUITY_MF' | 'DEBT_MF' | 'HYBRID_MF' | 'INTL_MF' | 'GOLD_ETF' | 'SILVER_ETF' | 'COMMODITY_ETF' =
       mf.fundCategory === 'DEBT'
         ? 'DEBT_MF'
         : mf.fundCategory === 'HYBRID'
@@ -884,7 +1020,11 @@ export function calculateTaxHarvesting(
             ? 'INTL_MF'
             : mf.fundCategory === 'GOLD_ETF'
               ? 'GOLD_ETF'
-              : 'EQUITY_MF';
+              : mf.fundCategory === 'SILVER_ETF'
+                ? 'SILVER_ETF'
+                : mf.fundCategory === 'COMMODITY_ETF'
+                  ? 'COMMODITY_ETF'
+                  : 'EQUITY_MF';
 
     if (mappedCategory === 'HYBRID_MF' && (typeof mf.equityAllocationPct !== 'number' || Number.isNaN(mf.equityAllocationPct))) {
       const hybridRev: TaxHarvestingCandidate = {

@@ -25,11 +25,74 @@ export interface MoneyValidationOptions {
 }
 
 const DEFAULT_MAX_LIMIT = 100_000_000_000; // 100 Billion max limit
+const DECIMAL_NUM_RE = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))$/;
+
+/**
+ * Pure BigInt decimal parser/rounder (symmetric half-away-from-zero / ROUND_HALF_UP),
+ * matching calculation_engine/core/precision.py and mobile/src/engine/money.ts.
+ */
+function parseDecimalToScaledBigInt(raw: string, scaleDigits: number): bigint | null {
+  let cleaned = raw.replace(/[₹$€£,\s]/g, "").trim();
+  if (!cleaned) return null;
+
+  // Normalize scientific notation if present cleanly (e.g. 1e-5 or 1.25e4)
+  if (/^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$/.test(cleaned)) {
+    const n = Number(cleaned);
+    if (!Number.isFinite(n)) return null;
+    cleaned = n.toFixed(Math.max(scaleDigits + 6, 12));
+  }
+
+  const m = cleaned.match(DECIMAL_NUM_RE);
+  if (!m) return null;
+  const neg = m[1] === "-";
+  const intPart = m[2] || "0";
+  const fracPart = m[3] ?? m[4] ?? "";
+
+  const paddedFrac = fracPart.padEnd(scaleDigits + 1, "0");
+  const keepFrac = scaleDigits > 0 ? paddedFrac.slice(0, scaleDigits) : "";
+  const roundDigit = Number(paddedFrac[scaleDigits] || "0");
+
+  let scaledAbs = BigInt(intPart + keepFrac);
+  if (roundDigit >= 5) {
+    scaledAbs += BigInt(1);
+  }
+  return neg && scaledAbs !== BigInt(0) ? -scaledAbs : scaledAbs;
+}
+
+function roundHalfAwayFromZeroDivBigInt(numerator: bigint, denominator: bigint): bigint {
+  if (denominator === BigInt(0)) return BigInt(0);
+  const neg = (numerator < BigInt(0)) !== (denominator < BigInt(0));
+  const absNum = numerator < BigInt(0) ? -numerator : numerator;
+  const absDen = denominator < BigInt(0) ? -denominator : denominator;
+  const q = (absNum + absDen / BigInt(2)) / absDen;
+  return neg && q !== BigInt(0) ? -q : q;
+}
+
+function cleanInputToDecimalString(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val)) return null;
+    return String(val);
+  }
+  if (typeof val === "bigint") {
+    return val.toString();
+  }
+  if (typeof val === "string") {
+    return val;
+  }
+  return null;
+}
+
+function toCentsBigIntLossless(val: unknown): bigint | null {
+  const str = cleanInputToDecimalString(val);
+  if (str === null) return null;
+  return parseDecimalToScaledBigInt(str, 2);
+}
 
 /**
  * Strict validator for monetary inputs prior to persistence or mission-critical ledger ops.
  * Rejects null, undefined, NaN, Infinity, non-numeric strings, bad signs, and overflow.
- * Returns the exact 2-decimal rounded number.
+ * Returns the exact 2-decimal ROUND_HALF_UP number.
  */
 export function validateMonetaryAmount(
   val: unknown,
@@ -44,7 +107,7 @@ export function validateMonetaryAmount(
     throw new InvalidMoneyError(`${fieldName} cannot be null or undefined`);
   }
 
-  let num: number;
+  let strVal: string;
   if (typeof val === "number") {
     if (isNaN(val)) {
       throw new InvalidMoneyError(`${fieldName} cannot be NaN`);
@@ -52,43 +115,46 @@ export function validateMonetaryAmount(
     if (!isFinite(val)) {
       throw new InvalidMoneyError(`${fieldName} cannot be infinite`);
     }
-    num = val;
+    strVal = String(val);
   } else if (typeof val === "string") {
     const trimmed = val.replace(/[₹$€£,\s]/g, "").trim();
     if (trimmed === "") {
       throw new InvalidMoneyError(`${fieldName} cannot be empty`);
     }
-    // Strict numeric check: optional leading minus, digits, optional single dot with up to 4 decimal places
     const validNumericPattern = /^-?\d+(\.\d+)?$/;
     if (!validNumericPattern.test(trimmed)) {
       throw new InvalidMoneyError(`${fieldName} contains invalid characters or malformed format: "${val}"`);
     }
-    num = Number(trimmed);
-    if (isNaN(num) || !isFinite(num)) {
-      throw new InvalidMoneyError(`${fieldName} parsed to invalid number: "${val}"`);
-    }
+    strVal = trimmed;
   } else {
     throw new InvalidMoneyError(`${fieldName} must be a number or string, received ${typeof val}`);
   }
 
-  if (!allowNegative && num < 0) {
-    throw new InvalidMoneyError(`${fieldName} cannot be negative (received ${num})`);
+  const centsBig = parseDecimalToScaledBigInt(strVal, 2);
+  if (centsBig === null) {
+    throw new InvalidMoneyError(`${fieldName} parsed to invalid number: "${val}"`);
   }
 
-  if (num < minLimit) {
-    throw new InvalidMoneyError(`${fieldName} (${num}) is below allowed minimum (${minLimit})`);
-  }
-
-  if (num > maxLimit) {
-    throw new InvalidMoneyError(`${fieldName} (${num}) exceeds maximum allowed limit (${maxLimit})`);
-  }
-
-  // Safe integer paise math validation
-  const cents = Math.round(num * 100);
+  const cents = Number(centsBig);
   if (!Number.isSafeInteger(cents)) {
     throw new InvalidMoneyError(`${fieldName} exceeds safe integer numeric precision`);
   }
-  return fromCents(cents);
+
+  const roundedNum = fromCents(cents);
+
+  if (!allowNegative && centsBig < BigInt(0)) {
+    throw new InvalidMoneyError(`${fieldName} cannot be negative (received ${roundedNum})`);
+  }
+
+  if (roundedNum < minLimit) {
+    throw new InvalidMoneyError(`${fieldName} (${roundedNum}) is below allowed minimum (${minLimit})`);
+  }
+
+  if (roundedNum > maxLimit) {
+    throw new InvalidMoneyError(`${fieldName} (${roundedNum}) exceeds maximum allowed limit (${maxLimit})`);
+  }
+
+  return roundedNum;
 }
 
 /**
@@ -97,7 +163,11 @@ export function validateMonetaryAmount(
  */
 export function toCentsStrict(val: unknown, fieldName = "Monetary amount"): number {
   const valid = validateMonetaryAmount(val, { fieldName, allowNegative: true });
-  const cents = Math.round(valid * 100);
+  const centsBig = parseDecimalToScaledBigInt(String(valid), 2);
+  if (centsBig === null) {
+    throw new InvalidMoneyError(`${fieldName} integer paise conversion failed`);
+  }
+  const cents = Number(centsBig);
   if (!Number.isSafeInteger(cents)) {
     throw new InvalidMoneyError(`${fieldName} integer paise value exceeds safe integer range`);
   }
@@ -157,15 +227,15 @@ export function percentMoneyStrict(
     throw new InvalidMoneyError(`${fieldName}: Total cannot be zero for percentage calculation`);
   }
 
-  // Exact integer paise arithmetic: (part * 10000) / total
-  const partPaise = BigInt(Math.round(validPart * 100));
-  const totPaise = BigInt(Math.round(validTotal * 100));
-  const pctScaled = Number((partPaise * BigInt(10000)) / totPaise) / 100;
+  // Exact integer paise arithmetic with symmetric half-up rounding: (part * 10000) / total
+  const partPaise = parseDecimalToScaledBigInt(String(validPart), 2) ?? BigInt(0);
+  const totPaise = parseDecimalToScaledBigInt(String(validTotal), 2) ?? BigInt(1);
+  const pctScaled = Number(roundHalfAwayFromZeroDivBigInt(partPaise * BigInt(10000), totPaise)) / 100;
 
   if (options?.clamp) {
     return Math.max(0, Math.min(100, pctScaled));
   }
-  return pctScaled;
+  return Object.is(pctScaled, -0) ? 0 : pctScaled;
 }
 
 /**
@@ -200,39 +270,18 @@ export function subMoneyStrict(a: unknown, b: unknown): number {
 export function mulMoneyStrict(a: unknown, factor: unknown): number {
   const centsA = BigInt(toCentsStrict(a, "Operand A"));
 
-  // Factor may be a scalar rate (e.g. 0.125 for 12.5% LTCG, 0.0003 for brokerage),
-  // a numeric string, or an integer multiplier.
-  let factorNum: number;
-  if (typeof factor === "number") {
-    if (!Number.isFinite(factor)) {
-      throw new InvalidMoneyError("Factor must be a finite number");
-    }
-    factorNum = factor;
-  } else if (typeof factor === "string") {
-    const clean = factor.replace(/,/g, "").trim();
-    factorNum = Number(clean);
-    if (!Number.isFinite(factorNum)) {
-      throw new InvalidMoneyError(`Factor "${factor}" is not a valid number`);
-    }
-  } else if (typeof factor === "bigint") {
-    factorNum = Number(factor);
-  } else {
-    throw new InvalidMoneyError("Factor must be a number, bigint, or numeric string");
+  const factorStr = cleanInputToDecimalString(factor);
+  if (factorStr === null) {
+    throw new InvalidMoneyError("Factor must be a finite number, bigint, or numeric string");
+  }
+  const SCALE_DIGITS = 8;
+  const SCALE = BigInt(100_000_000);
+  const scaledFactor = parseDecimalToScaledBigInt(factorStr, SCALE_DIGITS);
+  if (scaledFactor === null) {
+    throw new InvalidMoneyError(`Factor "${factor}" is not a valid number`);
   }
 
-  // To preserve precision without floating-point drift:
-  // Convert factor to integer ratio by scaling by 1,000,000 (micro-precision)
-  const SCALE = BigInt(1_000_000);
-  const scaledFactor = BigInt(Math.round(factorNum * 1_000_000));
-
-  const isNegative = (centsA < BigInt(0)) !== (scaledFactor < BigInt(0));
-  const absA = centsA < BigInt(0) ? -centsA : centsA;
-  const absFactor = scaledFactor < BigInt(0) ? -scaledFactor : scaledFactor;
-
-  // Half-up rounding: (absA * absFactor + (SCALE / 2)) / SCALE
-  const prodCentsAbs = (absA * absFactor + (SCALE / BigInt(2))) / SCALE;
-  const prodCents = isNegative ? -prodCentsAbs : prodCentsAbs;
-
+  const prodCents = roundHalfAwayFromZeroDivBigInt(centsA * scaledFactor, SCALE);
   const numCents = Number(prodCents);
   if (!Number.isSafeInteger(numCents)) {
     throw new InvalidMoneyError("Multiplication result exceeds safe integer precision");
@@ -264,12 +313,13 @@ export function parseCleanNumber(val: MoneyInput): number {
 }
 
 /**
- * Converts a monetary number to integer cents/paise (scaled by 100).
- * Uses Math.round to avoid sub-cent floating point imprecision.
+ * Converts a monetary number to integer cents/paise (scaled by 100) using exact string decimal scaling
+ * and symmetric ROUND_HALF_UP rounding, eliminating IEEE-754 drift (e.g. 1.005 -> 101 paise).
  */
 export function toCents(val: MoneyInput): number {
-  const num = parseCleanNumber(val);
-  return Math.round(num * 100);
+  const cents = toCentsBigIntLossless(val);
+  if (cents === null) return 0;
+  return Number(cents);
 }
 
 /**
@@ -277,7 +327,6 @@ export function toCents(val: MoneyInput): number {
  */
 export function fromCents(cents: number): number {
   if (isNaN(cents) || !isFinite(cents)) return 0;
-  // Fix -0 to +0
   const res = cents / 100;
   return Object.is(res, -0) ? 0 : res;
 }
@@ -286,41 +335,51 @@ export function fromCents(cents: number): number {
  * Exact Decimal addition: a + b
  */
 export function addMoney(a: MoneyInput, b: MoneyInput): number {
-  const centsA = toCents(a);
-  const centsB = toCents(b);
-  return fromCents(centsA + centsB);
+  const centsA = toCentsBigIntLossless(a) ?? BigInt(0);
+  const centsB = toCentsBigIntLossless(b) ?? BigInt(0);
+  return fromCents(Number(centsA + centsB));
 }
 
 /**
  * Exact Decimal subtraction: a - b
  */
 export function subMoney(a: MoneyInput, b: MoneyInput): number {
-  const centsA = toCents(a);
-  const centsB = toCents(b);
-  return fromCents(centsA - centsB);
+  const centsA = toCentsBigIntLossless(a) ?? BigInt(0);
+  const centsB = toCentsBigIntLossless(b) ?? BigInt(0);
+  return fromCents(Number(centsA - centsB));
 }
 
 /**
  * Exact Decimal multiplication: a * factor
- * Quantized to 2 decimal places.
+ * Quantized to 2 decimal places using exact decimal BigInt arithmetic and ROUND_HALF_UP.
  */
 export function mulMoney(a: MoneyInput, factor: MoneyInput): number {
-  const valA = parseCleanNumber(a);
-  const fact = parseCleanNumber(factor);
-  const cents = Math.round(valA * fact * 100);
-  return fromCents(cents);
+  const SCALE_DIGITS = 8;
+  const TOTAL_SCALE = BigInt(10) ** BigInt(SCALE_DIGITS * 2 - 2);
+  const strA = cleanInputToDecimalString(a);
+  const strF = cleanInputToDecimalString(factor);
+  if (strA === null || strF === null) return 0;
+  const scaledA = parseDecimalToScaledBigInt(strA, SCALE_DIGITS);
+  const scaledF = parseDecimalToScaledBigInt(strF, SCALE_DIGITS);
+  if (scaledA === null || scaledF === null) return 0;
+  const prodCents = roundHalfAwayFromZeroDivBigInt(scaledA * scaledF, TOTAL_SCALE);
+  return fromCents(Number(prodCents));
 }
 
 /**
  * Exact Decimal division: a / divisor
- * Quantized to 2 decimal places. Returns 0 if divisor is 0.
+ * Quantized to 2 decimal places using BigInt ROUND_HALF_UP. Returns 0 if divisor is 0.
  */
 export function divMoney(a: MoneyInput, divisor: MoneyInput): number {
-  const div = parseCleanNumber(divisor);
-  if (div === 0) return 0;
-  const valA = parseCleanNumber(a);
-  const cents = Math.round((valA / div) * 100);
-  return fromCents(cents);
+  const SCALE_DIGITS = 8;
+  const strA = cleanInputToDecimalString(a);
+  const strD = cleanInputToDecimalString(divisor);
+  if (strA === null || strD === null) return 0;
+  const scaledA = parseDecimalToScaledBigInt(strA, SCALE_DIGITS);
+  const scaledD = parseDecimalToScaledBigInt(strD, SCALE_DIGITS);
+  if (scaledA === null || scaledD === null || scaledD === BigInt(0)) return 0;
+  const quotientCents = roundHalfAwayFromZeroDivBigInt(scaledA * BigInt(100), scaledD);
+  return fromCents(Number(quotientCents));
 }
 
 /**
@@ -328,12 +387,15 @@ export function divMoney(a: MoneyInput, divisor: MoneyInput): number {
  */
 export function sumMoney(vals: MoneyInput[]): number {
   if (!Array.isArray(vals) || vals.length === 0) return 0;
-  const totalCents = vals.reduce<number>((acc: number, curr: MoneyInput) => acc + toCents(curr), 0);
-  return fromCents(totalCents);
+  let total = BigInt(0);
+  for (const curr of vals) {
+    total += toCentsBigIntLossless(curr) ?? BigInt(0);
+  }
+  return fromCents(Number(total));
 }
 
 /**
- * Rounds a number strictly to 2 decimal places.
+ * Rounds a number strictly to 2 decimal places (ROUND_HALF_UP).
  */
 export function roundMoney(val: MoneyInput): number {
   return fromCents(toCents(val));
@@ -345,16 +407,18 @@ export function roundMoney(val: MoneyInput): number {
  * Pass { clamp: false } or use percentMoneyStrict() for true unclamped financial percentage changes (ROI/PnL).
  */
 export function percentMoney(part: MoneyInput, total: MoneyInput, options?: { clamp?: boolean }): number {
-  const tot = parseCleanNumber(total);
-  if (tot <= 0) return 0;
-  const p = parseCleanNumber(part);
-  const pct = (p / tot) * 100;
-  const rounded = Math.round(pct * 100) / 100;
+  const strT = cleanInputToDecimalString(total);
+  const strP = cleanInputToDecimalString(part);
+  if (strT === null || strP === null) return 0;
+  const totScaled = parseDecimalToScaledBigInt(strT, 6);
+  const partScaled = parseDecimalToScaledBigInt(strP, 6);
+  if (totScaled === null || partScaled === null || totScaled <= BigInt(0)) return 0;
+  const pctCents = roundHalfAwayFromZeroDivBigInt(partScaled * BigInt(10000), totScaled);
+  const rounded = fromCents(Number(pctCents));
   if (options?.clamp === false) {
     return rounded;
   }
-  const clamped = Math.max(0, Math.min(100, rounded));
-  return clamped;
+  return Math.max(0, Math.min(100, rounded));
 }
 
 const INR_FORMATTER_2DP = new Intl.NumberFormat("en-IN", {

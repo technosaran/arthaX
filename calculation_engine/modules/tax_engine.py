@@ -356,26 +356,43 @@ DISCLAIMER_TEXT = build_disclaimer(TAX_RULES_BY_AY[LATEST_STATUTORY_AY])
 SEC_50AA_EFFECTIVE = date(2023, 4, 1)
 FA2_2024_EFFECTIVE = date(2024, 7, 23)
 SEC_50AA_AMEND_EFFECTIVE = date(2025, 4, 1)
-_PLACEHOLDER_REFS = {"", "unknown", "n/a", "na", "none", "null", "undefined", "-"}
+_PLACEHOLDER_REFS = {"", "unknown", "n/a", "na", "none", "null", "undefined", "-", "0", "000000"}
+_UNTRUSTED_VERIFIERS = {"user", "client", "self", "manual", "browser"}
+_AMFI_CODE_RE = re.compile(r"^\d{5,7}$")
 
 
 def _evaluate_mf_provenance(item: Dict[str, Any], eval_date: date) -> Tuple[bool, str, str]:
     """
-    Validates AMFI/RTA provenance when mutual-fund classification metadata is supplied.
+    Validates AMFI/RTA provenance when mutual-fund or ETF classification metadata is supplied.
+    Rejects client self-attestation, generic ETF classifications, invalid AMFI codes, and stale timestamps.
     Returns (is_verified, metadata_status, reason).
     """
+    verified_by = str(item.get("verified_by") or "").strip().lower()
+    if (
+        item.get("server_verified") is False
+        or item.get("is_user_declared") is True
+        or (verified_by and verified_by in _UNTRUSTED_VERIFIERS)
+    ):
+        return False, "USER_DECLARED", "USER_DECLARED_METADATA_REQUIRES_VERIFICATION"
+
     raw_src = str(item.get("classification_source") or "").strip().upper()
     if not raw_src:
-        # Generic 'mutual_fund' or 'unknown_mf' without any verified source must be reviewed
+        # Generic 'mutual_fund', 'etf', or 'unknown_mf' without any verified source must be reviewed
         return False, "UNVERIFIED", "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED"
     if raw_src == "USER_DECLARED":
         return False, "USER_DECLARED", "USER_DECLARED_METADATA_REQUIRES_VERIFICATION"
     if raw_src not in ("AMFI_VERIFIED", "RTA_VERIFIED"):
         return False, "UNVERIFIED", "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED"
 
+    asset_str = str(item.get("asset_class") or "").strip().lower()
+    if asset_str in ("etf", "mutual_fund", "unknown", "unknown_mf", "other", "misc"):
+        return False, "UNVERIFIED", "GENERIC_OR_UNKNOWN_INSTRUMENT_CATEGORY_REVIEW_REQUIRED"
+
     src_ref = str(item.get("source_reference") or (item.get("amfi_code") if raw_src == "AMFI_VERIFIED" else "") or "").strip()
     if src_ref.lower() in _PLACEHOLDER_REFS:
         return False, "UNVERIFIED", "MISSING_SOURCE_REFERENCE_REVIEW_REQUIRED"
+    if raw_src == "AMFI_VERIFIED" and not _AMFI_CODE_RE.fullmatch(src_ref):
+        return False, "UNVERIFIED", "INVALID_AMFI_SCHEME_CODE_REVIEW_REQUIRED"
 
     cls_dt = parse_iso_date(item.get("classification_date"))
     if cls_dt is None:
@@ -400,14 +417,37 @@ def _resolve_date_aware_holding(
 ) -> Dict[str, Any]:
     """
     Date-aware Indian ITA capital gains classification (IN-ITA-FA2-2024-v2).
+    Never overrides validated acquisition/disposal dates with arbitrary client holding_days.
     """
     is_post_fa24 = eval_dt >= FA2_2024_EFFECTIVE
     is_post_50aa_amend = eval_dt >= SEC_50AA_AMEND_EFFECTIVE
-    resolved_days = holding_days
-    if resolved_days is None and buy_dt is not None and eval_dt >= buy_dt:
-        resolved_days = (eval_dt - buy_dt).days
 
-    if asset in ("equity", "stock", "equity_mf") or (
+    resolved_days: Optional[int] = None
+    if buy_dt is not None:
+        if eval_dt < buy_dt:
+            return {
+                "status": "UNVERIFIED",
+                "rule": "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED",
+                "threshold": None,
+            }
+        date_derived_days = (eval_dt - buy_dt).days
+        if holding_days is not None and abs(int(holding_days) - date_derived_days) > 1:
+            return {
+                "status": "UNVERIFIED",
+                "rule": "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED",
+                "threshold": None,
+            }
+        resolved_days = date_derived_days
+    elif holding_days is not None:
+        if int(holding_days) < 0:
+            return {
+                "status": "UNVERIFIED",
+                "rule": "INVALID_HOLDING_DAYS_REVIEW_REQUIRED",
+                "threshold": None,
+            }
+        resolved_days = int(holding_days)
+
+    if asset in ("equity", "stock", "equity_mf", "equity_etf") or (
         asset == "hybrid_mf" and equity_allocation_pct is not None and equity_allocation_pct >= 65
     ):
         if resolved_days is None:
@@ -431,21 +471,39 @@ def _resolve_date_aware_holding(
             "rule": "ITA_SEC_112_UNLISTED_24M" if lt else "ITA_STCG_SLAB_RATE",
         }
 
-    if asset == "gold_etf":
+    if asset in ("gold_etf", "silver_etf"):
+        metal_tag = "SILVER_ETF" if asset == "silver_etf" else "GOLD_ETF"
         if not is_post_50aa_amend:
             if buy_dt is None:
                 return {"status": "UNVERIFIED", "rule": "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED", "threshold": None}
             if buy_dt >= SEC_50AA_EFFECTIVE:
-                return {"status": "SLAB_RATE", "is_long_term": False, "threshold": None, "rule": "ITA_SEC_50AA_GOLD_ETF_PRE_2025_SLAB_RATE"}
+                return {"status": "SLAB_RATE", "is_long_term": False, "threshold": None, "rule": f"ITA_SEC_50AA_{metal_tag}_PRE_2025_SLAB_RATE"}
         threshold = 365 if is_post_fa24 else 1095
         if resolved_days is None:
-            return {"status": "UNVERIFIED", "rule": "ITA_GOLD_ETF_HOLDING_REQUIRED", "threshold": threshold}
+            return {"status": "UNVERIFIED", "rule": f"ITA_{metal_tag}_HOLDING_REQUIRED", "threshold": threshold}
         lt = resolved_days >= threshold
         return {
             "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
             "is_long_term": lt,
             "threshold": threshold,
-            "rule": "ITA_FA2_2024_LISTED_GOLD_ETF_12M" if lt else "ITA_STCG_SLAB_RATE",
+            "rule": f"ITA_FA2_2024_LISTED_{metal_tag}_12M" if lt else "ITA_STCG_SLAB_RATE",
+        }
+
+    if asset == "commodity_etf":
+        if not is_post_50aa_amend:
+            if buy_dt is None:
+                return {"status": "UNVERIFIED", "rule": "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED", "threshold": None}
+            if buy_dt >= SEC_50AA_EFFECTIVE:
+                return {"status": "SLAB_RATE", "is_long_term": False, "threshold": None, "rule": "ITA_SEC_50AA_COMMODITY_ETF_PRE_2025_SLAB_RATE"}
+        threshold = 730 if is_post_fa24 else 1095
+        if resolved_days is None:
+            return {"status": "UNVERIFIED", "rule": "ITA_COMMODITY_ETF_HOLDING_REQUIRED", "threshold": threshold}
+        lt = resolved_days >= threshold
+        return {
+            "status": ("NON_EQUITY_LTCG_12_5" if is_post_fa24 else "NON_EQUITY_LTCG_INDEXED_20") if lt else "SLAB_RATE",
+            "is_long_term": lt,
+            "threshold": threshold,
+            "rule": "ITA_FA2_2024_COMMODITY_ETF_24M_12_5PCT" if lt else "ITA_STCG_SLAB_RATE",
         }
 
     if asset == "hybrid_mf":
@@ -526,64 +584,142 @@ class TaxEngine(BaseCalculator):
     ) -> List[Dict[str, Any]]:
         """
         Executes strict First-In, First-Out (FIFO) matching between purchase lots and sell orders.
-        buy_lots: [{ symbol, quantity, price, buy_date, id }]
-        sell_orders: [{ symbol, quantity, price, sell_date, id }]
-        Returns matched realized trades with exact purchase dates and cost bases.
+        - Never fabricates missing transaction dates with date.today(); emits explicit MISSING_DATE records.
+        - Matches lots only across compatible normalized asset classes and respects chronological buy-before-sell timing.
+        - Incorporates optional split/bonus corporate actions and deductible brokerage/transaction costs (excluding STT).
+        - Reports unmatched sell inventory as INCOMPLETE without injecting fabricated gains.
         """
-        # Group buys by symbol and sort chronologically
-        inventory = defaultdict(deque)
-        sorted_buys = sorted(
-            buy_lots,
-            key=lambda b: parse_iso_date(b.get("buy_date") or b.get("transaction_date") or b.get("date") or b.get("created_at")) or date.min
-        )
+        inventory: Dict[str, deque] = defaultdict(deque)
+        realized_trades: List[Dict[str, Any]] = []
 
-        for b in sorted_buys:
+        parsed_buys: List[Tuple[date, int, Dict[str, Any]]] = []
+        for idx, b in enumerate(buy_lots):
             sym = str(b.get("symbol") or b.get("symbol_or_name") or "").strip().upper()
             qty = to_decimal(b.get("quantity", 0))
             price = to_decimal(b.get("price") or b.get("avg_buy_price", 0))
-            b_date = parse_iso_date(b.get("buy_date") or b.get("transaction_date") or b.get("date") or b.get("created_at")) or date.today()
-            if sym and qty > Decimal("0") and price > Decimal("0"):
-                inventory[sym].append({
-                    "lot_id": b.get("id"),
+            if not sym or qty <= Decimal("0") or price <= Decimal("0"):
+                continue
+            b_date = parse_iso_date(b.get("buy_date") or b.get("transaction_date") or b.get("date") or b.get("created_at"))
+            if b_date is None:
+                realized_trades.append({
                     "symbol": sym,
-                    "remaining_qty": qty,
-                    "buy_price": price,
-                    "buy_date": b_date,
-                    "asset_class": b.get("asset_class", "equity"),
+                    "asset_class": str(b.get("asset_class") or "equity").strip().lower(),
+                    "quantity": float(qty),
+                    "unmatched_quantity": float(qty),
+                    "buy_price": float(price),
+                    "sell_price": None,
+                    "buy_amount": float(qty * price),
+                    "sell_amount": None,
+                    "gain": 0.0,
+                    "buy_date": None,
+                    "sell_date": None,
+                    "holding_days": 0,
+                    "cost_basis_status": "MISSING_DATE",
+                    "is_estimated_cost_basis": True,
+                    "reason": "MISSING_BUY_DATE_REVIEW_REQUIRED",
                 })
+                continue
+            parsed_buys.append((b_date, idx, b))
 
-        sorted_sells = sorted(
-            sell_orders,
-            key=lambda s: parse_iso_date(s.get("sell_date") or s.get("transaction_date") or s.get("date") or s.get("created_at")) or date.min
-        )
+        parsed_buys.sort(key=lambda item: (item[0], item[1]))
 
-        realized_trades = []
+        for b_date, _idx, b in parsed_buys:
+            sym = str(b.get("symbol") or b.get("symbol_or_name") or "").strip().upper()
+            raw_qty = to_decimal(b.get("quantity", 0))
+            raw_price = to_decimal(b.get("price") or b.get("avg_buy_price", 0))
+            split_ratio = to_decimal(b.get("split_ratio") or 1)
+            bonus_ratio = to_decimal(b.get("bonus_ratio") or 0)
+            multiplier = split_ratio if split_ratio > Decimal("0") else Decimal("1")
+            if bonus_ratio > Decimal("0"):
+                multiplier = multiplier * (Decimal("1") + bonus_ratio)
 
-        for s in sorted_sells:
+            adj_qty = raw_qty * multiplier
+            buy_brokerage = to_decimal(b.get("brokerage") or b.get("charges") or b.get("transaction_cost") or 0)
+            if buy_brokerage < Decimal("0"):
+                buy_brokerage = Decimal("0")
+            # Deductible acquisition cost = (raw_qty * raw_price + buy_brokerage), spread across adjusted units
+            total_buy_cost = (raw_qty * raw_price) + buy_brokerage
+            effective_buy_price = total_buy_cost / adj_qty
+            lot_ac = str(b.get("asset_class") or "").strip().lower()
+
+            inventory[sym].append({
+                "lot_id": b.get("id"),
+                "symbol": sym,
+                "remaining_qty": adj_qty,
+                "buy_price": effective_buy_price,
+                "buy_date": b_date,
+                "asset_class": lot_ac or "equity",
+                "explicit_asset_class": lot_ac,
+            })
+
+        parsed_sells: List[Tuple[date, int, Dict[str, Any]]] = []
+        for idx, s in enumerate(sell_orders):
             sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
             sell_qty = to_decimal(s.get("quantity", 0))
             sell_price = to_decimal(s.get("price", 0))
-            s_date = parse_iso_date(s.get("sell_date") or s.get("transaction_date") or s.get("date") or s.get("created_at")) or date.today()
-            asset_class = s.get("asset_class", "equity")
-
             if not sym or sell_qty <= Decimal("0") or sell_price <= Decimal("0"):
                 continue
+            s_date = parse_iso_date(s.get("sell_date") or s.get("transaction_date") or s.get("date") or s.get("created_at"))
+            if s_date is None:
+                realized_trades.append({
+                    "symbol": sym,
+                    "asset_class": str(s.get("asset_class") or "equity").strip().lower(),
+                    "quantity": float(sell_qty),
+                    "unmatched_quantity": float(sell_qty),
+                    "buy_price": None,
+                    "sell_price": float(sell_price),
+                    "buy_amount": None,
+                    "sell_amount": float(sell_qty * sell_price),
+                    "gain": 0.0,
+                    "buy_date": None,
+                    "sell_date": None,
+                    "holding_days": 0,
+                    "cost_basis_status": "MISSING_DATE",
+                    "is_estimated_cost_basis": True,
+                    "reason": "MISSING_SELL_DATE_REVIEW_REQUIRED",
+                })
+                continue
+            parsed_sells.append((s_date, idx, s))
+
+        parsed_sells.sort(key=lambda item: (item[0], item[1]))
+
+        for s_date, _idx, s in parsed_sells:
+            sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
+            sell_qty = to_decimal(s.get("quantity", 0))
+            sell_price = to_decimal(s.get("price", 0))
+            sell_brokerage = to_decimal(s.get("brokerage") or s.get("charges") or s.get("transaction_cost") or 0)
+            if sell_brokerage < Decimal("0"):
+                sell_brokerage = Decimal("0")
+            explicit_sell_ac = str(s.get("asset_class") or "").strip().lower()
+            asset_class = explicit_sell_ac or "equity"
 
             unfilled_sell = sell_qty
             queue = inventory[sym]
+            deferred_incompatible: deque = deque()
 
             while unfilled_sell > Decimal("0") and queue:
                 current_lot = queue[0]
+                lot_explicit_ac = current_lot["explicit_asset_class"]
+                if explicit_sell_ac and lot_explicit_ac and explicit_sell_ac != lot_explicit_ac:
+                    deferred_incompatible.append(queue.popleft())
+                    continue
+                if current_lot["buy_date"] > s_date:
+                    deferred_incompatible.append(queue.popleft())
+                    continue
+
                 matched_qty = min(unfilled_sell, current_lot["remaining_qty"])
+                alloc_sell_brokerage = (
+                    sell_brokerage * (matched_qty / sell_qty) if sell_qty > Decimal("0") else Decimal("0")
+                )
 
                 buy_amt = matched_qty * current_lot["buy_price"]
-                sell_amt = matched_qty * sell_price
+                sell_amt = (matched_qty * sell_price) - alloc_sell_brokerage
                 gain = sell_amt - buy_amt
                 holding_days = (s_date - current_lot["buy_date"]).days
 
                 realized_trades.append({
                     "symbol": sym,
-                    "asset_class": asset_class or current_lot["asset_class"],
+                    "asset_class": explicit_sell_ac or current_lot["asset_class"],
                     "quantity": float(matched_qty),
                     "buy_price": float(current_lot["buy_price"]),
                     "sell_price": float(sell_price),
@@ -601,12 +737,13 @@ class TaxEngine(BaseCalculator):
                 if current_lot["remaining_qty"] <= Decimal("0"):
                     queue.popleft()
 
-            # If sell could not be matched with historical buys, record incomplete cost basis separately
-            # rather than fabricating an unverified 85% acquisition cost into definitive tax liability.
+            while deferred_incompatible:
+                queue.appendleft(deferred_incompatible.pop())
+
+            # If sell could not be matched with historical prior buys, record incomplete cost basis separately
+            # rather than fabricating unverified acquisition cost into definitive tax liability.
             if unfilled_sell > Decimal("0"):
                 sell_proceeds = unfilled_sell * sell_price
-                cost_estimate = sell_proceeds * Decimal("0.85")
-                gain_estimate = sell_proceeds - cost_estimate
                 realized_trades.append({
                     "symbol": sym,
                     "asset_class": asset_class,
@@ -617,13 +754,12 @@ class TaxEngine(BaseCalculator):
                     "buy_amount": None,
                     "sell_amount": float(sell_proceeds),
                     "gain": 0.0,
-                    "estimated_cost_basis": float(cost_estimate),
-                    "estimated_gain": float(gain_estimate),
                     "buy_date": None,
                     "sell_date": s_date.isoformat(),
                     "holding_days": 0,
                     "cost_basis_status": "INCOMPLETE",
                     "is_estimated_cost_basis": True,
+                    "reason": "UNMATCHED_SELL_INSUFFICIENT_FIFO_INVENTORY",
                 })
 
         return realized_trades
@@ -701,9 +837,10 @@ class TaxEngine(BaseCalculator):
                 trade.get("is_estimated_cost_basis")
                 or str(trade.get("cost_basis_status") or "").upper() == "INCOMPLETE"
             )
-            if is_incomplete_basis:
-                proceeds = to_decimal(trade.get("sell_amount", 0))
-                est_gain = to_decimal(trade.get("estimated_gain", trade.get("gain", 0)))
+            if is_incomplete_basis or str(trade.get("cost_basis_status") or "").upper() == "MISSING_DATE":
+                proceeds = to_decimal(trade.get("sell_amount") or 0)
+                est_gain = to_decimal(trade.get("estimated_gain") or 0)
+                cb_status = str(trade.get("cost_basis_status") or "INCOMPLETE").upper()
                 total_unmatched_sell_proceeds += proceeds
                 total_reference_estimated_gain += est_gain
                 unmatched_sell_lots.append({
@@ -712,20 +849,35 @@ class TaxEngine(BaseCalculator):
                     "sellDate": trade.get("sell_date"),
                     "unmatchedQuantity": float(trade.get("unmatched_quantity") or trade.get("quantity") or 0),
                     "sellProceeds": float(quantize_currency(proceeds)),
-                    "referenceEstimatedGain": float(quantize_currency(est_gain)),
-                    "costBasisStatus": "INCOMPLETE",
+                    "costBasisStatus": cb_status,
+                    "reason": trade.get("reason") or cb_status,
                 })
+                if cb_status == "MISSING_DATE":
+                    review_required_realized_trades.append({
+                        "symbol": str(trade.get("symbol") or "UNKNOWN"),
+                        "assetClass": str(trade.get("asset_class") or "equity"),
+                        "gain": 0.0,
+                        "reason": str(trade.get("reason") or "MISSING_DATE_REVIEW_REQUIRED"),
+                    })
                 continue
 
             net_gain = to_decimal(trade.get("gain", 0))
             if "gain" not in trade and "sell_amount" in trade and "buy_amount" in trade:
                 net_gain = to_decimal(trade.get("sell_amount", 0)) - to_decimal(trade.get("buy_amount", 0))
 
-            b_dt = parse_iso_date(trade.get("buy_date"))
-            s_dt = parse_iso_date(trade.get("sell_date")) or now.date()
+            raw_buy = trade.get("buy_date")
+            raw_sell = trade.get("sell_date")
+            b_dt = parse_iso_date(raw_buy)
+            s_dt = parse_iso_date(raw_sell) if raw_sell not in (None, "") else now.date()
+            if (raw_buy not in (None, "") and b_dt is None) or (raw_sell not in (None, "") and s_dt is None):
+                review_required_realized_trades.append({
+                    "symbol": str(trade.get("symbol") or "UNKNOWN"),
+                    "assetClass": str(trade.get("asset_class") or "equity").lower(),
+                    "gain": float(quantize_currency(net_gain)),
+                    "reason": "INVALID_TRANSACTION_DATE_REVIEW_REQUIRED",
+                })
+                continue
             holding_days = trade.get("holding_days")
-            if holding_days is None and b_dt is not None and s_dt >= b_dt:
-                holding_days = (s_dt - b_dt).days
 
             asset = str(trade.get("asset_class") or "equity").lower()
 
@@ -739,12 +891,17 @@ class TaxEngine(BaseCalculator):
                 fno_income += net_gain
                 continue
 
-            if asset in ("mutual_fund", "unknown_mf") or (
-                asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf")
-                and "classification_source" in trade
+            if asset in ("mutual_fund", "unknown_mf", "etf") or (
+                asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf", "silver_etf", "commodity_etf")
+                and (
+                    "classification_source" in trade
+                    or trade.get("server_verified") is False
+                    or trade.get("is_user_declared") is True
+                    or trade.get("verified_by") is not None
+                )
             ):
-                verified, _status, reason = _evaluate_mf_provenance(trade, s_dt)
-                if not verified or asset in ("mutual_fund", "unknown_mf"):
+                verified, _status, reason = _evaluate_mf_provenance(trade, now.date())
+                if not verified or asset in ("mutual_fund", "unknown_mf", "etf"):
                     review_required_realized_trades.append({
                         "symbol": str(trade.get("symbol") or "UNKNOWN"),
                         "assetClass": asset,
@@ -872,10 +1029,11 @@ class TaxEngine(BaseCalculator):
 
             if cur < inv and inv > Decimal("0.00"):
                 loss = inv - cur
-                b_dt = parse_iso_date(holding.get("buy_date"))
+                raw_buy = holding.get("buy_date")
+                b_dt = parse_iso_date(raw_buy)
                 explicit_days = holding.get("holding_days")
-                holding_days = int(explicit_days) if explicit_days is not None else ((now.date() - b_dt).days if b_dt else None)
-                months = round(holding_days / 30.4, 1) if holding_days is not None else 0.0
+                holding_days = int(explicit_days) if explicit_days is not None else ((now.date() - b_dt).days if (b_dt and now.date() >= b_dt) else None)
+                months = round(max(0, holding_days) / 30.4, 1) if holding_days is not None else 0.0
 
                 asset = str(holding.get("asset_class") or "equity").lower()
                 is_crypto = asset in ("crypto", "cryptocurrency", "vda")
@@ -923,12 +1081,17 @@ class TaxEngine(BaseCalculator):
                     total_potential_tax_savings += potential_savings
                     continue
 
-                if asset in ("mutual_fund", "unknown_mf") or (
-                    asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf")
-                    and "classification_source" in holding
+                if asset in ("mutual_fund", "unknown_mf", "etf") or (
+                    asset in ("equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf", "silver_etf", "commodity_etf")
+                    and (
+                        "classification_source" in holding
+                        or holding.get("server_verified") is False
+                        or holding.get("is_user_declared") is True
+                        or holding.get("verified_by") is not None
+                    )
                 ):
                     verified, meta_status, meta_reason = _evaluate_mf_provenance(holding, now.date())
-                    if not verified or asset in ("mutual_fund", "unknown_mf"):
+                    if not verified or asset in ("mutual_fund", "unknown_mf", "etf"):
                         rev = {
                             "id": str(holding.get("id") or holding.get("symbol") or "holding"),
                             "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
@@ -943,6 +1106,23 @@ class TaxEngine(BaseCalculator):
                         }
                         review_required_candidates.append(rev)
                         continue
+
+                if raw_buy not in (None, "") and b_dt is None:
+                    rev = {
+                        "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                        "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                        "assetClass": holding.get("asset_class", asset),
+                        "unrealizedLoss": float(quantize_currency(loss)),
+                        "taxTreatment": "REVIEW_REQUIRED",
+                        "taxTreatmentStatus": "POTENTIAL_UNVERIFIED_HOLDING",
+                        "holdingPeriodStatus": "UNVERIFIED",
+                        "eligible": False,
+                        "requiresReview": True,
+                        "reason": "INVALID_ACQUISITION_DATE_REVIEW_REQUIRED",
+                    }
+                    potential_unverified_holding_candidates.append(rev)
+                    review_required_candidates.append(rev)
+                    continue
 
                 eq_pct = holding.get("equity_allocation_pct")
                 eq_pct_f = float(eq_pct) if eq_pct is not None else None

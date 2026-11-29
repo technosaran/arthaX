@@ -3,6 +3,12 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
 import {
+  assessMutualFundProvenance,
+  CanonicalMfCategory,
+  isValidCalendarIsoDate,
+  MfProvenanceAssessment,
+} from "@/utils/mfMetadataVerifier";
+import {
   AutoTaxUpdateRecord,
   checkAndAutoUpdateTaxRules,
   getCachedAutoTaxRecord,
@@ -82,6 +88,15 @@ export interface TaxAnalysisPayload {
   potentialUnverifiedOpportunities?: TaxHarvestingOpportunity[];
   reviewRequiredOpportunities?: TaxHarvestingOpportunity[];
   reviewRequiredRealizedTrades?: Array<{ symbol: string; assetClass: string; gain: number; reason: string }>;
+  unmatchedSellLots?: Array<{
+    assetClass: string;
+    symbol: string;
+    unmatchedQty: number;
+    salePrice: number;
+    saleDate: string;
+    reason: string;
+  }>;
+  costBasisStatus?: "COMPLETE" | "INCOMPLETE_COST_BASIS";
   totalHarvestableLoss: number;
   totalPotentialTaxSavings: number;
   autoUpdateStatus?: Pick<AutoTaxUpdateRecord, "source" | "checkedAt" | "updated" | "citations">;
@@ -100,121 +115,22 @@ const MS_PER_DAY = 1000 * 60 * 60 * 24;
 const SEC_50AA_EFFECTIVE_DATE = "2023-04-01";
 const FINANCE_ACT_2024_EFFECTIVE_DATE = "2024-07-23";
 const SEC_50AA_AMENDMENT_EFFECTIVE_DATE = "2025-04-01";
-const PLACEHOLDER_REF_RE = /^(unknown|n\/a|na|none|null|undefined|-|0+)$/i;
 
-type ResolvedMfCategory = "EQUITY_MF" | "DEBT_MF" | "HYBRID_MF" | "INTL_MF" | "GOLD_ETF" | "UNKNOWN_MF";
-
-interface MfProvenanceInfo {
-  mappedCategory: ResolvedMfCategory;
-  metadataStatus: "VERIFIED" | "USER_DECLARED" | "STALE" | "UNVERIFIED";
-  classificationSource: "AMFI_VERIFIED" | "RTA_VERIFIED" | "USER_DECLARED" | "UNVERIFIED";
-  sourceReference?: string;
-  classificationDate?: string;
-  equityAllocationPct?: number;
-  reason?: string;
-}
-
-function evaluateMfProvenance(fund: Record<string, unknown>, evalIso: string): MfProvenanceInfo {
-  const rawSource = String(fund.classification_source || "UNVERIFIED").toUpperCase();
-  const classificationSource: MfProvenanceInfo["classificationSource"] =
-    rawSource === "AMFI_VERIFIED" || rawSource === "RTA_VERIFIED" || rawSource === "USER_DECLARED"
-      ? rawSource
-      : "UNVERIFIED";
-
-  const sourceRef = String(
-    fund.source_reference || (classificationSource === "AMFI_VERIFIED" ? fund.scheme_code || "" : "")
-  ).trim();
-  const hasValidSourceRef = Boolean(sourceRef) && !PLACEHOLDER_REF_RE.test(sourceRef);
-  const clsDateRaw = fund.classification_date ? String(fund.classification_date).slice(0, 10) : undefined;
-  const clsDateMs = clsDateRaw && /^\d{4}-\d{2}-\d{2}$/.test(clsDateRaw) ? Date.parse(`${clsDateRaw}T00:00:00Z`) : NaN;
-  const evalMs = Date.parse(`${evalIso}T00:00:00Z`);
-  const ageMs = !Number.isNaN(clsDateMs) && !Number.isNaN(evalMs) ? evalMs - clsDateMs : NaN;
-  const isFresh = !Number.isNaN(ageMs) && ageMs <= 365 * MS_PER_DAY && ageMs >= -MS_PER_DAY;
-  const isStale = !Number.isNaN(ageMs) && ageMs > 365 * MS_PER_DAY;
-
-  const metadataStatus: MfProvenanceInfo["metadataStatus"] =
-    classificationSource === "USER_DECLARED"
-      ? "USER_DECLARED"
-      : (classificationSource === "AMFI_VERIFIED" || classificationSource === "RTA_VERIFIED") && hasValidSourceRef && isFresh
-        ? "VERIFIED"
-        : isStale
-          ? "STALE"
-          : "UNVERIFIED";
-
-  const equityPct =
-    typeof fund.equity_allocation_pct === "number" && !Number.isNaN(fund.equity_allocation_pct)
-      ? fund.equity_allocation_pct
-      : undefined;
-
-  if (metadataStatus !== "VERIFIED") {
-    return {
-      mappedCategory: "UNKNOWN_MF",
-      metadataStatus,
-      classificationSource,
-      ...(hasValidSourceRef ? { sourceReference: sourceRef } : {}),
-      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
-      ...(equityPct !== undefined ? { equityAllocationPct: equityPct } : {}),
-      reason:
-        metadataStatus === "USER_DECLARED"
-          ? "USER_DECLARED_METADATA_REQUIRES_VERIFICATION"
-          : metadataStatus === "STALE"
-            ? "STALE_FUND_METADATA_REQUIRES_REFRESH"
-            : "UNVERIFIED_SOURCE_METADATA_REVIEW_REQUIRED",
-    };
+function parseStrictIsoDateOnly(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const str = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+    const candidate = str.slice(0, 10);
+    return isValidCalendarIsoDate(candidate) ? candidate : null;
   }
-
-  // Only inspect explicit verified category / asset_class fields (never scheme_name heuristics)
-  const rawCat = `${String(fund.asset_class || "")} ${String(fund.category || "")} ${String(fund.sub_category || "")}`
-    .trim()
-    .toLowerCase();
-
-  let mappedCategory: ResolvedMfCategory = "UNKNOWN_MF";
-  if (rawCat.includes("intl") || rawCat.includes("international") || rawCat.includes("overseas")) {
-    mappedCategory = "INTL_MF";
-  } else if (rawCat.includes("gold") || rawCat.includes("silver") || rawCat.includes("etf") || rawCat.includes("commodity")) {
-    mappedCategory = "GOLD_ETF";
-  } else if (rawCat.includes("hybrid") || rawCat.includes("balanced") || rawCat.includes("multi asset")) {
-    mappedCategory = "HYBRID_MF";
-  } else if (rawCat.includes("debt") || rawCat.includes("liquid") || rawCat.includes("gilt") || rawCat.includes("overnight")) {
-    mappedCategory = "DEBT_MF";
-  } else if (rawCat.includes("equity") || rawCat.includes("elss") || rawCat.includes("flexi") || rawCat.includes("cap") || rawCat.includes("index")) {
-    mappedCategory = "EQUITY_MF";
-  }
-
-  if (mappedCategory === "UNKNOWN_MF") {
-    return {
-      mappedCategory,
-      metadataStatus: "UNVERIFIED",
-      classificationSource,
-      sourceReference: sourceRef,
-      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
-      reason: "UNKNOWN_FUND_CATEGORY_REVIEW_REQUIRED",
-    };
-  }
-
-  if (mappedCategory === "HYBRID_MF" && equityPct === undefined) {
-    return {
-      mappedCategory,
-      metadataStatus,
-      classificationSource,
-      sourceReference: sourceRef,
-      ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
-      reason: "HYBRID_EQUITY_ALLOCATION_UNVERIFIED_REVIEW_REQUIRED",
-    };
-  }
-
-  return {
-    mappedCategory,
-    metadataStatus,
-    classificationSource,
-    sourceReference: sourceRef,
-    ...(clsDateRaw ? { classificationDate: clsDateRaw } : {}),
-    ...(equityPct !== undefined ? { equityAllocationPct: equityPct } : {}),
-  };
+  const ms = Date.parse(str);
+  if (Number.isNaN(ms)) return null;
+  const iso = new Date(ms).toISOString().split("T")[0];
+  return isValidCalendarIsoDate(iso) ? iso : null;
 }
 
 function classifyMfOutcome(params: {
-  category: Exclude<ResolvedMfCategory, "UNKNOWN_MF">;
+  category: Exclude<CanonicalMfCategory, "UNKNOWN_MF">;
   equityAllocationPct?: number;
   acquisitionDate?: string | null;
   saleDate: string;
@@ -228,14 +144,31 @@ function classifyMfOutcome(params: {
   applicableRule: string;
 } {
   const { category, equityAllocationPct, acquisitionDate, saleDate, holdingDays, rules, slabRate } = params;
+  if (!isValidCalendarIsoDate(saleDate)) {
+    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_SALE_DATE_REVIEW_REQUIRED" };
+  }
+
   const isPostFa24 = saleDate >= FINANCE_ACT_2024_EFFECTIVE_DATE;
   const isPost50aaAmend = saleDate >= SEC_50AA_AMENDMENT_EFFECTIVE_DATE;
-  const acqIso = acquisitionDate ? acquisitionDate.slice(0, 10) : null;
+  const acqRaw = acquisitionDate ? String(acquisitionDate).trim() : "";
+  const acqIso = acqRaw ? parseStrictIsoDateOnly(acqRaw) : null;
+  if (acqRaw && !acqIso) {
+    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_ACQUISITION_DATE_REVIEW_REQUIRED" };
+  }
 
   let days = holdingDays;
-  if (days === undefined && acqIso && /^\d{4}-\d{2}-\d{2}$/.test(acqIso)) {
+  if (acqIso) {
+    if (acqIso > saleDate) {
+      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED" };
+    }
     const diff = Date.parse(`${saleDate}T00:00:00Z`) - Date.parse(`${acqIso}T00:00:00Z`);
-    if (!Number.isNaN(diff) && diff >= 0) days = Math.floor(diff / MS_PER_DAY);
+    const dateDerivedDays = Math.floor(diff / MS_PER_DAY);
+    if (days !== undefined && Math.abs(days - dateDerivedDays) > 1) {
+      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED" };
+    }
+    days = dateDerivedDays;
+  } else if (days !== undefined && (!Number.isFinite(days) || days < 0)) {
+    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_HOLDING_DAYS_REVIEW_REQUIRED" };
   }
 
   if (
@@ -254,21 +187,40 @@ function classifyMfOutcome(params: {
     };
   }
 
-  if (category === "GOLD_ETF") {
+  if (category === "GOLD_ETF" || category === "SILVER_ETF") {
+    const metalTag = category === "SILVER_ETF" ? "SILVER_ETF" : "GOLD_ETF";
     if (!isPost50aaAmend) {
       if (!acqIso) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
       if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
-        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_GOLD_ETF_PRE_2025_SLAB_RATE" };
+        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: `ITA_SEC_50AA_${metalTag}_PRE_2025_SLAB_RATE` };
       }
     }
     const threshold = isPostFa24 ? 365 : 1095;
-    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_GOLD_ETF_HOLDING_REQUIRED" };
+    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: `ITA_${metalTag}_HOLDING_REQUIRED` };
     const lt = days >= threshold;
     return {
       status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
       isLtcg: lt,
       taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
-      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_LISTED_GOLD_ETF_12M" : "ITA_PRE_FA2_GOLD_ETF_36M") : "ITA_STCG_SLAB_RATE",
+      applicableRule: lt ? (isPostFa24 ? `ITA_FA2_2024_LISTED_${metalTag}_12M` : `ITA_PRE_FA2_${metalTag}_36M`) : "ITA_STCG_SLAB_RATE",
+    };
+  }
+
+  if (category === "COMMODITY_ETF") {
+    if (!isPost50aaAmend) {
+      if (!acqIso) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
+      if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
+        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_COMMODITY_ETF_PRE_2025_SLAB_RATE" };
+      }
+    }
+    const threshold = isPostFa24 ? 730 : 1095;
+    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_COMMODITY_ETF_HOLDING_REQUIRED" };
+    const lt = days >= threshold;
+    return {
+      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
+      isLtcg: lt,
+      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
+      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_COMMODITY_ETF_24M_12_5PCT" : "ITA_PRE_FA2_COMMODITY_ETF_36M") : "ITA_STCG_SLAB_RATE",
     };
   }
 
@@ -318,14 +270,6 @@ const PostTaxAnalysisSchema = z.object({
   customRulesOverride: TaxRuleOverrideSchema.optional().nullable(),
 });
 
-function toIsoDateOnly(raw: string | null | undefined, fallbackIso: string): string {
-  if (!raw) return fallbackIso;
-  const str = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
-  const ms = Date.parse(str);
-  return Number.isNaN(ms) ? fallbackIso : new Date(ms).toISOString().split("T")[0];
-}
-
 function buildDisclaimer(rulesVersion: string, statuteReference: string): string {
   return (
     `Estimated Indian capital gains tax analysis based on ${rulesVersion} (${statuteReference}). ` +
@@ -360,10 +304,8 @@ interface FifoProcessorConfig<T> {
   rows: T[] | null;
   fyStart: string;
   fyEnd: string;
-  fallbackIso: string;
   qtyPrecision?: number;
   epsilon?: number;
-  unmatchedCostRatio?: number | null;
   getKey: (row: T) => string;
   getSide: (row: T) => "BUY" | "SELL" | "SKIP";
   getQty: (row: T) => number;
@@ -371,12 +313,15 @@ interface FifoProcessorConfig<T> {
   getRawDate: (row: T) => string | null | undefined;
   requirePositivePrice?: boolean;
   onRealized: (key: string, gain: number, holdingDays: number, buyDateStr?: string, sellDateStr?: string) => void;
+  onUnmatchedSell?: (key: string, unmatchedQty: number, salePrice: number, saleDateStr: string) => void;
+  onMissingDate?: (key: string, side: "BUY" | "SELL", qty: number) => void;
 }
 
 /**
  * Shared FIFO inventory matcher that builds cost basis from all prior BUY lots,
  * records realized gains strictly for disposals settling within [fyStart, fyEnd],
- * and returns the earliest open BUY lot date per key for holding-period verification.
+ * rejects rows lacking valid calendar dates without fabricating today's date,
+ * reports unmatched sell inventory explicitly, and returns the earliest open BUY lot date per key.
  */
 function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string> {
   const openBuyDateByKey = new Map<string, string>();
@@ -386,29 +331,55 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
   const epsilon = cfg.epsilon ?? 0.000001;
   const requirePrice = cfg.requirePositivePrice ?? true;
 
-  for (const row of cfg.rows) {
+  const validRows: Array<{
+    idx: number;
+    key: string;
+    side: "BUY" | "SELL";
+    qty: number;
+    price: number;
+    txDateStr: string;
+  }> = [];
+
+  for (let idx = 0; idx < cfg.rows.length; idx++) {
+    const row = cfg.rows[idx];
     const key = cfg.getKey(row);
     const side = cfg.getSide(row);
     const qty = cfg.getQty(row);
     const price = cfg.getPrice(row);
-    if (!key || side === "SKIP" || qty <= 0 || (requirePrice && price <= 0)) continue;
+    if (!key || side === "SKIP" || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || (requirePrice && price <= 0)) {
+      continue;
+    }
 
-    const txDateStr = toIsoDateOnly(cfg.getRawDate(row), cfg.fallbackIso);
+    const txDateStr = parseStrictIsoDateOnly(cfg.getRawDate(row));
+    if (!txDateStr) {
+      cfg.onMissingDate?.(key, side, qty);
+      continue;
+    }
     if (txDateStr > cfg.fyEnd) continue;
+    validRows.push({ idx, key, side, qty, price, txDateStr });
+  }
 
+  validRows.sort((a, b) => {
+    if (a.txDateStr !== b.txDateStr) return a.txDateStr < b.txDateStr ? -1 : 1;
+    if (a.side !== b.side) return a.side === "BUY" ? -1 : 1;
+    return a.idx - b.idx;
+  });
+
+  for (const row of validRows) {
+    const { key, side, qty, price, txDateStr } = row;
     if (side === "BUY") {
       const lots = inventory.get(key) || [];
-      lots.push({ quantity: qty, price, timestampMs: Date.parse(txDateStr), dateStr: txDateStr });
+      lots.push({ quantity: qty, price, timestampMs: Date.parse(`${txDateStr}T00:00:00Z`), dateStr: txDateStr });
       inventory.set(key, lots);
       continue;
     }
 
     const inSelectedFy = txDateStr >= cfg.fyStart;
-    const sellMs = Date.parse(txDateStr);
+    const sellMs = Date.parse(`${txDateStr}T00:00:00Z`);
     const lots = inventory.get(key) || [];
     let unfilled = qty;
 
-    while (unfilled > 0 && lots.length > 0) {
+    while (unfilled > epsilon && lots.length > 0) {
       const lot = lots[0];
       const matched = Math.min(unfilled, lot.quantity);
       if (inSelectedFy) {
@@ -421,9 +392,8 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
       if (lot.quantity <= epsilon) lots.shift();
     }
 
-    if (unfilled > epsilon && inSelectedFy && cfg.unmatchedCostRatio != null) {
-      const saleProceeds = mulMoney(unfilled, price);
-      cfg.onRealized(key, subMoney(saleProceeds, mulMoney(saleProceeds, cfg.unmatchedCostRatio)), 0, undefined, txDateStr);
+    if (unfilled > epsilon && inSelectedFy) {
+      cfg.onUnmatchedSell?.(key, unfilled, price, txDateStr);
     }
   }
 
@@ -477,8 +447,32 @@ function buildHarvestingOpportunity(p: HarvestingParams): {
       },
     };
   }
-  const buyDateStr = toIsoDateOnly(p.verifiedBuyDate, p.fallbackIso);
-  const diffDays = Math.max(0, Math.floor((p.nowMs - Date.parse(buyDateStr)) / MS_PER_DAY));
+  const buyDateStr = parseStrictIsoDateOnly(p.verifiedBuyDate);
+  if (!buyDateStr || buyDateStr > p.fallbackIso) {
+    return {
+      unverified: {
+        id: p.id,
+        symbol: p.symbol,
+        assetClass: p.assetClass,
+        buyDate: "",
+        investedAmount: roundMoney(p.invested),
+        currentValue: roundMoney(p.currentValue),
+        unrealizedLoss: loss,
+        holdingPeriodMonths: 0,
+        gainType: "REVIEW_REQUIRED",
+        potentialTaxSavings: 0,
+        effectiveTaxRate: 0,
+        holdingPeriodVerified: false,
+        requiresReview: true,
+        reason: buyDateStr && buyDateStr > p.fallbackIso
+          ? "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED"
+          : "INVALID_PURCHASE_DATE_REVIEW_REQUIRED",
+        recommendation: `Potential unrealized loss of ₹${loss.toLocaleString("en-IN")} requires a valid historical purchase date before confirming tax-loss harvesting.`,
+      },
+    };
+  }
+  const evalMs = Date.parse(`${p.fallbackIso}T00:00:00Z`);
+  const diffDays = Math.max(0, Math.floor((evalMs - Date.parse(`${buyDateStr}T00:00:00Z`)) / MS_PER_DAY));
   const isLtcg = p.isLtcg(diffDays, buyDateStr);
   const gainType: "LTCG" | "STCG" = isLtcg ? "LTCG" : "STCG";
   const rate = p.taxRate(isLtcg, buyDateStr);
@@ -596,9 +590,9 @@ async function computeTaxAnalysis(
   const nowMs = Date.now();
   const fallbackIso = new Date(nowMs).toISOString().split("T")[0];
 
-  const mfProvenanceByCode = new Map<string, MfProvenanceInfo>();
+  const mfProvenanceByCode = new Map<string, MfProvenanceAssessment>();
   for (const fund of (mfRes.data || []) as Array<Record<string, unknown>>) {
-    const prov = evaluateMfProvenance(fund, fallbackIso);
+    const prov = assessMutualFundProvenance(fund, fallbackIso);
     const code = String(fund.scheme_code || "").trim().toUpperCase();
     if (code) mfProvenanceByCode.set(code, prov);
   }
@@ -616,13 +610,45 @@ async function computeTaxAnalysis(
   let cryptoLosses = 0;
   let fnoIncome = 0;
   const reviewRequiredRealizedTrades: Array<{ symbol: string; assetClass: string; gain: number; reason: string }> = [];
+  const unmatchedSellLots: Array<{
+    assetClass: string;
+    symbol: string;
+    unmatchedQty: number;
+    salePrice: number;
+    saleDate: string;
+    reason: string;
+  }> = [];
+
+  const recordUnmatched = (assetClass: string, symbol: string, unmatchedQty: number, salePrice: number, saleDate: string) => {
+    unmatchedSellLots.push({
+      assetClass,
+      symbol,
+      unmatchedQty,
+      salePrice,
+      saleDate,
+      reason: "UNMATCHED_SELL_INSUFFICIENT_FIFO_INVENTORY",
+    });
+    reviewRequiredRealizedTrades.push({
+      symbol,
+      assetClass,
+      gain: 0,
+      reason: "UNMATCHED_SELL_INSUFFICIENT_FIFO_INVENTORY",
+    });
+  };
+
+  const recordMissingDate = (assetClass: string, symbol: string) => {
+    reviewRequiredRealizedTrades.push({
+      symbol,
+      assetClass,
+      gain: 0,
+      reason: "MISSING_OR_INVALID_TRANSACTION_DATE_REVIEW_REQUIRED",
+    });
+  };
 
   const openStockBuyDate = processFifoRealized({
     rows: stockTxRes.data,
     fyStart,
     fyEnd,
-    fallbackIso,
-    unmatchedCostRatio: 0.85,
     getKey: (tx) => (tx.symbol || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
@@ -635,13 +661,14 @@ async function computeTaxAnalysis(
       if (days >= rules.equity.ltcgThresholdDays) equityLtcgGain = addMoney(equityLtcgGain, gain);
       else equityStcgGain = addMoney(equityStcgGain, gain);
     },
+    onUnmatchedSell: (sym, qty, price, dt) => recordUnmatched("equity", sym, qty, price, dt),
+    onMissingDate: (sym) => recordMissingDate("equity", sym),
   });
 
   const openMfBuyDate = processFifoRealized({
     rows: mfTxRes.data,
     fyStart,
     fyEnd,
-    fallbackIso,
     getKey: (tx) => (tx.scheme_code || tx.scheme_name || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
@@ -691,13 +718,14 @@ async function computeTaxAnalysis(
         debtGain = addMoney(debtGain, gain);
       }
     },
+    onUnmatchedSell: (code, qty, price, dt) => recordUnmatched("mutual_fund", code, qty, price, dt),
+    onMissingDate: (code) => recordMissingDate("mutual_fund", code),
   });
 
   const openBullionBuyDate = processFifoRealized({
     rows: bullionTxRes.data,
     fyStart,
     fyEnd,
-    fallbackIso,
     getKey: (tx) => (tx.metal || "GOLD").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
@@ -710,13 +738,14 @@ async function computeTaxAnalysis(
       if (days >= rules.bullion.ltcgThresholdDays) bullionLtcgGain = addMoney(bullionLtcgGain, gain);
       else bullionStcgGain = addMoney(bullionStcgGain, gain);
     },
+    onUnmatchedSell: (metal, qty, price, dt) => recordUnmatched("bullion", metal, qty, price, dt),
+    onMissingDate: (metal) => recordMissingDate("bullion", metal),
   });
 
   const openBondBuyDate = processFifoRealized({
     rows: bondTxRes.data,
     fyStart,
     fyEnd,
-    fallbackIso,
     requirePositivePrice: false,
     getKey: (tx) => (tx.isin || "").trim().toUpperCase(),
     getSide: (tx) => {
@@ -732,6 +761,8 @@ async function computeTaxAnalysis(
       if (days >= rules.bondsListed.ltcgThresholdDays) bondsLtcgGain = addMoney(bondsLtcgGain, gain);
       else bondsStcgGain = addMoney(bondsStcgGain, gain);
     },
+    onUnmatchedSell: (isin, qty, price, dt) => recordUnmatched("bonds", isin, qty, price, dt),
+    onMissingDate: (isin) => recordMissingDate("bonds", isin),
   });
 
   const harvestingOpportunities: TaxHarvestingOpportunity[] = [];
@@ -784,7 +815,7 @@ async function computeTaxAnalysis(
 
     const loss = subMoney(invested, currentValue);
     const code = String(fund.scheme_code || fund.scheme_name || "").trim().toUpperCase();
-    const prov = mfProvenanceByCode.get(code) || evaluateMfProvenance(fund, fallbackIso);
+    const prov = mfProvenanceByCode.get(code) || assessMutualFundProvenance(fund, fallbackIso);
 
     if (prov.metadataStatus !== "VERIFIED" || prov.mappedCategory === "UNKNOWN_MF" || prov.reason) {
       reviewRequiredOpportunities.push({
@@ -811,8 +842,9 @@ async function computeTaxAnalysis(
       continue;
     }
 
-    const verifiedBuy = (fund.purchase_date as string | undefined) || openMfBuyDate.get(code) || null;
-    if (!verifiedBuy) {
+    const rawVerifiedBuy = (fund.purchase_date as string | undefined) || openMfBuyDate.get(code) || null;
+    const verifiedBuy = parseStrictIsoDateOnly(rawVerifiedBuy);
+    if (!verifiedBuy || verifiedBuy > fallbackIso) {
       const unverifiedOpp: TaxHarvestingOpportunity = {
         id: String(fund.id),
         symbol: String(fund.scheme_name),
@@ -831,7 +863,9 @@ async function computeTaxAnalysis(
         sourceReference: prov.sourceReference,
         classificationDate: prov.classificationDate,
         requiresReview: true,
-        reason: "HOLDING_PERIOD_UNVERIFIED_POTENTIAL_ONLY",
+        reason: verifiedBuy && verifiedBuy > fallbackIso
+          ? "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED"
+          : "HOLDING_PERIOD_UNVERIFIED_POTENTIAL_ONLY",
         recommendation: `Potential loss of ₹${loss.toLocaleString("en-IN")} requires purchase date verification (e.g. Section 50AA cutoff check).`,
       };
       potentialUnverifiedOpportunities.push(unverifiedOpp);
@@ -845,6 +879,7 @@ async function computeTaxAnalysis(
       equityAllocationPct: prov.equityAllocationPct,
       acquisitionDate: verifiedBuy,
       saleDate: fallbackIso,
+      holdingDays: typeof fund.holding_days === "number" ? fund.holding_days : undefined,
       rules,
       slabRate,
     });
@@ -875,14 +910,14 @@ async function computeTaxAnalysis(
     }
 
     const isEquityBucket = outcome.status === "EQUITY_LTCG" || outcome.status === "EQUITY_STCG";
-    const diffDays = Math.max(0, Math.floor((nowMs - Date.parse(toIsoDateOnly(verifiedBuy, fallbackIso))) / MS_PER_DAY));
+    const diffDays = Math.max(0, Math.floor((Date.parse(`${fallbackIso}T00:00:00Z`) - Date.parse(`${verifiedBuy}T00:00:00Z`)) / MS_PER_DAY));
     const gainType: "LTCG" | "STCG" = outcome.isLtcg ? "LTCG" : "STCG";
     const savings = roundMoney(mulMoney(loss, outcome.taxRate));
     const opp: TaxHarvestingOpportunity = {
       id: String(fund.id),
       symbol: String(fund.scheme_name),
       assetClass: isEquityBucket ? "mutual_fund" : "debt_fund",
-      buyDate: toIsoDateOnly(verifiedBuy, fallbackIso),
+      buyDate: verifiedBuy,
       investedAmount: roundMoney(invested),
       currentValue: roundMoney(currentValue),
       unrealizedLoss: loss,
@@ -953,9 +988,11 @@ async function computeTaxAnalysis(
   harvestingOpportunities.sort((a, b) => b.potentialTaxSavings - a.potentialTaxSavings);
 
   for (const trade of fnoTradesRes.data || []) {
-    const dt = toIsoDateOnly(trade.trade_date || trade.created_at, fallbackIso);
-    if (dt >= fyStart && dt <= fyEnd && trade.pnl != null) {
+    const dt = parseStrictIsoDateOnly(trade.trade_date || trade.created_at);
+    if (dt && dt >= fyStart && dt <= fyEnd && trade.pnl != null) {
       fnoIncome = addMoney(fnoIncome, Number(trade.pnl) || 0);
+    } else if (!dt && trade.pnl != null) {
+      recordMissingDate("fno", "FNO_TRADE");
     }
   }
 
@@ -963,10 +1000,8 @@ async function computeTaxAnalysis(
     rows: cryptoTradesRes.data,
     fyStart,
     fyEnd,
-    fallbackIso,
     qtyPrecision: 8,
     epsilon: 0.00000001,
-    unmatchedCostRatio: 0.9,
     getKey: (t) => (t.symbol || "").trim().toUpperCase(),
     getSide: (t) => (t.is_buyer === true || (t.side || "").toUpperCase() === "BUY" ? "BUY" : "SELL"),
     getQty: (t) => Number(t.qty || 0),
@@ -976,6 +1011,8 @@ async function computeTaxAnalysis(
       if (gain > 0) cryptoGain = addMoney(cryptoGain, gain);
       else cryptoLosses = addMoney(cryptoLosses, Math.abs(gain));
     },
+    onUnmatchedSell: (sym, qty, price, dt) => recordUnmatched("crypto", sym, qty, price, dt),
+    onMissingDate: (sym) => recordMissingDate("crypto", sym),
   });
 
   // Section 70 & 71 STCL -> LTCG intra-head offset
@@ -1065,9 +1102,14 @@ async function computeTaxAnalysis(
       `Found ${harvestingOpportunities.length} verified harvestable positions with ₹${totalHarvestableLoss.toLocaleString("en-IN")} total unrealized loss, saving up to ₹${totalPotentialTaxSavings.toLocaleString("en-IN")} in tax if harvested.`
     );
   }
+  if (unmatchedSellLots.length > 0) {
+    advice.push(
+      `Incomplete Cost Basis: ${unmatchedSellLots.length} sell disposal(s) lack prior FIFO purchase lots and were flagged for review instead of estimating gains.`
+    );
+  }
   if (reviewRequiredOpportunities.length > 0 || reviewRequiredRealizedTrades.length > 0) {
     advice.push(
-      `Review Required: ${reviewRequiredOpportunities.length} unrealized holding(s) and ${reviewRequiredRealizedTrades.length} realized MF trade(s) lack verified AMFI/RTA metadata or purchase dates and were excluded from confirmed tax calculations.`
+      `Review Required: ${reviewRequiredOpportunities.length} unrealized holding(s) and ${reviewRequiredRealizedTrades.length} realized trade(s) lack verified AMFI/RTA metadata or purchase dates and were excluded from confirmed tax calculations.`
     );
   }
 
@@ -1112,6 +1154,8 @@ async function computeTaxAnalysis(
     potentialUnverifiedOpportunities,
     reviewRequiredOpportunities,
     reviewRequiredRealizedTrades,
+    unmatchedSellLots,
+    costBasisStatus: unmatchedSellLots.length > 0 ? "INCOMPLETE_COST_BASIS" : "COMPLETE",
     totalHarvestableLoss: roundMoney(totalHarvestableLoss),
     totalPotentialTaxSavings: roundMoney(totalPotentialTaxSavings),
     ...(autoRecord

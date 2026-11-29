@@ -515,7 +515,7 @@ def sync_gmail_statements(
             custom_query=payload.custom_query,
         )
         return res
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Gmail statement synchronization failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Gmail statement synchronization failed.")
 
 

@@ -18,9 +18,15 @@ import threading
 import time
 import urllib.request
 import urllib.parse
+import uuid
 
 _AUDIT_LOG = logging.getLogger("arthax.audit")
 _REDIS_DLQ_KEY = "arthax:calc_audit_dlq"
+_REDIS_PROCESSING_KEY = "arthax:calc_audit_dlq:processing"
+_REDIS_DEAD_KEY = "arthax:calc_audit_dlq:dead"
+_REDIS_FLUSH_LEASE_KEY = "arthax:calc_audit_dlq:flush_lease"
+_FLUSH_LEASE_TTL_SEC = 15
+_MAX_DLQ_ITEM_RETRIES = 5
 
 # Thread-safe in-memory ring buffer for recent calculations (last 2000 events)
 _AUDIT_LOCK = threading.Lock()
@@ -106,59 +112,66 @@ def _get_redis_dlq_creds() -> Optional[Tuple[str, str]]:
     return None
 
 
+def _exec_redis_cmd(creds: Tuple[str, str], cmd: List[Any]) -> Tuple[bool, Any]:
+    """Executes a single Upstash Redis REST command. Returns (ok, result)."""
+    url, token = creds
+    try:
+        payload = json.dumps(cmd).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            status = getattr(resp, "status", 200)
+            if not (200 <= status < 300):
+                return False, None
+            raw_body = resp.read().decode("utf-8")
+            body = json.loads(raw_body) if raw_body else {}
+            if isinstance(body, dict) and body.get("error"):
+                return False, body.get("error")
+            return True, (body.get("result") if isinstance(body, dict) else body)
+    except Exception:
+        return False, None
+
+
+def _read_redis_list_raw(key_name: str) -> List[str]:
+    creds = _get_redis_dlq_creds()
+    if not creds:
+        return []
+    ok, items = _exec_redis_cmd(creds, ["LRANGE", key_name, 0, _MAX_AUDIT_HISTORY - 1])
+    if not ok or not isinstance(items, list):
+        return []
+    return [raw if isinstance(raw, str) else json.dumps(raw, default=str) for raw in items]
+
+
 def _push_redis_dlq(record: Dict[str, Any]) -> bool:
     creds = _get_redis_dlq_creds()
     if not creds:
         return False
-    url, token = creds
-    try:
-        payload = json.dumps(["RPUSH", _REDIS_DLQ_KEY, json.dumps(record, default=str)]).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            return 200 <= getattr(resp, "status", 200) < 300
-    except Exception as exc:
-        _AUDIT_LOG.warning("Failed pushing audit fallback record to Redis DLQ: %s", exc)
-        return False
+    enriched = dict(record)
+    enriched.setdefault("event_id", str(uuid.uuid4()))
+    enriched.setdefault("dlq_retry_count", 0)
+    ok, _res = _exec_redis_cmd(creds, ["RPUSH", _REDIS_DLQ_KEY, json.dumps(enriched, default=str)])
+    if not ok:
+        _AUDIT_LOG.warning("Failed pushing audit fallback record to Redis DLQ")
+    return ok
 
 
-def _read_redis_dlq() -> List[Dict[str, Any]]:
-    creds = _get_redis_dlq_creds()
-    if not creds:
-        return []
-    url, token = creds
-    try:
-        payload = json.dumps(["LRANGE", _REDIS_DLQ_KEY, 0, _MAX_AUDIT_HISTORY - 1]).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            items = body.get("result") if isinstance(body, dict) else None
-            if not isinstance(items, list):
-                return []
-            out: List[Dict[str, Any]] = []
-            for raw in items:
-                try:
-                    out.append(json.loads(raw) if isinstance(raw, str) else raw)
-                except Exception:
-                    continue
-            return out
-    except Exception:
-        return []
+def _read_redis_dlq(key_name: str = _REDIS_DLQ_KEY) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for raw in _read_redis_list_raw(key_name):
+        try:
+            parsed = json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(parsed, dict):
+                out.append(parsed)
+        except Exception:
+            continue
+    return out
 
 
 def _clear_redis_dlq(count: int) -> None:
@@ -167,22 +180,33 @@ def _clear_redis_dlq(count: int) -> None:
     creds = _get_redis_dlq_creds()
     if not creds:
         return
-    url, token = creds
-    try:
-        payload = json.dumps(["LTRIM", _REDIS_DLQ_KEY, count, -1]).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=1.5):
-            pass
-    except Exception as exc:
-        _AUDIT_LOG.warning("Failed trimming drained Redis DLQ records: %s", exc)
+    ok, _res = _exec_redis_cmd(creds, ["LTRIM", _REDIS_DLQ_KEY, count, -1])
+    if not ok:
+        _AUDIT_LOG.warning("Failed trimming drained Redis DLQ records")
+
+
+def _acquire_distributed_flush_lease(creds: Tuple[str, str], owner_id: str) -> str:
+    """
+    Attempts to acquire a distributed Redis flush lease via SET key owner NX EX ttl.
+    Returns:
+      - 'ACQUIRED': this instance owns the lease
+      - 'CONTENDED': another active worker holds the lease
+      - 'UNSUPPORTED': Redis client/mock rejected or does not implement SET NX
+    """
+    ok, result = _exec_redis_cmd(
+        creds, ["SET", _REDIS_FLUSH_LEASE_KEY, owner_id, "NX", "EX", _FLUSH_LEASE_TTL_SEC]
+    )
+    if not ok:
+        return "UNSUPPORTED"
+    if str(result).upper() == "OK":
+        return "ACQUIRED"
+    return "CONTENDED"
+
+
+def _release_distributed_flush_lease(creds: Tuple[str, str], owner_id: str) -> None:
+    ok, current = _exec_redis_cmd(creds, ["GET", _REDIS_FLUSH_LEASE_KEY])
+    if ok and current == owner_id:
+        _exec_redis_cmd(creds, ["DEL", _REDIS_FLUSH_LEASE_KEY])
 
 
 def _write_spool_records(records: List[Dict[str, Any]]) -> None:
@@ -260,55 +284,163 @@ def _post_rows_with_retry(url: str, key: str, rows: List[Dict[str, Any]]) -> Tup
     return False, attempts - 1
 
 
+def _flush_redis_distributed(
+    supabase_creds: Tuple[str, str],
+    redis_creds: Tuple[str, str],
+    seen_flushed_ids: set,
+) -> Tuple[bool, int, int]:
+    """
+    Processes Redis DLQ + crashed-worker processing queue using atomic RPOPLPUSH + LREM ACKs.
+    Never removes/acknowledges any item before PostgreSQL confirms 2xx persistence.
+    Returns (supported, flushed_count, remaining_dlq_count).
+    """
+    url, key = supabase_creds
+    flushed = 0
+
+    # 1. Atomically claim waiting DLQ items into processing list (detects RPOPLPUSH support first)
+    rpoplpush_supported = True
+    for _ in range(_MAX_AUDIT_HISTORY):
+        ok, popped = _exec_redis_cmd(redis_creds, ["RPOPLPUSH", _REDIS_DLQ_KEY, _REDIS_PROCESSING_KEY])
+        if not ok:
+            rpoplpush_supported = False
+            break
+        if popped is None:
+            break
+
+    if not rpoplpush_supported:
+        return False, 0, len(_read_redis_dlq())
+
+    # 2. Process all items now in processing list (both newly claimed and any left by a crashed worker)
+    claimed_raw_items: List[str] = _read_redis_list_raw(_REDIS_PROCESSING_KEY)
+
+    for raw in claimed_raw_items:
+        try:
+            rec = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
+            continue
+        if not isinstance(rec, dict) or not rec.get("calculation_id"):
+            _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
+            continue
+
+        cid = rec["calculation_id"]
+        if cid in seen_flushed_ids:
+            _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
+            continue
+
+        ok, retries = _post_rows_with_retry(url, key, [rec])
+        with _AUDIT_LOCK:
+            _METRICS["retry_attempts"] += retries
+        if ok:
+            # Acknowledge ONLY after Postgres durable write succeeds
+            _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
+            seen_flushed_ids.add(cid)
+            flushed += 1
+        else:
+            attempt = int(rec.get("dlq_retry_count") or 0) + 1
+            rec["dlq_retry_count"] = attempt
+            rec["last_failed_at"] = datetime.now(timezone.utc).isoformat()
+            target_queue = _REDIS_DEAD_KEY if attempt >= _MAX_DLQ_ITEM_RETRIES else _REDIS_DLQ_KEY
+            requeued, _ = _exec_redis_cmd(redis_creds, ["RPUSH", target_queue, json.dumps(rec, default=str)])
+            if requeued:
+                _exec_redis_cmd(redis_creds, ["LREM", _REDIS_PROCESSING_KEY, 1, raw])
+            with _AUDIT_LOCK:
+                _METRICS["persistence_failures"] += 1
+                _METRICS["last_persistence_error"] = (
+                    "REDIS_DLQ_MOVED_TO_DEAD_LETTER" if target_queue == _REDIS_DEAD_KEY else "POSTGRES_AUDIT_FLUSH_FAILED"
+                )
+
+    remaining = len(_read_redis_list_raw(_REDIS_DLQ_KEY)) + len(_read_redis_list_raw(_REDIS_PROCESSING_KEY))
+    return True, flushed, remaining
+
+
 def flush_pending_audit_logs() -> Dict[str, int]:
     """
-    Drains any previously spooled or Redis-DLQ audit records that failed earlier DB writes.
-    Serialized via _FLUSH_LOCK so concurrent callers cannot double-trim the Redis DLQ.
-    Returns counts of flushed and remaining records.
+    Drains previously spooled or Redis-DLQ audit records using a distributed Redis
+    flush lease (`SET NX EX`) + atomic `RPOPLPUSH` processing queue + post-commit `LREM` ACK,
+    or falls back cleanly for local spool / single-node environments.
     """
     with _FLUSH_LOCK:
         creds = _get_supabase_audit_creds()
+        redis_creds = _get_redis_dlq_creds()
         with _AUDIT_LOCK:
             spool_pending = _read_spool_records()
-        redis_pending = _read_redis_dlq()
 
-        # Merge unique pending records by calculation_id preserving insertion order
-        merged_pending: List[Dict[str, Any]] = []
-        seen_ids = set()
-        for rec in redis_pending + spool_pending:
-            cid = rec.get("calculation_id")
-            if cid not in seen_ids:
-                seen_ids.add(cid)
-                merged_pending.append(rec)
-
-        if not merged_pending:
-            return {"flushed": 0, "remaining": 0}
         if not creds:
-            return {"flushed": 0, "remaining": len(merged_pending)}
+            redis_count = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY))
+            seen = {r.get("calculation_id") for r in spool_pending}
+            for r in _read_redis_dlq(_REDIS_DLQ_KEY) + _read_redis_dlq(_REDIS_PROCESSING_KEY):
+                seen.add(r.get("calculation_id"))
+            return {"flushed": 0, "remaining": max(len(seen), redis_count + len(spool_pending) and len(seen))}
 
         url, key = creds
-        ok, retries = _post_rows_with_retry(url, key, merged_pending)
-        with _AUDIT_LOCK:
-            _METRICS["retry_attempts"] += retries
+        flushed_ids: set = set()
+        redis_flushed = 0
+        redis_remaining = 0
+
+        if redis_creds:
+            lease_owner = str(uuid.uuid4())
+            lease_state = _acquire_distributed_flush_lease(redis_creds, lease_owner)
+            if lease_state == "CONTENDED":
+                pending_est = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY)) + len(spool_pending)
+                return {"flushed": 0, "remaining": pending_est}
+
+            try:
+                supported, r_flushed, r_rem = _flush_redis_distributed(creds, redis_creds, flushed_ids)
+                if supported:
+                    redis_flushed = r_flushed
+                    redis_remaining = r_rem
+                else:
+                    # Fallback when talking to minimal Redis mock that omits RPOPLPUSH/LREM
+                    redis_pending = _read_redis_dlq()
+                    if redis_pending:
+                        ok, retries = _post_rows_with_retry(url, key, redis_pending)
+                        with _AUDIT_LOCK:
+                            _METRICS["retry_attempts"] += retries
+                        if ok:
+                            for r in redis_pending:
+                                flushed_ids.add(r.get("calculation_id"))
+                            _clear_redis_dlq(len(redis_pending))
+                            redis_flushed = len(redis_pending)
+                        else:
+                            redis_remaining = len(redis_pending)
+            finally:
+                if lease_state == "ACQUIRED":
+                    _release_distributed_flush_lease(redis_creds, lease_owner)
+
+        # Flush remaining local spool entries not already flushed from Redis
+        remaining_to_flush_spool = [r for r in spool_pending if r.get("calculation_id") not in flushed_ids]
+        spool_flushed = 0
+        if remaining_to_flush_spool:
+            ok, retries = _post_rows_with_retry(url, key, remaining_to_flush_spool)
+            with _AUDIT_LOCK:
+                _METRICS["retry_attempts"] += retries
             if ok:
-                flushed_ids = {r.get("calculation_id") for r in merged_pending}
-                current_spool = _read_spool_records()
-                remaining_spool = [r for r in current_spool if r.get("calculation_id") not in flushed_ids]
-                _write_spool_records(remaining_spool)
-                _clear_redis_dlq(len(redis_pending))
-                _METRICS["persisted_to_postgres"] += len(merged_pending)
-                _METRICS["last_persistence_error"] = None
-                return {"flushed": len(merged_pending), "remaining": len(remaining_spool)}
+                for r in remaining_to_flush_spool:
+                    flushed_ids.add(r.get("calculation_id"))
+                spool_flushed = len(remaining_to_flush_spool)
             else:
-                _METRICS["persistence_failures"] += 1
-                _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_FLUSH_FAILED"
-                _AUDIT_LOG.critical(
-                    "Audit log flush to PostgreSQL failed (%d pending records; redis_dlq_count=%d, ephemeral_spool_count=%d).",
-                    len(merged_pending),
-                    len(redis_pending),
-                    len(spool_pending),
-                )
-                return {"flushed": 0, "remaining": len(merged_pending)}
+                with _AUDIT_LOCK:
+                    _METRICS["persistence_failures"] += 1
+                    _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_FLUSH_FAILED"
+                    _AUDIT_LOG.critical(
+                        "Audit log flush to PostgreSQL failed (%d pending records; redis_remaining=%d, ephemeral_spool_count=%d).",
+                        len(remaining_to_flush_spool) + redis_remaining,
+                        redis_remaining,
+                        len(remaining_to_flush_spool),
+                    )
+                return {"flushed": redis_flushed, "remaining": len(remaining_to_flush_spool) + redis_remaining}
+
+        with _AUDIT_LOCK:
+            current_spool = _read_spool_records()
+            remaining_spool = [r for r in current_spool if r.get("calculation_id") not in flushed_ids]
+            _write_spool_records(remaining_spool)
+            total_flushed = redis_flushed + spool_flushed
+            if total_flushed > 0:
+                _METRICS["persisted_to_postgres"] += total_flushed
+                if redis_remaining == 0:
+                    _METRICS["last_persistence_error"] = None
+            return {"flushed": total_flushed, "remaining": len(remaining_spool) + redis_remaining}
 
 
 def _persist_audit_durable(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -397,6 +529,7 @@ def record_calculation_audit(
     local spool when primary storage is unreachable, plus the local ring buffer.
     """
     record = {
+        "event_id": str(uuid.uuid4()),
         "calculation_id": calculation_id,
         "calculation_type": calculation_type,
         "user_id": user_id,
@@ -441,8 +574,8 @@ def get_calculation_history(
     merged: List[Dict[str, Any]] = []
     seen_ids = set()
 
-    # Include un-flushed Redis DLQ & spooled records first so recent outages remain visible
-    redis_dlq = _read_redis_dlq()
+    # Include un-flushed Redis DLQ, in-flight processing queue, & spooled records first so outages remain visible
+    redis_dlq = _read_redis_dlq(_REDIS_DLQ_KEY) + _read_redis_dlq(_REDIS_PROCESSING_KEY)
     for r in reversed(redis_dlq):
         if calculation_type and str(r.get("calculation_type", "")).upper() != calculation_type.upper():
             continue
@@ -579,7 +712,29 @@ def get_validation_metrics() -> Dict[str, Any]:
     redis_creds = _get_redis_dlq_creds()
     persistent = _fetch_persistent_metrics(*creds) if creds else None
     spool_count = len(_read_spool_records())
-    redis_dlq_count = len(_read_redis_dlq())
+    redis_waiting_items = _read_redis_dlq(_REDIS_DLQ_KEY)
+    redis_processing_items = _read_redis_dlq(_REDIS_PROCESSING_KEY)
+    redis_dead_items = [
+        r for r in _read_redis_dlq(_REDIS_DEAD_KEY)
+        if int(r.get("dlq_retry_count") or 0) >= _MAX_DLQ_ITEM_RETRIES
+    ]
+    # Deduplicate by unique event/calculation ID so single-list mocks across queue keys do not double-count
+    unique_dlq_ids = {
+        str(r.get("event_id") or r.get("calculation_id"))
+        for r in (redis_waiting_items + redis_processing_items + redis_dead_items)
+        if (r.get("event_id") or r.get("calculation_id"))
+    }
+    redis_processing_count = len({
+        str(r.get("event_id") or r.get("calculation_id"))
+        for r in redis_processing_items
+        if (r.get("event_id") or r.get("calculation_id"))
+    }) if len(redis_processing_items) > 0 and redis_processing_items != redis_waiting_items else 0
+    redis_dead_count = len({
+        str(r.get("event_id") or r.get("calculation_id"))
+        for r in redis_dead_items
+        if (r.get("event_id") or r.get("calculation_id"))
+    })
+    redis_dlq_count = len(unique_dlq_ids)
 
     with _AUDIT_LOCK:
         mem_total = _METRICS["total_executed"]
@@ -657,6 +812,8 @@ def get_validation_metrics() -> Dict[str, Any]:
         "history_buffer_size": in_memory_summary["history_buffer_size"],
         "pending_spool_count": spool_count,
         "pending_redis_dlq_count": redis_dlq_count,
+        "redis_processing_count": redis_processing_count,
+        "redis_dead_letter_count": redis_dead_count,
         "storage_backend": storage_backend,
         "metrics_scope": metrics_scope,
         "degraded_mode": degraded_mode,

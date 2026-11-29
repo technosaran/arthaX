@@ -301,4 +301,56 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
     expect(releaseMock).not.toHaveBeenCalledWith(`recurring_rule_exec:r-today:${istToday}`);
     expect(releaseMock).not.toHaveBeenCalledWith(`recurring_rule_exec:r-yesterday:${yesterday}`);
   });
+
+  it("surfaces catchupPendingRules when RPC signals catchup_remaining and enforces provenance/schedule SQL hardening in migration 000008", async () => {
+    const fs = await import("fs");
+    const path = await import("path");
+    const migSql = fs.readFileSync(
+      path.join(process.cwd(), "supabase/migrations/20261130000008_harden_mf_provenance_and_catchup_status.sql"),
+      "utf8"
+    );
+    expect(migSql).not.toMatch(/p_next_run_date/i);
+    expect(migSql).toMatch(/v_effective_scheduled\s*>\s*v_ist_today/i);
+    expect(migSql).toMatch(/trg_guard_mf_provenance/i);
+    expect(migSql).toMatch(/catchup_remaining/i);
+
+    const istToday = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        from: vi.fn().mockImplementation((table: string) => {
+          if (table === "recurring_rules") {
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  lte: vi.fn().mockResolvedValue({
+                    data: [
+                      { id: "r-catchup", user_id: "u1", title: "Old Daily", transaction_type: "expense", amount: 50, category: "Food", frequency: "daily", next_run_date: "2024-01-01", is_active: true },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }
+          return { insert: vi.fn().mockResolvedValue({ error: null }) };
+        }),
+        rpc: vi.fn().mockResolvedValue({
+          data: { executed: true, already_executed: false, catchup_remaining: true, next_run_date: istToday },
+          error: null,
+        }),
+      },
+    }));
+    vi.doMock("@/utils/rateLimit", () => ({
+      checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+      releaseIdempotency: vi.fn().mockResolvedValue(undefined),
+    }));
+    vi.doMock("@/lib/backend/cacheInvalidation", () => ({
+      invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { runRecurringJobs } = await import("@/utils/recurringJobs");
+    const res = await runRecurringJobs();
+    expect(res.processed).toBe(1);
+    expect(res.catchupPendingRules).toEqual(["r-catchup"]);
+  });
 });

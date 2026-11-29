@@ -291,3 +291,115 @@ def test_audit_hook_failure_never_hides_financial_calculation_exception(monkeypa
     assert ok_res["data"] == {"ok": True}
     assert ok_res["metadata"]["audit_durability"]["persistence_tier"] == "audit_hook_failed"
     assert ok_res["metadata"]["audit_durability"]["durably_preserved"] is False
+
+
+def test_distributed_redis_dlq_lease_contention_atomic_recovery_and_dead_letter(tmp_path, monkeypatch):
+    spool_file = tmp_path / "dist_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://real-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    from calculation_engine.audit import calculation_logger as cl
+
+    redis_lists = {
+        cl._REDIS_DLQ_KEY: [],
+        cl._REDIS_PROCESSING_KEY: [json.dumps({
+            "event_id": "evt-stuck-1",
+            "calculation_id": "calc-crashed-worker-1",
+            "calculation_type": "TAX",
+            "user_id": "user-dist",
+            "version": "2.0.0",
+            "execution_time_ms": 5.0,
+            "status": "SUCCESS",
+            "timestamp": "2026-11-29T10:00:00Z",
+            "dlq_retry_count": 0,
+        })],
+        cl._REDIS_DEAD_KEY: [],
+    }
+    redis_kv = {}
+    db_rows = []
+    db_online = {"up": True}
+    lease_contended = {"held": True}
+
+    def fake_urlopen(req, timeout=2.0):
+        url = req.full_url
+        if "upstash.io" in url:
+            cmd = json.loads(req.data.decode("utf-8"))
+            op = cmd[0]
+            if op == "SET":
+                k, val = cmd[1], cmd[2]
+                if "NX" in cmd and (lease_contended["held"] or k in redis_kv):
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                redis_kv[k] = val
+                return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+            if op == "GET":
+                return _DummyHTTPResp(200, json.dumps({"result": redis_kv.get(cmd[1])}))
+            if op == "DEL":
+                redis_kv.pop(cmd[1], None)
+                return _DummyHTTPResp(200, json.dumps({"result": 1}))
+            if op == "RPUSH":
+                redis_lists[cmd[1]].append(cmd[2])
+                return _DummyHTTPResp(200, json.dumps({"result": len(redis_lists[cmd[1]])}))
+            if op == "LRANGE":
+                return _DummyHTTPResp(200, json.dumps({"result": list(redis_lists.get(cmd[1], []))}))
+            if op == "RPOPLPUSH":
+                src, dst = cmd[1], cmd[2]
+                if not redis_lists[src]:
+                    return _DummyHTTPResp(200, json.dumps({"result": None}))
+                item = redis_lists[src].pop()
+                redis_lists[dst].insert(0, item)
+                return _DummyHTTPResp(200, json.dumps({"result": item}))
+            if op == "LREM":
+                lst = redis_lists[cmd[1]]
+                target = cmd[3]
+                if target in lst:
+                    lst.remove(target)
+                    return _DummyHTTPResp(200, json.dumps({"result": 1}))
+                return _DummyHTTPResp(200, json.dumps({"result": 0}))
+        if "supabase.co" in url:
+            if not db_online["up"]:
+                raise urllib.error.URLError("db fail")
+            if req.get_method() == "POST":
+                db_rows.extend(json.loads(req.data.decode("utf-8")))
+                return _DummyHTTPResp(201)
+            return _DummyHTTPResp(200, json.dumps(db_rows))
+        raise AssertionError(f"Unexpected HTTP call: {url}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    # 1. Peer holds lease -> skip flushing without touching :processing item
+    res_contended = flush_pending_audit_logs()
+    assert res_contended == {"flushed": 0, "remaining": 1}
+    assert len(redis_lists[cl._REDIS_PROCESSING_KEY]) == 1
+
+    # 2. Acquire lease -> recover crashed-worker item atomically and LREM after Postgres commit
+    lease_contended["held"] = False
+    res_recovered = flush_pending_audit_logs()
+    assert res_recovered == {"flushed": 1, "remaining": 0}
+    assert len(redis_lists[cl._REDIS_PROCESSING_KEY]) == 0
+    assert db_rows[0]["calculation_id"] == "calc-crashed-worker-1"
+
+    # 3. Exhaust retries while Postgres is offline -> moved to :dead queue instead of dropped
+    db_online["up"] = False
+    rec = {
+        "event_id": "evt-poison-1",
+        "calculation_id": "calc-poison-1",
+        "calculation_type": "TAX",
+        "user_id": "user-dist",
+        "version": "2.0.0",
+        "execution_time_ms": 2.0,
+        "status": "FAILED",
+        "timestamp": "2026-11-29T10:01:00Z",
+        "dlq_retry_count": cl._MAX_DLQ_ITEM_RETRIES - 1,
+    }
+    redis_lists[cl._REDIS_DLQ_KEY].append(json.dumps(rec))
+    flush_pending_audit_logs()
+    assert len(redis_lists[cl._REDIS_DEAD_KEY]) == 1
+    assert len(redis_lists[cl._REDIS_PROCESSING_KEY]) == 0
+    metrics = get_validation_metrics()
+    assert metrics["redis_dead_letter_count"] == 1

@@ -371,7 +371,22 @@ export const POST = createApiRoute({
           .select("id, dedup_hash");
 
         if (txError) {
-          logger.warn("Warning inserting canonical transactions", "StatementUpload", { error: txError.message });
+          logger.error("Failed inserting canonical transactions for uploaded statement", "StatementUpload", txError, {
+            userId,
+            statementId: stmtRecord.id,
+          });
+          await supabaseAdmin
+            .from("bank_statements")
+            .delete()
+            .eq("id", stmtRecord.id)
+            .eq("user_id", userId!);
+          return apiError(
+            "Failed to persist parsed statement transactions. Please retry upload.",
+            "INTERNAL_ERROR",
+            500,
+            undefined,
+            req
+          );
         }
 
         const insertedList = (inserted || []) as Array<{ id: string; dedup_hash: string }>;

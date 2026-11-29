@@ -194,6 +194,8 @@ export const POST = createApiRoute({
           sip_step_up_percent,
           account_id: account_id || null,
           notes: notes || null,
+          classification_source: "USER_DECLARED",
+          verified_by: "USER",
         })
         .select()
         .single();
@@ -241,6 +243,11 @@ export const PUT = createApiRoute({
       ...updates,
       updated_at: new Date().toISOString(),
     };
+    if (updates.category !== undefined) {
+      updatePayload.classification_source = "USER_DECLARED";
+      updatePayload.verified_by = "USER";
+      updatePayload.verified_at = null;
+    }
 
     if (updates.units !== undefined && updates.avg_nav !== undefined && updates.invested_amount === undefined) {
       updatePayload.invested_amount = roundMoney(mulMoney(updates.units, updates.avg_nav));
