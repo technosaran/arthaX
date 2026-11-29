@@ -304,23 +304,36 @@ def flush_pending_audit_logs() -> Dict[str, int]:
             return {"flushed": 0, "remaining": len(merged_pending)}
 
 
-def _persist_audit_durable(record: Dict[str, Any]) -> bool:
+def _persist_audit_durable(record: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Synchronously persists the audit record to PostgreSQL with bounded retries,
+    falling back to Upstash Redis DLQ (serverless-durable) and local spool.
+    Never marks a record as durably_preserved when only ephemeral local storage succeeded.
+    """
     creds = _get_supabase_audit_creds()
     if not creds:
-        # Never discard records when Supabase credentials are absent: preserve in durable
-        # Redis DLQ (when configured) and local JSONL spool, and record degraded telemetry.
         redis_ok = _push_redis_dlq(record)
         with _AUDIT_LOCK:
             _METRICS["persistence_failures"] += 1
-            _METRICS["last_persistence_error"] = "SUPABASE_CREDENTIALS_UNAVAILABLE"
+            _METRICS["last_persistence_error"] = (
+                "SUPABASE_CREDENTIALS_UNAVAILABLE"
+                if redis_ok
+                else "SUPABASE_AND_REDIS_DURABLE_FALLBACK_UNAVAILABLE"
+            )
             _append_spool_record(record)
-        if not os.getenv("PYTEST_CURRENT_TEST"):
+        if not os.getenv("PYTEST_CURRENT_TEST") or not redis_ok:
             _AUDIT_LOG.critical(
-                "Supabase audit credentials unavailable for calculation_id=%s; preserved in fallback (redis_dlq=%s).",
+                "Audit persistence degraded for calculation_id=%s (postgres=unconfigured, redis_dlq=%s, durably_preserved=%s).",
                 record.get("calculation_id"),
                 redis_ok,
+                redis_ok,
             )
-        return False
+        return {
+            "persisted": False,
+            "durably_preserved": bool(redis_ok),
+            "serverless_durable": bool(redis_ok),
+            "persistence_tier": "redis_dlq" if redis_ok else "ephemeral_local_spool_only",
+        }
 
     url, key = creds
     # Flush any prior backlog first so records remain recoverable in order
@@ -331,18 +344,34 @@ def _persist_audit_durable(record: Dict[str, Any]) -> bool:
         _METRICS["retry_attempts"] += retries
         if ok:
             _METRICS["persisted_to_postgres"] += 1
-            return True
+            return {
+                "persisted": True,
+                "durably_preserved": True,
+                "serverless_durable": True,
+                "persistence_tier": "postgresql",
+            }
         _METRICS["persistence_failures"] += 1
-        _METRICS["last_persistence_error"] = "POSTGRES_AUDIT_WRITE_FAILED"
         _append_spool_record(record)
     redis_ok = _push_redis_dlq(record)
+    with _AUDIT_LOCK:
+        _METRICS["last_persistence_error"] = (
+            "POSTGRES_AUDIT_WRITE_FAILED"
+            if redis_ok
+            else "POSTGRES_WRITE_AND_REDIS_DLQ_FAILED"
+        )
     _AUDIT_LOG.critical(
-        "Failed persisting calculation_id=%s to PostgreSQL after %d attempts; preserved in spool & redis_dlq=%s.",
+        "Failed persisting calculation_id=%s to PostgreSQL after %d attempts; redis_dlq=%s, durably_preserved=%s.",
         record.get("calculation_id"),
         _MAX_WRITE_ATTEMPTS,
         redis_ok,
+        redis_ok,
     )
-    return False
+    return {
+        "persisted": False,
+        "durably_preserved": bool(redis_ok),
+        "serverless_durable": bool(redis_ok),
+        "persistence_tier": "redis_dlq" if redis_ok else "ephemeral_local_spool_only",
+    }
 
 
 def record_calculation_audit(
@@ -382,8 +411,11 @@ def record_calculation_audit(
         mod_counts = _METRICS["module_counts"]
         mod_counts[calculation_type] = mod_counts.get(calculation_type, 0) + 1
 
-    persisted = _persist_audit_durable(record)
-    record["persisted"] = persisted
+    durability = _persist_audit_durable(record)
+    record["persisted"] = durability["persisted"]
+    record["durably_preserved"] = durability["durably_preserved"]
+    record["serverless_durable"] = durability["serverless_durable"]
+    record["persistence_tier"] = durability["persistence_tier"]
     return record
 
 
@@ -536,6 +568,7 @@ def get_validation_metrics() -> Dict[str, Any]:
     from ephemeral process-local memory counters and unsynced spool backlog.
     """
     creds = _get_supabase_audit_creds()
+    redis_creds = _get_redis_dlq_creds()
     persistent = _fetch_persistent_metrics(*creds) if creds else None
     spool_count = len(_read_spool_records())
     redis_dlq_count = len(_read_redis_dlq())
@@ -582,6 +615,9 @@ def get_validation_metrics() -> Dict[str, Any]:
             else ("postgres_unreachable_spool_fallback" if creds else "degraded_spool_and_ephemeral_memory")
         )
 
+    durable_fallback_configured = bool(creds or redis_creds)
+    ephemeral_only_loss_risk = bool(persistent is None and spool_count > 0 and redis_dlq_count == 0)
+
     return {
         "total_calculations_executed": primary["total_calculations_executed"],
         "successful_calculations": primary["successful_calculations"],
@@ -597,6 +633,8 @@ def get_validation_metrics() -> Dict[str, Any]:
         "metrics_scope": metrics_scope,
         "degraded_mode": degraded_mode,
         "persistence_degraded": persistence_degraded,
+        "durable_fallback_configured": durable_fallback_configured,
+        "ephemeral_only_loss_risk": ephemeral_only_loss_risk,
         "is_complete_history": is_complete_history,
         "last_persistence_error": last_err,
         "persistent_metrics": persistent or {"available": False, "source": "postgresql", "is_complete_history": False},

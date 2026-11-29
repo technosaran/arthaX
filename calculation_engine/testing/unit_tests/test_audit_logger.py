@@ -189,6 +189,9 @@ def test_missing_credentials_preserves_spool_and_redis_dlq_recovers_after_memory
         result_summary={"net": "1200.00"},
     )
     assert rec["persisted"] is False
+    assert rec["durably_preserved"] is True
+    assert rec["serverless_durable"] is True
+    assert rec["persistence_tier"] == "redis_dlq"
     assert os.path.exists(spool_file)
     assert len(redis_list) == 1
 
@@ -196,6 +199,8 @@ def test_missing_credentials_preserves_spool_and_redis_dlq_recovers_after_memory
     assert metrics_degraded["degraded_mode"] is True
     assert metrics_degraded["is_complete_history"] is False
     assert metrics_degraded["persistence_degraded"] is True
+    assert metrics_degraded["durable_fallback_configured"] is True
+    assert metrics_degraded["ephemeral_only_loss_risk"] is False
     assert metrics_degraded["last_persistence_error"] == "SUPABASE_CREDENTIALS_UNAVAILABLE"
     assert metrics_degraded["pending_spool_count"] == 1
     assert metrics_degraded["pending_redis_dlq_count"] == 1
@@ -217,3 +222,42 @@ def test_missing_credentials_preserves_spool_and_redis_dlq_recovers_after_memory
     assert len(db_rows) == 1
     assert db_rows[0]["calculation_id"] == "calc-no-creds-1"
     assert len(redis_list) == 0
+
+
+def test_postgres_and_redis_failure_never_reports_durably_preserved(tmp_path, monkeypatch):
+    spool_file = tmp_path / "both_failed_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://real-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key")
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    def failing_urlopen(req, timeout=2.0):
+        raise urllib.error.URLError("both postgres and redis unreachable")
+
+    monkeypatch.setattr("urllib.request.urlopen", failing_urlopen)
+
+    rec = record_calculation_audit(
+        calculation_id="calc-ephemeral-only-1",
+        calculation_type="TAX",
+        user_id="user-fail",
+        version="2.0.0",
+        execution_time_ms=8.1,
+        status="FAILED",
+        error="Database + Redis down",
+    )
+
+    assert rec["persisted"] is False
+    assert rec["durably_preserved"] is False
+    assert rec["serverless_durable"] is False
+    assert rec["persistence_tier"] == "ephemeral_local_spool_only"
+    assert os.path.exists(spool_file)
+
+    metrics = get_validation_metrics()
+    assert metrics["ephemeral_only_loss_risk"] is True
+    assert metrics["degraded_mode"] is True
+    assert metrics["is_complete_history"] is False
+    assert metrics["last_persistence_error"] == "POSTGRES_WRITE_AND_REDIS_DLQ_FAILED"

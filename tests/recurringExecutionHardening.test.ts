@@ -89,29 +89,27 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
       p_recurring_rule_id: "r-exp",
       p_user_id: "u1",
       p_scheduled_date: "2026-11-01",
-      p_next_run_date: expect.any(String),
       p_tags: ["recurring", "automated"],
     });
     expect(rpcMock).toHaveBeenNthCalledWith(2, "fn_execute_recurring_rule_atomic", {
       p_recurring_rule_id: "r-inc",
       p_user_id: "u1",
       p_scheduled_date: "2026-11-01",
-      p_next_run_date: expect.any(String),
       p_tags: ["recurring", "automated"],
     });
     expect(rpcMock).toHaveBeenNthCalledWith(3, "fn_execute_recurring_rule_atomic", {
       p_recurring_rule_id: "r-tr",
       p_user_id: "u1",
       p_scheduled_date: "2026-11-01",
-      p_next_run_date: expect.any(String),
       p_tags: ["recurring", "automated"],
     });
-    // Ensure caller never supplies financial override params (p_amount / p_flow_type / p_account_id)
+    // Ensure caller never supplies financial or schedule override params
     for (const [, payload] of rpcMock.mock.calls) {
       expect(payload).not.toHaveProperty("p_amount");
       expect(payload).not.toHaveProperty("p_flow_type");
       expect(payload).not.toHaveProperty("p_account_id");
       expect(payload).not.toHaveProperty("p_to_account_id");
+      expect(payload).not.toHaveProperty("p_next_run_date");
     }
   });
 
@@ -184,7 +182,11 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
     expect(ledgerEntries.filter((e) => e.ruleId === "r-concurrent")).toHaveLength(1);
     expect(resA.processed + resB.processed).toBe(1);
     expect(resA.skippedIdempotent! + resB.skippedIdempotent!).toBeGreaterThanOrEqual(1);
-    expect(releaseMock).toHaveBeenCalled();
+    // Lock MUST be released both for RPC errors (r-fail-then-retry) AND executed===false (r-deactivated),
+    // while retained for executed===true / already_executed===true (r-concurrent)!
+    expect(releaseMock).toHaveBeenCalledWith("recurring_rule_exec:r-deactivated:2026-11-01");
+    expect(releaseMock).toHaveBeenCalledWith("recurring_rule_exec:r-fail-then-retry:2026-11-01");
+    expect(releaseMock).not.toHaveBeenCalledWith("recurring_rule_exec:r-concurrent:2026-11-01");
 
     // Now heal the account failure and retry: failsafe succeeds cleanly on retry without duplicating r-concurrent!
     failAccountUpdate = false;

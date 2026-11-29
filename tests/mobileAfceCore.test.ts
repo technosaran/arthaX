@@ -55,7 +55,7 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.projectedRunwayDays).toBe(0);
   });
 
-  it("defaults realized LTCG/STCG to 0 instead of hardcoded figures and checks mutual funds for harvesting", () => {
+  it("defaults realized LTCG/STCG to 0 instead of hardcoded figures and requires verified metadata & holding periods", () => {
     const res = calculateTaxHarvesting(
       [
         {
@@ -69,6 +69,7 @@ describe("Mobile AFCE Core Integrity", () => {
           totalPnl: -5000,
           pnlPercentage: -12.5,
           dayChangePercentage: 0,
+          holdingDays: 200,
         },
       ],
       [
@@ -82,6 +83,10 @@ describe("Mobile AFCE Core Integrity", () => {
           xirr: -10,
           nav: 180,
           folioNumber: "12345",
+          fundCategory: "EQUITY",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          holdingDays: 400,
         },
       ]
     );
@@ -90,7 +95,12 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.stcgRealized).toBe(0);
     expect(res.estimatedTaxPayable).toBe(0);
     expect(res.taxLossHarvestingPotential).toBe(7000);
+    expect(res.confirmedHarvestingLoss).toBe(7000);
     expect(res.harvestingCandidates).toHaveLength(2);
+    expect(res.harvestingCandidates[0].taxTreatment).toBe("EQUITY_111A");
+    expect(res.harvestingCandidates[1].taxTreatment).toBe("EQUITY_112A");
+    expect(res.harvestingCandidates[1].classificationSource).toBe("AMFI_VERIFIED");
+    expect(res.harvestingCandidates[1].classificationDate).toBe("2026-11-29");
   });
 
   it("validates statement balance equation deterministically", () => {
@@ -171,6 +181,10 @@ describe("Mobile AFCE Core Integrity", () => {
           xirr: -10,
           nav: 180,
           folioNumber: "F1",
+          fundCategory: "EQUITY",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
+          holdingDays: 180,
         },
         {
           id: "m2",
@@ -183,6 +197,8 @@ describe("Mobile AFCE Core Integrity", () => {
           nav: 97,
           folioNumber: "F2",
           fundCategory: "DEBT",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
         },
       ],
       { ltcgRealized: 130000, stcgRealized: 10000 },
@@ -273,7 +289,10 @@ describe("Mobile AFCE Core Integrity", () => {
           nav: 94,
           folioNumber: "H2",
           fundCategory: "HYBRID",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
           equityAllocationPct: 70,
+          holdingDays: 400,
         },
         {
           id: "mf-hybrid-debt",
@@ -286,7 +305,10 @@ describe("Mobile AFCE Core Integrity", () => {
           nav: 96,
           folioNumber: "H3",
           fundCategory: "HYBRID",
+          classificationSource: "AMFI_VERIFIED",
+          classificationDate: "2026-11-29",
           equityAllocationPct: 25,
+          holdingDays: 400,
         },
       ],
       {
@@ -309,5 +331,53 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.taxBreakdown?.baseTaxPayable).toBe(8250); // 1250 + 1000 + 3000 + 3000
     expect(res.taxBreakdown?.healthAndEducationCess).toBe(330); // 4% of 8250
     expect(res.estimatedTaxPayable).toBe(8580);
+  });
+
+  it("never infers eligibility from fund names (e.g., 'Nifty 50 ELSS') and separates UNVERIFIED holding periods from confirmed harvesting", () => {
+    const res = calculateTaxHarvesting(
+      [
+        {
+          id: "s-unverified-hold",
+          symbol: "INFY",
+          name: "Infosys",
+          quantity: 5,
+          avgPrice: 1800,
+          ltp: 1500,
+          currentValue: 7500,
+          totalPnl: -1500,
+          pnlPercentage: -16.6,
+          dayChangePercentage: 0,
+        },
+      ],
+      [
+        {
+          id: "mf-name-only",
+          fundName: "Axis Nifty 50 ELSS Tax Saver Equity Index Fund",
+          amfiCode: "999999",
+          investedValue: 25000,
+          currentValue: 21000,
+          pnl: -4000,
+          xirr: -16,
+          nav: 84,
+          folioNumber: "X1",
+          holdingDays: 400,
+        },
+      ]
+    );
+
+    // Name-only MF goes strictly to REVIEW_REQUIRED (not confirmed equity)
+    expect(res.confirmedHarvestingCandidates).toHaveLength(0);
+    expect(res.confirmedHarvestingLoss).toBe(0);
+    expect(res.taxLossHarvestingPotential).toBe(0);
+    // Stock with unverified holding period is separated into potentialUnverifiedHoldingCandidates (eligible: false)
+    expect(res.potentialUnverifiedHoldingCandidates).toHaveLength(1);
+    expect(res.potentialUnverifiedHoldingCandidates?.[0]).toMatchObject({
+      name: "INFY",
+      holdingPeriodStatus: "UNVERIFIED",
+      taxTreatmentStatus: "POTENTIAL_UNVERIFIED_HOLDING",
+      eligible: false,
+    });
+    expect(res.potentialUnverifiedHoldingLoss).toBe(1500);
+    expect(res.reviewRequiredCandidates).toHaveLength(2);
   });
 });
