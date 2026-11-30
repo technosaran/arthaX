@@ -22,12 +22,21 @@ import { z } from "zod";
 
 const ZERODHA_OAUTH_COOKIE = "ax_zerodha_oauth_state";
 
-function buildZerodhaOAuthLogin(apiKey: string, userId: string): {
+async function buildZerodhaOAuthLogin(apiKey: string, userId: string): Promise<{
   loginUrl: string;
   state: string;
-} {
+}> {
   const nonce = crypto.randomBytes(16).toString("hex");
-  const state = createSignedOAuthState({ userId, nonce });
+  const { error } = await supabaseAdmin.from("oauth_state_nonces").insert({
+    user_id: userId,
+    nonce,
+    expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+  });
+  if (error) {
+    logger.error("Failed to persist one-time Zerodha OAuth nonce", "ZerodhaOAuth", error, { userId });
+    throw new Error("Unable to start secure Zerodha authentication. Please try again.");
+  }
+  const state = createSignedOAuthState({ userId, nonce, expiresInSeconds: 600 });
   const redirectParams = encodeURIComponent(`state=${state}`);
   const loginUrl = `https://kite.zerodha.com/connect/login?api_key=${encodeURIComponent(
     apiKey.trim()
@@ -127,7 +136,7 @@ export async function GET(req: NextRequest) {
     }
 
     const oauthFlow = status.integration?.api_key
-      ? buildZerodhaOAuthLogin(status.integration.api_key, userId)
+      ? await buildZerodhaOAuthLogin(status.integration.api_key, userId)
       : null;
 
     const res = apiSuccess(
@@ -225,7 +234,7 @@ export async function POST(req: NextRequest) {
       return apiError(dbErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
-    const oauthFlow = buildZerodhaOAuthLogin(apiKey, userId);
+    const oauthFlow = await buildZerodhaOAuthLogin(apiKey, userId);
 
     const res = apiSuccess(
       {

@@ -224,7 +224,8 @@ def test_transactions_classify_batch_api(client):
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
-    assert data["transfers_detected"] == 1
+    # Matching amounts and generic transfer words are not enough to prove an internal transfer.
+    assert data["transfers_detected"] == 0
     classified = data["classified_transactions"]
     assert len(classified) == 3
     # Zomato check

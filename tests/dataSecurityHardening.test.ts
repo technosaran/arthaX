@@ -111,6 +111,8 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
 
   it("getTrustedOrigin and auth callback block Host Header Poisoning and backslash open redirects", async () => {
     delete process.env.NEXT_PUBLIC_APP_URL;
+    delete process.env.APP_ORIGIN;
+    delete process.env.OAUTH_ALLOWED_ORIGINS;
 
     const poisonedReq = new Request("https://arthax.vercel.app/auth/callback?error=access_denied&next=/\\evil.com", {
       headers: {
@@ -127,6 +129,20 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
     expect(location.startsWith("https://arthax.vercel.app/login?error=")).toBe(true);
     expect(location).not.toContain("evil.attacker.com");
     expect(location).not.toContain("evil.com");
+
+    process.env.VERCEL_ENV = "production";
+    expect(() =>
+      getTrustedOrigin(
+        new Request("https://untrusted-preview.vercel.app/api/callback", {
+          headers: { "x-forwarded-host": "untrusted-preview.vercel.app" },
+        })
+      )
+    ).toThrow(/not an explicitly trusted OAuth origin/);
+
+    process.env.NEXT_PUBLIC_APP_URL = "https://app.example.com";
+    expect(
+      getTrustedOrigin(new Request("https://app.example.com/api/callback"))
+    ).toBe("https://app.example.com");
   });
 
   it("calculations proxy rejects path traversal and never leaks SUPABASE_SERVICE_ROLE_KEY over HTTP", async () => {

@@ -4,6 +4,8 @@
 **Follow-Up Workspace Changes:** Local remediation & regression tests (not auto-deployed per release instructions)  
 **Final Verdict:** **`READY WITH CONDITIONS`**
 
+> **Status note (2026-11-30):** This report records the production baseline at `1eb690f`. Subsequent local changes add financial-input/transfer validation, statement-conflict guards, OAuth replay and origin checks, MCP tenant/request limits, PDF resource bounds, auth-trigger hardening, and classification-rule safeguards. Those changes are not represented in the production commit above and have not been deployed.
+
 ---
 
 ## Executive Summary
@@ -44,6 +46,13 @@ This final verification pass identified and resolved four remaining engineering 
 ### 4. Unverified Assumptions (Cannot Be Proved Without Live Runtime Execution)
 - **Live Key Lineage of Existing `enc:v1:` Rows:** SQL prefix checks confirm all 11 live secret values are `enc:v1:` encrypted, but cannot prove without Vercel runtime secrets whether any historical row was encrypted with `SUPABASE_SERVICE_ROLE_KEY` prior to `ENCRYPTION_MASTER_KEY` or requires `ENCRYPTION_LEGACY_KEY`.
 - **Finance Act 2026 Gazetted Tax Validation (AY 2027–28):** `BUDGET_2026_NEW_REGIME` is decoupled in code, but statutory correctness for AY 2027–28 requires independent tax counsel verification.
+- **Production Python Routing:** Current local API/PDF protections are covered by tests, but the deployed routing and runtime limits still require an authorized staging/production smoke test.
+
+### 5. Follow-Up Workspace Verification (2026-11-30)
+- Full Vitest suite: **620 tests passed across 86 files** (`npm test -- --maxWorkers=4`).
+- Full Pytest suite: **189 passed**, with one existing Starlette `TestClient` deprecation warning.
+- `next build`, `npm run typecheck`, and ESLint on changed security-sensitive TypeScript files passed. Repository-wide ESLint exits successfully with existing warnings.
+- These results validate local changes only. Migrations `20261130000012`–`20261130000014` and the corresponding application code still require reviewed, authorized rollout.
 
 ---
 

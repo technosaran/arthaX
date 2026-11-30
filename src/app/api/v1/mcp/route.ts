@@ -20,6 +20,8 @@ const BASE_CORS_HEADERS: Record<string, string> = {
     "Authorization, Content-Type, x-mcp-client, x-api-key, api-key, x-mcp-key, x-token, x-user-id, accept",
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
+const MAX_MCP_BODY_BYTES = 1024 * 1024;
+const MAX_MCP_BATCH_SIZE = 20;
 
 function isAllowedMcpOrigin(origin: string): boolean {
   const normalized = origin.trim().replace(/\/+$/, "").toLowerCase();
@@ -123,7 +125,16 @@ export async function resolveMcpUser(
       if (!UUID_REGEX.test(requestedUserId)) {
         return { userId: null, error: "Unauthorized: Invalid x-user-id format." };
       }
-      return { userId: requestedUserId, error: null };
+      const allowedAdminUsers = new Set(
+        (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
+          .split(",")
+          .map((id) => id.trim())
+          .filter((id) => UUID_REGEX.test(id))
+      );
+      if (allowedAdminUsers.has(requestedUserId)) {
+        return { userId: requestedUserId, error: null };
+      }
+      return { userId: null, error: "Unauthorized: This user is not enabled for administrative MCP access." };
     }
   }
 
@@ -212,7 +223,7 @@ export async function POST(req: NextRequest) {
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     req.headers.get("x-real-ip") ||
     "anonymous";
-  const ipRl = await rateLimit(`mcp_ip:${clientIp}`, 120, 60);
+  const ipRl = await rateLimit(`mcp_ip:${clientIp}`, 120, 60, { failClosed: true });
   if (!ipRl.success) {
     return NextResponse.json(
       {
@@ -245,10 +256,58 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const userRl = await rateLimit(`mcp_user:${auth.userId}`, 60, 60, { failClosed: true });
+  if (!userRl.success) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32005,
+          message: "User rate limit exceeded. Please wait before retrying.",
+        },
+      },
+      { status: userRl.backend === "fail_closed" ? 503 : 429, headers: corsHeaders }
+    );
+  }
+
   // 2. Parse JSON-RPC payload
   let body: unknown;
   try {
-    body = await req.json();
+    const declaredLength = Number(req.headers.get("content-length") || 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_MCP_BODY_BYTES) {
+      return NextResponse.json(
+        { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body exceeds the 1 MiB limit." } },
+        { status: 413, headers: corsHeaders }
+      );
+    }
+
+    const reader = req.body?.getReader();
+    if (!reader) {
+      throw new Error("Missing request body");
+    }
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_MCP_BODY_BYTES) {
+        await reader.cancel();
+        return NextResponse.json(
+          { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request body exceeds the 1 MiB limit." } },
+          { status: 413, headers: corsHeaders }
+        );
+      }
+      chunks.push(value);
+    }
+    const bodyBytes = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bodyBytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    body = JSON.parse(new TextDecoder().decode(bodyBytes));
   } catch {
     return NextResponse.json(
       {
@@ -281,6 +340,16 @@ export async function POST(req: NextRequest) {
         },
       },
       { status: 400, headers: corsHeaders }
+    );
+  }
+  if (isBatch && (body as unknown[]).length > MAX_MCP_BATCH_SIZE) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: `JSON-RPC batch exceeds the ${MAX_MCP_BATCH_SIZE}-request limit.` },
+      },
+      { status: 413, headers: corsHeaders }
     );
   }
 

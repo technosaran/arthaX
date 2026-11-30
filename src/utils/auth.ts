@@ -24,18 +24,24 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
     return { user: null, userId: null, error: "Supabase configuration missing" };
   }
 
-  // 1. Check Bearer Authorization token in header (clean multiple or lower-case Bearer prefixes)
-  if (req) {
-    let authHeader = (req.headers.get("authorization") || "").trim();
-    while (authHeader.toLowerCase().startsWith("bearer ")) {
-      authHeader = authHeader.slice(7).trim();
+  // An explicit Authorization credential takes precedence; invalid credentials must not
+  // fall back to a different identity supplied by the browser's session cookie.
+  const authHeader = req?.headers.get("authorization")?.trim();
+  if (authHeader) {
+    const bearerMatch = /^Bearer\s+(\S+)$/i.exec(authHeader);
+    if (!bearerMatch) {
+      return { user: null, userId: null, error: "Invalid Authorization header" };
     }
-    const token = authHeader;
-    if (token) {
-      const { data: { user }, error: jwtErr } = await supabaseAdmin.auth.getUser(token);
+
+    try {
+      const { data: { user }, error: jwtErr } = await supabaseAdmin.auth.getUser(bearerMatch[1]);
       if (user && !jwtErr) {
         return { user, userId: user.id, error: null };
       }
+      return { user: null, userId: null, error: jwtErr?.message || "Invalid bearer token" };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Bearer token verification failed";
+      return { user: null, userId: null, error: msg };
     }
   }
 

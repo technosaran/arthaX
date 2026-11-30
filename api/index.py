@@ -162,7 +162,11 @@ class TaxAnalysisRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Vectorized Mathematical & Quantitative Implementations
 # ---------------------------------------------------------------------------
-def calculate_runway_logic(liquid_cash: float, monthly_expenses: List[float]) -> RunwayResponse:
+def calculate_runway_logic(
+    liquid_cash: float,
+    monthly_expenses: List[float],
+    random_seed: Optional[int] = None,
+) -> RunwayResponse:
     if not monthly_expenses:
         raise HTTPException(status_code=400, detail="At least one monthly expense figure is required.")
 
@@ -198,11 +202,11 @@ def calculate_runway_logic(liquid_cash: float, monthly_expenses: List[float]) ->
         # Vectorized Monte Carlo Simulation (500 Stochastic Paths)
         monte_carlo_res = None
         if burn_rate > 0 and len(arr) >= 2 and std_dev > 0:
-            np.random.seed(42)
+            rng = np.random.default_rng(random_seed)
             n_sims = 500
             max_horizon = 120
             # Generate simulated monthly burn samples from normal distribution truncated at 0
-            simulated_burns = np.random.normal(loc=burn_rate, scale=max(std_dev, 1.0), size=(n_sims, max_horizon))
+            simulated_burns = rng.normal(loc=burn_rate, scale=max(std_dev, 1.0), size=(n_sims, max_horizon))
             simulated_burns = np.clip(simulated_burns, a_min=1.0, a_max=None)
             cumulative_burn = np.cumsum(simulated_burns, axis=1)
 
@@ -394,16 +398,20 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest):
     AFCE TaxEngine (supporting FY 2023-24 through FY 2026-27+ and custom rule overrides).
     """
     from calculation_engine.modules.tax_engine import TaxEngine
+    from calculation_engine.core.exceptions import InvalidFinancialDataError
 
     engine = TaxEngine()
-    return engine.calculate({
-        "assessment_year": payload.assessment_year,
-        "tax_slab_rate": payload.tax_slab_rate,
-        "custom_rules": payload.custom_rules,
-        "filter_by_fy": payload.filter_by_fy,
-        "realized_trades": [t.model_dump() for t in payload.realized_trades],
-        "unrealized_holdings": [h.model_dump() for h in payload.unrealized_holdings],
-    })
+    try:
+        return engine.calculate({
+            "assessment_year": payload.assessment_year,
+            "tax_slab_rate": payload.tax_slab_rate,
+            "custom_rules": payload.custom_rules,
+            "filter_by_fy": payload.filter_by_fy,
+            "realized_trades": [t.model_dump() for t in payload.realized_trades],
+            "unrealized_holdings": [h.model_dump() for h in payload.unrealized_holdings],
+        })
+    except (ValueError, InvalidFinancialDataError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 # ---------------------------------------------------------------------------
 # API Endpoints

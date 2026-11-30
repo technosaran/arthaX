@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
     req.headers.get("x-real-ip") ||
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "anonymous";
-  const rl = await rateLimit(`zerodha_cb:${clientIp}`, 30, 60);
+  const rl = await rateLimit(`zerodha_cb:${clientIp}`, 30, 60, { failClosed: true });
   if (!rl.success) {
     return NextResponse.redirect(
       new URL(
@@ -67,20 +67,19 @@ export async function GET(req: NextRequest) {
     // CSRF binding check: require a valid signed OAuth state token bound to this authenticated user
     const queryState = url.searchParams.get("state")?.trim() || null;
     const cookieState = req.cookies.get(ZERODHA_OAUTH_COOKIE)?.value?.trim() || null;
-    const candidateState = queryState || cookieState;
 
-    if (!candidateState) {
+    if (!queryState || !cookieState) {
       return redirectWithClearedZerodhaCookie(
         new URL(
           `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
-            "Missing Zerodha OAuth state validation. Please initiate login again from ArthaX Settings."
+            "Missing Zerodha OAuth state or session cookie. Please initiate login again from ArthaX Settings."
           )}`,
           baseUrl
         )
       );
     }
 
-    if (queryState && cookieState && !constantTimeCompare(queryState, cookieState)) {
+    if (!constantTimeCompare(queryState, cookieState)) {
       logger.warn("[Zerodha Callback] OAuth state query/cookie mismatch detected", "ZerodhaCallback");
       return redirectWithClearedZerodhaCookie(
         new URL(
@@ -94,7 +93,7 @@ export async function GET(req: NextRequest) {
 
     let statePayload: ReturnType<typeof verifySignedOAuthState>;
     try {
-      statePayload = verifySignedOAuthState(candidateState);
+      statePayload = verifySignedOAuthState(queryState);
     } catch {
       return redirectWithClearedZerodhaCookie(
         new URL(
@@ -112,6 +111,25 @@ export async function GET(req: NextRequest) {
         new URL(
           `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
             "Zerodha OAuth state belongs to a different session. Please reconnect."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
+    const { data: nonceConsumed, error: nonceError } = await supabaseAdmin.rpc("fn_consume_oauth_nonce", {
+      p_user_id: userId,
+      p_nonce: statePayload.nonce,
+    });
+    if (nonceError || nonceConsumed !== true) {
+      logger.warn("Zerodha OAuth nonce validation rejected callback", "ZerodhaCallback", {
+        userId,
+        error: nonceError?.message,
+      });
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Zerodha OAuth state has already been used or expired. Please reconnect."
           )}`,
           baseUrl
         )

@@ -278,6 +278,37 @@ def test_future_ay_and_custom_rule_overrides():
     assert data["realized"]["equityLtcgTax"] == 5000.00
 
 
+def test_custom_tax_overrides_reject_invalid_rates_and_slabs():
+    import pytest
+    from calculation_engine.modules.tax_engine import resolve_tax_rules
+
+    invalid_overrides = [
+        {"equity": {"stcgRate": "-0.5"}},
+        {"equity": {"ltcgRate": "1.01"}},
+        {
+            "newRegime": {
+                "slabs": [
+                    [800000, 0.05],
+                    [400000, 0.10],
+                    [None, 0.30],
+                ]
+            }
+        },
+        {
+            "oldRegime": {
+                "slabs": [
+                    [250000, 0.00],
+                    [500000, 0.05],
+                ]
+            }
+        },
+    ]
+
+    for override in invalid_overrides:
+        with pytest.raises(ValueError):
+            resolve_tax_rules("2029-30", override)
+
+
 def test_tax_regime_corporate_nps_and_surcharge():
     """
     Test Corporate NPS Section 80CCD(2) and High Net Worth Surcharge:

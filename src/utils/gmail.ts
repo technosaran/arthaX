@@ -930,6 +930,20 @@ export async function syncUserGmailStatements(
               const dupCnt = Number(atomicData.duplicate_count || 0);
               totalImported += importedCnt;
               totalDuplicates += dupCnt;
+              const balanceConflictMessage =
+                typeof atomicData.balance_conflict_error === "string"
+                  ? atomicData.balance_conflict_error
+                  : "A reconciled statement for this period has a different closing balance. Review the statement versions.";
+
+              if (atomicData.balance_conflict === true) {
+                persistenceFailedStatements.push({
+                  file_name: fileName,
+                  bank_name: bankName,
+                  error_code: "STATEMENT_BALANCE_CONFLICT",
+                  errors: [balanceConflictMessage],
+                  email_metadata: stmt.email_metadata || {},
+                });
+              }
 
               const { error: attJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
                 {
@@ -939,7 +953,9 @@ export async function syncUserGmailStatements(
                   filename: fileName,
                   file_hash: fileHash,
                   bank_name: bankName,
-                  status: "RECONCILED",
+                  status: atomicData.balance_conflict === true ? "FAILED" : "RECONCILED",
+                  error_code: atomicData.balance_conflict === true ? "STATEMENT_BALANCE_CONFLICT" : null,
+                  error_message: atomicData.balance_conflict === true ? balanceConflictMessage : null,
                   statement_id: stmtId,
                   metadata: stmt.email_metadata || {},
                   updated_at: new Date().toISOString(),
@@ -956,11 +972,40 @@ export async function syncUserGmailStatements(
               continue;
             }
             // Atomic procedure blocked statement
+            const blockedError =
+              atomicData.balance_conflict === true && typeof atomicData.balance_conflict_error === "string"
+                ? atomicData.balance_conflict_error
+                : "Statement was blocked from automatic import by atomic verification.";
+            const blockedCode =
+              atomicData.balance_conflict === true ? "STATEMENT_BALANCE_CONFLICT" : "STATEMENT_BLOCKED";
+            const { error: blockedJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
+              {
+                user_id: userId,
+                message_id: messageId,
+                attachment_id: attachmentId,
+                filename: fileName,
+                file_hash: fileHash,
+                bank_name: bankName,
+                status: "FAILED",
+                error_code: blockedCode,
+                error_message: blockedError,
+                metadata: stmt.email_metadata || {},
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id,message_id,attachment_id" }
+            );
+            if (blockedJobErr) {
+              logger.error("Failed to record blocked statement attachment job", "GmailService", blockedJobErr, {
+                userId,
+                messageId,
+                attachmentId,
+              });
+            }
             persistenceFailedStatements.push({
               file_name: fileName,
               bank_name: bankName,
-              error_code: "STATEMENT_BLOCKED",
-              errors: ["Statement was blocked from automatic import by atomic verification."],
+              error_code: blockedCode,
+              errors: [blockedError],
               email_metadata: stmt.email_metadata || {},
             });
             continue;

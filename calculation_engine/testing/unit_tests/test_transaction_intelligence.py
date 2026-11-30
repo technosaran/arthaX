@@ -119,6 +119,7 @@ def test_transfer_matcher_detects_twin_legs():
             "amount": Decimal("25000.00"),
             "direction": "DEBIT",
             "date": date(2026, 11, 1),
+            "transaction_reference": "UTR123456789012",
             "narration": "TRANSFER TO HDFC INTER_ACCOUNT",
         },
         {
@@ -127,6 +128,7 @@ def test_transfer_matcher_detects_twin_legs():
             "amount": Decimal("25000.00"),
             "direction": "CREDIT",
             "date": date(2026, 11, 2),  # Next day settlement
+            "transaction_reference": "UTR123456789012",
             "narration": "TRANSFER FROM SBI SAVINGS",
         },
     ]
@@ -140,6 +142,58 @@ def test_transfer_matcher_detects_twin_legs():
     assert m.from_account_id == "acc_sbi_1"
     assert m.to_account_id == "acc_hdfc_2"
     assert m.days_difference == 1
+
+
+def test_transfer_matcher_rejects_unrelated_generic_transfer_narrations():
+    txs = [
+        {
+            "id": "tx_deb_unrelated",
+            "account_id": "acc_sbi_1",
+            "amount": Decimal("5000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 11, 1),
+            "narration": "NEFT TRANSFER TO LANDLORD",
+        },
+        {
+            "id": "tx_cred_unrelated",
+            "account_id": "acc_hdfc_2",
+            "amount": Decimal("5000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 11, 2),
+            "narration": "IMPS TRANSFER FROM ACME",
+        },
+    ]
+    assert match_internal_transfers(txs) == []
+
+
+def test_transfer_matcher_leaves_ambiguous_reference_candidates_unmatched():
+    txs = [
+        {
+            "id": "tx_deb",
+            "account_id": "acc_sbi_1",
+            "amount": Decimal("5000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 11, 1),
+            "transaction_reference": "UTR123456789012",
+        },
+        {
+            "id": "tx_cred_1",
+            "account_id": "acc_hdfc_1",
+            "amount": Decimal("5000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 11, 1),
+            "transaction_reference": "UTR123456789012",
+        },
+        {
+            "id": "tx_cred_2",
+            "account_id": "acc_hdfc_2",
+            "amount": Decimal("5000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 11, 2),
+            "transaction_reference": "UTR123456789012",
+        },
+    ]
+    assert match_internal_transfers(txs) == []
 
 
 def test_transfer_matcher_rejects_single_leg_generic_keyword_without_reference():

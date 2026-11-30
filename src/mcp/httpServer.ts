@@ -14,6 +14,8 @@ import { constantTimeCompare, maskApiKey } from "../utils/crypto";
 // Active sessions map: sessionId -> SSEServerTransport
 const activeSessions = new Map<string, SSEServerTransport>();
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_MCP_MESSAGE_BYTES = 1_048_576;
+const MAX_MCP_SESSIONS = 100;
 
 function setCorsHeaders(res: ServerResponse) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -91,10 +93,27 @@ export function startHttpServer(portOverride?: number) {
     // SSE Connection Initiation (GET /sse)
     if (pathname === "/sse" && req.method === "GET") {
       try {
-        // Resolve target user ID: defaults to server config; optional override only with valid UUID
+        if (activeSessions.size >= MAX_MCP_SESSIONS) {
+          sendJsonResponse(res, 503, { error: "Service Unavailable", message: "MCP session limit reached." });
+          return;
+        }
+
         const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
         if (requestedUser && !UUID_REGEX.test(requestedUser)) {
           sendJsonResponse(res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
+          return;
+        }
+        const allowedAdminUsers = new Set(
+          (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => UUID_REGEX.test(id))
+        );
+        if (requestedUser && requestedUser !== baseConfig.userId && !allowedAdminUsers.has(requestedUser)) {
+          sendJsonResponse(res, 403, {
+            error: "Forbidden",
+            message: "X-User-Id overrides are not enabled for this user.",
+          });
           return;
         }
         const targetUserId = requestedUser || baseConfig.userId;
@@ -119,8 +138,9 @@ export function startHttpServer(portOverride?: number) {
 
         const mcpServer = createMcpServer(sessionConfig);
         await mcpServer.connect(transport);
-      } catch (err: any) {
-        process.stderr.write(`[arthaX MCP HTTP] SSE connection error: ${err.message}\n`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        process.stderr.write(`[arthaX MCP HTTP] SSE connection error: ${message}\n`);
         if (!res.headersSent) {
           sendJsonResponse(res, 500, { error: "Failed to establish SSE transport" });
         }
@@ -148,10 +168,28 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
+      const contentLength = Number(req.headers["content-length"]);
+      if (Number.isFinite(contentLength) && contentLength > MAX_MCP_MESSAGE_BYTES) {
+        sendJsonResponse(res, 413, { error: "Payload Too Large", message: "MCP messages are limited to 1 MiB." });
+        res.once("finish", () => req.destroy());
+        return;
+      }
+
+      let receivedBytes = 0;
+      req.on("data", (chunk: Buffer) => {
+        receivedBytes += chunk.length;
+        if (receivedBytes > MAX_MCP_MESSAGE_BYTES && !res.headersSent) {
+          req.pause();
+          sendJsonResponse(res, 413, { error: "Payload Too Large", message: "MCP messages are limited to 1 MiB." });
+          res.once("finish", () => req.destroy());
+        }
+      });
+
       try {
         await transport.handlePostMessage(req, res);
-      } catch (err: any) {
-        process.stderr.write(`[arthaX MCP HTTP] Error handling message for session ${sessionId}: ${err.message}\n`);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        process.stderr.write(`[arthaX MCP HTTP] Error handling message for session ${sessionId}: ${message}\n`);
       }
       return;
     }
