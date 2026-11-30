@@ -773,7 +773,15 @@ export async function syncUserGmailStatements(
         }
       }
 
-      // If not found, AUTOMATICALLY CREATE THE ACCOUNT CARD IN ACCOUNTS!
+      // Prepare new account metadata cleanly if no matching account exists
+      let newAccountSpec: {
+        name: string;
+        type: string;
+        classification: "asset" | "liability";
+        initialBalance: number;
+        lastFour: string | null;
+      } | null = null;
+
       if (!targetAccountId) {
         const initialBal = validateMonetaryAmount(meta.closing_balance || 0, {
           fieldName: "Initial statement balance",
@@ -823,6 +831,166 @@ export async function syncUserGmailStatements(
           accountName = accountName.replace(/Savings\s*Account/i, "Loan Account");
         }
 
+        newAccountSpec = {
+          name: accountName,
+          type: accountType,
+          classification,
+          initialBalance: initialBal,
+          lastFour: finalLastFour,
+        };
+      }
+
+      // Attempt atomic SQL ingestion via fn_ingest_bank_statement_atomic first (single-txn account + statement + canonical + ledger + balance)
+      const isProdRuntime =
+        process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+      const rpcTxPayload = txs.map((t: any) => {
+        const parsedAmount = validateMonetaryAmount(t.amount, {
+          fieldName: "Gmail transaction amount",
+          allowNegative: false,
+        });
+        return {
+          transaction_date: t.transaction_date,
+          value_date: t.value_date || t.transaction_date,
+          amount: parsedAmount,
+          currency: "INR",
+          direction: t.direction,
+          original_narration: t.original_narration,
+          normalized_narration: t.normalized_narration,
+          transaction_reference: t.transaction_reference,
+          counterparty_name: t.counterparty_name,
+          counterparty_identifier: t.counterparty_identifier,
+          merchant_name: t.merchant_name,
+          merchant_category: t.merchant_category,
+          channel: t.channel || "OTHER",
+          category: t.category || "Unknown",
+          transaction_type: t.transaction_type || "UNKNOWN",
+          classification_confidence: t.classification_confidence || 0.85,
+          classification_reason: t.classification_reason,
+          is_transfer: t.is_transfer || false,
+          raw_data: t.raw_metadata || {},
+        };
+      });
+
+      let handledAtomically = false;
+      if (typeof supabaseAdmin.rpc === "function") {
+        const rpcRes = (await supabaseAdmin.rpc("fn_ingest_bank_statement_atomic", {
+          p_user_id: userId,
+          p_account_id: targetAccountId || null,
+          p_bank_name: bankName,
+          p_statement_source: "GMAIL_AUTO",
+          p_file_name: fileName,
+          p_file_hash: fileHash,
+          p_period_start: meta.statement_period_start || new Date().toISOString().split("T")[0],
+          p_period_end: meta.statement_period_end || new Date().toISOString().split("T")[0],
+          p_opening_balance: Number(meta.opening_balance || 0),
+          p_closing_balance: Number(meta.closing_balance || 0),
+          p_total_credits: Number(validation.total_credits || 0),
+          p_total_debits: Number(validation.total_debits || 0),
+          p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
+          p_reconciliation_error: validation.errors?.length ? validation.errors.join("; ") : null,
+          p_parser_version: stmt.parser_version || "2.0.0",
+          p_raw_metadata: stmt.email_metadata || {},
+          p_transactions: rpcTxPayload,
+          p_note_prefix: "Bank statement import",
+          p_default_expense_category: "Other & Contingency",
+          p_new_account_name: newAccountSpec?.name || null,
+          p_new_account_type: newAccountSpec?.type || null,
+          p_new_account_classification: newAccountSpec?.classification || null,
+          p_new_account_last_four: newAccountSpec?.lastFour || null,
+        })) as { data?: any; error?: { code?: string; message?: string } | null } | undefined;
+
+        if (rpcRes && typeof rpcRes === "object" && ("data" in rpcRes || "error" in rpcRes)) {
+          const { data: atomicData, error: atomicErr } = rpcRes;
+          if (!atomicErr && atomicData) {
+            if (atomicData.duplicate) {
+              await supabaseAdmin.from("statement_attachment_jobs").upsert(
+                {
+                  user_id: userId,
+                  message_id: messageId,
+                  attachment_id: attachmentId,
+                  filename: fileName,
+                  file_hash: fileHash,
+                  bank_name: bankName,
+                  status: "RECONCILED",
+                  statement_id: atomicData.statement_id || null,
+                  metadata: stmt.email_metadata || {},
+                  updated_at: new Date().toISOString(),
+                },
+                { onConflict: "user_id,message_id,attachment_id" }
+              );
+              continue;
+            }
+            if (atomicData.success === true && !atomicData.blocked) {
+              handledAtomically = true;
+              if (!targetAccountId && newAccountSpec?.name) {
+                accountsCreated.push(newAccountSpec.name);
+              }
+              const stmtId = (atomicData.statement as { id?: string } | null)?.id || atomicData.statement_id;
+              const importedCnt = Number(atomicData.imported_count || 0);
+              const dupCnt = Number(atomicData.duplicate_count || 0);
+              totalImported += importedCnt;
+              totalDuplicates += dupCnt;
+
+              const { error: attJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
+                {
+                  user_id: userId,
+                  message_id: messageId,
+                  attachment_id: attachmentId,
+                  filename: fileName,
+                  file_hash: fileHash,
+                  bank_name: bankName,
+                  status: "RECONCILED",
+                  statement_id: stmtId,
+                  metadata: stmt.email_metadata || {},
+                  updated_at: new Date().toISOString(),
+                },
+                { onConflict: "user_id,message_id,attachment_id" }
+              );
+              if (attJobErr) {
+                logger.error("Failed to update statement attachment job status", "GmailService", attJobErr, {
+                  userId,
+                  messageId,
+                  attachmentId,
+                });
+              }
+              continue;
+            }
+            // Atomic procedure blocked statement
+            persistenceFailedStatements.push({
+              file_name: fileName,
+              bank_name: bankName,
+              error_code: "STATEMENT_BLOCKED",
+              errors: ["Statement was blocked from automatic import by atomic verification."],
+              email_metadata: stmt.email_metadata || {},
+            });
+            continue;
+          }
+
+          if (atomicErr) {
+            const msg = String(atomicErr.message || "").toLowerCase();
+            const isMissing = atomicErr.code === "PGRST202" || atomicErr.code === "42883" || msg.includes("does not exist") || msg.includes("could not find the function");
+            if (!isMissing || isProdRuntime) {
+              logger.error("Atomic Gmail statement ingestion failed", "GmailService", atomicErr, { userId, fileHash });
+              persistenceFailedStatements.push({
+                file_name: fileName,
+                bank_name: bankName,
+                error_code: "STATEMENT_SAVE_FAILED",
+                errors: [atomicErr.message || "Atomic Gmail statement ingestion failed"],
+                email_metadata: stmt.email_metadata || {},
+              });
+              continue;
+            }
+          }
+        }
+      }
+
+      if (handledAtomically) {
+        continue;
+      }
+
+      // Non-production / legacy test fallback when atomic RPC mock is absent
+      if (!targetAccountId && newAccountSpec) {
+        const { name: accountName, type: accountType, classification, initialBalance: initialBal, lastFour: finalLastFour } = newAccountSpec;
         const { data: newAcc, error: createAccErr } = await supabaseAdmin
           .from("accounts")
           .insert({

@@ -1,94 +1,52 @@
-# ArthaX — Latest Commit Verification & Engineering Review
+# ArthaX — Final Production Verification (Commit `1eb690f`)
 
-**Reviewed Commit:** `6fe97c9aff64c5eee9a9a8264de44255d59dee96` (`fix: multi-tenant ownership, atomic ingestion/wipe, fail-closed limits, IST boundaries`)  
-**Follow-Up Pass:** Local workspace remediation (not auto-deployed per release safety constraints)  
-**Verdict:** **READY WITH CONDITIONS**
+**Audited Production Commit:** `1eb690f0770d86b53914b5d0e894b7077afee99c`  
+**Follow-Up Workspace Changes:** Local remediation & regression tests (not auto-deployed per release instructions)  
+**Final Verdict:** **`READY WITH CONDITIONS`**
 
 ---
 
 ## Executive Summary
 
-Commit `6fe97c9` resolved major multi-tenant and operational security gaps (account ownership validation on statement uploads and holdings, centralized PostgreSQL `fn_wipe_user_data`, single-transaction `fn_ingest_bank_statement_atomic`, fail-closed rate limiting support, isolated `ENCRYPTION_LEGACY_KEY` decryption, IST fiscal boundaries, and Zerodha OAuth CSRF state binding).
+Inspection of commit `1eb690f` and live Supabase project `fvpfzbuoizzjwgekuhot` confirmed that prior high-risk remediations—including `20261130000010` and `20261130000011_harden_statement_dedup_in_sql.sql` (SQL SHA-256 `dedup_hash`, fail-closed rate limiting, workspace wipe verification, and outbox worker fixes)—are applied and active in production.
 
-Focused verification of `6fe97c9` against the codebase and live Supabase schema (`fvpfzbuoizzjwgekuhot`) surfaced **6 remaining engineering gaps**, all of which were fixed and verified locally in this pass:
-
-1. **High — New-account transaction deduplication mismatch** in `src/app/api/v1/statements/upload/route.ts` & `fn_ingest_bank_statement_atomic`
-2. **High — Non-atomic production ingestion fallback** when `fn_ingest_bank_statement_atomic` was unavailable
-3. **Medium — Outbox recovery failure masked as `success: true`** in `src/utils/outboxWorker.ts`
-4. **Medium — Speculative no-op outbox job handlers** (`NETWORTH_SNAPSHOT`, `CASHFLOW_FORECAST`, `STATEMENT_PARSE`) marking jobs completed without work
-5. **Medium — Opt-in `failClosed` omission on remaining sensitive financial write & integration routes**
-6. **Medium — Incomplete post-wipe table verification & unguarded optional table queries** in `src/app/api/v1/workspace/wipe/route.ts`
-
-Live read-only inspection of production Supabase (`fvpfzbuoizzjwgekuhot`) confirmed migration `20261130000010` is present in `supabase_migrations.schema_migrations` with `SECURITY DEFINER`, `search_path=public, pg_temp`, and revoked `anon` privileges across all audited RPCs. Follow-up migration `20261130000011_harden_statement_dedup_in_sql.sql` and the TypeScript fixes in this pass await controlled rollout (`npx supabase db push` before Vercel deploy).
+This final verification pass identified and resolved four remaining engineering gaps:
+1. **P0 — Statement Ingestion RPC Response Correctness:** `src/app/api/v1/statements/upload/route.ts` previously treated any non-null, non-duplicate RPC response from `fn_ingest_bank_statement_atomic` as handled cleanly and fell through to HTTP `200`, even when `success: false, blocked: true`. Fixed to explicitly inspect `success`, `blocked`, and `duplicate`, returning HTTP `422` (`REVIEW_REQUIRED` / `DISCREPANCY`) without creating accounts or ledger records.
+2. **P1 — Production Schema Reconciliation:** Live inspection of `fvpfzbuoizzjwgekuhot` confirmed `public.net_worth_snapshots` and `public.user_classification_rules` were absent. Created additive migration `supabase/migrations/20261130000012_reconcile_schema_and_cleanup_overloads.sql` with RLS, ownership policies, indexes, and updated `src/types/database.types.ts`.
+3. **P1 — Obsolete `SECURITY DEFINER` Overload Cleanup:** Live `pg_proc` inspection confirmed unused 7-arg `fn_record_expense_atomic` and 6-arg `fn_record_income_atomic` overloads (referencing removed columns `description`, `merchant`, `source`, `income_date`), `fn_guard_mf_provenance` `anon` execute grant, and missing `pg_temp` in `search_path` on 3-arg balance helpers. Added safe cleanup to `20261130000012` after verifying zero active callers in `src/` and `tests/`.
+4. **P1 — Gmail Statement Ingestion Atomicity:** Updated `src/utils/gmail.ts` (`syncUserGmailStatements`) to ingest eligible statements via `fn_ingest_bank_statement_atomic` when the SQL RPC is available, preserving attachment idempotency (`statement_attachment_jobs`), duplicate counting, and production fail-closed behavior while maintaining unit test mock compatibility.
 
 ---
 
-## Detailed Findings & Verification (`6fe97c9` -> Current Workspace)
+## Evidence Classification (Strict Separation)
 
-### Finding 1 — New-Account Transaction Deduplication (Fixed)
-- **Severity:** High
-- **Affected Files:** `src/app/api/v1/statements/upload/route.ts`, `supabase/migrations/20261130000011_harden_statement_dedup_in_sql.sql`
-- **Root Cause:** When `targetAccountId` was `null` (auto-created account flow), `upload/route.ts` precomputed `dedup_hash` using placeholder string `new:${fileHash.slice(0, 12)}`. `fn_ingest_bank_statement_atomic` then created the account with a real UUID (`v_target_account_id`) while storing the placeholder-seeded hashes. Any subsequent overlapping statement targeting that newly created account computed hashes with the real account UUID, causing duplicate `canonical_transactions` and duplicate `expenses`/`income` ledger rows.
-- **Implemented Fix:** Removed placeholder hashing from the RPC payload in `upload/route.ts` and moved canonical `dedup_hash` computation inside `fn_ingest_bank_statement_atomic` (`encode(sha256(convert_to(v_dedup_raw, 'UTF8')), 'hex')`) *after* `v_target_account_id` is resolved or created, using canonicalized numeric strings (`regexp_replace`) matching JS and Gmail sync hashing rules. Also added row-locked matching on `(user_id, last_four, lower(name))` for concurrent first-time uploads.
-- **Test Evidence:** Live PGlite execution in `tests/securityRemediationDb.test.ts` confirms an auto-created account statement followed by an overlapping statement deduplicates overlapping rows (`imported_count = 1`, `duplicate_count = 2`, total expenses/income unchanged) and preserves April closing balances when an older March statement is imported afterwards.
+### 1. Live Database Verification (`fvpfzbuoizzjwgekuhot`, Read-Only SQL via `supabase_mcp` & CLI)
+- **Migration History:** Confirmed `20261130000010` and `20261130000011` (`harden_statement_dedup_in_sql`) are **already applied in production** (`npx supabase migration list` & `supabase_migrations.schema_migrations`).
+- **`fn_ingest_bank_statement_atomic` Live State:** `prosecdef = true`, `proconfig = ["search_path=public, pg_temp"]`, `anon_exec = false`, `auth_exec = true`, `service_exec = true`, `uses_sql_sha256 = true`.
+- **Missing Production Tables Observed:** `list_tables` and `information_schema.columns` confirmed `net_worth_snapshots` and `user_classification_rules` do **not** yet exist on `fvpfzbuoizzjwgekuhot` (reconciled locally in `20261130000012`, not yet pushed).
+- **Live `SECURITY DEFINER` Function Audit (`pg_proc`):** Verified `proconfig` (`search_path=public, pg_temp`) and role grants across all `SECURITY DEFINER` functions. Confirmed `fn_record_expense_atomic` (7-arg), `fn_record_income_atomic` (6-arg), `fn_guard_mf_provenance()` (`anon_exec: true`), and 3-arg `decrement_account_balance` / `increment_account_balance` (`search_path=public` without `pg_temp`).
+- **Live Encryption Envelope Check:** Non-destructive prefix counts on `fvpfzbuoizzjwgekuhot` confirmed **11 / 11 non-null sensitive credentials** (`zerodha_integrations.api_secret` [3/3], `zerodha_integrations.access_token` [3/3], `binance_integrations.api_secret` [1/1], `gmail_integrations.refresh_token_encrypted` [1/1], `statement_password_hints.encrypted_secret` [3/3]) use `enc:v1:` envelopes (`0` plaintext rows).
 
-### Finding 2 — Unsafe Non-Atomic Production Fallback (Fixed)
-- **Severity:** High
-- **Affected File:** `src/app/api/v1/statements/upload/route.ts`
-- **Root Cause:** When `fn_ingest_bank_statement_atomic` returned a missing-RPC error (`PGRST202`/`42883`), `upload/route.ts` fell back to multi-step sequential writes even when `NODE_ENV === "production"` or `VERCEL_ENV === "production"`.
-- **Implemented Fix:** Production runtimes now fail closed with HTTP `503 SERVICE_UNAVAILABLE` if `supabaseAdmin.rpc` is unavailable or returns a missing-RPC error, preventing partial writes across `accounts`, `bank_statements`, `canonical_transactions`, and `expenses`/`income`. Legacy fallback remains isolated strictly to non-production dev/test environments.
-- **Test Evidence:** `tests/securityRemediation.test.ts` (`9. Production fail-closed ingestion`) asserts `POST /api/v1/statements/upload` under `NODE_ENV="production"` returns `503` with zero `insert` calls when the atomic RPC is missing.
+### 2. Static Inspection Findings (Source & Callers)
+- **P0 (`src/app/api/v1/statements/upload/route.ts`):** Pre-patch code only checked `if (atomicData.duplicate)` inside `if (!atomicErr && atomicData)`, allowing `{ success: false, blocked: true }` to fall through to `apiSuccess(..., 200)`. Also routed `!isImportEligible` uploads through `fn_ingest_bank_statement_atomic` when available so blocked uploads benefit from atomic duplicate checks and fail-closed production semantics.
+- **RPC Overload Callers:** `git grep` across `src/` and `tests/` confirmed zero callers invoke 7-arg `fn_record_expense_atomic` or 6-arg `fn_record_income_atomic`; every API route, UI component, and MCP tool calls 8-arg `fn_record_expense_atomic` and 9-arg `fn_record_income_atomic`.
+- **Gmail Sequential Writes (`src/utils/gmail.ts`):** `syncUserGmailStatements` previously created accounts, statements, canonical transactions, ledger rows, and balances via separate PostgREST calls; aligned to invoke `fn_ingest_bank_statement_atomic`.
 
-### Finding 3 — Outbox Recovery Errors Masked as Success (Fixed)
-- **Severity:** Medium
-- **Affected File:** `src/utils/outboxWorker.ts`
-- **Root Cause:** `processOutboxBatch()` recorded errors from `fn_recover_stale_outbox_jobs` in `errors[]`, but computed `success: failed === 0 && claimError === null` and `status: "completed"` when `failed === 0`.
-- **Implemented Fix:** Introduced explicit `recoveryFailed` tracking so any `fn_recover_stale_outbox_jobs` error sets `success: false` and degrades `status` to `"failed"` (if `completed === 0`) or `"partial"` (if `completed > 0`).
-- **Test Evidence:** `tests/securityRemediation.test.ts` (`8. Transactional job_outbox worker`) asserts `success === false` and `status === "failed"` when `fn_recover_stale_outbox_jobs` fails.
+### 3. Automated Test Evidence (Executed Post-Final-Code-Edit)
+- `npm run typecheck` (`tsc --noEmit`): **Passed** (`0` errors)
+- `npm run lint` (`eslint`): **Passed** (`0` errors, exit `0`)
+- `npm test` (Vitest): **Passed** (`83` test files passed, `613` tests passed), including:
+  - Live PGlite PostgreSQL tests (`tests/securityRemediationDb.test.ts` — `7/7` passed): auto-account SQL `dedup_hash`, overlapping import deduplication, `REVIEW_REQUIRED` / `DISCREPANCY` SQL blocking without account/ledger creation, `20261130000012` table/RLS/index creation, and overload drop checks.
+  - Route & worker tests (`tests/securityRemediation.test.ts` — `17/17` passed): P0 `blocked: true` -> HTTP `422` enforcement, auto-created account RPC payload verification (no placeholder `new:` hashes), Gmail atomic RPC alignment, production missing-RPC `503`, outbox recovery failure propagation, `failClosed` `503` verification, and `ENCRYPTION_LEGACY_KEY` vs rejected `SUPABASE_SERVICE_ROLE_KEY` fallback.
+- `npm run test:py` (`pytest`): **Passed** (`174` passed, `1` Starlette deprecation warning)
+- `npm run build` (`next build`): **Passed** (`63/63` static pages + dynamic routes compiled cleanly)
 
-### Finding 4 — Speculative Outbox Job Types Marking Completion Without Work (Fixed)
-- **Severity:** Medium
-- **Affected File:** `src/utils/outboxWorker.ts`
-- **Root Cause:** `NETWORTH_SNAPSHOT`, `CASHFLOW_FORECAST`, and `STATEMENT_PARSE` returned `{ acknowledged: true }` and called `fn_complete_outbox_job` despite having no execution implementation or producer in `src/`.
-- **Implemented Fix:** Removed the speculative no-op `case` arms so only implemented actionable job types (`GMAIL_SYNC`, `PORTFOLIO_SYNC`, `RECONCILIATION`) mark completion; unimplemented or unknown job types throw cleanly and transition through `fn_fail_outbox_job` (exponential backoff -> `DEAD_LETTER`).
-- **Test Evidence:** `tests/securityRemediation.test.ts` verifies `NETWORTH_SNAPSHOT` triggers `fn_fail_outbox_job` and never calls `fn_complete_outbox_job`.
-
-### Finding 5 — Rate-Limit Enforcement Opt-In on Sensitive Financial Write Endpoints (Fixed)
-- **Severity:** Medium
-- **Affected Files:** `src/lib/backend/rateLimitResponse.ts` and sensitive mutation routes under `src/app/api/v1/`
-- **Root Cause:** Several financial mutation and broker/integration endpoints (`bonds/holdings`, `bullion/holdings`, `stocks/holdings`, `mutual-funds/holdings`, `fno/positions`, `bonds/transactions`, `bullion/transactions`, `transactions/rules`, `analytics/tax`, `analytics/tax/rules`, `user/bank-passwords` DELETE, `integrations/gmail`, `integrations/gmail/sync`, `integrations/zerodha`, `integrations/zerodha/sync`, `integrations/telegram/link`, `crypto/binance/*`, `calculations/[...path]` POST) lacked `failClosed: true` or mapped `fail_closed` to `429` instead of `503`.
-- **Implemented Fix:** Audited all v1 mutation routes, added `failClosed: true` across sensitive financial and integration mutations, and standardized `503 SERVICE_UNAVAILABLE` responses via `apiRateLimitFailure()`.
-- **Test Evidence:** `tests/securityRemediation.test.ts` verifies `POST /api/v1/bullion/transactions` returns HTTP `503` on `backend: "fail_closed"`.
-
-### Finding 6 — Workspace Wipe Verification & Live Schema Coverage (Fixed)
-- **Severity:** Medium
-- **Affected Files:** `src/app/api/v1/workspace/wipe/route.ts`
-- **Root Cause:** Live inspection of Supabase project `fvpfzbuoizzjwgekuhot` showed 36 active `user_id`-scoped tables (plus `user_settings`), whereas `wipe/route.ts` checked only 12 tables and treated missing optional tables (`net_worth_snapshots`, `user_classification_rules` — not present on live `fvpfzbuoizzjwgekuhot`) as fatal `verificationErrors`.
-- **Implemented Fix:** Expanded `VERIFICATION_TABLES` to all 36 active user-owned tables plus `user_classification_rules` and `net_worth_snapshots`, added `accounts` (Cash-in-Hand = 0 invariant) and `user_settings` (Telegram/override reset) checks, and handled Postgres/PostgREST missing-relation codes (`42P01`/`PGRST205`) cleanly as `skippedOptionalTables`.
-- **Test Evidence:** Live PGlite tests verify cross-user isolation and complete deletion across tables; `tests/securityRemediation.test.ts` verifies full 37-table wipe verification with graceful optional-table skipping.
+### 4. Unverified Assumptions (Cannot Be Proved Without Live Runtime Execution)
+- **Live Key Lineage of Existing `enc:v1:` Rows:** SQL prefix checks confirm all 11 live secret values are `enc:v1:` encrypted, but cannot prove without Vercel runtime secrets whether any historical row was encrypted with `SUPABASE_SERVICE_ROLE_KEY` prior to `ENCRYPTION_MASTER_KEY` or requires `ENCRYPTION_LEGACY_KEY`.
+- **Finance Act 2026 Gazetted Tax Validation (AY 2027–28):** `BUDGET_2026_NEW_REGIME` is decoupled in code, but statutory correctness for AY 2027–28 requires independent tax counsel verification.
 
 ---
 
-## Live Supabase (`fvpfzbuoizzjwgekuhot`) Verification Snapshot
+## Final Verdict: **`READY WITH CONDITIONS`**
 
-Verified via read-only `supabase_mcp` queries on `fvpfzbuoizzjwgekuhot`:
-- `supabase_migrations.schema_migrations`: includes `20261130000010` (`remediate_wipe_hints_and_ownership`). (`20261130000011` is newly added locally and must be pushed via `supabase db push`.)
-- `pg_proc` audit: `fn_wipe_user_data`, `fn_ingest_bank_statement_atomic`, `fn_square_off_fno_position_atomic`, `fn_delete_transfer_atomic`, `fn_claim_outbox_jobs`, `fn_recover_stale_outbox_jobs`, `fn_record_transfer_atomic`, and current `fn_record_expense_atomic` / `fn_record_income_atomic` all have `prosecdef = true`, `search_path=public, pg_temp`, and `anon_exec = false`.
-
----
-
-## Validation Command Results (Run After Final Code Edit)
-
-| Check | Command | Result | Scope |
-| --- | --- | --- | --- |
-| TypeScript | `npm run typecheck` | **Passed** (`0` errors) | Full TS codebase |
-| ESLint | `npm run lint` | **Passed** (`0` errors, exit `0`) | Full JS/TS codebase |
-| Vitest + PGlite | `npm test` | **Passed** (`83` files, `608` tests) | Unit + route + live PostgreSQL (PGlite) tests |
-| Python Calculation Suite | `npm run test:py` | **Passed** (`174` tests passed, `1` warning) | Parsing, FIFO, tax, portfolio, API routes |
-| Production Build | `npm run build` | **Passed** (`next build`, `63/63` static pages) | Full Next.js production bundle & routes |
-
----
-
-## Final Verdict: **READY WITH CONDITIONS**
-
-All high/medium code, SQL, deduplication, outbox, rate-limit, and verification findings are fixed and verified locally. Production promotion requires satisfying the operational conditions listed in [`REMAINING_RISKS.md`](./REMAINING_RISKS.md) (principally applying `20261130000011` before deploying updated code).
+Code fixes and local migrations are verified across all build and test gates; production readiness requires completing the release-gating blockers in [`REMAINING_RISKS.md`](./REMAINING_RISKS.md) (applying pending migration `20261130000012`, verifying live runtime decryption of existing `enc:v1:` rows before removing legacy keys, and deploying the updated application commit).

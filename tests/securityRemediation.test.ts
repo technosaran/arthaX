@@ -7,6 +7,9 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
     vi.doUnmock("@/utils/redis");
     vi.doUnmock("@/utils/auth");
     vi.doUnmock("@/utils/supabase/admin");
+    vi.doUnmock("@/utils/transfers");
+    vi.doUnmock("@/utils/crypto");
+    vi.doUnmock("@/lib/backend/cacheInvalidation");
     vi.resetModules();
     vi.clearAllMocks();
     vi.unstubAllEnvs();
@@ -614,6 +617,401 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
       expect(json.success).toBe(true);
       expect(json.verifiedEmptyTables).toBeGreaterThanOrEqual(35);
       expect(json.skippedOptionalTables).toEqual(["net_worth_snapshots", "user_classification_rules"]);
+    });
+  });
+
+  describe("10. P0 Statement upload RPC response status correctness & P1 Gmail atomic alignment", () => {
+    it("NEVER returns HTTP 200 when fn_ingest_bank_statement_atomic returns success:false, blocked:true", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      const accountId = "99999999-9999-4999-8999-999999999999";
+
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId },
+          userId,
+          error: null,
+        }),
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 19 }),
+      }));
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          rpc: vi.fn().mockResolvedValue({
+            data: {
+              success: false,
+              duplicate: false,
+              blocked: true,
+              statement_id: "stmt-blocked-rpc-1",
+              reconciliation_status: "REVIEW_REQUIRED",
+            },
+            error: null,
+          }),
+          from: vi.fn((table: string) => {
+            if (table === "accounts") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    eq: vi.fn().mockReturnValue({
+                      maybeSingle: vi.fn().mockResolvedValue({ data: { id: accountId }, error: null }),
+                    }),
+                  }),
+                }),
+              };
+            }
+            if (table === "bank_statements") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    eq: vi.fn().mockReturnValue({
+                      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                    }),
+                  }),
+                }),
+              };
+            }
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
+            };
+          }),
+        },
+      }));
+
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          result: {
+            bank_name: "HDFC",
+            parser_version: "2.0.0",
+            metadata: {
+              statement_period_start: "2026-04-01",
+              statement_period_end: "2026-04-30",
+              opening_balance: 10000,
+              closing_balance: 9500,
+            },
+            validation: { is_valid: true, total_credits: 0, total_debits: 500, errors: [] },
+            transactions: [
+              {
+                transaction_date: "2026-04-05",
+                amount: 500,
+                direction: "DEBIT",
+                original_narration: "Coffee",
+                normalized_narration: "Coffee",
+              },
+            ],
+          },
+        }),
+      }) as unknown as typeof fetch;
+
+      try {
+        const { POST } = await import("@/app/api/v1/statements/upload/route");
+        const formData = new FormData();
+        formData.append("file", new File([Buffer.from("%PDF-1.4\n1 0 obj")], "blocked.pdf", { type: "application/pdf" }));
+        formData.append("account_id", accountId);
+
+        const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
+          method: "POST",
+          body: formData,
+        });
+
+        const res = await POST(req);
+        expect(res.status).toBe(422);
+        const body = await res.json();
+        expect(body.success).toBe(false);
+        expect(body.importEligible).toBe(false);
+        expect(body.statementId).toBe("stmt-blocked-rpc-1");
+        expect(body.code).toBe("REVIEW_REQUIRED");
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it("returns 200 on auto-created account upload without passing placeholder new: hashes in p_transactions", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      const createdAccountId = "aaaa1111-1111-4111-8111-111111111111";
+      let capturedRpcArgs: Record<string, unknown> | null = null;
+
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId },
+          userId,
+          error: null,
+        }),
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 19 }),
+      }));
+
+      vi.doMock("@/utils/transfers", () => ({
+        reconcileInternalTransfers: vi.fn().mockResolvedValue({ transfersReconciled: 0 }),
+      }));
+
+      vi.doMock("@/lib/backend/cacheInvalidation", () => ({
+        invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          rpc: vi.fn(async (_name: string, args: Record<string, unknown>) => {
+            capturedRpcArgs = args;
+            return {
+              data: {
+                success: true,
+                duplicate: false,
+                account_id: createdAccountId,
+                statement: { id: "stmt-new-acc-1" },
+                imported_count: 1,
+                duplicate_count: 0,
+              },
+              error: null,
+            };
+          }),
+          from: vi.fn((table: string) => {
+            if (table === "bank_statements") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    eq: vi.fn().mockReturnValue({
+                      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                    }),
+                  }),
+                }),
+              };
+            }
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
+            };
+          }),
+        },
+      }));
+
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          result: {
+            bank_name: "HDFC",
+            parser_version: "2.0.0",
+            metadata: {
+              statement_period_start: "2026-04-01",
+              statement_period_end: "2026-04-30",
+              opening_balance: 10000,
+              closing_balance: 9500,
+              account_number_masked: "XXXX4421",
+            },
+            validation: { is_valid: true, total_credits: 0, total_debits: 500, errors: [] },
+            transactions: [
+              {
+                transaction_date: "2026-04-05",
+                amount: 500,
+                direction: "DEBIT",
+                original_narration: "Coffee",
+                normalized_narration: "Coffee",
+              },
+            ],
+          },
+        }),
+      }) as unknown as typeof fetch;
+
+      try {
+        const { POST } = await import("@/app/api/v1/statements/upload/route");
+        const formData = new FormData();
+        formData.append("file", new File([Buffer.from("%PDF-1.4\n1 0 obj")], "hdfc_new.pdf", { type: "application/pdf" }));
+
+        const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
+          method: "POST",
+          body: formData,
+        });
+
+        const res = await POST(req);
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.success).toBe(true);
+        expect(body.data.importedCount).toBe(1);
+        expect(capturedRpcArgs).not.toBeNull();
+        expect(capturedRpcArgs!.p_account_id).toBeNull();
+        expect(capturedRpcArgs!.p_new_account_last_four).toBe("4421");
+        const txs = capturedRpcArgs!.p_transactions as Array<Record<string, unknown>>;
+        expect(txs[0]).not.toHaveProperty("dedup_hash");
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it("routes Gmail statement sync through fn_ingest_bank_statement_atomic when SQL RPC is available", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      const rpcCalls: string[] = [];
+      const attachmentUpdates: Array<Record<string, unknown>> = [];
+      const accountInsertSpy = vi.fn();
+
+      vi.doMock("@/utils/transfers", () => ({
+        reconcileInternalTransfers: vi.fn().mockResolvedValue({ transfersReconciled: 0 }),
+      }));
+
+      vi.doMock("@/utils/redis", () => ({
+        invalidateCachedData: vi.fn().mockResolvedValue(undefined),
+        getUserCacheKey: vi.fn((u: string, k: string) => `${u}:${k}`),
+        CACHE_KEYS: {
+          ACCOUNTS: "accounts",
+          EXPENSES: "expenses",
+          INCOME: "income",
+          PORTFOLIO: "portfolio",
+          LEDGER: "ledger",
+          TRANSFERS: "transfers",
+        },
+      }));
+
+      vi.doMock("@/utils/crypto", async () => {
+        const actual = await vi.importActual<typeof import("@/utils/crypto")>("@/utils/crypto");
+        return {
+          ...actual,
+          decryptSensitiveData: vi.fn().mockReturnValue("decrypted-token"),
+          encryptSensitiveData: vi.fn((v: string) => `enc:v1:${v}`),
+        };
+      });
+
+      const makeUpdateEqChain = () => {
+        const chain: {
+          eq: ReturnType<typeof vi.fn>;
+          then: (onFulfilled: (v: { data: null; error: null }) => unknown) => Promise<unknown>;
+        } = {
+          eq: vi.fn(),
+          then: (onFulfilled) => Promise.resolve({ data: null, error: null }).then(onFulfilled),
+        };
+        chain.eq.mockReturnValue(chain);
+        return chain;
+      };
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          rpc: vi.fn(async (name: string) => {
+            rpcCalls.push(name);
+            return {
+              data: {
+                success: true,
+                duplicate: false,
+                account_id: "aaaa2222-2222-4222-8222-222222222222",
+                statement: { id: "gmail-stmt-1" },
+                imported_count: 1,
+                duplicate_count: 0,
+              },
+              error: null,
+            };
+          }),
+          from: vi.fn((table: string) => {
+            if (table === "gmail_integrations") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    maybeSingle: vi.fn().mockResolvedValue({
+                      data: {
+                        user_id: userId,
+                        email_address: "user@gmail.com",
+                        access_token_encrypted: "enc:v1:tok",
+                        refresh_token_encrypted: "enc:v1:ref",
+                        token_expiry: new Date(Date.now() + 3600000).toISOString(),
+                        sync_status: "ACTIVE",
+                        last_sync_at: "2026-04-01T00:00:00.000Z",
+                      },
+                      error: null,
+                    }),
+                  }),
+                }),
+                update: vi.fn().mockReturnValue(makeUpdateEqChain()),
+              };
+            }
+            if (table === "statement_attachment_jobs") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                  }),
+                }),
+                upsert: vi.fn(async (payload: Record<string, unknown>) => {
+                  attachmentUpdates.push(payload);
+                  return { data: null, error: null };
+                }),
+              };
+            }
+            if (table === "accounts") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                }),
+                insert: accountInsertSpy,
+              };
+            }
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+              }),
+              insert: vi.fn().mockReturnValue({
+                select: vi.fn().mockReturnValue({
+                  single: vi.fn().mockResolvedValue({ data: { id: "job-1" }, error: null }),
+                }),
+              }),
+              update: vi.fn().mockReturnValue(makeUpdateEqChain()),
+            };
+          }),
+        },
+      }));
+
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          messages_scanned: 1,
+          skipped_non_financial: 0,
+          failed_count: 0,
+          statements: [
+            {
+              bank_name: "HDFC",
+              file_name: "hdfc_gmail.pdf",
+              file_hash: "gmail-file-hash-1",
+              message_id: "msg-1",
+              attachment_id: "att-1",
+              parser_version: "2.0.0",
+              metadata: {
+                statement_period_start: "2026-04-01",
+                statement_period_end: "2026-04-30",
+                opening_balance: 1000,
+                closing_balance: 1500,
+              },
+              validation: { is_valid: true, total_credits: 500, total_debits: 0, errors: [] },
+              transactions: [
+                {
+                  transaction_date: "2026-04-10",
+                  amount: 500,
+                  direction: "CREDIT",
+                  original_narration: "NEFT-SALARY",
+                  normalized_narration: "Salary",
+                },
+              ],
+            },
+          ],
+        }),
+      }) as unknown as typeof fetch;
+
+      try {
+        const { syncUserGmailStatements } = await import("@/utils/gmail");
+        const res = await syncUserGmailStatements(userId);
+        expect(res.success).toBe(true);
+        expect(res.transactionsImported).toBe(1);
+        expect(rpcCalls).toContain("fn_ingest_bank_statement_atomic");
+        expect(accountInsertSpy).not.toHaveBeenCalled();
+        expect(attachmentUpdates.some((a) => a.status === "RECONCILED" && a.statement_id === "gmail-stmt-1")).toBe(true);
+      } finally {
+        global.fetch = origFetch;
+      }
     });
   });
 });

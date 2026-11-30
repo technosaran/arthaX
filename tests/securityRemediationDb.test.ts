@@ -151,14 +151,6 @@ async function setupRemediationPostgresDb() {
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id text NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS public.user_classification_rules (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id text NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS public.net_worth_snapshots (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-      user_id text NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS public.transfers (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
       user_id text NOT NULL,
@@ -241,6 +233,12 @@ async function setupRemediationPostgresDb() {
   );
   await db.exec(migration11Sql);
 
+  const migration12Sql = fs.readFileSync(
+    path.join(process.cwd(), "supabase/migrations/20261130000012_reconcile_schema_and_cleanup_overloads.sql"),
+    "utf8"
+  );
+  await db.exec(migration12Sql);
+
   return db;
 }
 
@@ -265,8 +263,16 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
       await db.query(`INSERT INTO public.gmail_integrations (user_id, email_address) VALUES ($1, 'a@example.com'), ($2, 'b@example.com')`, [userA, userB]);
       await db.query(`INSERT INTO public.statement_password_hints (user_id, bank_name, hint_pattern) VALUES ($1, 'HDFC', 'CUSTOM'), ($2, 'SBI', 'CUSTOM')`, [userA, userB]);
       await db.query(`INSERT INTO public.automation_jobs (user_id) VALUES ($1), ($2)`, [userA, userB]);
-      await db.query(`INSERT INTO public.net_worth_snapshots (user_id) VALUES ($1), ($2)`, [userA, userB]);
-      await db.query(`INSERT INTO public.user_classification_rules (user_id) VALUES ($1), ($2)`, [userA, userB]);
+      await db.query(
+        `INSERT INTO public.net_worth_snapshots (user_id, snapshot_date, total_assets, total_liabilities, net_worth)
+         VALUES ($1, '2026-04-30', 100000, 10000, 90000), ($2, '2026-04-30', 50000, 0, 50000)`,
+        [userA, userB]
+      );
+      await db.query(
+        `INSERT INTO public.user_classification_rules (user_id, match_field, match_pattern, assigned_category, assigned_type)
+         VALUES ($1, 'NARATION_CONTAINS', 'SWIGGY', 'Dining', 'EXPENSE'), ($2, 'NARATION_CONTAINS', 'UBER', 'Transport', 'EXPENSE')`,
+        [userA, userB]
+      );
       await db.query(
         `INSERT INTO public.user_settings (id, telegram_chat_id, telegram_username, tax_rule_overrides)
          VALUES ($1, 'chat_a', 'user_a', '{"custom":true}'::jsonb), ($2, 'chat_b', 'user_b', '{"custom":true}'::jsonb)`,
@@ -559,6 +565,71 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
       // 5. Concurrent auto-create attempts with last_four + name reuse single account
       const acctCount = await db.query<{ c: string }>(`SELECT count(*)::text AS c FROM public.accounts WHERE user_id = $1 AND last_four = '4421'`, [userA]);
       expect(Number(acctCount.rows[0].c)).toBe(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("blocks REVIEW_REQUIRED and DISCREPANCY statements in SQL without auto-creating accounts or touching ledger", async () => {
+    const db = await setupRemediationPostgresDb();
+    try {
+      await db.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', false)`);
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [userA]);
+
+      const res = await db.query<{ res: { success: boolean; blocked: boolean; duplicate: boolean } }>(
+        `SELECT public.fn_ingest_bank_statement_atomic(
+          $1, NULL, 'ICICI Bank', 'MANUAL_UPLOAD', 'review_needed.pdf', 'hash_review',
+          '2026-04-01'::date, '2026-04-30'::date, 1000, 1200, 500, 100,
+          'REVIEW_REQUIRED', 'Ambiguous date rows', '1.0.0', '{}'::jsonb,
+          '[{"transaction_date":"2026-04-05","amount":100,"direction":"DEBIT","original_narration":"X","normalized_narration":"X"}]'::jsonb,
+          'Statement import', 'Food & Dining', 'ICICI Bank', 'Savings Account', 'asset', '9988'
+        ) AS res`,
+        [userA]
+      );
+      expect(res.rows[0].res.success).toBe(false);
+      expect(res.rows[0].res.blocked).toBe(true);
+      expect(res.rows[0].res.duplicate).toBe(false);
+
+      const accs = await db.query(`SELECT * FROM public.accounts WHERE user_id = $1`, [userA]);
+      const stmts = await db.query(`SELECT * FROM public.bank_statements WHERE user_id = $1`, [userA]);
+      const exps = await db.query(`SELECT * FROM public.expenses WHERE user_id = $1`, [userA]);
+      expect(accs.rows).toHaveLength(0);
+      expect(stmts.rows).toHaveLength(0);
+      expect(exps.rows).toHaveLength(0);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("reconciles missing net_worth_snapshots & user_classification_rules with RLS and drops obsolete RPC overloads", async () => {
+    const db = await setupRemediationPostgresDb();
+    try {
+      // Create legacy obsolete overloads and re-apply 20261130000012 to verify DROP FUNCTION works cleanly
+      await db.exec(`
+        CREATE OR REPLACE FUNCTION public.fn_record_expense_atomic(p_user_id text, p_account_id uuid, p_amount numeric, p_category text, p_expense_date date, p_description text, p_merchant text) RETURNS uuid LANGUAGE sql AS $$ SELECT gen_random_uuid(); $$;
+        CREATE OR REPLACE FUNCTION public.fn_record_income_atomic(p_user_id text, p_account_id uuid, p_amount numeric, p_source text, p_income_date date, p_description text) RETURNS uuid LANGUAGE sql AS $$ SELECT gen_random_uuid(); $$;
+      `);
+      const m12 = fs.readFileSync(
+        path.join(process.cwd(), "supabase/migrations/20261130000012_reconcile_schema_and_cleanup_overloads.sql"),
+        "utf8"
+      );
+      await db.exec(m12);
+
+      const rlsCheck = await db.query<{ relname: string; relrowsecurity: boolean }>(
+        `SELECT relname, relrowsecurity FROM pg_class WHERE relname IN ('net_worth_snapshots', 'user_classification_rules') ORDER BY relname`
+      );
+      expect(rlsCheck.rows).toEqual([
+        { relname: "net_worth_snapshots", relrowsecurity: true },
+        { relname: "user_classification_rules", relrowsecurity: true },
+      ]);
+
+      const obsolete = await db.query<{ exp: string | null; inc: string | null }>(
+        `SELECT
+          to_regprocedure('public.fn_record_expense_atomic(text,uuid,numeric,text,date,text,text)')::text AS exp,
+          to_regprocedure('public.fn_record_income_atomic(text,uuid,numeric,text,date,text)')::text AS inc`
+      );
+      expect(obsolete.rows[0].exp).toBeNull();
+      expect(obsolete.rows[0].inc).toBeNull();
     } finally {
       await db.close();
     }

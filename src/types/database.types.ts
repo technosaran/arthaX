@@ -1525,6 +1525,78 @@ export type Database = {
         }
         Relationships: []
       }
+      net_worth_snapshots: {
+        Row: {
+          breakdown: Json | null
+          created_at: string
+          currency: string
+          id: string
+          net_worth: number
+          snapshot_date: string
+          total_assets: number
+          total_liabilities: number
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          breakdown?: Json | null
+          created_at?: string
+          currency?: string
+          id?: string
+          net_worth?: number
+          snapshot_date: string
+          total_assets?: number
+          total_liabilities?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          breakdown?: Json | null
+          created_at?: string
+          currency?: string
+          id?: string
+          net_worth?: number
+          snapshot_date?: string
+          total_assets?: number
+          total_liabilities?: number
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      user_classification_rules: {
+        Row: {
+          assigned_category: string
+          assigned_type: string
+          created_at: string
+          id: string
+          match_field: string
+          match_pattern: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          assigned_category: string
+          assigned_type: string
+          created_at?: string
+          id?: string
+          match_field: string
+          match_pattern: string
+          updated_at?: string
+          user_id?: string
+        }
+        Update: {
+          assigned_category?: string
+          assigned_type?: string
+          created_at?: string
+          id?: string
+          match_field?: string
+          match_pattern?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

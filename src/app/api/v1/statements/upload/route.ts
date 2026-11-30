@@ -20,6 +20,41 @@ function isMissingRpcError(err: { code?: string; message?: string } | null | und
   return msg.includes("could not find the function") || msg.includes("does not exist");
 }
 
+function buildBlockedStatementResponse(params: {
+  reconciliationTier: string;
+  validation: Record<string, unknown> | undefined;
+  transactionsCount: number;
+  parseResult: Record<string, unknown>;
+  pyData: Record<string, unknown>;
+  statementId?: string | null;
+}) {
+  const { reconciliationTier, validation, transactionsCount, parseResult, pyData, statementId } = params;
+  const errorsArr = Array.isArray(validation?.errors) ? (validation.errors as string[]) : [];
+  const errDetail =
+    errorsArr.length > 0
+      ? errorsArr.join("; ")
+      : "Statement failed mathematical reconciliation or contains ambiguous rows.";
+
+  return NextResponse.json(
+    {
+      success: false,
+      code: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+      error: `Statement blocked from automatic import (${reconciliationTier}): ${errDetail}`,
+      parsingSuccess: Boolean(pyData?.parsing_success ?? parseResult?.parsing_success ?? true),
+      validationPassed: false,
+      reconciliationStatus: reconciliationTier,
+      importEligible: false,
+      validation,
+      statementId: statementId ?? null,
+      importedCount: 0,
+      totalExtracted: transactionsCount,
+      bankName: parseResult.bank_name,
+      result: parseResult,
+    },
+    { status: 422 }
+  );
+}
+
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
@@ -189,55 +224,129 @@ export const POST = createApiRoute({
           Number(validation?.ambiguous_rows_count ?? 0) === 0
       );
 
+      const isProdRuntime =
+        process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+
       // Guardrail: REVIEW_REQUIRED and DISCREPANCY statements must NEVER be silently
       // imported into canonical/ledger tables or mutate/create account balances.
       if (!isImportEligible) {
-        if (accountId) {
-          await supabaseAdmin.from("bank_statements").insert({
-            user_id: userId!,
-            account_id: accountId,
-            bank_name: parseResult.bank_name,
-            statement_source: "MANUAL_UPLOAD",
-            file_name: file.name,
-            file_hash: fileHash,
-            period_start: metadata.statement_period_start,
-            period_end: metadata.statement_period_end,
-            opening_balance: Number(metadata.opening_balance),
-            closing_balance: Number(metadata.closing_balance),
-            total_credits: Number(validation?.total_credits || 0),
-            total_debits: Number(validation?.total_debits || 0),
-            transaction_count: transactions.length,
-            reconciliation_status: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
-            reconciliation_error:
-              Array.isArray(validation?.errors) && validation.errors.length > 0
-                ? validation.errors.join("; ")
-                : "Statement validation failed; manual review required before import.",
-            parser_version: parseResult.parser_version,
-          });
+        let blockedStatementId: string | null = null;
+        let blockedHandledByRpc = false;
+
+        if (typeof supabaseAdmin.rpc === "function") {
+          const { data: blockedData, error: blockedErr } = await supabaseAdmin.rpc(
+            "fn_ingest_bank_statement_atomic",
+            {
+              p_user_id: userId!,
+              p_account_id: accountId || null,
+              p_bank_name: parseResult.bank_name,
+              p_statement_source: "MANUAL_UPLOAD",
+              p_file_name: file.name,
+              p_file_hash: fileHash,
+              p_period_start: metadata.statement_period_start,
+              p_period_end: metadata.statement_period_end,
+              p_opening_balance: Number(metadata.opening_balance),
+              p_closing_balance: Number(metadata.closing_balance),
+              p_total_credits: Number(validation?.total_credits || 0),
+              p_total_debits: Number(validation?.total_debits || 0),
+              p_reconciliation_status: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+              p_reconciliation_error:
+                Array.isArray(validation?.errors) && validation.errors.length > 0
+                  ? validation.errors.join("; ")
+                  : "Statement validation failed; manual review required before import.",
+              p_parser_version: parseResult.parser_version,
+              p_raw_metadata: {},
+              p_transactions: [],
+            }
+          );
+
+          if (!blockedErr && blockedData) {
+            if (blockedData.duplicate) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: `Statement file '${file.name}' has already been imported.`,
+                  duplicate: true,
+                  statementId: blockedData.statement_id,
+                },
+                { status: 409 }
+              );
+            }
+            blockedHandledByRpc = true;
+            blockedStatementId = blockedData.statement_id || null;
+          } else if (blockedErr) {
+            if (isMissingRpcError(blockedErr) && !isProdRuntime) {
+              logger.warn("Atomic ingestion RPC unavailable in non-production runtime for blocked statement; using dev/test fallback", "StatementUpload", { userId });
+            } else {
+              logger.error("Atomic blocked statement recording failed", "StatementUpload", blockedErr, { userId });
+              const status = isMissingRpcError(blockedErr)
+                ? 503
+                : blockedErr.code === "42501"
+                  ? 403
+                  : blockedErr.code === "22023"
+                    ? 422
+                    : 500;
+              return apiError(
+                isMissingRpcError(blockedErr)
+                  ? "Atomic statement ingestion service is unavailable. Refusing partial writes."
+                  : blockedErr.message || "Failed to record blocked statement.",
+                isMissingRpcError(blockedErr) ? "SERVICE_UNAVAILABLE" : "DATABASE_ERROR",
+                status,
+                undefined,
+                req
+              );
+            }
+          }
         }
 
-        const errDetail =
-          Array.isArray(validation?.errors) && validation.errors.length > 0
-            ? validation.errors.join("; ")
-            : "Statement failed mathematical reconciliation or contains ambiguous rows.";
+        if (!blockedHandledByRpc) {
+          if (isProdRuntime) {
+            return apiError(
+              "Atomic statement ingestion service is unavailable in production.",
+              "SERVICE_UNAVAILABLE",
+              503,
+              undefined,
+              req
+            );
+          }
+          if (accountId) {
+            const { data: insertedBlocked } = await supabaseAdmin
+              .from("bank_statements")
+              .insert({
+                user_id: userId!,
+                account_id: accountId,
+                bank_name: parseResult.bank_name,
+                statement_source: "MANUAL_UPLOAD",
+                file_name: file.name,
+                file_hash: fileHash,
+                period_start: metadata.statement_period_start,
+                period_end: metadata.statement_period_end,
+                opening_balance: Number(metadata.opening_balance),
+                closing_balance: Number(metadata.closing_balance),
+                total_credits: Number(validation?.total_credits || 0),
+                total_debits: Number(validation?.total_debits || 0),
+                transaction_count: transactions.length,
+                reconciliation_status: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+                reconciliation_error:
+                  Array.isArray(validation?.errors) && validation.errors.length > 0
+                    ? validation.errors.join("; ")
+                    : "Statement validation failed; manual review required before import.",
+                parser_version: parseResult.parser_version,
+              })
+              .select("id")
+              .single();
+            blockedStatementId = (insertedBlocked as { id?: string } | null)?.id || null;
+          }
+        }
 
-        return NextResponse.json(
-          {
-            success: false,
-            code: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
-            error: `Statement blocked from automatic import (${reconciliationTier}): ${errDetail}`,
-            parsingSuccess: Boolean(pyData?.parsing_success ?? parseResult?.parsing_success ?? true),
-            validationPassed: false,
-            reconciliationStatus: reconciliationTier,
-            importEligible: false,
-            validation,
-            importedCount: 0,
-            totalExtracted: transactions.length,
-            bankName: parseResult.bank_name,
-            result: parseResult,
-          },
-          { status: 422 }
-        );
+        return buildBlockedStatementResponse({
+          reconciliationTier,
+          validation,
+          transactionsCount: transactions.length,
+          parseResult,
+          pyData,
+          statementId: blockedStatementId,
+        });
       }
 
       // 3. Resolve Target Account ID (verified owner account, or match existing, or prepare auto-create)
@@ -370,8 +479,6 @@ export const POST = createApiRoute({
       let importedCount = 0;
       let duplicateCount = 0;
       let handledAtomically = false;
-      const isProdRuntime =
-        process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
 
       const rpcPayloadRows = (transactions as StatementTxInput[]).map((t) => {
         const parsedAmount = validateMonetaryAmount(t.amount, {
@@ -430,7 +537,7 @@ export const POST = createApiRoute({
         });
 
         if (!atomicErr && atomicData) {
-          if (atomicData.duplicate) {
+          if (atomicData.duplicate === true) {
             return NextResponse.json(
               {
                 success: false,
@@ -441,6 +548,22 @@ export const POST = createApiRoute({
               { status: 409 }
             );
           }
+
+          if (atomicData.blocked === true || atomicData.success !== true) {
+            const effectiveTier = String(
+              atomicData.reconciliation_status ||
+                (reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY")
+            ).toUpperCase();
+            return buildBlockedStatementResponse({
+              reconciliationTier: effectiveTier,
+              validation,
+              transactionsCount: transactions.length,
+              parseResult,
+              pyData,
+              statementId: atomicData.statement_id || null,
+            });
+          }
+
           handledAtomically = true;
           targetAccountId = atomicData.account_id || targetAccountId;
           stmtRecord = (atomicData.statement as Record<string, unknown>) || null;
