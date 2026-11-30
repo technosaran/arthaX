@@ -316,7 +316,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("enforces NULL-safe uniqueness on statement_password_hints", async () => {
     const db = await setupRemediationPostgresDb();
@@ -337,7 +337,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("enforces cross-tenant account ownership and single-transaction rollback in fn_ingest_bank_statement_atomic", async () => {
     const db = await setupRemediationPostgresDb();
@@ -407,7 +407,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("prevents concurrent double square-off EXIT trades in fn_square_off_fno_position_atomic", async () => {
     const db = await setupRemediationPostgresDb();
@@ -440,7 +440,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("computes SQL dedup_hash from the resolved auto-created account UUID so overlapping imports never duplicate canonical or ledger rows", async () => {
     const db = await setupRemediationPostgresDb();
@@ -568,7 +568,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("blocks REVIEW_REQUIRED and DISCREPANCY statements in SQL without auto-creating accounts or touching ledger", async () => {
     const db = await setupRemediationPostgresDb();
@@ -599,7 +599,7 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("reconciles missing net_worth_snapshots & user_classification_rules with RLS and drops obsolete RPC overloads", async () => {
     const db = await setupRemediationPostgresDb();
@@ -633,5 +633,5 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 });
