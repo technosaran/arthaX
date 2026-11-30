@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { generateBankPasswordPermutations, BankingIdentityDetails } from "@/utils/bankPasswords";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -23,10 +24,20 @@ export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60 },
   handler: async ({ userId, req }) => {
-    const { data: hints, error } = await supabaseAdmin
+    const hintsBase = supabaseAdmin
       .from("statement_password_hints")
       .select("id, bank_name, hint_pattern, encrypted_secret, updated_at")
       .eq("user_id", userId!);
+    const { data: hints, error } = await (
+      typeof (hintsBase as { order?: unknown }).order === "function"
+        ? (hintsBase as unknown as {
+            order: (
+              col: string,
+              opts: { ascending: boolean }
+            ) => PromiseLike<{ data: Array<{ id?: string; bank_name?: string; hint_pattern?: string; encrypted_secret?: string | null; updated_at?: string }> | null; error: { message: string } | null }>;
+          }).order("updated_at", { ascending: false })
+        : hintsBase
+    );
 
     if (error) {
       logger.error("Failed to load user identity hints", "UserIdentityAPI", { error: error.message });
@@ -97,7 +108,7 @@ export const GET = createApiRoute({
  */
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   schema: IdentitySchema,
   handler: async ({ userId, body, req }) => {
     const { name, pan, dob, phone, accountNumber } = body;
@@ -146,30 +157,28 @@ export const POST = createApiRoute({
       };
 
       const encryptedIdentity = encryptSensitiveData(JSON.stringify(identityObj), "statement-passwords");
-      await supabaseAdmin.from("statement_password_hints").upsert(
-        {
-          user_id: userId!,
-          bank_name: "ALL",
-          hint_pattern: "BANKING_IDENTITY",
-          encrypted_secret: encryptedIdentity,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,bank_name,account_id" }
-      );
+      const idRes = await upsertStatementPasswordHint({
+        userId: userId!,
+        bankName: "ALL",
+        hintPattern: "BANKING_IDENTITY",
+        encryptedSecret: encryptedIdentity,
+      });
+      if (idRes.error) {
+        return apiError(idRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+      }
 
       // Store specific Account Number candidate for Indian Bank & Axis auto-decryption
       if (identityObj.accountNumber) {
         const encryptedAcc = encryptSensitiveData(identityObj.accountNumber, "statement-passwords");
-        await supabaseAdmin.from("statement_password_hints").upsert(
-          {
-            user_id: userId!,
-            bank_name: "INDIAN_BANK",
-            hint_pattern: "ACCOUNT_NUMBER",
-            encrypted_secret: encryptedAcc,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,bank_name,account_id" }
-        );
+        const accRes = await upsertStatementPasswordHint({
+          userId: userId!,
+          bankName: "INDIAN_BANK",
+          hintPattern: "ACCOUNT_NUMBER",
+          encryptedSecret: encryptedAcc,
+        });
+        if (accRes.error) {
+          return apiError(accRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+        }
       }
 
       // Auto-generate permutations for SBI, HDFC, ICICI, Axis, Kotak, Indian Bank, etc.
@@ -177,16 +186,15 @@ export const POST = createApiRoute({
       if (permutations.length > 0) {
         const primaryHint = permutations[0];
         const encryptedPrimary = encryptSensitiveData(primaryHint, "statement-passwords");
-        await supabaseAdmin.from("statement_password_hints").upsert(
-          {
-            user_id: userId!,
-            bank_name: "ALL",
-            hint_pattern: "AUTO_PERMUTATION",
-            encrypted_secret: encryptedPrimary,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,bank_name,account_id" }
-        );
+        const permRes = await upsertStatementPasswordHint({
+          userId: userId!,
+          bankName: "ALL",
+          hintPattern: "AUTO_PERMUTATION",
+          encryptedSecret: encryptedPrimary,
+        });
+        if (permRes.error) {
+          return apiError(permRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+        }
       }
     }
 
@@ -196,33 +204,14 @@ export const POST = createApiRoute({
         if (!pwd || typeof pwd !== "string" || !pwd.trim()) continue;
         const normBank = bank.trim().toUpperCase();
         const encrypted = encryptSensitiveData(pwd.trim(), "statement-passwords");
-        const { data: existing } = await supabaseAdmin
-          .from("statement_password_hints")
-          .select("id")
-          .eq("user_id", userId!)
-          .eq("bank_name", normBank)
-          .maybeSingle();
-
-        if (existing?.id) {
-          await supabaseAdmin
-            .from("statement_password_hints")
-            .update({
-              hint_pattern: "BANK_PASSWORD",
-              encrypted_secret: encrypted,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", existing.id)
-            .eq("user_id", userId!);
-        } else {
-          await supabaseAdmin
-            .from("statement_password_hints")
-            .insert({
-              user_id: userId!,
-              bank_name: normBank,
-              hint_pattern: "BANK_PASSWORD",
-              encrypted_secret: encrypted,
-              updated_at: new Date().toISOString(),
-            });
+        const saveRes = await upsertStatementPasswordHint({
+          userId: userId!,
+          bankName: normBank,
+          hintPattern: "BANK_PASSWORD",
+          encryptedSecret: encrypted,
+        });
+        if (saveRes.error) {
+          return apiError(saveRes.error.message, "DATABASE_ERROR", 500, undefined, req);
         }
       }
     }

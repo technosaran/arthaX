@@ -93,8 +93,9 @@ export const GET = createApiRoute({
       const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
 
       const now = new Date();
-      const isCurrentMonth = targetMonth === getCurrentMonthYear();
-      const currentDay = isCurrentMonth ? now.getDate() : lastDayNum;
+      const istToday = getLocalDateString(now, "Asia/Kolkata");
+      const isCurrentMonth = targetMonth === getCurrentMonthYear(now);
+      const currentDay = isCurrentMonth ? Number(istToday.slice(8, 10)) : lastDayNum;
 
       // Parallel fetch: Accounts, Monthly Expenses, Monthly Income, Budgets, and Investments
       const [

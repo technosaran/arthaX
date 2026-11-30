@@ -3,15 +3,31 @@ Financial Calculation Engine - Validators & Data Models
 Ensures strictly validated, sanitized, and typed inputs.
 """
 
-from datetime import datetime, date
+from datetime import datetime, date, timezone, timedelta
 from decimal import Decimal
 from typing import List, Optional, Union
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from .precision import (
     parse_monetary_decimal,
     DEFAULT_CURRENCY,
     SUPPORTED_CURRENCIES,
 )
+
+try:
+    IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
+except (ZoneInfoNotFoundError, Exception):
+    IST_TIMEZONE = timezone(timedelta(hours=5, minutes=30))
+
+
+def now_ist() -> datetime:
+    """Return current timezone-aware datetime in Asia/Kolkata (IST, UTC+05:30)."""
+    return datetime.now(IST_TIMEZONE)
+
+
+def today_ist() -> date:
+    """Return current calendar date in Asia/Kolkata (IST, UTC+05:30)."""
+    return now_ist().date()
 
 
 def validate_currency_code(code: Optional[str]) -> str:
@@ -54,7 +70,7 @@ class TransactionRecord(BaseModel):
     title: str = Field(..., max_length=255)
     amount: Decimal = Field(default=Decimal("0.00"))
     category: str = Field(default="Other")
-    transaction_date: str = Field(default_factory=lambda: date.today().isoformat())
+    transaction_date: str = Field(default_factory=lambda: today_ist().isoformat())
     account_id: Optional[str] = None
     currency: str = Field(default=DEFAULT_CURRENCY)
     transaction_type: str = Field(default="expense")  # expense, income, transfer_out, transfer_in, refund

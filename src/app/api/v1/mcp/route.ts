@@ -14,13 +14,64 @@ import { constantTimeCompare } from "@/utils/crypto";
 import { verifyPersonalMcpToken } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 
-const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
+const BASE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers":
     "Authorization, Content-Type, x-mcp-client, x-api-key, api-key, x-mcp-key, x-token, x-user-id, accept",
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
+
+function isAllowedMcpOrigin(origin: string): boolean {
+  const normalized = origin.trim().replace(/\/+$/, "").toLowerCase();
+  if (!normalized) return false;
+
+  const configured = (process.env.MCP_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, "").toLowerCase())
+    .filter(Boolean);
+  const envOrigins = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_ORIGIN,
+    "https://arthax.vercel.app",
+    ...configured,
+  ]
+    .filter((v): v is string => Boolean(v))
+    .map((v) => v.trim().replace(/\/+$/, "").toLowerCase());
+
+  if (envOrigins.includes(normalized)) return true;
+
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") {
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function getCorsHeaders(req?: NextRequest): Record<string, string> {
+  const origin = req?.headers.get("origin");
+  if (!origin) {
+    // Non-browser MCP desktop/CLI clients do not send an Origin header
+    return {
+      ...BASE_CORS_HEADERS,
+      "Access-Control-Allow-Origin": "*",
+    };
+  }
+  if (isAllowedMcpOrigin(origin)) {
+    return {
+      ...BASE_CORS_HEADERS,
+      "Access-Control-Allow-Origin": origin,
+      Vary: "Origin",
+    };
+  }
+  return {
+    ...BASE_CORS_HEADERS,
+    Vary: "Origin",
+  };
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -76,12 +127,10 @@ export async function resolveMcpUser(
     }
   }
 
+  // Dedicated MCP API keys only (decoupled from SHORTCUTS_API_KEY, INTERNAL_SERVICE_KEY, and ADMIN_API_KEY)
   const serviceKeys = [
     process.env.MCP_API_KEY,
     process.env.ARTHAX_MCP_KEY,
-    process.env.INTERNAL_SERVICE_KEY,
-    process.env.SHORTCUTS_API_KEY,
-    adminKey,
   ]
     .map((k) => k?.trim())
     .filter((k): k is string => Boolean(k && k.length > 0));
@@ -120,10 +169,10 @@ export async function resolveMcpUser(
   };
 }
 
-export async function OPTIONS() {
+export async function OPTIONS(req?: NextRequest) {
   return new NextResponse(null, {
     status: 204,
-    headers: CORS_HEADERS,
+    headers: getCorsHeaders(req),
   });
 }
 
@@ -152,12 +201,13 @@ export async function GET(req?: NextRequest) {
       description: "Remote HTTP MCP server for arthaX sovereign wealth and portfolio intelligence",
     },
     {
-      headers: CORS_HEADERS,
+      headers: getCorsHeaders(req),
     }
   );
 }
 
 export async function POST(req: NextRequest) {
+  const corsHeaders = getCorsHeaders(req);
   const clientIp =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     req.headers.get("x-real-ip") ||
@@ -170,7 +220,7 @@ export async function POST(req: NextRequest) {
         id: null,
         error: { code: -32005, message: "Rate limit exceeded. Please wait before retrying." },
       },
-      { status: 429, headers: CORS_HEADERS }
+      { status: 429, headers: corsHeaders }
     );
   }
 
@@ -190,7 +240,7 @@ export async function POST(req: NextRequest) {
       },
       {
         status: 401,
-        headers: CORS_HEADERS,
+        headers: corsHeaders,
       }
     );
   }
@@ -211,7 +261,7 @@ export async function POST(req: NextRequest) {
       },
       {
         status: 400,
-        headers: CORS_HEADERS,
+        headers: corsHeaders,
       }
     );
   }
@@ -230,7 +280,7 @@ export async function POST(req: NextRequest) {
           message: "Invalid Request: Expected JSON-RPC object or non-empty array",
         },
       },
-      { status: 400, headers: CORS_HEADERS }
+      { status: 400, headers: corsHeaders }
     );
   }
 
@@ -334,15 +384,15 @@ export async function POST(req: NextRequest) {
   try {
     if (isBatch) {
       const responses = await Promise.all((body as unknown[]).map(executeCall));
-      return NextResponse.json(responses.filter(Boolean), { headers: CORS_HEADERS });
+      return NextResponse.json(responses.filter(Boolean), { headers: corsHeaders });
     }
 
     const response = await executeCall(body);
     if (!response) {
-      return new NextResponse(null, { status: 204, headers: CORS_HEADERS });
+      return new NextResponse(null, { status: 204, headers: corsHeaders });
     }
 
-    return NextResponse.json(response, { headers: CORS_HEADERS });
+    return NextResponse.json(response, { headers: corsHeaders });
   } finally {
     for (const entry of pendingResponses.values()) {
       clearTimeout(entry.timer);

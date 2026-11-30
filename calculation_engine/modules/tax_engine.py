@@ -19,7 +19,7 @@ from ..core.precision import (
     quantize_currency,
     safe_percentage,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, IST_TIMEZONE, now_ist
 from ..core.base_calculator import BaseCalculator
 
 
@@ -37,6 +37,24 @@ OLD_REGIME_STANDARD = {
 }
 
 BUDGET_2025_NEW_REGIME = {
+    "standard_deduction": Decimal("75000.00"),
+    "rebate_87a_max_income": Decimal("1200000.00"),
+    "rebate_87a_max_amount": Decimal("60000.00"),
+    "marginal_relief_87a": True,
+    "slabs": [
+        (Decimal("400000.00"), Decimal("0.00")),
+        (Decimal("800000.00"), Decimal("0.05")),
+        (Decimal("1200000.00"), Decimal("0.10")),
+        (Decimal("1600000.00"), Decimal("0.15")),
+        (Decimal("2000000.00"), Decimal("0.20")),
+        (Decimal("2400000.00"), Decimal("0.25")),
+        (None, Decimal("0.30")),
+    ],
+}
+
+# Explicit rule table for Tax Year 2026-27 (AY 2027-28) under Income-tax Act, 2025
+# & Union Budget 2026 (Sec 202 new regime slabs; decoupled from BUDGET_2025_NEW_REGIME).
+BUDGET_2026_NEW_REGIME = {
     "standard_deduction": Decimal("75000.00"),
     "rebate_87a_max_income": Decimal("1200000.00"),
     "rebate_87a_max_amount": Decimal("60000.00"),
@@ -173,7 +191,7 @@ TAX_RULES_BY_AY: Dict[str, Dict[str, Any]] = {
         "version": "Income-tax Act, 2025 & Union Budget 2026",
         "statute_reference": "Income-tax Act, 2025 (effective 1 Apr 2026)",
         "effective_date": "2026-04-01",
-        "new_regime": BUDGET_2025_NEW_REGIME,
+        "new_regime": BUDGET_2026_NEW_REGIME,
     },
 }
 
@@ -184,8 +202,13 @@ _AY_PREFIX = re.compile(r"^(AY|FY)\s*", flags=re.IGNORECASE)
 
 
 def get_current_indian_ay(now: Optional[datetime] = None) -> str:
-    """Returns current Indian Assessment Year under April-March fiscal cycle."""
-    ref = now or datetime.now()
+    """Returns current Indian Assessment Year under April-March fiscal cycle (Asia/Kolkata)."""
+    if now is None:
+        ref = now_ist()
+    elif now.tzinfo is not None:
+        ref = now.astimezone(IST_TIMEZONE)
+    else:
+        ref = now
     fy_start = ref.year if ref.month >= 4 else ref.year - 1
     ay_start = fy_start + 1
     return f"{ay_start}-{ay_start + 1}"
@@ -786,7 +809,7 @@ class TaxEngine(BaseCalculator):
         filter_by_fy = bool(inputs.get("filter_by_fy", False))
         fy_start = rules["fy_start"]
         fy_end = rules["fy_end"]
-        now = datetime.now()
+        now = now_ist()
 
         # 1. Determine realized trades (either directly supplied or matched via FIFO)
         realized_trades = inputs.get("realized_trades", [])

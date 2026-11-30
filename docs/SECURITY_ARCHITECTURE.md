@@ -53,10 +53,10 @@ Every layer—from browser state and CDN headers to API gateways, database engin
 - **Algorithm**: Authenticated Encryption with Associated Data (AEAD) using **AES-256-GCM**.
 - **Nonce/IV**: A cryptographically random 12-byte IV is generated per encryption operation via `crypto.randomBytes(12)`. IVs are never reused.
 - **Authentication Tag**: A 16-byte GCM authentication tag verifies ciphertext integrity and authenticity prior to decryption.
-- **Key Derivation**: Keys are derived from `ENCRYPTION_MASTER_KEY` using SHA-256 (`crypto.createHash('sha256').update(masterKey).digest()`).
-- **Zero-Downtime Fallback Strategy**:
-  - Primary decryption attempts key derivation from `ENCRYPTION_MASTER_KEY`.
-  - If decryption fails (e.g. legacy credentials encrypted prior to master key configuration), it safely attempts secondary fallback decryption using `SUPABASE_SERVICE_ROLE_KEY`.
+- **Key Derivation**: Keys are derived from `ENCRYPTION_MASTER_KEY` using **HKDF-SHA256** (`crypto.hkdfSync("sha256", masterKey, "arthax-credential-salt", "arthax-key-derivation:" + context, 32)`) for cryptographic domain separation across contexts (`broker-credentials`, `gmail-tokens`, `statement-passwords`, `binance-credentials`).
+- **Zero-Downtime Key Rotation & Isolation**:
+  - Primary decryption uses `ENCRYPTION_MASTER_KEY`.
+  - During key rotation, `ENCRYPTION_MASTER_KEY_PREVIOUS` (and optional `ENCRYPTION_LEGACY_KEY` for one-off legacy migration campaigns) are checked without coupling to database administration credentials (`SUPABASE_SERVICE_ROLE_KEY` is strictly disallowed in production).
   - If all keys fail or ciphertext is tampered with, it throws an explicit error rather than silently returning corrupted or plaintext data.
 
 ### 4.2 Credentials at Rest

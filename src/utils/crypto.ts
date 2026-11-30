@@ -188,22 +188,33 @@ export function decryptSensitiveData(
         } catch {}
       }
 
-      // 2. Safe Legacy Migration Fallback:
-      // Historical records created prior to dedicated master key rollout were derived from SUPABASE_SERVICE_ROLE_KEY.
-      const legacyServiceSecret = process.env.SUPABASE_SERVICE_ROLE_KEY;
-      if (legacyServiceSecret && legacyServiceSecret.trim()) {
+      // 2. Explicit Legacy Migration Key Fallback (separate from DB admin keys)
+      const legacyMigrationSecret = process.env.ENCRYPTION_LEGACY_KEY;
+      if (legacyMigrationSecret && legacyMigrationSecret.trim()) {
         try {
-          const legacyKey = getDerivedKey("arthax-credential-salt", context, legacyServiceSecret.trim());
-          const legacyDecipher = crypto.createDecipheriv("aes-256-gcm", legacyKey, iv, { authTagLength: AUTH_TAG_LENGTH });
-          legacyDecipher.setAuthTag(authTag);
-          let decrypted = legacyDecipher.update(encryptedHex, "hex", "utf8");
-          decrypted += legacyDecipher.final("utf8");
+          const legacyMigKey = getDerivedKey("arthax-credential-salt", context, legacyMigrationSecret.trim());
+          const legacyMigDecipher = crypto.createDecipheriv("aes-256-gcm", legacyMigKey, iv, { authTagLength: AUTH_TAG_LENGTH });
+          legacyMigDecipher.setAuthTag(authTag);
+          let decrypted = legacyMigDecipher.update(encryptedHex, "hex", "utf8");
+          decrypted += legacyMigDecipher.final("utf8");
           return decrypted;
         } catch {}
       }
 
-      // 3. Dev testing key fallback
+      // 3. Development/Test-only legacy fallback (never allowed in production)
       if (!isProd) {
+        const legacyServiceSecret = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        if (legacyServiceSecret && legacyServiceSecret.trim()) {
+          try {
+            const legacyKey = getDerivedKey("arthax-credential-salt", context, legacyServiceSecret.trim());
+            const legacyDecipher = crypto.createDecipheriv("aes-256-gcm", legacyKey, iv, { authTagLength: AUTH_TAG_LENGTH });
+            legacyDecipher.setAuthTag(authTag);
+            let decrypted = legacyDecipher.update(encryptedHex, "hex", "utf8");
+            decrypted += legacyDecipher.final("utf8");
+            return decrypted;
+          } catch {}
+        }
+
         try {
           const devKey = getDerivedKey("arthax-credential-salt", context, "test-master-encryption-key-32-chars-long!");
           const devDecipher = crypto.createDecipheriv("aes-256-gcm", devKey, iv, { authTagLength: AUTH_TAG_LENGTH });

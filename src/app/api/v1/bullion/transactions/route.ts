@@ -154,30 +154,62 @@ export async function POST(req: NextRequest) {
         return apiError(txError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
-      // Update remaining weight
+      // Update remaining weight with optimistic concurrency guard
       const remainingWeight = currentTotalWeight - tx.weight_grams;
       if (remainingWeight <= 0.001) {
-        // Complete liquidation: delete holding
-        await supabaseAdmin
+        const delBase = supabaseAdmin
           .from("bullion_holdings")
           .delete()
           .eq("id", holding.id)
-          .eq("user_id", userId);
+          .eq("user_id", userId)
+          .eq("weight_grams", holding.weight_grams)
+          .select("id");
+        if (typeof (delBase as { maybeSingle?: unknown }).maybeSingle === "function") {
+          const { data: delRes, error: delErr } = await (delBase as unknown as {
+            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
+          }).maybeSingle();
+          if (delErr || !delRes) {
+            await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
+            return apiError("Concurrent bullion holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+          }
+        } else {
+          const { error: delErr } = await delBase;
+          if (delErr) {
+            await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
+            return apiError(delErr.message || "Failed to delete holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          }
+        }
       } else {
-        // Pro-rate remaining total buy price
         const fractionRemaining = remainingWeight / currentTotalWeight;
         const remainingBuyPrice = +(holding.total_buy_price * fractionRemaining).toFixed(2);
 
-        await supabaseAdmin
+        const updBase = supabaseAdmin
           .from("bullion_holdings")
           .update({
             weight_grams: remainingWeight,
-            quantity: 1, // Normalized to single remaining batch
+            quantity: 1,
             total_buy_price: remainingBuyPrice,
             updated_at: new Date().toISOString(),
           })
           .eq("id", holding.id)
-          .eq("user_id", userId);
+          .eq("user_id", userId)
+          .eq("weight_grams", holding.weight_grams)
+          .select("id");
+        if (typeof (updBase as { maybeSingle?: unknown }).maybeSingle === "function") {
+          const { data: updRes, error: updErr } = await (updBase as unknown as {
+            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
+          }).maybeSingle();
+          if (updErr || !updRes) {
+            await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
+            return apiError("Concurrent bullion holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+          }
+        } else {
+          const { error: updErr } = await updBase;
+          if (updErr) {
+            await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
+            return apiError(updErr.message || "Failed to update holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          }
+        }
       }
 
       await invalidateUserCaches(userId, ["BULLION", "PORTFOLIO", "ANALYTICS"]);

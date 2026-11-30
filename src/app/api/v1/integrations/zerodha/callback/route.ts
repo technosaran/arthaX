@@ -2,10 +2,24 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { exchangeRequestToken } from "@/utils/zerodha";
-import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
-import { getTrustedOrigin } from "@/utils/oauthSecurity";
+import { encryptSensitiveData, decryptSensitiveData, constantTimeCompare } from "@/utils/crypto";
+import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
+
+const ZERODHA_OAUTH_COOKIE = "ax_zerodha_oauth_state";
+
+function redirectWithClearedZerodhaCookie(target: URL): NextResponse {
+  const res = NextResponse.redirect(target);
+  res.cookies.set(ZERODHA_OAUTH_COOKIE, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/api/v1/integrations/zerodha",
+    maxAge: 0,
+  });
+  return res;
+}
 
 export async function GET(req: NextRequest) {
   const url = new URL(req.url);
@@ -40,10 +54,64 @@ export async function GET(req: NextRequest) {
 
     if (!user || !userId) {
       // Never leak request_token in URL query parameters to avoid server access log & browser history exposure
-      return NextResponse.redirect(
+      return redirectWithClearedZerodhaCookie(
         new URL(
           `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
             "Session expired during Kite authentication. Please log in to ArthaX and reconnect."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
+    // CSRF binding check: require a valid signed OAuth state token bound to this authenticated user
+    const queryState = url.searchParams.get("state")?.trim() || null;
+    const cookieState = req.cookies.get(ZERODHA_OAUTH_COOKIE)?.value?.trim() || null;
+    const candidateState = queryState || cookieState;
+
+    if (!candidateState) {
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Missing Zerodha OAuth state validation. Please initiate login again from ArthaX Settings."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
+    if (queryState && cookieState && !constantTimeCompare(queryState, cookieState)) {
+      logger.warn("[Zerodha Callback] OAuth state query/cookie mismatch detected", "ZerodhaCallback");
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "OAuth state mismatch detected. Please reconnect Zerodha from ArthaX Settings."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
+    let statePayload: ReturnType<typeof verifySignedOAuthState>;
+    try {
+      statePayload = verifySignedOAuthState(candidateState);
+    } catch {
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Invalid or expired Zerodha OAuth state. Please reconnect from ArthaX Settings."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
+    if (statePayload.userId !== userId) {
+      logger.warn("[Zerodha Callback] OAuth state userId mismatch detected", "ZerodhaCallback");
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Zerodha OAuth state belongs to a different session. Please reconnect."
           )}`,
           baseUrl
         )
@@ -98,13 +166,13 @@ export async function GET(req: NextRequest) {
       })
       .eq("user_id", userId);
 
-    return NextResponse.redirect(
+    return redirectWithClearedZerodhaCookie(
       new URL("/?tab=settings&section=integrations&zerodha_connected=true", baseUrl)
     );
   } catch (err: unknown) {
     logger.error("[Zerodha Callback] Unhandled error:", "ZerodhaCallback", err);
     const msg = err instanceof Error ? err.message : "Unexpected error occurred during Zerodha callback";
-    return NextResponse.redirect(
+    return redirectWithClearedZerodhaCookie(
       new URL(
         `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(msg)}`,
         baseUrl

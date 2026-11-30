@@ -29,7 +29,7 @@ export async function POST(req: NextRequest) {
   }
 
   // Rate limit: 5 auto-login attempts per 10 minutes to protect against account lockout
-  const rl = await rateLimit(`zerodha_autologin:${userId}`, 5, 600);
+  const rl = await rateLimit(`zerodha_autologin:${userId}`, 5, 600, { failClosed: true });
   if (!rl.success) {
     return apiError(
       "Too many login attempts. Please wait 10 minutes to protect your Zerodha account.",

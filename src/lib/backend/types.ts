@@ -8,6 +8,8 @@ export interface RateLimitOptions {
   limit?: number;
   windowSeconds?: number;
   keyPrefix?: string;
+  /** When true, rejects requests in production if distributed Redis coordination is unavailable. */
+  failClosed?: boolean;
 }
 
 export interface ApiContext<TBody = unknown, TParams = Record<string, string>> {

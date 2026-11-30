@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { getLocalDateString } from "@/utils/monthUtils";
 
 export interface TaxSlab {
   /** Upper limit in INR for this slab, or null for the top open-ended bracket. */
@@ -139,6 +140,24 @@ const BUDGET_2025_NEW_REGIME: TaxRegimeRules = {
   ],
 };
 
+// Explicit rule table for Tax Year 2026-27 (AY 2027-28) under Income-tax Act, 2025
+// & Union Budget 2026 (Sec 202 new regime slabs; decoupled from BUDGET_2025_NEW_REGIME).
+const BUDGET_2026_NEW_REGIME: TaxRegimeRules = {
+  standardDeduction: 75000,
+  rebate87aMaxIncome: 1200000,
+  rebate87aMaxAmount: 60000,
+  marginalRelief87a: true,
+  slabs: [
+    { upTo: 400000, rate: 0 },
+    { upTo: 800000, rate: 0.05 },
+    { upTo: 1200000, rate: 0.1 },
+    { upTo: 1600000, rate: 0.15 },
+    { upTo: 2000000, rate: 0.2 },
+    { upTo: 2400000, rate: 0.25 },
+    { upTo: null, rate: 0.3 },
+  ],
+};
+
 const CRYPTO_VDA_DEFAULT: TaxRuleSet["cryptoVda"] = {
   flatRate: 0.3,
   cessRate: 0.04,
@@ -245,7 +264,7 @@ export const STATUTORY_TAX_PRESETS: Record<string, TaxYearPreset> = {
     effectiveFrom: "2026-04-01",
     rules: {
       ...POST_BUDGET_2024_CAP_GAINS,
-      newRegime: BUDGET_2025_NEW_REGIME,
+      newRegime: BUDGET_2026_NEW_REGIME,
       oldRegime: OLD_REGIME_STANDARD,
     },
   },
@@ -272,7 +291,10 @@ export function normalizeAssessmentYear(raw?: string | null): string {
  * Returns the current Indian Assessment Year based on the April-March fiscal calendar.
  */
 export function getCurrentIndianAssessmentYear(now: Date = new Date()): string {
-  const fyStart = now.getMonth() + 1 >= 4 ? now.getFullYear() : now.getFullYear() - 1;
+  const istDateStr = getLocalDateString(now, "Asia/Kolkata");
+  const year = Number(istDateStr.slice(0, 4));
+  const month = Number(istDateStr.slice(5, 7));
+  const fyStart = month >= 4 ? year : year - 1;
   const ayStart = fyStart + 1;
   return `${ayStart}-${ayStart + 1}`;
 }

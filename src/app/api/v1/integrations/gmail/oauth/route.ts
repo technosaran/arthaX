@@ -21,7 +21,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(`${baseOrigin}/login?next=/?tab=settings`);
   }
 
-  const rl = await rateLimit(`gmail_oauth:${auth.userId}`, 20, 60);
+  const rl = await rateLimit(`gmail_oauth:${auth.userId}`, 20, 60, { failClosed: true });
   if (!rl.success) {
     return NextResponse.redirect(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Too many OAuth attempts. Please wait a minute and retry.")}`

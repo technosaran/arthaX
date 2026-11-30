@@ -12,18 +12,39 @@ const WipeRequestSchema = z.object({
   }),
 });
 
+const VERIFICATION_TABLES = [
+  "bank_statements",
+  "canonical_transactions",
+  "expenses",
+  "income",
+  "transfers",
+  "gmail_integrations",
+  "zerodha_integrations",
+  "binance_integrations",
+  "statement_password_hints",
+  "automation_jobs",
+  "net_worth_snapshots",
+  "user_classification_rules",
+] as const;
+
 async function handleWipe(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json({ success: false, error: authError || "Unauthorized" }, { status: 401 });
   }
 
-  // Rate limiting to prevent abuse or denial-of-service wipes
-  const rl = await rateLimit(`workspace_wipe:${userId}`, 5, 3600);
+  // Fail-closed distributed rate limiting to prevent abuse or non-distributed bypass
+  const rl = await rateLimit(`workspace_wipe:${userId}`, 5, 3600, { failClosed: true });
   if (!rl.success) {
+    const isUnavailable = rl.backend === "fail_closed";
     return NextResponse.json(
-      { success: false, error: "Too many reset attempts. Please try again later." },
-      { status: 429 }
+      {
+        success: false,
+        error: isUnavailable
+          ? "Distributed rate limiter unavailable. Refusing destructive workspace wipe."
+          : "Too many reset attempts. Please try again later.",
+      },
+      { status: isUnavailable ? 503 : 429 }
     );
   }
 
@@ -44,112 +65,71 @@ async function handleWipe(req: NextRequest) {
       );
     }
 
-    // 1. Attempt atomic stored procedure execution in PostgreSQL
-    let rpcSuccess = false;
-    let rpcData: Record<string, unknown> | null = null;
+    // 1. Authoritative single-transaction PostgreSQL wipe (no silent partial JS fallback)
+    const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc("fn_wipe_user_data", {
+      p_user_id: userId,
+    });
 
-    try {
-      const { data, error } = await supabaseAdmin.rpc("fn_wipe_user_data", {
-        p_user_id: userId,
-      });
-
-      if (!error && data?.success) {
-        rpcSuccess = true;
-        rpcData = data;
-      } else if (error) {
-        console.warn("[Master Wipe] RPC execution warning:", error.message);
-      }
-    } catch (rpcErr) {
-      console.warn("[Master Wipe] RPC execution exception:", rpcErr);
+    if (rpcError) {
+      logger.error("Authoritative fn_wipe_user_data RPC failed", "WorkspaceWipe", rpcError, { userId });
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Workspace wipe failed atomically: ${rpcError.message}`,
+        },
+        { status: 500 }
+      );
     }
 
-    // 2. Cascade-safe parallel fallback if RPC is unavailable
-    if (!rpcSuccess) {
-      // 2a. Transfers & Canonical Bank Transactions first (FK order before accounts)
-      await Promise.all([
-        supabaseAdmin.from("transfers").delete().eq("user_id", userId),
-        supabaseAdmin.from("canonical_transactions").delete().eq("user_id", userId),
-        supabaseAdmin.from("bank_statements").delete().eq("user_id", userId),
-      ]);
-
-      // 2b. Independent financial, family, investment, integration & settings leaf tables in parallel
-      const leafTables = [
-        "recurring_rules",
-        "expenses",
-        "income",
-        "budgets",
-        "family_responsibilities",
-        "family_goals",
-        "family_emergency_vault",
-        "family_members",
-        "bond_transactions",
-        "bond_holdings",
-        "bullion_transactions",
-        "bullion_holdings",
-        "crypto_trades",
-        "crypto_holdings",
-        "zerodha_integrations",
-        "binance_integrations",
-        "mutual_fund_transactions",
-        "mutual_fund_holdings",
-        "fno_trades",
-        "fno_positions",
-        "stock_transactions",
-        "stock_holdings",
-        "financial_audit_logs",
-      ] as const;
-
-      await Promise.all([
-        ...leafTables.map((table) => supabaseAdmin.from(table).delete().eq("user_id", userId)),
-        supabaseAdmin
-          .from("user_settings")
-          .update({
-            telegram_chat_id: null,
-            telegram_username: null,
-            telegram_link_token: null,
-            telegram_linked_at: null,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", userId),
-      ]);
-
-      // 2g. Accounts: preserve/seed Cash in Hand with 0.00 balance
-      const { data: accounts } = await supabaseAdmin
-        .from("accounts")
-        .select("id, name, last_four")
-        .eq("user_id", userId);
-
-      const cashAccount = accounts?.find(
-        (a) =>
-          a.id === "00000000-0000-0000-0000-000000000001" ||
-          a.last_four === "CASH" ||
-          a.name.toLowerCase() === "cash in hand"
+    const wipeOk = Boolean(rpcData && (rpcData.success === true || rpcData.status === "success"));
+    if (!wipeOk) {
+      logger.error("fn_wipe_user_data returned unsuccessful payload", "WorkspaceWipe", undefined, {
+        userId,
+        rpcData,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Workspace wipe RPC did not confirm completion.",
+        },
+        { status: 500 }
       );
+    }
 
-      const toDelete = accounts?.filter((a) => a.id !== cashAccount?.id) || [];
-      if (toDelete.length > 0) {
-        await supabaseAdmin
-          .from("accounts")
-          .delete()
-          .in("id", toDelete.map((a) => a.id))
+    // 2. Post-wipe verification query across critical user tables
+    const verificationResults = await Promise.all(
+      VERIFICATION_TABLES.map(async (table) => {
+        const { count, error } = await supabaseAdmin
+          .from(table)
+          .select("id", { count: "exact", head: true })
           .eq("user_id", userId);
-      }
+        return { table, count: count ?? 0, error };
+      })
+    );
 
-      if (cashAccount) {
-        await supabaseAdmin
-          .from("accounts")
-          .update({ balance: 0.0, updated_at: new Date().toISOString() })
-          .eq("id", cashAccount.id)
-          .eq("user_id", userId);
-      } else {
-        await supabaseAdmin.from("accounts").insert({
-          user_id: userId,
-          name: "Cash in Hand",
-          type: "Liquid Cash",
-          balance: 0.0,
-          last_four: "CASH",
-        });
-      }
+    const remainingData = verificationResults
+      .filter((r) => !r.error && r.count > 0)
+      .map((r) => ({ table: r.table, remainingRows: r.count }));
+
+    const verificationErrors = verificationResults
+      .filter((r) => Boolean(r.error))
+      .map((r) => ({ table: r.table, error: r.error!.message }));
+
+    if (remainingData.length > 0 || verificationErrors.length > 0) {
+      logger.error("Post-wipe verification detected leftover rows or query failures", "WorkspaceWipe", undefined, {
+        userId,
+        remainingData,
+        verificationErrors,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Workspace wipe verification failed: residual records or verification errors detected.",
+          remainingData,
+          verificationErrors,
+        },
+        { status: 500 }
+      );
     }
 
     // 3. Purge all distributed Redis cache tiers for this user
@@ -174,23 +154,23 @@ async function handleWipe(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.TELEGRAM),
         getUserCacheKey(userId, "crypto"),
         getUserCacheKey(userId, "fno"),
-        "arthax:cache:accounts",
-        "arthax:cache:ledger",
-        "arthax:cache:portfolio",
       ]);
     } catch (cacheErr) {
-      console.warn("[Master Wipe] Cache purge non-blocking error:", cacheErr);
+      logger.warn("[Master Wipe] Cache purge non-blocking error", "WorkspaceWipe", {
+        error: String(cacheErr),
+      });
     }
 
     return NextResponse.json({
       success: true,
       message: "Workspace and entire data successfully wiped. Default liquid account reset to zero.",
       timestamp: new Date().toISOString(),
-      details: rpcData || { wiped: true },
+      details: rpcData,
+      verifiedEmptyTables: VERIFICATION_TABLES.length,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to wipe workspace data";
-    console.error("[Master Wipe] Error:", err);
+    logger.error("[Master Wipe] Error", "WorkspaceWipe", err);
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }
 }

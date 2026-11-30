@@ -3,6 +3,7 @@ import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { calculateZerodhaCharges } from "@/utils/fnoCalculations";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -98,6 +99,13 @@ export const POST = createApiRoute({
     const cleanSymbol = data.symbol.trim().toUpperCase();
     const totalQuantity = +(data.lots * data.lot_size).toFixed(2);
 
+    if (data.account_id) {
+      const own = await verifyUserAccountOwnership(userId!, data.account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
+
     if (data.instrument_type !== "FUT" && (!data.strike_price || data.strike_price <= 0)) {
       return apiError("Option contracts (CE/PE) require a valid strike price", "BAD_REQUEST", 400, undefined, req);
     }
@@ -141,8 +149,8 @@ export const POST = createApiRoute({
       return apiError(posError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
-    // 3. Log initial entry in fno_trades
-    await supabaseAdmin.from("fno_trades").insert({
+    // 3. Log initial entry in fno_trades (roll back position if trade insert fails)
+    const { error: tradeErr } = await supabaseAdmin.from("fno_trades").insert({
       user_id: userId!,
       position_id: newPosition.id,
       symbol: cleanSymbol,
@@ -160,6 +168,10 @@ export const POST = createApiRoute({
       pnl: 0,
       notes: data.notes || `Initial ${data.side} entry via Zerodha Kite`,
     });
+    if (tradeErr) {
+      await supabaseAdmin.from("fno_positions").delete().eq("id", newPosition.id).eq("user_id", userId!);
+      return apiError(tradeErr.message || "Failed to log F&O entry trade.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS"]);
 
@@ -229,45 +241,86 @@ export const PUT = createApiRoute({
 
       const netPnL = +(rawPnL - exitCharges.totalCharges).toFixed(2);
 
-      // Update position to CLOSED
-      const { data: updatedPos, error: updateErr } = await supabaseAdmin
-        .from("fno_positions")
-        .update({
-          status: "CLOSED",
-          exit_price,
-          exit_date: new Date().toISOString(),
-          ltp: exit_price,
-          notes: notes || pos.notes,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id)
-        .eq("user_id", userId!)
-        .select()
-        .single();
+      // Atomic row-locked square-off via RPC (prevents concurrent double EXIT trade insertion)
+      let updatedPos: Record<string, unknown> | null = null;
+      let usedAtomicRpc = false;
 
-      if (updateErr) {
-        return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      if (typeof supabaseAdmin.rpc === "function") {
+        const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_square_off_fno_position_atomic", {
+          p_position_id: id,
+          p_user_id: userId!,
+          p_exit_price: exit_price,
+          p_exit_side: exitSide,
+          p_brokerage: exitCharges.brokerage,
+          p_exchange_charges: exitCharges.exchangeCharges,
+          p_gst: exitCharges.gst,
+          p_stt: exitCharges.stt,
+          p_net_pnl: netPnL,
+          p_notes: notes || null,
+        });
+        const rpcErrCode = (rpcErr as { code?: string; message?: string } | null)?.code;
+        const rpcErrMsg = ((rpcErr as { message?: string } | null)?.message || "").toLowerCase();
+        const isMissing = rpcErrCode === "PGRST202" || rpcErrCode === "42883" || rpcErrMsg.includes("does not exist");
+        if (!rpcErr && rpcRes) {
+          usedAtomicRpc = true;
+          if (!rpcRes.success) {
+            const status = rpcRes.code === "NOT_FOUND" ? 404 : 400;
+            return apiError(rpcRes.error || "Position cannot be squared off", rpcRes.code || "BAD_REQUEST", status, undefined, req);
+          }
+          updatedPos = rpcRes.position as Record<string, unknown>;
+        } else if (rpcErr && !isMissing) {
+          return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
       }
 
-      // Record EXIT trade log
-      await supabaseAdmin.from("fno_trades").insert({
-        user_id: userId!,
-        position_id: pos.id,
-        symbol: pos.symbol,
-        instrument_type: pos.instrument_type,
-        strike_price: pos.strike_price,
-        expiry_date: pos.expiry_date,
-        side: exitSide,
-        action: "EXIT",
-        quantity: pos.quantity,
-        price: exit_price,
-        brokerage: exitCharges.brokerage,
-        exchange_charges: exitCharges.exchangeCharges,
-        gst: exitCharges.gst,
-        stt: exitCharges.stt,
-        pnl: netPnL,
-        notes: notes || `Square-off exit on Zerodha Kite at ₹${exit_price}`,
-      });
+      if (!usedAtomicRpc) {
+        // Optimistic lock fallback: only update if status is still OPEN
+        const { data: fallbackUpdated, error: updateErr } = await supabaseAdmin
+          .from("fno_positions")
+          .update({
+            status: "CLOSED",
+            exit_price,
+            exit_date: new Date().toISOString(),
+            ltp: exit_price,
+            notes: notes || pos.notes,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", id)
+          .eq("user_id", userId!)
+          .eq("status", "OPEN")
+          .select()
+          .maybeSingle();
+
+        if (updateErr) {
+          return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+        if (!fallbackUpdated) {
+          return apiError("Position is already squared off and closed", "BAD_REQUEST", 400, undefined, req);
+        }
+        updatedPos = fallbackUpdated;
+
+        const { error: exitTradeErr } = await supabaseAdmin.from("fno_trades").insert({
+          user_id: userId!,
+          position_id: pos.id,
+          symbol: pos.symbol,
+          instrument_type: pos.instrument_type,
+          strike_price: pos.strike_price,
+          expiry_date: pos.expiry_date,
+          side: exitSide,
+          action: "EXIT",
+          quantity: pos.quantity,
+          price: exit_price,
+          brokerage: exitCharges.brokerage,
+          exchange_charges: exitCharges.exchangeCharges,
+          gst: exitCharges.gst,
+          stt: exitCharges.stt,
+          pnl: netPnL,
+          notes: notes || `Square-off exit on Zerodha Kite at ₹${exit_price}`,
+        });
+        if (exitTradeErr) {
+          return apiError(exitTradeErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+      }
 
       await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS"]);
 

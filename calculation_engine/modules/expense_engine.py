@@ -15,7 +15,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, today_ist
 from ..core.base_calculator import BaseCalculator
 
 
@@ -132,7 +132,7 @@ class ExpenseEngine(BaseCalculator):
             amt = abs(amt_raw)
             d_val = tx.get("transaction_date") or tx.get("expense_date")
             parsed_d = parse_iso_date(d_val)
-            date_str = parsed_d.isoformat() if parsed_d else date.today().isoformat()
+            date_str = parsed_d.isoformat() if parsed_d else today_ist().isoformat()
 
             if parsed_d:
                 if earliest_date is None or parsed_d < earliest_date:
@@ -243,7 +243,7 @@ class ExpenseEngine(BaseCalculator):
                     next_month_start = date(y_num, m_num + 1, 1)
                 last_day_of_month = (next_month_start - timedelta(days=1)).day
                 
-                today = date.today()
+                today = today_ist()
                 is_current = (today.year == y_num and today.month == m_num)
                 days_elapsed = today.day if is_current else last_day_of_month
 

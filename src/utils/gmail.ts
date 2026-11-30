@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { encryptSensitiveData, decryptSensitiveData, createServiceDelegationToken } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
@@ -374,33 +375,14 @@ export async function syncUserGmailStatements(
       if (options.storePasswords !== false) {
         try {
           const encSecret = encryptSensitiveData(cleanPwd, "statement-passwords");
-          const { data: existing } = await supabaseAdmin
-            .from("statement_password_hints")
-            .select("id")
-            .eq("user_id", userId)
-            .eq("bank_name", normBank)
-            .maybeSingle();
-
-          if (existing?.id) {
-            await supabaseAdmin
-              .from("statement_password_hints")
-              .update({
-                hint_pattern: "BANK_PASSWORD",
-                encrypted_secret: encSecret,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", existing.id)
-              .eq("user_id", userId);
-          } else {
-            await supabaseAdmin
-              .from("statement_password_hints")
-              .insert({
-                user_id: userId,
-                bank_name: normBank,
-                hint_pattern: "BANK_PASSWORD",
-                encrypted_secret: encSecret,
-                updated_at: new Date().toISOString(),
-              });
+          const saveRes = await upsertStatementPasswordHint({
+            userId,
+            bankName: normBank,
+            hintPattern: "BANK_PASSWORD",
+            encryptedSecret: encSecret,
+          });
+          if (saveRes.error) {
+            logger.warn(`Failed to store password hint for bank ${normBank}`, "GmailService", { error: saveRes.error.message });
           }
         } catch (saveErr) {
           logger.warn(`Failed to store password hint for bank ${normBank}`, "GmailService", { error: String(saveErr) });

@@ -13,6 +13,12 @@
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/integrations/zerodha/cron",
       "requestMethod": "GET"
+    },
+    "outbox-worker": {
+      "schedule": "*/15 * * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/v1/jobs/outbox",
+      "requestMethod": "GET"
     }
   }
 }

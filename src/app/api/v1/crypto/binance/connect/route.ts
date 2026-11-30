@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`crypto:binance:connect:${userId}`, 10, 60);
+  const rl = await rateLimit(`crypto:binance:connect:${userId}`, 10, 60, { failClosed: true });
   if (!rl.success) {
     return apiError("Too many connection attempts. Please slow down.", "RATE_LIMITED", 429, undefined, req);
   }

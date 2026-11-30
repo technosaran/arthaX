@@ -52,10 +52,12 @@ export async function rateLimit(
   identifier: string,
   limit: number = 60,
   windowSeconds: number = 60,
-  options?: { failClosed?: boolean }
+  options?: { failClosed?: boolean; enforceInTest?: boolean }
 ): Promise<RateLimitResult> {
   const now = Date.now();
   const resetUnix = Math.ceil((now + windowSeconds * 1000) / 1000);
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const shouldFailClosed = Boolean(options?.failClosed && (!isTest || options?.enforceInTest));
 
   // 1. Upstash Redis distributed fixed-window counter
   if (isRedisConfigured && redis) {
@@ -83,7 +85,7 @@ export async function rateLimit(
       };
     } catch (err) {
       console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
-      if (options?.failClosed) {
+      if (shouldFailClosed) {
         return {
           success: false,
           limit,
@@ -93,7 +95,7 @@ export async function rateLimit(
         };
       }
     }
-  } else if (options?.failClosed) {
+  } else if (shouldFailClosed) {
     return {
       success: false,
       limit,

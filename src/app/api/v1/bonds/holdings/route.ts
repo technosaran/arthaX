@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
@@ -265,6 +266,13 @@ export const POST = createApiRoute({
       transaction_date,
     } = body;
 
+    if (demat_account_id) {
+      const own = await verifyUserAccountOwnership(userId!, demat_account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden demat_account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
+
     const { data: existing } = await supabaseAdmin
       .from("bond_holdings")
       .select("*")
@@ -393,6 +401,13 @@ export const PUT = createApiRoute({
   schema: UpdateBondSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
+
+    if (updates.demat_account_id) {
+      const own = await verifyUserAccountOwnership(userId!, updates.demat_account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden demat_account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
 
     const updatePayload: Record<string, unknown> = {
       ...updates,

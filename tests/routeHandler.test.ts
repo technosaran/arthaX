@@ -12,6 +12,12 @@ vi.mock("@/utils/rateLimit", () => ({
   checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
 }));
 
+vi.mock("@/lib/backend/databaseIdempotency", () => ({
+  claimDatabaseIdempotency: vi.fn().mockResolvedValue({ action: "FALLBACK", isFirstAttempt: true }),
+  completeDatabaseIdempotency: vi.fn().mockResolvedValue(undefined),
+  failDatabaseIdempotency: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
 

@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { generateBankPasswordPermutations, BankingIdentityDetails } from "@/utils/bankPasswords";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -219,48 +220,45 @@ export const POST = createApiRoute({
       };
 
       const encryptedIdentity = encryptSensitiveData(JSON.stringify(identityObj), "statement-passwords");
-      await supabaseAdmin.from("statement_password_hints").upsert(
-        {
-          user_id: userId!,
-          bank_name: "ALL",
-          hint_pattern: "BANKING_IDENTITY",
-          encrypted_secret: encryptedIdentity,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,bank_name,account_id" }
-      );
+      const idSave = await upsertStatementPasswordHint({
+        userId: userId!,
+        bankName: "ALL",
+        hintPattern: "BANKING_IDENTITY",
+        encryptedSecret: encryptedIdentity,
+      });
+      if (idSave.error) {
+        return apiError(idSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+      }
 
       // Generate individual candidates and save primary SBI hint
       const permutations = generateBankPasswordPermutations(identityObj);
       if (permutations.length > 0) {
         const primaryHint = permutations[0];
         const encryptedPrimary = encryptSensitiveData(primaryHint, "statement-passwords");
-        await supabaseAdmin.from("statement_password_hints").upsert(
-          {
-            user_id: userId!,
-            bank_name: "SBI",
-            hint_pattern: "AUTO_PERMUTATION",
-            encrypted_secret: encryptedPrimary,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "user_id,bank_name,account_id" }
-        );
+        const permSave = await upsertStatementPasswordHint({
+          userId: userId!,
+          bankName: "SBI",
+          hintPattern: "AUTO_PERMUTATION",
+          encryptedSecret: encryptedPrimary,
+        });
+        if (permSave.error) {
+          return apiError(permSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+        }
       }
     }
 
     // 3. If explicit statement password hint provided, encrypt and store
     if (password_hint && password_hint.trim()) {
       const encryptedSecret = encryptSensitiveData(password_hint.trim(), "statement-passwords");
-      await supabaseAdmin.from("statement_password_hints").upsert(
-        {
-          user_id: userId!,
-          bank_name: bank_name || "ALL",
-          hint_pattern: "USER_PROVIDED_HINT",
-          encrypted_secret: encryptedSecret,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,bank_name,account_id" }
-      );
+      const hintSave = await upsertStatementPasswordHint({
+        userId: userId!,
+        bankName: bank_name || "ALL",
+        hintPattern: "USER_PROVIDED_HINT",
+        encryptedSecret,
+      });
+      if (hintSave.error) {
+        return apiError(hintSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+      }
     }
 
     await invalidateUserCaches(userId, ["ACCOUNTS", "PORTFOLIO", "LEDGER"]);

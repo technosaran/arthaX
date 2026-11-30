@@ -130,7 +130,7 @@ export const GET = createApiRoute({
 });
 
 export const POST = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   idempotent: true,
   schema: TransactionSchema,
   handler: async ({ userId, body, req }) => {
@@ -184,7 +184,7 @@ export const POST = createApiRoute({
 });
 
 export const DELETE = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
     const id = query.get("id");
     const type = query.get("type"); // 'expense' | 'income'

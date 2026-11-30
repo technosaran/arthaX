@@ -1,8 +1,10 @@
 import { NextRequest, after } from "next/server";
+import crypto from "crypto";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { createSignedOAuthState } from "@/utils/oauthSecurity";
 import {
   getZerodhaIntegration,
   exchangeRequestToken,
@@ -16,6 +18,33 @@ import {
 import { encryptSensitiveData } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
+
+const ZERODHA_OAUTH_COOKIE = "ax_zerodha_oauth_state";
+
+function buildZerodhaOAuthLogin(apiKey: string, userId: string): {
+  loginUrl: string;
+  state: string;
+} {
+  const nonce = crypto.randomBytes(16).toString("hex");
+  const state = createSignedOAuthState({ userId, nonce });
+  const redirectParams = encodeURIComponent(`state=${state}`);
+  const loginUrl = `https://kite.zerodha.com/connect/login?api_key=${encodeURIComponent(
+    apiKey.trim()
+  )}&v=3&redirect_params=${redirectParams}`;
+  return { loginUrl, state };
+}
+
+function attachZerodhaStateCookie<T extends Response>(response: T, state: string): T {
+  const nextRes = response as unknown as import("next/server").NextResponse;
+  nextRes.cookies?.set?.(ZERODHA_OAUTH_COOKIE, state, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/api/v1/integrations/zerodha",
+    maxAge: 600,
+  });
+  return response;
+}
 
 const SaveCredentialsSchema = z.object({
   apiKey: z.string().min(1, "API Key is required").max(100),
@@ -96,7 +125,11 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return apiSuccess(
+    const oauthFlow = status.integration?.api_key
+      ? buildZerodhaOAuthLogin(status.integration.api_key, userId)
+      : null;
+
+    const res = apiSuccess(
       {
         configured: status.configured,
         connected: status.connected,
@@ -113,14 +146,13 @@ export async function GET(req: NextRequest) {
         lastSyncStatus: status.integration?.last_sync_status || null,
         lastSyncSummary: status.integration?.last_sync_summary || null,
         lastSyncError: status.integration?.last_sync_error || null,
-        loginUrl: status.integration?.api_key
-          ? `https://kite.zerodha.com/connect/login?api_key=${status.integration.api_key}&v=3`
-          : null,
+        loginUrl: oauthFlow ? oauthFlow.loginUrl : null,
       },
       undefined,
       200,
       req
     );
+    return oauthFlow ? attachZerodhaStateCookie(res, oauthFlow.state) : res;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to get Zerodha status";
     return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
@@ -192,20 +224,21 @@ export async function POST(req: NextRequest) {
       return apiError(dbErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
-    const loginUrl = `https://kite.zerodha.com/connect/login?api_key=${apiKey.trim()}&v=3`;
+    const oauthFlow = buildZerodhaOAuthLogin(apiKey, userId);
 
-    return apiSuccess(
+    const res = apiSuccess(
       {
         message: finalAccessToken
           ? "Zerodha credentials saved and authenticated successfully!"
           : "Zerodha credentials saved. Please complete login with Kite.",
         connected: Boolean(finalAccessToken),
-        loginUrl,
+        loginUrl: oauthFlow.loginUrl,
       },
       undefined,
       200,
       req
     );
+    return attachZerodhaStateCookie(res, oauthFlow.state);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to save Zerodha credentials";
     return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);

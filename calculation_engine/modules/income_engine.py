@@ -14,7 +14,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, today_ist
 from ..core.base_calculator import BaseCalculator
 
 
@@ -88,7 +88,7 @@ class IncomeEngine(BaseCalculator):
 
             d_val = inc.get("received_date") or inc.get("date")
             parsed_d = parse_iso_date(d_val)
-            date_str = parsed_d.isoformat() if parsed_d else date.today().isoformat()
+            date_str = parsed_d.isoformat() if parsed_d else today_ist().isoformat()
 
             month_key = date_str[:7]
             year_key = date_str[:4]

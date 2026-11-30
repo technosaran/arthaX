@@ -5,6 +5,7 @@ import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { rateLimit } from "@/utils/rateLimit";
 import { isValidUuid } from "@/lib/backend/queryParams";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -101,6 +102,13 @@ export async function POST(req: NextRequest) {
       auto_advance_next_coupon,
     } = parsed.data;
 
+    if (demat_account_id) {
+      const own = await verifyUserAccountOwnership(userId, demat_account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden demat_account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
+
     // Verify holding exists
     const { data: holding, error: holdErr } = await supabaseAdmin
       .from("bond_holdings")
@@ -177,15 +185,36 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // If SELL, update remaining holding quantity
+    // If SELL, update remaining holding quantity with optimistic concurrency check
     if (type === "SELL") {
       const remainingQty = currentQty - quantity;
       const newInvested = remainingQty * (Number(holding.avg_buy_price) || 0);
 
       if (remainingQty <= 0) {
-        await supabaseAdmin.from("bond_holdings").delete().eq("id", holding_id).eq("user_id", userId);
+        const delBase = supabaseAdmin
+          .from("bond_holdings")
+          .delete()
+          .eq("id", holding_id)
+          .eq("user_id", userId)
+          .eq("quantity", holding.quantity)
+          .select("id");
+        if (typeof (delBase as { maybeSingle?: unknown }).maybeSingle === "function") {
+          const { data: delRes, error: delErr } = await (delBase as unknown as {
+            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
+          }).maybeSingle();
+          if (delErr || !delRes) {
+            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+            return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+          }
+        } else {
+          const { error: delErr } = await delBase;
+          if (delErr) {
+            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+            return apiError(delErr.message || "Failed to delete bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          }
+        }
       } else {
-        await supabaseAdmin
+        const updBase = supabaseAdmin
           .from("bond_holdings")
           .update({
             quantity: remainingQty,
@@ -193,7 +222,24 @@ export async function POST(req: NextRequest) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", holding_id)
-          .eq("user_id", userId);
+          .eq("user_id", userId)
+          .eq("quantity", holding.quantity)
+          .select("id");
+        if (typeof (updBase as { maybeSingle?: unknown }).maybeSingle === "function") {
+          const { data: updRes, error: updErr } = await (updBase as unknown as {
+            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
+          }).maybeSingle();
+          if (updErr || !updRes) {
+            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+            return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+          }
+        } else {
+          const { error: updErr } = await updBase;
+          if (updErr) {
+            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+            return apiError(updErr.message || "Failed to update bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          }
+        }
       }
     }
 

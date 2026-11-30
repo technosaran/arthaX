@@ -153,7 +153,7 @@ export const GET = createApiRoute<unknown, { id: string }>({
 
 export const DELETE = createApiRoute<unknown, { id: string }>({
   auth: "required",
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   handler: async ({ req, userId, params, query, requestId }) => {
     const inspected = await inspectAccountAndLinks(userId!, params?.id, req, requestId);
     if (inspected.errorResponse) return inspected.errorResponse;

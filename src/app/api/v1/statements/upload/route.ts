@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { logger } from "@/utils/logger";
 import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
@@ -12,16 +13,26 @@ import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getP
 import { createServiceDelegationToken } from "@/utils/crypto";
 import crypto from "crypto";
 
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "PGRST202" || err.code === "42883") return true;
+  const msg = (err.message || "").toLowerCase();
+  return msg.includes("could not find the function") || msg.includes("does not exist");
+}
+
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   maxBodySize: 15 * 1024 * 1024, // 15 MB
   handler: async ({ userId, req }) => {
     try {
-      const formData = (await req.formData()) as any;
-      const file = formData.get("file") as File | null;
-      const accountId = formData.get("account_id") as string | null;
-      const password = formData.get("password") as string | null;
+      const formData = await req.formData();
+      const fileEntry = formData.get("file");
+      const file = fileEntry instanceof File ? fileEntry : null;
+      const rawAccountId = formData.get("account_id");
+      const accountId = typeof rawAccountId === "string" && rawAccountId.trim() ? rawAccountId.trim() : null;
+      const rawPassword = formData.get("password");
+      const password = typeof rawPassword === "string" ? rawPassword : null;
 
       if (!file) {
         return apiError("No file provided for upload.", "BAD_REQUEST", 400, undefined, req);
@@ -30,6 +41,22 @@ export const POST = createApiRoute({
       // Limit statement size to 10MB
       if (file.size > 10 * 1024 * 1024) {
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
+      }
+
+      // 0. Mandatory cross-tenant ownership check BEFORE any parsing or DB writes
+      if (accountId) {
+        const ownership = await verifyUserAccountOwnership(userId!, accountId);
+        if (!ownership.valid) {
+          const status =
+            ownership.reason === "INVALID_UUID" ? 422 : ownership.reason === "DATABASE_ERROR" ? 500 : 403;
+          const code =
+            ownership.reason === "INVALID_UUID"
+              ? "VALIDATION_ERROR"
+              : ownership.reason === "DATABASE_ERROR"
+              ? "DATABASE_ERROR"
+              : "FORBIDDEN";
+          return apiError(ownership.message || "Invalid account.", code, status, undefined, req);
+        }
       }
 
       const arrayBuffer = await file.arrayBuffer();
@@ -213,8 +240,15 @@ export const POST = createApiRoute({
         );
       }
 
-      // 3. Resolve Target Account ID (Use provided, or create / match bank account)
+      // 3. Resolve Target Account ID (verified owner account, or match existing, or prepare auto-create)
       let targetAccountId = accountId;
+      let newAccountSpec: {
+        name: string;
+        type: string;
+        classification: "asset" | "liability";
+        last_four: string | null;
+      } | null = null;
+
       if (!targetAccountId) {
         const { data: accounts } = await supabaseAdmin
           .from("accounts")
@@ -251,58 +285,14 @@ export const POST = createApiRoute({
         } else {
           const rawAccType = String(metadata.account_type || "").toUpperCase();
           const isCard = rawAccType === "CREDIT_CARD" || String(parseResult.bank_name || "").toLowerCase().includes("card");
-          const { data: newAcc, error: createAccErr } = await supabaseAdmin
-            .from("accounts")
-            .insert({
-              user_id: userId!,
-              name: bankNorm.displayName,
-              type: isCard ? "Credit Card" : "Savings Account",
-              classification: isCard ? "liability" : "asset",
-              balance: Number(metadata.closing_balance || 0),
-              last_four: lastFour,
-            })
-            .select("id")
-            .single();
-          if (createAccErr || !newAcc?.id) {
-            logger.error("Failed to create bank account during statement upload", "StatementUpload", createAccErr);
-            return apiError("Failed to create account card for parsed statement.", "INTERNAL_ERROR", 500, undefined, req);
-          }
-          targetAccountId = newAcc.id;
+          newAccountSpec = {
+            name: bankNorm.displayName,
+            type: isCard ? "Credit Card" : "Savings Account",
+            classification: isCard ? "liability" : "asset",
+            last_four: lastFour,
+          };
         }
       }
-
-      // 4. Insert into bank_statements
-      const { data: stmtRecord, error: stmtError } = await supabaseAdmin
-        .from("bank_statements")
-        .insert({
-          user_id: userId!,
-          account_id: targetAccountId,
-          bank_name: parseResult.bank_name,
-          statement_source: "MANUAL_UPLOAD",
-          file_name: file.name,
-          file_hash: fileHash,
-          period_start: metadata.statement_period_start,
-          period_end: metadata.statement_period_end,
-          opening_balance: Number(metadata.opening_balance),
-          closing_balance: Number(metadata.closing_balance),
-          total_credits: Number(validation.total_credits),
-          total_debits: Number(validation.total_debits),
-          transaction_count: transactions.length,
-          reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
-          reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
-          parser_version: parseResult.parser_version,
-        })
-        .select()
-        .single();
-
-      if (stmtError) {
-        logger.error("Database statement record insert failed", "StatementUpload", stmtError);
-        return apiError("Failed to record statement in database.", "INTERNAL_ERROR", 500, undefined, req);
-      }
-
-      // 5. Insert transactions into canonical_transactions with deduplication
-      let importedCount = 0;
-      let duplicateCount = 0;
 
       interface StatementTxInput {
         amount: unknown;
@@ -325,135 +315,270 @@ export const POST = createApiRoute({
         raw_metadata?: Record<string, unknown>;
       }
 
-      const occurrenceCounter = new Map<string, number>();
-      const rowsToInsert = (transactions as StatementTxInput[]).map((t) => {
-        const parsedAmount = validateMonetaryAmount(t.amount, {
-          fieldName: "Statement transaction amount",
-          allowNegative: false,
-        });
-        const baseKey = `${targetAccountId}:${t.transaction_date}:${parsedAmount}:${t.direction}:${t.transaction_reference || t.normalized_narration}`;
-        const occIndex = occurrenceCounter.get(baseKey) || 0;
-        occurrenceCounter.set(baseKey, occIndex + 1);
-        const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
-        const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
-
-        return {
-          user_id: userId!,
-          account_id: targetAccountId,
-          statement_id: stmtRecord.id,
-          transaction_date: t.transaction_date,
-          value_date: t.value_date || t.transaction_date,
-          amount: parsedAmount,
-          currency: "INR",
-          direction: t.direction,
-          original_narration: t.original_narration,
-          normalized_narration: t.normalized_narration,
-          transaction_reference: t.transaction_reference,
-          counterparty_name: t.counterparty_name,
-          counterparty_identifier: t.counterparty_identifier,
-          merchant_name: t.merchant_name,
-          merchant_category: t.merchant_category,
-          channel: t.channel || "OTHER",
-          category: t.category || "Unknown",
-          transaction_type: t.transaction_type || "UNKNOWN",
-          classification_confidence: t.classification_confidence || 0.5000,
-          classification_reason: t.classification_reason,
-          is_transfer: t.is_transfer || false,
-          raw_data: t.raw_metadata || {},
-          dedup_hash: dedupHash,
-        };
-      });
-
-      if (rowsToInsert.length > 0) {
-        const { data: inserted, error: txError } = await supabaseAdmin
-          .from("canonical_transactions")
-          .upsert(rowsToInsert, { onConflict: "user_id,dedup_hash", ignoreDuplicates: true })
-          .select("id, dedup_hash");
-
-        if (txError) {
-          logger.error("Failed inserting canonical transactions for uploaded statement", "StatementUpload", txError, {
-            userId,
-            statementId: stmtRecord.id,
+      const buildCanonicalRows = (resolvedAccountId: string) => {
+        const occurrenceCounter = new Map<string, number>();
+        return (transactions as StatementTxInput[]).map((t) => {
+          const parsedAmount = validateMonetaryAmount(t.amount, {
+            fieldName: "Statement transaction amount",
+            allowNegative: false,
           });
-          await supabaseAdmin
-            .from("bank_statements")
-            .delete()
-            .eq("id", stmtRecord.id)
-            .eq("user_id", userId!);
-          return apiError(
-            "Failed to persist parsed statement transactions. Please retry upload.",
-            "INTERNAL_ERROR",
-            500,
-            undefined,
-            req
-          );
-        }
+          const baseKey = `${resolvedAccountId}:${t.transaction_date}:${parsedAmount}:${t.direction}:${t.transaction_reference || t.normalized_narration}`;
+          const occIndex = occurrenceCounter.get(baseKey) || 0;
+          occurrenceCounter.set(baseKey, occIndex + 1);
+          const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
+          const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
 
-        const insertedList = (inserted || []) as Array<{ id: string; dedup_hash: string }>;
-        const newCanonicalMap = new Map(insertedList.map((r) => [r.dedup_hash, r.id]));
-        importedCount = insertedList.length;
-        duplicateCount = rowsToInsert.length - importedCount;
+          return {
+            user_id: userId!,
+            account_id: resolvedAccountId,
+            transaction_date: t.transaction_date,
+            value_date: t.value_date || t.transaction_date,
+            amount: parsedAmount,
+            currency: "INR",
+            direction: t.direction,
+            original_narration: t.original_narration,
+            normalized_narration: t.normalized_narration,
+            transaction_reference: t.transaction_reference,
+            counterparty_name: t.counterparty_name,
+            counterparty_identifier: t.counterparty_identifier,
+            merchant_name: t.merchant_name,
+            merchant_category: t.merchant_category,
+            channel: t.channel || "OTHER",
+            category: t.category || "Unknown",
+            transaction_type: t.transaction_type || "UNKNOWN",
+            classification_confidence: t.classification_confidence || 0.5000,
+            classification_reason: t.classification_reason,
+            is_transfer: t.is_transfer || false,
+            raw_data: t.raw_metadata || {},
+            dedup_hash: dedupHash,
+          };
+        });
+      };
 
-        // Synchronize non-transfer canonical records (including previously imported ones
-        // whose income/expense sync may have been skipped) into ledger tables
-        const syncResult = await syncCanonicalRowsToLedger({
-          supabaseAdmin,
-          userId: userId!,
-          accountId: targetAccountId,
-          canonicalRows: rowsToInsert,
-          dedupToCanonicalIdMap: newCanonicalMap,
-          notePrefix: "Statement import",
-          defaultExpenseCategory: "Food & Dining",
+      const validClosingBalance =
+        metadata.closing_balance !== undefined
+          ? validateMonetaryAmount(metadata.closing_balance, {
+              fieldName: "Account closing balance",
+              allowNegative: true,
+            })
+          : null;
+
+      // 4. Attempt single-transaction atomic PostgreSQL ingestion RPC
+      let stmtRecord: Record<string, unknown> | null = null;
+      let importedCount = 0;
+      let duplicateCount = 0;
+      let handledAtomically = false;
+
+      if (typeof supabaseAdmin.rpc === "function") {
+        // Pre-compute deterministic dedup hashes (using targetAccountId or placeholder key replaced in SQL if new account)
+        const precomputedRows = buildCanonicalRows(targetAccountId || `new:${fileHash.slice(0, 12)}`);
+        const { data: atomicData, error: atomicErr } = await supabaseAdmin.rpc("fn_ingest_bank_statement_atomic", {
+          p_user_id: userId!,
+          p_account_id: targetAccountId || null,
+          p_bank_name: parseResult.bank_name,
+          p_statement_source: "MANUAL_UPLOAD",
+          p_file_name: file.name,
+          p_file_hash: fileHash,
+          p_period_start: metadata.statement_period_start,
+          p_period_end: metadata.statement_period_end,
+          p_opening_balance: Number(metadata.opening_balance),
+          p_closing_balance: validClosingBalance ?? Number(metadata.closing_balance),
+          p_total_credits: Number(validation.total_credits),
+          p_total_debits: Number(validation.total_debits),
+          p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
+          p_reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
+          p_parser_version: parseResult.parser_version,
+          p_raw_metadata: {},
+          p_transactions: precomputedRows,
+          p_note_prefix: "Statement import",
+          p_default_expense_category: "Food & Dining",
+          p_new_account_name: newAccountSpec?.name || null,
+          p_new_account_type: newAccountSpec?.type || null,
+          p_new_account_classification: newAccountSpec?.classification || null,
+          p_new_account_last_four: newAccountSpec?.last_four || null,
         });
 
-        if (syncResult.errors.length > 0) {
-          logger.error("Failed to sync uploaded statement into income/expenses", "StatementUpload", undefined, {
-            userId,
-            statementId: stmtRecord.id,
-            errors: syncResult.errors,
-          });
+        if (!atomicErr && atomicData) {
+          if (atomicData.duplicate) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: `Statement file '${file.name}' has already been imported.`,
+                duplicate: true,
+                statementId: atomicData.statement_id,
+              },
+              { status: 409 }
+            );
+          }
+          handledAtomically = true;
+          targetAccountId = atomicData.account_id || targetAccountId;
+          stmtRecord = (atomicData.statement as Record<string, unknown>) || null;
+          importedCount = Number(atomicData.imported_count || 0);
+          duplicateCount = Number(atomicData.duplicate_count || 0);
+        } else if (atomicErr && !isMissingRpcError(atomicErr)) {
+          logger.error("Atomic statement ingestion RPC failed", "StatementUpload", atomicErr, { userId });
+          const status = atomicErr.code === "42501" ? 403 : atomicErr.code === "22023" ? 422 : 500;
+          return apiError(atomicErr.message || "Statement ingestion failed.", "DATABASE_ERROR", status, undefined, req);
         }
       }
 
-      // 6. Update target account balance ONLY if this statement is the latest verified statement
-      if (validation.is_valid && targetAccountId && metadata.closing_balance !== undefined) {
-        const stmtPeriodEnd = metadata.statement_period_end;
-        let isLatestStatement = true;
+      // 5. Fallback sequential persistence (only when RPC is unavailable in test/un-migrated envs)
+      if (!handledAtomically) {
+        let createdAutoAccountId: string | null = null;
+        if (!targetAccountId && newAccountSpec) {
+          const { data: newAcc, error: createAccErr } = await supabaseAdmin
+            .from("accounts")
+            .insert({
+              user_id: userId!,
+              name: newAccountSpec.name,
+              type: newAccountSpec.type,
+              classification: newAccountSpec.classification,
+              balance: validClosingBalance ?? 0,
+              last_four: newAccountSpec.last_four,
+            })
+            .select("id")
+            .single();
+          if (createAccErr || !newAcc?.id) {
+            logger.error("Failed to create bank account during statement upload", "StatementUpload", createAccErr);
+            return apiError("Failed to create account card for parsed statement.", "INTERNAL_ERROR", 500, undefined, req);
+          }
+          targetAccountId = newAcc.id;
+          createdAutoAccountId = newAcc.id;
+        }
 
-        if (stmtPeriodEnd) {
-          const { data: newerStatements } = await supabaseAdmin
-            .from("bank_statements")
-            .select("id, period_end")
-            .eq("user_id", userId!)
-            .eq("account_id", targetAccountId)
-            .eq("reconciliation_status", "RECONCILED")
-            .gt("period_end", stmtPeriodEnd)
-            .limit(1);
+        const { data: insertedStmt, error: stmtError } = await supabaseAdmin
+          .from("bank_statements")
+          .insert({
+            user_id: userId!,
+            account_id: targetAccountId,
+            bank_name: parseResult.bank_name,
+            statement_source: "MANUAL_UPLOAD",
+            file_name: file.name,
+            file_hash: fileHash,
+            period_start: metadata.statement_period_start,
+            period_end: metadata.statement_period_end,
+            opening_balance: Number(metadata.opening_balance),
+            closing_balance: Number(metadata.closing_balance),
+            total_credits: Number(validation.total_credits),
+            total_debits: Number(validation.total_debits),
+            transaction_count: transactions.length,
+            reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
+            reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
+            parser_version: parseResult.parser_version,
+          })
+          .select()
+          .single();
 
-          if (newerStatements && newerStatements.length > 0) {
-            isLatestStatement = false;
-            logger.info("Preserving newer account balance; uploaded statement is older than existing verified statement", "StatementUpload", {
-              accountId: targetAccountId,
-              statementPeriodEnd: stmtPeriodEnd,
-              newerStatementPeriodEnd: newerStatements[0].period_end,
+        if (stmtError) {
+          if (createdAutoAccountId) {
+            await supabaseAdmin.from("accounts").delete().eq("id", createdAutoAccountId).eq("user_id", userId!);
+          }
+          if (stmtError.code === "23505") {
+            return NextResponse.json(
+              { success: false, error: `Statement file '${file.name}' has already been imported.`, duplicate: true },
+              { status: 409 }
+            );
+          }
+          logger.error("Database statement record insert failed", "StatementUpload", stmtError);
+          return apiError("Failed to record statement in database.", "INTERNAL_ERROR", 500, undefined, req);
+        }
+
+        stmtRecord = insertedStmt as Record<string, unknown>;
+        const rowsToInsert = buildCanonicalRows(targetAccountId!).map((r) => ({
+          ...r,
+          statement_id: insertedStmt.id,
+        }));
+
+        if (rowsToInsert.length > 0) {
+          const { data: inserted, error: txError } = await supabaseAdmin
+            .from("canonical_transactions")
+            .upsert(rowsToInsert, { onConflict: "user_id,dedup_hash", ignoreDuplicates: true })
+            .select("id, dedup_hash");
+
+          if (txError) {
+            logger.error("Failed inserting canonical transactions for uploaded statement", "StatementUpload", txError, {
+              userId,
+              statementId: insertedStmt.id,
             });
+            await supabaseAdmin.from("bank_statements").delete().eq("id", insertedStmt.id).eq("user_id", userId!);
+            if (createdAutoAccountId) {
+              await supabaseAdmin.from("accounts").delete().eq("id", createdAutoAccountId).eq("user_id", userId!);
+            }
+            return apiError("Failed to persist parsed statement transactions. Please retry upload.", "INTERNAL_ERROR", 500, undefined, req);
+          }
+
+          const insertedList = (inserted || []) as Array<{ id: string; dedup_hash: string }>;
+          const newCanonicalMap = new Map(insertedList.map((r) => [r.dedup_hash, r.id]));
+          importedCount = insertedList.length;
+          duplicateCount = rowsToInsert.length - importedCount;
+
+          const syncResult = await syncCanonicalRowsToLedger({
+            supabaseAdmin,
+            userId: userId!,
+            accountId: targetAccountId,
+            canonicalRows: rowsToInsert,
+            dedupToCanonicalIdMap: newCanonicalMap,
+            notePrefix: "Statement import",
+            defaultExpenseCategory: "Food & Dining",
+          });
+
+          if (syncResult.errors.length > 0) {
+            logger.error("Failed to sync uploaded statement into income/expenses", "StatementUpload", undefined, {
+              userId,
+              statementId: insertedStmt.id,
+              errors: syncResult.errors,
+            });
+            await supabaseAdmin.from("canonical_transactions").delete().eq("statement_id", insertedStmt.id).eq("user_id", userId!);
+            await supabaseAdmin.from("bank_statements").delete().eq("id", insertedStmt.id).eq("user_id", userId!);
+            if (createdAutoAccountId) {
+              await supabaseAdmin.from("accounts").delete().eq("id", createdAutoAccountId).eq("user_id", userId!);
+            }
+            return apiError("Statement ledger synchronization failed. Rolled back partial import.", "DATABASE_ERROR", 500, undefined, req);
           }
         }
 
-        if (isLatestStatement) {
-          const validClosingBalance = validateMonetaryAmount(metadata.closing_balance, {
-            fieldName: "Account closing balance",
-            allowNegative: true,
-          });
-          await supabaseAdmin
-            .from("accounts")
-            .update({ balance: validClosingBalance })
-            .eq("id", targetAccountId)
-            .eq("user_id", userId!);
+        if (validation.is_valid && targetAccountId && validClosingBalance !== null) {
+          const stmtPeriodEnd = metadata.statement_period_end;
+          let isLatestStatement = true;
+
+          if (stmtPeriodEnd) {
+            const { data: newerStatements } = await supabaseAdmin
+              .from("bank_statements")
+              .select("id, period_end")
+              .eq("user_id", userId!)
+              .eq("account_id", targetAccountId)
+              .eq("reconciliation_status", "RECONCILED")
+              .gt("period_end", stmtPeriodEnd)
+              .limit(1);
+
+            if (newerStatements && newerStatements.length > 0) {
+              isLatestStatement = false;
+              logger.info("Preserving newer account balance; uploaded statement is older than existing verified statement", "StatementUpload", {
+                accountId: targetAccountId,
+                statementPeriodEnd: stmtPeriodEnd,
+                newerStatementPeriodEnd: newerStatements[0].period_end,
+              });
+            }
+          }
+
+          if (isLatestStatement) {
+            const { error: balErr } = await supabaseAdmin
+              .from("accounts")
+              .update({ balance: validClosingBalance })
+              .eq("id", targetAccountId)
+              .eq("user_id", userId!);
+            if (balErr) {
+              logger.error("Failed updating account closing balance after statement upload", "StatementUpload", balErr, {
+                userId,
+                accountId: targetAccountId,
+              });
+              return apiError("Failed to update account balance from statement.", "DATABASE_ERROR", 500, undefined, req);
+            }
+          }
         }
       }
 
-      // 6b. Automatically reconcile internal transfers across canonical transactions
+      // 6. Automatically reconcile internal transfers across canonical transactions
       let transfersReconciledCount = 0;
       try {
         const recResult = await reconcileInternalTransfers(userId!, 60);

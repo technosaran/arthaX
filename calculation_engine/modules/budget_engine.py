@@ -15,6 +15,7 @@ from ..core.precision import (
     DEFAULT_CURRENCY,
 )
 from ..core.base_calculator import BaseCalculator
+from ..core.validators import today_ist
 
 
 class BudgetEngine(BaseCalculator):
@@ -171,7 +172,7 @@ class BudgetEngine(BaseCalculator):
                 else:
                     next_month_start = date(y_num, m_num + 1, 1)
                 days_in_month = (next_month_start - timedelta(days=1)).day
-                today = date.today()
+                today = today_ist()
                 is_curr_m = (today.year == y_num and today.month == m_num)
                 days_elapsed = today.day if is_curr_m else days_in_month
                 days_remaining = max(1, days_in_month - days_elapsed)

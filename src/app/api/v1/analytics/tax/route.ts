@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
 import {
@@ -588,7 +589,7 @@ async function computeTaxAnalysis(
   ]);
 
   const nowMs = Date.now();
-  const fallbackIso = new Date(nowMs).toISOString().split("T")[0];
+  const fallbackIso = getLocalDateString(new Date(nowMs), "Asia/Kolkata");
 
   const mfProvenanceByCode = new Map<string, MfProvenanceAssessment>();
   for (const fund of (mfRes.data || []) as Array<Record<string, unknown>>) {

@@ -16,7 +16,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, today_ist
 from ..core.base_calculator import BaseCalculator
 
 
@@ -195,7 +195,7 @@ class PortfolioEngine(BaseCalculator):
             tax_status = "UNKNOWN"
             days_to_ltcg = None
             if p_date:
-                days_held = (date.today() - p_date).days
+                days_held = (today_ist() - p_date).days
                 tax_status = "LTCG_QUALIFIED" if days_held >= 365 else "STCG_ACTIVE"
                 days_to_ltcg = max(0, 365 - days_held)
                 if earliest_buy_date is None or p_date < earliest_buy_date:
@@ -225,7 +225,7 @@ class PortfolioEngine(BaseCalculator):
         cagr_rate: Optional[Decimal] = None
         portfolio_years = Decimal("0.00")
         if earliest_buy_date and total_invested > Decimal("0") and final_portfolio_value > Decimal("0"):
-            today = date.today()
+            today = today_ist()
             days_held = (today - earliest_buy_date).days
             if days_held >= 30:  # Minimum 30 days to calculate meaningful annualized CAGR
                 portfolio_years = to_decimal(days_held / 365.25)
@@ -257,7 +257,7 @@ class PortfolioEngine(BaseCalculator):
 
         # Terminal current value today
         if final_portfolio_value > Decimal("0"):
-            cash_flows.append((date.today(), final_portfolio_value))
+            cash_flows.append((today_ist(), final_portfolio_value))
 
         xirr_rate = calculate_xirr(cash_flows) if len(cash_flows) >= 2 else None
 

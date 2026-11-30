@@ -1,0 +1,222 @@
+import crypto from "crypto";
+import { supabaseAdmin } from "@/utils/supabase/admin";
+import { logger } from "@/utils/logger";
+import { syncUserGmailStatements } from "@/utils/gmail";
+import { syncAllZerodhaSections } from "@/utils/zerodha";
+
+export interface OutboxJobRecord {
+  id: string;
+  user_id: string;
+  job_type: string;
+  payload: Record<string, unknown> | null;
+  priority: number;
+  attempts: number;
+}
+
+export interface OutboxBatchSummary {
+  success: boolean;
+  status: "completed" | "partial" | "skipped" | "failed";
+  workerId: string;
+  recovered: number;
+  claimed: number;
+  completed: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface ProcessOutboxOptions {
+  batchSize?: number;
+  leaseSeconds?: number;
+  maxPerUser?: number;
+  staleThresholdSeconds?: number;
+  workerId?: string;
+}
+
+async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, unknown>> {
+  const payload = job.payload && typeof job.payload === "object" ? job.payload : {};
+
+  switch (job.job_type) {
+    case "GMAIL_SYNC": {
+      const lookbackDays =
+        typeof payload.lookbackDays === "number" && payload.lookbackDays > 0
+          ? payload.lookbackDays
+          : undefined;
+      const maxMessages =
+        typeof payload.maxMessages === "number" && payload.maxMessages > 0
+          ? payload.maxMessages
+          : undefined;
+      const result = await syncUserGmailStatements(job.user_id, {
+        lookbackDays,
+        maxMessages,
+      });
+      if (!result.success && result.error) {
+        throw new Error(result.error);
+      }
+      return {
+        type: "GMAIL_SYNC",
+        statementsCount: result.statementsCount,
+        transactionsImported: result.transactionsImported,
+      };
+    }
+
+    case "PORTFOLIO_SYNC": {
+      const syncResult = await syncAllZerodhaSections(job.user_id);
+      if (!syncResult.success) {
+        throw new Error(syncResult.error || "Portfolio sync failed");
+      }
+      return {
+        type: "PORTFOLIO_SYNC",
+        stocksSynced: syncResult.stocksSynced ?? 0,
+        mfSynced: syncResult.mfSynced ?? 0,
+      };
+    }
+
+    case "RECONCILIATION": {
+      const toleranceDays =
+        typeof payload.toleranceDays === "number" && payload.toleranceDays >= 0
+          ? Math.min(14, Math.floor(payload.toleranceDays))
+          : 3;
+      const { data, error } = await supabaseAdmin.rpc("fn_reconcile_internal_transfers", {
+        p_user_id: job.user_id,
+        p_tolerance_days: toleranceDays,
+      });
+      if (error) {
+        throw new Error(error.message || "Transfer reconciliation failed");
+      }
+      return {
+        type: "RECONCILIATION",
+        reconciled: data ?? null,
+      };
+    }
+
+    case "NETWORTH_SNAPSHOT":
+    case "CASHFLOW_FORECAST":
+    case "STATEMENT_PARSE": {
+      // Bookkeeping events emitted after synchronous ingestion/sync commits
+      return {
+        type: job.job_type,
+        acknowledged: true,
+        payloadKeys: Object.keys(payload),
+      };
+    }
+
+    default:
+      throw new Error(`Unsupported outbox job_type: ${job.job_type}`);
+  }
+}
+
+/**
+ * Recovers expired outbox leases and drains up to `batchSize` queued jobs
+ * using service_role SQL procedures (`fn_recover_stale_outbox_jobs`,
+ * `fn_claim_outbox_jobs`, `fn_complete_outbox_job`, `fn_fail_outbox_job`).
+ */
+export async function processOutboxBatch(
+  options: ProcessOutboxOptions = {}
+): Promise<OutboxBatchSummary> {
+  const workerId = options.workerId || `outbox-worker-${crypto.randomUUID().slice(0, 8)}`;
+
+  if (typeof supabaseAdmin?.rpc !== "function") {
+    return {
+      success: true,
+      status: "skipped",
+      workerId,
+      recovered: 0,
+      claimed: 0,
+      completed: 0,
+      failed: 0,
+      errors: [],
+    };
+  }
+
+  const batchSize = Math.max(1, Math.min(50, options.batchSize ?? 10));
+  const leaseSeconds = Math.max(30, Math.min(600, options.leaseSeconds ?? 120));
+  const maxPerUser = Math.max(1, Math.min(10, options.maxPerUser ?? 2));
+  const staleThresholdSeconds = Math.max(60, options.staleThresholdSeconds ?? 300);
+  const errors: string[] = [];
+
+  let recovered = 0;
+  const { data: recoveredData, error: recoverError } = await supabaseAdmin.rpc(
+    "fn_recover_stale_outbox_jobs",
+    { p_stale_threshold_seconds: staleThresholdSeconds }
+  );
+  if (recoverError) {
+    const msg = recoverError.message || "Failed to recover stale outbox jobs";
+    logger.warn(`[OutboxWorker] ${msg}`);
+    errors.push(msg);
+  } else if (typeof recoveredData === "number") {
+    recovered = recoveredData;
+  }
+
+  const { data: claimedRows, error: claimError } = await supabaseAdmin.rpc(
+    "fn_claim_outbox_jobs",
+    {
+      p_worker_id: workerId,
+      p_batch_size: batchSize,
+      p_lease_seconds: leaseSeconds,
+      p_max_per_user: maxPerUser,
+    }
+  );
+
+  if (claimError) {
+    const msg = claimError.message || "Failed to claim outbox jobs";
+    logger.error("[OutboxWorker] Outbox claim failed:", "OutboxWorker", claimError);
+    return {
+      success: false,
+      status: "failed",
+      workerId,
+      recovered,
+      claimed: 0,
+      completed: 0,
+      failed: 0,
+      errors: [...errors, msg],
+    };
+  }
+
+  const jobs = Array.isArray(claimedRows) ? (claimedRows as OutboxJobRecord[]) : [];
+  let completed = 0;
+  let failed = 0;
+
+  for (const job of jobs) {
+    try {
+      const result = await dispatchOutboxJob(job);
+      const { error: completeErr } = await supabaseAdmin.rpc("fn_complete_outbox_job", {
+        p_job_id: job.id,
+        p_result: result,
+      });
+      if (completeErr) {
+        throw new Error(completeErr.message || "Failed to mark outbox job complete");
+      }
+      completed += 1;
+    } catch (err: unknown) {
+      failed += 1;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      errors.push(`${job.job_type}(${job.id}): ${errMsg}`);
+      const { error: failErr } = await supabaseAdmin.rpc("fn_fail_outbox_job", {
+        p_job_id: job.id,
+        p_error: errMsg.slice(0, 1000),
+        p_retry_delay_seconds: 30,
+      });
+      if (failErr) {
+        logger.error("[OutboxWorker] fn_fail_outbox_job failed:", "OutboxWorker", failErr);
+      }
+    }
+  }
+
+  const status: OutboxBatchSummary["status"] =
+    failed > 0 && completed === 0 && errors.length > 0
+      ? "failed"
+      : failed > 0
+        ? "partial"
+        : "completed";
+
+  return {
+    success: failed === 0 && claimError === null,
+    status,
+    workerId,
+    recovered,
+    claimed: jobs.length,
+    completed,
+    failed,
+    errors,
+  };
+}

@@ -124,14 +124,26 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
         "anonymous";
       const rlKey = `${prefix}:${userId || clientIp}`;
 
-      const rl = await rateLimit(rlKey, limit, windowSec);
+      const rl = await rateLimit(rlKey, limit, windowSec, {
+        failClosed: config.rateLimit?.failClosed,
+      });
       if (!rl.success) {
-        logger.warn(`Rate limit exceeded on ${pathname}`, "RateLimiter", {
+        logger.warn(`Rate limit rejected on ${pathname}`, "RateLimiter", {
           requestId,
           userId,
           clientIp,
           limit,
+          backend: rl.backend,
         });
+        if (rl.backend === "fail_closed") {
+          return apiError(
+            "Distributed rate limiting is temporarily unavailable. Please try again shortly.",
+            "SERVICE_UNAVAILABLE",
+            503,
+            undefined,
+            req
+          );
+        }
         return apiRateLimited("Rate limit exceeded. Please wait a moment before retrying.", req);
       }
     }
@@ -147,7 +159,18 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       const contentType = req.headers.get("content-type") || "";
       const isMultipart = contentType.includes("multipart/form-data");
 
-      if (!isMultipart) {
+      if (isMultipart) {
+        if (!Number.isFinite(contentLength) || contentLength <= 0) {
+          try {
+            const rawBytes = await req.clone().arrayBuffer();
+            if (rawBytes.byteLength > maxBytes) {
+              return apiError(`Payload too large. Maximum size is ${maxBytes} bytes.`, "BAD_REQUEST", 413, undefined, req);
+            }
+          } catch {
+            return apiError("Malformed multipart payload.", "BAD_REQUEST", 400, undefined, req);
+          }
+        }
+      } else {
         try {
           const rawText = await req.clone().text();
           if (Buffer.byteLength(rawText, "utf8") > maxBytes) {

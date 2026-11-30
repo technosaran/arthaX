@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -51,7 +52,7 @@ export const GET = createApiRoute({
  */
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   schema: SaveBankPasswordSchema,
   handler: async ({ userId, body, req }) => {
     const pairs: Array<{ bank: string; password: string }> = [];
@@ -76,34 +77,16 @@ export const POST = createApiRoute({
 
     for (const { bank, password } of pairs) {
       const encryptedSecret = encryptSensitiveData(password, "statement-passwords");
+      const saveRes = await upsertStatementPasswordHint({
+        userId: userId!,
+        bankName: bank,
+        hintPattern: "BANK_PASSWORD",
+        encryptedSecret,
+      });
 
-      const { data: existing } = await supabaseAdmin
-        .from("statement_password_hints")
-        .select("id")
-        .eq("user_id", userId!)
-        .eq("bank_name", bank)
-        .maybeSingle();
-
-      if (existing?.id) {
-        await supabaseAdmin
-          .from("statement_password_hints")
-          .update({
-            hint_pattern: "BANK_PASSWORD",
-            encrypted_secret: encryptedSecret,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", existing.id)
-          .eq("user_id", userId!);
-      } else {
-        await supabaseAdmin
-          .from("statement_password_hints")
-          .insert({
-            user_id: userId!,
-            bank_name: bank,
-            hint_pattern: "BANK_PASSWORD",
-            encrypted_secret: encryptedSecret,
-            updated_at: new Date().toISOString(),
-          });
+      if (saveRes.error) {
+        logger.error("Failed to store bank password hint", "BankPasswordsAPI", saveRes.error, { userId, bank });
+        return apiError("Failed to store statement password.", "DATABASE_ERROR", 500, undefined, req);
       }
 
       savedBanks.push(bank);

@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
@@ -88,6 +89,13 @@ export const POST = createApiRoute({
       transaction_date,
     } = body;
 
+    if (account_id) {
+      const own = await verifyUserAccountOwnership(userId!, account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
+
     const cleanSymbol = symbol.trim().toUpperCase().replace(/\.(NS|BO)$/, "");
 
     // Check if user already holds this stock on this exchange
@@ -138,6 +146,7 @@ export const POST = createApiRoute({
           updated_at: new Date().toISOString(),
         })
         .eq("id", existingHolding.id)
+        .eq("user_id", userId!)
         .select()
         .single();
 
@@ -213,6 +222,13 @@ export const PUT = createApiRoute({
   schema: UpdateHoldingSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
+
+    if (updates.account_id) {
+      const own = await verifyUserAccountOwnership(userId!, updates.account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
 
     const { data: updated, error: updateErr } = await supabaseAdmin
       .from("stock_holdings")

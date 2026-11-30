@@ -538,3 +538,28 @@ def test_python_etf_separation_provenance_spoofing_and_date_conflicts():
     assert "USER_DECLARED_METADATA_REQUIRES_VERIFICATION" in reasons
     assert "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED" in reasons
     assert "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED" in reasons
+
+
+def test_indian_ay_rollover_uses_ist_timezone_and_explicit_2026_rules():
+    """
+    Verifies Indian Assessment Year boundary respects Asia/Kolkata (IST, UTC+05:30)
+    even on UTC servers, and AY 2027-28 uses explicit decoupled BUDGET_2026_NEW_REGIME.
+    """
+    from datetime import timezone
+    from calculation_engine.modules.tax_engine import (
+        get_current_indian_ay,
+        TAX_RULES_BY_AY,
+        BUDGET_2025_NEW_REGIME,
+        BUDGET_2026_NEW_REGIME,
+    )
+
+    # 2026-03-31 18:00 UTC = 2026-03-31 23:30 IST -> AY 2026-2027
+    before_ist_midnight = datetime(2026, 3, 31, 18, 0, tzinfo=timezone.utc)
+    assert get_current_indian_ay(before_ist_midnight) == "2026-2027"
+
+    # 2026-03-31 19:00 UTC = 2026-04-01 00:30 IST -> AY 2027-2028
+    after_ist_midnight = datetime(2026, 3, 31, 19, 0, tzinfo=timezone.utc)
+    assert get_current_indian_ay(after_ist_midnight) == "2027-2028"
+
+    assert TAX_RULES_BY_AY["2027-2028"]["new_regime"] is BUDGET_2026_NEW_REGIME
+    assert BUDGET_2026_NEW_REGIME is not BUDGET_2025_NEW_REGIME

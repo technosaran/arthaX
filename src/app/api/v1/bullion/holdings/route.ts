@@ -2,6 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
@@ -88,6 +89,12 @@ export const POST = createApiRoute({
   schema: AddBullionSchema,
   handler: async ({ userId, body, req }) => {
     const item = body;
+    if (item.account_id) {
+      const own = await verifyUserAccountOwnership(userId!, item.account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
     const metal = item.metal as MetalType;
     const purityPercentage =
       item.purity_percentage ?? getStandardPurityPercentage(metal, item.purity);
@@ -171,6 +178,13 @@ export const PUT = createApiRoute({
   schema: UpdateBullionSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
+
+    if (updates.account_id) {
+      const own = await verifyUserAccountOwnership(userId!, updates.account_id);
+      if (!own.valid) {
+        return apiError(own.message || "Forbidden account_id", "FORBIDDEN", own.reason === "DATABASE_ERROR" ? 500 : 403, undefined, req);
+      }
+    }
 
     const { data: existing, error: findError } = await supabaseAdmin
       .from("bullion_holdings")

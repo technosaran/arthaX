@@ -44,7 +44,7 @@ vi.mock("@/utils/supabase/admin", () => {
 
 describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
   const userId = "usr-balance-reconcile-test";
-  const targetAccountId = "acc-sbi-reconcile-999";
+  const targetAccountId = "99999999-9999-4999-8999-999999999999";
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -187,6 +187,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
       if (table === "accounts") {
         return createChainedMock({
+          maybeSingleData: { id: targetAccountId },
           onUpdate: () => {
             accountUpdated = true;
           },
@@ -263,6 +264,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
       if (table === "accounts") {
         return createChainedMock({
+          maybeSingleData: { id: targetAccountId },
           onUpdate: () => {
             accountUpdated = true;
           },

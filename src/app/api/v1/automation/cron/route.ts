@@ -8,6 +8,7 @@ import { constantTimeCompare } from "@/utils/crypto";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
+import { processOutboxBatch } from "@/utils/outboxWorker";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -74,13 +75,32 @@ async function handleAutomationCron(req: NextRequest) {
     let recurringJobs: { success?: boolean; errors?: string[]; [key: string]: unknown } | null = null;
     let zerodhaSync: { success?: boolean; status?: string; [key: string]: unknown } | null = null;
     let taxRules: { success?: boolean; error?: string; [key: string]: unknown } | null = null;
+    let outboxSummary: Awaited<ReturnType<typeof processOutboxBatch>> | null = null;
 
     if (shouldRunSubCrons) {
-      const [recOutcome, zOutcome, taxOutcome] = await Promise.allSettled([
+      const [recOutcome, zOutcome, taxOutcome, outboxOutcome] = await Promise.allSettled([
         runRecurringJobs(),
         runZerodhaCronSync({ skipLock: true }),
         checkAndAutoUpdateTaxRules(),
+        processOutboxBatch(),
       ]);
+
+      if (outboxOutcome.status === "fulfilled") {
+        outboxSummary = outboxOutcome.value;
+      } else {
+        const msg = outboxOutcome.reason instanceof Error ? outboxOutcome.reason.message : String(outboxOutcome.reason);
+        logger.error("Outbox batch processing failed inside unified cron", "AutomationCron", outboxOutcome.reason);
+        outboxSummary = {
+          success: false,
+          status: "failed",
+          workerId: "automation-cron",
+          recovered: 0,
+          claimed: 0,
+          completed: 0,
+          failed: 0,
+          errors: [msg],
+        };
+      }
 
       if (recOutcome.status === "fulfilled") {
         recurringJobs = recOutcome.value as unknown as { success?: boolean; errors?: string[]; [key: string]: unknown };
@@ -196,6 +216,7 @@ async function handleAutomationCron(req: NextRequest) {
       ...(recurringJobs !== null ? { recurringJobs } : {}),
       ...(zerodhaSync !== null ? { zerodhaSync } : {}),
       ...(taxRules !== null ? { taxRules } : {}),
+      ...(outboxSummary !== null ? { outbox: outboxSummary } : {}),
     });
   } catch (err: unknown) {
     logger.error("Unexpected error in automation cron runner", "AutomationCron", err);
