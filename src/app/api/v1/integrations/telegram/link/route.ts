@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
@@ -106,12 +107,9 @@ export async function POST(req: NextRequest) {
   }
 
   // Rate limit token generation/unlink actions: 15 per minute
-  const rl = await rateLimit(`tg_link_post:${userId}`, 15, 60);
+  const rl = await rateLimit(`tg_link_post:${userId}`, 15, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json(
-      { success: false, error: "Rate limit exceeded. Please try again shortly.", requestId },
-      { status: 429, headers: { "X-Request-Id": requestId } }
-    );
+    return apiRateLimitFailure(rl, "Rate limit exceeded. Please try again shortly.", req);
   }
 
   try {

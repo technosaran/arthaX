@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { getZerodhaIntegration, syncAllZerodhaSections } from "@/utils/zerodha";
 import {
   performZerodhaAutoLogin,
@@ -31,11 +32,9 @@ export async function POST(req: NextRequest) {
   // Rate limit: 5 auto-login attempts per 10 minutes to protect against account lockout
   const rl = await rateLimit(`zerodha_autologin:${userId}`, 5, 600, { failClosed: true });
   if (!rl.success) {
-    return apiError(
+    return apiRateLimitFailure(
+      rl,
       "Too many login attempts. Please wait 10 minutes to protect your Zerodha account.",
-      "RATE_LIMITED",
-      429,
-      undefined,
       req
     );
   }

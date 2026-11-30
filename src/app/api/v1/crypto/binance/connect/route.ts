@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { fetchBinanceSpotAccount } from "@/utils/binance";
 import { encryptSensitiveData } from "@/utils/crypto";
 import { z } from "zod";
@@ -21,7 +22,7 @@ export async function POST(req: NextRequest) {
 
   const rl = await rateLimit(`crypto:binance:connect:${userId}`, 10, 60, { failClosed: true });
   if (!rl.success) {
-    return apiError("Too many connection attempts. Please slow down.", "RATE_LIMITED", 429, undefined, req);
+    return apiRateLimitFailure(rl, "Too many connection attempts. Please slow down.", req);
   }
 
   try {

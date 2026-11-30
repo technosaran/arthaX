@@ -84,7 +84,7 @@ export const GET = createApiRoute({
 
 // POST: Add new bullion holding and record initial buy transaction
 export const POST = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   idempotent: true,
   schema: AddBullionSchema,
   handler: async ({ userId, body, req }) => {
@@ -174,7 +174,7 @@ export const POST = createApiRoute({
 
 // PUT: Update an existing bullion holding
 export const PUT = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   schema: UpdateBullionSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
@@ -247,7 +247,7 @@ export const PUT = createApiRoute({
 
 // DELETE: Delete a bullion holding
 export const DELETE = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
     const id = query.get("id");
 

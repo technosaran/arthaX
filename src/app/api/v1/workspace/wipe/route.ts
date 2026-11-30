@@ -13,19 +13,51 @@ const WipeRequestSchema = z.object({
 });
 
 const VERIFICATION_TABLES = [
+  "statement_attachment_jobs",
   "bank_statements",
   "canonical_transactions",
   "expenses",
   "income",
+  "budgets",
   "transfers",
+  "recurring_rule_executions",
+  "recurring_rules",
+  "stock_transactions",
+  "stock_holdings",
+  "fno_trades",
+  "fno_positions",
+  "mutual_fund_transactions",
+  "mutual_fund_holdings",
+  "bond_transactions",
+  "bond_holdings",
+  "bullion_transactions",
+  "bullion_holdings",
+  "crypto_trades",
+  "crypto_holdings",
+  "family_responsibilities",
+  "family_goals",
+  "family_emergency_vault",
+  "family_members",
   "gmail_integrations",
   "zerodha_integrations",
   "binance_integrations",
   "statement_password_hints",
   "automation_jobs",
+  "idempotency_keys",
+  "job_outbox",
+  "oauth_state_nonces",
+  "calculation_audit_logs",
+  "financial_audit_logs",
   "net_worth_snapshots",
   "user_classification_rules",
 ] as const;
+
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "42P01" || err.code === "PGRST205") return true;
+  const msg = (err.message || "").toLowerCase();
+  return msg.includes("does not exist") || msg.includes("could not find the table");
+}
 
 async function handleWipe(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
@@ -96,24 +128,83 @@ async function handleWipe(req: NextRequest) {
       );
     }
 
-    // 2. Post-wipe verification query across critical user tables
+    // 2. Post-wipe verification query across all user-owned tables + accounts + user_settings
     const verificationResults = await Promise.all(
       VERIFICATION_TABLES.map(async (table) => {
-        const { count, error } = await supabaseAdmin
+        const res = await supabaseAdmin
           .from(table)
           .select("id", { count: "exact", head: true })
           .eq("user_id", userId);
-        return { table, count: count ?? 0, error };
+        return { table, count: res?.count ?? 0, error: res?.error ?? null };
       })
     );
 
-    const remainingData = verificationResults
+    const remainingData: Array<{ table: string; remainingRows: number }> = verificationResults
       .filter((r) => !r.error && r.count > 0)
       .map((r) => ({ table: r.table, remainingRows: r.count }));
 
-    const verificationErrors = verificationResults
-      .filter((r) => Boolean(r.error))
-      .map((r) => ({ table: r.table, error: r.error!.message }));
+    const verificationErrors: Array<{ table: string; error: string }> = verificationResults
+      .filter((r) => Boolean(r.error) && !isMissingRelationError(r.error))
+      .map((r) => ({ table: r.table, error: r.error!.message || "Verification query failed" }));
+
+    const skippedOptionalTables = verificationResults
+      .filter((r) => Boolean(r.error) && isMissingRelationError(r.error))
+      .map((r) => r.table);
+
+    // Verify accounts contain only Cash in Hand reset to 0.00
+    const accCheck = await supabaseAdmin
+      .from("accounts")
+      .select("id, name, balance, last_four")
+      .eq("user_id", userId);
+    if (accCheck?.error && !isMissingRelationError(accCheck.error)) {
+      verificationErrors.push({ table: "accounts", error: accCheck.error.message });
+    } else if (Array.isArray(accCheck?.data)) {
+      const leftoverAccounts = accCheck.data.filter(
+        (a: { id?: string; name?: string; last_four?: string | null; balance?: number }) =>
+          a.id !== "00000000-0000-0000-0000-000000000001" &&
+          a.last_four !== "CASH" &&
+          String(a.name || "").toLowerCase() !== "cash in hand"
+      );
+      const nonZeroCash = accCheck.data.filter(
+        (a: { id?: string; name?: string; last_four?: string | null; balance?: number }) =>
+          (a.id === "00000000-0000-0000-0000-000000000001" ||
+            a.last_four === "CASH" ||
+            String(a.name || "").toLowerCase() === "cash in hand") &&
+          Math.abs(Number(a.balance || 0)) > 0.001
+      );
+      if (leftoverAccounts.length > 0 || nonZeroCash.length > 0) {
+        remainingData.push({
+          table: "accounts",
+          remainingRows: leftoverAccounts.length + nonZeroCash.length,
+        });
+      }
+    }
+
+    // Verify user_settings integration fields were reset
+    const settingsCheck = await supabaseAdmin
+      .from("user_settings")
+      .select("telegram_chat_id, telegram_link_token, tax_rule_overrides")
+      .eq("id", userId)
+      .maybeSingle();
+    if (settingsCheck?.error && !isMissingRelationError(settingsCheck.error)) {
+      verificationErrors.push({ table: "user_settings", error: settingsCheck.error.message });
+    } else if (settingsCheck?.data) {
+      const s = settingsCheck.data as {
+        telegram_chat_id?: string | null;
+        telegram_link_token?: string | null;
+        tax_rule_overrides?: Record<string, unknown> | null;
+      };
+      const hasLeftoverSettings =
+        Boolean(s.telegram_chat_id) ||
+        Boolean(s.telegram_link_token) ||
+        Boolean(s.tax_rule_overrides && Object.keys(s.tax_rule_overrides).length > 0);
+      if (hasLeftoverSettings) {
+        remainingData.push({ table: "user_settings", remainingRows: 1 });
+      }
+    }
+
+    const verifiedEmptyTables =
+      VERIFICATION_TABLES.length - skippedOptionalTables.length;
 
     if (remainingData.length > 0 || verificationErrors.length > 0) {
       logger.error("Post-wipe verification detected leftover rows or query failures", "WorkspaceWipe", undefined, {
@@ -166,7 +257,8 @@ async function handleWipe(req: NextRequest) {
       message: "Workspace and entire data successfully wiped. Default liquid account reset to zero.",
       timestamp: new Date().toISOString(),
       details: rpcData,
-      verifiedEmptyTables: VERIFICATION_TABLES.length,
+      verifiedEmptyTables,
+      skippedOptionalTables,
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Failed to wipe workspace data";

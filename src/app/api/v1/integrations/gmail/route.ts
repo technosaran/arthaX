@@ -122,7 +122,7 @@ export const GET = createApiRoute({
  */
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   schema: ConnectGmailSchema,
   handler: async ({ userId, body, req }) => {
     const { email, password_hint, bank_name, pan, dob, phone } = body;
@@ -288,7 +288,7 @@ export const POST = createApiRoute({
  */
 export const DELETE = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => {
     // 1. Revoke tokens with Google OAuth revocation endpoint
     try {

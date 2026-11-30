@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { logger } from "@/utils/logger";
@@ -76,9 +77,9 @@ export async function POST(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`bond_tx_post:${userId}`, 60, 60);
+  const rl = await rateLimit(`bond_tx_post:${userId}`, 60, 60, { failClosed: true });
   if (!rl.success) {
-    return apiRateLimited("Rate limit exceeded. Please wait before retrying.", req);
+    return apiRateLimitFailure(rl, "Rate limit exceeded. Please wait before retrying.", req);
   }
 
   try {

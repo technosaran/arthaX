@@ -71,7 +71,7 @@ export const GET = createApiRoute({
 
 // POST: Add a new holding or average into an existing holding
 export const POST = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   idempotent: true,
   schema: AddHoldingSchema,
   handler: async ({ userId, body, req }) => {
@@ -218,7 +218,7 @@ export const POST = createApiRoute({
 
 // PUT: Update holding details (notes, targets, manual edit)
 export const PUT = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   schema: UpdateHoldingSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
@@ -256,7 +256,7 @@ export const PUT = createApiRoute({
 
 // DELETE: Delete a holding
 export const DELETE = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
     const id = query.get("id");
 

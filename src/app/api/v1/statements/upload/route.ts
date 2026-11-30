@@ -363,15 +363,46 @@ export const POST = createApiRoute({
             })
           : null;
 
-      // 4. Attempt single-transaction atomic PostgreSQL ingestion RPC
+      // 4. Authoritative single-transaction atomic PostgreSQL ingestion RPC
+      // Production MUST fail closed if atomic RPC is unavailable; legacy sequential
+      // persistence is permitted only in local dev / unit test mocks when rpc is unmocked.
       let stmtRecord: Record<string, unknown> | null = null;
       let importedCount = 0;
       let duplicateCount = 0;
       let handledAtomically = false;
+      const isProdRuntime =
+        process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+
+      const rpcPayloadRows = (transactions as StatementTxInput[]).map((t) => {
+        const parsedAmount = validateMonetaryAmount(t.amount, {
+          fieldName: "Statement transaction amount",
+          allowNegative: false,
+        });
+        return {
+          transaction_date: t.transaction_date,
+          value_date: t.value_date || t.transaction_date,
+          amount: parsedAmount,
+          currency: "INR",
+          direction: t.direction,
+          original_narration: t.original_narration,
+          normalized_narration: t.normalized_narration,
+          transaction_reference: t.transaction_reference,
+          counterparty_name: t.counterparty_name,
+          counterparty_identifier: t.counterparty_identifier,
+          merchant_name: t.merchant_name,
+          merchant_category: t.merchant_category,
+          channel: t.channel || "OTHER",
+          category: t.category || "Unknown",
+          transaction_type: t.transaction_type || "UNKNOWN",
+          classification_confidence: t.classification_confidence || 0.5000,
+          classification_reason: t.classification_reason,
+          is_transfer: t.is_transfer || false,
+          raw_data: t.raw_metadata || {},
+        };
+      });
 
       if (typeof supabaseAdmin.rpc === "function") {
-        // Pre-compute deterministic dedup hashes (using targetAccountId or placeholder key replaced in SQL if new account)
-        const precomputedRows = buildCanonicalRows(targetAccountId || `new:${fileHash.slice(0, 12)}`);
+        // Deduplication hashes are computed authoritatively in SQL after resolving/creating account_id
         const { data: atomicData, error: atomicErr } = await supabaseAdmin.rpc("fn_ingest_bank_statement_atomic", {
           p_user_id: userId!,
           p_account_id: targetAccountId || null,
@@ -389,7 +420,7 @@ export const POST = createApiRoute({
           p_reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
           p_parser_version: parseResult.parser_version,
           p_raw_metadata: {},
-          p_transactions: precomputedRows,
+          p_transactions: rpcPayloadRows,
           p_note_prefix: "Statement import",
           p_default_expense_category: "Food & Dining",
           p_new_account_name: newAccountSpec?.name || null,
@@ -415,15 +446,44 @@ export const POST = createApiRoute({
           stmtRecord = (atomicData.statement as Record<string, unknown>) || null;
           importedCount = Number(atomicData.imported_count || 0);
           duplicateCount = Number(atomicData.duplicate_count || 0);
-        } else if (atomicErr && !isMissingRpcError(atomicErr)) {
-          logger.error("Atomic statement ingestion RPC failed", "StatementUpload", atomicErr, { userId });
-          const status = atomicErr.code === "42501" ? 403 : atomicErr.code === "22023" ? 422 : 500;
-          return apiError(atomicErr.message || "Statement ingestion failed.", "DATABASE_ERROR", status, undefined, req);
+        } else if (atomicErr) {
+          if (isMissingRpcError(atomicErr) && !isProdRuntime) {
+            logger.warn("Atomic ingestion RPC unavailable in non-production runtime; using dev/test fallback", "StatementUpload", { userId });
+          } else {
+            logger.error("Atomic statement ingestion RPC failed", "StatementUpload", atomicErr, { userId });
+            const status = isMissingRpcError(atomicErr)
+              ? 503
+              : atomicErr.code === "42501"
+                ? 403
+                : atomicErr.code === "22023"
+                  ? 422
+                  : 500;
+            const code = isMissingRpcError(atomicErr) ? "SERVICE_UNAVAILABLE" : "DATABASE_ERROR";
+            return apiError(
+              isMissingRpcError(atomicErr)
+                ? "Atomic statement ingestion service is unavailable. Refusing partial writes."
+                : atomicErr.message || "Statement ingestion failed.",
+              code,
+              status,
+              undefined,
+              req
+            );
+          }
         }
       }
 
-      // 5. Fallback sequential persistence (only when RPC is unavailable in test/un-migrated envs)
+      // 5. Controlled dev/test fallback (strictly blocked in production)
       if (!handledAtomically) {
+        if (isProdRuntime) {
+          logger.error("Atomic statement ingestion RPC missing in production; failing closed", "StatementUpload", undefined, { userId });
+          return apiError(
+            "Atomic statement ingestion service is unavailable in production.",
+            "SERVICE_UNAVAILABLE",
+            503,
+            undefined,
+            req
+          );
+        }
         let createdAutoAccountId: string | null = null;
         if (!targetAccountId && newAccountSpec) {
           const { data: newAcc, error: createAccErr } = await supabaseAdmin

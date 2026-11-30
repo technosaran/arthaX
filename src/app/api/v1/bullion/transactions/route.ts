@@ -5,6 +5,7 @@ import { apiUnauthorized, apiError, extractRequestId } from "@/utils/apiResponse
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { parseIntParam } from "@/lib/backend/queryParams";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -75,12 +76,9 @@ export async function POST(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`bullion_tx_post:${userId}`, 30, 60);
+  const rl = await rateLimit(`bullion_tx_post:${userId}`, 30, 60, { failClosed: true });
   if (!rl.success) {
-    return NextResponse.json(
-      { success: false, error: "Too many requests. Please slow down.", requestId },
-      { status: 429, headers: { "X-Request-Id": requestId } }
-    );
+    return apiRateLimitFailure(rl, "Too many requests. Please slow down.", req);
   }
 
   try {

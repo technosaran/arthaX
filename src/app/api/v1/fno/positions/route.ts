@@ -79,7 +79,7 @@ export const GET = createApiRoute({
 // POST: Add new F&O position (or log contract entry)
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   idempotent: true,
   handler: async ({ userId, req }) => {
     const body = await req.json();
@@ -191,7 +191,7 @@ export const POST = createApiRoute({
 // PUT: Square off position or update notes/targets
 export const PUT = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => {
     const body = await req.json();
 
@@ -373,7 +373,7 @@ export const PUT = createApiRoute({
 // DELETE: Delete a position and associated trades
 export const DELETE = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => {
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");

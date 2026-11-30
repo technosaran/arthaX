@@ -130,7 +130,7 @@ export const GET = createApiRoute({
 
 export const PUT = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   schema: PutTaxRulesSchema,
   handler: async ({ req, userId, body }) => {
     const normalizedOverrides: TaxRuleOverridesMap = {};
@@ -157,7 +157,7 @@ export const PUT = createApiRoute({
 
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 15, windowSeconds: 60 },
+  rateLimit: { limit: 15, windowSeconds: 60, failClosed: true },
   handler: async ({ req, userId }) => {
     const currentAy = getCurrentIndianAssessmentYear();
     const record = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: currentAy });

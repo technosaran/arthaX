@@ -94,7 +94,7 @@ export const GET = createApiRoute({
 
 // POST: Add a new holding or average into an existing scheme holding
 export const POST = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   idempotent: true,
   schema: AddMutualFundSchema,
   handler: async ({ userId, body, req }) => {
@@ -255,7 +255,7 @@ export const POST = createApiRoute({
 
 // PUT: Update holding details
 export const PUT = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   schema: UpdateMutualFundSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
@@ -314,7 +314,7 @@ export const PUT = createApiRoute({
 
 // DELETE: Delete a mutual fund holding
 export const DELETE = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
     const id = query.get("id");
 

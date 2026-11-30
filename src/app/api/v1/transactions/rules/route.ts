@@ -33,7 +33,7 @@ export const GET = createApiRoute({
 
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   schema: CreateClassificationRuleSchema,
   handler: async ({ userId, body, req }) => {
     const { match_field, match_pattern, assigned_category, assigned_type } = body;
@@ -84,7 +84,7 @@ export const POST = createApiRoute({
 
 export const DELETE = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 30, windowSeconds: 60 },
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
     const ruleId = query.get("id");
     if (!ruleId) {

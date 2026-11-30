@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
   fetchBinanceSpotAccount,
   fetchBinance24hrTickers,
@@ -21,9 +22,9 @@ export async function POST(req: NextRequest) {
   }
 
   // Rate limit: 30 syncs per minute
-  const rl = await rateLimit(`crypto:binance:sync:${userId}`, 30, 60);
+  const rl = await rateLimit(`crypto:binance:sync:${userId}`, 30, 60, { failClosed: true });
   if (!rl.success) {
-    return apiError("Too many sync requests. Please wait a moment.", "RATE_LIMITED", 429, undefined, req);
+    return apiRateLimitFailure(rl, "Too many sync requests. Please wait a moment.", req);
   }
 
   try {

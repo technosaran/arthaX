@@ -5,6 +5,7 @@ import { logger } from "@/utils/logger";
 import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypto";
 import { getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
   executeNetWorthTS,
   executeTaxRegimesTS,
@@ -187,9 +188,9 @@ export async function POST(
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`calc_post:${userId}`, 60, 60);
+  const rl = await rateLimit(`calc_post:${userId}`, 60, 60, { failClosed: true });
   if (!rl.success) {
-    return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);
+    return apiRateLimitFailure(rl, "Rate limit exceeded. Please try again shortly.", req);
   }
 
   const { path } = await context.params;

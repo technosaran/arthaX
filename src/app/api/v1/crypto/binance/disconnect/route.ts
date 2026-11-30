@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess, apiRateLimited } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
@@ -20,9 +21,9 @@ async function handleDisconnect(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`crypto:binance:disconnect:${userId}`, 15, 60);
+  const rl = await rateLimit(`crypto:binance:disconnect:${userId}`, 15, 60, { failClosed: true });
   if (!rl.success) {
-    return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);
+    return apiRateLimitFailure(rl, "Rate limit exceeded. Please try again shortly.", req);
   }
 
   try {

@@ -235,6 +235,12 @@ async function setupRemediationPostgresDb() {
   );
   await db.exec(migrationSql);
 
+  const migration11Sql = fs.readFileSync(
+    path.join(process.cwd(), "supabase/migrations/20261130000011_harden_statement_dedup_in_sql.sql"),
+    "utf8"
+  );
+  await db.exec(migration11Sql);
+
   return db;
 }
 
@@ -425,6 +431,134 @@ describe("Security & Atomicity Remediation (Live PGlite Execution)", () => {
 
       const exits = await db.query(`SELECT * FROM public.fno_trades WHERE position_id = $1 AND action = 'EXIT'`, [posId]);
       expect(exits.rows).toHaveLength(1);
+    } finally {
+      await db.close();
+    }
+  });
+
+  it("computes SQL dedup_hash from the resolved auto-created account UUID so overlapping imports never duplicate canonical or ledger rows", async () => {
+    const db = await setupRemediationPostgresDb();
+    try {
+      await db.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', false)`);
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [userA]);
+
+      // 1. First upload with p_account_id = NULL auto-creates account & ingests Apr 1-15
+      const firstRes = await db.query<{
+        res: {
+          success: boolean;
+          account_id: string;
+          imported_count: number;
+          duplicate_count: number;
+          inserted_expenses: number;
+          inserted_income: number;
+        };
+      }>(
+        `SELECT public.fn_ingest_bank_statement_atomic(
+          $1, NULL, 'HDFC Bank', 'MANUAL_UPLOAD', 'apr_part1.pdf', 'hash_apr_part1',
+          '2026-04-01'::date, '2026-04-15'::date, 10000, 14500, 5000, 500,
+          'RECONCILED', NULL, '1.0.0', '{}'::jsonb,
+          '[
+            {"transaction_date":"2026-04-05","amount":500,"direction":"DEBIT","original_narration":"UPI-SWIGGY","normalized_narration":"Swiggy","transaction_reference":"UTR001","category":"Dining"},
+            {"transaction_date":"2026-04-10","amount":5000,"direction":"CREDIT","original_narration":"NEFT-ACME","normalized_narration":"Acme Salary","transaction_reference":"UTR002","category":"Salary"}
+          ]'::jsonb,
+          'Statement import', 'Food & Dining', 'HDFC Bank', 'Savings Account', 'asset', '4421'
+        ) AS res`,
+        [userA]
+      );
+
+      const first = firstRes.rows[0].res;
+      expect(first.success).toBe(true);
+      expect(first.account_id).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(first.imported_count).toBe(2);
+      expect(first.inserted_expenses).toBe(1);
+      expect(first.inserted_income).toBe(1);
+
+      const createdAccountId = first.account_id;
+
+      // Verify stored dedup_hash in canonical_transactions uses the real account UUID (not a temp placeholder)
+      const cryptoNode = await import("crypto");
+      const expectedSwiggyHash = cryptoNode
+        .createHash("sha256")
+        .update(`${createdAccountId}:2026-04-05:500:DEBIT:UTR001`)
+        .digest("hex");
+      const canonicalRows = await db.query<{ dedup_hash: string }>(
+        `SELECT dedup_hash FROM public.canonical_transactions WHERE user_id = $1 AND transaction_reference = 'UTR001'`,
+        [userA]
+      );
+      expect(canonicalRows.rows[0].dedup_hash).toBe(expectedSwiggyHash);
+
+      // 2. Overlapping statement (Apr 01-30, different file_hash) referencing the resolved account ID
+      //    Must deduplicate UTR001 & UTR002 completely and import ONLY new tx UTR003!
+      const overlapRes = await db.query<{
+        res: {
+          success: boolean;
+          account_id: string;
+          imported_count: number;
+          duplicate_count: number;
+          inserted_expenses: number;
+          inserted_income: number;
+          balance_updated: boolean;
+        };
+      }>(
+        `SELECT public.fn_ingest_bank_statement_atomic(
+          $1, $2::uuid, 'HDFC Bank', 'MANUAL_UPLOAD', 'apr_full.pdf', 'hash_apr_full',
+          '2026-04-01'::date, '2026-04-30'::date, 10000, 13200, 5000, 1800,
+          'RECONCILED', NULL, '1.0.0', '{}'::jsonb,
+          '[
+            {"transaction_date":"2026-04-05","amount":500,"direction":"DEBIT","original_narration":"UPI-SWIGGY","normalized_narration":"Swiggy","transaction_reference":"UTR001","category":"Dining"},
+            {"transaction_date":"2026-04-10","amount":5000,"direction":"CREDIT","original_narration":"NEFT-ACME","normalized_narration":"Acme Salary","transaction_reference":"UTR002","category":"Salary"},
+            {"transaction_date":"2026-04-22","amount":1300,"direction":"DEBIT","original_narration":"UPI-ZOMATO","normalized_narration":"Zomato","transaction_reference":"UTR003","category":"Dining"}
+          ]'::jsonb,
+          'Statement import', 'Food & Dining'
+        ) AS res`,
+        [userA, createdAccountId]
+      );
+
+      const overlap = overlapRes.rows[0].res;
+      expect(overlap.success).toBe(true);
+      expect(overlap.imported_count).toBe(1);
+      expect(overlap.duplicate_count).toBe(2);
+      expect(overlap.inserted_expenses).toBe(1);
+      expect(overlap.inserted_income).toBe(0);
+      expect(overlap.balance_updated).toBe(true);
+
+      // 3. Re-uploading an already-imported file_hash returns duplicate: true with zero extra writes
+      const dupFileRes = await db.query<{ res: { success: boolean; duplicate: boolean } }>(
+        `SELECT public.fn_ingest_bank_statement_atomic(
+          $1, $2::uuid, 'HDFC Bank', 'MANUAL_UPLOAD', 'apr_full.pdf', 'hash_apr_full',
+          '2026-04-01'::date, '2026-04-30'::date, 10000, 13200, 5000, 1800,
+          'RECONCILED', NULL, '1.0.0', '{}'::jsonb, '[]'::jsonb
+        ) AS res`,
+        [userA, createdAccountId]
+      );
+      expect(dupFileRes.rows[0].res.success).toBe(false);
+      expect(dupFileRes.rows[0].res.duplicate).toBe(true);
+
+      // 4. Importing an older March statement AFTER April preserves April's closing balance (13200)
+      const olderRes = await db.query<{ res: { success: boolean; balance_updated: boolean } }>(
+        `SELECT public.fn_ingest_bank_statement_atomic(
+          $1, $2::uuid, 'HDFC Bank', 'MANUAL_UPLOAD', 'mar.pdf', 'hash_mar',
+          '2026-03-01'::date, '2026-03-31'::date, 8000, 10000, 2000, 0,
+          'RECONCILED', NULL, '1.0.0', '{}'::jsonb,
+          '[{"transaction_date":"2026-03-15","amount":2000,"direction":"CREDIT","original_narration":"NEFT-BONUS","normalized_narration":"Bonus","transaction_reference":"UTR000","category":"Salary"}]'::jsonb
+        ) AS res`,
+        [userA, createdAccountId]
+      );
+      expect(olderRes.rows[0].res.success).toBe(true);
+      expect(olderRes.rows[0].res.balance_updated).toBe(false);
+
+      const balCheck = await db.query<{ balance: string }>(`SELECT balance::text FROM public.accounts WHERE id = $1`, [createdAccountId]);
+      expect(Number(balCheck.rows[0].balance)).toBe(13200);
+
+      // Verify exact final counts across canonical, expenses, and income (no duplicate ledger entries!)
+      const expCount = await db.query<{ c: string }>(`SELECT count(*)::text AS c FROM public.expenses WHERE user_id = $1`, [userA]);
+      const incCount = await db.query<{ c: string }>(`SELECT count(*)::text AS c FROM public.income WHERE user_id = $1`, [userA]);
+      expect(Number(expCount.rows[0].c)).toBe(2); // UTR001 + UTR003
+      expect(Number(incCount.rows[0].c)).toBe(2); // UTR002 + UTR000
+
+      // 5. Concurrent auto-create attempts with last_four + name reuse single account
+      const acctCount = await db.query<{ c: string }>(`SELECT count(*)::text AS c FROM public.accounts WHERE user_id = $1 AND last_four = '4421'`, [userA]);
+      expect(Number(acctCount.rows[0].c)).toBe(1);
     } finally {
       await db.close();
     }

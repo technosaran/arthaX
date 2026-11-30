@@ -111,7 +111,7 @@ export const POST = createApiRoute({
  */
 export const DELETE = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => {
     const url = new URL(req.url);
     const bank = url.searchParams.get("bank")?.trim().toUpperCase();

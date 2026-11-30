@@ -89,19 +89,8 @@ async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, u
       };
     }
 
-    case "NETWORTH_SNAPSHOT":
-    case "CASHFLOW_FORECAST":
-    case "STATEMENT_PARSE": {
-      // Bookkeeping events emitted after synchronous ingestion/sync commits
-      return {
-        type: job.job_type,
-        acknowledged: true,
-        payloadKeys: Object.keys(payload),
-      };
-    }
-
     default:
-      throw new Error(`Unsupported outbox job_type: ${job.job_type}`);
+      throw new Error(`Unsupported or unimplemented outbox job_type: ${job.job_type}`);
   }
 }
 
@@ -135,11 +124,13 @@ export async function processOutboxBatch(
   const errors: string[] = [];
 
   let recovered = 0;
+  let recoveryFailed = false;
   const { data: recoveredData, error: recoverError } = await supabaseAdmin.rpc(
     "fn_recover_stale_outbox_jobs",
     { p_stale_threshold_seconds: staleThresholdSeconds }
   );
   if (recoverError) {
+    recoveryFailed = true;
     const msg = recoverError.message || "Failed to recover stale outbox jobs";
     logger.warn(`[OutboxWorker] ${msg}`);
     errors.push(msg);
@@ -202,15 +193,16 @@ export async function processOutboxBatch(
     }
   }
 
+  const hasFailures = recoveryFailed || failed > 0;
   const status: OutboxBatchSummary["status"] =
-    failed > 0 && completed === 0 && errors.length > 0
+    hasFailures && completed === 0
       ? "failed"
-      : failed > 0
+      : hasFailures
         ? "partial"
         : "completed";
 
   return {
-    success: failed === 0 && claimError === null,
+    success: !recoveryFailed && failed === 0 && claimError === null,
     status,
     workerId,
     recovered,

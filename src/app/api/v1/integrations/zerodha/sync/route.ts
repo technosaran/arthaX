@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { syncAllZerodhaSections } from "@/utils/zerodha";
 
 // POST: Trigger manual sync of all 3 portfolio sections from Zerodha
@@ -13,9 +14,9 @@ export async function POST(req: NextRequest) {
   }
 
   // Rate limit: 10 syncs per minute
-  const rl = await rateLimit(`zerodha_sync:${userId}`, 10, 60);
+  const rl = await rateLimit(`zerodha_sync:${userId}`, 10, 60, { failClosed: true });
   if (!rl.success) {
-    return apiError("Sync limit reached. Please wait a minute before syncing again.", "RATE_LIMITED", 429, undefined, req);
+    return apiRateLimitFailure(rl, "Sync limit reached. Please wait a minute before syncing again.", req);
   }
 
   try {

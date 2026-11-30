@@ -69,7 +69,7 @@ export const GET = createApiRoute({
  */
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 10, windowSeconds: 60 },
+  rateLimit: { limit: 10, windowSeconds: 60, failClosed: true },
   idempotent: true,
   handler: async ({ userId, req, body }) => {
     // 1. Verify user has active Gmail integration

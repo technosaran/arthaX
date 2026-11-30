@@ -324,5 +324,296 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
       expect(summary.failed).toBe(0);
       expect(rpcMock).toHaveBeenCalledWith("fn_complete_outbox_job", expect.objectContaining({ p_job_id: "job-1" }));
     });
+
+    it("fails batch reporting when fn_recover_stale_outbox_jobs errors even if no claimed job fails", async () => {
+      const rpcMock = vi.fn(async (fnName: string) => {
+        if (fnName === "fn_recover_stale_outbox_jobs") {
+          return { data: null, error: { message: "lock timeout during recovery" } };
+        }
+        if (fnName === "fn_claim_outbox_jobs") return { data: [], error: null };
+        return { data: null, error: null };
+      });
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: { rpc: rpcMock, from: vi.fn() },
+      }));
+
+      const { processOutboxBatch } = await import("@/utils/outboxWorker");
+      const summary = await processOutboxBatch({ batchSize: 5 });
+
+      expect(summary.success).toBe(false);
+      expect(summary.status).toBe("failed");
+      expect(summary.errors[0]).toContain("lock timeout during recovery");
+    });
+
+    it("rejects unimplemented job types (e.g. NETWORTH_SNAPSHOT) via fn_fail_outbox_job instead of fake completion", async () => {
+      const rpcMock = vi.fn(async (fnName: string) => {
+        if (fnName === "fn_recover_stale_outbox_jobs") return { data: 0, error: null };
+        if (fnName === "fn_claim_outbox_jobs") {
+          return {
+            data: [
+              {
+                id: "job-noop",
+                user_id: "11111111-1111-4111-8111-111111111111",
+                job_type: "NETWORTH_SNAPSHOT",
+                payload: {},
+                priority: 5,
+                attempts: 1,
+              },
+            ],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      });
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: { rpc: rpcMock, from: vi.fn() },
+      }));
+
+      const { processOutboxBatch } = await import("@/utils/outboxWorker");
+      const summary = await processOutboxBatch({ batchSize: 5 });
+
+      expect(summary.success).toBe(false);
+      expect(summary.failed).toBe(1);
+      expect(summary.completed).toBe(0);
+      expect(rpcMock).toHaveBeenCalledWith(
+        "fn_fail_outbox_job",
+        expect.objectContaining({ p_job_id: "job-noop" })
+      );
+      expect(rpcMock).not.toHaveBeenCalledWith("fn_complete_outbox_job", expect.anything());
+    });
+  });
+
+  describe("9. Production fail-closed ingestion & workspace wipe verification", () => {
+    it("fails closed with 503 when fn_ingest_bank_statement_atomic is missing in production (never falls back to non-atomic writes)", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      vi.stubEnv("NODE_ENV", "production");
+
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId },
+          userId,
+          error: null,
+        }),
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 19 }),
+      }));
+
+      const insertSpy = vi.fn();
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          rpc: vi.fn().mockResolvedValue({
+            data: null,
+            error: { code: "PGRST202", message: "Could not find the function public.fn_ingest_bank_statement_atomic" },
+          }),
+          from: vi.fn((table: string) => {
+            if (table === "bank_statements") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    eq: vi.fn().mockReturnValue({
+                      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+                    }),
+                  }),
+                }),
+                insert: insertSpy,
+              };
+            }
+            if (table === "accounts" || table === "statement_password_hints") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+                }),
+                insert: insertSpy,
+              };
+            }
+            return { insert: insertSpy };
+          }),
+        },
+      }));
+
+      const origFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          result: {
+            bank_name: "HDFC",
+            parser_version: "2.0.0",
+            metadata: {
+              statement_period_start: "2026-04-01",
+              statement_period_end: "2026-04-30",
+              opening_balance: 10000,
+              closing_balance: 9500,
+            },
+            validation: { is_valid: true, total_credits: 0, total_debits: 500, errors: [] },
+            transactions: [
+              {
+                transaction_date: "2026-04-05",
+                amount: 500,
+                direction: "DEBIT",
+                original_narration: "Coffee",
+                normalized_narration: "Coffee",
+              },
+            ],
+          },
+        }),
+      }) as unknown as typeof fetch;
+
+      try {
+        const { POST } = await import("@/app/api/v1/statements/upload/route");
+        const formData = new FormData();
+        formData.append("file", new File([Buffer.from("%PDF-1.4\n1 0 obj")], "prod.pdf", { type: "application/pdf" }));
+
+        const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
+          method: "POST",
+          body: formData,
+        });
+
+        const res = await POST(req);
+        expect(res.status).toBe(503);
+        expect(insertSpy).not.toHaveBeenCalled();
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+
+    it("returns 503 SERVICE_UNAVAILABLE when failClosed distributed rate limit blocks sensitive financial mutations", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId },
+          userId,
+          error: null,
+        }),
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({
+          success: false,
+          limit: 60,
+          remaining: 0,
+          reset: 9999999999,
+          backend: "fail_closed",
+        }),
+        checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+      }));
+
+      const { POST: bullionPost } = await import("@/app/api/v1/bullion/transactions/route");
+      const req = new NextRequest("http://localhost:3000/api/v1/bullion/transactions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          holding_id: "22222222-2222-4222-8222-222222222222",
+          metal: "GOLD",
+          type: "BUY",
+          weight_grams: 1,
+          price_per_gram: 7500,
+        }),
+      });
+
+      const res = await bullionPost(req);
+      expect(res.status).toBe(503);
+    });
+
+    it("verifies all user tables after workspace wipe while tolerating missing optional tables", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({
+          user: { id: userId },
+          userId,
+          error: null,
+        }),
+      }));
+
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 4 }),
+      }));
+
+      vi.doMock("@/utils/redis", () => ({
+        invalidateCachedData: vi.fn().mockResolvedValue(undefined),
+        getUserCacheKey: vi.fn((u: string, k: string) => `${u}:${k}`),
+        CACHE_KEYS: {
+          ACCOUNTS: "accounts",
+          INCOME: "income",
+          EXPENSES: "expenses",
+          TRANSFERS: "transfers",
+          SETTINGS: "settings",
+          PORTFOLIO: "portfolio",
+          LEDGER: "ledger",
+          BUDGETS: "budgets",
+          FAMILY_MEMBERS: "family_members",
+          FAMILY_RESPONSIBILITIES: "family_responsibilities",
+          STOCKS: "stocks",
+          MUTUAL_FUNDS: "mutual_funds",
+          BONDS: "bonds",
+          BULLION: "bullion",
+          GOALS: "goals",
+          ZERODHA: "zerodha",
+          TELEGRAM: "telegram",
+        },
+      }));
+
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          rpc: vi.fn().mockResolvedValue({ data: { success: true }, error: null }),
+          from: vi.fn((table: string) => {
+            if (table === "net_worth_snapshots" || table === "user_classification_rules") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockResolvedValue({
+                    count: null,
+                    error: { code: "42P01", message: `relation "public.${table}" does not exist` },
+                  }),
+                }),
+              };
+            }
+            if (table === "accounts") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockResolvedValue({
+                    data: [{ id: "00000000-0000-0000-0000-000000000001", name: "Cash in Hand", balance: 0, last_four: "CASH" }],
+                    error: null,
+                  }),
+                }),
+              };
+            }
+            if (table === "user_settings") {
+              return {
+                select: vi.fn().mockReturnValue({
+                  eq: vi.fn().mockReturnValue({
+                    maybeSingle: vi.fn().mockResolvedValue({
+                      data: { telegram_chat_id: null, telegram_link_token: null, tax_rule_overrides: {} },
+                      error: null,
+                    }),
+                  }),
+                }),
+              };
+            }
+            return {
+              select: vi.fn().mockReturnValue({
+                eq: vi.fn().mockResolvedValue({ count: 0, error: null }),
+              }),
+            };
+          }),
+        },
+      }));
+
+      const { POST } = await import("@/app/api/v1/workspace/wipe/route");
+      const req = new NextRequest("http://localhost:3000/api/v1/workspace/wipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmation: "DELETE" }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.success).toBe(true);
+      expect(json.verifiedEmptyTables).toBeGreaterThanOrEqual(35);
+      expect(json.skippedOptionalTables).toEqual(["net_worth_snapshots", "user_classification_rules"]);
+    });
   });
 });

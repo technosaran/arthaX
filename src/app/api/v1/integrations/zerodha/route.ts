@@ -4,6 +4,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { createSignedOAuthState } from "@/utils/oauthSecurity";
 import {
   getZerodhaIntegration,
@@ -167,9 +168,9 @@ export async function POST(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const rl = await rateLimit(`zerodha_post:${userId}`, 20, 60);
+  const rl = await rateLimit(`zerodha_post:${userId}`, 20, 60, { failClosed: true });
   if (!rl.success) {
-    return apiError("Too many requests. Please slow down.", "RATE_LIMITED", 429, undefined, req);
+    return apiRateLimitFailure(rl, "Too many requests. Please slow down.", req);
   }
 
   try {

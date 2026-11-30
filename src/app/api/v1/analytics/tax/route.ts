@@ -1182,7 +1182,7 @@ export const GET = createApiRoute({
 });
 
 export const POST = createApiRoute({
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   schema: PostTaxAnalysisSchema,
   handler: async ({ userId, body, query }) => {
     const slab = body.taxSlabRate ?? (query.get("slab") ? parseFloat(query.get("slab")!) : 0.3);
