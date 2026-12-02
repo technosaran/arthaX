@@ -51,11 +51,22 @@ export function getPythonServiceUrl(originFallback?: string): string {
 }
 
 /**
+ * Returns Vercel Deployment Protection automation bypass headers for internal
+ * server-to-server calls to the Python serverless function when configured.
+ */
+export function getPythonProtectionBypassHeaders(): Record<string, string> {
+  const secret = (process.env.VERCEL_AUTOMATION_BYPASS_SECRET || "").trim();
+  return secret ? { "x-vercel-protection-bypass": secret } : {};
+}
+
+/**
  * Checks if the Python calculation engine service is online and healthy.
  */
 export async function isPythonServiceHealthy(baseUrl: string): Promise<boolean> {
   try {
+    const bypassHeaders = getPythonProtectionBypassHeaders();
     const res = await fetch(`${baseUrl}/api/py/health`, {
+      ...(Object.keys(bypassHeaders).length > 0 ? { headers: bypassHeaders } : {}),
       signal: AbortSignal.timeout(1500),
     });
     if (res.ok) {

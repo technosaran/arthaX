@@ -9,7 +9,7 @@ import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
-import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonServiceUrl } from "@/utils/pythonService";
+import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { createServiceDelegationToken } from "@/utils/crypto";
 import crypto from "crypto";
 
@@ -156,6 +156,7 @@ export const POST = createApiRoute({
         "Content-Type": "application/json",
         Accept: "application/json",
         "X-User-Id": userId!,
+        ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
       };

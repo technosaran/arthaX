@@ -7,7 +7,7 @@ import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
-import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonServiceUrl } from "@/utils/pythonService";
+import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import crypto from "crypto";
 
 export interface GoogleTokenRefreshResult {
@@ -475,6 +475,7 @@ export async function syncUserGmailStatements(
           "Content-Type": "application/json",
           Accept: "application/json",
           "X-User-Id": userId,
+          ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
           ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
@@ -558,6 +559,7 @@ export async function syncUserGmailStatements(
               "Content-Type": "application/json",
               Accept: "application/json",
               "X-User-Id": userId,
+              ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
               ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
               ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
             },

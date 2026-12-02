@@ -3,7 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypto";
-import { getPythonServiceUrl } from "@/utils/pythonService";
+import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
@@ -117,6 +117,7 @@ export async function GET(
         Accept: "application/json",
         "X-Request-Id": requestId,
         "X-User-Id": userId,
+        ...getPythonProtectionBypassHeaders(),
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         ...(adminKey ? { "X-Admin-Key": adminKey } : {}),
@@ -228,6 +229,7 @@ export async function POST(
         Accept: "application/json",
         "X-Request-Id": requestId,
         "X-User-Id": userId,
+        ...getPythonProtectionBypassHeaders(),
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
       },

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isRedisConfigured, redis } from "@/utils/redis";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
-import { getPythonServiceUrl } from "@/utils/pythonService";
+import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import { constantTimeCompare } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
@@ -119,8 +119,11 @@ export async function GET(req: Request) {
     const calcStart = Date.now();
     const calcRes = await fetch(`${pyUrl}/api/py/health`, {
       method: "GET",
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(2000),
+      headers: {
+        Accept: "application/json",
+        ...getPythonProtectionBypassHeaders(),
+      },
+      signal: AbortSignal.timeout(4000),
     });
     const calcLatency = Date.now() - calcStart;
     if (calcRes.ok) {
