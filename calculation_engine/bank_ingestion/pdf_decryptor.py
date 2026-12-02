@@ -11,6 +11,8 @@ from typing import Optional, List, Tuple
 import pymupdf
 
 MAX_PASSWORD_ATTEMPTS = 25
+MAX_PDF_SIZE_BYTES = 10 * 1024 * 1024
+MAX_PDF_PAGES = 250
 
 
 class DecryptionError(Exception):
@@ -208,11 +210,25 @@ def open_pdf_document(
     """
     if not content or len(content) < 10:
         raise CorruptedPdfError("PDF file is empty or too small to be a valid document.")
+    if len(content) > MAX_PDF_SIZE_BYTES:
+        raise CorruptedPdfError("PDF exceeds the 10 MiB statement size limit.")
+    if b"%PDF-" not in content[:1024]:
+        raise CorruptedPdfError("Uploaded document does not have a valid PDF signature.")
 
     try:
         doc = pymupdf.open(stream=content, filetype="pdf")
     except Exception as e:
         raise CorruptedPdfError(f"Failed to open PDF stream: {str(e)}")
+
+    try:
+        if doc.page_count > MAX_PDF_PAGES:
+            doc.close()
+            raise CorruptedPdfError(f"PDF exceeds the {MAX_PDF_PAGES}-page statement limit.")
+    except CorruptedPdfError:
+        raise
+    except Exception as e:
+        doc.close()
+        raise CorruptedPdfError(f"Failed to inspect PDF pages: {str(e)}")
 
     if not doc.is_encrypted:
         return doc, None

@@ -19,6 +19,7 @@ from ..core.precision import (
     quantize_currency,
     safe_percentage,
 )
+from ..core.exceptions import InvalidFinancialDataError
 from ..core.validators import parse_iso_date, IST_TIMEZONE, now_ist
 from ..core.base_calculator import BaseCalculator
 
@@ -252,16 +253,30 @@ def get_fiscal_year_date_range(assessment_year: str) -> Tuple[str, str, str]:
 
 def _normalize_slabs(raw_slabs: Any) -> Optional[List[Tuple[Optional[Decimal], Decimal]]]:
     if not isinstance(raw_slabs, list) or not raw_slabs:
-        return None
+        raise ValueError("Tax slab overrides must be a non-empty list.")
     parsed: List[Tuple[Optional[Decimal], Decimal]] = []
     for item in raw_slabs:
         if isinstance(item, (list, tuple)) and len(item) >= 2:
             up_to, rate = item[0], item[1]
-            parsed.append((None if up_to is None else to_decimal(up_to), to_decimal(rate)))
         elif isinstance(item, dict):
             up_to = item.get("upTo", item.get("up_to"))
-            parsed.append((None if up_to is None else to_decimal(up_to), to_decimal(item.get("rate", 0))))
-    return parsed or None
+            rate = item.get("rate")
+        else:
+            raise ValueError("Each tax slab override must contain a threshold and rate.")
+        if isinstance(item, dict) and "rate" not in item:
+            raise ValueError("Each tax slab override must contain a rate.")
+        parsed.append(
+            (None if up_to is None else _tax_rule_decimal(up_to, "slab threshold"),
+             _tax_rule_decimal(rate, "slab rate"))
+        )
+    return parsed
+
+
+def _tax_rule_decimal(value: Any, label: str) -> Decimal:
+    try:
+        return to_decimal(value)
+    except InvalidFinancialDataError as exc:
+        raise ValueError(f"Invalid {label}: {exc.message}") from exc
 
 
 def _apply_mapped_overrides(
@@ -272,10 +287,22 @@ def _apply_mapped_overrides(
     if not isinstance(override, dict):
         return
     for dest_key, camel_key, snake_key, caster in spec:
-        if camel_key in override:
-            target[dest_key] = caster(override[camel_key])
-        elif snake_key in override:
-            target[dest_key] = caster(override[snake_key])
+        source_key = camel_key if camel_key in override else snake_key if snake_key in override else None
+        if source_key is None:
+            continue
+        raw_value = override[source_key]
+        if caster is to_decimal:
+            target[dest_key] = _tax_rule_decimal(raw_value, dest_key)
+        elif caster is int:
+            if isinstance(raw_value, bool):
+                raise ValueError(f"Tax rule {dest_key} must be a non-negative integer.")
+            target[dest_key] = int(raw_value)
+        elif caster is bool:
+            if not isinstance(raw_value, bool):
+                raise ValueError(f"Tax rule {dest_key} must be a boolean.")
+            target[dest_key] = raw_value
+        else:
+            target[dest_key] = caster(raw_value)
 
 
 _REGIME_FIELD_SPEC = [
@@ -305,8 +332,58 @@ def _apply_regime_override(base: Dict[str, Any], override: Any) -> None:
     if not isinstance(override, dict):
         return
     _apply_mapped_overrides(base, override, _REGIME_FIELD_SPEC)
-    if parsed := _normalize_slabs(override.get("slabs")):
-        base["slabs"] = parsed
+    if "slabs" in override:
+        base["slabs"] = _normalize_slabs(override["slabs"])
+
+
+def _validate_resolved_tax_rules(rules: Dict[str, Any]) -> None:
+    def require_nonnegative(value: Any, label: str) -> None:
+        amount = _tax_rule_decimal(value, label)
+        if amount < Decimal("0"):
+            raise ValueError(f"Tax rule {label} cannot be negative.")
+
+    def require_rate(value: Any, label: str, allow_slab_rate: bool = False) -> None:
+        if allow_slab_rate and value == "SLAB_RATE":
+            return
+        rate = _tax_rule_decimal(value, label)
+        if rate < Decimal("0") or rate > Decimal("1"):
+            raise ValueError(f"Tax rate {label} must be between 0 and 1.")
+
+    for asset_key in ("equity", "bullion", "bonds_listed"):
+        asset_rules = rules[asset_key]
+        days = asset_rules.get("holding_threshold_days")
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            raise ValueError(f"Tax rule {asset_key}.holding_threshold_days must be a non-negative integer.")
+        require_rate(asset_rules.get("stcg_rate"), f"{asset_key}.stcg_rate", allow_slab_rate=True)
+        require_rate(asset_rules.get("ltcg_rate"), f"{asset_key}.ltcg_rate")
+        if "ltcg_exemption_limit" in asset_rules:
+            require_nonnegative(asset_rules["ltcg_exemption_limit"], f"{asset_key}.ltcg_exemption_limit")
+
+    crypto_rules = rules["crypto_vda"]
+    for key in ("flat_rate", "cess_rate", "effective_rate"):
+        require_rate(crypto_rules.get(key), f"crypto_vda.{key}")
+
+    for regime_key in ("new_regime", "old_regime"):
+        regime = rules[regime_key]
+        for key in ("standard_deduction", "rebate_87a_max_income", "rebate_87a_max_amount"):
+            require_nonnegative(regime.get(key), f"{regime_key}.{key}")
+
+        slabs = regime.get("slabs")
+        if not isinstance(slabs, list) or not slabs or slabs[-1][0] is not None:
+            raise ValueError(f"Tax rule {regime_key}.slabs must end with an unlimited final slab.")
+        previous_threshold: Optional[Decimal] = None
+        for index, (threshold, rate) in enumerate(slabs):
+            if threshold is None:
+                if index != len(slabs) - 1:
+                    raise ValueError(f"Tax rule {regime_key}.slabs may only have an unlimited final slab.")
+            else:
+                bound = _tax_rule_decimal(threshold, f"{regime_key}.slabs[{index}].threshold")
+                if bound < Decimal("0") or (
+                    previous_threshold is not None and bound <= previous_threshold
+                ):
+                    raise ValueError(f"Tax rule {regime_key}.slabs thresholds must be non-negative and increasing.")
+                previous_threshold = bound
+            require_rate(rate, f"{regime_key}.slabs[{index}].rate")
 
 
 def resolve_tax_rules(
@@ -359,6 +436,7 @@ def resolve_tax_rules(
         custom_ver = custom_rules.get("rulesVersion") or custom_rules.get("version")
         resolved["version"] = str(custom_ver).strip() if custom_ver else f"{resolved['version']} + Custom Rules"
 
+    _validate_resolved_tax_rules(resolved)
     resolved["is_customized"] = has_override
     return resolved
 

@@ -86,6 +86,52 @@ def test_statement_math_validation_discrepancy_detected():
     assert len(val.errors) > 0
 
 
+def test_statement_out_of_period_transaction_blocks_import():
+    meta = StatementMetadata(
+        bank_name="SBI",
+        statement_period_start=date(2026, 11, 1),
+        statement_period_end=date(2026, 11, 30),
+        opening_balance=Decimal("1000.00"),
+        closing_balance=Decimal("1100.00"),
+    )
+    tx = ParsedTransactionItem(
+        transaction_date=date(2026, 12, 1),
+        amount=Decimal("100.00"),
+        direction="CREDIT",
+        original_narration="Credit outside statement period",
+        normalized_narration="Credit outside statement period",
+    )
+
+    val = validate_statement_math(meta, [tx])
+
+    assert val.is_valid is False
+    assert any("outside declared period" in error for error in val.errors)
+
+
+def test_statement_reported_summary_mismatch_blocks_import():
+    meta = StatementMetadata(
+        bank_name="SBI",
+        statement_period_start=date(2026, 11, 1),
+        statement_period_end=date(2026, 11, 30),
+        opening_balance=Decimal("1000.00"),
+        closing_balance=Decimal("1100.00"),
+        total_credits=Decimal("200.00"),
+        total_debits=Decimal("0.00"),
+    )
+    tx = ParsedTransactionItem(
+        transaction_date=date(2026, 11, 5),
+        amount=Decimal("100.00"),
+        direction="CREDIT",
+        original_narration="Credit",
+        normalized_narration="Credit",
+    )
+
+    val = validate_statement_math(meta, [tx])
+
+    assert val.is_valid is False
+    assert any("Reported total credits" in error for error in val.errors)
+
+
 def test_statement_continuity_check():
     valid, err = validate_statement_continuity(Decimal("25000.00"), Decimal("25000.00"))
     assert valid is True

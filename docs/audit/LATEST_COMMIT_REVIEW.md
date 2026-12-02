@@ -1,8 +1,12 @@
-# ArthaX — Final Production Verification (Commit `1eb690f`)
+# ArthaX — Production Verification
 
-**Audited Production Commit:** `1eb690f0770d86b53914b5d0e894b7077afee99c`  
-**Follow-Up Workspace Changes:** Local remediation & regression tests (not auto-deployed per release instructions)  
-**Final Verdict:** **`READY WITH CONDITIONS`**
+**Original Audited Production Commit:** `1eb690f0770d86b53914b5d0e894b7077afee99c`
+**Current Production Commit:** `ff46d6251f49f21004d4de3a2b258a47db7a2c02`
+**Current Deployment:** Ready — [arthax.vercel.app](https://arthax.vercel.app)
+**Database Migrations:** `20261130000012`–`20261130000014` applied
+**Verdict:** **`DEPLOYED WITH RUNTIME VERIFICATION CONDITIONS`**
+
+> The historical audit details below describe the original `1eb690f` review. The later code and database remediations are now deployed in `ff46d62`; the follow-up verification at the end records the current test, migration, and deployment evidence. Runtime encryption-key lineage, Python-service routing, and statutory tax review remain outstanding.
 
 ---
 
@@ -44,6 +48,16 @@ This final verification pass identified and resolved four remaining engineering 
 ### 4. Unverified Assumptions (Cannot Be Proved Without Live Runtime Execution)
 - **Live Key Lineage of Existing `enc:v1:` Rows:** SQL prefix checks confirm all 11 live secret values are `enc:v1:` encrypted, but cannot prove without Vercel runtime secrets whether any historical row was encrypted with `SUPABASE_SERVICE_ROLE_KEY` prior to `ENCRYPTION_MASTER_KEY` or requires `ENCRYPTION_LEGACY_KEY`.
 - **Finance Act 2026 Gazetted Tax Validation (AY 2027–28):** `BUDGET_2026_NEW_REGIME` is decoupled in code, but statutory correctness for AY 2027–28 requires independent tax counsel verification.
+- **Production Python Routing:** Current local API/PDF protections are covered by tests, but the deployed routing and runtime limits still require an authorized staging/production smoke test.
+
+### 5. Follow-Up Workspace Verification (2026-11-30)
+- Full Vitest suite: **620 tests passed across 86 files** (`npm test -- --maxWorkers=4`).
+- Full Pytest suite: **189 passed**, with one existing Starlette `TestClient` deprecation warning.
+- `next build`, `npm run typecheck`, and ESLint on changed security-sensitive TypeScript files passed. Repository-wide ESLint exits successfully with existing warnings.
+- Commit `ff46d62` is pushed to `main`; Vercel deployment `dpl_2RgDoxLPp8PUyMzEPsSDH2qBc3oD` reports **Ready**.
+- Supabase records migrations `20261130000012`, `20261130000013`, and `20261130000014` as applied.
+- Remote `feat/mcp-server` was confirmed merged and removed; remote `main` is the only remaining branch.
+- The application and migrations are deployed. Runtime decryption-key lineage, Python-service routing, and statutory review of AY 2027–28 still need authorized verification.
 
 ---
 

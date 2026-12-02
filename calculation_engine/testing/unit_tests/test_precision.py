@@ -5,6 +5,7 @@ Tests Decimal operations, quantizing, zero-division safety, and property-based i
 
 from decimal import Decimal
 from hypothesis import given, strategies as st
+import pytest
 
 from calculation_engine.core.precision import (
     to_decimal,
@@ -13,6 +14,7 @@ from calculation_engine.core.precision import (
     safe_percentage,
     format_inr,
 )
+from calculation_engine.core.exceptions import InvalidFinancialDataError
 
 
 def test_to_decimal_various_inputs():
@@ -21,9 +23,17 @@ def test_to_decimal_various_inputs():
     assert to_decimal("2,500.75") == Decimal("2500.75")
     assert to_decimal("₹1,234.50") == Decimal("1234.50")
     assert to_decimal(None) == Decimal("0.00")
-    assert to_decimal(float("nan")) == Decimal("0.00")
-    assert to_decimal(float("inf")) == Decimal("0.00")
-    assert to_decimal("invalid") == Decimal("0.00")
+    assert to_decimal(0.123456789) == Decimal("0.123456789")
+
+
+@pytest.mark.parametrize("value", [True, False, float("nan"), float("inf"), "invalid", ""])
+def test_to_decimal_rejects_invalid_supplied_values(value):
+    with pytest.raises(InvalidFinancialDataError):
+        to_decimal(value)
+
+
+def test_to_decimal_lenient_fallback_is_explicit():
+    assert to_decimal("invalid", strict=False) == Decimal("0.00")
 
 
 def test_quantize_currency_half_up():

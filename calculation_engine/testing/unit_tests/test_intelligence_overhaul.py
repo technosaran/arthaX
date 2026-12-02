@@ -28,6 +28,12 @@ def test_upi_parser_supports_sbi_hdfc_kotak_formats():
     assert hdfc["counterparty_name"] == "Blinkit"
 
 
+def test_upi_parser_does_not_infer_p2p_from_payment_provider_domain():
+    parsed = parse_upi_narration("UPI/631982736122/rahul@ybl")
+    assert parsed is not None
+    assert parsed["mode"] is None
+
+
 def test_classifier_eliminates_return_false_positive_and_covers_indian_rules():
     ticket = classifier.classify(
         TransactionClassificationInput(

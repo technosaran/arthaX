@@ -159,12 +159,6 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
         if not vpa_prefix.isdigit():
             counterparty_name = clean_upi_counterparty(vpa_prefix.replace(".", " ")) or vpa_prefix
 
-    if not mode and vpa:
-        # Common consumer PSP handles strongly indicate P2P unless matched merchant
-        vpa_domain = vpa.split("@")[1] if "@" in vpa else ""
-        if vpa_domain in ("okhdfcbank", "okicici", "okaxis", "oksbi", "ybl", "axl", "ibl"):
-            mode = "P2P"
-
     return {
         "channel": "UPI",
         "mode": mode,

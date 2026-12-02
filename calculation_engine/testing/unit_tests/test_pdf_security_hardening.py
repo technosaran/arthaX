@@ -15,6 +15,8 @@ from calculation_engine.bank_ingestion.pdf_decryptor import (
     PasswordIncorrectError,
     CorruptedPdfError,
     MAX_PASSWORD_ATTEMPTS,
+    MAX_PDF_SIZE_BYTES,
+    MAX_PDF_PAGES,
 )
 from calculation_engine.bank_ingestion.parser_registry import parser_registry
 
@@ -94,6 +96,23 @@ def test_corrupted_pdf_stream_raises_corrupted_pdf_error():
     with pytest.raises(CorruptedPdfError) as exc_info:
         open_pdf_document(garbage_bytes)
     assert exc_info.value.code == "CORRUPTED_PDF"
+
+
+def test_pdf_size_signature_and_page_limits_are_enforced():
+    with pytest.raises(CorruptedPdfError, match="signature"):
+        open_pdf_document(b"X" * 20)
+
+    with pytest.raises(CorruptedPdfError, match="10 MiB"):
+        open_pdf_document(b"%PDF-" + b"0" * MAX_PDF_SIZE_BYTES)
+
+    large_doc = pymupdf.open()
+    for _ in range(MAX_PDF_PAGES + 1):
+        large_doc.new_page()
+    large_pdf = large_doc.tobytes()
+    large_doc.close()
+
+    with pytest.raises(CorruptedPdfError, match="page statement limit"):
+        open_pdf_document(large_pdf)
 
 
 def test_parser_registry_surfaces_password_required_error():

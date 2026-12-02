@@ -39,6 +39,16 @@ export const POST = createApiRoute({
     const { match_field, match_pattern, assigned_category, assigned_type } = body;
     const cleanPattern = match_pattern.trim();
 
+    if (match_field === "REGEX") {
+      return apiError(
+        "Regex classification rules are disabled until they can be evaluated with a bounded-time engine.",
+        "BAD_REQUEST",
+        422,
+        undefined,
+        req
+      );
+    }
+
     const { data: newRule, error: insertErr } = await supabaseAdmin
       .from("user_classification_rules")
       .upsert(
@@ -59,22 +69,40 @@ export const POST = createApiRoute({
       return apiError(insertErr.message, "DATABASE_ERROR", 500, undefined, req);
     }
 
-    // Apply rule retrospectively to unverified canonical transactions matching pattern
-    try {
-      if (match_field === "NARATION_CONTAINS") {
-        await supabaseAdmin
-          .from("canonical_transactions")
-          .update({
-            category: assigned_category,
-            transaction_type: assigned_type,
-            classification_confidence: 0.9900,
-            classification_reason: `User rule override: ${cleanPattern}`,
-            user_overridden: true,
-          })
-          .eq("user_id", userId!)
-          .ilike("original_narration", `%${cleanPattern}%`);
-      }
-    } catch {}
+    const literalPattern = cleanPattern.replace(/[\\%_]/g, "\\$&");
+    const updateQuery = supabaseAdmin
+      .from("canonical_transactions")
+      .update({
+        category: assigned_category,
+        transaction_type: assigned_type,
+        classification_confidence: 0.9900,
+        classification_reason: `User rule override: ${cleanPattern}`,
+        user_overridden: true,
+      })
+      .eq("user_id", userId!)
+      .eq("user_overridden", false);
+
+    const { error: applyErr } =
+      match_field === "NARATION_CONTAINS"
+        ? await updateQuery.ilike("original_narration", `%${literalPattern}%`)
+        : match_field === "COUNTERPARTY"
+          ? await updateQuery.ilike("counterparty_name", `%${literalPattern}%`)
+          : await updateQuery.ilike("counterparty_identifier", literalPattern);
+
+    if (applyErr) {
+      logger.error("Failed to apply classification rule", "ClassificationRulesAPI", {
+        error: applyErr.message,
+        userId,
+        matchField: match_field,
+      });
+      return apiError(
+        "The rule was saved, but could not be applied to existing transactions.",
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER"]);
 

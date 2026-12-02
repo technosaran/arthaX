@@ -14,27 +14,23 @@ from .models import TransferMatchResult
 
 TOLERANCE = Decimal("0.01")
 MAX_SETTLEMENT_WINDOW_DAYS = 3
-SELF_TRANSFER_KEYWORDS = (
-    "SELF", "OWN A/C", "OWN ACCOUNT", "INTER_ACCOUNT", "INTER ACCOUNT",
-    "INTERNAL TRANSFER", "FUNDS TRF", "SWEEP", "TO OWN", "FROM OWN",
-)
-TRANSFER_KEYWORDS = (
-    "TRANSFER", "TRF", "SWEEP", "FT", "NEFT", "RTGS", "IMPS",
-    "SELF", "OWN A/C", "TO A/C", "FROM A/C", "OWN ACCOUNT", "FUNDS TRF",
-    "INTER_ACCOUNT", "INTER ACCOUNT",
-)
 
 
 def extract_transfer_reference(narr: str, explicit_ref: Optional[str] = None) -> Optional[str]:
     """Extracts stable transaction reference or UPI RRN/UTR token."""
-    if explicit_ref and len(explicit_ref.strip()) >= 6:
-        return explicit_ref.strip().upper()
-    if not narr:
-        return None
-    # Look for UPI RRN or UTR (8 to 22 alphanumeric chars)
-    m = re.search(r'(?:UPI|UTR|RRN|REF|IMPS)[\/:#\s-]*([0-9A-Za-z]{8,22})', narr, re.IGNORECASE)
-    if m:
-        return m.group(1).upper()
+    for candidate in (explicit_ref, narr):
+        if not candidate:
+            continue
+        value = candidate.strip()
+        if re.fullmatch(r"[0-9A-Za-z]{8,22}", value):
+            return value.upper()
+        match = re.search(
+            r"(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)[\/:#\s-]*([0-9A-Za-z]{8,22})",
+            value,
+            re.IGNORECASE,
+        )
+        if match:
+            return match.group(1).upper()
     return None
 
 
@@ -56,28 +52,7 @@ def evaluate_transfer_evidence(deb: Dict[str, Any], cr: Dict[str, Any]) -> Tuple
     if d_ref and c_ref and d_ref == c_ref:
         return True, Decimal("0.9900"), f"Exact reference identifier match ({d_ref})"
 
-    d_narr = f"{deb.get('original_narration', '')} {deb.get('normalized_narration', '')} {deb.get('narration', '')}".upper()
-    c_narr = f"{cr.get('original_narration', '')} {cr.get('normalized_narration', '')} {cr.get('narration', '')}".upper()
-
-    has_d_keyword = any(kw in d_narr for kw in TRANSFER_KEYWORDS)
-    has_c_keyword = any(kw in c_narr for kw in TRANSFER_KEYWORDS)
-    has_self_transfer = any(kw in d_narr or kw in c_narr for kw in SELF_TRANSFER_KEYWORDS)
-
-    # 2. Both legs contain explicit transfer narration keywords
-    if has_d_keyword and has_c_keyword:
-        return True, Decimal("0.9500"), "Dual-leg transfer narration confirmation"
-
-    # 3. Explicit self-transfer / own-account phrase on a leg
-    if has_self_transfer:
-        return True, Decimal("0.9000"), "Explicit self-transfer / own-account indicator"
-
-    # 4. Single-leg generic keyword only -> weak candidate (do NOT auto-match)
-    if has_d_keyword or has_c_keyword:
-        return False, Decimal("0.5500"), "Weak candidate: single-leg generic transfer keyword without reference or dual confirmation"
-
-    # 5. Ambiguous: No reference match and no transfer narration keywords
-    # Coincidental amounts (e.g. two separate ₹500 purchases) MUST NOT be falsely matched
-    return False, Decimal("0.0000"), "Insufficient evidence: coincidental amount without transfer identifiers"
+    return False, Decimal("0.0000"), "Insufficient evidence: exact transfer reference match required"
 
 
 def match_internal_transfers(
@@ -89,9 +64,7 @@ def match_internal_transfers(
     Guarantees 1-to-1 matching: one debit can only match one credit,
     and one credit can only match one debit.
     """
-    matches: List[TransferMatchResult] = []
-    matched_debit_ids: Set[str] = set()
-    matched_credit_ids: Set[str] = set()
+    candidate_pairs: List[Tuple[Dict[str, Any], Dict[str, Any], int, Decimal, str]] = []
 
     debits = [
         t for t in transactions
@@ -103,9 +76,6 @@ def match_internal_transfers(
     ]
 
     for deb in debits:
-        d_id = str(deb["id"])
-        if d_id in matched_debit_ids:
-            continue
         d_acc = str(deb["account_id"])
         d_amt = Decimal(str(deb["amount"]))
         d_date = deb.get("transaction_date") or deb.get("date")
@@ -114,12 +84,13 @@ def match_internal_transfers(
             d_date = datetime.strptime(d_date, "%Y-%m-%d").date()
 
         for cr in credits:
-            c_id = str(cr["id"])
-            if c_id in matched_credit_ids:
-                continue
             c_acc = str(cr["account_id"])
             # Must be across different accounts
             if d_acc == c_acc:
+                continue
+            if user_account_ids is not None and (
+                d_acc not in user_account_ids or c_acc not in user_account_ids
+            ):
                 continue
 
             c_amt = Decimal(str(cr["amount"]))
@@ -136,27 +107,42 @@ def match_internal_transfers(
             if days_diff > MAX_SETTLEMENT_WINDOW_DAYS:
                 continue
 
-            # Check evidence: reference tokens or narration confirmation
+            # Only exact transaction references are strong enough for automatic pairing.
             is_match, confidence, reason = evaluate_transfer_evidence(deb, cr)
             if not is_match or confidence < Decimal("0.8000"):
                 continue
 
-            # 1-to-1 match confirmed!
-            matched_debit_ids.add(d_id)
-            matched_credit_ids.add(c_id)
+            candidate_pairs.append(
+                (deb, cr, days_diff, confidence, reason)
+            )
 
-            matches.append(
+    debit_candidate_counts: Dict[str, int] = {}
+    credit_candidate_counts: Dict[str, int] = {}
+    for deb, cr, _, _, _ in candidate_pairs:
+        d_id = str(deb["id"])
+        c_id = str(cr["id"])
+        debit_candidate_counts[d_id] = debit_candidate_counts.get(d_id, 0) + 1
+        credit_candidate_counts[c_id] = credit_candidate_counts.get(c_id, 0) + 1
+
+    matches: List[TransferMatchResult] = []
+    for deb, cr, days_diff, confidence, _ in candidate_pairs:
+        d_id = str(deb["id"])
+        c_id = str(cr["id"])
+        if debit_candidate_counts[d_id] != 1 or credit_candidate_counts[c_id] != 1:
+            continue
+        d_acc = str(deb["account_id"])
+        c_acc = str(cr["account_id"])
+        matches.append(
                 TransferMatchResult(
                     matched=True,
                     debit_tx_id=d_id,
                     credit_tx_id=c_id,
-                    amount=d_amt,
+                    amount=Decimal(str(deb["amount"])),
                     from_account_id=d_acc,
                     to_account_id=c_acc,
                     days_difference=days_diff,
                     confidence=confidence,
                 )
             )
-            break
 
     return matches

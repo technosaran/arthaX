@@ -135,9 +135,9 @@ class TaxRegimeComparisonRequest(CalculationBaseRequest):
 
 
 class StatementParseRequest(CalculationBaseRequest):
-    filename: str
-    content_base64: str
-    passwords: Optional[List[str]] = Field(default_factory=list)
+    filename: str = Field(max_length=255)
+    content_base64: str = Field(max_length=14 * 1024 * 1024)
+    passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
     account_id: Optional[str] = None
 
 
@@ -367,9 +367,13 @@ def parse_bank_statement(
     resolve_user_id(payload.user_id, x_user_id, auth)
     import base64
     try:
-        content_bytes = base64.b64decode(payload.content_base64)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {str(e)}")
+        content_bytes = base64.b64decode(payload.content_base64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 payload")
+
+    from ..bank_ingestion.pdf_decryptor import MAX_PDF_SIZE_BYTES
+    if len(content_bytes) > MAX_PDF_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="Statement file exceeds the 10 MiB size limit")
 
     parse_result = parser_registry.parse_statement(
         content=content_bytes,

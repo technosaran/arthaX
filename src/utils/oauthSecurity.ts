@@ -123,26 +123,52 @@ export function verifySignedOAuthState(rawState: string): OAuthStatePayload {
  * Prevents host header poisoning and open-redirect vulnerabilities.
  */
 export function getTrustedOrigin(req: Request | NextRequest): string {
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    try {
-      return new URL(process.env.NEXT_PUBLIC_APP_URL).origin;
-    } catch {}
+  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const configuredOrigins = [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_ORIGIN,
+    ...(process.env.OAUTH_ALLOWED_ORIGINS || "").split(","),
+  ]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value))
+    .map((value) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(value);
+      } catch {
+        throw new Error("[OAuth Security] Configured OAuth origin is not a valid URL");
+      }
+      if (isProd && parsed.protocol !== "https:") {
+        throw new Error("[OAuth Security] Production OAuth origins must use HTTPS");
+      }
+      return parsed.origin;
+    });
+  const allowedOrigins = new Set(["https://arthax.vercel.app", ...configuredOrigins]);
+  const { origin: requestOrigin, hostname: requestHostname } = new URL(req.url);
+  const normalizedRequestOrigin = new URL(requestOrigin).origin;
+  if (allowedOrigins.has(normalizedRequestOrigin)) {
+    return normalizedRequestOrigin;
   }
-  const { origin } = new URL(req.url);
+
   const forwardedHost = req.headers.get("x-forwarded-host");
   const rawProto = (req.headers.get("x-forwarded-proto") || "https").toLowerCase();
-  const forwardedProto = rawProto === "http" ? "http" : "https";
-
-  if (forwardedHost) {
-    const hostOnly = forwardedHost.split(":")[0].toLowerCase();
-    const isAllowed =
-      hostOnly === "localhost" ||
-      hostOnly === "127.0.0.1" ||
-      hostOnly === "arthax.vercel.app" ||
-      hostOnly.endsWith(".vercel.app");
-    if (isAllowed) {
-      return `${forwardedProto}://${forwardedHost}`;
+  if (forwardedHost && !forwardedHost.includes(",")) {
+    const forwardedProto = !isProd && rawProto === "http" ? "http" : "https";
+    try {
+      const forwardedOrigin = new URL(`${forwardedProto}://${forwardedHost}`).origin;
+      if (allowedOrigins.has(forwardedOrigin)) {
+        return forwardedOrigin;
+      }
+    } catch {
+      // Ignore malformed forwarded-host values and fail closed below in production.
     }
   }
-  return origin;
+
+  if (!isProd && (requestHostname === "localhost" || requestHostname === "127.0.0.1")) {
+    return normalizedRequestOrigin;
+  }
+  if (isProd) {
+    throw new Error("[OAuth Security] Request host is not an explicitly trusted OAuth origin");
+  }
+  return configuredOrigins[0] || normalizedRequestOrigin;
 }

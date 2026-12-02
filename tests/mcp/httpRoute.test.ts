@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { GET, POST, OPTIONS } from "../../src/app/api/v1/mcp/route";
+import { GET, POST, OPTIONS, resolveMcpUser } from "../../src/app/api/v1/mcp/route";
 import { createPersonalMcpToken, verifyPersonalMcpToken } from "../../src/utils/mcpAuth";
 
 vi.mock("@/utils/auth", () => ({
@@ -212,6 +212,52 @@ describe("Remote MCP HTTP API Route (/api/v1/mcp)", () => {
     const json = await res.json();
     expect(json.result).toBeDefined();
     expect(json.id).toBe("req-env-key-1");
+  });
+
+  it("limits MCP request bodies and batch sizes", async () => {
+    const token = createPersonalMcpToken("640cb47d-abe8-4182-85d5-347f5ccd4aa2");
+    const oversizedReq = new NextRequest("http://localhost:3000/api/v1/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: "x".repeat(1024 * 1024 + 1),
+    });
+    const oversizedRes = await POST(oversizedReq);
+    expect(oversizedRes.status).toBe(413);
+
+    const oversizedBatchReq = new NextRequest("http://localhost:3000/api/v1/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(
+        Array.from({ length: 21 }, (_, id) => ({
+          jsonrpc: "2.0",
+          id,
+          method: "tools/list",
+          params: {},
+        }))
+      ),
+    });
+    const oversizedBatchRes = await POST(oversizedBatchReq);
+    expect(oversizedBatchRes.status).toBe(413);
+  });
+
+  it("only allows ADMIN_API_KEY MCP impersonation for explicitly allowlisted users", async () => {
+    vi.stubEnv("ADMIN_API_KEY", "admin-mcp-key");
+    const req = new NextRequest("http://localhost:3000/api/v1/mcp", {
+      headers: {
+        "x-api-key": "admin-mcp-key",
+        "x-user-id": "640cb47d-abe8-4182-85d5-347f5ccd4aa2",
+      },
+    });
+
+    expect((await resolveMcpUser(req)).userId).toBeNull();
+    vi.stubEnv("MCP_ADMIN_ALLOWED_USER_IDS", "640cb47d-abe8-4182-85d5-347f5ccd4aa2");
+    expect((await resolveMcpUser(req)).userId).toBe("640cb47d-abe8-4182-85d5-347f5ccd4aa2");
   });
 
   it("handles concurrent JSON-RPC batch calls cleanly without ID cross-contamination", async () => {

@@ -24,46 +24,62 @@ def validate_statement_math(
     errors: List[str] = []
     warnings: List[str] = []
 
+    if metadata.statement_period_start > metadata.statement_period_end:
+        errors.append("Statement period start date must be on or before its end date.")
+
     for tx in transactions:
+        if tx.direction not in ("CREDIT", "DEBIT"):
+            errors.append(f"Transaction row {tx.raw_row_index} has invalid direction '{tx.direction}'.")
+            continue
+        if not tx.amount.is_finite() or tx.amount <= Decimal("0.00"):
+            errors.append(
+                f"Transaction row {tx.raw_row_index} has an invalid non-positive or non-finite amount."
+            )
+            continue
+
         if tx.direction == "CREDIT":
             total_credits += tx.amount
         elif tx.direction == "DEBIT":
             total_debits += tx.amount
 
-        # Check date range
-        if tx.transaction_date < metadata.statement_period_start or tx.transaction_date > metadata.statement_period_end:
-            warnings.append(
-                f"Transaction on {tx.transaction_date} falls outside declared period "
-                f"({metadata.statement_period_start} to {metadata.statement_period_end})"
+        if metadata.statement_period_start <= metadata.statement_period_end:
+            if (
+                tx.transaction_date < metadata.statement_period_start
+                or tx.transaction_date > metadata.statement_period_end
+            ):
+                errors.append(
+                    f"Transaction on {tx.transaction_date} falls outside declared period "
+                    f"({metadata.statement_period_start} to {metadata.statement_period_end})."
+                )
+
+    if metadata.total_credits < Decimal("0.00"):
+        errors.append("Reported total credits cannot be negative.")
+    if metadata.total_debits < Decimal("0.00"):
+        errors.append("Reported total debits cannot be negative.")
+
+    if metadata.total_credits > Decimal("0.00"):
+        if abs(metadata.total_credits - total_credits) > TOLERANCE:
+            errors.append(
+                f"Reported total credits ({metadata.total_credits}) differs from "
+                f"sum of transactions ({total_credits})."
+            )
+    if metadata.total_debits > Decimal("0.00"):
+        if abs(metadata.total_debits - total_debits) > TOLERANCE:
+            errors.append(
+                f"Reported total debits ({metadata.total_debits}) differs from "
+                f"sum of transactions ({total_debits})."
             )
 
     calculated_closing = metadata.opening_balance + total_credits - total_debits
     discrepancy = abs(calculated_closing - metadata.closing_balance)
-
-    is_valid = discrepancy <= TOLERANCE
-
-    if not is_valid:
+    if discrepancy > TOLERANCE:
         errors.append(
             f"Mathematical discrepancy: Opening ({metadata.opening_balance}) + "
             f"Credits ({total_credits}) - Debits ({total_debits}) = "
             f"{calculated_closing}, but reported Closing is {metadata.closing_balance}. "
             f"Difference of {discrepancy}."
         )
-
-    # Check reported summary vs sum if metadata has non-zero total_credits/debits
-    if metadata.total_credits > Decimal("0.00"):
-        if abs(metadata.total_credits - total_credits) > TOLERANCE:
-            warnings.append(
-                f"Reported total credits ({metadata.total_credits}) differs from "
-                f"sum of transactions ({total_credits})."
-            )
-
-    if metadata.total_debits > Decimal("0.00"):
-        if abs(metadata.total_debits - total_debits) > TOLERANCE:
-            warnings.append(
-                f"Reported total debits ({metadata.total_debits}) differs from "
-                f"sum of transactions ({total_debits})."
-            )
+    is_valid = discrepancy <= TOLERANCE and not errors
 
     return ValidationResult(
         is_valid=is_valid,

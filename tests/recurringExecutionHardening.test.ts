@@ -220,10 +220,12 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
   it("enforces strict IST due-date boundaries (today/yesterday allowed, tomorrow/future rejected) and hardens SQL migration grants & overloads", async () => {
     const fs = await import("fs");
     const path = await import("path");
-    const migrationSql = fs.readFileSync(
-      path.join(process.cwd(), "supabase/migrations/20261130000005_strict_recurring_due_date_and_grants.sql"),
-      "utf-8"
-    );
+    const migrationSql = fs
+      .readFileSync(
+        path.join(process.cwd(), "supabase/migrations/20261130000005_strict_recurring_due_date_and_grants.sql"),
+        "utf-8"
+      )
+      .replace(/\r\n/g, "\n");
 
     // Must drop all historical vulnerable overloads and keep ONLY 4-arg signature without p_next_run_date
     expect(migrationSql).toContain("DROP FUNCTION IF EXISTS public.fn_execute_recurring_rule_atomic(\n  uuid, text, date, date, text, text, numeric, text, text, uuid, text, text[], uuid\n);");

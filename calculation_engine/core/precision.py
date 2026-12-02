@@ -41,24 +41,27 @@ def get_currency_precision(currency_code: Optional[str]) -> Decimal:
     return CURRENCY_PRECISION_MAP.get(currency_code.strip().upper(), CURRENCY_PLACES)
 
 
-def to_decimal(val: Any, default: Union[str, Decimal] = "0.00", strict: bool = False) -> Decimal:
+def to_decimal(val: Any, default: Union[str, Decimal] = "0.00", strict: bool = True) -> Decimal:
     """
     Safely converts numeric, string, or Decimal input into a Python Decimal.
     Guarantees no binary floating-point string representations.
-    When strict=True, raises InvalidFinancialDataError on NaN, Infinity, or unparseable inputs.
+    Missing values use the supplied default. Invalid supplied values raise by default;
+    strict=False is an explicit opt-in for non-financial display/fallback use.
     """
     if val is None:
         return Decimal(str(default))
 
     if isinstance(val, Decimal):
-        if val.is_nan() or val.is_infinite():
+        if not val.is_finite():
             if strict:
                 raise InvalidFinancialDataError("Monetary input cannot be NaN or Infinity")
             return Decimal(str(default))
         return val
 
     if isinstance(val, bool):
-        return Decimal(int(val))
+        if strict:
+            raise InvalidFinancialDataError("Boolean values are not valid monetary inputs")
+        return Decimal(str(default))
 
     if isinstance(val, int):
         return Decimal(val)
@@ -68,11 +71,13 @@ def to_decimal(val: Any, default: Union[str, Decimal] = "0.00", strict: bool = F
             if strict:
                 raise InvalidFinancialDataError("Monetary floating-point input cannot be NaN or Infinity")
             return Decimal(str(default))
-        return Decimal(f"{val:.8f}".rstrip("0").rstrip(".") or "0")
+        return Decimal(str(val))
 
     if isinstance(val, str):
         cleaned = val.strip().replace(",", "").replace("₹", "").replace("$", "").replace("€", "").replace("£", "")
         if not cleaned:
+            if strict:
+                raise InvalidFinancialDataError("Monetary string input cannot be empty")
             return Decimal(str(default))
         if cleaned.lower() in ("nan", "none", "null", "undefined", "inf", "-inf"):
             if strict:

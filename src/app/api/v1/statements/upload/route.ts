@@ -27,22 +27,29 @@ function buildBlockedStatementResponse(params: {
   parseResult: Record<string, unknown>;
   pyData: Record<string, unknown>;
   statementId?: string | null;
+  balanceConflictError?: string | null;
 }) {
-  const { reconciliationTier, validation, transactionsCount, parseResult, pyData, statementId } = params;
+  const { reconciliationTier, validation, transactionsCount, parseResult, pyData, statementId, balanceConflictError } = params;
   const errorsArr = Array.isArray(validation?.errors) ? (validation.errors as string[]) : [];
   const errDetail =
-    errorsArr.length > 0
+    balanceConflictError ||
+    (errorsArr.length > 0
       ? errorsArr.join("; ")
-      : "Statement failed mathematical reconciliation or contains ambiguous rows.";
+      : "Statement failed mathematical reconciliation or contains ambiguous rows.");
 
   return NextResponse.json(
     {
       success: false,
-      code: reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY",
+      code: balanceConflictError
+        ? "STATEMENT_BALANCE_CONFLICT"
+        : reconciliationTier === "REVIEW_REQUIRED"
+          ? "REVIEW_REQUIRED"
+          : "DISCREPANCY",
       error: `Statement blocked from automatic import (${reconciliationTier}): ${errDetail}`,
       parsingSuccess: Boolean(pyData?.parsing_success ?? parseResult?.parsing_success ?? true),
       validationPassed: false,
       reconciliationStatus: reconciliationTier,
+      balanceConflict: Boolean(balanceConflictError),
       importEligible: false,
       validation,
       statementId: statementId ?? null,
@@ -478,6 +485,8 @@ export const POST = createApiRoute({
       let stmtRecord: Record<string, unknown> | null = null;
       let importedCount = 0;
       let duplicateCount = 0;
+      let balanceConflict = false;
+      let balanceConflictError: string | null = null;
       let handledAtomically = false;
 
       const rpcPayloadRows = (transactions as StatementTxInput[]).map((t) => {
@@ -552,7 +561,9 @@ export const POST = createApiRoute({
           if (atomicData.blocked === true || atomicData.success !== true) {
             const effectiveTier = String(
               atomicData.reconciliation_status ||
-                (reconciliationTier === "REVIEW_REQUIRED" ? "REVIEW_REQUIRED" : "DISCREPANCY")
+                (atomicData.balance_conflict === true || reconciliationTier === "REVIEW_REQUIRED"
+                  ? "REVIEW_REQUIRED"
+                  : "DISCREPANCY")
             ).toUpperCase();
             return buildBlockedStatementResponse({
               reconciliationTier: effectiveTier,
@@ -561,6 +572,10 @@ export const POST = createApiRoute({
               parseResult,
               pyData,
               statementId: atomicData.statement_id || null,
+              balanceConflictError:
+                typeof atomicData.balance_conflict_error === "string"
+                  ? atomicData.balance_conflict_error
+                  : null,
             });
           }
 
@@ -569,6 +584,11 @@ export const POST = createApiRoute({
           stmtRecord = (atomicData.statement as Record<string, unknown>) || null;
           importedCount = Number(atomicData.imported_count || 0);
           duplicateCount = Number(atomicData.duplicate_count || 0);
+          balanceConflict = atomicData.balance_conflict === true;
+          balanceConflictError =
+            typeof atomicData.balance_conflict_error === "string"
+              ? atomicData.balance_conflict_error
+              : null;
         } else if (atomicErr) {
           if (isMissingRpcError(atomicErr) && !isProdRuntime) {
             logger.warn("Atomic ingestion RPC unavailable in non-production runtime; using dev/test fallback", "StatementUpload", { userId });
@@ -779,6 +799,8 @@ export const POST = createApiRoute({
           validation,
           importedCount,
           duplicateCount,
+          balanceConflict,
+          balanceConflictError,
           transfersReconciledCount,
           totalExtracted: transactions.length,
           bankName: parseResult.bank_name,
