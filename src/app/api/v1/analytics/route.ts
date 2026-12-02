@@ -128,10 +128,11 @@ export const GET = createApiRoute({
         supabaseAdmin
           .from("budgets")
           .select("category, amount")
-          .eq("user_id", userId!),
+          .eq("user_id", userId!)
+          .eq("month_year", targetMonth),
         supabaseAdmin
           .from("stock_holdings")
-          .select("quantity, avg_buy_price, current_price")
+          .select("quantity, avg_buy_price")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("mutual_fund_holdings")
@@ -143,7 +144,7 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         supabaseAdmin
           .from("bullion_holdings")
-          .select("metal, weight_grams, total_buy_price, current_rate_per_gram")
+          .select("metal, weight_grams, quantity, total_buy_price")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("crypto_holdings")
@@ -155,6 +156,11 @@ export const GET = createApiRoute({
       if (expensesRes.error) throw expensesRes.error;
       if (incomeRes.error) throw incomeRes.error;
       if (budgetsRes.error) throw budgetsRes.error;
+      if (stocksRes?.error) throw stocksRes.error;
+      if (mfRes?.error) throw mfRes.error;
+      if (bondsRes?.error) throw bondsRes.error;
+      if (bullionRes?.error) throw bullionRes.error;
+      if (cryptoRes?.error) throw cryptoRes.error;
 
       // 1. Portfolio calculations using Decimal-precision arithmetic
       const rawAccounts = accountsRes.data || [];
@@ -183,9 +189,11 @@ export const GET = createApiRoute({
       let stocksValuation = 0;
       if (stocksRes?.data) {
         stocksValuation = sumMoney(
-          stocksRes.data.map((s) =>
-            mulMoney(s.quantity, s.current_price || s.avg_buy_price || 0)
-          )
+          stocksRes.data.map((s) => {
+            const qty = Number(s.quantity) || 0;
+            if (qty <= 0) return 0;
+            return mulMoney(qty, s.avg_buy_price || 0);
+          })
         );
       }
 
@@ -193,8 +201,10 @@ export const GET = createApiRoute({
       if (mfRes?.data) {
         mfValuation = sumMoney(
           mfRes.data.map((m) => {
+            const units = Number(m.units) || 0;
+            if (units <= 0) return 0;
             const nav = m.current_nav || m.avg_nav || 0;
-            const val = mulMoney(m.units, nav);
+            const val = mulMoney(units, nav);
             return val > 0 ? val : (m.invested_amount || 0);
           })
         );
@@ -204,8 +214,10 @@ export const GET = createApiRoute({
       if (bondsRes?.data) {
         bondsValuation = sumMoney(
           bondsRes.data.map((b) => {
+            const qty = Number(b.quantity) || 0;
+            if (qty <= 0) return 0;
             const p = b.current_price || b.avg_buy_price || b.face_value || 1000;
-            const val = mulMoney(b.quantity, p);
+            const val = mulMoney(qty, p);
             return val > 0 ? val : (b.invested_amount || 0);
           })
         );
@@ -215,8 +227,9 @@ export const GET = createApiRoute({
       if (bullionRes?.data) {
         bullionValuation = sumMoney(
           bullionRes.data.map((bul) => {
-            const marketVal = mulMoney(bul.weight_grams, bul.current_rate_per_gram || 0);
-            return marketVal > 0 ? marketVal : (bul.total_buy_price || 0);
+            const qty = Number(bul.quantity ?? 1);
+            if (qty <= 0 || Number(bul.weight_grams || 0) <= 0) return 0;
+            return roundMoney(bul.total_buy_price || 0);
           })
         );
       }
@@ -316,11 +329,16 @@ export const GET = createApiRoute({
         }))
         .sort((a, b) => b.amount - a.amount);
 
-      // 5. Budget status
+      // 5. Budget status (case-insensitive category matching)
+      const normalizedCategoryTotals = new Map<string, number>();
+      for (const [catKey, info] of Object.entries(categoryTotals)) {
+        const norm = catKey.trim().toLowerCase();
+        normalizedCategoryTotals.set(norm, addMoney(normalizedCategoryTotals.get(norm) || 0, info.amount));
+      }
       const rawBudgets = budgetsRes.data || [];
       const budgetStatus = rawBudgets.map((b) => {
         const budgeted = roundMoney(b.amount);
-        const spent = categoryTotals[b.category]?.amount || 0;
+        const spent = normalizedCategoryTotals.get(String(b.category || "").trim().toLowerCase()) || 0;
         const remaining = subMoney(budgeted, spent);
         const percent = percentMoney(spent, budgeted);
         return {
@@ -365,9 +383,9 @@ export const GET = createApiRoute({
         accounts: mappedAccounts,
       };
 
-      // Persist snapshot and cache summary concurrently (10 min TTL)
+      // Persist snapshot ONLY for current month queries (never overwrite historical months), and cache summary (10 min TTL)
       await Promise.allSettled([
-        persistSnapshot(),
+        ...(isCurrentMonth ? [persistSnapshot()] : []),
         setCachedData(cacheKey, summary, 600),
       ]);
 

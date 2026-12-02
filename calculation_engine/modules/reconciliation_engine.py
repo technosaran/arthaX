@@ -245,7 +245,9 @@ class ReconciliationEngine(BaseCalculator):
             has_opening_declared = "opening_balance" in acc or "initial_balance" in acc
             classification = str(acc.get("classification") or "asset").lower()
             acc_type = str(acc.get("type") or "").lower()
-            is_liability = classification == "liability" or "credit" in acc_type or "loan" in acc_type
+            is_liability = classification == "liability" or (
+                classification != "asset" and ("credit" in acc_type or "loan" in acc_type or "borrow" in acc_type)
+            )
 
             flows = account_flows.get(acc_id, {
                 "income": Decimal("0.00"),
@@ -310,7 +312,10 @@ class ReconciliationEngine(BaseCalculator):
         for acc in accounts:
             bal = to_decimal(acc.get("balance", 0))
             classification = str(acc.get("classification") or "").lower()
-            is_liab = classification == "liability" or "credit" in str(acc.get("type", "")).lower() or "loan" in str(acc.get("type", "")).lower()
+            acc_type_v = str(acc.get("type") or "").lower()
+            is_liab = classification == "liability" or (
+                classification != "asset" and ("credit" in acc_type_v or "loan" in acc_type_v or "borrow" in acc_type_v)
+            )
 
             if is_liab:
                 total_liabilities += abs(bal)

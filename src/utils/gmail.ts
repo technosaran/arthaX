@@ -84,16 +84,6 @@ export async function fetchUserPasswordCandidates(userId: string): Promise<strin
         .maybeSingle();
       userName = userSettings?.name || null;
     }
-    if (!userName) {
-      const profileQuery = supabaseAdmin.from("profiles");
-      if (profileQuery && typeof profileQuery.select === "function") {
-        const { data: profile } = await profileQuery
-          .select("full_name")
-          .eq("id", userId)
-          .maybeSingle();
-        userName = profile?.full_name || null;
-      }
-    }
   } catch {
     // Ignore if user_settings is unmocked or table not ready
   }
@@ -437,18 +427,44 @@ export async function syncUserGmailStatements(
   // Determine bounded batch size (min 5, max 100, default 25)
   const batchLimit = Math.min(Math.max(options?.maxMessages ?? 25, 5), 100);
 
-  // Determine checkpoint after_date.
-  // Default to 30 days (1 month) so only recent monthly statements are discovered.
+  // Determine checkpoint after_date in IST (Asia/Kolkata), honoring last_sync_at when available
   let afterDateStr: string | undefined = options?.afterDate;
   if (!afterDateStr) {
-    const lookbackDays = options?.lookbackDays ?? 30;
-    const lookbackDate = new Date();
-    lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
-    const yyyy = lookbackDate.getFullYear();
-    const mm = String(lookbackDate.getMonth() + 1).padStart(2, "0");
-    const dd = String(lookbackDate.getDate()).padStart(2, "0");
-    afterDateStr = `${yyyy}/${mm}/${dd}`;
+    let checkpointDate: Date;
+    const lastSyncMs = integration.last_sync_at ? Date.parse(integration.last_sync_at) : NaN;
+    if (options?.lookbackDays === undefined && Number.isFinite(lastSyncMs) && lastSyncMs > 86400000) {
+      // Overlap by 1 day to avoid missing messages across boundary
+      checkpointDate = new Date(lastSyncMs - 86400000);
+    } else {
+      const lookbackDays = options?.lookbackDays ?? 30;
+      checkpointDate = new Date(Date.now() - lookbackDays * 86400000);
+    }
+    afterDateStr = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+      .format(checkpointDate)
+      .replace(/-/g, "/");
   }
+
+  const markJobFailed = async (errMsg: string) => {
+    if (!jobRecord) return;
+    try {
+      await supabaseAdmin
+        .from("automation_jobs")
+        .update({
+          status: "FAILED",
+          completed_at: new Date().toISOString(),
+          error_message: errMsg,
+        })
+        .eq("id", jobRecord.id)
+        .eq("user_id", userId);
+    } catch {
+      // Non-fatal job status update
+    }
+  };
 
   try {
     let pyData: any = null;
@@ -502,6 +518,8 @@ export async function syncUserGmailStatements(
             })
             .eq("id", integration.id)
             .eq("user_id", userId);
+          const msg = "Gmail read permission not granted. Please click 'Reconnect Google' to authorize statement access.";
+          await markJobFailed(msg);
           return {
             success: false,
             statementsCount: 0,
@@ -510,10 +528,12 @@ export async function syncUserGmailStatements(
             transfersMatched: 0,
             failedCount: 1,
             status: "FAILED",
-            error: "Gmail read permission not granted. Please click 'Reconnect Google' to authorize statement access.",
+            error: msg,
           };
         }
 
+        const failMsg = `Bank statement sync failed: ${parsedDetail}`;
+        await markJobFailed(failMsg);
         return {
           success: false,
           statementsCount: 0,
@@ -522,7 +542,7 @@ export async function syncUserGmailStatements(
           transfersMatched: 0,
           failedCount: 1,
           status: "FAILED",
-          error: `Bank statement sync failed: ${parsedDetail}`,
+          error: failMsg,
         };
       }
     } catch (fetchErr) {
@@ -559,6 +579,8 @@ export async function syncUserGmailStatements(
       }
 
       if (!pyData && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+        const unreachableMsg = getCalculationEngineUnreachableMessage(pythonServiceUrl);
+        await markJobFailed(unreachableMsg);
         return {
           success: false,
           statementsCount: 0,
@@ -567,7 +589,7 @@ export async function syncUserGmailStatements(
           transfersMatched: 0,
           failedCount: 1,
           status: "FAILED",
-          error: getCalculationEngineUnreachableMessage(pythonServiceUrl),
+          error: unreachableMsg,
         };
       }
     }
@@ -880,10 +902,16 @@ export async function syncUserGmailStatements(
           p_statement_source: "GMAIL_AUTO",
           p_file_name: fileName,
           p_file_hash: fileHash,
-          p_period_start: meta.statement_period_start || new Date().toISOString().split("T")[0],
-          p_period_end: meta.statement_period_end || new Date().toISOString().split("T")[0],
-          p_opening_balance: Number(meta.opening_balance || 0),
-          p_closing_balance: Number(meta.closing_balance || 0),
+          p_period_start: meta.statement_period_start || null,
+          p_period_end: meta.statement_period_end || null,
+          p_opening_balance:
+            meta.opening_balance !== null && meta.opening_balance !== undefined && Number.isFinite(Number(meta.opening_balance))
+              ? Number(meta.opening_balance)
+              : null,
+          p_closing_balance:
+            meta.closing_balance !== null && meta.closing_balance !== undefined && Number.isFinite(Number(meta.closing_balance))
+              ? Number(meta.closing_balance)
+              : null,
           p_total_credits: Number(validation.total_credits || 0),
           p_total_debits: Number(validation.total_debits || 0),
           p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
@@ -1268,10 +1296,23 @@ export async function syncUserGmailStatements(
       }
     }
 
-    // Reconcile internal transfers across accounts
+    // Reconcile internal transfers across accounts (cover ingested statement period)
     let transfersMatchedCount = 0;
     try {
-      const recResult = await reconcileInternalTransfers(userId, 60);
+      let recLookbackDays = 60;
+      for (const s of statements) {
+        const earliestStr = s?.metadata?.statement_period_start || s?.transactions?.[0]?.transaction_date;
+        if (earliestStr) {
+          const earliestMs = Date.parse(String(earliestStr));
+          if (Number.isFinite(earliestMs)) {
+            const diffDays = Math.ceil((Date.now() - earliestMs) / 86400000) + 7;
+            if (diffDays > recLookbackDays) {
+              recLookbackDays = Math.min(3650, diffDays);
+            }
+          }
+        }
+      }
+      const recResult = await reconcileInternalTransfers(userId, recLookbackDays);
       transfersMatchedCount = recResult.transfersReconciled;
     } catch (recErr) {
       logger.warn("Transfer reconciliation notice during Gmail sync", "GmailService", { error: String(recErr) });
@@ -1434,6 +1475,11 @@ export async function syncUserGmailStatements(
       getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
       getUserCacheKey(userId, CACHE_KEYS.LEDGER),
       getUserCacheKey(userId, CACHE_KEYS.TRANSFERS),
+      getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+      getUserCacheKey(
+        userId,
+        `analytics:${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7)}`
+      ),
     ]);
 
     const totalExtracted = statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0);

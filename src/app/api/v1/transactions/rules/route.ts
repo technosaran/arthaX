@@ -66,7 +66,14 @@ export const POST = createApiRoute({
       .single();
 
     if (insertErr) {
-      return apiError(insertErr.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to save classification rule", "ClassificationRulesAPI", insertErr);
+      return apiError(
+        process.env.NODE_ENV === "production" ? "Failed to save classification rule." : insertErr.message,
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     const literalPattern = cleanPattern.replace(/[\\%_]/g, "\\$&");
@@ -104,7 +111,7 @@ export const POST = createApiRoute({
       );
     }
 
-    await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER"]);
+    await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
     return apiSuccess(newRule, undefined, 201, req);
   },
@@ -114,9 +121,9 @@ export const DELETE = createApiRoute({
   auth: "required",
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, query, req }) => {
-    const ruleId = query.get("id");
-    if (!ruleId) {
-      return apiError("Missing rule 'id' parameter in query", "BAD_REQUEST", 400, undefined, req);
+    const ruleId = query.get("id")?.trim();
+    if (!ruleId || !/^[a-zA-Z0-9_-]{1,128}$/.test(ruleId)) {
+      return apiError("Missing or invalid rule 'id' parameter in query", "BAD_REQUEST", 400, undefined, req);
     }
 
     const { error: delErr } = await supabaseAdmin
@@ -126,8 +133,17 @@ export const DELETE = createApiRoute({
       .eq("user_id", userId!);
 
     if (delErr) {
-      return apiError(delErr.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed to delete classification rule", "ClassificationRulesAPI", delErr);
+      return apiError(
+        process.env.NODE_ENV === "production" ? "Failed to delete classification rule." : delErr.message,
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
+
+    await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
     return apiSuccess({ deleted: true, id: ruleId }, undefined, 200, req);
   },

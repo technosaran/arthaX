@@ -103,7 +103,10 @@ export async function GET(req: NextRequest) {
   const response = NextResponse.redirect(googleAuthUrl.toString());
 
   // Bind PKCE verifier and nonce to HTTP-only secure cookies
-  const isSecure = process.env.NODE_ENV === "production";
+  const isSecure =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   response.cookies.set("arthax_oauth_verifier", codeVerifier, {
     httpOnly: true,
     secure: isSecure,

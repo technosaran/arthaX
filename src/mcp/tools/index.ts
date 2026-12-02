@@ -156,7 +156,7 @@ export function registerMcpTools(
         .optional()
         .default("all")
         .describe("Transaction type filter"),
-      accountId: z.string().optional().describe("Filter by specific account ID"),
+      accountId: z.string().uuid().optional().describe("Filter by specific account ID"),
       category: z.string().optional().describe("Filter by transaction category"),
       startDate: z.string().optional().describe("Start date YYYY-MM-DD"),
       endDate: z.string().optional().describe("End date YYYY-MM-DD"),

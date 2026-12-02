@@ -41,7 +41,8 @@ export const GET = createApiRoute({
     const rawSearch = query.get("search");
     const search = rawSearch ? rawSearch.replace(/[,()%"']/g, " ").trim() : null;
     const limit = parseIntParam(query.get("limit"), 50, 1, 100);
-    const page = parseIntParam(query.get("page"), 1, 1, 10000);
+    const maxPage = type === "all" ? Math.max(1, Math.floor(1000 / limit)) : 10000;
+    const page = parseIntParam(query.get("page"), 1, 1, maxPage);
     const offset = (page - 1) * limit;
 
     type SupabaseListResult = { data: Record<string, unknown>[] | null; count: number | null; error: { message: string } | null };
@@ -200,6 +201,10 @@ export const DELETE = createApiRoute({
         p_user_id: userId!,
       });
       if (rpcErr) {
+        const errMsgLower = (rpcErr.message || "").toLowerCase();
+        if (rpcErr.code === "P0002" || errMsgLower.includes("not found or unauthorized")) {
+          return apiNotFound("Transaction not found or already deleted.", req);
+        }
         logger.error("Failed to delete expense RPC", "TransactionsAPI", { error: rpcErr.message });
         return apiError("Failed to delete expense.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
@@ -210,6 +215,10 @@ export const DELETE = createApiRoute({
         p_user_id: userId!,
       });
       if (rpcErr) {
+        const errMsgLower = (rpcErr.message || "").toLowerCase();
+        if (rpcErr.code === "P0002" || errMsgLower.includes("not found or unauthorized")) {
+          return apiNotFound("Transaction not found or already deleted.", req);
+        }
         logger.error("Failed to delete income RPC", "TransactionsAPI", { error: rpcErr.message });
         return apiError("Failed to delete income.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }

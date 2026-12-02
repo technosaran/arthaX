@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
@@ -36,6 +37,8 @@ async function handleDisconnect(req: NextRequest) {
       logger.error("Failed to disconnect Binance integration", "BinanceDisconnect", error);
       return apiError("Failed to disconnect Binance integration", "DATABASE_ERROR", 500, undefined, req);
     }
+
+    await invalidateUserCaches(userId, ["CRYPTO", "ANALYTICS"]);
 
     return apiSuccess({ disconnected: true, message: "Binance integration disconnected successfully" }, undefined, 200, req);
   } catch (err) {

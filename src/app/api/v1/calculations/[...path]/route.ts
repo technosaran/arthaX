@@ -107,7 +107,7 @@ export async function GET(
   const delegationToken = createServiceDelegationToken(userId, internalKey);
   const adminKey = isDeveloperOrAdmin(req, userId) ? getAdminApiKey() : "";
 
-  const baseUrl = getPythonServiceUrl(req.nextUrl.origin);
+  const baseUrl = getPythonServiceUrl();
   const targetUrl = `${baseUrl}/api/py/calculations/${subPath}${effectiveSearch}`;
 
   try {
@@ -125,12 +125,14 @@ export async function GET(
 
     if (!res.ok) {
       let errDetail = "Calculation engine error";
-      try {
-        const text = await res.text();
-        const json = JSON.parse(text);
-        errDetail = json.detail || json.error || text;
-      } catch {
-        // use default
+      if (process.env.NODE_ENV !== "production") {
+        try {
+          const text = await res.text();
+          const json = JSON.parse(text);
+          errDetail = json.detail || json.error || text;
+        } catch {
+          // use default
+        }
       }
       return NextResponse.json(
         { success: false, error: errDetail, status: res.status },
@@ -199,7 +201,7 @@ export async function POST(
     return apiError("Invalid calculation path.", "BAD_REQUEST", 400, undefined, req);
   }
 
-  const baseUrl = getPythonServiceUrl(req.nextUrl.origin);
+  const baseUrl = getPythonServiceUrl();
   const targetUrl = `${baseUrl}/api/py/calculations/${subPath}`;
 
   let body: Record<string, unknown> = {};
@@ -235,12 +237,14 @@ export async function POST(
 
     if (!res.ok) {
       let errDetail = "Calculation engine execution error";
-      try {
-        const text = await res.text();
-        const json = JSON.parse(text);
-        errDetail = json.detail || json.error || text;
-      } catch {
-        // use default
+      if (process.env.NODE_ENV !== "production") {
+        try {
+          const text = await res.text();
+          const json = JSON.parse(text);
+          errDetail = json.detail || json.error || text;
+        } catch {
+          // use default
+        }
       }
       return NextResponse.json(
         { success: false, error: errDetail, status: res.status },
@@ -276,7 +280,7 @@ export async function POST(
     }
 
     return apiError(
-      `Calculation engine unreachable at ${baseUrl}. Ensure the Python analytics microservice is running.`,
+      "Calculation engine is temporarily unavailable. Please try again shortly.",
       "SERVICE_UNAVAILABLE",
       503,
       undefined,

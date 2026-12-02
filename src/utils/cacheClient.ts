@@ -1,4 +1,5 @@
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
+import { getCurrentMonthYear } from "./monthUtils";
 
 /**
  * Ultra-Fast Multi-Tier Hybrid Cache for arthaX
@@ -162,6 +163,7 @@ export async function invalidateAllFinancialCache(userId: string | undefined | n
   if (!userId || typeof userId !== "string" || !userId.trim()) return;
 
   const cleanId = userId.trim();
+  const curMonth = getCurrentMonthYear();
   const keys = [
     getUserCacheKey(cleanId, CACHE_KEYS.PORTFOLIO),
     getUserCacheKey(cleanId, CACHE_KEYS.ACCOUNTS),
@@ -170,6 +172,13 @@ export async function invalidateAllFinancialCache(userId: string | undefined | n
     getUserCacheKey(cleanId, CACHE_KEYS.LEDGER),
     getUserCacheKey(cleanId, CACHE_KEYS.BUDGETS),
     getUserCacheKey(cleanId, CACHE_KEYS.TRANSFERS),
+    getUserCacheKey(cleanId, CACHE_KEYS.STOCKS),
+    getUserCacheKey(cleanId, CACHE_KEYS.MUTUAL_FUNDS),
+    getUserCacheKey(cleanId, CACHE_KEYS.BONDS),
+    getUserCacheKey(cleanId, CACHE_KEYS.BULLION),
+    getUserCacheKey(cleanId, CACHE_KEYS.BULLION_RATES),
+    getUserCacheKey(cleanId, `analytics:${curMonth}`),
+    `arthax:cache:${cleanId}:crypto`,
   ];
 
   await invalidateCacheKeys(keys);

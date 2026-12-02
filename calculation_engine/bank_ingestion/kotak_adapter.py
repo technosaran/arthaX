@@ -38,7 +38,7 @@ class KotakBankAdapter(BaseBankAdapter):
         elif fn.endswith(".pdf"):
             try:
                 doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.is_encrypted:
+                if doc.needs_pass:
                     doc.close()
                     return "kotak" in fn
                 text = ""
@@ -239,7 +239,7 @@ class KotakBankAdapter(BaseBankAdapter):
             account_type=detect_account_type_from_text(text),
             transactions=transactions,
             explicit_opening_balance=opening_balance,
-            explicit_closing_balance=closing_balance,
+            explicit_closing_balance=None,
             ifsc_code=ifsc_code or "KKBK0000001",
         )
 

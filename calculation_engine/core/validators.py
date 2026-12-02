@@ -41,15 +41,33 @@ def validate_currency_code(code: Optional[str]) -> str:
 
 
 def parse_iso_date(d_str: Union[str, date, datetime, None]) -> Optional[date]:
-    """Parses date string safely without crashing."""
+    """Parses date or datetime strings safely without crashing."""
     if not d_str:
         return None
-    if isinstance(d_str, date):
-        return d_str
     if isinstance(d_str, datetime):
         return d_str.date()
+    if isinstance(d_str, date):
+        return d_str
 
-    clean = str(d_str).strip()[:10]
+    raw = str(d_str).strip()
+    if not raw:
+        return None
+
+    # Support full ISO-8601 timestamps with Z or ±HH:MM offsets
+    try:
+        iso_candidate = raw.replace("Z", "+00:00") if raw.endswith("Z") else raw
+        if "T" in iso_candidate or len(iso_candidate) > 10:
+            return datetime.fromisoformat(iso_candidate).date()
+    except ValueError:
+        pass
+
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y", "%d %b %Y", "%d-%b-%y", "%d %B %Y"):
+        try:
+            return datetime.strptime(raw, fmt).date()
+        except ValueError:
+            continue
+
+    clean = raw[:10]
     for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
         try:
             return datetime.strptime(clean, fmt).date()
@@ -117,7 +135,7 @@ class BudgetRecord(BaseModel):
     category: str
     amount: Decimal = Field(default=Decimal("0.00"))
     period: str = Field(default="monthly")
-    month_year: str = Field(default_factory=lambda: date.today().strftime("%Y-%m"))
+    month_year: str = Field(default_factory=lambda: today_ist().strftime("%Y-%m"))
     alert_threshold: int = Field(default=80, ge=1, le=100)
 
     @field_validator("amount", mode="before")

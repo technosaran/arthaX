@@ -232,6 +232,12 @@ export const PUT = createApiRoute({
           ? (exit_price - Number(pos.avg_price)) * Number(pos.quantity)
           : (Number(pos.avg_price) - exit_price) * Number(pos.quantity);
 
+      const entryCharges = calculateZerodhaCharges(
+        pos.instrument_type,
+        pos.side,
+        Number(pos.quantity),
+        Number(pos.avg_price)
+      );
       const exitCharges = calculateZerodhaCharges(
         pos.instrument_type,
         exitSide,
@@ -239,7 +245,7 @@ export const PUT = createApiRoute({
         exit_price
       );
 
-      const netPnL = +(rawPnL - exitCharges.totalCharges).toFixed(2);
+      const netPnL = +(rawPnL - entryCharges.totalCharges - exitCharges.totalCharges).toFixed(2);
 
       // Atomic row-locked square-off via RPC (prevents concurrent double EXIT trade insertion)
       let updatedPos: Record<string, unknown> | null = null;

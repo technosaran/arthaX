@@ -92,10 +92,14 @@ class NetWorthEngine(BaseCalculator):
 
             is_liability = (
                 classification == "liability"
-                or "credit" in acc_type
-                or "credit" in acc_name
-                or "loan" in acc_type
-                or "borrow" in acc_type
+                or (
+                    classification != "asset"
+                    and (
+                        "credit" in acc_type
+                        or "loan" in acc_type
+                        or "borrow" in acc_type
+                    )
+                )
             )
 
             if is_liability:
@@ -280,8 +284,12 @@ class NetWorthEngine(BaseCalculator):
 
         # Solvency & Leverage Ratios
         net_cash_cushion = liquid_assets - credit_card_debt
-        leverage_multiplier = safe_divide(total_assets, net_worth) if net_worth > Decimal("0.00") else Decimal("1.00")
-        debt_to_equity_pct = safe_percentage(total_liabilities, net_worth) if net_worth > Decimal("0.00") else Decimal("0.00")
+        if net_worth > Decimal("0.00"):
+            leverage_multiplier = safe_divide(total_assets, net_worth)
+            debt_to_equity_pct = safe_percentage(total_liabilities, net_worth)
+        else:
+            leverage_multiplier = Decimal("99.99") if (total_assets > Decimal("0.00") and total_liabilities > Decimal("0.00")) else Decimal("1.00")
+            debt_to_equity_pct = Decimal("999.99") if total_liabilities > Decimal("0.00") else Decimal("0.00")
 
         # Indian Wealth Milestone Tiering
         # Milestones: 10L, 25L, 50L, 1 Crore (100L), 2.5 Crores, 5 Crores, 10 Crores

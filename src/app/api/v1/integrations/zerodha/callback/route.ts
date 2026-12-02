@@ -11,10 +11,14 @@ const ZERODHA_OAUTH_COOKIE = "ax_zerodha_oauth_state";
 
 function redirectWithClearedZerodhaCookie(target: URL): NextResponse {
   const res = NextResponse.redirect(target);
+  const isSecure =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   res.cookies.set(ZERODHA_OAUTH_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecure,
     path: "/api/v1/integrations/zerodha",
     maxAge: 0,
   });
@@ -64,7 +68,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // CSRF binding check: require a valid signed OAuth state token bound to this authenticated user
+    // CSRF binding check: require BOTH signed query state and HTTP-only state cookie bound to this user
     const queryState = url.searchParams.get("state")?.trim() || null;
     const cookieState = req.cookies.get(ZERODHA_OAUTH_COOKIE)?.value?.trim() || null;
 

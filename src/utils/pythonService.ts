@@ -4,6 +4,27 @@ import { logger } from "./logger";
 let isSpawning = false;
 let lastSpawnAttempt = 0;
 
+function isTrustedOriginFallback(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    const isAllowed =
+      host === "arthax.vercel.app" ||
+      host === "arthax.technosaran.me" ||
+      host.endsWith(".arthax.app") ||
+      host === "arthax.app" ||
+      (process.env.VERCEL_URL && host === process.env.VERCEL_URL.toLowerCase()) ||
+      (process.env.VERCEL_BRANCH_URL && host === process.env.VERCEL_BRANCH_URL.toLowerCase()) ||
+      (process.env.NEXT_PUBLIC_APP_URL && host === new URL(process.env.NEXT_PUBLIC_APP_URL).hostname.toLowerCase());
+    if (!isAllowed || parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the active Python calculation service base URL across dev and Vercel deployments.
  */
@@ -17,8 +38,9 @@ export function getPythonServiceUrl(originFallback?: string): string {
     Boolean(process.env.VERCEL_ENV);
 
   if (isProd) {
+    const vettedOrigin = originFallback ? isTrustedOriginFallback(originFallback) : null;
     const fallback =
-      originFallback ||
+      vettedOrigin ||
       (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined) ||
       process.env.NEXT_PUBLIC_APP_URL ||
       "https://arthax.vercel.app";

@@ -1,13 +1,16 @@
 import crypto from "crypto";
 import { constantTimeCompare } from "./crypto";
+import { getCachedData, setCachedData } from "./redis";
 
 const MCP_TOKEN_PREFIX = "ax_mcp_";
 const DEFAULT_MCP_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
+const MCP_REVOCATION_TTL_SECONDS = 366 * 24 * 60 * 60;
 
 export interface PersonalMcpTokenPayload {
   sub: string;
   iat: number;
   exp: number;
+  jti?: string;
   scope: "mcp";
 }
 
@@ -40,7 +43,10 @@ function getMcpSigningKey(): Buffer {
     );
   }
 
-  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   if (isProd) {
     throw new Error(
       "[MCP Security] MCP_TOKEN_SECRET (or ENCRYPTION_MASTER_KEY) must be configured in production."
@@ -75,6 +81,7 @@ export function createPersonalMcpToken(
     sub: cleanUserId,
     iat: nowSec,
     exp: nowSec + Math.max(60, ttlSeconds),
+    jti: crypto.randomBytes(12).toString("hex"),
     scope: "mcp",
   };
 
@@ -130,4 +137,34 @@ export function verifyPersonalMcpToken(token: string): PersonalMcpTokenPayload |
   } catch {
     return null;
   }
+}
+
+/**
+ * Revokes all personal MCP tokens issued for a user prior to the current timestamp.
+ */
+export async function revokeUserMcpTokens(userId: string): Promise<number> {
+  const cleanUserId = userId?.trim();
+  if (!cleanUserId) return 0;
+  const revokedBefore = Math.floor(Date.now() / 1000);
+  await setCachedData(`arthax:mcp:revoked_before:${cleanUserId}`, revokedBefore, MCP_REVOCATION_TTL_SECONDS);
+  return revokedBefore;
+}
+
+/**
+ * Verifies a personal MCP token and checks Redis revocation cutoff for that user.
+ */
+export async function verifyPersonalMcpTokenAsync(token: string): Promise<PersonalMcpTokenPayload | null> {
+  const payload = verifyPersonalMcpToken(token);
+  if (!payload) return null;
+
+  try {
+    const revokedBefore = await getCachedData<number>(`arthax:mcp:revoked_before:${payload.sub}`);
+    if (typeof revokedBefore === "number" && Number.isFinite(revokedBefore) && payload.iat <= revokedBefore) {
+      return null;
+    }
+  } catch {
+    // If Redis is unconfigured in unit tests, fall back to stateless signature + exp verification
+  }
+
+  return payload;
 }

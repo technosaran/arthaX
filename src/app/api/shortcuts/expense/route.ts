@@ -77,8 +77,8 @@ export async function POST(req: NextRequest) {
 
     let userId: string | null = null;
 
-    if (authHeader.startsWith("Bearer ")) {
-      const token = authHeader.replace("Bearer ", "").trim();
+    if (/^bearer\s+/i.test(authHeader)) {
+      const token = authHeader.replace(/^bearer\s+/i, "").trim();
       const {
         data: { user },
         error: authErr,

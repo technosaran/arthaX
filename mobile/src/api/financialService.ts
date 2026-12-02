@@ -571,10 +571,13 @@ export async function fetchNetWorth(): Promise<NetWorthSummary> {
     let investments = 0;
 
     for (const acc of accounts) {
-      const bal = Number(acc.current_balance) || 0;
-      if (acc.type === 'CREDIT_CARD' || acc.type === 'LOAN') {
+      const rawAcc = acc as Record<string, unknown>;
+      const bal = Number(rawAcc.balance ?? rawAcc.current_balance) || 0;
+      const typeStr = String(rawAcc.type || '');
+      const isLiab = rawAcc.classification === 'liability' || /credit|loan/i.test(typeStr);
+      if (isLiab) {
         liabilities += Math.abs(bal);
-      } else if (acc.type === 'INVESTMENT') {
+      } else if (typeStr === 'INVESTMENT' || /invest|demat|broker/i.test(typeStr)) {
         investments += Math.max(0, bal);
         assets += Math.max(0, bal);
       } else {
@@ -612,7 +615,10 @@ export async function fetchAccounts(): Promise<Account[]> {
       .order('name');
 
     if (error || !data || data.length === 0) return fallbackAccounts;
-    return data as Account[];
+    return data.map((acc: Record<string, unknown>) => ({
+      ...acc,
+      current_balance: Number(acc.balance ?? acc.current_balance) || 0,
+    })) as Account[];
   } catch {
     return fallbackAccounts;
   }
@@ -640,20 +646,22 @@ export async function fetchTransactions(): Promise<CanonicalTransaction[]> {
 export async function addTransaction(tx: Omit<CanonicalTransaction, 'id' | 'user_id'>): Promise<{ success: boolean; error?: string }> {
   try {
     const { data: { user } } = await supabase.auth.getUser();
-    const userId = user ? user.id : 'demo-user';
+    if (!user) {
+      return { success: false, error: 'Authentication required to record transaction.' };
+    }
 
     const { error } = await supabase.from('canonical_transactions').insert([
       {
         ...tx,
-        user_id: userId,
+        user_id: user.id,
       },
     ]);
 
     if (error) {
-      console.warn('Supabase insert warning, saved locally:', error.message);
+      return { success: false, error: error.message };
     }
     return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err.message };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to record transaction' };
   }
 }

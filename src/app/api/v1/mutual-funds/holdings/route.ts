@@ -6,6 +6,8 @@ import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
+  addMoney,
+  divMoney,
   roundMoney,
   mulMoney,
 } from "@/utils/money";
@@ -147,13 +149,17 @@ export const POST = createApiRoute({
     if (existingHolding) {
       const existingUnits = Number(existingHolding.units) || 0;
       const existingAvgNav = Number(existingHolding.avg_nav) || 0;
+      const existingInvested = Number(existingHolding.invested_amount) > 0
+        ? Number(existingHolding.invested_amount)
+        : roundMoney(mulMoney(existingUnits, existingAvgNav));
+      const newPurchaseInvested = roundMoney(mulMoney(units, avg_nav));
       const totalUnits = +(existingUnits + units).toFixed(4);
 
+      const totalInvested = addMoney(existingInvested, newPurchaseInvested);
       const newAvgNav =
         totalUnits > 0
-          ? +((existingUnits * existingAvgNav + units * avg_nav) / totalUnits).toFixed(4)
+          ? Number(divMoney(totalInvested, totalUnits).toFixed(4))
           : avg_nav;
-      const totalInvested = roundMoney(mulMoney(totalUnits, newAvgNav));
 
       const { data: updated, error: updateErr } = await supabaseAdmin
         .from("mutual_fund_holdings")

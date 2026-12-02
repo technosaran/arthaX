@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
-import { claimDatabaseIdempotency, completeDatabaseIdempotency } from "./databaseIdempotency";
+import {
+  claimDatabaseIdempotency,
+  completeDatabaseIdempotency,
+  releaseDatabaseIdempotency,
+} from "./databaseIdempotency";
 import {
   extractRequestId,
   apiSuccess,
@@ -19,7 +23,7 @@ const DEFAULT_BODY_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 
 function verifyAdminOrCron(req: NextRequest, userId: string | null, mode: "admin" | "cron"): boolean {
   const cronSecret = process.env.CRON_SECRET;
-  const adminKey = process.env.ADMIN_API_KEY || cronSecret;
+  const adminKey = process.env.ADMIN_API_KEY;
   const adminUserId = process.env.ADMIN_USER_ID;
 
   // 1. Check Bearer token or x-admin-key / x-cron-secret header
@@ -119,8 +123,8 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       const windowSec = config.rateLimit?.windowSeconds ?? 60;
       const prefix = config.rateLimit?.keyPrefix || pathname.replace(/[^a-zA-Z0-9]/g, "_");
       const clientIp =
-        req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
         req.headers.get("x-real-ip") ||
+        req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
         "anonymous";
       const rlKey = `${prefix}:${userId || clientIp}`;
 
@@ -283,6 +287,8 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
         if (usesDatabaseIdempotency && idempotencyKey && result.status < 500) {
           const clonedBody = await result.clone().json().catch(() => null);
           await completeDatabaseIdempotency(userId || "anonymous", idempotencyKey, result.status, clonedBody);
+        } else if (usesDatabaseIdempotency && idempotencyKey && result.status >= 500) {
+          await releaseDatabaseIdempotency(userId || "anonymous", idempotencyKey);
         } else if (fallbackRedisLockKey && result.status >= 500) {
           await releaseIdempotency(fallbackRedisLockKey);
         }
@@ -308,6 +314,9 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     } catch (err: unknown) {
       const durationMs = Date.now() - startTime;
       const rawErrorMsg = err instanceof Error ? err.message : "Internal Server Error";
+      if (usesDatabaseIdempotency && idempotencyKey) {
+        await releaseDatabaseIdempotency(userId || "anonymous", idempotencyKey);
+      }
       if (fallbackRedisLockKey) {
         await releaseIdempotency(fallbackRedisLockKey);
       }

@@ -155,7 +155,7 @@ export async function syncCanonicalRowsToLedger({
         user_id: userId,
         account_id: accountId,
         amount: row.amount,
-        category: row.category === "Salary" ? "Salary" : "Other Income",
+        category: row.category && String(row.category).trim() ? String(row.category).trim() : "Other Income",
         received_date: row.transaction_date,
         title: row.counterparty_name || row.normalized_narration || "Bank Credit",
         notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,

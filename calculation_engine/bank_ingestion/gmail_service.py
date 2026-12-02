@@ -558,8 +558,9 @@ class GmailStatementIngestor:
         raw_b64 = res.get("data", "")
         if not raw_b64:
             return b""
-        # Decode RFC 4648 URL-safe base64
-        return base64.urlsafe_b64decode(raw_b64.encode("utf-8"))
+        # Decode RFC 4648 unpadded URL-safe base64 safely
+        padded = raw_b64 + "=" * (-len(raw_b64) % 4)
+        return base64.urlsafe_b64decode(padded.encode("utf-8"))
 
     def process_raw_attachments(
         self,
@@ -600,7 +601,6 @@ class GmailStatementIngestor:
                     password_hints=password_hints,
                 )
                 if email_metadata:
-                    res.metadata.raw_metadata["email_metadata"] = email_metadata
                     res.raw_metadata["email_metadata"] = email_metadata
                 if password_hints:
                     res.raw_metadata["password_hints"] = password_hints

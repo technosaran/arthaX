@@ -223,7 +223,8 @@ export function calculateHoldingMetrics(
   holding: BullionHolding,
   rates: BullionRates
 ) {
-  const totalWeight = holding.weight_grams * (holding.quantity || 1);
+  const qty = holding.quantity ?? 1;
+  const totalWeight = qty > 0 ? holding.weight_grams * qty : 0;
   const pureWeightGrams = +(totalWeight * (holding.purity_percentage / 100)).toFixed(3);
   const currentRatePerGram = getRateForHolding(
     holding.metal,
@@ -232,9 +233,9 @@ export function calculateHoldingMetrics(
     rates
   );
 
-  const currentValue = Math.round(totalWeight * currentRatePerGram);
-  const investedAmount = holding.total_buy_price || 0;
-  const unrealizedPnL = currentValue - investedAmount;
+  const currentValue = Math.round(totalWeight * currentRatePerGram * 100) / 100;
+  const investedAmount = Math.round((holding.total_buy_price || 0) * 100) / 100;
+  const unrealizedPnL = Math.round((currentValue - investedAmount) * 100) / 100;
   const returnPercent =
     investedAmount > 0
       ? +((unrealizedPnL / investedAmount) * 100).toFixed(2)

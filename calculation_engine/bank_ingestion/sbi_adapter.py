@@ -176,7 +176,7 @@ class SbiBankAdapter(BaseBankAdapter):
         elif fn.endswith(".pdf"):
             try:
                 doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.is_encrypted:
+                if doc.needs_pass:
                     # Could be SBI statement if filename suggests or standard email statement name
                     doc.close()
                     return "sbi" in fn or "email_statement" in fn
@@ -621,7 +621,12 @@ class SbiBankAdapter(BaseBankAdapter):
             while i < len(lines):
                 if date_re.match(lines[i]):
                     d_str = lines[i]
-                    if p_no == 0 and "Account open Date" in text and i < 40 and d_str == "30/03/2024":
+                    if (
+                        p_no == 0
+                        and "Account open Date" in text
+                        and i < 40
+                        and (d_str == "30/03/2024" or (i > 0 and "account open date" in lines[i - 1].lower()))
+                    ):
                         i += 1
                         continue
 

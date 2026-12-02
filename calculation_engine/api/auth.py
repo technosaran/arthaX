@@ -15,16 +15,40 @@ from typing import Any, Dict, FrozenSet, Iterable, Optional, Set
 from fastapi import Depends, Header, HTTPException
 
 
-ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated", "service_role"})
+ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated"})
 _MAX_DELEGATION_TTL_SECONDS = 300
 
 
 def is_production_env() -> bool:
-    return (
+    """
+    Fail-closed environment classifier:
+    Returns True everywhere except explicit local development (`NODE_ENV=development`,
+    `ARTHAX_ENV=development`) or active pytest execution (`PYTEST_CURRENT_TEST`).
+    Non-Vercel container deployments (Docker/Railway/ECS) without NODE_ENV are treated as production.
+    """
+    if (
         os.getenv("NODE_ENV") == "production"
         or os.getenv("VERCEL_ENV") in ("production", "preview")
         or bool(os.getenv("VERCEL"))
-    )
+    ):
+        return True
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return False
+    if os.getenv("ARTHAX_ENV") == "development" or os.getenv("NODE_ENV") in ("development", "test"):
+        return False
+    return True
+
+
+def _is_dev_bypass_enabled() -> bool:
+    """
+    Only allow unauthenticated development bypass under pytest or when explicitly opted in
+    for local development (`ARTHAX_ALLOW_DEV_BYPASS=1` or `DISABLE_AUTH=1` in non-prod).
+    """
+    if is_production_env():
+        return False
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return True
+    return os.getenv("ARTHAX_ALLOW_DEV_BYPASS") == "1" or os.getenv("DISABLE_AUTH") == "1"
 
 
 def _get_expected_jwt_issuer() -> Optional[str]:
@@ -314,7 +338,9 @@ def verify_auth_dependency(
                     "is_admin": is_admin,
                     "scopes": scopes,
                 }
-            elif not is_prod:
+            elif _is_dev_bypass_enabled() and (
+                os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ARTHAX_ALLOW_UNVERIFIED_DEV_JWT") == "1"
+            ):
                 payload = _decode_hs256_jwt(
                     token,
                     secret=None,
@@ -341,13 +367,18 @@ def verify_auth_dependency(
         except Exception:
             raise HTTPException(status_code=401, detail="Invalid or expired authentication token")
 
-    # 5. Non-production local dev/pytest fallback when no auth header provided
-    if not is_prod and (os.getenv("DISABLE_AUTH") == "1" or not authorization):
+    # 5. Local pytest / explicit opt-in dev bypass (never active in deployed/container envs)
+    if _is_dev_bypass_enabled() and not authorization:
+        is_pytest = bool(os.getenv("PYTEST_CURRENT_TEST"))
         return {
             "user_id": "dev_user",
             "auth_method": "development_bypass",
             "is_admin": False,
-            "scopes": ["tenant:self", "service:tenant_act", "metrics:read", "history:global"],
+            "scopes": (
+                ["tenant:self", "service:tenant_act", "metrics:read", "history:global"]
+                if is_pytest
+                else ["tenant:self"]
+            ),
         }
 
     raise HTTPException(

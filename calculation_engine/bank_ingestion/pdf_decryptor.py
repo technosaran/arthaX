@@ -230,7 +230,12 @@ def open_pdf_document(
         doc.close()
         raise CorruptedPdfError(f"Failed to inspect PDF pages: {str(e)}")
 
-    if not doc.is_encrypted:
+    if not doc.needs_pass:
+        if doc.is_encrypted:
+            try:
+                doc.authenticate("")
+            except Exception:
+                pass
         return doc, None
 
     if not passwords:

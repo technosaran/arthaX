@@ -19,6 +19,8 @@ function isUserKeyAllowed(key: string, userId: string): boolean {
   return key.startsWith(userPrefix);
 }
 
+const MAX_CACHE_VALUE_BYTES = 256 * 1024; // 256 KB max per cache entry
+
 const PostCacheSchema = z.object({
   key: z.string().min(1).max(256),
   value: z.unknown(),
@@ -110,6 +112,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Forbidden: Cannot write into another tenant's cache partition." },
         { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
+    const serializedSize = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
+    if (serializedSize > MAX_CACHE_VALUE_BYTES) {
+      return NextResponse.json(
+        { error: `Payload too large. Cache entries are limited to ${MAX_CACHE_VALUE_BYTES} bytes.` },
+        { status: 413, headers: NO_CACHE_HEADERS }
       );
     }
 

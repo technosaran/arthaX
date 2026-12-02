@@ -34,7 +34,10 @@ function getDerivedKey(
     );
   }
 
-  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   const masterSecret = process.env.ENCRYPTION_MASTER_KEY;
 
   if (!masterSecret || !masterSecret.trim()) {
@@ -120,7 +123,10 @@ export function decryptSensitiveData(
     return null;
   }
 
-  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
 
   // Check for unencrypted legacy records
   if (!ciphertext.startsWith("enc:v1:")) {

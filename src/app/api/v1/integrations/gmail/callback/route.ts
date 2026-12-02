@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { encryptSensitiveData } from "@/utils/crypto";
+import { encryptSensitiveData, constantTimeCompare } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
@@ -82,7 +82,7 @@ export async function GET(req: NextRequest) {
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Security Alert: Missing CSRF nonce cookie. Connection aborted.")}`
     );
   }
-  if (cookieNonce !== nonce) {
+  if (!constantTimeCompare(cookieNonce, nonce)) {
     console.error("[Gmail OAuth Callback] CSRF nonce cookie mismatch");
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("CSRF state nonce mismatch between cookie and state payload.")}`

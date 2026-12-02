@@ -1,5 +1,5 @@
 import { createApiRoute } from "@/lib/backend/routeHandler";
-import { createPersonalMcpToken } from "@/utils/mcpAuth";
+import { createPersonalMcpToken, revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { apiSuccess } from "@/utils/apiResponse";
 
 const DEFAULT_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days (bounded short-lived personal credential)
@@ -34,4 +34,22 @@ export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 10, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => issueTokenResponse(userId!, req),
+});
+
+export const DELETE = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 10, windowSeconds: 60, failClosed: true },
+  handler: async ({ userId, req }) => {
+    const revokedAt = await revokeUserMcpTokens(userId!);
+    return apiSuccess(
+      {
+        revoked: true,
+        revokedBeforeEpoch: revokedAt,
+        message: "All previously issued personal MCP tokens have been revoked.",
+      },
+      undefined,
+      200,
+      req
+    );
+  },
 });

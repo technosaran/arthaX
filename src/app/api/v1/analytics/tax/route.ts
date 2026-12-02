@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
@@ -523,7 +524,11 @@ async function computeTaxAnalysis(
     autoRecord = await checkAndAutoUpdateTaxRules({ assessmentYear });
   }
 
-  const override = explicitOverride !== undefined ? explicitOverride : savedOverride ?? autoRecord?.override ?? null;
+  const override = explicitOverride !== undefined
+    ? explicitOverride
+    : savedOverride && autoRecord?.override
+      ? { ...autoRecord.override, ...savedOverride }
+      : savedOverride ?? autoRecord?.override ?? null;
   const preset = resolveTaxYearPreset(assessmentYear, override);
   const rules = preset.rules;
   const { financialYear, start: fyStart, end: fyEnd } = getFiscalYearDateRange(preset.assessmentYear);
@@ -542,7 +547,7 @@ async function computeTaxAnalysis(
   ] = await Promise.all([
     supabaseAdmin
       .from("stock_holdings")
-      .select("id, symbol, quantity, avg_buy_price, current_price, created_at")
+      .select("id, symbol, quantity, avg_buy_price, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("mutual_fund_holdings")
@@ -554,7 +559,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("bullion_holdings")
-      .select("id, metal, weight_grams, total_buy_price, current_rate_per_gram, created_at")
+      .select("id, metal, weight_grams, quantity, total_buy_price, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("stock_transactions")
@@ -587,6 +592,21 @@ async function computeTaxAnalysis(
       .eq("user_id", userId)
       .order("executed_at", { ascending: true }),
   ]);
+
+  const queryErr =
+    stocksRes.error ||
+    mfRes.error ||
+    bondsRes.error ||
+    bullionRes.error ||
+    stockTxRes.error ||
+    mfTxRes.error ||
+    bondTxRes.error ||
+    bullionTxRes.error ||
+    fnoTradesRes.error ||
+    cryptoTradesRes.error;
+  if (queryErr) {
+    throw new Error(`Tax analysis database query failed: ${queryErr.message}`);
+  }
 
   const nowMs = Date.now();
   const fallbackIso = getLocalDateString(new Date(nowMs), "Asia/Kolkata");
@@ -940,6 +960,9 @@ async function computeTaxAnalysis(
   }
 
   for (const bul of (bullionRes.data || []) as Array<Record<string, unknown>>) {
+    const qty = Number(bul.quantity ?? 1);
+    const weight = Number(bul.weight_grams || 0);
+    if (qty <= 0 || weight <= 0) continue;
     const invested = Number(bul.total_buy_price || 0);
     const curRate = Number(bul.current_rate_per_gram || 0);
     const metalKey = String(bul.metal || "GOLD").trim().toUpperCase();
@@ -951,7 +974,7 @@ async function computeTaxAnalysis(
         assetClass: "bullion",
         verifiedBuyDate: verifiedBuy,
         invested,
-        currentValue: curRate > 0 ? mulMoney(Number(bul.weight_grams || 0), curRate) : invested,
+        currentValue: curRate > 0 ? mulMoney(mulMoney(weight, qty), curRate) : invested,
         isLtcg: (d) => d >= rules.bullion.ltcgThresholdDays,
         taxRate: (ltcg) => (ltcg ? rules.bullion.ltcgRate : slabRate),
         recommendation: (loss, savings) =>
@@ -963,7 +986,8 @@ async function computeTaxAnalysis(
   }
 
   for (const bond of (bondsRes.data || []) as Array<Record<string, unknown>>) {
-    const qty = Number(bond.quantity || 1);
+    const qty = Number(bond.quantity ?? 0);
+    if (qty <= 0) continue;
     const avgPrice = Number(bond.avg_buy_price || 1000);
     const curPrice = Number(bond.current_price) > 0 ? Number(bond.current_price) : avgPrice;
     const isinKey = String(bond.isin || "").trim().toUpperCase();
@@ -1016,13 +1040,104 @@ async function computeTaxAnalysis(
     onMissingDate: (sym) => recordMissingDate("crypto", sym),
   });
 
-  // Section 70 & 71 STCL -> LTCG intra-head offset
+  // Section 70 & 71 intra-head & inter-head loss set-off (STCL -> STCG & LTCG; LTCL -> LTCG)
   let adjustedEquityLtcg = equityLtcgGain;
   let adjustedEquityStcg = equityStcgGain;
-  if (adjustedEquityStcg < 0 && adjustedEquityLtcg > 0) {
-    const offset = Math.min(Math.abs(adjustedEquityStcg), adjustedEquityLtcg);
-    adjustedEquityLtcg = subMoney(adjustedEquityLtcg, offset);
-    adjustedEquityStcg = addMoney(adjustedEquityStcg, offset);
+  let adjustedNonEq12_5 = nonEquityLtcg12_5Gain;
+  let adjustedNonEqIndexed = nonEquityLtcgIndexedGain;
+  let adjustedDebt = debtGain;
+  let adjustedBullionLtcg = bullionLtcgGain;
+  let adjustedBullionStcg = bullionStcgGain;
+  let adjustedBondsLtcg = bondsLtcgGain;
+  let adjustedBondsStcg = bondsStcgGain;
+
+  const applyLossPool = (lossVal: number, targets: Array<() => number>, setters: Array<(v: number) => void>): number => {
+    let rem = Math.abs(lossVal);
+    for (let i = 0; i < targets.length && rem > 0; i++) {
+      const cur = targets[i]();
+      if (cur > 0) {
+        const offset = Math.min(rem, cur);
+        setters[i](subMoney(cur, offset));
+        rem = subMoney(rem, offset);
+      }
+    }
+    return rem;
+  };
+
+  // 1. Short-Term Capital Losses (can offset both STCG and LTCG)
+  if (adjustedEquityStcg < 0) {
+    const rem = applyLossPool(
+      adjustedEquityStcg,
+      [() => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg, () => adjustedBullionStcg, () => adjustedBondsStcg, () => adjustedDebt],
+      [(v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }, (v) => { adjustedBullionStcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedDebt = v; }]
+    );
+    adjustedEquityStcg = -rem;
+  }
+  if (adjustedDebt < 0) {
+    const rem = applyLossPool(
+      adjustedDebt,
+      [() => adjustedBullionStcg, () => adjustedBondsStcg, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
+      [(v) => { adjustedBullionStcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedDebt = -rem;
+  }
+  if (adjustedBullionStcg < 0) {
+    const rem = applyLossPool(
+      adjustedBullionStcg,
+      [() => adjustedBullionLtcg, () => adjustedBondsStcg, () => adjustedDebt, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBondsLtcg],
+      [(v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedDebt = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedBullionStcg = -rem;
+  }
+  if (adjustedBondsStcg < 0) {
+    const rem = applyLossPool(
+      adjustedBondsStcg,
+      [() => adjustedBondsLtcg, () => adjustedBullionStcg, () => adjustedDebt, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg],
+      [(v) => { adjustedBondsLtcg = v; }, (v) => { adjustedBullionStcg = v; }, (v) => { adjustedDebt = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }]
+    );
+    adjustedBondsStcg = -rem;
+  }
+
+  // 2. Long-Term Capital Losses (Sec 70(3): LTCL can offset ONLY LTCG)
+  if (adjustedEquityLtcg < 0) {
+    const rem = applyLossPool(
+      adjustedEquityLtcg,
+      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
+      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedEquityLtcg = -rem;
+  }
+  if (adjustedNonEq12_5 < 0) {
+    const rem = applyLossPool(
+      adjustedNonEq12_5,
+      [() => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
+      [(v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedNonEq12_5 = -rem;
+  }
+  if (adjustedNonEqIndexed < 0) {
+    const rem = applyLossPool(
+      adjustedNonEqIndexed,
+      [() => adjustedNonEq12_5, () => adjustedEquityLtcg, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
+      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedNonEqIndexed = -rem;
+  }
+  if (adjustedBullionLtcg < 0) {
+    const rem = applyLossPool(
+      adjustedBullionLtcg,
+      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBondsLtcg],
+      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
+    );
+    adjustedBullionLtcg = -rem;
+  }
+  if (adjustedBondsLtcg < 0) {
+    const rem = applyLossPool(
+      adjustedBondsLtcg,
+      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBullionLtcg],
+      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }]
+    );
+    adjustedBondsLtcg = -rem;
   }
 
   const ltcgExemption = rules.equity.ltcgExemptionLimit;
@@ -1032,14 +1147,14 @@ async function computeTaxAnalysis(
 
   const nonEquityLtcgGain = addMoney(nonEquityLtcg12_5Gain, nonEquityLtcgIndexedGain);
   const nonEquityLtcgTax = addMoney(
-    roundMoney(mulMoney(Math.max(0, nonEquityLtcg12_5Gain), 0.125)),
-    roundMoney(mulMoney(Math.max(0, nonEquityLtcgIndexedGain), 0.2))
+    roundMoney(mulMoney(Math.max(0, adjustedNonEq12_5), 0.125)),
+    roundMoney(mulMoney(Math.max(0, adjustedNonEqIndexed), 0.2))
   );
-  const debtTax = roundMoney(mulMoney(Math.max(0, debtGain), slabRate));
-  const bullionLtcgTax = roundMoney(mulMoney(Math.max(0, bullionLtcgGain), rules.bullion.ltcgRate));
-  const bullionStcgTax = roundMoney(mulMoney(Math.max(0, bullionStcgGain), slabRate));
-  const bondsLtcgTax = roundMoney(mulMoney(Math.max(0, bondsLtcgGain), rules.bondsListed.ltcgRate));
-  const bondsStcgTax = roundMoney(mulMoney(Math.max(0, bondsStcgGain), slabRate));
+  const debtTax = roundMoney(mulMoney(Math.max(0, adjustedDebt), slabRate));
+  const bullionLtcgTax = roundMoney(mulMoney(Math.max(0, adjustedBullionLtcg), rules.bullion.ltcgRate));
+  const bullionStcgTax = roundMoney(mulMoney(Math.max(0, adjustedBullionStcg), slabRate));
+  const bondsLtcgTax = roundMoney(mulMoney(Math.max(0, adjustedBondsLtcg), rules.bondsListed.ltcgRate));
+  const bondsStcgTax = roundMoney(mulMoney(Math.max(0, adjustedBondsStcg), slabRate));
   const fnoTax = roundMoney(mulMoney(Math.max(0, fnoIncome), slabRate));
   const cryptoTaxable = rules.cryptoVda.allowLossSetoff
     ? Math.max(0, subMoney(cryptoGain, cryptoLosses))
@@ -1175,9 +1290,16 @@ async function computeTaxAnalysis(
 
 export const GET = createApiRoute({
   rateLimit: { limit: 60, windowSeconds: 60 },
-  handler: async ({ userId, query }) => {
+  handler: async ({ userId, query, req }) => {
     const rawSlab = query.get("slab");
-    return computeTaxAnalysis(userId!, query.get("ay"), rawSlab ? parseFloat(rawSlab) : 0.3);
+    let parsedSlab = 0.3;
+    if (rawSlab !== null && rawSlab !== "") {
+      parsedSlab = Number(rawSlab);
+      if (!Number.isFinite(parsedSlab) || parsedSlab < 0 || parsedSlab > 0.45) {
+        return apiError("Invalid tax slab rate. Expected a number between 0 and 0.45.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+    }
+    return computeTaxAnalysis(userId!, query.get("ay"), parsedSlab);
   },
 });
 

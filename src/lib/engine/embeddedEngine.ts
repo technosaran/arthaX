@@ -107,6 +107,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   let mfValuation = 0;
   for (const m of mutualFunds) {
     const u = m.units || 0;
+    if (u <= 0) continue;
     const nav = m.current_nav || m.avg_nav || 0;
     const val = mulMoney(u, nav);
     mfValuation = addMoney(mfValuation, val > 0 ? val : (m.invested_amount || 0));
@@ -114,7 +115,8 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
 
   let bondsValuation = 0;
   for (const b of bonds) {
-    const q = b.quantity || 1;
+    const q = b.quantity ?? 0;
+    if (q <= 0) continue;
     const p = b.current_price || b.avg_buy_price || b.face_value || 1000;
     const val = mulMoney(q, p);
     bondsValuation = addMoney(bondsValuation, val > 0 ? val : (b.invested_amount || 0));
@@ -123,8 +125,10 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   let bullionValuation = 0;
   for (const bul of bullion) {
     const w = bul.weight_grams || 0;
+    const qty = (bul as { quantity?: number }).quantity ?? 1;
+    if (w <= 0 || qty <= 0) continue;
     const rate = bul.current_rate_per_gram || 0;
-    const val = mulMoney(w, rate);
+    const val = mulMoney(mulMoney(w, qty), rate);
     bullionValuation = addMoney(bullionValuation, val > 0 ? val : (bul.total_buy_price || 0));
   }
 

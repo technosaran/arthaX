@@ -46,10 +46,14 @@ async function buildZerodhaOAuthLogin(apiKey: string, userId: string): Promise<{
 
 function attachZerodhaStateCookie<T extends Response>(response: T, state: string): T {
   const nextRes = response as unknown as import("next/server").NextResponse;
+  const isSecure =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   nextRes.cookies?.set?.(ZERODHA_OAUTH_COOKIE, state, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: isSecure,
     path: "/api/v1/integrations/zerodha",
     maxAge: 600,
   });
@@ -164,7 +168,13 @@ export async function GET(req: NextRequest) {
     );
     return oauthFlow ? attachZerodhaStateCookie(res, oauthFlow.state) : res;
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to get Zerodha status";
+    logger.error("Failed to get Zerodha status", "ZerodhaIntegration", err);
+    const msg =
+      process.env.NODE_ENV === "production"
+        ? "Failed to get Zerodha status"
+        : err instanceof Error
+          ? err.message
+          : "Failed to get Zerodha status";
     return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
   }
 }
@@ -231,7 +241,14 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (dbErr) {
-      return apiError(dbErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed to save Zerodha credentials", "ZerodhaIntegration", dbErr);
+      return apiError(
+        process.env.NODE_ENV === "production" ? "Failed to save Zerodha credentials" : dbErr.message,
+        "INTERNAL_SERVER_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     const oauthFlow = await buildZerodhaOAuthLogin(apiKey, userId);

@@ -39,10 +39,10 @@ export interface SyncCanonicalToLedgerInput {
   transferToAccountId?: string;
 }
 
-const TRANSFER_KEYWORDS = [
-  "TRANSFER", "TRF", "SWEEP", "FT", "NEFT", "RTGS", "IMPS",
-  "SELF", "OWN A/C", "TO A/C", "FROM A/C", "OWN ACCOUNT", "FUNDS TRF"
-];
+const TRANSFER_KEYWORD_REGEX =
+  /\b(?:TRANSFER|TRF|SWEEP|NEFT|RTGS|IMPS|SELF|OWN\s*A\/?C|TO\s*A\/?C|FROM\s*A\/?C|OWN\s+ACCOUNT|FUNDS\s+TRF)\b/i;
+const STRONG_SELF_TRANSFER_REGEX =
+  /\b(?:SELF\s+TRANSFER|OWN\s*A\/?C|TO\s+OWN\s+ACCOUNT|FROM\s+OWN\s+ACCOUNT|INTERNAL\s+TRANSFER|CC\s+BILL\s+PAY|CREDIT\s+CARD\s+PAYMENT|AUTOSWEEP|SWEEP\s+TRANSFER)\b/i;
 
 /**
  * Extracts a stable transaction reference or UPI RRN/UTR token from narration.
@@ -95,17 +95,17 @@ export function evaluateTransferEvidence(
     }
   }
 
-  const hasDKeyword = TRANSFER_KEYWORDS.some((kw) => dNarr.includes(kw));
-  const hasCKeyword = TRANSFER_KEYWORDS.some((kw) => cNarr.includes(kw));
+  const hasDKeyword = TRANSFER_KEYWORD_REGEX.test(dNarr);
+  const hasCKeyword = TRANSFER_KEYWORD_REGEX.test(cNarr);
 
   // 3. Both legs have explicit transfer narration keywords
   if (hasDKeyword && hasCKeyword) {
     return { isMatch: true, confidence: 0.92, reason: "Dual-leg transfer narration confirmation" };
   }
 
-  // 4. One leg has explicit transfer narration keyword
-  if (hasDKeyword || hasCKeyword) {
-    return { isMatch: true, confidence: 0.85, reason: "Single-leg transfer narration confirmation" };
+  // 4. Strong single-leg self-transfer / card bill-pay evidence
+  if (STRONG_SELF_TRANSFER_REGEX.test(dNarr) || STRONG_SELF_TRANSFER_REGEX.test(cNarr)) {
+    return { isMatch: true, confidence: 0.85, reason: "Strong self-transfer narration confirmation" };
   }
 
   // 5. Ambiguous: No reference match and no transfer narration keywords
@@ -285,20 +285,57 @@ export async function reconcileInternalTransfers(
           continue;
         }
 
-        // 2. Persist in public.transfers table
-        await supabaseAdmin.from("transfers").upsert(
-          {
-            user_id: userId,
-            from_account_id: debit.account_id,
-            to_account_id: bestCredit.account_id,
-            amount: debitAmount,
-            currency: "INR",
-            transfer_date: debit.transaction_date,
-            notes: `Reconciled transfer (${Math.round(minDiff)}d window, confidence ${(highestConfidence * 100).toFixed(0)}%): ${debit.original_narration || debit.normalized_narration || "Account transfer"}`,
-            canonical_transfer_id: debit.id,
-          },
+        // 2. Persist in public.transfers table (check errors before deleting ledger rows)
+        const transferRow = {
+          user_id: userId,
+          from_account_id: debit.account_id,
+          to_account_id: bestCredit.account_id,
+          amount: debitAmount,
+          currency: (debit as { currency?: string | null }).currency || "INR",
+          transfer_date: debit.transaction_date,
+          notes: `Reconciled transfer (${Math.round(minDiff)}d window, confidence ${(highestConfidence * 100).toFixed(0)}%): ${debit.original_narration || debit.normalized_narration || "Account transfer"}`,
+          canonical_transfer_id: debit.id,
+        };
+        let transferErr: { code?: string; message?: string } | null = null;
+        const upsertRes = await supabaseAdmin.from("transfers").upsert(
+          transferRow,
           { onConflict: "user_id,canonical_transfer_id", ignoreDuplicates: true }
         );
+        transferErr = upsertRes?.error || null;
+
+        // Handle PostgreSQL 42P10 when partial unique index is not inferred by PostgREST ON CONFLICT
+        if (transferErr && transferErr.code === "42P10") {
+          const { data: existingTransfer } = await supabaseAdmin
+            .from("transfers")
+            .select("id")
+            .eq("user_id", userId)
+            .eq("canonical_transfer_id", debit.id)
+            .maybeSingle();
+
+          if (existingTransfer) {
+            transferErr = null;
+          } else {
+            const { error: insErr } = await supabaseAdmin.from("transfers").insert(transferRow);
+            transferErr = insErr && insErr.code !== "23505" ? insErr : null;
+          }
+        }
+
+        if (transferErr) {
+          // Roll back canonical transfer links so ledger rows are never orphaned
+          await supabaseAdmin
+            .from("canonical_transactions")
+            .update({ is_transfer: false, transfer_counterpart_id: null })
+            .eq("id", debit.id)
+            .eq("user_id", userId);
+          await supabaseAdmin
+            .from("canonical_transactions")
+            .update({ is_transfer: false, transfer_counterpart_id: null })
+            .eq("id", bestCredit.id)
+            .eq("user_id", userId);
+          matchedCreditIds.delete(bestCredit.id);
+          matchedDebitIds.delete(debit.id);
+          continue;
+        }
 
         // 3. Clean up any premature expense or income generated prior to match
         const { error: delExpErr } = await supabaseAdmin

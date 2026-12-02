@@ -80,7 +80,17 @@ export const POST = createApiRoute({
         return apiError("No file provided for upload.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      // Limit statement size to 10MB
+      // Limit statement size to 10MB (and 3.2MB on Vercel Serverless due to 4.5MB base64 JSON limit)
+      const isVercelDirect = Boolean(process.env.VERCEL) && !process.env.PYTHON_BACKEND_URL && !process.env.PYTHON_SERVICE_URL;
+      if (isVercelDirect && file.size > 3.2 * 1024 * 1024) {
+        return apiError(
+          "File exceeds the 3.2MB serverless parsing payload limit. Please upload a smaller or split statement.",
+          "PAYLOAD_TOO_LARGE",
+          413,
+          undefined,
+          req
+        );
+      }
       if (file.size > 10 * 1024 * 1024) {
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
@@ -538,7 +548,7 @@ export const POST = createApiRoute({
           p_raw_metadata: {},
           p_transactions: rpcPayloadRows,
           p_note_prefix: "Statement import",
-          p_default_expense_category: "Food & Dining",
+          p_default_expense_category: "Other & Contingency",
           p_new_account_name: newAccountSpec?.name || null,
           p_new_account_type: newAccountSpec?.type || null,
           p_new_account_classification: newAccountSpec?.classification || null,
@@ -722,7 +732,7 @@ export const POST = createApiRoute({
             canonicalRows: rowsToInsert,
             dedupToCanonicalIdMap: newCanonicalMap,
             notePrefix: "Statement import",
-            defaultExpenseCategory: "Food & Dining",
+            defaultExpenseCategory: "Other & Contingency",
           });
 
           if (syncResult.errors.length > 0) {
@@ -781,17 +791,28 @@ export const POST = createApiRoute({
         }
       }
 
-      // 6. Automatically reconcile internal transfers across canonical transactions
+      // 6. Automatically reconcile internal transfers across canonical transactions (cover statement period)
       let transfersReconciledCount = 0;
       try {
-        const recResult = await reconcileInternalTransfers(userId!, 60);
+        let lookbackDays = 60;
+        const earliestStr = metadata.statement_period_start || transactions[0]?.transaction_date;
+        if (earliestStr) {
+          const earliestMs = Date.parse(String(earliestStr));
+          if (Number.isFinite(earliestMs)) {
+            const diffDays = Math.ceil((Date.now() - earliestMs) / (1000 * 60 * 60 * 24)) + 7;
+            if (diffDays > lookbackDays) {
+              lookbackDays = Math.min(3650, diffDays);
+            }
+          }
+        }
+        const recResult = await reconcileInternalTransfers(userId!, lookbackDays);
         transfersReconciledCount = recResult.transfersReconciled;
       } catch (recErr) {
         logger.warn("Automated transfer reconciliation notice in StatementUpload", "StatementUpload", { error: String(recErr) });
       }
 
       // 7. Invalidate multi-tier caches to trigger immediate UI consistency
-      await invalidateUserCaches(userId!, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER", "TRANSFERS"]);
+      await invalidateUserCaches(userId!, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER", "TRANSFERS", "BUDGETS", "ANALYTICS"]);
 
       return apiSuccess(
         {

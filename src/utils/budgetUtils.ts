@@ -184,24 +184,31 @@ export function calculateBudgetPace(
   totalBudgeted: number,
   totalSpent: number
 ) {
-  const [yearStr, monthStr] = (selectedMonthYear || "").split("-");
-  const year = parseInt(yearStr, 10) || new Date().getFullYear();
-  const month = parseInt(monthStr, 10) || new Date().getMonth() + 1;
-  const totalDaysInMonth = new Date(year, month, 0).getDate();
+  const istNowStr = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const [istYear, istMonth, istDay] = istNowStr.split("-").map((n) => parseInt(n, 10));
 
-  const now = new Date();
+  const [yearStr, monthStr] = (selectedMonthYear || "").split("-");
+  const year = parseInt(yearStr, 10) || istYear;
+  const month = parseInt(monthStr, 10) || istMonth;
+  const totalDaysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+
   let currentDay = totalDaysInMonth;
   if (isCurrentMonth) {
-    currentDay = now.getDate();
-  } else if (new Date(year, month - 1, 1) > now) {
+    currentDay = istDay;
+  } else if (year > istYear || (year === istYear && month > istMonth)) {
     currentDay = 1;
   }
 
   const daysLeft = Math.max(0, totalDaysInMonth - currentDay);
-  const remaining = totalBudgeted - totalSpent;
-  const dailyAllowance = daysLeft > 0 && remaining > 0 ? remaining / daysLeft : 0;
-  const projectedSpend = currentDay > 0 ? (totalSpent / currentDay) * totalDaysInMonth : 0;
-  const projectedDiff = totalBudgeted - projectedSpend;
+  const remaining = Math.round((totalBudgeted - totalSpent) * 100) / 100;
+  const dailyAllowance = daysLeft > 0 && remaining > 0 ? Math.round((remaining / daysLeft) * 100) / 100 : 0;
+  const projectedSpend = currentDay > 0 ? Math.round(((totalSpent / currentDay) * totalDaysInMonth) * 100) / 100 : 0;
+  const projectedDiff = Math.round((totalBudgeted - projectedSpend) * 100) / 100;
 
   return {
     totalDaysInMonth,

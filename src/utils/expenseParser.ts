@@ -678,5 +678,14 @@ export function matchAccount(
     }
   }
 
-  return best || cashFallback();
+  if (best) {
+    return best;
+  }
+
+  // Never fall back to Cash in Hand when an explicit bank/card/account hint was given and didn't match
+  if (prefersCard || prefersBank || /\d{3,4}/.test(q)) {
+    return undefined;
+  }
+
+  return cashFallback();
 }

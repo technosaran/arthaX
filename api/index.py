@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import List, Optional, Any, Union, Dict
 from fastapi import FastAPI, HTTPException, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Load local environment files if available
 try:
@@ -31,10 +31,17 @@ try:
 except ImportError:
     NUMPY_AVAILABLE = False
 
-IS_PROD = (
-    os.getenv("NODE_ENV") == "production"
-    or os.getenv("VERCEL_ENV") in ("production", "preview")
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from calculation_engine.api.auth import (  # noqa: E402
+    is_production_env,
+    verify_auth_dependency,
+    resolve_authorized_user_id,
 )
+
+IS_PROD = is_production_env()
 
 app = FastAPI(
     title="ArthaX Financial Analytics Engine",
@@ -76,17 +83,7 @@ app.add_middleware(
     ],
 )
 
-# ---------------------------------------------------------------------------
-# Authentication & Authorization Dependency (shared with calculation_routes)
-# ---------------------------------------------------------------------------
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-
-from calculation_engine.api.auth import (  # noqa: E402
-    verify_auth_dependency,
-    resolve_authorized_user_id,
-)
+# Auth & path setup handled above before app initialization
 
 # ---------------------------------------------------------------------------
 # Data Models with Bounds & Validation
@@ -133,6 +130,7 @@ class AnomalyDetectionRequest(BaseModel):
     )
 
 class RealizedTradeInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: Optional[str] = None
     symbol: str
     asset_class: str = "equity"  # equity, mutual_fund, debt_fund, bullion, fno
@@ -141,8 +139,16 @@ class RealizedTradeInput(BaseModel):
     buy_amount: float
     sell_amount: float
     quantity: Optional[float] = 1.0
+    gain: Optional[float] = None
+    holding_days: Optional[int] = None
+    classification_source: Optional[str] = None
+    amfi_code: Optional[str] = None
+    scheme_code: Optional[str] = None
+    classification_date: Optional[str] = None
+    equity_allocation_pct: Optional[float] = None
 
 class UnrealizedHoldingInput(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: Optional[str] = None
     symbol: str
     asset_class: str = "equity"  # equity, mutual_fund, debt_fund, bullion
@@ -150,6 +156,11 @@ class UnrealizedHoldingInput(BaseModel):
     invested_amount: float
     current_value: float
     quantity: Optional[float] = 1.0
+    classification_source: Optional[str] = None
+    amfi_code: Optional[str] = None
+    scheme_code: Optional[str] = None
+    classification_date: Optional[str] = None
+    equity_allocation_pct: Optional[float] = None
 
 class TaxAnalysisRequest(BaseModel):
     assessment_year: Optional[str] = None
@@ -199,7 +210,7 @@ def calculate_runway_logic(
             elif arr[-1] < arr[-2] * 0.85:
                 trend = "decreasing_burn"
 
-        # Vectorized Monte Carlo Simulation (500 Stochastic Paths)
+        # Vectorized Monte Carlo Simulation (500 Stochastic Paths) using isolated Generator
         monte_carlo_res = None
         if burn_rate > 0 and len(arr) >= 2 and std_dev > 0:
             rng = np.random.default_rng(random_seed)
@@ -392,7 +403,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest):
+def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Optional[str] = None):
     """
     Delegates capital gains and tax-loss harvesting computation to the versioned
     AFCE TaxEngine (supporting FY 2023-24 through FY 2026-27+ and custom rule overrides).
@@ -401,15 +412,18 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest):
     from calculation_engine.core.exceptions import InvalidFinancialDataError
 
     engine = TaxEngine()
+    inputs = {
+        "assessment_year": payload.assessment_year,
+        "tax_slab_rate": payload.tax_slab_rate,
+        "custom_rules": payload.custom_rules,
+        "filter_by_fy": payload.filter_by_fy,
+        "realized_trades": [t.model_dump() for t in payload.realized_trades],
+        "unrealized_holdings": [h.model_dump() for h in payload.unrealized_holdings],
+    }
     try:
-        return engine.calculate({
-            "assessment_year": payload.assessment_year,
-            "tax_slab_rate": payload.tax_slab_rate,
-            "custom_rules": payload.custom_rules,
-            "filter_by_fy": payload.filter_by_fy,
-            "realized_trades": [t.model_dump() for t in payload.realized_trades],
-            "unrealized_holdings": [h.model_dump() for h in payload.unrealized_holdings],
-        })
+        if user_id:
+            return engine.execute(inputs, user_id=user_id)["data"]
+        return engine.calculate(inputs)
     except (ValueError, InvalidFinancialDataError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -465,22 +479,14 @@ def calculate_cgt_and_harvesting(
     x_user_id: Optional[str] = Header(None),
     auth=Depends(verify_auth_dependency),
 ):
-    resolve_authorized_user_id(auth, x_user_id=x_user_id)
-    return calculate_cgt_and_harvesting_logic(payload)
+    resolved_uid = resolve_authorized_user_id(auth, x_user_id=x_user_id)
+    return calculate_cgt_and_harvesting_logic(payload, user_id=resolved_uid)
 
 # ---------------------------------------------------------------------------
 # Mount ArthaX Financial Calculation Engine (AFCE)
 # ---------------------------------------------------------------------------
-import sys
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-
-try:
-    from calculation_engine.api.calculation_routes import router as calculation_router
-    app.include_router(calculation_router, prefix="/api", dependencies=[Depends(verify_auth_dependency)])
-    app.include_router(calculation_router, prefix="/api/py", dependencies=[Depends(verify_auth_dependency)])
-    app.include_router(calculation_router, prefix="", dependencies=[Depends(verify_auth_dependency)])
-except Exception as err:
-    print(f"Warning: Calculation engine router mounting error: {err}")
+from calculation_engine.api.calculation_routes import router as calculation_router
+app.include_router(calculation_router, prefix="/api", dependencies=[Depends(verify_auth_dependency)])
+app.include_router(calculation_router, prefix="/api/py", dependencies=[Depends(verify_auth_dependency)])
+app.include_router(calculation_router, prefix="", dependencies=[Depends(verify_auth_dependency)])
 

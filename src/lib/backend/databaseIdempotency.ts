@@ -3,7 +3,14 @@ import { logger } from "@/utils/logger";
 import crypto from "crypto";
 
 export interface IdempotencyClaimResult {
-  action: "CLAIMED" | "RECLAIMED" | "CACHED_RESPONSE" | "IN_FLIGHT_CONFLICT" | "REJECTED_MISMATCH" | "FALLBACK";
+  action:
+    | "CLAIMED"
+    | "RECLAIMED"
+    | "LEASE_RENEWED"
+    | "CACHED_RESPONSE"
+    | "IN_FLIGHT_CONFLICT"
+    | "REJECTED_MISMATCH"
+    | "FALLBACK";
   isFirstAttempt: boolean;
   cachedResponse?: {
     status: number;
@@ -69,6 +76,19 @@ export async function claimDatabaseIdempotency(
     });
 
     if (error) {
+      const msg = String(error.message || "").toLowerCase();
+      const isMissingRpc =
+        error.code === "PGRST202" ||
+        error.code === "42883" ||
+        msg.includes("does not exist") ||
+        msg.includes("could not find the function");
+      const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+
+      if (!isMissingRpc && isProd) {
+        logger.error("Database idempotency RPC failed in production (failing closed)", "IdempotencyGuard", error);
+        throw new Error(`Database idempotency check failed: ${error.message}`);
+      }
+
       // In tests or environments where RPC is not yet applied, fallback gracefully
       logger.warn("Database idempotency RPC notice, falling back", "IdempotencyGuard", {
         error: error.message,
@@ -132,6 +152,31 @@ export async function completeDatabaseIdempotency(
     }
   } catch (err: unknown) {
     logger.warn("Exception completing database idempotency record", "IdempotencyGuard", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * Releases an in-flight PROCESSING database idempotency lease when an execution
+ * fails with a 5xx or throws an unhandled exception, allowing immediate safe retry.
+ */
+export async function releaseDatabaseIdempotency(
+  userId: string,
+  idempotencyKey: string
+): Promise<void> {
+  try {
+    const { error } = await supabaseAdmin.rpc("fn_release_api_idempotency", {
+      p_user_id: userId,
+      p_key: idempotencyKey.trim(),
+    });
+    if (error) {
+      logger.warn("Failed to release database idempotency lease", "IdempotencyGuard", {
+        error: error.message,
+      });
+    }
+  } catch (err: unknown) {
+    logger.warn("Exception releasing database idempotency lease", "IdempotencyGuard", {
       error: err instanceof Error ? err.message : String(err),
     });
   }

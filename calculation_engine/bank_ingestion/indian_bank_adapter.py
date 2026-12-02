@@ -76,7 +76,7 @@ class IndianBankAdapter(BaseBankAdapter):
         elif fn.endswith(".pdf"):
             try:
                 doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.is_encrypted:
+                if doc.needs_pass:
                     doc.close()
                     return "indian" in fn or "idib" in fn
                 text = ""
@@ -155,41 +155,34 @@ class IndianBankAdapter(BaseBankAdapter):
             raw_row_idx += 1
             row_dict = {header[idx]: (row[idx].strip() if idx < len(row) else "") for idx in range(len(header))}
 
-            txn_date_str = (
-                row_dict.get("DATE")
-                or row_dict.get("TXN DATE")
-                or (row[0].strip() if len(row) > 0 else "")
+            txn_date_str = next(
+                (row_dict[k] for k in ("DATE", "TXN DATE") if k in row_dict),
+                row[0].strip() if len(row) > 0 else "",
             )
             parsed_d = parse_date(txn_date_str)
             if not parsed_d:
                 continue
 
-            narration = (
-                row_dict.get("PARTICULARS")
-                or row_dict.get("DESCRIPTION")
-                or (row[1].strip() if len(row) > 1 else "")
+            narration = next(
+                (row_dict[k] for k in ("PARTICULARS", "DESCRIPTION") if k in row_dict),
+                row[1].strip() if len(row) > 1 else "",
             )
-            chq_no = (
-                row_dict.get("CHEQUE NO")
-                or row_dict.get("CHQ NO")
-                or (row[2].strip() if len(row) > 2 else "")
+            chq_no = next(
+                (row_dict[k] for k in ("CHEQUE NO", "CHQ NO") if k in row_dict),
+                row[2].strip() if len(row) > 2 else "",
             )
 
-            withdrawal_str = (
-                row_dict.get("WITHDRAWALS(DR)")
-                or row_dict.get("WITHDRAWALS")
-                or row_dict.get("DEBIT")
-                or (row[3].strip() if len(row) > 3 else "")
+            withdrawal_str = next(
+                (row_dict[k] for k in ("WITHDRAWALS(DR)", "WITHDRAWALS", "DEBIT") if k in row_dict),
+                row[3].strip() if len(row) > 3 else "",
             )
-            deposit_str = (
-                row_dict.get("DEPOSITS(CR)")
-                or row_dict.get("DEPOSITS")
-                or row_dict.get("CREDIT")
-                or (row[4].strip() if len(row) > 4 else "")
+            deposit_str = next(
+                (row_dict[k] for k in ("DEPOSITS(CR)", "DEPOSITS", "CREDIT") if k in row_dict),
+                row[4].strip() if len(row) > 4 else "",
             )
-            balance_str = (
-                row_dict.get("BALANCE")
-                or (row[5].strip() if len(row) > 5 else "")
+            balance_str = next(
+                (row_dict[k] for k in ("BALANCE",) if k in row_dict),
+                row[5].strip() if len(row) > 5 else "",
             )
 
             try:

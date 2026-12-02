@@ -122,21 +122,21 @@ class TaxCalculationRequest(CalculationBaseRequest):
 
 
 class TaxRegimeComparisonRequest(CalculationBaseRequest):
-    gross_income: float
+    gross_income: float = Field(..., ge=0.0)
     assessment_year: Optional[str] = None
     custom_rules: Optional[Dict[str, Any]] = None
-    deductions_80c: Optional[float] = 0.0
-    deductions_80d: Optional[float] = 0.0
-    nps_80ccd_1b: Optional[float] = 0.0
-    nps_80ccd_2: Optional[float] = 0.0
-    home_loan_interest_24b: Optional[float] = 0.0
-    hra_exemption: Optional[float] = 0.0
-    other_deductions: Optional[float] = 0.0
+    deductions_80c: Optional[float] = Field(0.0, ge=0.0)
+    deductions_80d: Optional[float] = Field(0.0, ge=0.0)
+    nps_80ccd_1b: Optional[float] = Field(0.0, ge=0.0)
+    nps_80ccd_2: Optional[float] = Field(0.0, ge=0.0)
+    home_loan_interest_24b: Optional[float] = Field(0.0, ge=0.0)
+    hra_exemption: Optional[float] = Field(0.0, ge=0.0)
+    other_deductions: Optional[float] = Field(0.0, ge=0.0)
 
 
 class StatementParseRequest(CalculationBaseRequest):
     filename: str = Field(max_length=255)
-    content_base64: str = Field(max_length=14 * 1024 * 1024)
+    content_base64: str = Field(..., max_length=14 * 1024 * 1024)
     passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
     account_id: Optional[str] = None
 
@@ -265,8 +265,12 @@ def calculate_tax_regimes(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
-    resolve_user_id(payload.user_id, x_user_id, auth)
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     from decimal import Decimal
+    import time
+    import uuid
+    from ..audit.calculation_logger import record_calculation_audit
+    start_ts = time.perf_counter()
     try:
         res = tax_engine.compare_regimes(
             gross_income=Decimal(str(payload.gross_income)),
@@ -279,6 +283,20 @@ def calculate_tax_regimes(
             other_deductions=Decimal(str(payload.other_deductions or 0)),
             assessment_year=payload.assessment_year,
             custom_rules=payload.custom_rules,
+        )
+        elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
+        record_calculation_audit(
+            calculation_id=str(uuid.uuid4()),
+            calculation_type="TAX_REGIMES",
+            user_id=user_id,
+            version=tax_engine.ENGINE_VERSION,
+            execution_time_ms=elapsed_ms,
+            status="SUCCESS",
+            result_summary={
+                "assessmentYear": res.get("assessmentYear"),
+                "recommendedRegime": res.get("recommendedRegime"),
+                "savingsAmount": res.get("savingsAmount"),
+            },
         )
     except ValueError as ve:
         raise HTTPException(status_code=422, detail=str(ve))
@@ -366,6 +384,7 @@ def parse_bank_statement(
     """
     resolve_user_id(payload.user_id, x_user_id, auth)
     import base64
+    from fastapi import HTTPException
     try:
         content_bytes = base64.b64decode(payload.content_base64, validate=True)
     except Exception:
@@ -448,17 +467,16 @@ def classify_batch_transactions(
     from decimal import Decimal
     classified = []
     for raw in payload.transactions:
-        amt = Decimal(str(raw.get("amount", "0.00")))
+        from ..core.precision import to_decimal
+        from ..core.validators import parse_iso_date
+        amt = to_decimal(raw.get("amount", "0.00"))
         dir_val = str(raw.get("direction", "DEBIT")).upper()
         narration = str(raw.get("original_narration") or raw.get("narration") or raw.get("title") or "")
-        d_val = raw.get("transaction_date") or raw.get("date") or "2026-01-01"
-        if isinstance(d_val, str):
-            from datetime import datetime
-            try:
-                parsed_d = datetime.strptime(d_val, "%Y-%m-%d").date()
-            except ValueError:
-                from datetime import date
-                parsed_d = date.today()
+        d_val = raw.get("transaction_date") or raw.get("date")
+        parsed_d = parse_iso_date(d_val)
+        if not parsed_d:
+            from ..core.validators import today_ist
+            parsed_d = today_ist()
         else:
             parsed_d = d_val
 
@@ -488,6 +506,15 @@ def classify_batch_transactions(
 
     # Match internal transfers across the batch
     transfer_matches = match_internal_transfers(payload.transactions)
+    matched_debit_ids = {m.debit_tx_id: m for m in transfer_matches}
+    matched_credit_ids = {m.credit_tx_id: m for m in transfer_matches}
+    for row in classified:
+        tx_id_str = str(row.get("id") or "")
+        if tx_id_str in matched_debit_ids or tx_id_str in matched_credit_ids:
+            row["is_transfer"] = True
+            row["transaction_type"] = "INTERNAL_TRANSFER"
+            row["category"] = "Transfers"
+            row["requires_review"] = False
 
     return {
         "success": True,
@@ -519,6 +546,17 @@ def sync_gmail_statements(
             custom_query=payload.custom_query,
         )
         return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        err_msg = str(re_err)
+        if "Gmail API error 401" in err_msg:
+            raise HTTPException(status_code=401, detail="Gmail authorization token expired or invalid.")
+        if "Gmail API error 403" in err_msg:
+            raise HTTPException(status_code=403, detail="Gmail API permission denied or quota exceeded.")
+        raise HTTPException(status_code=500, detail="Gmail statement synchronization failed.")
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=500, detail="Gmail statement synchronization failed.")
 

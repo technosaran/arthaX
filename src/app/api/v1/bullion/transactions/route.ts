@@ -110,6 +110,16 @@ export async function POST(req: NextRequest) {
       return apiError("Holding not found or access denied", "NOT_FOUND", 404, undefined, req);
     }
 
+    if (holding.metal && tx.metal && String(holding.metal).toUpperCase() !== String(tx.metal).toUpperCase()) {
+      return apiError(
+        `Metal mismatch: transaction is ${tx.metal} but holding is ${holding.metal}.`,
+        "BAD_REQUEST",
+        400,
+        undefined,
+        req
+      );
+    }
+
     const calculatedTotal =
       tx.total_amount !== undefined
         ? tx.total_amount
@@ -180,12 +190,15 @@ export async function POST(req: NextRequest) {
       } else {
         const fractionRemaining = remainingWeight / currentTotalWeight;
         const remainingBuyPrice = +(holding.total_buy_price * fractionRemaining).toFixed(2);
+        const origQty = Number(holding.quantity) || 1;
+        const nextQty = Math.max(1, Math.round(origQty * fractionRemaining));
+        const perUnitWeight = +(remainingWeight / nextQty).toFixed(4);
 
         const updBase = supabaseAdmin
           .from("bullion_holdings")
           .update({
-            weight_grams: remainingWeight,
-            quantity: 1,
+            weight_grams: perUnitWeight,
+            quantity: nextQty,
             total_buy_price: remainingBuyPrice,
             updated_at: new Date().toISOString(),
           })
@@ -249,7 +262,7 @@ export async function POST(req: NextRequest) {
         return apiError(txError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
-      await supabaseAdmin
+      const { error: buyUpdErr } = await supabaseAdmin
         .from("bullion_holdings")
         .update({
           weight_grams: newTotalWeight,
@@ -260,6 +273,11 @@ export async function POST(req: NextRequest) {
         })
         .eq("id", holding.id)
         .eq("user_id", userId);
+
+      if (buyUpdErr) {
+        await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
+        return apiError("Failed to update bullion holding after purchase.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
 
       await invalidateUserCaches(userId, ["BULLION", "PORTFOLIO", "ANALYTICS"]);
 

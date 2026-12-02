@@ -113,17 +113,11 @@ export async function GET(req: Request) {
   }
 
   // 3. ArthaX Financial Calculation Engine (AFCE) Health Check
-  let originFallback: string | undefined;
-  try {
-    originFallback = new URL(req.url).origin;
-  } catch {
-    originFallback = undefined;
-  }
-  const pyUrl = getPythonServiceUrl(originFallback);
+  const pyUrl = getPythonServiceUrl();
 
   try {
     const calcStart = Date.now();
-    const calcRes = await fetch(`${pyUrl}/api/py/calculations/health`, {
+    const calcRes = await fetch(`${pyUrl}/api/py/health`, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(2000),

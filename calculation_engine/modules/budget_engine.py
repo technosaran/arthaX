@@ -4,6 +4,7 @@ Calculates budget utilization, remaining margins, overspending detection,
 category-wise tracking, monthly rollovers, and budget vs actual comparisons.
 """
 
+import re
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from collections import defaultdict
@@ -15,7 +16,7 @@ from ..core.precision import (
     DEFAULT_CURRENCY,
 )
 from ..core.base_calculator import BaseCalculator
-from ..core.validators import today_ist
+from ..core.validators import parse_iso_date, today_ist
 
 
 class BudgetEngine(BaseCalculator):
@@ -39,18 +40,24 @@ class BudgetEngine(BaseCalculator):
         # 1. Aggregate expenses by category for target month
         category_spending = defaultdict(Decimal)
         category_expense_counts = defaultdict(int)
+        category_display: Dict[str, str] = {}
 
         for exp in raw_expenses:
             # Skip internal transfers
             tx_type = str(exp.get("transaction_type") or "expense").lower()
-            if tx_type in ("transfer_out", "transfer") or exp.get("transfer_id"):
+            if tx_type in ("transfer_out", "transfer", "transfer_in") or exp.get("transfer_id"):
                 continue
 
-            d_str = str(exp.get("expense_date") or exp.get("transaction_date") or "")
+            d_val = exp.get("expense_date") or exp.get("transaction_date") or ""
+            parsed_d = parse_iso_date(d_val)
+            d_str = parsed_d.isoformat() if parsed_d else str(d_val)
             if target_month and not d_str.startswith(target_month):
                 continue
 
             cat = str(exp.get("category") or "Other").strip()
+            cat_key = cat.lower()
+            if cat_key not in category_display:
+                category_display[cat_key] = cat
             amt_raw = to_decimal(exp.get("amount", 0))
             if amt_raw == Decimal("0"):
                 continue
@@ -62,10 +69,10 @@ class BudgetEngine(BaseCalculator):
             )
 
             if is_refund:
-                category_spending[cat] -= abs(amt_raw)
+                category_spending[cat_key] -= abs(amt_raw)
             else:
-                category_spending[cat] += abs(amt_raw)
-                category_expense_counts[cat] += 1
+                category_spending[cat_key] += abs(amt_raw)
+                category_expense_counts[cat_key] += 1
 
         # 2. Evaluate each budgeted category
         total_budgeted = Decimal("0.00")
@@ -84,10 +91,11 @@ class BudgetEngine(BaseCalculator):
                 continue
 
             cat = str(b.get("category") or "Other").strip()
-            processed_categories.add(cat.lower())
+            cat_key = cat.lower()
+            processed_categories.add(cat_key)
 
             budget_amt = to_decimal(b.get("amount", 0))
-            spent_amt = category_spending.get(cat, Decimal("0.00"))
+            spent_amt = category_spending.get(cat_key, Decimal("0.00"))
             threshold = int(b.get("alert_threshold") or 80)
 
             total_budgeted += budget_amt
@@ -117,18 +125,18 @@ class BudgetEngine(BaseCalculator):
                 "is_over_budget": is_over,
                 "is_warning": is_warning,
                 "overspent_amount": str(quantize_currency(spent_amt - budget_amt)) if is_over else "0.00",
-                "expense_count": category_expense_counts.get(cat, 0),
+                "expense_count": category_expense_counts.get(cat_key, 0),
             })
 
         # 3. Identify unbudgeted categories with expenses
         unbudgeted_cards = []
         unbudgeted_total_spent = Decimal("0.00")
 
-        for cat, spent_amt in category_spending.items():
-            if cat.lower() not in processed_categories:
+        for cat_key, spent_amt in category_spending.items():
+            if cat_key not in processed_categories:
                 unbudgeted_total_spent += spent_amt
                 unbudgeted_cards.append({
-                    "category": cat,
+                    "category": category_display.get(cat_key, cat_key),
                     "budget_amount": "0.00",
                     "spent_amount": str(quantize_currency(spent_amt)),
                     "remaining_amount": str(quantize_currency(-spent_amt)),
@@ -137,7 +145,7 @@ class BudgetEngine(BaseCalculator):
                     "is_over_budget": True,
                     "is_warning": False,
                     "overspent_amount": str(quantize_currency(spent_amt)),
-                    "expense_count": category_expense_counts.get(cat, 0),
+                    "expense_count": category_expense_counts.get(cat_key, 0),
                     "is_unbudgeted": True,
                 })
 
@@ -201,6 +209,8 @@ class BudgetEngine(BaseCalculator):
         # 6. 50/30/20 Budget Rule Categorization
         needs_cats = {"groceries", "grocery", "rent", "utilities", "bills", "electricity", "water", "gas", "health", "medical", "insurance", "education", "emi", "fuel", "commute", "maintenance"}
         savings_cats = {"savings", "investment", "sip", "stocks", "mutual_fund", "emergency", "ppf", "nps"}
+        needs_pattern = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in needs_cats) + r")\b")
+        savings_pattern = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in savings_cats) + r")\b")
         
         needs_budgeted = Decimal("0.00")
         wants_budgeted = Decimal("0.00")
@@ -209,9 +219,9 @@ class BudgetEngine(BaseCalculator):
         for card in category_cards:
             b_val = Decimal(card["budget_amount"])
             c_name = card["category"].lower()
-            if any(k in c_name for k in needs_cats):
+            if needs_pattern.search(c_name):
                 needs_budgeted += b_val
-            elif any(k in c_name for k in savings_cats):
+            elif savings_pattern.search(c_name):
                 savings_budgeted += b_val
             else:
                 wants_budgeted += b_val

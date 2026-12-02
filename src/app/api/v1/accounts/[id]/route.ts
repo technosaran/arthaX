@@ -216,7 +216,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
         });
         const status = rpcError.code === "23503" ? 409 : rpcError.code === "22023" ? 400 : 500;
         return apiError(
-          rpcError.message || "Failed to remove account card.",
+          process.env.NODE_ENV === "production" ? "Failed to remove account card." : rpcError.message || "Failed to remove account card.",
           "DATABASE_ERROR",
           status,
           undefined,
@@ -248,7 +248,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
             requestId,
           });
           return apiError(
-            trDelErr.message || "Failed to clear linked transfer records.",
+            process.env.NODE_ENV === "production" ? "Failed to clear linked transfer records." : trDelErr.message || "Failed to clear linked transfer records.",
             "DATABASE_ERROR",
             500,
             undefined,
@@ -272,7 +272,13 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
           requestId,
         });
         const status = accDelErr.code === "23503" ? 409 : 500;
-        return apiError(accDelErr.message || "Could not remove the card.", "DATABASE_ERROR", status, undefined, req);
+        return apiError(
+          process.env.NODE_ENV === "production" ? "Could not remove the card." : accDelErr.message || "Could not remove the card.",
+          "DATABASE_ERROR",
+          status,
+          undefined,
+          req
+        );
       }
 
       if (!deletedAcc) {

@@ -20,7 +20,10 @@ export function getOAuthStateSigningSecret(): string {
     return secret.trim();
   }
 
-  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   if (isProd) {
     throw new Error(
       "[OAuth Security] OAUTH_STATE_SECRET is not configured in production environment. Failing closed to prevent unauthorized state manipulation or key confusion."
@@ -123,10 +126,18 @@ export function verifySignedOAuthState(rawState: string): OAuthStatePayload {
  * Prevents host header poisoning and open-redirect vulnerabilities.
  */
 export function getTrustedOrigin(req: Request | NextRequest): string {
-  const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
   const configuredOrigins = [
     process.env.NEXT_PUBLIC_APP_URL,
     process.env.APP_ORIGIN,
+    ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL.trim()}`] : []),
+    ...(process.env.VERCEL_BRANCH_URL ? [`https://${process.env.VERCEL_BRANCH_URL.trim()}`] : []),
+    ...(process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? [`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`]
+      : []),
     ...(process.env.OAUTH_ALLOWED_ORIGINS || "").split(","),
   ]
     .map((value) => value?.trim())
@@ -143,16 +154,33 @@ export function getTrustedOrigin(req: Request | NextRequest): string {
       }
       return parsed.origin;
     });
-  const allowedOrigins = new Set(["https://arthax.vercel.app", ...configuredOrigins]);
+  const allowedOrigins = new Set([
+    "https://arthax.vercel.app",
+    "https://arthax.technosaran.me",
+    ...configuredOrigins,
+  ]);
   const { origin: requestOrigin, hostname: requestHostname } = new URL(req.url);
   const normalizedRequestOrigin = new URL(requestOrigin).origin;
   if (allowedOrigins.has(normalizedRequestOrigin)) {
+    const forwardedHost = req.headers.get("x-forwarded-host")?.trim();
+    const rawProto = (req.headers.get("x-forwarded-proto") || "https").toLowerCase();
+    if (forwardedHost && /^[a-z0-9.-]+(:\d+)?$/i.test(forwardedHost)) {
+      const forwardedProto = !isProd && rawProto === "http" ? "http" : "https";
+      try {
+        const forwardedOrigin = new URL(`${forwardedProto}://${forwardedHost}`).origin;
+        if (allowedOrigins.has(forwardedOrigin)) {
+          return forwardedOrigin;
+        }
+      } catch {
+        // Ignore malformed forwarded-host
+      }
+    }
     return normalizedRequestOrigin;
   }
 
-  const forwardedHost = req.headers.get("x-forwarded-host");
+  const forwardedHost = req.headers.get("x-forwarded-host")?.trim();
   const rawProto = (req.headers.get("x-forwarded-proto") || "https").toLowerCase();
-  if (forwardedHost && !forwardedHost.includes(",")) {
+  if (forwardedHost && !forwardedHost.includes(",") && /^[a-z0-9.-]+(:\d+)?$/i.test(forwardedHost)) {
     const forwardedProto = !isProd && rawProto === "http" ? "http" : "https";
     try {
       const forwardedOrigin = new URL(`${forwardedProto}://${forwardedHost}`).origin;

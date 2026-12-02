@@ -35,6 +35,13 @@ export interface RecordTransferParams {
   notes?: string;
 }
 
+function extractRpcId(data: unknown, key: string): unknown {
+  if (data && typeof data === "object" && key in (data as Record<string, unknown>)) {
+    return (data as Record<string, unknown>)[key];
+  }
+  return data;
+}
+
 export async function handleRecordExpense(
   db: SupabaseClient<Database>,
   userId: string,
@@ -67,7 +74,7 @@ export async function handleRecordExpense(
   return {
     success: true,
     message: `Recorded expense of ₹${params.amount} under ${params.category} successfully.`,
-    expenseId: data,
+    expenseId: extractRpcId(data, "expense_id"),
   };
 }
 
@@ -104,7 +111,7 @@ export async function handleRecordIncome(
   return {
     success: true,
     message: `Recorded income of ₹${params.amount} from ${params.title} successfully.`,
-    incomeId: data,
+    incomeId: extractRpcId(data, "income_id"),
   };
 }
 
@@ -138,6 +145,6 @@ export async function handleRecordTransfer(
   return {
     success: true,
     message: `Transferred ₹${params.amount} from account ${params.fromAccountId} to ${params.toAccountId} successfully.`,
-    transferId: data,
+    transferId: extractRpcId(data, "transfer_id"),
   };
 }

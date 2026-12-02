@@ -597,12 +597,14 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       };
     }
 
-    // Compute live wallet/margin cash balance
+    // Compute live wallet/margin cash balance ONLY when marginsRes succeeded
     let walletBalance = 0;
+    let marginsFetched = false;
     if (marginsRes.status === "fulfilled" && marginsRes.value) {
       const eqNet = Number(marginsRes.value?.equity?.net ?? marginsRes.value?.equity?.available?.live_balance ?? 0);
       const comNet = Number(marginsRes.value?.commodity?.net ?? marginsRes.value?.commodity?.available?.live_balance ?? 0);
       walletBalance = Math.round((eqNet + comNet) * 100) / 100;
+      marginsFetched = true;
     }
 
     // 2. Ensure or update Zerodha account in `accounts` table with fresh wallet cash balance
@@ -617,18 +619,22 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
 
       if (existingAccount) {
         zerodhaAccountId = existingAccount.id;
-        const { error: updateErr } = await supabaseAdmin
-          .from("accounts")
-          .update({
-            balance: walletBalance,
-          })
-          .eq("id", existingAccount.id)
-          .eq("user_id", userId);
+        if (marginsFetched) {
+          const { error: updateErr } = await supabaseAdmin
+            .from("accounts")
+            .update({
+              balance: walletBalance,
+            })
+            .eq("id", existingAccount.id)
+            .eq("user_id", userId);
 
-        if (updateErr) {
-          logger.error("[Zerodha Sync] Failed to update account balance:", updateErr.message);
+          if (updateErr) {
+            logger.error("[Zerodha Sync] Failed to update account balance:", updateErr.message);
+          } else {
+            logger.info(`[Zerodha Sync] Updated Zerodha account (${existingAccount.id}) balance to ₹${walletBalance}`);
+          }
         } else {
-          logger.info(`[Zerodha Sync] Updated Zerodha account (${existingAccount.id}) balance to ₹${walletBalance}`);
+          logger.warn("[Zerodha Sync] Margin fetch failed; preserving existing Zerodha account balance.");
         }
       } else {
         const { data: newAccount, error: insertErr } = await supabaseAdmin
@@ -658,6 +664,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     let bondsSynced = 0;
     let fnoSynced = 0;
     let mfSynced = 0;
+    const syncErrors: string[] = [];
 
     // Fetch existing user bond holdings to preserve custom user-entered properties (e.g. platform, coupon rate)
     const { data: existingBonds } = await supabaseAdmin
@@ -747,35 +754,39 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         }
       }
 
-      await Promise.all([
+      const [bondsUpsertRes, stocksUpsertRes] = await Promise.all([
         bondsToUpsert.length > 0
           ? supabaseAdmin.from("bond_holdings").upsert(bondsToUpsert, { onConflict: "user_id,isin" })
-          : null,
+          : Promise.resolve({ error: null }),
         stocksToUpsert.length > 0
           ? supabaseAdmin.from("stock_holdings").upsert(stocksToUpsert, { onConflict: "user_id,symbol,exchange" })
-          : null,
+          : Promise.resolve({ error: null }),
       ]);
+      if (bondsUpsertRes?.error) syncErrors.push(`bond_holdings upsert: ${bondsUpsertRes.error.message}`);
+      if (stocksUpsertRes?.error) syncErrors.push(`stock_holdings upsert: ${stocksUpsertRes.error.message}`);
 
-      // Cleanup previously synced Zerodha stocks that are no longer held
-      try {
-        const { data: oldHoldings } = await supabaseAdmin
-          .from("stock_holdings")
-          .select("id, symbol, exchange, notes")
-          .eq("user_id", userId)
-          .ilike("notes", "%Synced from Zerodha Kite%");
-
-        const deleteIds = (oldHoldings || [])
-          .filter((o) => !activeSymbols.has(`${o.symbol.toUpperCase()}:${o.exchange.toUpperCase()}`))
-          .map((d) => d.id);
-        if (deleteIds.length > 0) {
-          await supabaseAdmin
+      // Cleanup previously synced Zerodha stocks ONLY if stocks upsert succeeded
+      if (!stocksUpsertRes?.error) {
+        try {
+          const { data: oldHoldings } = await supabaseAdmin
             .from("stock_holdings")
-            .delete()
+            .select("id, symbol, exchange, notes")
             .eq("user_id", userId)
-            .in("id", deleteIds);
+            .ilike("notes", "%Synced from Zerodha Kite%");
+
+          const deleteIds = (oldHoldings || [])
+            .filter((o) => !activeSymbols.has(`${o.symbol.toUpperCase()}:${o.exchange.toUpperCase()}`))
+            .map((d) => d.id);
+          if (deleteIds.length > 0) {
+            await supabaseAdmin
+              .from("stock_holdings")
+              .delete()
+              .eq("user_id", userId)
+              .in("id", deleteIds);
+          }
+        } catch (cleanupErr) {
+          logger.warn("[Zerodha Sync] Old stock holdings cleanup notice:", String(cleanupErr));
         }
-      } catch (cleanupErr) {
-        logger.warn("[Zerodha Sync] Old stock holdings cleanup notice:", String(cleanupErr));
       }
     }
 
@@ -862,31 +873,34 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       }
 
       if (mfRowsToUpsert.length > 0) {
-        await supabaseAdmin
+        const { error: mfUpsertErr } = await supabaseAdmin
           .from("mutual_fund_holdings")
           .upsert(mfRowsToUpsert, { onConflict: "user_id,folio_number,scheme_code" });
-      }
+        if (mfUpsertErr) {
+          syncErrors.push(`mutual_fund_holdings upsert: ${mfUpsertErr.message}`);
+        } else {
+          // Cleanup previously synced Coin holdings ONLY when upsert succeeded
+          try {
+            const { data: oldMfs } = await supabaseAdmin
+              .from("mutual_fund_holdings")
+              .select("id, scheme_code, folio_number, notes")
+              .eq("user_id", userId)
+              .ilike("notes", "%Synced from Zerodha Coin DEMAT%");
 
-      // Cleanup previously synced Coin holdings that are no longer held
-      try {
-        const { data: oldMfs } = await supabaseAdmin
-          .from("mutual_fund_holdings")
-          .select("id, scheme_code, folio_number, notes")
-          .eq("user_id", userId)
-          .ilike("notes", "%Synced from Zerodha Coin DEMAT%");
-
-        const deleteMfIds = (oldMfs || [])
-          .filter((o) => !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
-          .map((d) => d.id);
-        if (deleteMfIds.length > 0) {
-          await supabaseAdmin
-            .from("mutual_fund_holdings")
-            .delete()
-            .eq("user_id", userId)
-            .in("id", deleteMfIds);
+            const deleteMfIds = (oldMfs || [])
+              .filter((o) => !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
+              .map((d) => d.id);
+            if (deleteMfIds.length > 0) {
+              await supabaseAdmin
+                .from("mutual_fund_holdings")
+                .delete()
+                .eq("user_id", userId)
+                .in("id", deleteMfIds);
+            }
+          } catch (cleanupErr) {
+            logger.warn("[Zerodha Sync] Old mutual fund holdings cleanup notice:", String(cleanupErr));
+          }
         }
-      } catch (cleanupErr) {
-        logger.warn("[Zerodha Sync] Old mutual fund holdings cleanup notice:", String(cleanupErr));
       }
     }
 
@@ -898,12 +912,13 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       mf_synced: mfSynced,
       wallet_balance: walletBalance,
     };
+    const finalStatus = syncErrors.length > 0 ? "PARTIAL" : "SUCCESS";
     await supabaseAdmin
       .from("zerodha_integrations")
       .update({
         last_sync_at: new Date().toISOString(),
-        last_sync_status: "SUCCESS",
-        last_sync_error: null,
+        last_sync_status: finalStatus,
+        last_sync_error: syncErrors.length > 0 ? syncErrors.join("; ") : null,
         last_sync_summary: summary,
         updated_at: new Date().toISOString(),
       })
@@ -917,6 +932,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.BONDS)),
         invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS)),
         invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO)),
+        invalidateCachedData(getUserCacheKey(userId, `analytics:${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7)}`)),
       ]);
     } catch (cacheErr) {
       logger.warn("[Zerodha Sync] Cache invalidation skipped:", String(cacheErr));

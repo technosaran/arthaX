@@ -9,6 +9,7 @@ import {
   getQuickChartSpendingUrl,
   verifyTelegramSecret,
   escapeTelegramHtml,
+  sanitizeTelegramAiHtml,
   answerTelegramCallbackQuery,
   formatExpenseConfirmation,
   formatIncomeConfirmation,
@@ -427,7 +428,7 @@ export async function POST(req: NextRequest) {
         });
 
         if (delErr) {
-          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo expense:</b> ${delErr.message}` });
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo expense:</b> ${escapeTelegramHtml(delErr.message)}` });
           return NextResponse.json({ error: delErr.message });
         }
 
@@ -459,7 +460,7 @@ export async function POST(req: NextRequest) {
         });
 
         if (delErr) {
-          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo income:</b> ${delErr.message}` });
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo income:</b> ${escapeTelegramHtml(delErr.message)}` });
           return NextResponse.json({ error: delErr.message });
         }
 
@@ -1393,7 +1394,7 @@ export async function POST(req: NextRequest) {
       if (aiMediaParsed?.adviceResponse) {
         await sendTelegramMessage({
           chatId,
-          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${aiMediaParsed.adviceResponse}`,
+          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${sanitizeTelegramAiHtml(aiMediaParsed.adviceResponse)}`,
           replyMarkup: getStandardInlineKeyboard(webAppUrl),
         });
         return NextResponse.json({ success: true, status: "ai_answered" });
@@ -1408,7 +1409,7 @@ export async function POST(req: NextRequest) {
       if (geminiRes.success && geminiRes.text) {
         await sendTelegramMessage({
           chatId,
-          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${geminiRes.text}`,
+          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${sanitizeTelegramAiHtml(geminiRes.text)}`,
           replyMarkup: getStandardInlineKeyboard(webAppUrl),
         });
         return NextResponse.json({ success: true, status: "ai_answered", response: geminiRes.text });
@@ -1481,7 +1482,7 @@ export async function POST(req: NextRequest) {
     if (aiParsed?.intent === "advice" && aiParsed.adviceResponse) {
       await sendTelegramMessage({
         chatId,
-        text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${aiParsed.adviceResponse}`,
+        text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${sanitizeTelegramAiHtml(aiParsed.adviceResponse)}`,
         replyMarkup: getStandardInlineKeyboard(webAppUrl),
       });
       return NextResponse.json({ success: true, status: "ai_advice" });
@@ -1558,7 +1559,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (tErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Transfer failed:</b> ${tErr.message}` });
+        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Transfer failed:</b> ${escapeTelegramHtml(tErr.message)}` });
         return NextResponse.json({ error: tErr.message });
       }
 
@@ -1605,7 +1606,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (rpcErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording income:</b> ${rpcErr.message}` });
+        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording income:</b> ${escapeTelegramHtml(rpcErr.message)}` });
         return NextResponse.json({ error: rpcErr.message }, { status: 500 });
       }
 
@@ -1654,7 +1655,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (rpcErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording expense:</b> ${rpcErr.message}` });
+        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording expense:</b> ${escapeTelegramHtml(rpcErr.message)}` });
         return NextResponse.json({ error: rpcErr.message }, { status: 500 });
       }
 
@@ -1706,7 +1707,7 @@ export async function POST(req: NextRequest) {
       if (geminiRes.success && geminiRes.text) {
         await sendTelegramMessage({
           chatId,
-          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${geminiRes.text}`,
+          text: `${voicePrefix}💡 <b>arthaX AI</b>\n\n${sanitizeTelegramAiHtml(geminiRes.text)}`,
           replyMarkup: getStandardInlineKeyboard(webAppUrl),
         });
 

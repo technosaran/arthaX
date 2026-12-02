@@ -11,7 +11,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { createMcpServer } from "@/mcp/server";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { constantTimeCompare } from "@/utils/crypto";
-import { verifyPersonalMcpToken } from "@/utils/mcpAuth";
+import { verifyPersonalMcpTokenAsync } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 
 const BASE_CORS_HEADERS: Record<string, string> = {
@@ -105,9 +105,9 @@ export async function resolveMcpUser(
 
   const raw = extractHeaderToken(req);
 
-  // 1. Signed Personal MCP Bearer Token (ax_mcp_...)
+  // 1. Signed Personal MCP Bearer Token (ax_mcp_...) with Redis revocation check
   if (raw.startsWith("ax_mcp_")) {
-    const verified = verifyPersonalMcpToken(raw);
+    const verified = await verifyPersonalMcpTokenAsync(raw);
     if (verified) {
       return { userId: verified.sub, error: null };
     }
@@ -163,14 +163,17 @@ export async function resolveMcpUser(
     return { userId: ownerUserId, error: null };
   }
 
-  // 3. Verified Supabase Auth JWT or HTTP-only Session Cookies
-  try {
-    const auth = await getAuthenticatedUser(req);
-    if (auth.userId && !auth.error) {
-      return { userId: auth.userId, error: null };
+  // 3. Verified Supabase Auth JWT or HTTP-only Session Cookies (disallowed on untrusted browser origins)
+  const originHeader = req.headers.get("origin");
+  if (!originHeader || isAllowedMcpOrigin(originHeader)) {
+    try {
+      const auth = await getAuthenticatedUser(req);
+      if (auth.userId && !auth.error) {
+        return { userId: auth.userId, error: null };
+      }
+    } catch {
+      // Fall through to unified unauthorized error
     }
-  } catch {
-    // Fall through to unified unauthorized error
   }
 
   return {
@@ -220,8 +223,8 @@ export async function GET(req?: NextRequest) {
 export async function POST(req: NextRequest) {
   const corsHeaders = getCorsHeaders(req);
   const clientIp =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     req.headers.get("x-real-ip") ||
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "anonymous";
   const ipRl = await rateLimit(`mcp_ip:${clientIp}`, 120, 60, { failClosed: true });
   if (!ipRl.success) {
@@ -231,7 +234,19 @@ export async function POST(req: NextRequest) {
         id: null,
         error: { code: -32005, message: "Rate limit exceeded. Please wait before retrying." },
       },
-      { status: 429, headers: corsHeaders }
+      { status: ipRl.backend === "fail_closed" ? 503 : 429, headers: corsHeaders }
+    );
+  }
+
+  const contentType = (req.headers.get("content-type") || "").toLowerCase();
+  if (contentType && !contentType.includes("application/json")) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: "Invalid Request: Content-Type must be application/json" },
+      },
+      { status: 415, headers: corsHeaders }
     );
   }
 

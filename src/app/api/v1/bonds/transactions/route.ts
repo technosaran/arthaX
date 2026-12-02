@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { isValidUuid } from "@/lib/backend/queryParams";
@@ -122,9 +123,9 @@ export async function POST(req: NextRequest) {
       return apiError("Bond holding not found", "NOT_FOUND", 404, undefined, req);
     }
 
-    // Validate SELL quantity BEFORE writing transaction row (prevents phantom sell logs)
+    // Validate SELL / MATURITY_REDEMPTION quantity BEFORE writing transaction row (prevents phantom sell logs)
     const currentQty = Number(holding.quantity) || 0;
-    if (type === "SELL" && quantity > currentQty) {
+    if ((type === "SELL" || type === "MATURITY_REDEMPTION") && quantity > currentQty) {
       return apiError(
         `Cannot sell ${quantity} bonds. Current holding has only ${currentQty} units.`,
         "BAD_REQUEST",
@@ -158,36 +159,64 @@ export async function POST(req: NextRequest) {
       return apiError("Failed to record bond transaction", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
-    // If Coupon Payout and auto_advance_next_coupon is true, calculate next coupon date
+    // If Coupon Payout and auto_advance_next_coupon is true, calculate next coupon date in UTC with month-end clamping
     if (type === "COUPON_PAYOUT" && auto_advance_next_coupon && holding.next_coupon_date) {
-      const currentNext = new Date(holding.next_coupon_date);
-      if (!Number.isNaN(currentNext.getTime())) {
+      const isoMatch = String(holding.next_coupon_date).match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (isoMatch) {
+        const y = Number(isoMatch[1]);
+        const m = Number(isoMatch[2]) - 1;
+        const d = Number(isoMatch[3]);
         const freq = holding.coupon_frequency;
+        const addMonths =
+          freq === "MONTHLY" ? 1 : freq === "QUARTERLY" ? 3 : freq === "SEMI_ANNUAL" ? 6 : freq === "ANNUAL" ? 12 : 0;
 
-        if (freq === "MONTHLY") {
-          currentNext.setMonth(currentNext.getMonth() + 1);
-        } else if (freq === "QUARTERLY") {
-          currentNext.setMonth(currentNext.getMonth() + 3);
-        } else if (freq === "SEMI_ANNUAL") {
-          currentNext.setMonth(currentNext.getMonth() + 6);
-        } else if (freq === "ANNUAL") {
-          currentNext.setFullYear(currentNext.getFullYear() + 1);
+        if (addMonths > 0) {
+          const totalMonths = y * 12 + m + addMonths;
+          const nextY = Math.floor(totalMonths / 12);
+          const nextM = totalMonths % 12;
+          const daysInTargetMonth = new Date(Date.UTC(nextY, nextM + 1, 0)).getUTCDate();
+          const clampedDay = Math.min(d, daysInTargetMonth);
+          const nextIso = `${String(nextY).padStart(4, "0")}-${String(nextM + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
+
+          await supabaseAdmin
+            .from("bond_holdings")
+            .update({
+              next_coupon_date: nextIso,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", holding_id)
+            .eq("user_id", userId);
         }
-
-        const nextIso = currentNext.toISOString().split("T")[0];
-        await supabaseAdmin
-          .from("bond_holdings")
-          .update({
-            next_coupon_date: nextIso,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", holding_id)
-          .eq("user_id", userId);
       }
     }
 
-    // If SELL, update remaining holding quantity with optimistic concurrency check
-    if (type === "SELL") {
+    // If BUY, update holding quantity & weighted avg_buy_price / invested_amount
+    if (type === "BUY") {
+      const newQty = currentQty + quantity;
+      const prevInvested = Number(holding.invested_amount ?? currentQty * (Number(holding.avg_buy_price) || 0));
+      const txTotal = amount ?? quantity * (price ?? Number(holding.avg_buy_price) ?? 0);
+      const newInvested = Math.round((prevInvested + txTotal) * 100) / 100;
+      const newAvgPrice = newQty > 0 ? Math.round((newInvested / newQty) * 100) / 100 : Number(holding.avg_buy_price) || 0;
+
+      const { error: buyUpdErr } = await supabaseAdmin
+        .from("bond_holdings")
+        .update({
+          quantity: newQty,
+          invested_amount: newInvested,
+          avg_buy_price: newAvgPrice,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", holding_id)
+        .eq("user_id", userId);
+
+      if (buyUpdErr) {
+        await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+        return apiError("Failed to update bond holding after purchase.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
+    }
+
+    // If SELL or MATURITY_REDEMPTION, update remaining holding quantity with optimistic concurrency check
+    if (type === "SELL" || type === "MATURITY_REDEMPTION") {
       const remainingQty = currentQty - quantity;
       const newInvested = remainingQty * (Number(holding.avg_buy_price) || 0);
 
@@ -248,6 +277,7 @@ export async function POST(req: NextRequest) {
       await Promise.allSettled([
         invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.BONDS)),
         invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO)),
+        invalidateUserCaches(userId, ["ANALYTICS"]),
       ]);
     } catch {}
 

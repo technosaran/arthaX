@@ -31,7 +31,7 @@ export const GET = createApiRoute({
         supabaseAdmin.from("transfers").select("*").eq("user_id", userId!).order("transfer_date", { ascending: false }),
         supabaseAdmin.from("bank_statements").select("*").eq("user_id", userId!).order("period_end", { ascending: false }),
         supabaseAdmin.from("canonical_transactions").select("*").eq("user_id", userId!).order("transaction_date", { ascending: false }),
-        supabaseAdmin.from("financial_audit_logs").select("*").eq("user_id", userId!).order("timestamp", { ascending: false }).limit(200),
+        supabaseAdmin.from("financial_audit_logs").select("*").eq("user_id", userId!).order("created_at", { ascending: false }).limit(200),
       ]);
 
       const queryError =
@@ -43,7 +43,14 @@ export const GET = createApiRoute({
         canonicalRes.error ||
         auditRes.error;
       if (queryError) {
-        return apiError(`Export query failed: ${queryError.message}`, "DATABASE_ERROR", 500, undefined, req);
+        logger.error("Workspace export query failed", "WorkspaceExportAPI", queryError);
+        return apiError(
+          process.env.NODE_ENV === "production" ? "Failed to export workspace data." : `Export query failed: ${queryError.message}`,
+          "DATABASE_ERROR",
+          500,
+          undefined,
+          req
+        );
       }
 
       const exportBundle = {
@@ -70,7 +77,7 @@ export const GET = createApiRoute({
           csvContent += "=== EXPENSES ===\n";
           csvContent += "ID,Date,Title,Category,Amount,Account_ID,Merchant,Notes\n";
           for (const e of exportBundle.expenses) {
-            csvContent += `${sanitizeCsvField(e.id)},${sanitizeCsvField(e.expense_date)},${sanitizeCsvField(e.title)},${sanitizeCsvField(e.category)},${sanitizeCsvField(e.amount)},${sanitizeCsvField(e.account_id)},${sanitizeCsvField(e.merchant)},${sanitizeCsvField(e.notes)}\n`;
+            csvContent += `${sanitizeCsvField(e.id)},${sanitizeCsvField(e.expense_date)},${sanitizeCsvField(e.title)},${sanitizeCsvField(e.category)},${sanitizeCsvField(e.amount)},${sanitizeCsvField(e.account_id)},${sanitizeCsvField(e.merchant_name ?? e.merchant)},${sanitizeCsvField(e.notes)}\n`;
           }
         }
 

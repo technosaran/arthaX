@@ -110,9 +110,11 @@ class BaseCalculator(ABC):
         if isinstance(result, dict):
             # Extract common financial summary keys
             keys = [
-                "total_expense", "total_income", "net_worth", "net_savings",
-                "total_invested", "current_value", "unrealized_pnl", "total_budget",
-                "discrepancies_count", "cagr", "xirr"
+                "total_expense", "total_net_expense", "total_income", "net_worth", "net_savings",
+                "total_invested", "current_value", "total_current_value", "current_valuation",
+                "unrealized_pnl", "total_unrealized_pnl", "total_pnl", "total_budget",
+                "total_budgeted", "discrepancies_count", "reconciliation_status",
+                "calculated_net_worth", "cagr", "xirr", "cagr_percent", "xirr_percent"
             ]
             return {k: str(result[k]) for k in keys if k in result}
         return {}

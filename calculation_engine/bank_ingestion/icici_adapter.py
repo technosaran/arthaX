@@ -37,7 +37,7 @@ class IciciBankAdapter(BaseBankAdapter):
         elif fn.endswith(".pdf"):
             try:
                 doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.is_encrypted:
+                if doc.needs_pass:
                     doc.close()
                     return "icici" in fn
                 text = ""
@@ -114,8 +114,8 @@ class IciciBankAdapter(BaseBankAdapter):
         val_date_col = next((idx for idx, h in enumerate(headers) if "VALUE DATE" in h or "VALUE" in h), -1)
         narration_col = next((idx for idx, h in enumerate(headers) if "REMARK" in h or "PARTICULAR" in h or "DESCRIPTION" in h), -1)
         ref_col = next((idx for idx, h in enumerate(headers) if "CHEQUE" in h or "REF" in h), -1)
-        debit_col = next((idx for idx, h in enumerate(headers) if "WITHDRAWAL" in h or "DEBIT" in h or "DR" in h), -1)
-        credit_col = next((idx for idx, h in enumerate(headers) if "DEPOSIT" in h or "CREDIT" in h or "CR" in h), -1)
+        debit_col = next((idx for idx, h in enumerate(headers) if "WITHDRAWAL" in h or "DEBIT" in h or re.search(r"\bDR\b", h)), -1)
+        credit_col = next((idx for idx, h in enumerate(headers) if "DEPOSIT" in h or "CREDIT" in h or re.search(r"\bCR\b", h)), -1)
         balance_col = next((idx for idx, h in enumerate(headers) if "BALANCE" in h), -1)
 
         if date_col == -1 or narration_col == -1 or (debit_col == -1 and credit_col == -1):
@@ -212,7 +212,7 @@ class IciciBankAdapter(BaseBankAdapter):
             account_type=detect_account_type_from_text(text),
             transactions=transactions,
             explicit_opening_balance=opening_balance,
-            explicit_closing_balance=closing_balance,
+            explicit_closing_balance=None,
             ifsc_code=ifsc_code or "ICIC0000001",
         )
 

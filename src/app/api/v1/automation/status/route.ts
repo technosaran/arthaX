@@ -60,7 +60,7 @@ export const GET = createApiRoute({
           .limit(10),
         supabaseAdmin
           .from("recurring_rules")
-          .select("id, title, flow_type, amount, frequency, next_run_date, is_active")
+          .select("id, title, transaction_type, amount, frequency, next_run_date, is_active")
           .eq("user_id", userId!)
           .order("next_run_date", { ascending: true })
           .limit(50),
@@ -71,6 +71,12 @@ export const GET = createApiRoute({
           .order("updated_at", { ascending: false })
           .limit(25),
       ]);
+
+      if (recurringRes.error) {
+        logger.warn("Failed to query recurring_rules in automation status", "AutomationStatus", {
+          error: recurringRes.error.message,
+        });
+      }
 
       const statements = statementsRes.data || [];
       const totalStatements = statements.length;

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -107,7 +108,10 @@ async function handleWipe(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: `Workspace wipe failed atomically: ${rpcError.message}`,
+          error:
+            process.env.NODE_ENV === "production"
+              ? "Workspace wipe failed atomically."
+              : `Workspace wipe failed atomically: ${rpcError.message}`,
         },
         { status: 500 }
       );
@@ -223,8 +227,9 @@ async function handleWipe(req: NextRequest) {
       );
     }
 
-    // 3. Purge all distributed Redis cache tiers for this user
+    // 3. Purge all distributed Redis cache tiers & revoke personal MCP tokens for this user
     try {
+      await revokeUserMcpTokens(userId);
       await invalidateCachedData([
         getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
         getUserCacheKey(userId, CACHE_KEYS.INCOME),
@@ -261,7 +266,12 @@ async function handleWipe(req: NextRequest) {
       skippedOptionalTables,
     });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to wipe workspace data";
+    const msg =
+      process.env.NODE_ENV === "production"
+        ? "Failed to wipe workspace data"
+        : err instanceof Error
+          ? err.message
+          : "Failed to wipe workspace data";
     logger.error("[Master Wipe] Error", "WorkspaceWipe", err);
     return NextResponse.json({ success: false, error: msg }, { status: 500 });
   }

@@ -698,7 +698,15 @@ class TaxEngine(BaseCalculator):
             sym = str(b.get("symbol") or b.get("symbol_or_name") or "").strip().upper()
             qty = to_decimal(b.get("quantity", 0))
             price = to_decimal(b.get("price") or b.get("avg_buy_price", 0))
-            if not sym or qty <= Decimal("0") or price <= Decimal("0"):
+            is_zero_cost_allotment = bool(
+                price == Decimal("0")
+                and ("price" in b or "avg_buy_price" in b)
+                and (
+                    b.get("is_bonus")
+                    or str(b.get("transaction_subtype") or b.get("lot_type") or b.get("type") or "").strip().upper() in ("BONUS", "GIFT", "ESOP_GRANT")
+                )
+            )
+            if not sym or qty <= Decimal("0") or price < Decimal("0") or (price == Decimal("0") and not is_zero_cost_allotment):
                 continue
             b_date = parse_iso_date(b.get("buy_date") or b.get("transaction_date") or b.get("date") or b.get("created_at"))
             if b_date is None:
@@ -905,7 +913,9 @@ class TaxEngine(BaseCalculator):
         if filter_by_fy and realized_trades:
             filtered = []
             for trade in realized_trades:
-                sell_dt = str(trade.get("sell_date") or "")[:10]
+                raw_sell_dt = trade.get("sell_date")
+                parsed_sell_dt = parse_iso_date(raw_sell_dt)
+                sell_dt = parsed_sell_dt.isoformat() if parsed_sell_dt else str(raw_sell_dt or "")[:10]
                 if not sell_dt or (fy_start <= sell_dt <= fy_end):
                     filtered.append(trade)
             realized_trades = filtered
@@ -1056,12 +1066,75 @@ class TaxEngine(BaseCalculator):
         # Crypto losses cannot offset any gains (Sec 115BBH) unless customized.
         adjusted_equity_ltcg = equity_ltcg_gain
         adjusted_equity_stcg = equity_stcg_gain
+        adjusted_non_equity_ltcg_12_5 = non_equity_ltcg_12_5_gain
+        adjusted_non_equity_ltcg_indexed = non_equity_ltcg_indexed_gain
+        adjusted_debt_stcg = debt_gain
+        adjusted_bullion_ltcg = bullion_ltcg_gain
+        adjusted_bullion_stcg = bullion_stcg_gain
+        adjusted_bonds_ltcg = bonds_ltcg_gain
+        adjusted_bonds_stcg = bonds_stcg_gain
 
-        # If STCG is net negative (STCL) and LTCG is positive, offset STCL against LTCG
-        if adjusted_equity_stcg < Decimal("0.00") and adjusted_equity_ltcg > Decimal("0.00"):
-            offset_amt = min(abs(adjusted_equity_stcg), adjusted_equity_ltcg)
-            adjusted_equity_ltcg -= offset_amt
-            adjusted_equity_stcg += offset_amt
+        # Step 3a: Pool remaining STCL (after intra-bucket netting) across STCG gains first, then LTCG gains
+        stcg_buckets = {
+            "equity_stcg": adjusted_equity_stcg,
+            "debt_stcg": adjusted_debt_stcg,
+            "bullion_stcg": adjusted_bullion_stcg,
+            "bonds_stcg": adjusted_bonds_stcg,
+        }
+        ltcg_buckets = {
+            "non_equity_ltcg_indexed": adjusted_non_equity_ltcg_indexed,
+            "non_equity_ltcg_12_5": adjusted_non_equity_ltcg_12_5,
+            "bullion_ltcg": adjusted_bullion_ltcg,
+            "bonds_ltcg": adjusted_bonds_ltcg,
+            "equity_ltcg": adjusted_equity_ltcg,
+        }
+
+        total_stcl_pool = sum((abs(v) for v in stcg_buckets.values() if v < Decimal("0.00")), Decimal("0.00"))
+        for k in list(stcg_buckets.keys()):
+            if stcg_buckets[k] < Decimal("0.00"):
+                stcg_buckets[k] = Decimal("0.00")
+
+        # Offset highest-rate STCG (slab / 30% -> 20% equity STCG) before LTCG
+        for k in ("debt_stcg", "bullion_stcg", "bonds_stcg", "equity_stcg"):
+            if total_stcl_pool <= Decimal("0.00"):
+                break
+            if stcg_buckets[k] > Decimal("0.00"):
+                used = min(total_stcl_pool, stcg_buckets[k])
+                stcg_buckets[k] -= used
+                total_stcl_pool -= used
+
+        # Remaining STCL offsets LTCG (highest rate first)
+        for k in ("non_equity_ltcg_indexed", "non_equity_ltcg_12_5", "bullion_ltcg", "bonds_ltcg", "equity_ltcg"):
+            if total_stcl_pool <= Decimal("0.00"):
+                break
+            if ltcg_buckets[k] > Decimal("0.00"):
+                used = min(total_stcl_pool, ltcg_buckets[k])
+                ltcg_buckets[k] -= used
+                total_stcl_pool -= used
+
+        # Step 3b: Pool LTCL (can ONLY offset positive LTCG buckets)
+        total_ltcl_pool = sum((abs(v) for v in ltcg_buckets.values() if v < Decimal("0.00")), Decimal("0.00"))
+        for k in list(ltcg_buckets.keys()):
+            if ltcg_buckets[k] < Decimal("0.00"):
+                ltcg_buckets[k] = Decimal("0.00")
+
+        for k in ("non_equity_ltcg_indexed", "non_equity_ltcg_12_5", "bullion_ltcg", "bonds_ltcg", "equity_ltcg"):
+            if total_ltcl_pool <= Decimal("0.00"):
+                break
+            if ltcg_buckets[k] > Decimal("0.00"):
+                used = min(total_ltcl_pool, ltcg_buckets[k])
+                ltcg_buckets[k] -= used
+                total_ltcl_pool -= used
+
+        adjusted_equity_ltcg = ltcg_buckets["equity_ltcg"]
+        adjusted_equity_stcg = stcg_buckets["equity_stcg"]
+        adjusted_non_equity_ltcg_12_5 = ltcg_buckets["non_equity_ltcg_12_5"]
+        adjusted_non_equity_ltcg_indexed = ltcg_buckets["non_equity_ltcg_indexed"]
+        adjusted_debt_stcg = stcg_buckets["debt_stcg"]
+        adjusted_bullion_ltcg = ltcg_buckets["bullion_ltcg"]
+        adjusted_bullion_stcg = stcg_buckets["bullion_stcg"]
+        adjusted_bonds_ltcg = ltcg_buckets["bonds_ltcg"]
+        adjusted_bonds_stcg = stcg_buckets["bonds_stcg"]
 
         # 4. Tax Liability Computation
         ltcg_exemption = eq_rules["ltcg_exemption_limit"]
@@ -1071,14 +1144,14 @@ class TaxEngine(BaseCalculator):
 
         non_equity_ltcg_gain = non_equity_ltcg_12_5_gain + non_equity_ltcg_indexed_gain
         non_equity_ltcg_tax = (
-            max(Decimal("0.00"), non_equity_ltcg_12_5_gain) * Decimal("0.125")
-            + max(Decimal("0.00"), non_equity_ltcg_indexed_gain) * Decimal("0.20")
+            max(Decimal("0.00"), adjusted_non_equity_ltcg_12_5) * Decimal("0.125")
+            + max(Decimal("0.00"), adjusted_non_equity_ltcg_indexed) * Decimal("0.20")
         )
-        debt_tax = max(Decimal("0.00"), debt_gain) * slab_rate_dec
-        bullion_ltcg_tax = max(Decimal("0.00"), bullion_ltcg_gain) * bul_rules["ltcg_rate"]
-        bullion_stcg_tax = max(Decimal("0.00"), bullion_stcg_gain) * slab_rate_dec
-        bonds_ltcg_tax = max(Decimal("0.00"), bonds_ltcg_gain) * bond_rules["ltcg_rate"]
-        bonds_stcg_tax = max(Decimal("0.00"), bonds_stcg_gain) * slab_rate_dec
+        debt_tax = max(Decimal("0.00"), adjusted_debt_stcg) * slab_rate_dec
+        bullion_ltcg_tax = max(Decimal("0.00"), adjusted_bullion_ltcg) * bul_rules["ltcg_rate"]
+        bullion_stcg_tax = max(Decimal("0.00"), adjusted_bullion_stcg) * slab_rate_dec
+        bonds_ltcg_tax = max(Decimal("0.00"), adjusted_bonds_ltcg) * bond_rules["ltcg_rate"]
+        bonds_stcg_tax = max(Decimal("0.00"), adjusted_bonds_stcg) * slab_rate_dec
         fno_tax = max(Decimal("0.00"), fno_income) * slab_rate_dec
 
         # Crypto flat 30% (+4% cess = 31.2%) on gross gains (or net if custom allows loss setoff)
@@ -1528,6 +1601,15 @@ class TaxEngine(BaseCalculator):
         new_cfg = rules["new_regime"]
         old_cfg = rules["old_regime"]
         cess_rate = Decimal("0.04")
+
+        gross_income = max(Decimal("0.00"), to_decimal(gross_income))
+        deductions_80c = max(Decimal("0.00"), to_decimal(deductions_80c))
+        deductions_80d = max(Decimal("0.00"), to_decimal(deductions_80d))
+        nps_80ccd_1b = max(Decimal("0.00"), to_decimal(nps_80ccd_1b))
+        nps_80ccd_2 = max(Decimal("0.00"), to_decimal(nps_80ccd_2))
+        home_loan_interest_24b = max(Decimal("0.00"), to_decimal(home_loan_interest_24b))
+        hra_exemption = max(Decimal("0.00"), to_decimal(hra_exemption))
+        other_deductions = max(Decimal("0.00"), to_decimal(other_deductions))
 
         # ---------------------------------------------------------
         # 1. New Tax Regime (Section 115BAC / Income-tax Act 2025)

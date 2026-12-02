@@ -35,6 +35,16 @@ export function escapeTelegramHtml(text: string): string {
 }
 
 /**
+ * Sanitizes AI-generated text for Telegram HTML parse_mode:
+ * Escapes all HTML first, then restores only safe bare formatting tags (<b>, <i>, <code>).
+ */
+export function sanitizeTelegramAiHtml(text: string): string {
+  if (!text) return "";
+  const escaped = escapeTelegramHtml(text);
+  return escaped.replace(/&lt;(\/?(?:b|i|code))&gt;/gi, (_m, tag: string) => `<${tag.toLowerCase()}>`);
+}
+
+/**
  * Formats monetary amounts in Indian Rupee format
  */
 export const formatCurrencyINR = (amount: number): string => formatINRFlex(amount);

@@ -9,6 +9,7 @@ so ambiguous or coincidental transactions are left unmatched.
 from decimal import Decimal
 import re
 from typing import List, Dict, Any, Optional, Set, Tuple
+from ..core.validators import parse_iso_date
 from .models import TransferMatchResult
 
 
@@ -78,10 +79,9 @@ def match_internal_transfers(
     for deb in debits:
         d_acc = str(deb["account_id"])
         d_amt = Decimal(str(deb["amount"]))
-        d_date = deb.get("transaction_date") or deb.get("date")
-        if isinstance(d_date, str):
-            from datetime import datetime
-            d_date = datetime.strptime(d_date, "%Y-%m-%d").date()
+        d_date = parse_iso_date(deb.get("transaction_date") or deb.get("date"))
+        if not d_date:
+            continue
 
         for cr in credits:
             c_acc = str(cr["account_id"])
@@ -98,10 +98,9 @@ def match_internal_transfers(
             if abs(d_amt - c_amt) > TOLERANCE:
                 continue
 
-            c_date = cr.get("transaction_date") or cr.get("date")
-            if isinstance(c_date, str):
-                from datetime import datetime
-                c_date = datetime.strptime(c_date, "%Y-%m-%d").date()
+            c_date = parse_iso_date(cr.get("transaction_date") or cr.get("date"))
+            if not c_date:
+                continue
 
             days_diff = abs((c_date - d_date).days)
             if days_diff > MAX_SETTLEMENT_WINDOW_DAYS:

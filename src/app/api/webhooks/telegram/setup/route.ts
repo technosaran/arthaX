@@ -14,7 +14,7 @@ function verifyAdminAuth(req: NextRequest): boolean {
     return true;
   }
 
-  const adminKey = process.env.ADMIN_API_KEY || process.env.CRON_SECRET;
+  const adminKey = process.env.ADMIN_API_KEY;
   if (!adminKey) {
     // If no admin secret is configured, fail-closed to prevent exposure
     return false;
@@ -65,11 +65,27 @@ export async function POST(req: NextRequest) {
       body = (await req.json()) as typeof body;
     } catch {}
 
-    // Always anchor inferred webhook URL to trusted server origin (prevents Host Header Poisoning)
-    let webhookUrl = body.webhook_url;
-    if (!webhookUrl) {
-      const trustedOrigin = getTrustedOrigin(req);
-      webhookUrl = `${trustedOrigin}/api/webhooks/telegram`;
+    // Always anchor webhook URL to trusted server origin (prevents Host Header Poisoning & webhook hijacking)
+    const trustedOrigin = getTrustedOrigin(req);
+    let webhookUrl = `${trustedOrigin}/api/webhooks/telegram`;
+    if (body.webhook_url) {
+      let parsedCustom: URL;
+      try {
+        parsedCustom = new URL(body.webhook_url);
+      } catch {
+        return NextResponse.json({ error: "Invalid webhook_url format." }, { status: 400 });
+      }
+      if (
+        parsedCustom.origin !== trustedOrigin ||
+        parsedCustom.pathname !== "/api/webhooks/telegram" ||
+        (process.env.NODE_ENV === "production" && parsedCustom.protocol !== "https:")
+      ) {
+        return NextResponse.json(
+          { error: "Forbidden: webhook_url must match trusted application origin and Telegram webhook path." },
+          { status: 403 }
+        );
+      }
+      webhookUrl = parsedCustom.toString();
     }
 
     const secretToken = body.secret_token || process.env.TELEGRAM_WEBHOOK_SECRET;

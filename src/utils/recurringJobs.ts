@@ -131,6 +131,13 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
   const errors: string[] = [];
   const catchupPendingRules: string[] = [];
   const touchedUsers = new Set<string>();
+  const userStats = new Map<string, { processed: number; skipped: number; errors: number }>();
+  const bumpUserStat = (uid: string | null | undefined, field: "processed" | "skipped" | "errors") => {
+    if (!uid) return;
+    const prev = userStats.get(uid) || { processed: 0, skipped: 0, errors: 0 };
+    prev[field] += 1;
+    userStats.set(uid, prev);
+  };
 
   for (const rule of dueRules) {
     let currentScheduled: string = rule.next_run_date || todayStr;
@@ -156,6 +163,7 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
 
         if (atomicErr) {
           await safeReleaseIdempotency(idempotencyKey);
+          bumpUserStat(rule.user_id, "errors");
           errors.push(`Rule ${rule.id} (${currentScheduled}): ${atomicErr.message || "Atomic execution RPC failed"}`);
           break;
         }
@@ -173,6 +181,7 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
 
         if (resObj?.already_executed) {
           skippedIdempotent += 1;
+          bumpUserStat(rule.user_id, "skipped");
           if (typeof resObj.next_run_date === "string" && resObj.next_run_date > currentScheduled && resObj.next_run_date <= todayStr) {
             currentScheduled = resObj.next_run_date;
             ruleExecCount += 1;
@@ -184,12 +193,14 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
         if (resObj?.executed === false) {
           await safeReleaseIdempotency(idempotencyKey);
           if (!(resObj.reason === "RULE_NOT_YET_DUE" && ruleExecCount > 0)) {
+            bumpUserStat(rule.user_id, "errors");
             errors.push(`Rule ${rule.id}: skipped (${resObj.reason || "NOT_EXECUTED"})`);
           }
           break;
         }
 
         processedCount += 1;
+        bumpUserStat(rule.user_id, "processed");
         ruleExecCount += 1;
         if (rule.user_id) touchedUsers.add(rule.user_id);
 
@@ -229,15 +240,21 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
   // Invalidate affected user caches and write audit telemetry (non-blocking)
   await Promise.allSettled([
     ...Array.from(touchedUsers).map(async (uid) => {
-      await invalidateUserCaches(uid, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER"]);
+      await invalidateUserCaches(uid, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER", "BUDGETS", "TRANSFERS", "ANALYTICS"]);
+      const uStats = userStats.get(uid) || { processed: 0, skipped: 0, errors: 0 };
       try {
         await supabaseAdmin.from("automation_jobs").insert({
           user_id: uid,
           job_type: "RECURRING_RULES",
-          status: errors.length > 0 ? "PARTIAL" : "COMPLETED",
+          status: uStats.errors > 0 ? "PARTIAL" : "COMPLETED",
           started_at: timestamp,
           completed_at: new Date().toISOString(),
-          stats: { processedCount, skippedIdempotent, runDateIst: todayStr },
+          stats: {
+            processedCount: uStats.processed,
+            skippedIdempotent: uStats.skipped,
+            errorsCount: uStats.errors,
+            runDateIst: todayStr,
+          },
         });
       } catch {
         // Non-fatal telemetry log

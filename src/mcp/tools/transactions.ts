@@ -15,6 +15,8 @@ export interface TransactionFilters {
   limit?: number;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function handleQueryTransactions(
   db: SupabaseClient<Database>,
   userId: string,
@@ -22,6 +24,9 @@ export async function handleQueryTransactions(
 ) {
   const targetType = filters.type || "all";
   const limit = Math.min(100, Math.max(1, filters.limit || 20));
+  if (filters.accountId && !UUID_REGEX.test(filters.accountId)) {
+    throw new Error("Invalid accountId format: must be a valid UUID.");
+  }
 
   const results: any[] = [];
 

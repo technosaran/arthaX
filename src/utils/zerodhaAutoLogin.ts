@@ -268,13 +268,20 @@ export async function performZerodhaAutoLogin(
     let currentUrl = `https://kite.zerodha.com/connect/login?api_key=${encodeURIComponent(apiKey)}&v=3`;
     let requestToken: string | null = null;
 
-    // Follow up to 4 redirects manually to capture request_token from callback URL
     for (let hop = 0; hop < 4; hop++) {
+      let isZerodhaHost = false;
+      try {
+        const host = new URL(currentUrl).hostname.toLowerCase();
+        isZerodhaHost = host === "zerodha.com" || host.endsWith(".zerodha.com");
+      } catch {
+        isZerodhaHost = false;
+      }
+
       const connectRes = await fetch(currentUrl, {
         method: "GET",
         headers: {
           "User-Agent": userAgent,
-          Cookie: cookies,
+          ...(isZerodhaHost ? { Cookie: cookies } : {}),
         },
         redirect: "manual",
       });

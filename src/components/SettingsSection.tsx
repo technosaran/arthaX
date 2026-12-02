@@ -1589,39 +1589,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
       const result = await res.json().catch(() => ({}));
 
       if (!res.ok || !result.success) {
-        if (user?.id) {
-          await supabase.from("transfers").delete().eq("user_id", user.id);
-          await supabase.from("recurring_rules").delete().eq("user_id", user.id);
-          await supabase.from("expenses").delete().eq("user_id", user.id);
-          await supabase.from("income").delete().eq("user_id", user.id);
-          await supabase.from("budgets").delete().eq("user_id", user.id);
-          await supabase.from("family_responsibilities").delete().eq("user_id", user.id);
-          await supabase.from("family_goals").delete().eq("user_id", user.id);
-          await supabase.from("family_emergency_vault").delete().eq("user_id", user.id);
-          await supabase.from("family_members").delete().eq("user_id", user.id);
-
-          const { data: accs } = await supabase.from("accounts").select("id, name, last_four").eq("user_id", user.id);
-          const cashAcc = accs?.find((a) => a.last_four === "CASH" || a.name.toLowerCase() === "cash in hand");
-          if (accs && accs.length > 0) {
-            const others = accs.filter((a) => a.id !== cashAcc?.id);
-            if (others.length > 0) {
-              await supabase.from("accounts").delete().in("id", others.map((a) => a.id));
-            }
-          }
-          if (cashAcc) {
-            await supabase.from("accounts").update({ balance: 0.0 }).eq("id", cashAcc.id);
-          } else {
-            await supabase.from("accounts").insert({
-              user_id: user.id,
-              name: "Cash in Hand",
-              type: "Liquid Cash",
-              balance: 0.0,
-              last_four: "CASH",
-            });
-          }
-        } else {
-          throw new Error(result.error || "Failed to wipe workspace data");
-        }
+        throw new Error(result.error || "Failed to wipe workspace data");
       }
 
       const keysToPurge = [

@@ -13,6 +13,7 @@ import {
   parseBinanceRawTrades,
 } from "@/utils/binance";
 import { decryptSensitiveData } from "@/utils/crypto";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 
 export async function POST(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
@@ -198,7 +199,7 @@ export async function POST(req: NextRequest) {
       console.warn("[Crypto Sync] Trade sync non-fatal error:", tradeErr);
     }
 
-    // 5. Update integration metadata
+    // 5. Update integration metadata & invalidate caches
     await supabaseAdmin
       .from("binance_integrations")
       .update({
@@ -207,6 +208,8 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       })
       .eq("user_id", userId);
+
+    await invalidateUserCaches(userId, ["CRYPTO", "ANALYTICS"]);
 
     return apiSuccess(
       {

@@ -1,4 +1,5 @@
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { getCurrentMonthYear, computePrevMonth } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
 
 export type CacheTarget =
@@ -69,15 +70,17 @@ export async function invalidateUserCaches(
       case "TRANSFERS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.TRANSFERS));
         break;
-      case "ANALYTICS":
+      case "ANALYTICS": {
         if (options?.monthPrefix) {
           keysToPurge.push(getUserCacheKey(userId, `analytics:${options.monthPrefix}`));
         }
-        // Purge current and previous month analytics cache
-        const now = new Date();
-        const curMonth = now.toISOString().slice(0, 7);
+        // Purge current and previous month analytics cache in IST (Asia/Kolkata)
+        const curMonth = getCurrentMonthYear();
+        const prevMonth = computePrevMonth(curMonth, "2020-01");
         keysToPurge.push(getUserCacheKey(userId, `analytics:${curMonth}`));
+        keysToPurge.push(getUserCacheKey(userId, `analytics:${prevMonth}`));
         break;
+      }
     }
   }
 

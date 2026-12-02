@@ -72,13 +72,13 @@ async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, u
     }
 
     case "RECONCILIATION": {
-      const toleranceDays =
-        typeof payload.toleranceDays === "number" && payload.toleranceDays >= 0
-          ? Math.min(14, Math.floor(payload.toleranceDays))
-          : 3;
+      const lookbackDays =
+        typeof payload.lookbackDays === "number" && payload.lookbackDays > 0
+          ? Math.min(3650, Math.floor(payload.lookbackDays))
+          : 60;
       const { data, error } = await supabaseAdmin.rpc("fn_reconcile_internal_transfers", {
         p_user_id: job.user_id,
-        p_tolerance_days: toleranceDays,
+        p_lookback_days: lookbackDays,
       });
       if (error) {
         throw new Error(error.message || "Transfer reconciliation failed");
@@ -163,7 +163,16 @@ export async function processOutboxBatch(
     };
   }
 
-  const jobs = Array.isArray(claimedRows) ? (claimedRows as OutboxJobRecord[]) : [];
+  const jobs: OutboxJobRecord[] = Array.isArray(claimedRows)
+    ? (claimedRows as Array<Record<string, unknown>>).map((row) => ({
+        id: String(row.job_id ?? row.id ?? ""),
+        user_id: String(row.target_user_id ?? row.user_id ?? ""),
+        job_type: String(row.target_job_type ?? row.job_type ?? ""),
+        payload: ((row.job_payload ?? row.payload) as Record<string, unknown> | null) ?? null,
+        priority: Number(row.job_priority ?? row.priority ?? 5),
+        attempts: Number(row.current_attempts ?? row.attempts ?? 1),
+      }))
+    : [];
   let completed = 0;
   let failed = 0;
 
