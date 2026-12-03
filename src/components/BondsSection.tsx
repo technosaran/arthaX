@@ -33,6 +33,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
 
 export interface BondHolding {
   id: string;
@@ -101,24 +102,24 @@ export interface UpcomingCoupon {
 }
 
 const TYPE_COLORS: Record<string, string> = {
-  CORPORATE: "#38bdf8", // Sky blue
-  GOVERNMENT: "#10b981", // Emerald
-  STATE_DEVELOPMENT: "#06b6d4", // Cyan
-  SGB: "#eab308", // Gold
-  TAX_FREE: "#a855f7", // Purple
-  OTHER: "#94a3b8", // Slate
+  CORPORATE: "#3B82F6", // Royal Blue
+  GOVERNMENT: "#10B981", // Emerald Green
+  STATE_DEVELOPMENT: "#06B6D4", // Cyan Aqua
+  SGB: "#F59E0B", // Amber Gold
+  TAX_FREE: "#A855F7", // Amethyst Purple
+  OTHER: "#EC4899", // Hot Pink
 };
 
 const RATING_COLORS: Record<string, string> = {
-  SOVEREIGN: "#10b981",
-  "CRISIL AAA": "#3b82f6",
-  "ICRA AAA": "#3b82f6",
-  "CARE AAA": "#3b82f6",
-  "CRISIL AA+": "#f59e0b",
-  "ICRA AA+": "#f59e0b",
-  "CARE AA+": "#f59e0b",
-  "CRISIL AA": "#f97316",
-  "CRISIL AA-": "#fb923c",
+  SOVEREIGN: "#10B981", // Emerald Green
+  "CRISIL AAA": "#3B82F6", // Royal Blue
+  "ICRA AAA": "#06B6D4", // Cyan Aqua
+  "CARE AAA": "#6366F1", // Indigo
+  "CRISIL AA+": "#F59E0B", // Amber Gold
+  "ICRA AA+": "#EC4899", // Hot Pink
+  "CARE AA+": "#A855F7", // Amethyst Purple
+  "CRISIL AA": "#F97316", // Deep Orange
+  "CRISIL AA-": "#EF4444", // Crimson Red
 };
 
 export default function BondsSection() {
@@ -437,7 +438,7 @@ export default function BondsSection() {
 
   // Donut chart segments for Asset Allocation by Type
   const typeDonutSegments: DonutSegment[] = useMemo(() => {
-    return Object.entries(stats.typeDistribution).map(([typeKey, val]) => {
+    const raw = Object.entries(stats.typeDistribution).map(([typeKey, val]) => {
       const labelMap: Record<string, string> = {
         CORPORATE: "Corporate NCDs",
         GOVERNMENT: "Govt G-Secs",
@@ -449,18 +450,20 @@ export default function BondsSection() {
       return {
         label: labelMap[typeKey] || typeKey,
         value: val,
-        color: TYPE_COLORS[typeKey] || "#64748b",
+        color: getCategoryColor(typeKey, TYPE_COLORS),
       };
     });
+    return ensureDistinctSegmentColors(raw);
   }, [stats.typeDistribution]);
 
   // Donut chart segments for Credit Rating Breakdown
   const ratingDonutSegments: DonutSegment[] = useMemo(() => {
-    return Object.entries(stats.ratingDistribution).map(([ratingKey, val]) => ({
+    const raw = Object.entries(stats.ratingDistribution).map(([ratingKey, val]) => ({
       label: ratingKey,
       value: val,
-      color: RATING_COLORS[ratingKey] || "#6366f1",
+      color: getCategoryColor(ratingKey, RATING_COLORS),
     }));
+    return ensureDistinctSegmentColors(raw);
   }, [stats.ratingDistribution]);
 
   // Filtered & Sorted Holdings

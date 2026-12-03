@@ -19,6 +19,7 @@ class TransactionClassificationInput(BaseModel):
     transaction_reference: Optional[str] = None
     user_accounts: Optional[List[Dict[str, Any]]] = None
     family_members: Optional[List[Dict[str, Any]]] = None
+    user_rules: Optional[List[Dict[str, Any]]] = None
 
 
 class ClassificationResult(BaseModel):
@@ -35,6 +36,9 @@ class ClassificationResult(BaseModel):
     is_transfer: bool = False
     is_refund: bool = False
     normalized_narration: str
+    matched_family_member_id: Optional[str] = None
+    matched_family_member_name: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
 
 
 class TransferMatchResult(BaseModel):

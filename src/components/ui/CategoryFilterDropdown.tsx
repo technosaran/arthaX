@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Filter, ChevronDown, Check, Search, X } from "lucide-react";
+import { getCategoryColor } from "@/utils/chartColors";
 
 export interface CategoryFilterDropdownProps {
   value: string;
@@ -61,7 +62,7 @@ export function CategoryFilterDropdown({
     return categories.filter((c) => c.toLowerCase().includes(q));
   }, [categories, searchQuery]);
 
-  const activeColor = value !== "all" ? categoryColors[value] || "#71717A" : null;
+  const activeColor = value !== "all" ? getCategoryColor(value, categoryColors) : null;
   const isCustomSelected = value !== "all";
 
   const handleSelect = (catValue: string) => {
@@ -197,7 +198,7 @@ export function CategoryFilterDropdown({
             ) : (
               filteredCategories.map((cat) => {
                 const isSelected = value === cat;
-                const dotColor = categoryColors[cat] || "#71717A";
+                const dotColor = getCategoryColor(cat, categoryColors);
 
                 return (
                   <button

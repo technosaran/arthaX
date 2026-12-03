@@ -260,3 +260,152 @@ def test_transfer_matcher_ignores_same_account():
     ]
     matches = match_internal_transfers(txs)
     assert len(matches) == 0
+
+
+def test_family_matcher_disambiguates_same_name_by_vpa_and_rejects_strangers():
+    family = [
+        {"id": "fam-bro", "name": "Rahul", "relationship": "Sibling", "upi_vpa": "rahul.bro@okaxis", "phone": "9876543210"},
+        {"id": "fam-cousin", "name": "Rahul", "relationship": "Relative", "upi_vpa": "rahul.cousin@ybl", "phone": "9123456789"},
+    ]
+
+    # 1. Exact VPA matches the right Rahul (even when both share exact same name)
+    res_cousin = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("2500.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/123456789012/Rahul/rahul.cousin@ybl/Support",
+            transaction_date=date(2026, 12, 1),
+            family_members=family,
+        )
+    )
+    assert res_cousin.category == "Family & Child Care"
+    assert res_cousin.matched_family_member_id == "fam-cousin"
+    assert "family_member:fam-cousin" in res_cousin.tags
+
+    # 2. Stranger with same name and different VPA must NOT match either family member
+    res_stranger = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("1200.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/123456789013/Rahul Sharma/rahul.work@okicici/Dinner",
+            transaction_date=date(2026, 12, 1),
+            family_members=family,
+        )
+    )
+    assert res_stranger.matched_family_member_id is None
+    assert res_stranger.category != "Family & Child Care"
+    assert res_stranger.counterparty_type == "INDIVIDUAL"
+
+
+def test_family_matcher_priority_tiers_p2m_guard_and_hyphenated_vpa():
+    family = [
+        {"id": "fam-1", "name": "Rahul", "relationship": "Relative"},
+        {"id": "fam-2", "name": "Rahul Kumar", "relationship": "Sibling", "upi_vpa": "rahul-1@okaxis"},
+        {"id": "fam-3", "name": "Ram", "relationship": "Parent"},
+    ]
+
+    # Exact hyphenated VPA on member[1] must beat weak name match on member[0]
+    res_vpa = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("5000.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/631982736122/RAHUL/rahul-1@okaxis/Monthly support",
+            transaction_date=date(2026, 12, 2),
+            family_members=family,
+        )
+    )
+    assert res_vpa.matched_family_member_id == "fam-2"
+    assert res_vpa.counterparty_identifier == "rahul-1@okaxis"
+
+    # P2M / medical store sharing first name "Ram" must NOT match family member "Ram"
+    res_p2m = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("480.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982736199/SRI RAM MEDICALS/sriram@ybl/MEDICINE",
+            transaction_date=date(2026, 12, 2),
+            family_members=family,
+        )
+    )
+    assert res_p2m.matched_family_member_id is None
+    assert res_p2m.category == "Healthcare & Fitness"
+
+
+def test_classifier_detects_family_member_by_vpa_phone_and_alias():
+    family = [
+        {
+            "id": "fam-mom",
+            "name": "Mom",
+            "relationship": "Parent",
+            "phone": "+91 98765 43210",
+            "upi_vpa": "sunita.sharma@okaxis",
+            "aliases": ["Sunita Sharma", "Amma"],
+        }
+    ]
+
+    by_vpa = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("5000.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/631982736999/SUNITA/sunita.sharma@okaxis/MONTHLY",
+            transaction_date=date(2026, 11, 5),
+            family_members=family,
+        )
+    )
+    assert by_vpa.counterparty_type == "FAMILY_MEMBER"
+    assert by_vpa.category == "Family & Child Care"
+    assert by_vpa.transaction_type == "FAMILY_TRANSFER"
+    assert by_vpa.matched_family_member_id == "fam-mom"
+    assert by_vpa.matched_family_member_name == "Mom"
+    assert by_vpa.merchant_name == "Money sent to Mom"
+    assert "family" in by_vpa.tags
+    assert "family_support" in by_vpa.tags
+
+    by_phone = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("2500.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/631982737000/9876543210/9876543210@ybl/GROCERY",
+            transaction_date=date(2026, 11, 6),
+            family_members=family,
+        )
+    )
+    assert by_phone.counterparty_type == "FAMILY_MEMBER"
+    assert by_phone.category == "Family & Child Care"
+    assert by_phone.matched_family_member_name == "Mom"
+
+    by_alias = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("3000.00"),
+            direction="DEBIT",
+            original_narration="NEFT/HDFC000123/SUNITA SHARMA/SUPPORT",
+            transaction_date=date(2026, 11, 7),
+            family_members=family,
+        )
+    )
+    assert by_alias.counterparty_type == "FAMILY_MEMBER"
+    assert by_alias.category == "Family & Child Care"
+    assert by_alias.merchant_name == "Money sent to Mom"
+
+
+def test_classifier_applies_user_classification_rules():
+    rules = [
+        {
+            "match_field": "UPI_VPA",
+            "match_pattern": "landlord@okicici",
+            "assigned_category": "Housing & Rent",
+            "assigned_type": "EXPENSE",
+        }
+    ]
+    res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("22000.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/631982737111/RAMESH/landlord@okicici/NOV",
+            transaction_date=date(2026, 11, 2),
+            user_rules=rules,
+        )
+    )
+    assert res.category == "Housing & Rent"
+    assert res.confidence == Decimal("0.9900")
+    assert res.reason.startswith("USER_RULE:")

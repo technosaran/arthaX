@@ -36,6 +36,7 @@ import {
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { exportBudgetsPDF } from "@/utils/pdfExport";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   BudgetItem,
   ExpenseItem,
@@ -393,7 +394,7 @@ export default function BudgetsSection() {
   // Analytics Donut Segments
   const donutSegments = useMemo<DonutSegment[]>(() => {
     if (analyticsTab === "BUDGET") {
-      return currentMonthBudgets
+      const segs = currentMonthBudgets
         .filter((b) => b.amount > 0)
         .map((b) => ({
           label: b.category,
@@ -401,6 +402,7 @@ export default function BudgetsSection() {
           color: getCategoryMetadata(b.category).color,
         }))
         .sort((a, b) => b.value - a.value);
+      return ensureDistinctSegmentColors(segs);
     } else {
       const catTotals = new Map<string, number>();
       for (const exp of currentMonthExpenses) {
@@ -417,7 +419,7 @@ export default function BudgetsSection() {
           });
         }
       });
-      return segs.sort((a, b) => b.value - a.value);
+      return ensureDistinctSegmentColors(segs.sort((a, b) => b.value - a.value));
     }
   }, [analyticsTab, currentMonthBudgets, currentMonthExpenses]);
 

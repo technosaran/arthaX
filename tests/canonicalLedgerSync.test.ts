@@ -171,4 +171,40 @@ describe("syncCanonicalRowsToLedger", () => {
     expect(insertedExpenses.map((r) => r.canonical_transaction_id)).toEqual(["ct-old-debit"]);
     expect(insertedIncome[0].category).toBe("Salary");
   });
+
+  it("tags auto-detected family member debits with family support metadata", async () => {
+    const { supabaseAdmin, insertedExpenses } = createMockSupabase();
+
+    const result = await syncCanonicalRowsToLedger({
+      supabaseAdmin,
+      userId: "user-1",
+      accountId: "hdfc-1",
+      dedupToCanonicalIdMap: new Map([["hash-fam", "ct-fam-1"]]),
+      canonicalRows: [
+        {
+          amount: 5000,
+          category: "Family & Child Care",
+          transaction_date: "2026-11-28",
+          direction: "DEBIT",
+          original_narration: "UPI/P2P/631982736999/SUNITA/sunita.sharma@okaxis/MONTHLY",
+          normalized_narration: "UPI/P2P/631982736999/SUNITA/sunita.sharma@okaxis/MONTHLY",
+          counterparty_name: "Mom",
+          counterparty_type: "FAMILY_MEMBER",
+          matched_family_member_name: "Mom",
+          merchant_name: "Money sent to Mom",
+          tags: ["statement_import", "verified", "family", "family_support"],
+          is_transfer: false,
+          dedup_hash: "hash-fam",
+        },
+      ],
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.insertedExpenses).toBe(1);
+    expect(insertedExpenses[0].title).toBe("Money sent to Mom");
+    expect(insertedExpenses[0].category).toBe("Family & Child Care");
+    expect(insertedExpenses[0].tags).toEqual(
+      expect.arrayContaining(["statement_import", "verified", "family", "family_support"])
+    );
+  });
 });

@@ -7,6 +7,12 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
 import { rateLimit } from "@/utils/rateLimit";
+import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import {
+  buildFamilyMemberTag,
+  extractUpiVpa,
+  matchFamilyMemberForTransfer,
+} from "@/utils/familyMatcher";
 
 /**
  * Webhook Verification Handler (GET)
@@ -270,15 +276,29 @@ export async function POST(req: NextRequest) {
       ? `Automated via WhatsApp [${messageId}] ("${messageText}")`
       : `Automated via WhatsApp ("${messageText}")`;
 
+    const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
+    const familyMatch = matchFamilyMemberForTransfer({
+      members: familyMembers,
+      narration: messageText,
+      vpa: extractUpiVpa(messageText),
+      counterpartyName: parsed.title,
+    });
+
+    const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : parsed.title;
+    const finalCategory = familyMatch ? "Family & Child Care" : parsed.category;
+    const finalTags = familyMatch
+      ? ["whatsapp", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
+      : ["whatsapp", "automated"];
+
     const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
       p_user_id: userId,
-      p_title: parsed.title,
+      p_title: finalTitle,
       p_amount: parsed.amount,
-      p_category: parsed.category,
+      p_category: finalCategory,
       p_account_id: targetAccount?.id || null,
       p_expense_date: expenseDate,
       p_notes: notesContent,
-      p_tags: ["whatsapp", "automated"],
+      p_tags: finalTags,
     });
 
     if (rpcErr) {
@@ -299,6 +319,7 @@ export async function POST(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
         getUserCacheKey(userId, CACHE_KEYS.LEDGER),
         getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
       ]);
     } catch (cErr) {
       console.warn("[WhatsApp Webhook] Redis cache invalidation warning:", cErr);
@@ -316,8 +337,8 @@ export async function POST(req: NextRequest) {
     const replyMsg =
       `*Expense Logged!*\n\n` +
       `*Amount:* ${currencyFormatter.format(parsed.amount)}\n` +
-      `*Category:* ${parsed.category}\n` +
-      `*Note:* ${parsed.title}\n` +
+      `*Category:* ${finalCategory}\n` +
+      `*Note:* ${finalTitle}\n` +
       `*Account:* ${accountName}\n` +
       (targetAccount ? `*New Balance:* ${currencyFormatter.format(updatedBalance)}\n\n` : "\n") +
       `_Logged automatically in ArthaX_`;

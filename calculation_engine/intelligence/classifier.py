@@ -7,7 +7,7 @@ loans/EMIs, investments/SIPs, insurance, merchant & VPA database, and UPI P2P/P2
 
 import re
 from decimal import Decimal
-from typing import Optional
+from typing import Optional, Dict, Any, List, Tuple
 from .models import TransactionClassificationInput, ClassificationResult
 from .entity_database import lookup_merchant_by_name, lookup_merchant_by_vpa
 from .upi_parser import parse_upi_narration
@@ -42,6 +42,265 @@ class TransactionClassifier:
     def _normalize_narration(self, raw: str) -> str:
         return " ".join(str(raw or "").split())
 
+    def _apply_user_rules(
+        self,
+        tx: TransactionClassificationInput,
+        narration: str,
+        vpa: Optional[str],
+        cp_name: Optional[str],
+        channel_resolved: str,
+    ) -> Optional[ClassificationResult]:
+        if not tx.user_rules:
+            return None
+
+        narr_low = narration.lower()
+        cp_low = (cp_name or "").lower()
+        vpa_low = (vpa or "").lower()
+
+        for rule in tx.user_rules:
+            match_field = str(rule.get("match_field") or "").upper()
+            pattern = str(rule.get("match_pattern") or "").strip().lower()
+            assigned_category = str(rule.get("assigned_category") or "").strip()
+            assigned_type = str(rule.get("assigned_type") or "EXPENSE").upper()
+
+            if not pattern or len(pattern) < 2 or not assigned_category:
+                continue
+
+            matched = False
+            if match_field == "NARATION_CONTAINS":
+                matched = pattern in narr_low
+            elif match_field == "COUNTERPARTY":
+                matched = bool(cp_low and pattern in cp_low) or (pattern in narr_low)
+            elif match_field == "UPI_VPA":
+                if vpa_low:
+                    if "@" in pattern:
+                        matched = vpa_low == pattern
+                    else:
+                        vpa_local_rule = vpa_low.split("@")[0]
+                        matched = vpa_local_rule == pattern
+
+            if not matched:
+                continue
+
+            is_transfer = assigned_type == "TRANSFER"
+            is_refund = assigned_type == "REFUND"
+            if assigned_type == "TRANSFER":
+                tx_type = "INTERNAL_TRANSFER"
+            elif assigned_type == "REFUND":
+                tx_type = "REFUND"
+            elif assigned_type == "INVESTMENT":
+                tx_type = "INVESTMENT_PURCHASE"
+            elif assigned_type == "INCOME":
+                tx_type = "OTHER_CREDIT"
+            else:
+                tx_type = "FAMILY_TRANSFER" if assigned_category == "Family & Child Care" else "USER_RULE_EXPENSE"
+
+            tags: List[str] = ["statement_import", "verified"]
+            matched_member_id: Optional[str] = None
+            matched_member_name: Optional[str] = None
+            if assigned_category == "Family & Child Care" and not is_transfer:
+                tags.extend(["family", "family_support"])
+                fam_match = self._match_family_member(tx, narration, vpa, cp_name)
+                if fam_match:
+                    fam_member, _, _ = fam_match
+                    if fam_member.get("id") is not None:
+                        matched_member_id = str(fam_member.get("id"))
+                        tags.append(f"family_member:{matched_member_id}")
+                    if fam_member.get("name"):
+                        matched_member_name = str(fam_member.get("name")).strip()
+
+            return ClassificationResult(
+                category=assigned_category,
+                transaction_type=tx_type,
+                confidence=Decimal("0.9900"),
+                reason=f"USER_RULE:{rule.get('match_pattern')}",
+                merchant_name=f"Money sent to {matched_member_name}" if matched_member_name and assigned_category == "Family & Child Care" else (cp_name or assigned_category),
+                merchant_category=assigned_category,
+                counterparty_name=matched_member_name or cp_name,
+                counterparty_identifier=vpa,
+                counterparty_type="OWN_ACCOUNT" if is_transfer else ("FAMILY_MEMBER" if assigned_category == "Family & Child Care" else "UNKNOWN"),
+                channel=channel_resolved,
+                is_transfer=is_transfer,
+                is_refund=is_refund,
+                normalized_narration=narration,
+                matched_family_member_id=matched_member_id,
+                matched_family_member_name=matched_member_name,
+                tags=tags,
+            )
+        return None
+
+    def _extract_member_vpas(self, member: Dict[str, Any]) -> List[str]:
+        raw_vpa = member.get("upi_vpa") or member.get("vpa") or ""
+        raw_vpas = member.get("upi_vpas") or []
+        candidates: List[str] = []
+        if isinstance(raw_vpa, str) and raw_vpa.strip():
+            candidates.extend(re.split(r"[,;\s]+", raw_vpa.strip()))
+        if isinstance(raw_vpas, list):
+            candidates.extend(str(v) for v in raw_vpas if v)
+        return [c.strip().lower() for c in candidates if c and "@" in c]
+
+    def _extract_member_phone_10(self, member: Dict[str, Any]) -> Optional[str]:
+        raw_phone = str(member.get("phone") or "").strip()
+        digits = re.sub(r"\D", "", raw_phone)
+        if len(digits) >= 10:
+            return digits[-10:]
+        return None
+
+    def _extract_member_aliases(self, member: Dict[str, Any]) -> List[str]:
+        aliases: List[str] = []
+        name = str(member.get("name") or "").strip()
+        if name:
+            aliases.append(name)
+        raw_aliases = member.get("aliases")
+        if isinstance(raw_aliases, list):
+            aliases.extend(str(a).strip() for a in raw_aliases if str(a).strip())
+        elif isinstance(raw_aliases, str) and raw_aliases.strip():
+            aliases.extend(a.strip() for a in raw_aliases.split(",") if a.strip())
+        # Deduplicate preserving order
+        seen = set()
+        out = []
+        for a in aliases:
+            low = a.lower()
+            if len(low) >= 2 and low not in seen:
+                seen.add(low)
+                out.append(a)
+        return out
+
+    _BUSINESS_GUARD_RE = re.compile(
+        r"\b(MEDICAL|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|"
+        r"HOTEL|RESTAURANT|CAFE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|"
+        r"STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISES|AGENCIES|"
+        r"PVT\.?\s*LTD|PRIVATE\s+LIMITED|LLP|SERVICES|SOLUTIONS|MOTORS|AUTOMOBILES|"
+        r"PETROL|FUEL|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|"
+        r"SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM)\b",
+        re.IGNORECASE,
+    )
+
+    def _extract_vpa_phone_10(self, vpa_low: str) -> Optional[str]:
+        if not vpa_low or "@" not in vpa_low:
+            return None
+        local = vpa_low.split("@")[0]
+        m = re.match(r"^(?:91)?([6-9]\d{9})(?:$|[^0-9])", local)
+        return m.group(1) if m else None
+
+    def _match_family_member(
+        self,
+        tx: TransactionClassificationInput,
+        narration: str,
+        vpa: Optional[str],
+        cp_name: Optional[str],
+        upi_mode: Optional[str] = None,
+    ) -> Optional[Tuple[Dict[str, Any], Decimal, str]]:
+        if not tx.family_members:
+            return None
+
+        members = [m for m in tx.family_members if isinstance(m, dict)]
+        if not members:
+            return None
+
+        vpa_low = (vpa or "").strip().lower()
+        vpa_local = vpa_low.split("@")[0].replace(".", " ").replace("_", " ").replace("-", " ") if "@" in vpa_low else ""
+        vpa_phone_10 = self._extract_vpa_phone_10(vpa_low)
+        cp_low = " ".join((cp_name or "").strip().lower().split())
+        narr_low = narration.lower()
+
+        # Tier 1: Exact UPI VPA match across ALL family members
+        if vpa_low:
+            vpa_matches: List[Dict[str, Any]] = []
+            for member in members:
+                if vpa_low in self._extract_member_vpas(member):
+                    vpa_matches.append(member)
+            if len(vpa_matches) == 1:
+                return vpa_matches[0], Decimal("0.9700"), "FAMILY_MATCH:UPI_VPA"
+            if len(vpa_matches) > 1:
+                return None
+
+        # Tier 2: Exact 10-digit Phone match in VPA or narration across ALL members
+        phone_vpa_matches: List[Dict[str, Any]] = []
+        phone_narr_matches: List[Dict[str, Any]] = []
+        for member in members:
+            phone_10 = self._extract_member_phone_10(member)
+            if not phone_10:
+                continue
+            phone_re = rf"(?<!\d)(?:91)?{re.escape(phone_10)}(?!\d)"
+            if vpa_low and re.search(phone_re, vpa_low):
+                phone_vpa_matches.append(member)
+            elif re.search(phone_re, narr_low):
+                phone_narr_matches.append(member)
+
+        if len(phone_vpa_matches) == 1:
+            return phone_vpa_matches[0], Decimal("0.9500"), "FAMILY_MATCH:PHONE_VPA"
+        if len(phone_vpa_matches) > 1:
+            return None
+        if len(phone_narr_matches) == 1:
+            return phone_narr_matches[0], Decimal("0.9400"), "FAMILY_MATCH:PHONE_NARRATION"
+        if len(phone_narr_matches) > 1:
+            return None
+
+        # Never use weak name/alias fallback on Person-to-Merchant (P2M) or clear business narrations
+        if upi_mode == "P2M" or (vpa_low and ".merchant" in vpa_low) or self._BUSINESS_GUARD_RE.search(narration):
+            return None
+
+        # Filter candidates eligible for Name / Alias matching:
+        # If the tx carries a UPI VPA and a member already has explicit UPI VPAs configured
+        # (none of which matched in Tier 1), do NOT falsely attribute a different person's VPA to them.
+        # Same if the VPA carries a distinct 10-digit phone number that contradicts the member's phone.
+        eligible_for_name: List[Dict[str, Any]] = []
+        for member in members:
+            member_vpas = self._extract_member_vpas(member)
+            if vpa_low and member_vpas:
+                continue
+            member_phone = self._extract_member_phone_10(member)
+            if vpa_phone_10 and member_phone and vpa_phone_10 != member_phone:
+                continue
+            eligible_for_name.append(member)
+
+        if not eligible_for_name:
+            return None
+
+        # Tier 3: Exact counterparty name / full alias match (requires unambiguous single member)
+        if cp_low:
+            exact_matches: List[Dict[str, Any]] = []
+            for member in eligible_for_name:
+                aliases_low = [a.lower() for a in self._extract_member_aliases(member)]
+                if cp_low in aliases_low:
+                    exact_matches.append(member)
+            if len(exact_matches) == 1:
+                return exact_matches[0], Decimal("0.9200"), "FAMILY_MATCH:COUNTERPARTY_EXACT"
+            if len(exact_matches) > 1:
+                return None
+
+        # Tier 4: Word-boundary name / alias match (only if unambiguous across ALL family members)
+        # Check against ALL members for ambiguity detection so two members sharing an alias never collide.
+        def _matches_any_alias_boundary(member: Dict[str, Any], text: str) -> bool:
+            if not text:
+                return False
+            for alias in self._extract_member_aliases(member):
+                alias_low = alias.lower()
+                if len(alias_low) >= 3 and re.search(rf"\b{re.escape(alias_low)}\b", text):
+                    return True
+            return False
+
+        if cp_low:
+            all_cp_hits = [m for m in members if _matches_any_alias_boundary(m, cp_low)]
+            if len(all_cp_hits) == 1 and all_cp_hits[0] in eligible_for_name:
+                return all_cp_hits[0], Decimal("0.9000"), "FAMILY_MATCH:COUNTERPARTY"
+            if len(all_cp_hits) > 1:
+                return None
+
+        if vpa_local:
+            all_vpa_hits = [m for m in members if _matches_any_alias_boundary(m, vpa_local)]
+            if len(all_vpa_hits) == 1 and all_vpa_hits[0] in eligible_for_name:
+                return all_vpa_hits[0], Decimal("0.8900"), "FAMILY_MATCH:VPA_HANDLE"
+            if len(all_vpa_hits) > 1:
+                return None
+
+        all_narr_hits = [m for m in members if _matches_any_alias_boundary(m, narr_low)]
+        if len(all_narr_hits) == 1 and all_narr_hits[0] in eligible_for_name:
+            return all_narr_hits[0], Decimal("0.8700"), "FAMILY_MATCH:NARRATION"
+
+        return None
+
     def _infer_counterparty_type(
         self,
         res: ClassificationResult,
@@ -52,6 +311,8 @@ class TransactionClassifier:
         t_type = (res.transaction_type or "").upper()
         cat = (res.category or "").lower()
 
+        if res.matched_family_member_id or t_type in ("FAMILY_TRANSFER", "FAMILY_CREDIT") or cat == "family & child care":
+            return "FAMILY_MEMBER"
         if res.is_transfer or t_type in ("SELF_TRANSFER", "INTERNAL_TRANSFER"):
             return "OWN_ACCOUNT"
         if t_type in ("TAX", "STATUTORY") or any(k in upper for k in ("INCOME TAX", "GST", "TIN", "CHALLAN", "GOVT", "PASSPORT", "MUNICIPAL")):
@@ -60,10 +321,6 @@ class TransactionClassifier:
             return "BANK"
         if t_type in ("INVESTMENT_PURCHASE", "INVESTMENT", "DIVIDEND") or any(k in upper for k in ("ZERODHA", "GROWW", "UPSTOX", "ANGEL", "CDSL", "NSDL", "CLEARING CORP")):
             return "BROKER"
-        if tx.family_members and res.counterparty_name:
-            cp_low = res.counterparty_name.lower()
-            if any(str(m.get("name", "")).lower() in cp_low for m in tx.family_members if m.get("name")):
-                return "FAMILY_MEMBER"
         if t_type in ("P2P_TRANSFER", "P2P_CREDIT"):
             return "INDIVIDUAL"
         if res.merchant_name or (vpa and ".merchant" in vpa.lower()) or t_type in ("FOOD_DINING", "TRAVEL", "UTILITIES", "INSURANCE", "MERCHANT_EXPENSE", "REFUND"):
@@ -87,6 +344,11 @@ class TransactionClassifier:
 
         vpa = upi_meta.get("vpa") if upi_meta else None
         cp_name = upi_meta.get("counterparty_name") if upi_meta else None
+
+        # 0. Explicit User Classification Rules (highest priority override)
+        user_rule_res = self._apply_user_rules(tx, narration, vpa, cp_name, channel_resolved)
+        if user_rule_res:
+            return user_rule_res
 
         # Pre-resolve merchant entity so refunds & purchases both get accurate merchant + category
         merchant_entity = None
@@ -297,6 +559,46 @@ class TransactionClassifier:
                 counterparty_identifier=vpa,
                 channel=channel_resolved,
                 normalized_narration=narration,
+            )
+
+        # 11b. Family Member Automatic Detection (UPI VPA, phone number, unambiguous name/alias)
+        upi_mode = upi_meta.get("mode") if upi_meta else None
+        family_match = self._match_family_member(tx, narration, vpa, cp_name, upi_mode=upi_mode)
+        if family_match:
+            member, conf, reason = family_match
+            member_name = str(member.get("name") or cp_name or "Family Member").strip()
+            member_id = str(member.get("id")) if member.get("id") is not None else None
+            member_tag = [f"family_member:{member_id}"] if member_id else []
+            if direction == "DEBIT":
+                return ClassificationResult(
+                    category="Family & Child Care",
+                    transaction_type="FAMILY_TRANSFER",
+                    confidence=conf,
+                    reason=reason,
+                    merchant_name=f"Money sent to {member_name}",
+                    merchant_category="Family & Child Care",
+                    counterparty_name=member_name,
+                    counterparty_identifier=vpa,
+                    counterparty_type="FAMILY_MEMBER",
+                    channel=channel_resolved,
+                    normalized_narration=narration,
+                    matched_family_member_id=member_id,
+                    matched_family_member_name=member_name,
+                    tags=["statement_import", "verified", "family", "family_support", *member_tag],
+                )
+            return ClassificationResult(
+                category="Family Inflow",
+                transaction_type="FAMILY_CREDIT",
+                confidence=conf,
+                reason=reason,
+                counterparty_name=member_name,
+                counterparty_identifier=vpa,
+                counterparty_type="FAMILY_MEMBER",
+                channel=channel_resolved,
+                normalized_narration=narration,
+                matched_family_member_id=member_id,
+                matched_family_member_name=member_name,
+                tags=["statement_import", "verified", "family", *member_tag],
             )
 
         # 12. Domain Keyword Heuristics (Clean Indian banking terms — no spurious local literals)

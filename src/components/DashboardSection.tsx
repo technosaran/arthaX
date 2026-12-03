@@ -22,6 +22,7 @@ import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import { getFromLocalCache, saveToCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
@@ -32,16 +33,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 
-const CHART_PALETTE = [
-  "#10B981", // Emerald (Cash / Savings)
-  "#3B82F6", // Royal Blue (HDFC / Banking)
-  "#8B5CF6", // Purple / Violet (Fixed Deposits)
-  "#06B6D4", // Neon Cyan (Investments / Demat)
-  "#F59E0B", // Bright Amber / Gold
-  "#EC4899", // Vivid Pink
-  "#F43F5E", // Vibrant Rose / Red
-  "#14B8A6", // Teal
-];
+const CHART_PALETTE = DISTINCT_CHART_PALETTE;
 
 interface AccountItem {
   id: string;
@@ -622,13 +614,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, [accounts, investmentsBreakdown]);
 
   const donutSegments: DonutSegment[] = useMemo(() => {
-    return Object.entries(typeMap)
-      .filter(([_, bal]) => bal > 0)
-      .map(([catType, catBalance], index) => ({
-        label: catType,
-        value: catBalance,
-        color: CHART_PALETTE[index % CHART_PALETTE.length],
-      }));
+    return ensureDistinctSegmentColors(
+      Object.entries(typeMap)
+        .filter(([_, bal]) => bal > 0)
+        .map(([catType, catBalance], index) => ({
+          label: catType,
+          value: catBalance,
+          color: CHART_PALETTE[index % CHART_PALETTE.length],
+        }))
+    );
   }, [typeMap]);
 
   const cryptoDonutSegments: DonutSegment[] = useMemo(() => {
@@ -648,12 +642,12 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       segments.push({
         label: "Others",
         value: othersTotal,
-        color: "#6B7280",
+        color: "#94A3B8",
         subtitle: formatUSD(othersTotal),
       });
     }
 
-    return segments;
+    return ensureDistinctSegmentColors(segments);
   }, [cryptoHoldings, formatUSD]);
 
   // Top Expense Categories this Month

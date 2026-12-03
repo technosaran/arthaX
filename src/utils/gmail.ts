@@ -8,6 +8,7 @@ import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import crypto from "crypto";
 
 export interface GoogleTokenRefreshResult {
@@ -467,6 +468,11 @@ export async function syncUserGmailStatements(
   };
 
   try {
+    const classificationContext = await fetchUserClassificationContext(userId).catch(() => ({
+      familyMembers: [],
+      userRules: [],
+    }));
+
     let pyData: any = null;
     try {
       const pyRes = await fetch(`${pythonServiceUrl}/api/py/statements/gmail/sync`, {
@@ -486,6 +492,8 @@ export async function syncUserGmailStatements(
           after_date: afterDateStr,
           max_messages: batchLimit,
           custom_query: options?.customQuery,
+          family_members: classificationContext.familyMembers,
+          user_rules: classificationContext.userRules,
         }),
       });
 
@@ -570,6 +578,8 @@ export async function syncUserGmailStatements(
               after_date: afterDateStr,
               max_messages: batchLimit,
               custom_query: options?.customQuery,
+              family_members: classificationContext.familyMembers,
+              user_rules: classificationContext.userRules,
             }),
           });
           if (retryRes.ok) {
@@ -883,6 +893,9 @@ export async function syncUserGmailStatements(
           transaction_reference: t.transaction_reference,
           counterparty_name: t.counterparty_name,
           counterparty_identifier: t.counterparty_identifier,
+          counterparty_type: t.counterparty_type,
+          matched_family_member_id: t.matched_family_member_id,
+          matched_family_member_name: t.matched_family_member_name,
           merchant_name: t.merchant_name,
           merchant_category: t.merchant_category,
           channel: t.channel || "OTHER",
@@ -891,6 +904,7 @@ export async function syncUserGmailStatements(
           classification_confidence: t.classification_confidence || 0.85,
           classification_reason: t.classification_reason,
           is_transfer: t.is_transfer || false,
+          tags: t.tags,
           raw_data: t.raw_metadata || {},
         };
       });
@@ -1181,7 +1195,25 @@ export async function syncUserGmailStatements(
       // Track occurrence index per key within the statement so legitimate repeated
       // same-day purchases without an external RRN are never collapsed as false duplicates
       const occurrenceCounter = new Map<string, number>();
-      const canonicalRows = txs.map((t: any) => {
+      const canonicalRows: Array<Record<string, unknown>> = [];
+      const ledgerRows: Array<{
+        amount: number;
+        category?: string | null;
+        transaction_date: string;
+        direction: string;
+        original_narration?: string | null;
+        normalized_narration?: string | null;
+        counterparty_name?: string | null;
+        counterparty_type?: string | null;
+        matched_family_member_id?: string | null;
+        matched_family_member_name?: string | null;
+        merchant_name?: string | null;
+        tags?: string[] | null;
+        is_transfer?: boolean;
+        dedup_hash: string;
+      }> = [];
+
+      for (const t of txs) {
         const parsedAmount = validateMonetaryAmount(t.amount, {
           fieldName: "Gmail transaction amount",
           allowNegative: false,
@@ -1192,7 +1224,7 @@ export async function syncUserGmailStatements(
         const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
         const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
 
-        return {
+        canonicalRows.push({
           user_id: userId,
           account_id: targetAccountId,
           statement_id: stmtId,
@@ -1216,8 +1248,25 @@ export async function syncUserGmailStatements(
           is_transfer: t.is_transfer || false,
           raw_data: t.raw_metadata || {},
           dedup_hash: dedupHash,
-        };
-      });
+        });
+
+        ledgerRows.push({
+          amount: parsedAmount,
+          category: t.category || "Unknown",
+          transaction_date: t.transaction_date,
+          direction: t.direction,
+          original_narration: t.original_narration,
+          normalized_narration: t.normalized_narration,
+          counterparty_name: t.counterparty_name,
+          counterparty_type: t.counterparty_type,
+          matched_family_member_id: t.matched_family_member_id,
+          matched_family_member_name: t.matched_family_member_name,
+          merchant_name: t.merchant_name,
+          tags: t.tags,
+          is_transfer: t.is_transfer || false,
+          dedup_hash: dedupHash,
+        });
+      }
 
       if (canonicalRows.length > 0) {
         const { data: inserted, error: txErr } = await supabaseAdmin
@@ -1244,7 +1293,7 @@ export async function syncUserGmailStatements(
           supabaseAdmin,
           userId,
           accountId: targetAccountId,
-          canonicalRows,
+          canonicalRows: ledgerRows,
           dedupToCanonicalIdMap: newCanonicalMap,
           notePrefix: "Bank statement import",
           defaultExpenseCategory: "Other & Contingency",

@@ -29,6 +29,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 
 export interface StockHolding {
@@ -105,18 +106,18 @@ const SECTOR_OPTIONS = [
 ];
 
 const SECTOR_COLORS: Record<string, string> = {
-  "IT Services": "#38bdf8", // Sky blue
-  "Banking & Finance": "#34d399", // Emerald
-  "Energy & Power": "#f59e0b", // Amber
-  "Automobile": "#f43f5e", // Rose
-  "FMCG & Consumer": "#a855f7", // Purple
-  "Healthcare & Pharma": "#ec4899", // Pink
-  "Metals & Mining": "#64748b", // Slate
-  "Infrastructure & Construction": "#d97706", // Orange
-  "Telecommunications": "#06b6d4", // Cyan
-  "Chemicals": "#84cc16", // Lime
-  "Capital Markets & Fintech": "#6366f1", // Indigo
-  "Other": "#94a3b8", // Muted
+  "IT Services": "#3B82F6", // Royal Blue
+  "Banking & Finance": "#10B981", // Emerald Green
+  "Energy & Power": "#F59E0B", // Amber Gold
+  "Automobile": "#EF4444", // Crimson Red
+  "FMCG & Consumer": "#A855F7", // Amethyst Purple
+  "Healthcare & Pharma": "#EC4899", // Hot Pink
+  "Metals & Mining": "#64748B", // Cool Slate
+  "Infrastructure & Construction": "#F97316", // Deep Orange
+  "Telecommunications": "#06B6D4", // Cyan Aqua
+  "Chemicals": "#84CC16", // Chartreuse Lime
+  "Capital Markets & Fintech": "#6366F1", // Indigo
+  "Other": "#D946EF", // Fuchsia Orchid
 };
 
 export default function StocksSection() {
@@ -417,44 +418,33 @@ export default function StocksSection() {
 
     const totalVal = portfolioStats.totalCurrentValue;
 
-    return Object.entries(sectorTotals)
+    const sorted = Object.entries(sectorTotals)
       .map(([sec, val]) => ({
         label: sec,
         value: val,
-        color: SECTOR_COLORS[sec] || "#38bdf8",
+        color: getCategoryColor(sec, SECTOR_COLORS),
         percentage: totalVal > 0 ? (val / totalVal) * 100 : 0,
         subtitle: formatINR(val),
       }))
       .sort((a, b) => b.value - a.value);
+
+    return ensureDistinctSegmentColors(sorted);
   }, [portfolioStats.enrichedHoldings, portfolioStats.totalCurrentValue]);
 
   // Stock weight allocation segments
   const stockWeightSegments: DonutSegment[] = useMemo(() => {
     const totalVal = portfolioStats.totalCurrentValue;
-    return portfolioStats.enrichedHoldings
-      .map((h, i) => {
-        const palette = [
-          "#38bdf8",
-          "#34d399",
-          "#f59e0b",
-          "#a855f7",
-          "#f43f5e",
-          "#ec4899",
-          "#06b6d4",
-          "#84cc16",
-          "#6366f1",
-          "#eab308",
-        ];
-        return {
-          label: h.symbol,
-          value: h.currentValue,
-          color: palette[i % palette.length],
-          percentage: totalVal > 0 ? (h.currentValue / totalVal) * 100 : 0,
-          subtitle: `${h.qty} shares • ${formatINR(h.currentValue)}`,
-        };
-      })
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 10);
+    const top10 = [...portfolioStats.enrichedHoldings]
+      .sort((a, b) => b.currentValue - a.currentValue)
+      .slice(0, 10)
+      .map((h, i) => ({
+        label: h.symbol,
+        value: h.currentValue,
+        color: DISTINCT_CHART_PALETTE[i % DISTINCT_CHART_PALETTE.length],
+        percentage: totalVal > 0 ? (h.currentValue / totalVal) * 100 : 0,
+        subtitle: `${h.qty} shares • ${formatINR(h.currentValue)}`,
+      }));
+    return ensureDistinctSegmentColors(top10);
   }, [portfolioStats.enrichedHoldings, portfolioStats.totalCurrentValue]);
 
   // Deep Links for Zerodha Kite

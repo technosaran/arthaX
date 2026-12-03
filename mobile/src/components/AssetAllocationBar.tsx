@@ -15,20 +15,19 @@ export const AssetAllocationBar: React.FC<AssetAllocationBarProps> = ({ netWorth
   const stocks = investments.find((i) => i.assetClass === 'STOCKS')?.currentValue || 2240000;
   const mf = investments.find((i) => i.assetClass === 'MUTUAL_FUNDS')?.currentValue || 1320000;
   const gold = investments.find((i) => i.assetClass === 'GOLD_SILVER')?.currentValue || 440000;
+  const crypto = investments.find((i) => i.assetClass === 'CRYPTO')?.currentValue || 0;
+  const bonds = investments.find((i) => i.assetClass === 'BONDS')?.currentValue || 0;
 
-  const total = liquid + stocks + mf + gold;
-
-  const liquidPct = (liquid / total) * 100;
-  const stocksPct = (stocks / total) * 100;
-  const mfPct = (mf / total) * 100;
-  const goldPct = (gold / total) * 100;
+  const total = Math.max(1, liquid + stocks + mf + gold + crypto + bonds);
 
   const segments = [
-    { label: 'Stocks', pct: stocksPct, color: '#10b981' },
-    { label: 'Mutual Funds', pct: mfPct, color: '#8b5cf6' },
-    { label: 'Liquid Cash', pct: liquidPct, color: '#3b82f6' },
-    { label: 'Gold & Bullion', pct: goldPct, color: '#eab308' },
-  ];
+    { label: 'Stocks', pct: (stocks / total) * 100, color: colors.stocks },
+    { label: 'Mutual Funds', pct: (mf / total) * 100, color: colors.mutualFunds },
+    { label: 'Liquid Cash', pct: (liquid / total) * 100, color: colors.bank },
+    { label: 'Gold & Bullion', pct: (gold / total) * 100, color: colors.gold },
+    ...(crypto > 0 ? [{ label: 'Crypto', pct: (crypto / total) * 100, color: colors.crypto }] : []),
+    ...(bonds > 0 ? [{ label: 'Bonds', pct: (bonds / total) * 100, color: colors.bonds }] : []),
+  ].filter((s) => s.pct > 0);
 
   return (
     <View style={{ marginTop: 12 }}>

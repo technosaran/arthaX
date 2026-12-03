@@ -11,7 +11,6 @@ import {
   EyeOff,
   Sun,
   Moon,
-  Download,
   Search,
 } from "lucide-react";
 import Logo from "@/components/Logo";
@@ -48,42 +47,7 @@ export default function TopNav({
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
-  const [canInstallPwa, setCanInstallPwa] = useState(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
-
-  // Check PWA installability
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const isStandalone =
-      window.matchMedia("(display-mode: standalone)").matches ||
-      (window.navigator as { standalone?: boolean }).standalone === true;
-    if (isStandalone) return;
-
-    const checkInstall = () =>
-      setCanInstallPwa(Boolean((window as { deferredPrompt?: unknown }).deferredPrompt));
-    const handleInstalled = () => setCanInstallPwa(false);
-    checkInstall();
-    window.addEventListener("arthax:pwa-installable", checkInstall);
-    window.addEventListener("arthax:pwa-installed", handleInstalled);
-    return () => {
-      window.removeEventListener("arthax:pwa-installable", checkInstall);
-      window.removeEventListener("arthax:pwa-installed", handleInstalled);
-    };
-  }, []);
-
-  const triggerPwaInstall = useCallback(() => {
-    const promptEvent = (window as { deferredPrompt?: { prompt: () => void } }).deferredPrompt;
-    if (promptEvent) {
-      promptEvent.prompt();
-    } else {
-      window.dispatchEvent(new CustomEvent("arthax:open-pwa-install"));
-      showToast(
-        "Install ArthaX App",
-        "Follow the on-screen instructions to install ArthaX on your device.",
-        "info"
-      );
-    }
-  }, [showToast]);
 
   // Close dropdowns on outside click or escape key
   useEffect(() => {
@@ -204,19 +168,6 @@ export default function TopNav({
             aria-label="Quick Jump Search"
           >
             <Search size={14} />
-          </button>
-        )}
-
-        {/* PWA Quick Install Pill when available */}
-        {canInstallPwa && (
-          <button
-            type="button"
-            onClick={triggerPwaInstall}
-            className="h-8 px-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center gap-1 text-[11px] font-bold transition-all cursor-pointer active:scale-95 shadow-xs"
-            title="Install ArthaX App"
-          >
-            <Download size={13} />
-            <span className="hidden xs:inline">Install</span>
           </button>
         )}
 

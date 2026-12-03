@@ -28,6 +28,7 @@ import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
 import {
   CalculatedCryptoAsset,
@@ -36,18 +37,7 @@ import {
   ExitedCryptoAsset,
 } from "@/utils/binance";
 
-const DONUT_COLORS = [
-  "#F7931A", // Bitcoin Orange
-  "#627EEA", // Ethereum Blue
-  "#14F195", // Solana Green
-  "#F3BA2F", // Binance Yellow
-  "#26A17B", // Tether Green
-  "#2775CA", // USD Coin Blue
-  "#00A6C4", // Cyan
-  "#E6007A", // Polkadot Magenta
-  "#8C8C8C", // Gray
-  "#A855F7", // Purple
-];
+const DONUT_COLORS = DISTINCT_CHART_PALETTE;
 
 interface CryptoSectionProps {
   onNavigate?: (tab: string) => void;
@@ -320,13 +310,13 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       segments.push({
         label: "Others",
         value: othersTotal,
-        color: "#6B7280",
+        color: "#94A3B8",
         percentage: othersPct,
         subtitle: formatUSD(othersTotal),
       });
     }
 
-    return segments;
+    return ensureDistinctSegmentColors(segments);
   }, [portfolio.assets, formatUSD]);
 
   return (

@@ -43,6 +43,12 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
 import { fetchStockQuote } from "@/app/api/v1/stocks/quote/route";
+import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import {
+  buildFamilyMemberTag,
+  extractUpiVpa,
+  matchFamilyMemberForTransfer,
+} from "@/utils/familyMatcher";
 import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 
@@ -1643,15 +1649,29 @@ export async function POST(req: NextRequest) {
         ? `Automated via Telegram ${idempotencyTag} ("${rawText}")`
         : `Automated via Telegram ("${rawText}")`;
 
+      const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
+      const familyMatch = matchFamilyMemberForTransfer({
+        members: familyMembers,
+        narration: `${rawText} ${intent.data.title || ""}`,
+        vpa: extractUpiVpa(rawText) || extractUpiVpa(intent.data.title),
+        counterpartyName: intent.data.title,
+      });
+
+      const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : intent.data.title;
+      const finalCategory = familyMatch ? "Family & Child Care" : intent.data.category;
+      const finalTags = familyMatch
+        ? ["telegram", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
+        : ["telegram", "automated"];
+
       const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
         p_user_id: userId,
-        p_title: intent.data.title,
+        p_title: finalTitle,
         p_amount: intent.data.amount,
-        p_category: intent.data.category,
+        p_category: finalCategory,
         p_account_id: targetAccount?.id || null,
         p_expense_date: expenseDate,
         p_notes: notesContent,
-        p_tags: ["telegram", "automated"],
+        p_tags: finalTags,
       });
 
       if (rpcErr) {
@@ -1665,6 +1685,7 @@ export async function POST(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
         getUserCacheKey(userId, CACHE_KEYS.LEDGER),
         getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
       ]);
 
       const updatedBalance = rpcResult?.new_balance;
@@ -1674,8 +1695,8 @@ export async function POST(req: NextRequest) {
         chatId,
         text: `${voicePrefix}${formatExpenseConfirmation({
           amount: intent.data.amount,
-          category: intent.data.category,
-          title: intent.data.title,
+          category: finalCategory,
+          title: finalTitle,
           accountName,
           newBalance: targetAccount ? updatedBalance : undefined,
         })}`,

@@ -27,6 +27,7 @@ import {
 import AppleWalletCard from "@/components/AppleWalletCard";
 import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -689,22 +690,13 @@ export default function AccountsSection() {
     return acc;
   }, {} as Record<string, number>);
 
-  const chartPalette = [
-    "#10B981", // Emerald (Cash / Savings)
-    "#3B82F6", // Royal Blue (HDFC / Banking)
-    "#8B5CF6", // Purple / Violet (Fixed Deposits)
-    "#06B6D4", // Neon Cyan (Investments / Demat)
-    "#F59E0B", // Bright Amber / Gold
-    "#EC4899", // Vivid Pink
-    "#F43F5E", // Rose / Red
-    "#14B8A6", // Teal
-  ];
-
-  const donutSegments: DonutSegment[] = Object.entries(typeMap).map(([catType, catBalance], index) => ({
-    label: catType,
-    value: catBalance,
-    color: chartPalette[index % chartPalette.length],
-  }));
+  const donutSegments: DonutSegment[] = ensureDistinctSegmentColors(
+    Object.entries(typeMap).map(([catType, catBalance], index) => ({
+      label: catType,
+      value: catBalance,
+      color: DISTINCT_CHART_PALETTE[index % DISTINCT_CHART_PALETTE.length],
+    }))
+  );
 
   return (
     <main

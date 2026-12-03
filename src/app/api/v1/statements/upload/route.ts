@@ -10,6 +10,7 @@ import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
 import { validateMonetaryAmount } from "@/utils/money";
 import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { createServiceDelegationToken } from "@/utils/crypto";
 import crypto from "crypto";
 
@@ -140,7 +141,10 @@ export const POST = createApiRoute({
       const delegationToken = createServiceDelegationToken(userId!, internalKey);
 
       const base64Content = buffer.toString("base64");
-      const defaultCandidates = await fetchUserPasswordCandidates(userId!).catch(() => []);
+      const [defaultCandidates, classificationContext] = await Promise.all([
+        fetchUserPasswordCandidates(userId!).catch(() => []),
+        fetchUserClassificationContext(userId!).catch(() => ({ familyMembers: [], userRules: [] })),
+      ]);
       const candidatePasswords = password ? [password.trim(), ...defaultCandidates] : defaultCandidates;
 
       const pyPayload = {
@@ -149,6 +153,8 @@ export const POST = createApiRoute({
         content_base64: base64Content,
         passwords: candidatePasswords,
         account_id: accountId || undefined,
+        family_members: classificationContext.familyMembers,
+        user_rules: classificationContext.userRules,
       };
 
       const pyServiceUrl = getPythonServiceUrl();
@@ -431,6 +437,9 @@ export const POST = createApiRoute({
         transaction_reference?: string;
         counterparty_name?: string;
         counterparty_identifier?: string;
+        counterparty_type?: string;
+        matched_family_member_id?: string;
+        matched_family_member_name?: string;
         merchant_name?: string;
         merchant_category?: string;
         channel?: string;
@@ -439,12 +448,31 @@ export const POST = createApiRoute({
         classification_confidence?: number;
         classification_reason?: string;
         is_transfer?: boolean;
+        tags?: string[];
         raw_metadata?: Record<string, unknown>;
       }
 
-      const buildCanonicalRows = (resolvedAccountId: string) => {
+      const buildLedgerAndCanonicalRows = (resolvedAccountId: string) => {
         const occurrenceCounter = new Map<string, number>();
-        return (transactions as StatementTxInput[]).map((t) => {
+        const canonicalRows: Array<Record<string, unknown>> = [];
+        const ledgerRows: Array<{
+          amount: number;
+          category?: string | null;
+          transaction_date: string;
+          direction: string;
+          original_narration?: string | null;
+          normalized_narration?: string | null;
+          counterparty_name?: string | null;
+          counterparty_type?: string | null;
+          matched_family_member_id?: string | null;
+          matched_family_member_name?: string | null;
+          merchant_name?: string | null;
+          tags?: string[] | null;
+          is_transfer?: boolean;
+          dedup_hash: string;
+        }> = [];
+
+        for (const t of transactions as StatementTxInput[]) {
           const parsedAmount = validateMonetaryAmount(t.amount, {
             fieldName: "Statement transaction amount",
             allowNegative: false,
@@ -455,7 +483,7 @@ export const POST = createApiRoute({
           const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
           const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
 
-          return {
+          canonicalRows.push({
             user_id: userId!,
             account_id: resolvedAccountId,
             transaction_date: t.transaction_date,
@@ -478,8 +506,27 @@ export const POST = createApiRoute({
             is_transfer: t.is_transfer || false,
             raw_data: t.raw_metadata || {},
             dedup_hash: dedupHash,
-          };
-        });
+          });
+
+          ledgerRows.push({
+            amount: parsedAmount,
+            category: t.category || "Unknown",
+            transaction_date: t.transaction_date,
+            direction: t.direction,
+            original_narration: t.original_narration,
+            normalized_narration: t.normalized_narration,
+            counterparty_name: t.counterparty_name,
+            counterparty_type: t.counterparty_type,
+            matched_family_member_id: t.matched_family_member_id,
+            matched_family_member_name: t.matched_family_member_name,
+            merchant_name: t.merchant_name,
+            tags: t.tags,
+            is_transfer: t.is_transfer || false,
+            dedup_hash: dedupHash,
+          });
+        }
+
+        return { canonicalRows, ledgerRows };
       };
 
       const validClosingBalance =
@@ -516,6 +563,9 @@ export const POST = createApiRoute({
           transaction_reference: t.transaction_reference,
           counterparty_name: t.counterparty_name,
           counterparty_identifier: t.counterparty_identifier,
+          counterparty_type: t.counterparty_type,
+          matched_family_member_id: t.matched_family_member_id,
+          matched_family_member_name: t.matched_family_member_name,
           merchant_name: t.merchant_name,
           merchant_category: t.merchant_category,
           channel: t.channel || "OTHER",
@@ -524,6 +574,7 @@ export const POST = createApiRoute({
           classification_confidence: t.classification_confidence || 0.5000,
           classification_reason: t.classification_reason,
           is_transfer: t.is_transfer || false,
+          tags: t.tags,
           raw_data: t.raw_metadata || {},
         };
       });
@@ -698,7 +749,8 @@ export const POST = createApiRoute({
         }
 
         stmtRecord = insertedStmt as Record<string, unknown>;
-        const rowsToInsert = buildCanonicalRows(targetAccountId!).map((r) => ({
+        const { canonicalRows, ledgerRows } = buildLedgerAndCanonicalRows(targetAccountId!);
+        const rowsToInsert = canonicalRows.map((r) => ({
           ...r,
           statement_id: insertedStmt.id,
         }));
@@ -730,7 +782,7 @@ export const POST = createApiRoute({
             supabaseAdmin,
             userId: userId!,
             accountId: targetAccountId,
-            canonicalRows: rowsToInsert,
+            canonicalRows: ledgerRows,
             dedupToCanonicalIdMap: newCanonicalMap,
             notePrefix: "Statement import",
             defaultExpenseCategory: "Other & Contingency",

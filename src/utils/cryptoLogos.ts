@@ -184,17 +184,17 @@ export function getCryptoFallbackColor(symbol: string): { bg: string; text: stri
     };
   }
 
-  // Deterministic palette
+  // Deterministic palette with maximally distinct non-similar colors
   const PALETTE = [
-    { bg: "#F59E0B", text: "#FFFFFF" }, // Amber
-    { bg: "#10B981", text: "#FFFFFF" }, // Emerald
-    { bg: "#3B82F6", text: "#FFFFFF" }, // Blue
-    { bg: "#8B5CF6", text: "#FFFFFF" }, // Violet
-    { bg: "#EC4899", text: "#FFFFFF" }, // Pink
-    { bg: "#06B6D4", text: "#FFFFFF" }, // Cyan
-    { bg: "#F97316", text: "#FFFFFF" }, // Orange
-    { bg: "#6366F1", text: "#FFFFFF" }, // Indigo
-    { bg: "#14B8A6", text: "#FFFFFF" }, // Teal
+    { bg: "#F59E0B", text: "#FFFFFF" }, // Amber Gold
+    { bg: "#10B981", text: "#FFFFFF" }, // Emerald Green
+    { bg: "#3B82F6", text: "#FFFFFF" }, // Royal Blue
+    { bg: "#EF4444", text: "#FFFFFF" }, // Crimson Red
+    { bg: "#A855F7", text: "#FFFFFF" }, // Amethyst Purple
+    { bg: "#06B6D4", text: "#FFFFFF" }, // Cyan Aqua
+    { bg: "#EC4899", text: "#FFFFFF" }, // Hot Pink
+    { bg: "#84CC16", text: "#FFFFFF" }, // Chartreuse Lime
+    { bg: "#F97316", text: "#FFFFFF" }, // Deep Orange
   ];
 
   let hash = 0;

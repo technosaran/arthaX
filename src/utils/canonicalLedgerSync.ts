@@ -8,7 +8,11 @@ export interface CanonicalLedgerRowInput {
   original_narration?: string | null;
   normalized_narration?: string | null;
   counterparty_name?: string | null;
+  counterparty_type?: string | null;
+  matched_family_member_id?: string | null;
+  matched_family_member_name?: string | null;
   merchant_name?: string | null;
+  tags?: string[] | null;
   is_transfer?: boolean;
   dedup_hash: string;
 }
@@ -136,17 +140,46 @@ export async function syncCanonicalRowsToLedger({
     if (!canonicalId) continue;
 
     const dir = String(row.direction || "").toUpperCase();
+    const baseTags = new Set<string>(["statement_import", "verified"]);
+    if (Array.isArray(row.tags)) {
+      for (const t of row.tags) {
+        if (typeof t === "string" && t.trim()) baseTags.add(t.trim());
+      }
+    }
+
     if (dir === "DEBIT") {
+      const resolvedCategory = row.category || defaultExpenseCategory;
+      const isFamilyDebit =
+        resolvedCategory === "Family & Child Care" ||
+        String(row.counterparty_type || "").toUpperCase() === "FAMILY_MEMBER" ||
+        baseTags.has("family") ||
+        baseTags.has("family_support");
+
+      if (isFamilyDebit) {
+        baseTags.add("family");
+        baseTags.add("family_support");
+        if (row.matched_family_member_id && String(row.matched_family_member_id).trim()) {
+          baseTags.add(`family_member:${String(row.matched_family_member_id).trim()}`);
+        }
+      }
+
+      const memberDisplayName = (row.matched_family_member_name || row.counterparty_name || "").trim();
+      const rawTitle = row.merchant_name || row.normalized_narration || "Bank Debit";
+      const finalTitle =
+        isFamilyDebit && memberDisplayName && !rawTitle.toLowerCase().startsWith("money sent to ")
+          ? `Money sent to ${memberDisplayName}`
+          : rawTitle;
+
       expenseCanonicalIds.push(canonicalId);
       candidateExpenseRows.push({
         user_id: userId,
         account_id: accountId,
         amount: row.amount,
-        category: row.category || defaultExpenseCategory,
+        category: resolvedCategory,
         expense_date: row.transaction_date,
-        title: row.merchant_name || row.normalized_narration || "Bank Debit",
+        title: finalTitle,
         notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,
-        tags: ["statement_import", "verified"],
+        tags: Array.from(baseTags),
         canonical_transaction_id: canonicalId,
       });
     } else if (dir === "CREDIT") {
@@ -159,7 +192,7 @@ export async function syncCanonicalRowsToLedger({
         received_date: row.transaction_date,
         title: row.counterparty_name || row.normalized_narration || "Bank Credit",
         notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,
-        tags: ["statement_import", "verified"],
+        tags: Array.from(baseTags),
         canonical_transaction_id: canonicalId,
       });
     }

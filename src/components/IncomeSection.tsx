@@ -25,6 +25,7 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   getCurrentMonthYear,
@@ -78,16 +79,16 @@ const INCOME_CATEGORIES = [
 ];
 
 const CATEGORY_COLORS: Record<string, string> = {
-  Salary: "#10B981", // Modern Vibrant Emerald
-  Freelance: "#8B5CF6", // Violet
-  Business: "#F59E0B", // Amber
-  Dividends: "#06B6D4", // Cyan
+  Salary: "#10B981", // Emerald Green
+  Freelance: "#A855F7", // Amethyst Purple
+  Business: "#F59E0B", // Amber Gold
+  Dividends: "#06B6D4", // Cyan Aqua
   Interest: "#3B82F6", // Royal Blue
-  Rental: "#F43F5E", // Modern Coral / Rose
-  "Capital Gains": "#EC4899", // Pink
-  Bonus: "#14B8A6", // Teal
-  "Crypto & Web3": "#F97316", // Orange
-  Other: "#71717A", // Slate
+  Rental: "#EF4444", // Crimson Red
+  "Capital Gains": "#EC4899", // Hot Pink
+  Bonus: "#84CC16", // Chartreuse Lime
+  "Crypto & Web3": "#F97316", // Deep Orange
+  Other: "#94A3B8", // Cool Slate
 };
 
 const FREQUENCIES = ["Monthly", "One-time", "Weekly", "Yearly", "Quarterly"];
@@ -648,6 +649,11 @@ export default function IncomeSection() {
     return Math.max(...displayedIncomes.map((i) => i.amount));
   }, [displayedIncomes]);
 
+  const resolvedCategoryColors = useMemo(() => {
+    const allCats = [...INCOME_CATEGORIES, ...incomes.map((i) => i.category).filter(Boolean)];
+    return buildDistinctColorMap(allCats, CATEGORY_COLORS, 24);
+  }, [incomes]);
+
   // Donut/Pie Chart Segments
   const donutSegments: DonutSegment[] = useMemo(() => {
     return Object.entries(categoryTotals)
@@ -655,9 +661,9 @@ export default function IncomeSection() {
       .map(([cat, val]) => ({
         label: cat,
         value: val,
-        color: CATEGORY_COLORS[cat] || "#10B981",
+        color: getCategoryColor(cat, resolvedCategoryColors),
       }));
-  }, [categoryTotals]);
+  }, [categoryTotals, resolvedCategoryColors]);
 
   // Line Chart: 6-Month Inflow Timeline Trend
   const lineChartData: LinePoint[] = useMemo(() => {
@@ -916,7 +922,7 @@ export default function IncomeSection() {
             value={categoryFilter}
             onChange={setCategoryFilter}
             categories={INCOME_CATEGORIES}
-            categoryColors={CATEGORY_COLORS}
+            categoryColors={resolvedCategoryColors}
             allLabel="All Sources"
             align="right"
           />
@@ -964,7 +970,7 @@ export default function IncomeSection() {
           {/* Transaction Rows */}
           <div className="divide-y divide-[var(--app-border-subtle)]">
             {displayedIncomes.map((item) => {
-              const catColor = CATEGORY_COLORS[item.category] || "#10B981";
+              const catColor = getCategoryColor(item.category, resolvedCategoryColors);
               const account = accounts.find((a) => a.id === item.account_id);
               const dateInfo = getDateDetails(item.received_date);
 

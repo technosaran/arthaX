@@ -2,6 +2,8 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import { buildFamilyMemberTag, matchFamilyMemberForTransfer } from "@/utils/familyMatcher";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -109,6 +111,130 @@ export const POST = createApiRoute({
         undefined,
         req
       );
+    }
+
+    // Propagate updated category/tags to linked expenses & income ledger tables
+    try {
+      const lookupQuery = supabaseAdmin
+        .from("canonical_transactions")
+        .select("id, direction, original_narration, counterparty_name, counterparty_identifier")
+        .eq("user_id", userId!);
+
+      const lookupRes =
+        match_field === "NARATION_CONTAINS"
+          ? await lookupQuery.ilike("original_narration", `%${literalPattern}%`)
+          : match_field === "COUNTERPARTY"
+            ? await lookupQuery.ilike("counterparty_name", `%${literalPattern}%`)
+            : await lookupQuery.ilike("counterparty_identifier", literalPattern);
+
+      const matchedRows = (Array.isArray(lookupRes?.data) ? lookupRes.data : []) as Array<{
+        id: string;
+        direction?: string;
+        original_narration?: string | null;
+        counterparty_name?: string | null;
+        counterparty_identifier?: string | null;
+      }>;
+      if (matchedRows.length > 0) {
+        const debitRows = matchedRows.filter((r) => String(r.direction || "").toUpperCase() === "DEBIT");
+        const debitIds = debitRows.map((r) => r.id);
+        const creditIds = matchedRows
+          .filter((r) => String(r.direction || "").toUpperCase() === "CREDIT")
+          .map((r) => r.id);
+
+        if (debitIds.length > 0 && assigned_type !== "TRANSFER") {
+          if (assigned_category === "Family & Child Care") {
+            const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
+            const rowById = new Map(debitRows.map((r) => [r.id, r]));
+            const { data: existingExps } = await supabaseAdmin
+              .from("expenses")
+              .select("id, canonical_transaction_id, tags")
+              .eq("user_id", userId!)
+              .in("canonical_transaction_id", debitIds);
+
+            if (Array.isArray(existingExps) && existingExps.length > 0) {
+              for (const exp of existingExps as Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }>) {
+                const canon = exp.canonical_transaction_id ? rowById.get(exp.canonical_transaction_id) : undefined;
+                const famMatch = canon
+                  ? matchFamilyMemberForTransfer({
+                      members: familyMembers,
+                      narration: canon.original_narration,
+                      vpa: canon.counterparty_identifier,
+                      counterpartyName: canon.counterparty_name,
+                    })
+                  : null;
+                const nextTags = Array.from(
+                  new Set([
+                    ...(Array.isArray(exp.tags) ? exp.tags.filter((t) => !t.startsWith("family_member:")) : ["statement_import", "verified"]),
+                    "family",
+                    "family_support",
+                    ...(famMatch ? [buildFamilyMemberTag(famMatch.member.id)] : []),
+                  ])
+                );
+                const updatePayload: Record<string, unknown> = {
+                  category: assigned_category,
+                  tags: nextTags,
+                };
+                if (famMatch) {
+                  updatePayload.title = `Money sent to ${famMatch.member.name}`;
+                }
+                await supabaseAdmin
+                  .from("expenses")
+                  .update(updatePayload)
+                  .eq("id", exp.id)
+                  .eq("user_id", userId!);
+              }
+            } else {
+              await supabaseAdmin
+                .from("expenses")
+                .update({
+                  category: assigned_category,
+                  tags: ["statement_import", "verified", "family", "family_support"],
+                })
+                .eq("user_id", userId!)
+                .in("canonical_transaction_id", debitIds);
+            }
+          } else {
+            // If user explicitly overrides a transaction away from Family & Child Care, strip family tags
+            const { data: existingExps } = await supabaseAdmin
+              .from("expenses")
+              .select("id, tags")
+              .eq("user_id", userId!)
+              .in("canonical_transaction_id", debitIds);
+
+            if (Array.isArray(existingExps) && existingExps.length > 0) {
+              for (const exp of existingExps as Array<{ id: string; tags?: string[] | null }>) {
+                const cleanedTags = Array.isArray(exp.tags)
+                  ? exp.tags.filter((t) => t !== "family" && t !== "family_support" && !t.startsWith("family_member:"))
+                  : [];
+                await supabaseAdmin
+                  .from("expenses")
+                  .update({
+                    category: assigned_category,
+                    tags: cleanedTags,
+                  })
+                  .eq("id", exp.id)
+                  .eq("user_id", userId!);
+              }
+            } else {
+              await supabaseAdmin
+                .from("expenses")
+                .update({ category: assigned_category })
+                .eq("user_id", userId!)
+                .in("canonical_transaction_id", debitIds);
+            }
+          }
+        }
+
+        if (creditIds.length > 0 && assigned_type !== "TRANSFER") {
+          await supabaseAdmin
+            .from("income")
+            .update({ category: assigned_category })
+            .eq("user_id", userId!)
+            .in("canonical_transaction_id", creditIds);
+        }
+      }
+    } catch {
+      // Non-blocking ledger propagation
     }
 
     await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER", "BUDGETS", "ANALYTICS"]);

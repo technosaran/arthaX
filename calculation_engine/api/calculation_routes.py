@@ -139,6 +139,8 @@ class StatementParseRequest(CalculationBaseRequest):
     content_base64: str = Field(..., max_length=14 * 1024 * 1024)
     passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
     account_id: Optional[str] = None
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 
 class GmailSyncRequest(CalculationBaseRequest):
@@ -147,10 +149,14 @@ class GmailSyncRequest(CalculationBaseRequest):
     after_date: Optional[str] = None
     max_messages: Optional[int] = 10
     custom_query: Optional[str] = None
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 
 class TransactionClassifyBatchRequest(CalculationBaseRequest):
     transactions: List[Dict[str, Any]] = Field(default_factory=list)
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +432,8 @@ def parse_bank_statement(
                 transaction_date=tx.transaction_date,
                 transaction_reference=tx.transaction_reference,
                 bank_name=parse_result.bank_name,
+                family_members=payload.family_members or None,
+                user_rules=payload.user_rules or None,
             )
         )
         tx_dict = tx.model_dump()
@@ -437,8 +445,14 @@ def parse_bank_statement(
         tx_dict["merchant_category"] = classification.merchant_category
         tx_dict["counterparty_name"] = classification.counterparty_name
         tx_dict["counterparty_identifier"] = classification.counterparty_identifier
+        tx_dict["counterparty_type"] = classification.counterparty_type
         tx_dict["channel"] = classification.channel
         tx_dict["is_refund"] = classification.is_refund
+        tx_dict["is_transfer"] = classification.is_transfer
+        tx_dict["matched_family_member_id"] = classification.matched_family_member_id
+        tx_dict["matched_family_member_name"] = classification.matched_family_member_name
+        if classification.tags:
+            tx_dict["tags"] = classification.tags
         classified_txs.append(tx_dict)
 
     res_dict = parse_result.model_dump()
@@ -489,6 +503,8 @@ def classify_batch_transactions(
                 original_narration=narration,
                 transaction_date=parsed_d,
                 transaction_reference=raw.get("transaction_reference") or raw.get("reference"),
+                family_members=payload.family_members or None,
+                user_rules=payload.user_rules or None,
             )
         )
         res_item = dict(raw)
@@ -500,8 +516,14 @@ def classify_batch_transactions(
         res_item["merchant_category"] = c_res.merchant_category
         res_item["counterparty_name"] = c_res.counterparty_name
         res_item["counterparty_identifier"] = c_res.counterparty_identifier
+        res_item["counterparty_type"] = c_res.counterparty_type
         res_item["channel"] = c_res.channel
         res_item["is_refund"] = c_res.is_refund
+        res_item["is_transfer"] = c_res.is_transfer
+        res_item["matched_family_member_id"] = c_res.matched_family_member_id
+        res_item["matched_family_member_name"] = c_res.matched_family_member_name
+        if c_res.tags:
+            res_item["tags"] = c_res.tags
         classified.append(res_item)
 
     # Match internal transfers across the batch
@@ -544,6 +566,8 @@ def sync_gmail_statements(
             after_date=payload.after_date,
             max_messages=payload.max_messages or 10,
             custom_query=payload.custom_query,
+            family_members=payload.family_members or None,
+            user_rules=payload.user_rules or None,
         )
         return res
     except ValueError as ve:

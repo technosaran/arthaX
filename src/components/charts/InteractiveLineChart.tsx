@@ -6,12 +6,9 @@ import {
   TrendingDown,
   Minus,
   Calendar,
-  Activity,
-  BarChart3,
   Award,
 } from "lucide-react";
 import {
-  buildMonotoneCubicPath,
   getNiceScale,
   abbreviateINR,
 } from "@/utils/chartMath";
@@ -35,7 +32,6 @@ export interface InteractiveLineChartProps {
   emptyMessage?: string;
   className?: string;
   type?: "expense" | "income" | "networth";
-  defaultView?: "area" | "bar";
 }
 
 export default function InteractiveLineChart({
@@ -53,10 +49,8 @@ export default function InteractiveLineChart({
   emptyMessage = "No historical trajectory data available for this period.",
   className = "",
   type = "income",
-  defaultView = "area",
 }: InteractiveLineChartProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const [viewMode, setViewMode] = useState<"area" | "bar">(defaultView);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   // SVG coordinate boundaries (600 x 210)
@@ -126,20 +120,6 @@ export default function InteractiveLineChart({
     if (!peakPoint) return -1;
     return points.findIndex((pt) => pt.value === peakPoint.value);
   }, [peakPoint, points]);
-
-  // Build Monotone Cubic Spline (prevents baseline undershoot)
-  const linePath = useMemo(() => {
-    if (points.length === 0) return "";
-    return buildMonotoneCubicPath(points, baselineY, paddingTop);
-  }, [points, baselineY, paddingTop]);
-
-  // Area fill path closing along bottom baseline
-  const areaPath = useMemo(() => {
-    if (points.length === 0 || !linePath) return "";
-    const firstX = points[0].x.toFixed(2);
-    const lastX = points[points.length - 1].x.toFixed(2);
-    return `${linePath} L ${lastX} ${baselineY.toFixed(2)} L ${firstX} ${baselineY.toFixed(2)} Z`;
-  }, [linePath, points, baselineY]);
 
   // Y-axis horizontal ticks
   const yTicks = useMemo(() => {
@@ -284,50 +264,6 @@ export default function InteractiveLineChart({
               <span>{abbreviateINR(averageVal)}/mo</span>
             </div>
           )}
-
-          {/* View Mode Switcher: Area Curve vs. Monthly Columns */}
-          <div
-            className="flex items-center p-0.5 rounded-lg border ml-1 shadow-xs"
-            style={{
-              borderColor: "var(--app-border-subtle)",
-              backgroundColor: "var(--app-card)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode("area")}
-              className={`p-1.5 rounded-md transition-all cursor-pointer ${
-                viewMode === "area"
-                  ? "text-white shadow-xs"
-                  : "opacity-45 hover:opacity-100 text-[var(--app-fg)]"
-              }`}
-              style={
-                viewMode === "area"
-                  ? { backgroundColor: color, color: "#ffffff" }
-                  : undefined
-              }
-              title="Trend Curve View"
-            >
-              <Activity size={12} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("bar")}
-              className={`p-1.5 rounded-md transition-all cursor-pointer ${
-                viewMode === "bar"
-                  ? "text-white shadow-xs"
-                  : "opacity-45 hover:opacity-100 text-[var(--app-fg)]"
-              }`}
-              style={
-                viewMode === "bar"
-                  ? { backgroundColor: color, color: "#ffffff" }
-                  : undefined
-              }
-              title="Monthly Columns View"
-            >
-              <BarChart3 size={12} />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -351,14 +287,6 @@ export default function InteractiveLineChart({
             onTouchEnd={() => setHoveredIdx(null)}
           >
             <defs>
-              {/* Rich 4-stop volumetric area gradient */}
-              <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity="0.38" />
-                <stop offset="35%" stopColor={color} stopOpacity="0.16" />
-                <stop offset="75%" stopColor={color} stopOpacity="0.04" />
-                <stop offset="100%" stopColor={color} stopOpacity="0.0" />
-              </linearGradient>
-
               {/* Bar gradient with vibrant top cap */}
               <linearGradient id={`barGradient-${gradientId}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={color} stopOpacity="0.95" />
@@ -378,11 +306,6 @@ export default function InteractiveLineChart({
                 <stop offset="50%" stopColor={color} stopOpacity="0.8" />
                 <stop offset="100%" stopColor={color} stopOpacity="0.15" />
               </linearGradient>
-
-              {/* Glowing neon drop-shadow filter */}
-              <filter id={`lineGlow-${gradientId}`} x="-20%" y="-20%" width="140%" height="140%">
-                <feDropShadow dx="0" dy="2" stdDeviation="5" floodColor={color} floodOpacity="0.5" />
-              </filter>
             </defs>
 
             {/* Horizontal Reference Grid Lines & Nice Ticks */}
@@ -437,90 +360,8 @@ export default function InteractiveLineChart({
               </g>
             )}
 
-            {/* VIEW MODE 1: AREA / CURVED TREND */}
-            {viewMode === "area" && (
-              <>
-                {/* Volumetric Area Fill Under Curve */}
-                {areaPath && <path d={areaPath} fill={`url(#${gradientId})`} />}
-
-                {/* Layer 1: Ambient Glow Stroke */}
-                {linePath && (
-                  <path
-                    d={linePath}
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity="0.25"
-                    filter={`url(#lineGlow-${gradientId})`}
-                  />
-                )}
-
-                {/* Layer 2: Precision Foreground Line Path */}
-                {linePath && (
-                  <path
-                    d={linePath}
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )}
-
-                {/* Pinned Peak Callout Halo (when unhovered) */}
-                {hoveredIdx === null && peakPointIndex >= 0 && points[peakPointIndex] && (
-                  <g className="transition-opacity duration-200">
-                    <circle
-                      cx={points[peakPointIndex].x}
-                      cy={points[peakPointIndex].y}
-                      r="7"
-                      fill={color}
-                      opacity="0.2"
-                      className="animate-ping"
-                    />
-                    <circle
-                      cx={points[peakPointIndex].x}
-                      cy={points[peakPointIndex].y}
-                      r="4.5"
-                      fill={color}
-                      stroke="var(--app-card)"
-                      strokeWidth="2"
-                    />
-                  </g>
-                )}
-
-                {/* Data Points on Curve */}
-                {points.map((pt, idx) => {
-                  const isHovered = hoveredIdx === idx;
-                  const isPeak = idx === peakPointIndex;
-                  const isZero = pt.value === 0;
-
-                  return (
-                    <g key={idx}>
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={isHovered ? 6 : isPeak ? 4.5 : isZero ? 2.5 : 3.5}
-                        fill={isHovered ? color : "var(--app-card)"}
-                        stroke={color}
-                        strokeWidth={isHovered ? 2.5 : isZero ? 1.5 : 2}
-                        opacity={isZero && !isHovered ? 0.6 : 1}
-                        className="transition-all duration-200"
-                        style={{
-                          filter: isHovered ? `drop-shadow(0 0 6px ${color})` : "none",
-                        }}
-                      />
-                    </g>
-                  );
-                })}
-              </>
-            )}
-
-            {/* VIEW MODE 2: MONTHLY COLUMNS / BARS */}
-            {viewMode === "bar" && (
-              <g>
+            {/* MONTHLY COLUMNS / BARS */}
+            <g>
                 {barColumns.map((col, idx) => {
                   const isHovered = hoveredIdx === idx;
                   const isPeak = idx === peakPointIndex;
@@ -587,7 +428,6 @@ export default function InteractiveLineChart({
                   );
                 })}
               </g>
-            )}
 
             {/* Static Month Labels along the X-Axis */}
             {points.map((pt, idx) => {
@@ -636,49 +476,6 @@ export default function InteractiveLineChart({
                   strokeWidth="1.5"
                   strokeDasharray="2 3"
                 />
-
-                {/* Horizontal reference projection in Area mode */}
-                {viewMode === "area" && (
-                  <line
-                    x1={paddingLeft}
-                    y1={activePoint.y}
-                    x2={activePoint.x}
-                    y2={activePoint.y}
-                    stroke={color}
-                    strokeWidth="1"
-                    strokeDasharray="2 2"
-                    opacity="0.35"
-                  />
-                )}
-
-                {/* Hover Target Beacon in Area Mode */}
-                {viewMode === "area" && (
-                  <>
-                    <circle
-                      cx={activePoint.x}
-                      cy={activePoint.y}
-                      r="12"
-                      fill={color}
-                      opacity="0.22"
-                      className="animate-pulse"
-                    />
-                    <circle
-                      cx={activePoint.x}
-                      cy={activePoint.y}
-                      r="6.5"
-                      fill={color}
-                      opacity="0.45"
-                    />
-                    <circle
-                      cx={activePoint.x}
-                      cy={activePoint.y}
-                      r="4"
-                      fill="#ffffff"
-                      stroke={color}
-                      strokeWidth="2.5"
-                    />
-                  </>
-                )}
               </g>
             )}
           </svg>

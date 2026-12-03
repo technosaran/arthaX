@@ -627,6 +627,8 @@ class GmailStatementIngestor:
         after_date: Optional[str] = None,
         max_messages: int = 10,
         custom_query: Optional[str] = None,
+        family_members: Optional[List[Dict[str, Any]]] = None,
+        user_rules: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
@@ -781,6 +783,8 @@ class GmailStatementIngestor:
                                 transaction_date=tx.transaction_date,
                                 transaction_reference=tx.transaction_reference,
                                 bank_name=parse_res.bank_name or detected_bank,
+                                family_members=family_members,
+                                user_rules=user_rules,
                             )
                         )
                         tx_dict = tx.model_dump()
@@ -795,9 +799,14 @@ class GmailStatementIngestor:
                         tx_dict["merchant_category"] = classification.merchant_category
                         tx_dict["counterparty_name"] = classification.counterparty_name
                         tx_dict["counterparty_identifier"] = classification.counterparty_identifier
+                        tx_dict["counterparty_type"] = classification.counterparty_type
                         tx_dict["channel"] = classification.channel
                         tx_dict["is_refund"] = classification.is_refund
                         tx_dict["is_transfer"] = classification.is_transfer
+                        tx_dict["matched_family_member_id"] = classification.matched_family_member_id
+                        tx_dict["matched_family_member_name"] = classification.matched_family_member_name
+                        if classification.tags:
+                            tx_dict["tags"] = classification.tags
                         enriched_txs.append(tx_dict)
                         tx_by_id[tx_uid] = tx_dict
                         all_transactions_for_matching.append(tx_dict)

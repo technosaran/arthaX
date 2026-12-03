@@ -24,6 +24,8 @@ import {
   Search,
   Calendar,
   Clock,
+  AlertTriangle,
+  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -31,11 +33,19 @@ import { useToast } from "@/context/ToastContext";
 import { getFromLocalCache, saveToLocalCache, invalidateCacheKeys, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import {
+  buildFamilyMemberTag,
+  doesExpenseMatchFamilyMember,
+  normalizePhone10,
+  parseUpiVpaList,
+} from "@/utils/familyMatcher";
 import BankLogo from "@/components/BankLogo";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   getCurrentMonthYear,
+  getLocalDateString,
   formatMonthDisplay,
   getEarliestDataMonth,
   computeNextMonth,
@@ -68,6 +78,8 @@ export interface FamilyMember {
   role: string;
   email?: string | null;
   phone?: string | null;
+  upi_vpa?: string | null;
+  aliases?: string[] | null;
   notes?: string | null;
   created_at?: string;
 }
@@ -105,6 +117,14 @@ const RELATIONSHIPS = [
   "Other Dependent",
 ];
 
+function doesExpenseMatchMember(
+  expense: FamilyExpenseItem,
+  member: FamilyMember,
+  allMembers: FamilyMember[]
+): boolean {
+  return doesExpenseMatchFamilyMember(expense, member, allMembers);
+}
+
 function getRelationshipBadgeVariant(rel: string): { variant: BadgeVariant; label: string } {
   const r = (rel || "").toLowerCase();
   if (r.includes("child") || r.includes("kid") || r.includes("son") || r.includes("daughter")) {
@@ -122,17 +142,7 @@ function getRelationshipBadgeVariant(rel: string): { variant: BadgeVariant; labe
   return { variant: "sky", label: rel || "Family" };
 }
 
-const AVATAR_COLORS = [
-  "#10B981", // Modern Vibrant Emerald
-  "#3B82F6", // Blue
-  "#0EA5E9", // Sky
-  "#EC4899", // Pink
-  "#F59E0B", // Amber
-  "#06B6D4", // Cyan
-  "#F43F5E", // Modern Rose
-  "#14B8A6", // Teal
-  "#E11D48", // Crimson
-];
+const AVATAR_COLORS = DISTINCT_CHART_PALETTE.slice(0, 10);
 
 export default function FamilySection() {
   const { user } = useAuth();
@@ -157,6 +167,7 @@ export default function FamilySection() {
   const [historyMemberFilter, setHistoryMemberFilter] = useState<string>("all");
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
+  const [reconcilingUpi, setReconcilingUpi] = useState(false);
   const inFlightRef = useRef<boolean>(false);
 
   // Add / Edit Member Modal
@@ -167,7 +178,7 @@ export default function FamilySection() {
   const [transferModalOpen, setTransferModalOpen] = useState(false);
   const [transferMember, setTransferMember] = useState<FamilyMember | null>(null);
   const [transferAmountInput, setTransferAmountInput] = useState("");
-  const [transferDate, setTransferDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [transferDate, setTransferDate] = useState(() => getLocalDateString());
   const [transferAccountId, setTransferAccountId] = useState("");
   const [transferNotes, setTransferNotes] = useState("");
 
@@ -193,7 +204,7 @@ export default function FamilySection() {
           .from("expenses")
           .select("id, amount, expense_date, title, notes, account_id, tags, created_at")
           .eq("user_id", user.id)
-          .or("category.eq.Family & Child Care,title.ilike.%Money sent to%")
+          .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
           .order("expense_date", { ascending: false }),
       ]);
 
@@ -324,12 +335,9 @@ export default function FamilySection() {
 
   const getMemberSpendingForMonth = useCallback(
     (member: FamilyMember) => {
-      const memberName = (member.name || "").trim().toLowerCase();
-      const matchingExpenses = familyExpenses.filter((e) => {
-        const t = (e.title || "").toLowerCase();
-        const n = (e.notes || "").toLowerCase();
-        return t.includes(memberName) || n.includes(memberName);
-      });
+      const matchingExpenses = familyExpenses.filter((e) =>
+        doesExpenseMatchMember(e, member, members)
+      );
 
       if (isAllTime) {
         const expSum = matchingExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
@@ -339,15 +347,9 @@ export default function FamilySection() {
       const monthExpenses = matchingExpenses.filter(
         (e) => e.expense_date && e.expense_date.startsWith(selectedMonthYear)
       );
-      const expSum = monthExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-
-      if (isCurrentMonth) {
-        return Math.max(expSum, Number(member.current_spending) || 0);
-      }
-
-      return expSum;
+      return monthExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     },
-    [familyExpenses, isAllTime, selectedMonthYear, isCurrentMonth]
+    [familyExpenses, members, isAllTime, selectedMonthYear]
   );
 
   const displayedFamilyExpenses = useMemo(() => {
@@ -359,12 +361,17 @@ export default function FamilySection() {
     let list = displayedFamilyExpenses;
 
     if (historyMemberFilter !== "all") {
-      const q = historyMemberFilter.toLowerCase();
-      list = list.filter((item) => {
-        const t = (item.title || "").toLowerCase();
-        const n = (item.notes || "").toLowerCase();
-        return t.includes(q) || n.includes(q);
-      });
+      const matchedMember =
+        members.find((m) => m.id === historyMemberFilter) ||
+        members.find((m) => (m.name || "").toLowerCase() === historyMemberFilter.toLowerCase());
+      if (matchedMember) {
+        list = list.filter((item) => doesExpenseMatchMember(item, matchedMember, members));
+      } else {
+        const q = historyMemberFilter.toLowerCase();
+        list = list.filter(
+          (item) => (item.title || "").toLowerCase().includes(q) || (item.notes || "").toLowerCase().includes(q)
+        );
+      }
     }
 
     if (historySearch.trim()) {
@@ -383,7 +390,7 @@ export default function FamilySection() {
       const dateB = b.expense_date ? new Date(b.expense_date).getTime() : 0;
       return dateB - dateA;
     });
-  }, [displayedFamilyExpenses, historyMemberFilter, historySearch, accounts]);
+  }, [displayedFamilyExpenses, historyMemberFilter, historySearch, accounts, members]);
 
   const historyStats = useMemo(() => {
     const totalSent = filteredFamilyHistory.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
@@ -484,8 +491,8 @@ export default function FamilySection() {
 
     const isSpending = chartMode === "spending";
 
-    return members
-      .map((m) => {
+    const raw = members
+      .map((m, idx) => {
         const val = isSpending
           ? getMemberSpendingForMonth(m)
           : (Number(m.monthly_allowance) || 0);
@@ -493,12 +500,14 @@ export default function FamilySection() {
         return {
           label: m.name,
           value: val,
-          color: m.avatar_color || "#10B981",
+          color: m.avatar_color || AVATAR_COLORS[idx % AVATAR_COLORS.length],
           subtitle: `${m.relationship} • ${formatINR(val)}`,
         };
       })
       .filter((s) => s.value > 0)
       .sort((a, b) => b.value - a.value);
+
+    return ensureDistinctSegmentColors(raw);
   }, [members, chartMode, getMemberSpendingForMonth]);
 
   const donutTotal = useMemo(() => {
@@ -528,14 +537,63 @@ export default function FamilySection() {
       });
     }
 
-    const currentKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-    const currentMonthObj = months.find((m) => m.key === currentKey);
-    if (currentMonthObj && currentMonthObj.value < totalCurrentSpending && isCurrentMonth) {
-      currentMonthObj.value = totalCurrentSpending;
-    }
-
     return months;
-  }, [familyExpenses, totalCurrentSpending, isCurrentMonth]);
+  }, [familyExpenses]);
+
+  const duplicateNameIds = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const m of members) {
+      const key = (m.name || "").trim().toLowerCase();
+      if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const ids = new Set<string>();
+    for (const m of members) {
+      const key = (m.name || "").trim().toLowerCase();
+      const hasDistinctId = parseUpiVpaList(m.upi_vpa).length > 0 || Boolean(normalizePhone10(m.phone));
+      if (key && (counts.get(key) || 0) > 1 && !hasDistinctId) {
+        ids.add(m.id);
+      }
+    }
+    return ids;
+  }, [members]);
+
+  const handleReconcileFamilyUpi = useCallback(async (silent = false) => {
+    if (!user || reconcilingUpi) return;
+    setReconcilingUpi(true);
+    try {
+      const res = await fetch("/api/v1/family/reconcile", { method: "POST" });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        const updated = Number(data?.data?.updatedExpenses || 0);
+        if (updated > 0) {
+          await invalidateAllFinancialCache(user.id);
+          await invalidateCacheKeys([membersKey]);
+          await fetchAllData();
+          if (!silent) {
+            showToast(
+              "UPI Transfers Synced",
+              `Matched and linked ${updated} imported family transfer${updated === 1 ? "" : "s"}.`,
+              "success"
+            );
+          }
+        } else if (!silent) {
+          showToast(
+            "All Caught Up",
+            "No new imported UPI transfers matched your configured family UPI IDs or phone numbers.",
+            "info"
+          );
+        }
+      } else if (!silent) {
+        showToast("Sync Failed", data?.error || "Could not scan imported UPI transfers.", "error");
+      }
+    } catch {
+      if (!silent) {
+        showToast("Sync Failed", "Could not scan imported UPI transfers.", "error");
+      }
+    } finally {
+      setReconcilingUpi(false);
+    }
+  }, [user, reconcilingUpi, membersKey, fetchAllData, showToast]);
 
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -549,6 +607,49 @@ export default function FamilySection() {
     const monthly_allowance = parseFloat(formData.get("monthly_allowance")?.toString() || "0") || 0;
     const avatar_color = formData.get("avatar_color")?.toString() || "#10B981";
     const phone = formData.get("phone")?.toString().trim() || null;
+    const rawUpiInput = formData.get("upi_vpa")?.toString().trim() || "";
+    const parsedVpas = parseUpiVpaList(rawUpiInput);
+    const upi_vpa = parsedVpas.length > 0 ? parsedVpas.join(", ") : null;
+
+    if (rawUpiInput && parsedVpas.length === 0) {
+      showToast(
+        "Invalid UPI ID",
+        "Enter valid UPI ID(s) like name@okaxis (comma-separated if multiple).",
+        "warning"
+      );
+      setSubmitting(false);
+      return;
+    }
+
+    // Prevent assigning the exact same UPI VPA to two different family members
+    if (parsedVpas.length > 0) {
+      const conflictMember = members.find(
+        (m) =>
+          m.id !== editingMember?.id &&
+          parseUpiVpaList(m.upi_vpa).some((v) => parsedVpas.includes(v))
+      );
+      if (conflictMember) {
+        showToast(
+          "Duplicate UPI ID",
+          `That UPI ID is already assigned to ${conflictMember.name} (${conflictMember.relationship}).`,
+          "warning"
+        );
+        setSubmitting(false);
+        return;
+      }
+    }
+
+    const rawAliases = formData.get("aliases")?.toString().trim() || "";
+    const aliases = rawAliases
+      ? Array.from(
+          new Set(
+            rawAliases
+              .split(",")
+              .map((a) => a.trim())
+              .filter(Boolean)
+          )
+        )
+      : [];
     const email = formData.get("email")?.toString().trim() || null;
     const notes = formData.get("notes")?.toString().trim() || null;
 
@@ -558,28 +659,42 @@ export default function FamilySection() {
       return;
     }
 
+    const sameNameExists = members.some(
+      (m) => m.id !== editingMember?.id && m.name.trim().toLowerCase() === name.toLowerCase()
+    );
+    const hasUniqueIdentifier = parsedVpas.length > 0 || Boolean(normalizePhone10(phone));
+
     try {
       const supabase = createClient();
 
       if (editingMember) {
-        const { error } = await supabase
+        const basePayload = {
+          name,
+          relationship,
+          monthly_allowance,
+          avatar_color,
+          phone,
+          email,
+          notes,
+        };
+        let { error } = await supabase
           .from("family_members")
-          .update({
-            name,
-            relationship,
-            monthly_allowance,
-            avatar_color,
-            phone,
-            email,
-            notes,
-          })
+          .update({ ...basePayload, upi_vpa, aliases })
           .eq("id", editingMember.id)
           .eq("user_id", user.id);
+
+        if (error && (error.code === "42703" || error.code === "PGRST204" || /upi_vpa|aliases/i.test(error.message || ""))) {
+          ({ error } = await supabase
+            .from("family_members")
+            .update(basePayload)
+            .eq("id", editingMember.id)
+            .eq("user_id", user.id));
+        }
 
         if (error) throw error;
         showToast("Member Updated", `${name} (${relationship}) has been updated successfully.`, "success");
       } else {
-        const { error } = await supabase.from("family_members").insert({
+        const baseInsert = {
           user_id: user.id,
           name,
           relationship,
@@ -590,15 +705,35 @@ export default function FamilySection() {
           phone,
           email,
           notes,
+        };
+        let { error } = await supabase.from("family_members").insert({
+          ...baseInsert,
+          upi_vpa,
+          aliases,
         });
+
+        if (error && (error.code === "42703" || error.code === "PGRST204" || /upi_vpa|aliases/i.test(error.message || ""))) {
+          ({ error } = await supabase.from("family_members").insert(baseInsert));
+        }
 
         if (error) throw error;
         showToast("Family Member Added", `${name} (${relationship}) has been enrolled in family tracking.`, "success");
       }
 
+      const wasEditing = Boolean(editingMember);
       setMemberModalOpen(false);
       setEditingMember(null);
       await fetchAllData();
+
+      if (sameNameExists && !hasUniqueIdentifier) {
+        showToast(
+          "Same Name Detected",
+          `Multiple members share the name "${name}". Add a unique UPI ID or phone number so UPI transfers go to the right person.`,
+          "info"
+        );
+      } else if (hasUniqueIdentifier || wasEditing) {
+        void handleReconcileFamilyUpi(true);
+      }
     } catch (err) {
       console.error(err);
       showToast("Save Failed", "Could not save family member details. Please try again.", "error");
@@ -638,9 +773,20 @@ export default function FamilySection() {
 
     try {
       const supabase = createClient();
-      const newSpending = Number((Number(transferMember.current_spending || 0) + val).toFixed(2));
+      const effectiveDate = transferDate || getLocalDateString();
+      const currentMonthExpSum = familyExpenses
+        .filter(
+          (e) =>
+            e.expense_date &&
+            e.expense_date.startsWith(currentMonthYear) &&
+            doesExpenseMatchMember(e, transferMember, members)
+        )
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+      const newSpending = effectiveDate.startsWith(currentMonthYear)
+        ? Number((currentMonthExpSum + val).toFixed(2))
+        : Number(currentMonthExpSum.toFixed(2));
 
-      // 1. Update family member's current spending counter
+      // 1. Update family member's current spending counter for the active month
       const { error: memberError } = await supabase
         .from("family_members")
         .update({ current_spending: newSpending })
@@ -649,16 +795,16 @@ export default function FamilySection() {
 
       if (memberError) throw memberError;
 
-      // 2. Atomically record as a family support transfer
+      // 2. Atomically record as a family support transfer with deterministic member UUID tag
       const { error: expError } = await supabase.rpc("fn_record_expense_atomic", {
         p_user_id: user.id,
         p_title: `Money sent to ${transferMember.name}`,
         p_amount: val,
         p_category: "Family & Child Care",
         p_account_id: transferAccountId || null,
-        p_expense_date: transferDate || new Date().toISOString().split("T")[0],
+        p_expense_date: effectiveDate,
         p_notes: transferNotes || `Family support transfer to ${transferMember.name} (${transferMember.relationship})`,
-        p_tags: ["family", "transfer"],
+        p_tags: ["family", "transfer", buildFamilyMemberTag(transferMember.id)],
       });
 
       if (expError) throw expError;
@@ -710,7 +856,8 @@ export default function FamilySection() {
   };
 
   // Delete / Reverse Transfer Record from History
-  const handleDeleteTransfer = async (expenseId: string, itemTitle?: string | null, itemAmount?: number) => {
+  const handleDeleteTransfer = async (item: FamilyExpenseItem) => {
+    const itemAmount = item.amount;
     if (!confirm(`Are you sure you want to reverse this transfer record${itemAmount ? ` of ${formatINR(itemAmount)}` : ""}? The debited amount will be refunded to your account balance.`)) return;
     if (!user) return;
     setSubmitting(true);
@@ -718,14 +865,13 @@ export default function FamilySection() {
     try {
       const supabase = createClient();
       const { error } = await supabase.rpc("fn_delete_expense_atomic", {
-        p_expense_id: expenseId,
+        p_expense_id: item.id,
         p_user_id: user.id,
       });
       if (error) throw error;
 
-      if (itemTitle && itemAmount) {
-        const titleLower = itemTitle.toLowerCase();
-        const matchedMember = members.find((m) => titleLower.includes(m.name.toLowerCase()));
+      if (itemAmount) {
+        const matchedMember = members.find((m) => doesExpenseMatchMember(item, m, members));
         if (matchedMember) {
           const updatedSpending = Math.max(0, Number(matchedMember.current_spending || 0) - itemAmount);
           await supabase
@@ -836,6 +982,19 @@ export default function FamilySection() {
             >
               All Time
             </Button>
+
+            {members.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={reconcilingUpi}
+                icon={reconcilingUpi ? undefined : <RefreshCw size={13} />}
+                onClick={() => handleReconcileFamilyUpi(false)}
+                title="Scan imported statements & UPI transfers by configured UPI ID and phone"
+              >
+                Sync UPI
+              </Button>
+            )}
 
             <Button
               variant="primary"
@@ -1056,8 +1215,8 @@ export default function FamilySection() {
                   >
                     <option value="all">All Members ({members.length})</option>
                     {members.map((m) => (
-                      <option key={m.id} value={m.name}>
-                        {m.name}
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.relationship})
                       </option>
                     ))}
                   </select>
@@ -1154,10 +1313,19 @@ export default function FamilySection() {
                               >
                                 {displayName}
                               </h3>
-                              <div className="flex items-center gap-2 mt-1">
+                              <div className="flex items-center gap-2 mt-1 flex-wrap">
                                 <Badge variant={relBadge.variant} dot size="xs">
                                   {relBadge.label}
                                 </Badge>
+                                {duplicateNameIds.has(member.id) && (
+                                  <span
+                                    title="Multiple family members share this name. Add a unique UPI ID or phone number for accurate auto-tracking."
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-amber-500/15 text-amber-400 border border-amber-500/25"
+                                  >
+                                    <AlertTriangle size={9} />
+                                    Add UPI ID
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -1276,9 +1444,23 @@ export default function FamilySection() {
                           </div>
                         )}
 
-                        {/* Contact Chips */}
-                        {(member.phone || member.email) && (
+                        {/* Contact & UPI Chips */}
+                        {(member.phone || member.email || member.upi_vpa) && (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {parseUpiVpaList(member.upi_vpa).map((vpa) => (
+                              <span
+                                key={vpa}
+                                title="Linked UPI ID for automatic family transfer detection"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-mono opacity-85"
+                                style={{
+                                  borderColor: "rgba(16, 185, 129, 0.28)",
+                                  backgroundColor: "rgba(16, 185, 129, 0.08)",
+                                }}
+                              >
+                                <span className="text-emerald-400 font-bold">UPI</span>
+                                <span className="truncate max-w-[160px]">{vpa}</span>
+                              </span>
+                            ))}
                             {member.phone && (
                               <a
                                 href={`tel:${member.phone.replace(/[^\d+]/g, "")}`}
@@ -1322,7 +1504,7 @@ export default function FamilySection() {
                           onClick={() => {
                             setTransferMember(member);
                             setTransferAmountInput("");
-                            setTransferDate(new Date().toISOString().split("T")[0]);
+                            setTransferDate(getLocalDateString());
                             setTransferNotes("");
                             setTransferAccountId(accounts[0]?.id || "");
                             setTransferModalOpen(true);
@@ -1481,7 +1663,7 @@ export default function FamilySection() {
                                   onClick={() => {
                                     setTransferMember(member);
                                     setTransferAmountInput("");
-                                    setTransferDate(new Date().toISOString().split("T")[0]);
+                                    setTransferDate(getLocalDateString());
                                     setTransferNotes("");
                                     setTransferAccountId(accounts[0]?.id || "");
                                     setTransferModalOpen(true);
@@ -1579,7 +1761,7 @@ export default function FamilySection() {
                       onClick={() => {
                         setTransferMember(members[0]);
                         setTransferAmountInput("");
-                        setTransferDate(new Date().toISOString().split("T")[0]);
+                        setTransferDate(getLocalDateString());
                         setTransferNotes("");
                         setTransferAccountId(accounts[0]?.id || "");
                         setTransferModalOpen(true);
@@ -1621,12 +1803,7 @@ export default function FamilySection() {
                     </thead>
                     <tbody className="divide-y" style={{ borderColor: "var(--app-border-subtle)" }}>
                       {filteredFamilyHistory.map((item) => {
-                        const matchedMember = members.find((m) => {
-                          const t = (item.title || "").toLowerCase();
-                          const n = (item.notes || "").toLowerCase();
-                          const mName = m.name.toLowerCase();
-                          return t.includes(mName) || n.includes(mName);
-                        });
+                        const matchedMember = members.find((m) => doesExpenseMatchMember(item, m, members));
 
                         const cleanName = (matchedMember?.name || item.title || "Family Member")
                           .replace(/^Money sent to\s*/i, "")
@@ -1734,7 +1911,7 @@ export default function FamilySection() {
                                 title="Reverse transfer record"
                                 className="text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 hover:bg-rose-500/10"
                                 icon={<Trash2 size={12} />}
-                                onClick={() => handleDeleteTransfer(item.id, item.title, item.amount)}
+                                onClick={() => handleDeleteTransfer(item)}
                               />
                             </td>
                           </tr>
@@ -1793,6 +1970,24 @@ export default function FamilySection() {
               placeholder="+91 98765 43210"
               defaultValue={editingMember?.phone || ""}
               leftIcon={<Phone size={12} />}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="UPI ID(s) for Auto-Detection"
+              type="text"
+              name="upi_vpa"
+              placeholder="e.g. mom@okaxis, 9876543210@ybl"
+              defaultValue={editingMember?.upi_vpa || ""}
+            />
+
+            <Input
+              label="Bank Name Aliases (comma-separated)"
+              type="text"
+              name="aliases"
+              placeholder="e.g. Sunita Devi, Amma"
+              defaultValue={Array.isArray(editingMember?.aliases) ? editingMember.aliases.join(", ") : ""}
             />
           </div>
 

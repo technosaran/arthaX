@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useId } from "react";
 import { PieChart as PieChartIcon } from "lucide-react";
+import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 
 export interface DonutSegment {
   label: string;
@@ -103,9 +104,10 @@ export default function InteractiveDonutChart({
   const innerRadius = radius - strokeWidth / 2;
   const outerRadius = radius + strokeWidth / 2;
 
-  // Filter valid positive segments and compute true mathematical percentages
+  // Filter valid positive segments, ensure every slice has a distinct non-similar color,
+  // and compute true mathematical percentages
   const validSegments = useMemo(() => {
-    const raw = segments.filter((s) => s.value > 0);
+    const raw = ensureDistinctSegmentColors(segments.filter((s) => s.value > 0));
     const sum = totalValue > 0 ? totalValue : raw.reduce((acc, curr) => acc + curr.value, 0);
 
     return raw.map((s) => {

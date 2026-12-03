@@ -39,8 +39,11 @@ describe("Budget Utilities & Financial Controls Suite", () => {
 
       const customMeta = getCategoryMetadata("Custom Freelance Tech");
       expect(customMeta.name).toBe("Custom Freelance Tech");
-      expect(customMeta.color).toBe("#71717A");
+      expect(customMeta.color).toMatch(/^#[0-9A-F]{6}$/i);
       expect(customMeta.defaultAmount).toBe(3000);
+
+      const anotherCustomMeta = getCategoryMetadata("Side Project Cloud");
+      expect(anotherCustomMeta.color).not.toBe(customMeta.color);
     });
   });
 
@@ -334,6 +337,31 @@ describe("Budget Utilities & Financial Controls Suite", () => {
       }
       expect(outflowMap.get("Food & Dining")).toBe(4500);
       expect(outflowMap.get("Shopping & Lifestyle")).toBe(3200);
+    });
+
+    it("maps Python parser categories cleanly to master BUDGET_CATEGORIES", () => {
+      const budgets: BudgetItem[] = [
+        { id: "b1", category: "Groceries & Essentials", amount: 10000, period: "monthly", month_year: "2026-11", alert_threshold: 80 },
+        { id: "b2", category: "Utilities & Bills", amount: 5000, period: "monthly", month_year: "2026-11", alert_threshold: 80 },
+        { id: "b3", category: "Transport & Fuel", amount: 4000, period: "monthly", month_year: "2026-11", alert_threshold: 80 },
+        { id: "b4", category: "Debt & Loan EMI", amount: 20000, period: "monthly", month_year: "2026-11", alert_threshold: 80 },
+      ];
+      const parserExpenses: ExpenseItem[] = [
+        { id: "e1", title: "Blinkit", category: "Groceries", amount: 2500, expense_date: "2026-11-05" },
+        { id: "e2", title: "Airtel", category: "Utilities", amount: 1200, expense_date: "2026-11-06" },
+        { id: "e3", title: "Uber", category: "Transportation", amount: 800, expense_date: "2026-11-07" },
+        { id: "e4", title: "Home Loan", category: "Loans & EMIs", amount: 15000, expense_date: "2026-11-08" },
+      ];
+
+      const unbudgeted = analyzeUnbudgetedSpending(parserExpenses, budgets);
+      expect(unbudgeted.totalUnbudgeted).toBe(0);
+      expect(unbudgeted.unbudgetedCategories).toHaveLength(0);
+
+      const cards = buildCategoryCards(budgets, parserExpenses);
+      expect(cards.find((c) => c.category === "Groceries & Essentials")?.spentAmount).toBe(2500);
+      expect(cards.find((c) => c.category === "Utilities & Bills")?.spentAmount).toBe(1200);
+      expect(cards.find((c) => c.category === "Transport & Fuel")?.spentAmount).toBe(800);
+      expect(cards.find((c) => c.category === "Debt & Loan EMI")?.spentAmount).toBe(15000);
     });
   });
 });

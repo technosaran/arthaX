@@ -19,6 +19,42 @@ from ..core.base_calculator import BaseCalculator
 from ..core.validators import parse_iso_date, today_ist
 
 
+CATEGORY_ALIASES: Dict[str, str] = {
+    "travel": "Travel & Vacations",
+    "investments": "Investments & Wealth",
+    "personal & education": "Education & Learning",
+    "education": "Education & Learning",
+    "groceries": "Groceries & Essentials",
+    "utilities": "Utilities & Bills",
+    "transportation": "Transport & Fuel",
+    "fuel": "Transport & Fuel",
+    "shopping": "Shopping & Lifestyle",
+    "electronics": "Electronics & Gadgets",
+    "healthcare & fitness": "Health & Medical",
+    "entertainment": "Entertainment & OTT",
+    "software & services": "Subscriptions & SaaS",
+    "subscriptions & software": "Subscriptions & SaaS",
+    "loans & emis": "Debt & Loan EMI",
+    "insurance": "Insurance & Protection",
+    "rent & housing": "Housing & Rent",
+    "home & personal care": "Home & Maintenance",
+    "home & real estate": "Home & Maintenance",
+    "sports & fitness": "Fitness & Sports",
+    "taxes": "Taxes & Professional Fees",
+    "other expense": "Other & Contingency",
+    "unknown": "Other & Contingency",
+    "other": "Other & Contingency",
+}
+
+
+def normalize_budget_category(raw_category: Optional[str]) -> str:
+    """Normalizes short parser categories and legacy aliases to master budget categories."""
+    cleaned = str(raw_category or "Other").strip()
+    if not cleaned:
+        return "Other & Contingency"
+    return CATEGORY_ALIASES.get(cleaned.lower(), cleaned)
+
+
 class BudgetEngine(BaseCalculator):
     CALCULATION_TYPE = "BUDGET"
 
@@ -54,7 +90,8 @@ class BudgetEngine(BaseCalculator):
             if target_month and not d_str.startswith(target_month):
                 continue
 
-            cat = str(exp.get("category") or "Other").strip()
+            cat_raw = str(exp.get("category") or "Other").strip()
+            cat = normalize_budget_category(cat_raw)
             cat_key = cat.lower()
             if cat_key not in category_display:
                 category_display[cat_key] = cat
@@ -90,7 +127,8 @@ class BudgetEngine(BaseCalculator):
             if target_month and b_month and b_month != target_month:
                 continue
 
-            cat = str(b.get("category") or "Other").strip()
+            cat_display = str(b.get("category") or "Other").strip()
+            cat = normalize_budget_category(cat_display)
             cat_key = cat.lower()
             processed_categories.add(cat_key)
 
@@ -116,7 +154,7 @@ class BudgetEngine(BaseCalculator):
                 on_track_categories_count += 1
 
             category_cards.append({
-                "category": cat,
+                "category": cat_display,
                 "budget_amount": str(quantize_currency(budget_amt)),
                 "spent_amount": str(quantize_currency(spent_amt)),
                 "remaining_amount": str(quantize_currency(remaining)),

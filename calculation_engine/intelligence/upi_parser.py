@@ -82,8 +82,22 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
     clean_narr = " ".join(str(narration).strip().split())
     upper = clean_narr.upper()
 
-    vpa_match = re.search(r"([a-zA-Z0-9._]{2,64}@[a-zA-Z0-9.]{2,24})", clean_narr)
-    is_upi = "UPI" in upper or bool(vpa_match)
+    # Prefer full VPA inside slash-delimited tokens (allows hyphens in handle, e.g. rahul-1@okaxis)
+    vpa: Optional[str] = None
+    if "/" in clean_narr:
+        for seg in clean_narr.split("/"):
+            seg_clean = seg.strip()
+            seg_vpa = re.search(r"([a-zA-Z0-9._+-]{2,64}@[a-zA-Z0-9.-]{2,32})", seg_clean)
+            if seg_vpa:
+                vpa = seg_vpa.group(1).lower()
+                break
+
+    if not vpa:
+        vpa_match = re.search(r"([a-zA-Z0-9._+]{2,64}@[a-zA-Z0-9.]{2,32})", clean_narr)
+        if vpa_match:
+            vpa = vpa_match.group(1).lower()
+
+    is_upi = "UPI" in upper or bool(vpa)
     if not is_upi:
         return None
 
@@ -93,8 +107,6 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
     rrn_match = re.search(r"\b(\d{12})\b", clean_narr) or re.search(r"(?:UPI|RRN|UTR)[/:-](\d{9,16})\b", upper)
     if rrn_match:
         rrn = rrn_match.group(1)
-
-    vpa: Optional[str] = vpa_match.group(1).lower() if vpa_match else None
 
     counterparty_name: Optional[str] = None
     note: Optional[str] = None

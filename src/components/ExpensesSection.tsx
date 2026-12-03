@@ -27,6 +27,8 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import { BUDGET_CATEGORY_COLORS } from "@/utils/budgetUtils";
+import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   getCurrentMonthYear,
@@ -107,42 +109,12 @@ const EXPENSE_CATEGORIES = [
 ];
 
 const CATEGORY_COLORS: Record<string, string> = {
-  "Housing & Rent": "#F43F5E",
-  "Groceries & Essentials": "#10B981",
-  "Food & Dining": "#F59E0B",
-  "Utilities & Bills": "#3B82F6",
-  "Transport & Fuel": "#8B5CF6",
-  "Vehicle & Servicing": "#A78BFA",
-  "Shopping & Lifestyle": "#EC4899",
-  "Electronics & Gadgets": "#38BDF8",
-  "Health & Medical": "#06B6D4",
-  "Fitness & Sports": "#10B981",
-  "Entertainment & OTT": "#A855F7",
-  "Travel & Vacations": "#6366F1",
-  "Subscriptions & SaaS": "#14B8A6",
-  "Debt & Loan EMI": "#E11D48",
-  "Insurance & Protection": "#0284C7",
-  "Education & Learning": "#D97706",
-  "Personal Care & Grooming": "#F472B6",
-  "Beauty & Skincare": "#FB7185",
-  "Family & Child Care": "#FB923C",
-  "Gifts & Celebrations": "#FACC15",
-  "Investments & Wealth": "#059669",
-  "Taxes & Professional Fees": "#64748B",
-  "Home & Maintenance": "#78716C",
-  "Pet Care & Vet": "#E879F9",
-  "Emergency Reserve": "#22C55E",
-  "Charity & Community": "#F43F5E",
-  "Books & Courses": "#F59E0B",
-  "Hobbies & Creative": "#8B5CF6",
-  "Office & Coworking": "#64748B",
-  "Alcohol & Nightlife": "#F43F5E",
-  "Other & Contingency": "#71717A",
-  // Legacy
-  Travel: "#6366F1",
-  Investments: "#059669",
-  "Personal & Education": "#D97706",
-  Other: "#71717A",
+  ...BUDGET_CATEGORY_COLORS,
+  // Legacy aliases
+  Travel: BUDGET_CATEGORY_COLORS["Travel & Vacations"] || "#6366F1",
+  Investments: BUDGET_CATEGORY_COLORS["Investments & Wealth"] || "#22C55E",
+  "Personal & Education": BUDGET_CATEGORY_COLORS["Education & Learning"] || "#F97316",
+  Other: BUDGET_CATEGORY_COLORS["Other & Contingency"] || "#94A3B8",
 };
 
 export default function ExpensesSection() {
@@ -650,6 +622,15 @@ export default function ExpensesSection() {
     return totalExpenses / elapsedDays;
   }, [displayedExpenses, totalExpenses, isAllTime, selectedMonthYear, isCurrentMonth]);
 
+  const resolvedCategoryColors = useMemo(() => {
+    const customCats = expenses.map((e) => e.category).filter((c) => Boolean(c) && !CATEGORY_COLORS[c]);
+    if (customCats.length === 0) return CATEGORY_COLORS;
+    return {
+      ...CATEGORY_COLORS,
+      ...buildDistinctColorMap([...EXPENSE_CATEGORIES, ...customCats], CATEGORY_COLORS, 18),
+    };
+  }, [expenses]);
+
   // Donut/Pie Chart Segments
   const donutSegments: DonutSegment[] = useMemo(() => {
     return Object.entries(categoryTotals)
@@ -657,9 +638,9 @@ export default function ExpensesSection() {
       .map(([cat, val]) => ({
         label: cat,
         value: val,
-        color: CATEGORY_COLORS[cat] || "#71717A",
+        color: getCategoryColor(cat, resolvedCategoryColors),
       }));
-  }, [categoryTotals]);
+  }, [categoryTotals, resolvedCategoryColors]);
 
   // Line Chart: 6-Month Expense Timeline Trend
   const lineChartData: LinePoint[] = useMemo(() => {
@@ -918,7 +899,7 @@ export default function ExpensesSection() {
             value={categoryFilter}
             onChange={setCategoryFilter}
             categories={EXPENSE_CATEGORIES}
-            categoryColors={CATEGORY_COLORS}
+            categoryColors={resolvedCategoryColors}
             allLabel="All Categories"
             align="right"
           />
@@ -966,7 +947,7 @@ export default function ExpensesSection() {
           {/* Transaction Rows */}
           <div className="divide-y divide-[var(--app-border-subtle)]">
             {displayedExpenses.map((item) => {
-              const catColor = CATEGORY_COLORS[item.category] || "#71717A";
+              const catColor = getCategoryColor(item.category, resolvedCategoryColors);
               const account = accounts.find((a) => a.id === item.account_id);
               const dateInfo = getDateDetails(item.expense_date);
 

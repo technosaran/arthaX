@@ -194,12 +194,12 @@ export const InvestmentsScreen = () => {
                 iconColor = colors.gold;
               } else if (asset.assetClass === 'CRYPTO') {
                 Icon = Bitcoin;
-                iconBg = 'rgba(247, 147, 26, 0.15)';
-                iconColor = '#f7931a';
+                iconBg = 'rgba(236, 72, 153, 0.15)';
+                iconColor = colors.crypto;
               } else if (asset.assetClass === 'BONDS') {
                 Icon = ShieldCheck;
                 iconBg = 'rgba(6, 182, 212, 0.15)';
-                iconColor = '#06b6d4';
+                iconColor = colors.bonds;
               }
 
               return (

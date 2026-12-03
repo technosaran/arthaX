@@ -697,6 +697,7 @@ export type Database = {
       }
       family_members: {
         Row: {
+          aliases: string[]
           avatar_color: string
           created_at: string
           current_spending: number
@@ -710,9 +711,11 @@ export type Database = {
           role: string
           telegram_chat_id: string | null
           telegram_username: string | null
+          upi_vpa: string | null
           user_id: string
         }
         Insert: {
+          aliases?: string[]
           avatar_color?: string
           created_at?: string
           current_spending?: number
@@ -726,9 +729,11 @@ export type Database = {
           role?: string
           telegram_chat_id?: string | null
           telegram_username?: string | null
+          upi_vpa?: string | null
           user_id?: string
         }
         Update: {
+          aliases?: string[]
           avatar_color?: string
           created_at?: string
           current_spending?: number
@@ -742,6 +747,7 @@ export type Database = {
           role?: string
           telegram_chat_id?: string | null
           telegram_username?: string | null
+          upi_vpa?: string | null
           user_id?: string
         }
         Relationships: []

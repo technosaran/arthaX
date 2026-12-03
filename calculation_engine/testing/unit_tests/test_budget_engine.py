@@ -55,3 +55,22 @@ def test_budget_utilization_and_overspending(engine):
 
     # Rollover surplus: Fuel has 2000 remaining; Food has 1500 remaining -> 3500.00
     assert res["rollover_surplus_available"] == "3500.00"
+
+
+def test_budget_engine_matches_parser_categories_to_master_budget_categories(engine):
+    budgets = [
+        {"category": "Groceries & Essentials", "amount": "8000.00", "alert_threshold": 80},
+        {"category": "Utilities & Bills", "amount": "3000.00", "alert_threshold": 80},
+        {"category": "Transport & Fuel", "amount": "4000.00", "alert_threshold": 80},
+    ]
+    expenses = [
+        {"category": "Groceries", "amount": "2500.00", "expense_date": "2026-11-03"},
+        {"category": "Utilities", "amount": "1500.00", "expense_date": "2026-11-06"},
+        {"category": "Transportation", "amount": "1000.00", "expense_date": "2026-11-09"},
+    ]
+
+    res = engine.calculate({"budgets": budgets, "expenses": expenses, "target_month": "2026-11"})
+    assert res["total_budgeted"] == "15000.00"
+    assert res["total_spent_budgeted"] == "5000.00"
+    assert res["unbudgeted_spent"] == "0.00"
+    assert len(res["unbudgeted_categories"]) == 0

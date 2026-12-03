@@ -29,6 +29,7 @@ import {
   Wine,
   CircleDollarSign,
 } from "lucide-react";
+import { ensureDistinctColors, getCategoryColor } from "@/utils/chartColors";
 
 export interface BudgetItem {
   id: string;
@@ -87,45 +88,81 @@ export type BudgetFilterMode = "ALL" | "ACTIVE" | "OVER" | "WARNING" | "ON_TRACK
 export type BudgetSortMode = "RISK" | "PERCENT_DESC" | "SPENT_DESC" | "BUDGET_DESC" | "REMAINING_ASC" | "NAME_ASC";
 
 // Standard Master Categories synchronized with ExpensesSection
-export const BUDGET_CATEGORIES: CategoryMeta[] = [
+const RAW_BUDGET_CATEGORIES: CategoryMeta[] = [
   { name: "Housing & Rent", color: "#F43F5E", icon: Home, defaultAmount: 20000 },
   { name: "Groceries & Essentials", color: "#10B981", icon: ShoppingCart, defaultAmount: 10000 },
   { name: "Food & Dining", color: "#F59E0B", icon: Utensils, defaultAmount: 6000 },
   { name: "Utilities & Bills", color: "#3B82F6", icon: Zap, defaultAmount: 4500 },
   { name: "Transport & Fuel", color: "#8B5CF6", icon: Car, defaultAmount: 4500 },
-  { name: "Vehicle & Servicing", color: "#A78BFA", icon: Wrench, defaultAmount: 3000 },
+  { name: "Vehicle & Servicing", color: "#06B6D4", icon: Wrench, defaultAmount: 3000 },
   { name: "Shopping & Lifestyle", color: "#EC4899", icon: ShoppingBag, defaultAmount: 5000 },
   { name: "Electronics & Gadgets", color: "#38BDF8", icon: Laptop, defaultAmount: 5000 },
-  { name: "Health & Medical", color: "#06B6D4", icon: HeartPulse, defaultAmount: 3500 },
-  { name: "Fitness & Sports", color: "#10B981", icon: Dumbbell, defaultAmount: 2500 },
+  { name: "Health & Medical", color: "#14B8A6", icon: HeartPulse, defaultAmount: 3500 },
+  { name: "Fitness & Sports", color: "#84CC16", icon: Dumbbell, defaultAmount: 2500 },
   { name: "Entertainment & OTT", color: "#A855F7", icon: Film, defaultAmount: 2000 },
   { name: "Travel & Vacations", color: "#6366F1", icon: Plane, defaultAmount: 8000 },
-  { name: "Subscriptions & SaaS", color: "#14B8A6", icon: CreditCard, defaultAmount: 1500 },
-  { name: "Debt & Loan EMI", color: "#E11D48", icon: Landmark, defaultAmount: 15000 },
-  { name: "Insurance & Protection", color: "#0284C7", icon: ShieldCheck, defaultAmount: 5000 },
-  { name: "Education & Learning", color: "#D97706", icon: GraduationCap, defaultAmount: 4000 },
+  { name: "Subscriptions & SaaS", color: "#2DD4BF", icon: CreditCard, defaultAmount: 1500 },
+  { name: "Debt & Loan EMI", color: "#EF4444", icon: Landmark, defaultAmount: 15000 },
+  { name: "Insurance & Protection", color: "#0EA5E9", icon: ShieldCheck, defaultAmount: 5000 },
+  { name: "Education & Learning", color: "#F97316", icon: GraduationCap, defaultAmount: 4000 },
   { name: "Personal Care & Grooming", color: "#F472B6", icon: Heart, defaultAmount: 2500 },
   { name: "Beauty & Skincare", color: "#FB7185", icon: Palette, defaultAmount: 2000 },
   { name: "Family & Child Care", color: "#FB923C", icon: Users, defaultAmount: 6000 },
-  { name: "Gifts & Celebrations", color: "#FACC15", icon: Gift, defaultAmount: 3000 },
-  { name: "Investments & Wealth", color: "#059669", icon: TrendingUp, defaultAmount: 10000 },
+  { name: "Gifts & Celebrations", color: "#EAB308", icon: Gift, defaultAmount: 3000 },
+  { name: "Investments & Wealth", color: "#22C55E", icon: TrendingUp, defaultAmount: 10000 },
   { name: "Taxes & Professional Fees", color: "#64748B", icon: Receipt, defaultAmount: 5000 },
-  { name: "Home & Maintenance", color: "#78716C", icon: Wrench, defaultAmount: 3000 },
-  { name: "Pet Care & Vet", color: "#E879F9", icon: Heart, defaultAmount: 2500 },
-  { name: "Emergency Reserve", color: "#22C55E", icon: Shield, defaultAmount: 5000 },
-  { name: "Charity & Community", color: "#F43F5E", icon: HeartHandshake, defaultAmount: 1500 },
-  { name: "Books & Courses", color: "#F59E0B", icon: BookOpen, defaultAmount: 1500 },
-  { name: "Hobbies & Creative", color: "#8B5CF6", icon: Palette, defaultAmount: 2000 },
-  { name: "Office & Coworking", color: "#64748B", icon: Briefcase, defaultAmount: 3000 },
-  { name: "Alcohol & Nightlife", color: "#F43F5E", icon: Wine, defaultAmount: 2500 },
-  { name: "Other & Contingency", color: "#71717A", icon: CircleDollarSign, defaultAmount: 3000 },
+  { name: "Home & Maintenance", color: "#A16207", icon: Wrench, defaultAmount: 3000 },
+  { name: "Pet Care & Vet", color: "#D946EF", icon: Heart, defaultAmount: 2500 },
+  { name: "Emergency Reserve", color: "#34D399", icon: Shield, defaultAmount: 5000 },
+  { name: "Charity & Community", color: "#FB8500", icon: HeartHandshake, defaultAmount: 1500 },
+  { name: "Books & Courses", color: "#FBBF24", icon: BookOpen, defaultAmount: 1500 },
+  { name: "Hobbies & Creative", color: "#C084FC", icon: Palette, defaultAmount: 2000 },
+  { name: "Office & Coworking", color: "#60A5FA", icon: Briefcase, defaultAmount: 3000 },
+  { name: "Alcohol & Nightlife", color: "#BE123C", icon: Wine, defaultAmount: 2500 },
+  { name: "Other & Contingency", color: "#94A3B8", icon: CircleDollarSign, defaultAmount: 3000 },
 ];
 
-// Aliases mapping for backward compatibility
+const DISTINCT_BUDGET_COLORS = ensureDistinctColors(
+  RAW_BUDGET_CATEGORIES.map((c) => ({ label: c.name, color: c.color })),
+  18
+);
+
+export const BUDGET_CATEGORIES: CategoryMeta[] = RAW_BUDGET_CATEGORIES.map((c, idx) => ({
+  ...c,
+  color: DISTINCT_BUDGET_COLORS[idx],
+}));
+
+export const BUDGET_CATEGORY_COLORS: Record<string, string> = Object.fromEntries(
+  BUDGET_CATEGORIES.map((c) => [c.name, c.color])
+);
+
+// Aliases mapping for backward compatibility and Python parser category alignment
 export const CATEGORY_ALIASES: Record<string, string> = {
   travel: "Travel & Vacations",
   investments: "Investments & Wealth",
   "personal & education": "Education & Learning",
+  education: "Education & Learning",
+  groceries: "Groceries & Essentials",
+  utilities: "Utilities & Bills",
+  transportation: "Transport & Fuel",
+  fuel: "Transport & Fuel",
+  shopping: "Shopping & Lifestyle",
+  electronics: "Electronics & Gadgets",
+  "healthcare & fitness": "Health & Medical",
+  "health & medical": "Health & Medical",
+  entertainment: "Entertainment & OTT",
+  "software & services": "Subscriptions & SaaS",
+  "subscriptions & software": "Subscriptions & SaaS",
+  "loans & emis": "Debt & Loan EMI",
+  insurance: "Insurance & Protection",
+  "rent & housing": "Housing & Rent",
+  "home & maintenance": "Home & Maintenance",
+  "home & personal care": "Home & Maintenance",
+  "home & real estate": "Home & Maintenance",
+  "sports & fitness": "Fitness & Sports",
+  taxes: "Taxes & Professional Fees",
+  "other expense": "Other & Contingency",
+  unknown: "Other & Contingency",
   other: "Other & Contingency",
 };
 
@@ -153,7 +190,7 @@ export function getCategoryMetadata(categoryName: string): CategoryMeta {
 
   return {
     name: normalized,
-    color: "#71717A",
+    color: getCategoryColor(normalized, BUDGET_CATEGORY_COLORS),
     icon: CircleDollarSign,
     defaultAmount: 3000,
   };

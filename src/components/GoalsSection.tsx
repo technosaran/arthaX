@@ -70,15 +70,15 @@ export interface GoalCategoryPreset {
 
 export const GOAL_CATEGORIES: GoalCategoryPreset[] = [
   { name: "Emergency Fund", iconName: "ShieldCheck", color: "#10B981", icon: ShieldCheck, defaultTarget: 300000 },
-  { name: "Vacation & Travel", iconName: "Plane", color: "#0EA5E9", icon: Plane, defaultTarget: 150000 },
+  { name: "Vacation & Travel", iconName: "Plane", color: "#06B6D4", icon: Plane, defaultTarget: 150000 },
   { name: "Home & Real Estate", iconName: "Home", color: "#F59E0B", icon: Home, defaultTarget: 1000000 },
-  { name: "Vehicle & Transport", iconName: "Car", color: "#8B5CF6", icon: Car, defaultTarget: 250000 },
+  { name: "Vehicle & Transport", iconName: "Car", color: "#A855F7", icon: Car, defaultTarget: 250000 },
   { name: "Gadgets & Tech", iconName: "Laptop", color: "#6366F1", icon: Laptop, defaultTarget: 120000 },
   { name: "Child Education", iconName: "GraduationCap", color: "#3B82F6", icon: GraduationCap, defaultTarget: 500000 },
   { name: "Health & Medical", iconName: "HeartPulse", color: "#EC4899", icon: HeartPulse, defaultTarget: 200000 },
-  { name: "Retirement & FIRE", iconName: "Flame", color: "#F97316", icon: Flame, defaultTarget: 2500000 },
-  { name: "Wealth & Investment", iconName: "Coins", color: "#14B8A6", icon: Coins, defaultTarget: 500000 },
-  { name: "General Milestone", iconName: "Trophy", color: "#EAB308", icon: Trophy, defaultTarget: 100000 },
+  { name: "Retirement & FIRE", iconName: "Flame", color: "#EF4444", icon: Flame, defaultTarget: 2500000 },
+  { name: "Wealth & Investment", iconName: "Coins", color: "#84CC16", icon: Coins, defaultTarget: 500000 },
+  { name: "General Milestone", iconName: "Trophy", color: "#F97316", icon: Trophy, defaultTarget: 100000 },
 ];
 
 const ICON_MAP: Record<string, React.ComponentType<{ size?: number; className?: string; style?: React.CSSProperties }>> = {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   Check,
   CheckCircle2,
@@ -34,8 +34,6 @@ import {
   Plus,
   Eye,
   EyeOff,
-  Activity,
-  Clock,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -61,6 +59,12 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import BankLogo from "@/components/BankLogo";
 import { McpIntegrationCard } from "@/components/McpIntegrationCard";
 import { StatementPasswordModal } from "@/components/StatementPasswordModal";
+import {
+  getDeferredInstallPrompt,
+  isIosSafariBrowser,
+  isStandalonePwa,
+  triggerPwaInstallPrompt,
+} from "@/utils/pwaInstall";
 
 // Utility function to escape CSV values according to RFC 4180 and mitigate Formula Injection (CWE-1236)
 function escapeCSV(val: unknown): string {
@@ -149,6 +153,53 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [copiedAccountId, setCopiedAccountId] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const isStandalone = useSyncExternalStore(subscribeNoop, isStandalonePwa, () => false);
+  const isIosPwa = useSyncExternalStore(subscribeNoop, isIosSafariBrowser, () => false);
+  const hasNativePwaPrompt = useSyncExternalStore(
+    useCallback((onChange: () => void) => {
+      if (typeof window === "undefined") return () => {};
+      window.addEventListener("arthax:pwa-installable", onChange);
+      window.addEventListener("arthax:pwa-installed", onChange);
+      return () => {
+        window.removeEventListener("arthax:pwa-installable", onChange);
+        window.removeEventListener("arthax:pwa-installed", onChange);
+      };
+    }, []),
+    () => Boolean(getDeferredInstallPrompt()),
+    () => false
+  );
+  const [installedViaEvent, setInstalledViaEvent] = useState(false);
+  const [promptConsumed, setPromptConsumed] = useState(false);
+  const [installingPwa, setInstallingPwa] = useState(false);
+  const isPwaInstalled = isStandalone || installedViaEvent;
+  const canPromptNativePwa = hasNativePwaPrompt && !promptConsumed;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleInstallable = () => setPromptConsumed(false);
+    const handleInstalled = () => setInstalledViaEvent(true);
+    window.addEventListener("arthax:pwa-installable", handleInstallable);
+    window.addEventListener("arthax:pwa-installed", handleInstalled);
+    return () => {
+      window.removeEventListener("arthax:pwa-installable", handleInstallable);
+      window.removeEventListener("arthax:pwa-installed", handleInstalled);
+    };
+  }, []);
+
+  const handleInstallPwaFromSettings = useCallback(async () => {
+    setInstallingPwa(true);
+    try {
+      const outcome = await triggerPwaInstallPrompt();
+      setPromptConsumed(!getDeferredInstallPrompt());
+      if (outcome === "accepted") {
+        setInstalledViaEvent(true);
+        showToast("ArthaX App Installed", "ArthaX has been installed on your device.", "success");
+      }
+    } finally {
+      setInstallingPwa(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     if (initialTab) {
@@ -2216,6 +2267,21 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
         <PageHeader
           title="Settings"
           description="Personalize your workspace identity, export statements, and manage integrations."
+          actions={
+            !isPwaInstalled ? (
+              <Button
+                variant="outline"
+                size="sm"
+                loading={installingPwa}
+                onClick={handleInstallPwaFromSettings}
+                icon={installingPwa ? undefined : <Download size={14} />}
+                className="border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-semibold whitespace-nowrap"
+                title="Install ArthaX App"
+              >
+                {isIosPwa ? "Add to Home Screen" : "Install App"}
+              </Button>
+            ) : undefined
+          }
         />
 
         {/* SUB-NAV TABS */}
@@ -2928,6 +2994,60 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                   </div>
                 </div>
               </div>
+            </Card>
+
+            {/* ArthaX Web App (PWA) Installation Card */}
+            <Card className="p-6 sm:p-7 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start sm:items-center gap-3.5">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0">
+                    <Smartphone size={18} />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold tracking-tight">ArthaX Web App</h2>
+                      {isPwaInstalled ? (
+                        <Badge variant="emerald" dot size="xs">
+                          Installed
+                        </Badge>
+                      ) : (
+                        <Badge variant="neutral" size="xs">
+                          Fast &amp; Offline Ready
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-xs opacity-60">
+                      {isPwaInstalled
+                        ? "Running in standalone app mode with offline access and instant launch."
+                        : "Install ArthaX to your home screen or desktop for fullscreen view, offline access, and faster navigation."}
+                    </p>
+                  </div>
+                </div>
+
+                {isPwaInstalled ? (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400 text-xs font-semibold self-start sm:self-center">
+                    <CheckCircle2 size={14} />
+                    <span>App Installed</span>
+                  </div>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="md"
+                    loading={installingPwa}
+                    onClick={handleInstallPwaFromSettings}
+                    icon={installingPwa ? undefined : <Download size={14} />}
+                    className="self-start sm:self-center whitespace-nowrap"
+                  >
+                    {isIosPwa ? "Add to Home Screen" : "Install App"}
+                  </Button>
+                )}
+              </div>
+
+              {!isPwaInstalled && !canPromptNativePwa && (
+                <p className="text-[11px] opacity-55 pt-2 border-t border-[var(--app-border-subtle)]">
+                  Click {isIosPwa ? '"Add to Home Screen"' : '"Install App"'} for step-by-step installation instructions in your browser.
+                </p>
+              )}
             </Card>
           </div>
         )}
@@ -3947,126 +4067,6 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                 </div>
               )}
             </Card>
-
-            {/* AUTOMATION PIPELINE & STATEMENT ENGINE TELEMETRY CARD */}
-            {automationStatus && (
-              <Card className="p-6 sm:p-7 space-y-5">
-                <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center flex-shrink-0 shadow-sm">
-                      <Activity size={20} />
-                    </div>
-                    <div>
-                      <h2 className="text-sm font-bold tracking-tight">Automation Engine &amp; Parser Health</h2>
-                      <p className="text-xs opacity-60">
-                        Live statement ingestion, UPI intelligence confidence, and IST recurring schedule status
-                      </p>
-                    </div>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void fetchAutomationStatus(true)}
-                    className="gap-1.5 text-xs"
-                  >
-                    <RefreshCw size={12} />
-                    <span>Refresh Health</span>
-                  </Button>
-                </div>
-
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)]">
-                    <div className="text-[11px] opacity-60">Statements Ingested</div>
-                    <div className="text-base font-bold mt-0.5 tabular-nums">
-                      {automationStatus.statements?.totalIngested ?? 0}
-                    </div>
-                    <div className="text-[10px] opacity-60 mt-0.5">
-                      Pass rate: {automationStatus.statements?.reconciliationPassRate ?? "N/A"}%
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)]">
-                    <div className="text-[11px] opacity-60">Classified Ledger Txns</div>
-                    <div className="text-base font-bold mt-0.5 tabular-nums">
-                      {automationStatus.transactions?.totalCanonical ?? 0}
-                    </div>
-                    <div className="text-[10px] opacity-60 mt-0.5">
-                      Avg confidence:{" "}
-                      {automationStatus.transactions?.averageConfidence
-                        ? `${Math.round(automationStatus.transactions.averageConfidence * 100)}%`
-                        : "N/A"}
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)]">
-                    <div className="text-[11px] opacity-60">Recurring Rules (IST)</div>
-                    <div className="text-base font-bold mt-0.5 tabular-nums">
-                      {automationStatus.recurring?.activeCount ?? 0} active
-                    </div>
-                    <div className="text-[10px] opacity-60 mt-0.5 flex items-center gap-1">
-                      <Clock size={10} />
-                      <span>
-                        {automationStatus.recurring?.nextRunDate
-                          ? `Next: ${automationStatus.recurring.nextRunDate}`
-                          : "None scheduled"}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)]">
-                    <div className="text-[11px] opacity-60">Pending Attachment Queue</div>
-                    <div className="text-base font-bold mt-0.5 tabular-nums">
-                      {automationStatus.pendingAttachments?.totalPending ?? 0}
-                    </div>
-                    <div className="text-[10px] opacity-60 mt-0.5">
-                      {automationStatus.pendingAttachments?.passwordRequiredCount ?? 0} password locked
-                    </div>
-                  </div>
-                </div>
-
-                {automationStatus.statements?.supportedBanks && automationStatus.statements.supportedBanks.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold opacity-70">Active Statement Adapters</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {automationStatus.statements.supportedBanks.map((bank) => (
-                        <Badge key={bank} variant="neutral" className="text-[10px]">
-                          {bank}
-                        </Badge>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {automationStatus.recentJobs && automationStatus.recentJobs.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-[var(--app-border-subtle)]">
-                    <div className="text-[11px] font-semibold opacity-70">Recent Automation Runs</div>
-                    <div className="space-y-1.5">
-                      {automationStatus.recentJobs.slice(0, 4).map((job) => (
-                        <div
-                          key={job.id}
-                          className="flex items-center justify-between gap-2 text-[11px] px-3 py-1.5 rounded-lg bg-[var(--app-bg-subtle)] border border-[var(--app-border-subtle)]"
-                        >
-                          <span className="font-mono font-medium">{job.job_type}</span>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {job.started_at && (
-                              <span className="opacity-50 hidden sm:inline">
-                                {new Date(job.started_at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
-                              </span>
-                            )}
-                            <Badge
-                              variant={job.status === "COMPLETED" ? "emerald" : job.status === "FAILED" ? "rose" : "amber"}
-                              className="text-[10px]"
-                            >
-                              {job.status}
-                            </Badge>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </Card>
-            )}
 
           </div>
         )}

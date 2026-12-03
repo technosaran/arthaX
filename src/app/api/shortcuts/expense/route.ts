@@ -6,6 +6,12 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { getLocalDateString, getCurrentMonthYear } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
 import { rateLimit } from "@/utils/rateLimit";
+import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import {
+  buildFamilyMemberTag,
+  extractUpiVpa,
+  matchFamilyMemberForTransfer,
+} from "@/utils/familyMatcher";
 
 interface ShortcutRequestBody {
   text?: string;
@@ -336,15 +342,29 @@ export async function POST(req: NextRequest) {
     const targetAccount = matchAccount(parsed.accountQuery, userAccounts);
     const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
 
+    const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
+    const familyMatch = matchFamilyMemberForTransfer({
+      members: familyMembers,
+      narration: rawText,
+      vpa: extractUpiVpa(rawText),
+      counterpartyName: parsed.title,
+    });
+
+    const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : parsed.title;
+    const finalCategory = familyMatch ? "Family & Child Care" : parsed.category;
+    const finalTags = familyMatch
+      ? ["siri", "voice", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
+      : ["siri", "voice", "automated"];
+
     const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
       p_user_id: userId,
-      p_title: parsed.title,
+      p_title: finalTitle,
       p_amount: parsed.amount,
-      p_category: parsed.category,
+      p_category: finalCategory,
       p_account_id: targetAccount?.id || null,
       p_expense_date: expenseDate,
       p_notes: `Logged via Siri Voice Shortcut: "${rawText}"`,
-      p_tags: ["siri", "voice", "automated"],
+      p_tags: finalTags,
     });
 
     if (rpcErr) {
@@ -369,6 +389,7 @@ export async function POST(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
         getUserCacheKey(userId, CACHE_KEYS.LEDGER),
         getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
       ]);
     } catch (cErr) {
       console.warn("[Siri Endpoint] Redis cache invalidation warning:", cErr);
@@ -384,12 +405,12 @@ export async function POST(req: NextRequest) {
     const formattedBalance = currencyFormatter.format(updatedBalance);
 
     const speechText = targetAccount
-      ? `Logged ${parsed.amount} rupees for ${parsed.title}. Deducted from ${accountName}. Remaining balance is ${Math.round(updatedBalance)} rupees.`
-      : `Logged ${parsed.amount} rupees for ${parsed.title} under ${parsed.category}.`;
+      ? `Logged ${parsed.amount} rupees for ${finalTitle}. Deducted from ${accountName}. Remaining balance is ${Math.round(updatedBalance)} rupees.`
+      : `Logged ${parsed.amount} rupees for ${finalTitle} under ${finalCategory}.`;
 
     const displayText = targetAccount
-      ? `Logged ${formattedAmount} for ${parsed.title} (${parsed.category})\nAccount: ${accountName}\nRemaining: ${formattedBalance}`
-      : `Logged ${formattedAmount} for ${parsed.title} (${parsed.category})\nAccount: None`;
+      ? `Logged ${formattedAmount} for ${finalTitle} (${finalCategory})\nAccount: ${accountName}\nRemaining: ${formattedBalance}`
+      : `Logged ${formattedAmount} for ${finalTitle} (${finalCategory})\nAccount: None`;
 
     return NextResponse.json({
       success: true,

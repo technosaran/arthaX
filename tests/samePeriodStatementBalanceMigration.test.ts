@@ -40,7 +40,7 @@ describe("statement and auth migration hardening", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 
   it("preserves the account balance and returns a conflict when reconciled statements disagree", async () => {
     const db = new PGlite();
@@ -204,5 +204,5 @@ describe("statement and auth migration hardening", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30000);
 });

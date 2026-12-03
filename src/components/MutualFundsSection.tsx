@@ -23,6 +23,12 @@ import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import {
+  DISTINCT_CHART_PALETTE,
+  buildDistinctColorMap,
+  ensureDistinctSegmentColors,
+  getCategoryColor,
+} from "@/utils/chartColors";
 
 export interface MutualFundHolding {
   id: string;
@@ -85,33 +91,22 @@ export interface NavQuote {
 }
 
 const CATEGORY_COLORS: Record<string, string> = {
-  "Flexi Cap": "#6366f1", // Indigo
-  "Small Cap": "#f43f5e", // Rose
-  "Mid Cap": "#f59e0b", // Amber
-  "Large Cap": "#38bdf8", // Sky blue
-  "Large & Mid Cap": "#0ea5e9", // Ocean
-  "ELSS (Tax Saver)": "#10b981", // Emerald
-  "Index Fund": "#a855f7", // Purple
-  "Value & Contra": "#ec4899", // Pink
-  "Hybrid / Balanced": "#06b6d4", // Cyan
-  "Debt & Liquid": "#64748b", // Slate
-  "Commodities": "#eab308", // Yellow / Gold
-  "International FoF": "#14b8a6", // Teal
-  "Equity (Other)": "#94a3b8", // Muted
+  "Flexi Cap": "#6366F1", // Indigo
+  "Small Cap": "#EF4444", // Crimson Red
+  "Mid Cap": "#F59E0B", // Amber Gold
+  "Large Cap": "#3B82F6", // Royal Blue
+  "Large & Mid Cap": "#06B6D4", // Cyan Aqua
+  "ELSS (Tax Saver)": "#10B981", // Emerald Green
+  "Index Fund": "#A855F7", // Amethyst Purple
+  "Value & Contra": "#EC4899", // Hot Pink
+  "Hybrid / Balanced": "#84CC16", // Chartreuse Lime
+  "Debt & Liquid": "#64748B", // Cool Slate
+  "Commodities": "#EAB308", // Canary Yellow
+  "International FoF": "#F97316", // Deep Orange
+  "Equity (Other)": "#D946EF", // Fuchsia Orchid
 };
 
-const AMC_COLORS = [
-  "#387ED1", // Zerodha / Blue
-  "#10B981", // Emerald
-  "#F59E0B", // Amber
-  "#6366F1", // Indigo
-  "#EC4899", // Pink
-  "#8B5CF6", // Purple
-  "#14B8A6", // Teal
-  "#F97316", // Orange
-  "#06B6D4", // Cyan
-  "#84CC16", // Lime
-];
+const AMC_COLORS = DISTINCT_CHART_PALETTE;
 
 export default function MutualFundsSection() {
   const { user } = useAuth();
@@ -384,6 +379,14 @@ export default function MutualFundsSection() {
       });
   }, [holdings, quotes, searchQuery, filterType, selectedCategory, selectedAMC, sortBy]);
 
+  const resolvedCategoryColors = useMemo(() => {
+    const allCats = [
+      ...Object.keys(CATEGORY_COLORS),
+      ...holdings.map((h) => h.category || "Equity"),
+    ];
+    return buildDistinctColorMap(allCats, CATEGORY_COLORS, 22);
+  }, [holdings]);
+
   // Donut chart: Category Allocation
   const categorySegments: DonutSegment[] = useMemo(() => {
     const catMap: Record<string, number> = {};
@@ -394,14 +397,16 @@ export default function MutualFundsSection() {
       catMap[cat] = (catMap[cat] || 0) + val;
     });
 
-    return Object.entries(catMap)
+    const sorted = Object.entries(catMap)
       .map(([name, value]) => ({
         label: name,
         value,
-        color: CATEGORY_COLORS[name] || "#94a3b8",
+        color: getCategoryColor(name, resolvedCategoryColors),
       }))
       .sort((a, b) => b.value - a.value);
-  }, [holdings, quotes]);
+
+    return ensureDistinctSegmentColors(sorted);
+  }, [holdings, quotes, resolvedCategoryColors]);
 
   // Donut chart: AMC / Fund House Allocation
   const amcSegments: DonutSegment[] = useMemo(() => {
@@ -413,13 +418,15 @@ export default function MutualFundsSection() {
       amcMap[amc] = (amcMap[amc] || 0) + val;
     });
 
-    return Object.entries(amcMap)
+    const sorted = Object.entries(amcMap)
+      .sort((a, b) => b[1] - a[1])
       .map(([name, value], idx) => ({
         label: name,
         value,
         color: AMC_COLORS[idx % AMC_COLORS.length],
-      }))
-      .sort((a, b) => b.value - a.value);
+      }));
+
+    return ensureDistinctSegmentColors(sorted);
   }, [holdings, quotes]);
 
   return (
@@ -809,9 +816,9 @@ export default function MutualFundsSection() {
                             <span
                               className="inline-block px-2 py-0.5 rounded-md text-[10px] font-bold border"
                               style={{
-                                backgroundColor: `${CATEGORY_COLORS[h.category] || "#94a3b8"}15`,
-                                borderColor: `${CATEGORY_COLORS[h.category] || "#94a3b8"}40`,
-                                color: CATEGORY_COLORS[h.category] || "var(--app-fg)",
+                                backgroundColor: `${getCategoryColor(h.category, resolvedCategoryColors)}15`,
+                                borderColor: `${getCategoryColor(h.category, resolvedCategoryColors)}40`,
+                                color: getCategoryColor(h.category, resolvedCategoryColors),
                               }}
                             >
                               {h.category}
@@ -909,9 +916,9 @@ export default function MutualFundsSection() {
                         <span
                           className="px-2 py-0.5 rounded-md text-[10px] font-bold border"
                           style={{
-                            backgroundColor: `${CATEGORY_COLORS[h.category] || "#94a3b8"}15`,
-                            borderColor: `${CATEGORY_COLORS[h.category] || "#94a3b8"}40`,
-                            color: CATEGORY_COLORS[h.category] || "var(--app-fg)",
+                            backgroundColor: `${getCategoryColor(h.category, resolvedCategoryColors)}15`,
+                            borderColor: `${getCategoryColor(h.category, resolvedCategoryColors)}40`,
+                            color: getCategoryColor(h.category, resolvedCategoryColors),
                           }}
                         >
                           {h.category}
