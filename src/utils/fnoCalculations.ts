@@ -3,6 +3,8 @@
  * Applicable to NSE / BSE Futures and Options.
  */
 
+import { roundMoney } from "@/utils/money";
+
 export interface ZerodhaChargesBreakdown {
   brokerage: number;
   stt: number;
@@ -20,19 +22,32 @@ export function calculateZerodhaCharges(
   quantity: number,
   price: number
 ): ZerodhaChargesBreakdown {
-  const turnover = quantity * price;
+  if (!Number.isFinite(quantity) || !Number.isFinite(price) || quantity <= 0 || price < 0) {
+    return {
+      brokerage: 0,
+      stt: 0,
+      exchangeCharges: 0,
+      sebiCharges: 0,
+      stampDuty: 0,
+      gst: 0,
+      totalCharges: 0,
+      turnover: 0,
+    };
+  }
+
+  const turnover = roundMoney(quantity * price);
 
   // Zerodha Flat Brokerage: ₹20 per executed order or 0.03% (whichever is lower)
-  const brokerage = Math.min(20, +(turnover * 0.0003).toFixed(2));
+  const brokerage = Math.min(20, roundMoney(turnover * 0.0003));
 
   // STT / CTT (Securities Transaction Tax)
   let stt = 0;
   if (instrumentType === "FUT") {
     // Futures: 0.02% on sell side turnover
-    if (side === "SELL") stt = +(turnover * 0.0002).toFixed(2);
+    if (side === "SELL") stt = roundMoney(turnover * 0.0002);
   } else {
     // Options: 0.125% of premium on sell side turnover
-    if (side === "SELL") stt = +(turnover * 0.00125).toFixed(2);
+    if (side === "SELL") stt = roundMoney(turnover * 0.00125);
   }
 
   // Exchange transaction charges (NSE)
@@ -40,22 +55,22 @@ export function calculateZerodhaCharges(
   // Futures: 0.0019% of turnover
   const exchangeCharges =
     instrumentType === "FUT"
-      ? +(turnover * 0.000019).toFixed(2)
-      : +(turnover * 0.000495).toFixed(2);
+      ? roundMoney(turnover * 0.000019)
+      : roundMoney(turnover * 0.000495);
 
   // SEBI turnover charges: ₹10 / crore (0.000001)
-  const sebiCharges = +(turnover * 0.000001).toFixed(2);
+  const sebiCharges = roundMoney(turnover * 0.000001);
 
   // Stamp Duty (on BUY side only): 0.002% for futures, 0.003% for options
   let stampDuty = 0;
   if (side === "BUY") {
-    stampDuty = +(turnover * (instrumentType === "FUT" ? 0.00002 : 0.00003)).toFixed(2);
+    stampDuty = roundMoney(turnover * (instrumentType === "FUT" ? 0.00002 : 0.00003));
   }
 
   // GST: 18% on (Brokerage + Exchange Charges + SEBI Charges)
-  const gst = +((brokerage + exchangeCharges + sebiCharges) * 0.18).toFixed(2);
+  const gst = roundMoney((brokerage + exchangeCharges + sebiCharges) * 0.18);
 
-  const totalCharges = +(brokerage + stt + exchangeCharges + sebiCharges + stampDuty + gst).toFixed(2);
+  const totalCharges = roundMoney(brokerage + stt + exchangeCharges + sebiCharges + stampDuty + gst);
 
   return {
     brokerage,

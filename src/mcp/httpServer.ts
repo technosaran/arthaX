@@ -12,8 +12,8 @@ import { getMcpConfig, McpConfig } from "./config";
 import { constantTimeCompare, maskApiKey } from "../utils/crypto";
 import { verifyPersonalMcpTokenAsync } from "../utils/mcpAuth";
 
-// Active sessions map: sessionId -> SSEServerTransport
-const activeSessions = new Map<string, SSEServerTransport>();
+// Active sessions map: sessionId -> { transport, userId }
+const activeSessions = new Map<string, { transport: SSEServerTransport; userId: string }>();
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_MCP_MESSAGE_BYTES = 256 * 1024;
 const MAX_MCP_SESSIONS = 100;
@@ -21,6 +21,11 @@ const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkLocalRateLimit(key: string, maxRequests = 120, windowMs = 60_000): boolean {
   const now = Date.now();
+  if (rateBuckets.size > 1000) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (now > v.resetAt) rateBuckets.delete(k);
+    }
+  }
   const entry = rateBuckets.get(key);
   if (!entry || now > entry.resetAt) {
     rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -183,7 +188,7 @@ export function startHttpServer(portOverride?: number) {
 
         const transport = new SSEServerTransport("/messages", res);
         const sessionId = transport.sessionId;
-        activeSessions.set(sessionId, transport);
+        activeSessions.set(sessionId, { transport, userId: targetUserId });
 
         transport.onclose = () => {
           activeSessions.delete(sessionId);
@@ -223,8 +228,8 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
-      const transport = activeSessions.get(sessionId);
-      if (!transport) {
+      const sessionEntry = activeSessions.get(sessionId);
+      if (!sessionEntry) {
         sendJsonResponse(req, res, 404, {
           error: "Not Found",
           message: `Active session '${sessionId}' not found or has expired.`,
@@ -232,18 +237,19 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
-      let receivedBytes = 0;
-      req.on("data", (chunk: Buffer) => {
-        receivedBytes += chunk.length;
-        if (receivedBytes > MAX_MCP_MESSAGE_BYTES && !res.headersSent) {
-          req.pause();
-          sendJsonResponse(req, res, 413, { error: "Payload Too Large", message: "MCP messages are limited to 256 KB." });
-          res.once("finish", () => req.destroy());
-        }
-      });
+      // Enforce session ownership: never permit caller A to invoke tools in caller B's SSE session
+      const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
+      const effectiveCallerUserId = isAdminCaller && requestedUser ? requestedUser : authUserId;
+      if (sessionEntry.userId !== effectiveCallerUserId) {
+        sendJsonResponse(req, res, 403, {
+          error: "Forbidden",
+          message: "Session belongs to a different user.",
+        });
+        return;
+      }
 
       try {
-        await transport.handlePostMessage(req, res);
+        await sessionEntry.transport.handlePostMessage(req, res);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         process.stderr.write(`[arthaX MCP HTTP] Error handling message for session ${sessionId}: ${message}\n`);

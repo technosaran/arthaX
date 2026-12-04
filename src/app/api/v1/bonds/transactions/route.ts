@@ -8,6 +8,9 @@ import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
+import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
+import { getLocalDateString } from "@/utils/monthUtils";
+import { roundMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -19,7 +22,7 @@ const RecordTransactionSchema = z.object({
   amount: z.number().positive("Amount must be greater than 0"),
   platform: z.enum(["INDIABONDS", "GOLDENPI", "ZERODHA", "WINT_WEALTH", "OTHER"]).default("INDIABONDS"),
   demat_account_id: z.string().uuid().optional().nullable(),
-  transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => new Date().toISOString().split("T")[0]),
+  transaction_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(() => getLocalDateString(new Date(), "Asia/Kolkata")),
   notes: z.string().max(500).optional().nullable(),
   auto_advance_next_coupon: z.boolean().default(true),
 });
@@ -190,85 +193,81 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // If BUY, update holding quantity & weighted avg_buy_price / invested_amount
+    // If BUY, update holding quantity & weighted avg_buy_price / invested_amount with optimistic concurrency guard
     if (type === "BUY") {
-      const newQty = currentQty + quantity;
+      const newQty = +(currentQty + quantity).toFixed(4);
       const prevInvested = Number(holding.invested_amount ?? currentQty * (Number(holding.avg_buy_price) || 0));
       const txTotal = amount ?? quantity * (price ?? Number(holding.avg_buy_price) ?? 0);
-      const newInvested = Math.round((prevInvested + txTotal) * 100) / 100;
-      const newAvgPrice = newQty > 0 ? Math.round((newInvested / newQty) * 100) / 100 : Number(holding.avg_buy_price) || 0;
+      const newInvested = roundMoney(prevInvested + txTotal);
+      const newAvgPrice = newQty > 0 ? roundMoney(newInvested / newQty) : Number(holding.avg_buy_price) || 0;
 
-      const { error: buyUpdErr } = await supabaseAdmin
-        .from("bond_holdings")
-        .update({
-          quantity: newQty,
-          invested_amount: newInvested,
-          avg_buy_price: newAvgPrice,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", holding_id)
-        .eq("user_id", userId);
-
+      const { conflict: buyConflict, error: buyUpdErr } = await executeOptimisticHoldingWrite(
+        supabaseAdmin
+          .from("bond_holdings")
+          .update({
+            quantity: newQty,
+            invested_amount: newInvested,
+            avg_buy_price: newAvgPrice,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", holding_id)
+          .eq("user_id", userId)
+          .eq("quantity", holding.quantity)
+      );
+      if (buyConflict) {
+        await rollbackTransactionRow("bond_transactions", tx.id, userId);
+        return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+      }
       if (buyUpdErr) {
-        await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
+        await rollbackTransactionRow("bond_transactions", tx.id, userId);
         return apiError("Failed to update bond holding after purchase.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
     }
 
     // If SELL or MATURITY_REDEMPTION, update remaining holding quantity with optimistic concurrency check
     if (type === "SELL" || type === "MATURITY_REDEMPTION") {
-      const remainingQty = currentQty - quantity;
-      const newInvested = remainingQty * (Number(holding.avg_buy_price) || 0);
+      const remainingQty = +(currentQty - quantity).toFixed(4);
+      const prevInvested = Number(holding.invested_amount ?? currentQty * (Number(holding.avg_buy_price) || 0));
+      const fractionRemaining = currentQty > 0 ? remainingQty / currentQty : 0;
+      const newInvested = roundMoney(prevInvested * fractionRemaining);
 
       if (remainingQty <= 0) {
-        const delBase = supabaseAdmin
-          .from("bond_holdings")
-          .delete()
-          .eq("id", holding_id)
-          .eq("user_id", userId)
-          .eq("quantity", holding.quantity)
-          .select("id");
-        if (typeof (delBase as { maybeSingle?: unknown }).maybeSingle === "function") {
-          const { data: delRes, error: delErr } = await (delBase as unknown as {
-            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
-          }).maybeSingle();
-          if (delErr || !delRes) {
-            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
-            return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
-          }
-        } else {
-          const { error: delErr } = await delBase;
-          if (delErr) {
-            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
-            return apiError(delErr.message || "Failed to delete bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
-          }
+        const { conflict, error: delErr } = await executeOptimisticHoldingWrite(
+          supabaseAdmin
+            .from("bond_holdings")
+            .delete()
+            .eq("id", holding_id)
+            .eq("user_id", userId)
+            .eq("quantity", holding.quantity)
+        );
+        if (conflict) {
+          await rollbackTransactionRow("bond_transactions", tx.id, userId);
+          return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+        }
+        if (delErr) {
+          await rollbackTransactionRow("bond_transactions", tx.id, userId);
+          return apiError(delErr.message || "Failed to delete bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       } else {
-        const updBase = supabaseAdmin
-          .from("bond_holdings")
-          .update({
-            quantity: remainingQty,
-            invested_amount: Math.round(newInvested * 100) / 100,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", holding_id)
-          .eq("user_id", userId)
-          .eq("quantity", holding.quantity)
-          .select("id");
-        if (typeof (updBase as { maybeSingle?: unknown }).maybeSingle === "function") {
-          const { data: updRes, error: updErr } = await (updBase as unknown as {
-            maybeSingle: () => Promise<{ data: unknown; error: { message?: string } | null }>;
-          }).maybeSingle();
-          if (updErr || !updRes) {
-            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
-            return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
-          }
-        } else {
-          const { error: updErr } = await updBase;
-          if (updErr) {
-            await supabaseAdmin.from("bond_transactions").delete().eq("id", tx.id).eq("user_id", userId);
-            return apiError(updErr.message || "Failed to update bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
-          }
+        const { conflict, error: updErr } = await executeOptimisticHoldingWrite(
+          supabaseAdmin
+            .from("bond_holdings")
+            .update({
+              quantity: remainingQty,
+              invested_amount: newInvested,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", holding_id)
+            .eq("user_id", userId)
+            .eq("quantity", holding.quantity)
+        );
+        if (conflict) {
+          await rollbackTransactionRow("bond_transactions", tx.id, userId);
+          return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+        }
+        if (updErr) {
+          await rollbackTransactionRow("bond_transactions", tx.id, userId);
+          return apiError(updErr.message || "Failed to update bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       }
     }

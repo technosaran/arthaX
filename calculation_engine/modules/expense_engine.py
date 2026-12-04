@@ -4,6 +4,7 @@ Calculates daily, weekly, monthly, yearly aggregations, category breakdowns,
 averages, recurring trends, refunds, reversals, and internal transfer exclusions.
 """
 
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
@@ -17,6 +18,19 @@ from ..core.precision import (
 )
 from ..core.validators import parse_iso_date, today_ist
 from ..core.base_calculator import BaseCalculator
+
+
+_MANDATORY_CATEGORY_RE = re.compile(
+    r"\b(?:grocer(?:y|ies)|rent|housing|utilit(?:y|ies)|bills?|electric(?:ity)?|water|gas|"
+    r"health(?:care)?|medical|pharmac(?:y|ies)|insur(?:ance)?|educat(?:ion)?|school|tuition|"
+    r"emis?|loans?|maintenance|fuel|commute|transport(?:ation)?|tax(?:es)?|childcare)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_mandatory_category(category_name: str) -> bool:
+    """Match both legacy short categories ('Groceries') and master categories ('Groceries & Essentials')."""
+    return bool(_MANDATORY_CATEGORY_RE.search(category_name or ""))
 
 
 def is_transfer_or_reversal(tx: Dict[str, Any]) -> bool:
@@ -107,12 +121,6 @@ class ExpenseEngine(BaseCalculator):
         weekday_spending = Decimal("0.00")
 
         # Mandatory vs Discretionary tracking
-        mandatory_categories = {
-            "groceries", "grocery", "rent", "utilities", "bills", "bill", "electricity",
-            "water", "gas", "health", "healthcare", "medical", "pharmacy", "insurance",
-            "education", "school", "tuition", "emi", "loan", "maintenance", "fuel",
-            "commute", "transport", "tax", "taxes"
-        }
         mandatory_spending = Decimal("0.00")
         discretionary_spending = Decimal("0.00")
 
@@ -134,25 +142,9 @@ class ExpenseEngine(BaseCalculator):
             parsed_d = parse_iso_date(d_val)
             date_str = parsed_d.isoformat() if parsed_d else today_ist().isoformat()
 
-            if parsed_d:
-                if earliest_date is None or parsed_d < earliest_date:
-                    earliest_date = parsed_d
-                if latest_date is None or parsed_d > latest_date:
-                    latest_date = parsed_d
-
-                # Track day of week
-                weekday_idx = parsed_d.weekday()
-                day_name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][weekday_idx]
-                day_of_week_totals[day_name] += amt
-                day_of_week_counts[day_name] += 1
-                if weekday_idx in (5, 6):
-                    weekend_spending += amt
-                else:
-                    weekday_spending += amt
-
             cat = str(tx.get("category") or "Other").strip()
-            cat_lower = cat.lower()
             tx_type = str(tx.get("transaction_type") or "expense").lower()
+            is_mandatory = _is_mandatory_category(cat)
 
             is_refund = (
                 amt_raw < Decimal("0")
@@ -162,6 +154,29 @@ class ExpenseEngine(BaseCalculator):
                 or "reversal" in str(tx.get("title", "")).lower()
             )
 
+            if parsed_d:
+                if not is_refund:
+                    if earliest_date is None or parsed_d < earliest_date:
+                        earliest_date = parsed_d
+                    if latest_date is None or parsed_d > latest_date:
+                        latest_date = parsed_d
+
+                weekday_idx = parsed_d.weekday()
+                day_name = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][weekday_idx]
+                if is_refund:
+                    day_of_week_totals[day_name] -= amt
+                    if weekday_idx in (5, 6):
+                        weekend_spending -= amt
+                    else:
+                        weekday_spending -= amt
+                else:
+                    day_of_week_totals[day_name] += amt
+                    day_of_week_counts[day_name] += 1
+                    if weekday_idx in (5, 6):
+                        weekend_spending += amt
+                    else:
+                        weekday_spending += amt
+
             if is_refund:
                 total_refunds += amt
                 category_totals[cat] -= amt
@@ -170,6 +185,11 @@ class ExpenseEngine(BaseCalculator):
                 monthly_totals[month_key] -= amt
                 year_key = date_str[:4]
                 yearly_totals[year_key] -= amt
+
+                if is_mandatory:
+                    mandatory_spending -= amt
+                else:
+                    discretionary_spending -= amt
 
                 if target_month and date_str.startswith(target_month):
                     target_month_expenses -= amt
@@ -188,7 +208,7 @@ class ExpenseEngine(BaseCalculator):
 
                 valid_tx_amounts.append((amt, tx))
 
-                if cat_lower in mandatory_categories:
+                if is_mandatory:
                     mandatory_spending += amt
                 else:
                     discretionary_spending += amt
@@ -244,8 +264,12 @@ class ExpenseEngine(BaseCalculator):
                 last_day_of_month = (next_month_start - timedelta(days=1)).day
                 
                 today = today_ist()
-                is_current = (today.year == y_num and today.month == m_num)
-                days_elapsed = today.day if is_current else last_day_of_month
+                if (y_num, m_num) == (today.year, today.month):
+                    days_elapsed = today.day
+                elif (y_num, m_num) < (today.year, today.month):
+                    days_elapsed = last_day_of_month
+                else:
+                    days_elapsed = 1
 
                 target_month_daily_average = quantize_currency(
                     safe_divide(target_month_expenses, Decimal(max(1, days_elapsed)))
@@ -292,6 +316,14 @@ class ExpenseEngine(BaseCalculator):
                 "growth_percent": float(pct_change),
                 "is_increased": curr_val > prev_val,
             })
+
+        mandatory_spending = max(Decimal("0.00"), mandatory_spending)
+        discretionary_spending = max(Decimal("0.00"), discretionary_spending)
+        weekend_spending = max(Decimal("0.00"), weekend_spending)
+        weekday_spending = max(Decimal("0.00"), weekday_spending)
+        day_of_week_totals = defaultdict(
+            Decimal, {k: max(Decimal("0.00"), v) for k, v in day_of_week_totals.items()}
+        )
 
         mandatory_pct = safe_percentage(mandatory_spending, total_net_expense) if total_net_expense > Decimal("0") else Decimal("0.00")
         discretionary_pct = safe_percentage(discretionary_spending, total_net_expense) if total_net_expense > Decimal("0") else Decimal("0.00")

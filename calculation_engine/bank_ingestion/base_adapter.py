@@ -430,6 +430,26 @@ def _infer_secondary_narration_direction(narration: str) -> Optional[Tuple[str, 
     return None
 
 
+def _score_running_balance_links(
+    txs: List[ParsedTransactionItem],
+    explicit_opening_balance: Optional[Decimal] = None,
+    bal_tol: Decimal = Decimal("0.05"),
+) -> int:
+    """Count consecutive running-balance links satisfied in the given row order."""
+    score = 0
+    for idx, curr in enumerate(txs):
+        prev_bal = explicit_opening_balance if idx == 0 else txs[idx - 1].balance_after_transaction
+        if prev_bal is not None and curr.balance_after_transaction is not None and curr.amount > Decimal("0.00"):
+            exp_debit = prev_bal - curr.amount
+            exp_credit = prev_bal + curr.amount
+            if (
+                abs(exp_debit - curr.balance_after_transaction) <= bal_tol
+                or abs(exp_credit - curr.balance_after_transaction) <= bal_tol
+            ):
+                score += 1
+    return score
+
+
 def resolve_transaction_directions_and_balances(
     transactions: List[ParsedTransactionItem],
     explicit_opening_balance: Optional[Decimal] = None,
@@ -446,8 +466,14 @@ def resolve_transaction_directions_and_balances(
     if not transactions:
         return [], [], [], False
 
-    if len(transactions) >= 2 and transactions[0].transaction_date > transactions[-1].transaction_date:
-        transactions.reverse()
+    if len(transactions) >= 2:
+        if transactions[0].transaction_date > transactions[-1].transaction_date:
+            transactions.reverse()
+        elif transactions[0].transaction_date == transactions[-1].transaction_date:
+            fwd_score = _score_running_balance_links(transactions, explicit_opening_balance)
+            rev_score = _score_running_balance_links(list(reversed(transactions)), explicit_opening_balance)
+            if rev_score > fwd_score:
+                transactions.reverse()
     transactions.sort(key=lambda t: t.transaction_date)
 
     ambiguous_rows: List[Dict[str, Any]] = []
@@ -578,6 +604,129 @@ class BaseBankAdapter(ABC):
         passwords: Optional[List[str]] = None,
     ) -> StatementParseResult:
         """Parses the statement content and returns normalized result."""
+
+    @staticmethod
+    def extract_trailing_pdf_amounts_and_dir(
+        tokens: List[str],
+    ) -> Tuple[List[Decimal], Optional[str]]:
+        """
+        Extract trailing monetary values (closing balance, transaction amount) from PDF tokens.
+        Skips standalone CR/DR/currency tokens and tracks slot-specific CR/DR markers so
+        markers between amount and balance (e.g. '450.00 DR 10,550.00 CR') never truncate
+        parsing or let balance CR/DR override transaction CR/DR.
+        """
+        amt_candidates: List[Decimal] = []
+        pending_slot_dir: Optional[str] = None
+        dir_by_slot: List[Optional[str]] = []
+
+        for t in reversed(tokens):
+            t_up = t.upper()
+            if t_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
+                pending_slot_dir = "CREDIT" if "CR" in t_up else "DEBIT"
+                continue
+            if t_up in ("INR", "RS", "RS.", "₹"):
+                continue
+
+            stripped = t.replace(",", "").replace("₹", "").strip()
+            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
+            stripped = re.sub(
+                r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$",
+                "",
+                stripped,
+            ).strip("()")
+
+            if re.match(r"^[+-]?\d+\.\d{2}$", stripped):
+                inline_slot_dir = pending_slot_dir
+                if inline_slot_dir is None:
+                    if re.search(r"(?i)CR\.?\)?$", t_up):
+                        inline_slot_dir = "CREDIT"
+                    elif re.search(r"(?i)DR\.?\)?$", t_up):
+                        inline_slot_dir = "DEBIT"
+                pending_slot_dir = None
+                try:
+                    val = Decimal(stripped).quantize(Decimal("0.01"))
+                    amt_candidates.append(val)
+                    dir_by_slot.append(inline_slot_dir)
+                except Exception:
+                    break
+            elif amt_candidates:
+                break
+
+        tx_dir: Optional[str] = None
+        if len(dir_by_slot) >= 2:
+            tx_dir = dir_by_slot[1] or dir_by_slot[0]
+        elif len(dir_by_slot) == 1:
+            tx_dir = dir_by_slot[0]
+        return amt_candidates, tx_dir
+
+    def finalize_visual_pdf_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
+        """Shared visual-line PDF transaction builder for HDFC/ICICI/Axis/Kotak adapters."""
+        combined = " ".join(tx_dict["lines"]).strip()
+        tokens = combined.split()
+        if len(tokens) < 3:
+            return None
+
+        amt_candidates, trailing_dir = self.extract_trailing_pdf_amounts_and_dir(tokens)
+        if not amt_candidates:
+            return None
+
+        bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
+        amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
+
+        upper_c = combined.upper()
+        dir_ambig = False
+        dir_conf = 1.0
+        dir_reason = "EXPLICIT"
+        if trailing_dir == "CREDIT":
+            direction = "CREDIT"
+            dir_reason = "EXPLICIT_CR_MARKER"
+        elif trailing_dir == "DEBIT":
+            direction = "DEBIT"
+            dir_reason = "EXPLICIT_DR_MARKER"
+        elif re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b", upper_c):
+            direction = "CREDIT"
+            dir_reason = "EXPLICIT_CR_MARKER"
+        elif re.search(r"\bDR\b", upper_c):
+            direction = "DEBIT"
+            dir_reason = "EXPLICIT_DR_MARKER"
+        elif any(k in upper_c for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):
+            direction = "CREDIT"
+            dir_conf = 0.85
+            dir_reason = "NARRATION_CREDIT_CUE"
+        else:
+            direction = "DEBIT"
+            dir_conf = 0.0
+            dir_reason = "AMBIGUOUS_VISUAL_LINE"
+            dir_ambig = True
+
+        ref_no = None
+        m_ref = re.search(r"\b(\d{12})\b", combined) or re.search(
+            r"(UPI/\d+|NEFT[A-Z0-9]+|IMPS/\d+)", combined
+        )
+        if m_ref:
+            ref_no = m_ref.group(1)
+
+        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^-?[\d,.]+$", t)])
+
+        return ParsedTransactionItem(
+            transaction_date=tx_dict["date"],
+            value_date=tx_dict["date"],
+            amount=abs(amt),
+            direction=direction,
+            original_narration=combined,
+            normalized_narration=clean_narration,
+            transaction_reference=ref_no,
+            balance_after_transaction=bal,
+            raw_row_index=tx_dict["raw_idx"],
+            direction_confidence=dir_conf,
+            direction_reason=dir_reason,
+            requires_review=dir_ambig,
+            raw_metadata={
+                "raw_row_index": tx_dict["raw_idx"],
+                "raw_line": combined,
+                **({"direction_ambiguous": True} if dir_ambig else {}),
+            },
+        )
 
     def finalize_statement_parse(
         self,

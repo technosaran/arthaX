@@ -119,7 +119,7 @@ describe("Universal Automation Cron Route Suite", () => {
 
   describe("computeNextRunDate Schedule Integrity", () => {
     it("correctly clamps January 31st to February 28th/29th without skipping February", async () => {
-      const { computeNextRunDate } = await import("@/app/api/v1/jobs/recurring/route");
+      const { computeNextRunDate } = await import("@/utils/recurringJobs");
       // Non-leap year 2026: Jan 31 -> Feb 28
       expect(computeNextRunDate("2026-01-31", "monthly")).toBe("2026-02-28");
       // Leap year 2024: Jan 31 -> Feb 29

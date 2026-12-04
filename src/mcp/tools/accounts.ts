@@ -5,6 +5,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
+import { addMoney, subMoney } from "../../utils/money";
 
 export async function handleListAccounts(
   db: SupabaseClient<Database>,
@@ -23,7 +24,11 @@ export async function handleListAccounts(
   const { data, error } = await query;
   if (error) throw new Error(`Failed to list accounts: ${error.message}`);
 
-  const accounts = (data || []).map((acc) => ({
+  const visibleRows = includeArchived
+    ? data || []
+    : (data || []).filter((acc) => acc.is_active !== false);
+
+  const accounts = visibleRows.map((acc) => ({
     id: acc.id,
     name: acc.name,
     type: acc.type,
@@ -35,13 +40,18 @@ export async function handleListAccounts(
     archivedAt: acc.archived_at,
   }));
 
-  const totalAssets = accounts
-    .filter((a) => a.classification === "asset")
-    .reduce((sum, a) => sum + a.balance, 0);
+  const isLiability = (a: { classification?: string | null; type?: string | null }) =>
+    a.classification === "liability" || /credit|loan/i.test(a.type || "");
 
-  const totalLiabilities = accounts
-    .filter((a) => a.classification === "liability")
-    .reduce((sum, a) => sum + Math.abs(a.balance), 0);
+  let totalAssets = 0;
+  let totalLiabilities = 0;
+  for (const a of accounts) {
+    if (isLiability(a)) {
+      totalLiabilities = addMoney(totalLiabilities, Math.abs(a.balance));
+    } else {
+      totalAssets = addMoney(totalAssets, a.balance);
+    }
+  }
 
   return {
     accounts,
@@ -49,7 +59,7 @@ export async function handleListAccounts(
     summary: {
       totalAssets,
       totalLiabilities,
-      netCash: totalAssets - totalLiabilities,
+      netCash: subMoney(totalAssets, totalLiabilities),
     },
   };
 }

@@ -29,9 +29,19 @@ export async function handleGetNetWorth(
   ]);
 
   if (accountsRes.error) throw new Error(`Failed to fetch accounts: ${accountsRes.error.message}`);
+  if (stocksRes.error) throw new Error(`Failed to fetch stocks: ${stocksRes.error.message}`);
+  if (mfRes.error) throw new Error(`Failed to fetch mutual funds: ${mfRes.error.message}`);
+  if (bondsRes.error) throw new Error(`Failed to fetch bonds: ${bondsRes.error.message}`);
+  if (bullionRes.error) throw new Error(`Failed to fetch bullion: ${bullionRes.error.message}`);
+  if (cryptoRes.error) throw new Error(`Failed to fetch crypto: ${cryptoRes.error.message}`);
 
+  const activeAccounts = (accountsRes.data || []).filter(
+    (acc: any) => acc.is_active !== false && !acc.archived_at
+  );
+
+  // Strict currency separation: USD crypto is kept separate from INR portfolio calculation
   const calc = executeNetWorthTS({
-    accounts: (accountsRes.data || []).map((acc) => ({
+    accounts: activeAccounts.map((acc) => ({
       id: acc.id,
       name: acc.name,
       type: acc.type,
@@ -53,21 +63,28 @@ export async function handleGetNetWorth(
       quantity: Number(b.quantity),
       current_price: Number(b.current_price || b.avg_buy_price || 0),
       avg_buy_price: Number(b.avg_buy_price || 0),
+      invested_amount: Number(b.invested_amount || 0),
       face_value: Number(b.face_value || 1000),
     })),
     bullion: (bullionRes.data || []).map((bu: any) => ({
       metal: bu.metal,
       weight_grams: Number(bu.weight_grams),
+      quantity: Number(bu.quantity ?? 1),
       current_rate_per_gram: Number(bu.current_rate_per_gram || 0),
       total_buy_price: Number(bu.total_buy_price || 0),
     })),
-    crypto: (cryptoRes.data || []).map((c: any) => ({
-      total_value_usd: Number(c.total_value_usd || 0),
-      total_quantity: Number(c.total_quantity || 0),
-      current_price_usd: Number(c.current_price_usd || 0),
-    })),
+    crypto: [],
     currency,
   });
+
+  const cryptoUsd = Number(
+    (cryptoRes.data || [])
+      .reduce((sum: number, c: any) => {
+        const val = Number(c.total_value_usd || 0) || Number(c.total_quantity || 0) * Number(c.current_price_usd || 0);
+        return sum + val;
+      }, 0)
+      .toFixed(2)
+  );
 
   const isUsd = currency.toUpperCase() === "USD";
   const rate = 84.5;
@@ -82,7 +99,12 @@ export async function handleGetNetWorth(
     mutualFundsValuation: toCurr(Number(calc.assets_breakdown.mutual_funds)),
     bondsValuation: toCurr(Number(calc.assets_breakdown.bonds)),
     bullionValuation: toCurr(Number(calc.assets_breakdown.bullion)),
-    cryptoValuation: toCurr(Number(calc.assets_breakdown.crypto_inr)),
+    cryptoUsd,
+    usdPortfolio: {
+      cryptoUsd,
+      assetsCount: (cryptoRes.data || []).length,
+      currency: "USD",
+    },
     allocationPercentages: calc.allocation_percentages,
     currency: isUsd ? "USD" : "INR",
     exchangeRate: isUsd ? rate : 1,

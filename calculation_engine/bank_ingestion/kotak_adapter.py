@@ -341,71 +341,7 @@ class KotakBankAdapter(BaseBankAdapter):
         )
 
     def _finalize_pdf_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
-        combined = " ".join(tx_dict["lines"]).strip()
-        tokens = combined.split()
-        if len(tokens) < 3:
-            return None
-
-        amt_candidates = []
-        for t in reversed(tokens):
-            clean_t = t.replace(",", "")
-            if re.match(r"^-?\d+\.\d{2}$", clean_t):
-                amt_candidates.append(parse_amount(clean_t))
-            elif amt_candidates:
-                break
-
-        if not amt_candidates:
-            return None
-
-        bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
-        amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
-
-        upper_c = combined.upper()
-        dir_ambig = False
-        dir_conf = 1.0
-        dir_reason = "EXPLICIT"
-        if re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b", upper_c):
-            direction = "CREDIT"
-            dir_reason = "EXPLICIT_CR_MARKER"
-        elif re.search(r"\bDR\b", upper_c):
-            direction = "DEBIT"
-            dir_reason = "EXPLICIT_DR_MARKER"
-        elif any(k in upper_c for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):
-            direction = "CREDIT"
-            dir_conf = 0.85
-            dir_reason = "NARRATION_CREDIT_CUE"
-        else:
-            direction = "DEBIT"
-            dir_conf = 0.0
-            dir_reason = "AMBIGUOUS_VISUAL_LINE"
-            dir_ambig = True
-
-        ref_no = None
-        m_ref = re.search(r"\b(\d{12})\b", combined) or re.search(r"(UPI/\d+|NEFT[A-Z0-9]+|IMPS/\d+)", combined)
-        if m_ref:
-            ref_no = m_ref.group(1)
-
-        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^-?[\d,.]+$", t)])
-
-        return ParsedTransactionItem(
-            transaction_date=tx_dict["date"],
-            value_date=tx_dict["date"],
-            amount=abs(amt),
-            direction=direction,
-            original_narration=combined,
-            normalized_narration=clean_narration,
-            transaction_reference=ref_no,
-            balance_after_transaction=bal,
-            raw_row_index=tx_dict["raw_idx"],
-            direction_confidence=dir_conf,
-            direction_reason=dir_reason,
-            requires_review=dir_ambig,
-            raw_metadata={
-                "raw_row_index": tx_dict["raw_idx"],
-                "raw_line": combined,
-                **({"direction_ambiguous": True} if dir_ambig else {}),
-            },
-        )
+        return self.finalize_visual_pdf_tx(tx_dict)
 
     def _build_empty_failure(
         self,

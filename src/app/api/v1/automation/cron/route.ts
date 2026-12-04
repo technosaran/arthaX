@@ -194,6 +194,9 @@ async function handleAutomationCron(req: NextRequest) {
     if (taxRules !== null) {
       subJobOutcomes.push(taxRules.success !== false);
     }
+    if (outboxSummary !== null) {
+      subJobOutcomes.push(outboxSummary.success !== false);
+    }
 
     const hasFailure = subJobOutcomes.some((ok) => !ok);
     const overallStatus =

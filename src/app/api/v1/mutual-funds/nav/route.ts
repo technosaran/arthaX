@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { redis, isRedisConfigured } from "@/utils/redis";
 import { extractRequestId } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
-import { inferCategoryAndAsset, inferFundHouse } from "../search/route";
+import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
 
 export interface MutualFundNavQuote {
   schemeCode: string;

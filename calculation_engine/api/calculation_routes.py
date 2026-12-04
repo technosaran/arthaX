@@ -491,8 +491,6 @@ def classify_batch_transactions(
         if not parsed_d:
             from ..core.validators import today_ist
             parsed_d = today_ist()
-        else:
-            parsed_d = d_val
 
         c_res = classifier.classify(
             TransactionClassificationInput(
@@ -526,8 +524,17 @@ def classify_batch_transactions(
             res_item["tags"] = c_res.tags
         classified.append(res_item)
 
-    # Match internal transfers across the batch
-    transfer_matches = match_internal_transfers(payload.transactions)
+    # Match internal transfers across the batch (normalize dates & directions consistently)
+    normalized_for_matching = []
+    for raw in payload.transactions:
+        tx_norm = dict(raw)
+        raw_dt = raw.get("transaction_date") or raw.get("date")
+        parsed_dt = parse_iso_date(raw_dt)
+        tx_norm["transaction_date"] = parsed_dt.isoformat() if parsed_dt else str(raw_dt or "")
+        tx_norm["direction"] = str(raw.get("direction") or "DEBIT").upper()
+        normalized_for_matching.append(tx_norm)
+
+    transfer_matches = match_internal_transfers(normalized_for_matching)
     matched_debit_ids = {m.debit_tx_id: m for m in transfer_matches}
     matched_credit_ids = {m.credit_tx_id: m for m in transfer_matches}
     for row in classified:

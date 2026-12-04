@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { inferCategoryAndAsset, inferFundHouse } from "@/app/api/v1/mutual-funds/search/route";
+import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
 
 describe("Indian Mutual Funds & Zerodha Coin Portfolio Logic", () => {
   it("calculates weighted average NAV when accumulating units via SIP or lumpsum", () => {

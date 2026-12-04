@@ -4,6 +4,7 @@ import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/u
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { getMonthBounds, parseMonthParam } from "@/lib/backend/queryParams";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { logger } from "@/utils/logger";
 import {
   addMoney,
@@ -115,7 +116,7 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         supabaseAdmin
           .from("expenses")
-          .select("id, amount, category, expense_date, title, notes")
+          .select("id, amount, category, expense_date, title, notes, tags, transaction_type, transfer_id")
           .eq("user_id", userId!)
           .gte("expense_date", monthStart)
           .lte("expense_date", monthEnd),
@@ -283,11 +284,42 @@ export const GET = createApiRoute({
       };
 
       // 2. Cash flow calculations (excluding internal transfers / family transfers from spending)
-      const isTransferOrFamily = (e: { category?: string | null; title?: string | null; notes?: string | null }): boolean => {
+      const isTransferOrFamily = (e: {
+        category?: string | null;
+        title?: string | null;
+        notes?: string | null;
+        tags?: unknown;
+        transaction_type?: string | null;
+        transfer_id?: string | null;
+      }): boolean => {
+        const txType = (e.transaction_type || "").toLowerCase();
+        if (txType === "transfer_out" || txType === "transfer_in" || txType === "transfer") {
+          return true;
+        }
+        if (e.transfer_id) {
+          return true;
+        }
+        const tags = Array.isArray(e.tags) ? e.tags : [];
+        if (
+          tags.some((t) =>
+            ["family", "family_support", "transfer", "internal_transfer"].includes(
+              String(t || "").trim().toLowerCase()
+            )
+          )
+        ) {
+          return true;
+        }
         const cat = (e.category || "").toLowerCase();
         const title = (e.title || "").toLowerCase();
         const notes = (e.notes || "").toLowerCase();
         if (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) {
+          return true;
+        }
+        if (
+          title.includes("money sent to") ||
+          notes.includes("family support transfer") ||
+          notes.includes("family allowance")
+        ) {
           return true;
         }
         if (cat === "transfer" || title.startsWith("transfer to") || title.startsWith("transfer from")) {
@@ -329,20 +361,34 @@ export const GET = createApiRoute({
         }))
         .sort((a, b) => b.amount - a.amount);
 
-      // 5. Budget status (case-insensitive category matching)
+      // 5. Budget status (canonical normalized category matching matching BudgetEngine & UI)
       const normalizedCategoryTotals = new Map<string, number>();
       for (const [catKey, info] of Object.entries(categoryTotals)) {
-        const norm = catKey.trim().toLowerCase();
+        const norm = normalizeCategoryName(catKey).trim().toLowerCase();
         normalizedCategoryTotals.set(norm, addMoney(normalizedCategoryTotals.get(norm) || 0, info.amount));
       }
       const rawBudgets = budgetsRes.data || [];
-      const budgetStatus = rawBudgets.map((b) => {
-        const budgeted = roundMoney(b.amount);
-        const spent = normalizedCategoryTotals.get(String(b.category || "").trim().toLowerCase()) || 0;
+      const mergedBudgets = new Map<string, { category: string; budgeted: number }>();
+      for (const b of rawBudgets) {
+        const canonicalCat = normalizeCategoryName(String(b.category || "Other"));
+        const normKey = canonicalCat.trim().toLowerCase();
+        const existing = mergedBudgets.get(normKey);
+        if (existing) {
+          existing.budgeted = addMoney(existing.budgeted, roundMoney(b.amount));
+        } else {
+          mergedBudgets.set(normKey, {
+            category: String(b.category || canonicalCat),
+            budgeted: roundMoney(b.amount),
+          });
+        }
+      }
+      const budgetStatus = Array.from(mergedBudgets.entries()).map(([normKey, entry]) => {
+        const budgeted = entry.budgeted;
+        const spent = Math.max(0, normalizedCategoryTotals.get(normKey) || 0);
         const remaining = subMoney(budgeted, spent);
         const percent = percentMoney(spent, budgeted);
         return {
-          category: b.category,
+          category: entry.category,
           budgeted,
           spent,
           remaining,

@@ -78,10 +78,9 @@ export async function sendTelegramMessage({
     return { success: false, error: "Invalid or empty Telegram chatId." };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 7000);
-
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
     const payload: Record<string, unknown> = {
       chat_id: cleanChatId,
@@ -101,7 +100,6 @@ export async function sendTelegramMessage({
       },
       body: JSON.stringify(payload),
     });
-    clearTimeout(timeoutId);
 
     const data = (await response.json()) as TelegramApiResponse<{ message_id: number }>;
 
@@ -123,6 +121,8 @@ export async function sendTelegramMessage({
     const errMsg = err instanceof Error ? err.message : "Network error contacting Telegram API";
     console.error("[Telegram API] Request failed:", errMsg);
     return { success: false, error: errMsg };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -877,6 +877,7 @@ export function formatPortfolioOverview({
   bullionTotal,
   bondsTotal = 0,
   cryptoTotal = 0,
+  cryptoUsd = 0,
   liabilitiesTotal = 0,
   netWorth,
   userName,
@@ -887,6 +888,7 @@ export function formatPortfolioOverview({
   bullionTotal: number;
   bondsTotal?: number;
   cryptoTotal?: number;
+  cryptoUsd?: number;
   liabilitiesTotal?: number;
   netWorth: number;
   userName?: string;
@@ -902,7 +904,9 @@ export function formatPortfolioOverview({
   if (bondsTotal > 0) {
     text += `🛡️ <b>Bonds &amp; Sovereign Debt:</b> ${formatCurrencyINR(bondsTotal)}\n`;
   }
-  if (cryptoTotal > 0) {
+  if (cryptoUsd > 0) {
+    text += `⚡ <b>Crypto Assets (USD):</b> $${cryptoUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}\n`;
+  } else if (cryptoTotal > 0) {
     text += `⚡ <b>Crypto Assets:</b> ${formatCurrencyINR(cryptoTotal)}\n`;
   }
   if (liabilitiesTotal > 0) {
@@ -1251,32 +1255,44 @@ export async function getTelegramFileBuffer(fileId: string): Promise<{ buffer: B
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) return null;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
   try {
-    const fileRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${fileId}`);
+    const fileRes = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`, {
+      signal: controller.signal,
+    });
+    if (!fileRes.ok) return null;
     const fileData = await fileRes.json();
     if (!fileData.ok || !fileData.result?.file_path) {
       console.error("[Telegram getFile] Error:", fileData);
       return null;
     }
-    const filePath = fileData.result.file_path;
+    const filePath = String(fileData.result.file_path);
     const downloadUrl = `https://api.telegram.org/file/bot${token}/${filePath}`;
-    const res = await fetch(downloadUrl);
+    const res = await fetch(downloadUrl, { signal: controller.signal });
     if (!res.ok) return null;
     const arrayBuffer = await res.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
+    const lowerPath = filePath.toLowerCase();
     let mimeType = "application/octet-stream";
-    if (filePath.endsWith(".oga") || filePath.endsWith(".ogg")) mimeType = "audio/ogg";
-    else if (filePath.endsWith(".mp3")) mimeType = "audio/mp3";
-    else if (filePath.endsWith(".m4a")) mimeType = "audio/m4a";
-    else if (filePath.endsWith(".jpg") || filePath.endsWith(".jpeg")) mimeType = "image/jpeg";
-    else if (filePath.endsWith(".png")) mimeType = "image/png";
-    else if (filePath.endsWith(".pdf")) mimeType = "application/pdf";
+    if (lowerPath.endsWith(".oga") || lowerPath.endsWith(".ogg")) mimeType = "audio/ogg";
+    else if (lowerPath.endsWith(".mp3")) mimeType = "audio/mp3";
+    else if (lowerPath.endsWith(".m4a")) mimeType = "audio/m4a";
+    else if (lowerPath.endsWith(".aac")) mimeType = "audio/aac";
+    else if (lowerPath.endsWith(".wav")) mimeType = "audio/wav";
+    else if (lowerPath.endsWith(".jpg") || lowerPath.endsWith(".jpeg")) mimeType = "image/jpeg";
+    else if (lowerPath.endsWith(".png")) mimeType = "image/png";
+    else if (lowerPath.endsWith(".webp")) mimeType = "image/webp";
+    else if (lowerPath.endsWith(".heic")) mimeType = "image/heic";
+    else if (lowerPath.endsWith(".pdf")) mimeType = "application/pdf";
 
     return { buffer, mimeType };
   } catch (err) {
     console.error("[Telegram getTelegramFileBuffer Error]:", err);
     return null;
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 

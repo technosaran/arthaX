@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
@@ -230,26 +231,32 @@ async function handleWipe(req: NextRequest) {
     // 3. Purge all distributed Redis cache tiers & revoke personal MCP tokens for this user
     try {
       await revokeUserMcpTokens(userId);
-      await invalidateCachedData([
-        getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-        getUserCacheKey(userId, CACHE_KEYS.INCOME),
-        getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-        getUserCacheKey(userId, CACHE_KEYS.TRANSFERS),
-        getUserCacheKey(userId, CACHE_KEYS.SETTINGS),
-        getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-        getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-        getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-        getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS),
-        getUserCacheKey(userId, CACHE_KEYS.FAMILY_RESPONSIBILITIES),
-        getUserCacheKey(userId, CACHE_KEYS.STOCKS),
-        getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS),
-        getUserCacheKey(userId, CACHE_KEYS.BONDS),
-        getUserCacheKey(userId, CACHE_KEYS.BULLION),
-        getUserCacheKey(userId, CACHE_KEYS.GOALS),
-        getUserCacheKey(userId, CACHE_KEYS.ZERODHA),
-        getUserCacheKey(userId, CACHE_KEYS.TELEGRAM),
-        getUserCacheKey(userId, "crypto"),
-        getUserCacheKey(userId, "fno"),
+      await Promise.allSettled([
+        invalidateUserCaches(userId, [
+          "ACCOUNTS",
+          "INCOME",
+          "EXPENSES",
+          "TRANSFERS",
+          "PORTFOLIO",
+          "LEDGER",
+          "BUDGETS",
+          "STOCKS",
+          "MUTUAL_FUNDS",
+          "BONDS",
+          "BULLION",
+          "CRYPTO",
+          "ANALYTICS",
+        ]),
+        invalidateCachedData([
+          getUserCacheKey(userId, CACHE_KEYS.SETTINGS),
+          getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS),
+          getUserCacheKey(userId, CACHE_KEYS.FAMILY_RESPONSIBILITIES),
+          getUserCacheKey(userId, CACHE_KEYS.GOALS),
+          getUserCacheKey(userId, CACHE_KEYS.ZERODHA),
+          getUserCacheKey(userId, CACHE_KEYS.TELEGRAM),
+          getUserCacheKey(userId, "crypto"),
+          getUserCacheKey(userId, "fno"),
+        ]),
       ]);
     } catch (cacheErr) {
       logger.warn("[Master Wipe] Cache purge non-blocking error", "WorkspaceWipe", {

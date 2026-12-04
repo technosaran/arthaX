@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
-import { computeNextRunDate, runRecurringJobs } from "@/utils/recurringJobs";
+import { runRecurringJobs } from "@/utils/recurringJobs";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
-export { computeNextRunDate };
 
 export async function POST(req: NextRequest) {
   // 1. Authenticate Job Invoker (Strict CRON_SECRET constant-time validation)

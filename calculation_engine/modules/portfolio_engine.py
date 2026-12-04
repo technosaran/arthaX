@@ -239,15 +239,20 @@ class PortfolioEngine(BaseCalculator):
 
         for tx in transactions:
             t_type = str(tx.get("type") or "").upper()
-            amt = to_decimal(tx.get("amount", 0))
+            amt = to_decimal(tx.get("amount") or tx.get("total_amount") or 0)
+            if amt <= Decimal("0"):
+                qty = to_decimal(tx.get("quantity") or tx.get("units") or 0)
+                unit_px = to_decimal(tx.get("price") or tx.get("nav") or 0)
+                if qty > Decimal("0") and unit_px > Decimal("0"):
+                    amt = qty * unit_px
             d_val = parse_iso_date(tx.get("transaction_date") or tx.get("date"))
             if not d_val or amt <= Decimal("0"):
                 continue
 
-            if t_type in ("BUY", "SIP", "INVESTMENT"):
+            if t_type in ("BUY", "SIP", "INVESTMENT", "PURCHASE"):
                 # Cash outflow
                 cash_flows.append((d_val, -amt))
-            elif t_type in ("SELL", "DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
+            elif t_type in ("SELL", "REDEEM", "SWP", "MATURITY_REDEMPTION", "DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
                 # Cash inflow
                 cash_flows.append((d_val, amt))
 
@@ -275,8 +280,10 @@ class PortfolioEngine(BaseCalculator):
         effective_bets = Decimal("0.00")
         concentration_tier = "WELL_DIVERSIFIED"
 
-        if final_portfolio_value > Decimal("0.00") and holding_summaries:
-            weights = [(Decimal(h["current_value"]) / final_portfolio_value) * Decimal("100.00") for h in holding_summaries]
+        holdings_total_value = sum((Decimal(h["current_value"]) for h in holding_summaries), Decimal("0.00"))
+        denom_value = holdings_total_value if holdings_total_value > Decimal("0.00") else final_portfolio_value
+        if denom_value > Decimal("0.00") and holding_summaries:
+            weights = [(Decimal(h["current_value"]) / denom_value) * Decimal("100.00") for h in holding_summaries]
             hhi_score = quantize_currency(sum(w * w for w in weights))
             sum_sq_dec = sum((w / Decimal("100.00")) ** 2 for w in weights)
             effective_bets = quantize_currency(Decimal("1.00") / sum_sq_dec) if sum_sq_dec > Decimal("0.00") else Decimal(str(len(weights)))

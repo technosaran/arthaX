@@ -62,13 +62,18 @@ function verifyAdminOrCron(req: NextRequest, userId: string | null, mode: "admin
  * Encapsulates authentication, rate limiting, idempotency, request body validation,
  * execution timing, logging, and unified response envelope formatting in a single call.
  */
+export type ApiRouteHandler<TParams = Record<string, string>> = {
+  (req: NextRequest): Promise<NextResponse>;
+  (req: NextRequest, routeContext: { params: Promise<TParams> }): Promise<NextResponse>;
+};
+
 export function createApiRoute<TBody = unknown, TParams = Record<string, string>>(
   config: RouteConfig<TBody, TParams>
-) {
+): ApiRouteHandler<TParams> {
   const authMode: AuthMode = config.auth || "required";
   const maxBytes = config.maxBodySize || DEFAULT_BODY_MAX_BYTES;
 
-  return async (
+  const routeHandler = async (
     req: NextRequest,
     rawRouteContext?: { params?: Promise<TParams> | TParams }
   ): Promise<NextResponse> => {
@@ -332,4 +337,6 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       return apiError(publicMsg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
   };
+
+  return routeHandler as ApiRouteHandler<TParams>;
 }

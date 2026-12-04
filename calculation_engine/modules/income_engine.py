@@ -5,6 +5,7 @@ net cash flow, savings rate, and income vs. expenditure analysis.
 """
 
 from datetime import date
+import re
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from collections import defaultdict
@@ -48,7 +49,8 @@ class IncomeEngine(BaseCalculator):
                 continue
 
             inc_id = inc.get("id")
-            key = f"id:{inc_id}" if inc_id else f"sig:{inc.get('title')}:{inc.get('amount')}:{inc.get('received_date')}:{inc.get('account_id')}"
+            inc_date = inc.get("received_date") or inc.get("date")
+            key = f"id:{inc_id}" if inc_id else f"sig:{inc.get('title')}:{inc.get('amount')}:{inc_date}:{inc.get('account_id')}"
             if key in seen_keys:
                 continue
             seen_keys.add(key)
@@ -62,8 +64,11 @@ class IncomeEngine(BaseCalculator):
         recurring_income_total = Decimal("0.00")
         recurring_count = 0
 
-        # Active vs Passive income classification
-        passive_keywords = {"dividend", "dividends", "interest", "rental", "rent", "royalty", "capital_gains", "staking", "yield", "coupon", "fd", "bonds"}
+        # Active vs Passive income classification (word-boundary regex prevents 'current'/'refund' false positives)
+        passive_pattern = re.compile(
+            r"\b(?:dividend|dividends|interest|rental|rent|royalty|capital[_ ]gains|staking|yield|coupon|fd|bonds?)\b",
+            re.IGNORECASE,
+        )
         active_income_total = Decimal("0.00")
         passive_income_total = Decimal("0.00")
 
@@ -81,7 +86,7 @@ class IncomeEngine(BaseCalculator):
             source_breakdown[src] += amt
             source_counts[src] += 1
 
-            if any(k in src_lower for k in passive_keywords):
+            if passive_pattern.search(src_lower):
                 passive_income_total += amt
             else:
                 active_income_total += amt
@@ -122,20 +127,39 @@ class IncomeEngine(BaseCalculator):
         total_expense = Decimal("0.00")
         target_month_expense = Decimal("0.00")
         
+        from .expense_engine import is_transfer_or_reversal
+
         for exp in raw_expenses:
-            tx_type = str(exp.get("transaction_type") or "expense").lower()
-            if tx_type in ("transfer_out", "transfer") or exp.get("transfer_id"):
+            if is_transfer_or_reversal(exp):
                 continue
-            amt = to_decimal(exp.get("amount", 0))
-            if amt <= Decimal("0"):
+            tx_type = str(exp.get("transaction_type") or "expense").lower()
+            amt_raw = to_decimal(exp.get("amount", 0))
+            if amt_raw == Decimal("0"):
                 continue
 
-            total_expense += amt
+            amt = abs(amt_raw)
+            is_refund = (
+                amt_raw < Decimal("0")
+                or bool(exp.get("is_refund"))
+                or tx_type in ("refund", "refund_payout", "reversal")
+                or "refund" in str(exp.get("title", "")).lower()
+                or "reversal" in str(exp.get("title", "")).lower()
+            )
             d_val = exp.get("expense_date") or exp.get("transaction_date") or exp.get("date")
             parsed_d = parse_iso_date(d_val)
             date_str = parsed_d.isoformat() if parsed_d else ""
-            if target_month and date_str.startswith(target_month):
-                target_month_expense += amt
+
+            if is_refund:
+                total_expense -= amt
+                if target_month and date_str.startswith(target_month):
+                    target_month_expense -= amt
+            else:
+                total_expense += amt
+                if target_month and date_str.startswith(target_month):
+                    target_month_expense += amt
+
+        total_expense = max(Decimal("0.00"), total_expense)
+        target_month_expense = max(Decimal("0.00"), target_month_expense)
 
         net_cash_flow = total_income - total_expense
         savings_rate = safe_percentage(net_cash_flow, total_income) if total_income > 0 else Decimal("0.00")

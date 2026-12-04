@@ -9,9 +9,6 @@ import {
 } from "@/utils/oauthSecurity";
 import crypto from "crypto";
 
-// Re-export for route/test compatibility
-export { getOAuthStateSigningSecret, getTrustedOrigin };
-
 export async function GET(req: NextRequest) {
   const baseOrigin = getTrustedOrigin(req);
 

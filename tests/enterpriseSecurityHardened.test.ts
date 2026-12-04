@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { getOAuthStateSigningSecret, getTrustedOrigin, GET as oauthStart } from "@/app/api/v1/integrations/gmail/oauth/route";
+import { GET as oauthStart } from "@/app/api/v1/integrations/gmail/oauth/route";
 import { GET as oauthCallback } from "@/app/api/v1/integrations/gmail/callback/route";
 import {
+  getOAuthStateSigningSecret,
+  getTrustedOrigin,
   createSignedOAuthState,
 } from "@/utils/oauthSecurity";
 import {
@@ -19,7 +21,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { parseExpenseMessage, escapeRegExp } from "@/utils/expenseParser";
 import { classifyFinancialMessage } from "@/utils/financeParser";
-import { computeNextRunDate } from "@/app/api/v1/jobs/recurring/route";
+import { computeNextRunDate } from "@/utils/recurringJobs";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";

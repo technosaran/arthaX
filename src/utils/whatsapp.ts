@@ -26,11 +26,10 @@ export async function sendWhatsAppTextMessage({
     return { success: false, error: "Invalid recipient phone number format" };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-    const url = `https://graph.facebook.com/v21.0/${pId}/messages`;
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(pId)}/messages`;
     const response = await fetch(url, {
       method: "POST",
       signal: controller.signal,
@@ -49,7 +48,6 @@ export async function sendWhatsAppTextMessage({
         },
       }),
     });
-    clearTimeout(timeoutId);
 
     const data = await response.json();
     if (!response.ok) {
@@ -62,5 +60,7 @@ export async function sendWhatsAppTextMessage({
     const errMsg = err instanceof Error ? err.message : "Network error calling Meta API";
     console.error("[WhatsApp API] Request failed:", errMsg);
     return { success: false, error: errMsg };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

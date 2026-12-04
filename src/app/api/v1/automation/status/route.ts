@@ -4,7 +4,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
 
-export const SUPPORTED_STATEMENT_BANKS = [
+const SUPPORTED_STATEMENT_BANKS = [
   "State Bank of India (SBI)",
   "HDFC Bank",
   "ICICI Bank",

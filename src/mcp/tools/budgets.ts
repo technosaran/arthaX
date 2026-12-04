@@ -5,13 +5,36 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
+import { getCurrentMonthYear } from "../../utils/monthUtils";
+import { normalizeCategoryName } from "../../utils/budgetUtils";
+import { addMoney, subMoney, roundMoney } from "../../utils/money";
+
+function isTransferOrFamilyExpense(exp: Record<string, unknown>): boolean {
+  const txType = String(exp.transaction_type || "").toLowerCase();
+  if (txType === "transfer_out" || txType === "transfer_in" || txType === "transfer") return true;
+  if (exp.transfer_id) return true;
+  const tags = Array.isArray(exp.tags) ? exp.tags : [];
+  if (tags.some((t) => ["family", "family_support", "transfer", "internal_transfer"].includes(String(t || "").toLowerCase()))) {
+    return true;
+  }
+  const cat = String(exp.category || "").toLowerCase();
+  const title = String(exp.title || "").toLowerCase();
+  const notes = String(exp.notes || "").toLowerCase();
+  if (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) return true;
+  if (title.includes("money sent to") || notes.includes("family support transfer") || notes.includes("family allowance")) return true;
+  if (cat === "transfer" || title.startsWith("transfer to") || title.startsWith("transfer from")) return true;
+  return false;
+}
 
 export async function handleGetBudgets(
   db: SupabaseClient<Database>,
   userId: string,
   month?: string
 ) {
-  const currentMonth = month || new Date().toISOString().slice(0, 7); // YYYY-MM
+  const currentMonth = month || getCurrentMonthYear();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(currentMonth)) {
+    throw new Error("Invalid month format: expected YYYY-MM.");
+  }
   const [year, monthNum] = currentMonth.split("-").map(Number);
   const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
   const startDate = `${currentMonth}-01`;
@@ -21,7 +44,7 @@ export async function handleGetBudgets(
     db.from("budgets").select("*").eq("user_id", userId),
     db
       .from("expenses")
-      .select("id, category, amount, expense_date")
+      .select("id, category, amount, expense_date, title, notes, transaction_type, transfer_id, tags")
       .eq("user_id", userId)
       .gte("expense_date", startDate)
       .lte("expense_date", endDate),
@@ -32,15 +55,21 @@ export async function handleGetBudgets(
 
   const expensesByCategory: Record<string, number> = {};
   for (const exp of expensesRes.data || []) {
-    const cat = exp.category || "Uncategorized";
-    expensesByCategory[cat] = (expensesByCategory[cat] || 0) + Number(exp.amount);
+    if (isTransferOrFamilyExpense(exp as unknown as Record<string, unknown>)) continue;
+    const norm = normalizeCategoryName(exp.category || "Other").toLowerCase();
+    expensesByCategory[norm] = addMoney(expensesByCategory[norm] || 0, Number(exp.amount) || 0);
   }
 
-  const budgets = (budgetsRes.data || []).map((b: any) => {
-    const limit = Number(b.monthly_limit || b.amount || 0);
-    const spent = expensesByCategory[b.category] || 0;
-    const remaining = limit - spent;
-    const percentageUsed = limit > 0 ? (spent / limit) * 100 : 0;
+  const monthBudgets = (budgetsRes.data || []).filter(
+    (b: any) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
+  );
+
+  const budgets = monthBudgets.map((b: any) => {
+    const limit = roundMoney(Number(b.monthly_limit || b.amount || 0));
+    const norm = normalizeCategoryName(String(b.category || "Other")).toLowerCase();
+    const spent = Math.max(0, roundMoney(expensesByCategory[norm] || 0));
+    const remaining = subMoney(limit, spent);
+    const percentageUsed = limit > 0 ? Number(((spent / limit) * 100).toFixed(1)) : 0;
 
     return {
       id: b.id,
@@ -48,13 +77,13 @@ export async function handleGetBudgets(
       limit,
       spent,
       remaining,
-      percentageUsed: Number(percentageUsed.toFixed(1)),
+      percentageUsed,
       isOverBudget: spent > limit,
     };
   });
 
-  const totalBudgetLimit = budgets.reduce((sum, b) => sum + b.limit, 0);
-  const totalBudgetSpent = budgets.reduce((sum, b) => sum + b.spent, 0);
+  const totalBudgetLimit = budgets.reduce((sum, b) => addMoney(sum, b.limit), 0);
+  const totalBudgetSpent = budgets.reduce((sum, b) => addMoney(sum, b.spent), 0);
 
   return {
     month: currentMonth,
@@ -62,7 +91,7 @@ export async function handleGetBudgets(
     summary: {
       totalBudgetLimit,
       totalBudgetSpent,
-      totalRemaining: totalBudgetLimit - totalBudgetSpent,
+      totalRemaining: subMoney(totalBudgetLimit, totalBudgetSpent),
       overallPercentageUsed: totalBudgetLimit > 0 ? Number(((totalBudgetSpent / totalBudgetLimit) * 100).toFixed(1)) : 0,
     },
   };

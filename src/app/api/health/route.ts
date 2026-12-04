@@ -9,7 +9,7 @@ import { logger } from "@/utils/logger";
 
 export const dynamic = "force-dynamic";
 
-export type HealthAccessLevel = "public" | "cron" | "internal_service" | "admin";
+type HealthAccessLevel = "public" | "cron" | "internal_service" | "admin";
 
 /**
  * Resolves caller privilege strictly by credential type:
@@ -17,7 +17,7 @@ export type HealthAccessLevel = "public" | "cron" | "internal_service" | "admin"
  * - INTERNAL_SERVICE_KEY -> internal service connectivity & latency diagnostics
  * - CRON_SECRET -> cron readiness signal only (never elevates to admin/internal details)
  */
-export function resolveHealthAccessLevel(req: Request): HealthAccessLevel {
+function resolveHealthAccessLevel(req: Request): HealthAccessLevel {
   const adminKey = (process.env.ADMIN_API_KEY || "").trim();
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
   const cronSecret = (process.env.CRON_SECRET || "").trim();

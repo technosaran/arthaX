@@ -277,9 +277,21 @@ class SbiBankAdapter(BaseBankAdapter):
                 or (row[3].strip() if len(row) > 3 else "")
             )
 
-            debit_str = row_dict.get("DEBIT") or (row[5].strip() if len(row) > 5 else "")
-            credit_str = row_dict.get("CREDIT") or (row[6].strip() if len(row) > 6 else "")
-            bal_str = row_dict.get("BALANCE") or (row[7].strip() if len(row) > 7 else "")
+            debit_str = (
+                row_dict["DEBIT"]
+                if "DEBIT" in row_dict
+                else (row[5].strip() if len(row) > 5 else "")
+            )
+            credit_str = (
+                row_dict["CREDIT"]
+                if "CREDIT" in row_dict
+                else (row[6].strip() if len(row) > 6 else "")
+            )
+            bal_str = (
+                row_dict["BALANCE"]
+                if "BALANCE" in row_dict
+                else (row[7].strip() if len(row) > 7 else "")
+            )
 
             try:
                 debit_amt = parse_amount(debit_str)
@@ -608,7 +620,7 @@ class SbiBankAdapter(BaseBankAdapter):
                 ifsc = m_ifsc.group(1).upper()
 
         date_re = re.compile(r"^(\d{2}/\d{2}/\d{4})$")
-        num_re = re.compile(r"^\d{1,3}(?:,\d{3})*(?:\.\d{2})$")
+        num_re = re.compile(r"^-?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)\.\d{2}$")
 
         transactions: List[ParsedTransactionItem] = []
         raw_row_idx = 0

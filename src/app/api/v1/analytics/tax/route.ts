@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
+import { fetchStockQuote } from "@/utils/stockQuote";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
 import {
   assessMutualFundProvenance,
@@ -547,7 +548,7 @@ async function computeTaxAnalysis(
   ] = await Promise.all([
     supabaseAdmin
       .from("stock_holdings")
-      .select("id, symbol, quantity, avg_buy_price, created_at")
+      .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("mutual_fund_holdings")
@@ -805,9 +806,40 @@ async function computeTaxAnalysis(
     }
   };
 
-  for (const s of (stocksRes.data || []) as Array<Record<string, unknown>>) {
+  const stockRows = (stocksRes.data || []) as Array<Record<string, unknown>>;
+  const liveStockPrices = new Map<string, number>();
+  const shouldFetchLiveStockQuotes = process.env.NODE_ENV !== "test" && !process.env.VITEST;
+  if (shouldFetchLiveStockQuotes && stockRows.length > 0) {
+    const missingQuoteItems = Array.from(
+      new Map(
+        stockRows
+          .filter((s) => s.current_price == null && s.symbol)
+          .map((s) => {
+            const sym = String(s.symbol).trim().toUpperCase();
+            const ex = String(s.exchange || "NSE").trim().toUpperCase() === "BSE" ? ("BSE" as const) : ("NSE" as const);
+            return [`${sym}:${ex}`, { sym, ex }] as const;
+          })
+      ).values()
+    ).slice(0, 25);
+
+    const quotes = await Promise.allSettled(
+      missingQuoteItems.map(({ sym, ex }) => fetchStockQuote(sym, ex))
+    );
+    quotes.forEach((outcome, idx) => {
+      if (outcome.status === "fulfilled" && outcome.value && outcome.value.currentPrice > 0) {
+        const { sym, ex } = missingQuoteItems[idx];
+        liveStockPrices.set(`${sym}:${ex}`, outcome.value.currentPrice);
+      }
+    });
+  }
+
+  for (const s of stockRows) {
     const qty = Number(s.quantity || 0);
     const sym = String(s.symbol || "").trim().toUpperCase();
+    const ex = String(s.exchange || "NSE").trim().toUpperCase() === "BSE" ? "BSE" : "NSE";
+    const resolvedCurPrice = Number(
+      s.current_price ?? liveStockPrices.get(`${sym}:${ex}`) ?? s.avg_buy_price ?? 0
+    );
     const verifiedBuy = (s.purchase_date as string | undefined) || openStockBuyDate.get(sym) || null;
     pushResult(
       buildHarvestingOpportunity({
@@ -816,7 +848,7 @@ async function computeTaxAnalysis(
         assetClass: "equity",
         verifiedBuyDate: verifiedBuy,
         invested: mulMoney(qty, Number(s.avg_buy_price || 0)),
-        currentValue: mulMoney(qty, Number(s.current_price || s.avg_buy_price || 0)),
+        currentValue: mulMoney(qty, resolvedCurPrice),
         isLtcg: (d) => d >= rules.equity.ltcgThresholdDays,
         taxRate: (ltcg) => (ltcg ? rules.equity.ltcgRate : rules.equity.stcgRate),
         recommendation: (loss, savings, gt) =>
@@ -1051,94 +1083,72 @@ async function computeTaxAnalysis(
   let adjustedBondsLtcg = bondsLtcgGain;
   let adjustedBondsStcg = bondsStcgGain;
 
-  const applyLossPool = (lossVal: number, targets: Array<() => number>, setters: Array<(v: number) => void>): number => {
-    let rem = Math.abs(lossVal);
-    for (let i = 0; i < targets.length && rem > 0; i++) {
-      const cur = targets[i]();
-      if (cur > 0) {
-        const offset = Math.min(rem, cur);
-        setters[i](subMoney(cur, offset));
-        rem = subMoney(rem, offset);
-      }
-    }
-    return rem;
+  // Indian Income Tax Loss Set-Off Pooling (matches TaxEngine Python parity: highest-taxed gains first)
+  const stcgBuckets = {
+    debt: adjustedDebt,
+    bullionStcg: adjustedBullionStcg,
+    bondsStcg: adjustedBondsStcg,
+    equityStcg: adjustedEquityStcg,
+  };
+  const ltcgBuckets = {
+    nonEqIndexed: adjustedNonEqIndexed,
+    nonEq12_5: adjustedNonEq12_5,
+    bullionLtcg: adjustedBullionLtcg,
+    bondsLtcg: adjustedBondsLtcg,
+    equityLtcg: adjustedEquityLtcg,
   };
 
   // 1. Short-Term Capital Losses (can offset both STCG and LTCG)
-  if (adjustedEquityStcg < 0) {
-    const rem = applyLossPool(
-      adjustedEquityStcg,
-      [() => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg, () => adjustedBullionStcg, () => adjustedBondsStcg, () => adjustedDebt],
-      [(v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }, (v) => { adjustedBullionStcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedDebt = v; }]
-    );
-    adjustedEquityStcg = -rem;
+  let totalStclPool = 0;
+  (Object.keys(stcgBuckets) as Array<keyof typeof stcgBuckets>).forEach((k) => {
+    if (stcgBuckets[k] < 0) {
+      totalStclPool = addMoney(totalStclPool, Math.abs(stcgBuckets[k]));
+      stcgBuckets[k] = 0;
+    }
+  });
+  for (const k of ["debt", "bullionStcg", "bondsStcg", "equityStcg"] as const) {
+    if (totalStclPool <= 0) break;
+    if (stcgBuckets[k] > 0) {
+      const used = Math.min(totalStclPool, stcgBuckets[k]);
+      stcgBuckets[k] = subMoney(stcgBuckets[k], used);
+      totalStclPool = subMoney(totalStclPool, used);
+    }
   }
-  if (adjustedDebt < 0) {
-    const rem = applyLossPool(
-      adjustedDebt,
-      [() => adjustedBullionStcg, () => adjustedBondsStcg, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
-      [(v) => { adjustedBullionStcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedDebt = -rem;
-  }
-  if (adjustedBullionStcg < 0) {
-    const rem = applyLossPool(
-      adjustedBullionStcg,
-      [() => adjustedBullionLtcg, () => adjustedBondsStcg, () => adjustedDebt, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBondsLtcg],
-      [(v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsStcg = v; }, (v) => { adjustedDebt = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedBullionStcg = -rem;
-  }
-  if (adjustedBondsStcg < 0) {
-    const rem = applyLossPool(
-      adjustedBondsStcg,
-      [() => adjustedBondsLtcg, () => adjustedBullionStcg, () => adjustedDebt, () => adjustedEquityStcg, () => adjustedEquityLtcg, () => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg],
-      [(v) => { adjustedBondsLtcg = v; }, (v) => { adjustedBullionStcg = v; }, (v) => { adjustedDebt = v; }, (v) => { adjustedEquityStcg = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }]
-    );
-    adjustedBondsStcg = -rem;
+  for (const k of ["nonEqIndexed", "nonEq12_5", "bullionLtcg", "bondsLtcg", "equityLtcg"] as const) {
+    if (totalStclPool <= 0) break;
+    if (ltcgBuckets[k] > 0) {
+      const used = Math.min(totalStclPool, ltcgBuckets[k]);
+      ltcgBuckets[k] = subMoney(ltcgBuckets[k], used);
+      totalStclPool = subMoney(totalStclPool, used);
+    }
   }
 
   // 2. Long-Term Capital Losses (Sec 70(3): LTCL can offset ONLY LTCG)
-  if (adjustedEquityLtcg < 0) {
-    const rem = applyLossPool(
-      adjustedEquityLtcg,
-      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
-      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedEquityLtcg = -rem;
+  let totalLtclPool = 0;
+  (Object.keys(ltcgBuckets) as Array<keyof typeof ltcgBuckets>).forEach((k) => {
+    if (ltcgBuckets[k] < 0) {
+      totalLtclPool = addMoney(totalLtclPool, Math.abs(ltcgBuckets[k]));
+      ltcgBuckets[k] = 0;
+    }
+  });
+  for (const k of ["nonEqIndexed", "nonEq12_5", "bullionLtcg", "bondsLtcg", "equityLtcg"] as const) {
+    if (totalLtclPool <= 0) break;
+    if (ltcgBuckets[k] > 0) {
+      const used = Math.min(totalLtclPool, ltcgBuckets[k]);
+      ltcgBuckets[k] = subMoney(ltcgBuckets[k], used);
+      totalLtclPool = subMoney(totalLtclPool, used);
+    }
   }
-  if (adjustedNonEq12_5 < 0) {
-    const rem = applyLossPool(
-      adjustedNonEq12_5,
-      [() => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
-      [(v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedNonEq12_5 = -rem;
-  }
-  if (adjustedNonEqIndexed < 0) {
-    const rem = applyLossPool(
-      adjustedNonEqIndexed,
-      [() => adjustedNonEq12_5, () => adjustedEquityLtcg, () => adjustedBullionLtcg, () => adjustedBondsLtcg],
-      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedNonEqIndexed = -rem;
-  }
-  if (adjustedBullionLtcg < 0) {
-    const rem = applyLossPool(
-      adjustedBullionLtcg,
-      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBondsLtcg],
-      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBondsLtcg = v; }]
-    );
-    adjustedBullionLtcg = -rem;
-  }
-  if (adjustedBondsLtcg < 0) {
-    const rem = applyLossPool(
-      adjustedBondsLtcg,
-      [() => adjustedNonEq12_5, () => adjustedNonEqIndexed, () => adjustedEquityLtcg, () => adjustedBullionLtcg],
-      [(v) => { adjustedNonEq12_5 = v; }, (v) => { adjustedNonEqIndexed = v; }, (v) => { adjustedEquityLtcg = v; }, (v) => { adjustedBullionLtcg = v; }]
-    );
-    adjustedBondsLtcg = -rem;
-  }
+
+  adjustedDebt = stcgBuckets.debt;
+  adjustedBullionStcg = stcgBuckets.bullionStcg;
+  adjustedBondsStcg = stcgBuckets.bondsStcg;
+  adjustedEquityStcg = stcgBuckets.equityStcg;
+  adjustedNonEqIndexed = ltcgBuckets.nonEqIndexed;
+  adjustedNonEq12_5 = ltcgBuckets.nonEq12_5;
+  adjustedBullionLtcg = ltcgBuckets.bullionLtcg;
+  adjustedBondsLtcg = ltcgBuckets.bondsLtcg;
+  adjustedEquityLtcg = ltcgBuckets.equityLtcg;
 
   const ltcgExemption = rules.equity.ltcgExemptionLimit;
   const equityLtcgTaxable = Math.max(0, subMoney(adjustedEquityLtcg, ltcgExemption));
@@ -1197,15 +1207,15 @@ async function computeTaxAnalysis(
     advice.push(
       `Equity LTCG exceeds the Section 112A ₹${ltcgExemption.toLocaleString("en-IN")} exemption limit by ₹${equityLtcgTaxable.toLocaleString("en-IN")}. You have an estimated ${ltcgPct}% tax liability of ₹${equityLtcgTax.toLocaleString("en-IN")}.`
     );
-  } else if (equityLtcgGain > 0) {
-    const remainingExemption = Math.max(0, subMoney(ltcgExemption, equityLtcgGain));
+  } else if (adjustedEquityLtcg > 0) {
+    const remainingExemption = Math.max(0, subMoney(ltcgExemption, adjustedEquityLtcg));
     advice.push(
       `You have ₹${remainingExemption.toLocaleString("en-IN")} of tax-exempt Equity LTCG room available under Section 112A for AY ${preset.assessmentYear}.`
     );
   }
-  if (equityStcgGain > 0) {
+  if (adjustedEquityStcg > 0) {
     advice.push(
-      `You have ₹${equityStcgGain.toLocaleString("en-IN")} in taxable STCG (taxed at ${stcgPct}% under Section 111A). You can harvest available short-term losses to directly neutralize this liability.`
+      `You have ₹${adjustedEquityStcg.toLocaleString("en-IN")} in taxable STCG (taxed at ${stcgPct}% under Section 111A). You can harvest available short-term losses to directly neutralize this liability.`
     );
   }
   if (cryptoLosses > 0) {
@@ -1306,8 +1316,20 @@ export const GET = createApiRoute({
 export const POST = createApiRoute({
   rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
   schema: PostTaxAnalysisSchema,
-  handler: async ({ userId, body, query }) => {
-    const slab = body.taxSlabRate ?? (query.get("slab") ? parseFloat(query.get("slab")!) : 0.3);
+  handler: async ({ userId, body, query, req }) => {
+    let slab = body.taxSlabRate;
+    if (slab === undefined) {
+      const rawSlab = query.get("slab");
+      if (rawSlab !== null && rawSlab !== "") {
+        const parsed = Number(rawSlab);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 0.45) {
+          return apiError("Invalid tax slab rate. Expected a number between 0 and 0.45.", "VALIDATION_ERROR", 400, undefined, req);
+        }
+        slab = parsed;
+      } else {
+        slab = 0.3;
+      }
+    }
     return computeTaxAnalysis(
       userId!,
       body.assessmentYear || query.get("ay"),

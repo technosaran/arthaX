@@ -40,9 +40,11 @@ import {
   getAmbiguousExpenseKeyboard,
 } from "@/utils/telegram";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
-import { fetchStockQuote } from "@/app/api/v1/stocks/quote/route";
+import { fetchStockQuote } from "@/utils/stockQuote";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import {
   buildFamilyMemberTag,
@@ -244,7 +246,10 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     // 3. Pairing & Linking Commands (/link or link tokens generated from dashboard)
     // -------------------------------------------------------------
-    const linkCandidate = extractTelegramLinkCandidate(rawText);
+    const isExplicitLinkCmd =
+      /^\/(?:start|link|connect)(?:@[a-zA-Z0-9_]+)?[\s=:]+[^\s]+$/i.test(rawText.trim()) ||
+      /^(?:link|connect|pair)[\s=:]+[^\s]+$/i.test(rawText.trim());
+    const linkCandidate = (!userId || isExplicitLinkCmd) ? extractTelegramLinkCandidate(rawText) : null;
 
     if (linkCandidate) {
       const linkRl = await rateLimit(`tg_link_attempt:${chatIdStr}`, 8, 300);
@@ -276,6 +281,17 @@ export async function POST(req: NextRequest) {
       }
 
       if (matchedUserId) {
+        // Clear any stale chat binding before linking this chatId to the new user
+        await supabaseAdmin
+          .from("user_settings")
+          .update({ telegram_chat_id: null, telegram_username: null })
+          .eq("telegram_chat_id", chatIdStr)
+          .neq("id", matchedUserId);
+        await supabaseAdmin
+          .from("family_members")
+          .update({ telegram_chat_id: null, telegram_username: null })
+          .eq("telegram_chat_id", chatIdStr);
+
         // Bind Telegram Chat ID to the matching user
         await supabaseAdmin
           .from("user_settings")
@@ -405,21 +421,21 @@ export async function POST(req: NextRequest) {
           .eq("id", expenseId)
           .eq("user_id", userId);
 
-        if (!updErr) {
-          await invalidateCachedData([
-            getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-            getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-            getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-          ]);
-
-          await sendTelegramMessage({
-            chatId,
-            text: `✅ <b>Category Updated!</b>\n\nCategorized under <b>${escapeTelegramHtml(newCategory)}</b>.`,
-            replyMarkup: getExpenseActionKeyboard(expenseId),
-          });
-          return NextResponse.json({ success: true, updated_category: newCategory });
+        if (updErr) {
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not update category:</b> ${escapeTelegramHtml(updErr.message)}` });
+          return NextResponse.json({ success: false, error: updErr.message });
         }
+
+        await invalidateUserCaches(userId, ["EXPENSES", "PORTFOLIO", "BUDGETS", "ANALYTICS"]);
+
+        await sendTelegramMessage({
+          chatId,
+          text: `✅ <b>Category Updated!</b>\n\nCategorized under <b>${escapeTelegramHtml(newCategory)}</b>.`,
+          replyMarkup: getExpenseActionKeyboard(expenseId),
+        });
+        return NextResponse.json({ success: true, updated_category: newCategory });
       }
+      return NextResponse.json({ success: false, error: "Invalid category callback" });
     }
 
     if (isCallback && rawText.startsWith("undo:")) {
@@ -438,22 +454,16 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: delErr.message });
         }
 
-        await invalidateCachedData([
-          getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-          getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-          getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-          getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-          getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-        ]);
+        await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
         await sendTelegramMessage({
           chatId,
           text: formatUndoConfirmation({
             type: "expense",
             title: delResult?.title || "Expense",
-            amount: Number(delResult?.amount) || 0,
+            amount: Number(delResult?.reversed_amount ?? delResult?.amount ?? 0),
             accountName: delResult?.account_name || "Account",
-            restoredBalance: delResult?.new_balance,
+            restoredBalance: delResult?.account_new_balance ?? delResult?.new_balance,
           }),
         });
         return NextResponse.json({ success: true, undone: "expense" });
@@ -470,25 +480,21 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: delErr.message });
         }
 
-        await invalidateCachedData([
-          getUserCacheKey(userId, CACHE_KEYS.INCOME),
-          getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-          getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-          getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-        ]);
+        await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"]);
 
         await sendTelegramMessage({
           chatId,
           text: formatUndoConfirmation({
             type: "income",
             title: delResult?.title || "Income",
-            amount: Number(delResult?.amount) || 0,
+            amount: Number(delResult?.reversed_amount ?? delResult?.amount ?? 0),
             accountName: delResult?.account_name || "Account",
-            restoredBalance: delResult?.new_balance,
+            restoredBalance: delResult?.account_new_balance ?? delResult?.new_balance,
           }),
         });
         return NextResponse.json({ success: true, undone: "income" });
       }
+      return NextResponse.json({ success: false, error: "Invalid undo callback" });
     }
 
     // -------------------------------------------------------------
@@ -713,41 +719,58 @@ export async function POST(req: NextRequest) {
 
     if (isPortfolioQuery) {
       const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes, cryptoRes] = await Promise.all([
-        supabaseAdmin.from("accounts").select("balance, type, classification").eq("user_id", userId),
+        supabaseAdmin.from("accounts").select("balance, type, classification, is_active, archived_at").eq("user_id", userId),
         supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId),
         supabaseAdmin.from("mutual_fund_holdings").select("invested_amount, units, current_nav, avg_nav").eq("user_id", userId),
         supabaseAdmin.from("bond_holdings").select("quantity, avg_buy_price, invested_amount, current_price, face_value").eq("user_id", userId),
-        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, metal").eq("user_id", userId),
-        supabaseAdmin.from("crypto_holdings").select("total_value_usd").eq("user_id", userId),
+        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal").eq("user_id", userId),
+        supabaseAdmin.from("crypto_holdings").select("total_value_usd, total_quantity, current_price_usd").eq("user_id", userId),
       ]);
 
       let liquidAssets = 0;
       let liabilitiesTotal = 0;
-      (accountsRes.data || []).forEach((a) => {
-        const bal = Number(a.balance) || 0;
-        const isLiab = a.classification === "liability" || /credit|loan/i.test(a.type || "");
-        if (isLiab) {
-          liabilitiesTotal += Math.abs(bal);
-        } else {
-          liquidAssets += bal;
-        }
-      });
+      (accountsRes.data || [])
+        .filter((a) => a.is_active !== false && !a.archived_at)
+        .forEach((a) => {
+          const bal = Number(a.balance) || 0;
+          const isLiab = a.classification === "liability" || /credit|loan/i.test(a.type || "");
+          if (isLiab) {
+            liabilitiesTotal += Math.abs(bal);
+          } else {
+            liquidAssets += bal;
+          }
+        });
 
-      const stocksTotal = (stocksRes.data || []).reduce((sum, s) => sum + (Number(s.quantity) * Number(s.avg_buy_price) || 0), 0);
+      const stocksTotal = (stocksRes.data || []).reduce((sum, s) => {
+        const qty = Number(s.quantity) || 0;
+        return qty > 0 ? sum + qty * (Number(s.avg_buy_price) || 0) : sum;
+      }, 0);
       const mfTotal = (mfRes.data || []).reduce((sum, m) => {
-        const val = (Number(m.current_nav) || Number(m.avg_nav) || 0) * Number(m.units);
+        const units = Number(m.units) || 0;
+        if (units <= 0) return sum;
+        const val = (Number(m.current_nav) || Number(m.avg_nav) || 0) * units;
         return sum + (val > 0 ? val : Number(m.invested_amount) || 0);
       }, 0);
       const bondsTotal = (bondsRes.data || []).reduce((sum, b) => {
-        const inv = Number(b.invested_amount) || 0;
-        if (inv > 0) return sum + inv;
-        const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
-        return sum + (Number(b.quantity) || 0) * p;
+        const qty = Number(b.quantity) || 0;
+        if (qty <= 0) return sum;
+        const p = Number(b.current_price) || Number(b.avg_buy_price) || 0;
+        const val = p > 0 ? qty * p : Number(b.invested_amount) || qty * (Number(b.face_value) || 1000);
+        return sum + val;
       }, 0);
-      const bullionTotal = (bullionRes.data || []).reduce((sum, b) => sum + (Number(b.total_buy_price) || 0), 0);
-      const cryptoTotal = (cryptoRes.data || []).reduce((sum, c) => sum + (Number(c.total_value_usd) || 0) * 84.5, 0);
+      const bullionTotal = (bullionRes.data || []).reduce((sum, b) => {
+        const qty = b.quantity == null ? 1 : Number(b.quantity);
+        const w = Number(b.weight_grams) || 0;
+        if (qty <= 0 || w <= 0) return sum;
+        return sum + (Number(b.total_buy_price) || 0);
+      }, 0);
+      const cryptoUsd = (cryptoRes.data || []).reduce(
+        (sum, c) => sum + (Number(c.total_value_usd) || (Number(c.total_quantity) || 0) * (Number(c.current_price_usd) || 0)),
+        0
+      );
 
-      const totalAssets = liquidAssets + stocksTotal + mfTotal + bondsTotal + bullionTotal + cryptoTotal;
+      // Strict currency separation: INR netWorth excludes USD-denominated crypto holdings
+      const totalAssets = liquidAssets + stocksTotal + mfTotal + bondsTotal + bullionTotal;
       const netWorth = totalAssets - liabilitiesTotal;
 
       await sendTelegramMessage({
@@ -758,7 +781,7 @@ export async function POST(req: NextRequest) {
           mfTotal,
           bullionTotal,
           bondsTotal,
-          cryptoTotal,
+          cryptoUsd,
           liabilitiesTotal,
           netWorth,
           userName,
@@ -996,7 +1019,10 @@ export async function POST(req: NextRequest) {
       let silverValue = 0;
 
       (holdings || []).forEach((b) => {
-        const w = (Number(b.weight_grams) || 0) * (Number(b.quantity) || 1);
+        const qty = b.quantity == null ? 1 : Number(b.quantity);
+        const weightPer = Number(b.weight_grams) || 0;
+        if (qty <= 0 || weightPer <= 0) return;
+        const w = weightPer * qty;
         const val = Number(b.total_buy_price) || 0;
         if (b.metal === "GOLD") {
           goldGrams += w;
@@ -1139,22 +1165,16 @@ export async function POST(req: NextRequest) {
         });
 
         if (!delErr) {
-          await invalidateCachedData([
-            getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-            getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-            getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-            getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-            getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-          ]);
+          await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
           await sendTelegramMessage({
             chatId,
             text: `${voicePrefix}${formatUndoConfirmation({
               type: "expense",
               title: delResult?.title || latestExp.title,
-              amount: Number(delResult?.amount) || latestExp.amount,
+              amount: Number(delResult?.reversed_amount ?? delResult?.amount ?? latestExp.amount),
               accountName: delResult?.account_name || "Account",
-              restoredBalance: delResult?.new_balance,
+              restoredBalance: delResult?.account_new_balance ?? delResult?.new_balance,
             })}`,
           });
           return NextResponse.json({ success: true, undone: latestExp.id });
@@ -1170,9 +1190,17 @@ export async function POST(req: NextRequest) {
 
     // J. Status Command (/status or action:status)
     if (rawText === "/status" || rawText === "status" || rawText === "action:status") {
-      const { data: accountsList } = await supabaseAdmin.from("accounts").select("id, name, balance").eq("user_id", userId);
-      const totalAccounts = accountsList?.length || 0;
-      const totalPortfolio = (accountsList || []).reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+      const { data: accountsList } = await supabaseAdmin
+        .from("accounts")
+        .select("id, name, balance, classification, type, is_active, archived_at")
+        .eq("user_id", userId);
+      const activeAccs = (accountsList || []).filter((a) => a.is_active !== false && !a.archived_at);
+      const totalAccounts = activeAccs.length;
+      const totalPortfolio = activeAccs.reduce((sum, a) => {
+        const bal = Number(a.balance) || 0;
+        const isLiab = a.classification === "liability" || /credit|loan/i.test(a.type || "");
+        return isLiab ? sum - Math.abs(bal) : sum + bal;
+      }, 0);
 
       const { data: userSet } = await supabaseAdmin
         .from("user_settings")
@@ -1197,10 +1225,12 @@ export async function POST(req: NextRequest) {
 
     // K. Disconnect Chat (/unlink)
     if (rawText === "/unlink") {
+      // Only clear user_settings when THIS chat is the primary user's linked chat (family members only unlink their own row)
       await supabaseAdmin
         .from("user_settings")
         .update({ telegram_chat_id: null, telegram_username: null, telegram_linked_at: null })
-        .eq("id", userId);
+        .eq("id", userId)
+        .eq("telegram_chat_id", chatIdStr);
 
       await supabaseAdmin
         .from("family_members")
@@ -1261,10 +1291,14 @@ export async function POST(req: NextRequest) {
       const monthName = formatMonthDisplay(currentMonth);
 
       const [budgetRecordsRes, expensesRes] = await Promise.all([
-        supabaseAdmin.from("budgets").select("category, amount").eq("user_id", userId),
+        supabaseAdmin
+          .from("budgets")
+          .select("category, amount, month_year")
+          .eq("user_id", userId)
+          .eq("month_year", currentMonth),
         supabaseAdmin
           .from("expenses")
-          .select("category, amount")
+          .select("category, amount, title, notes, transaction_type, transfer_id, tags")
           .eq("user_id", userId)
           .gte("expense_date", monthStart)
           .lte("expense_date", today),
@@ -1272,12 +1306,27 @@ export async function POST(req: NextRequest) {
 
       const spentMap: Record<string, number> = {};
       (expensesRes.data || []).forEach((e) => {
-        spentMap[e.category] = (spentMap[e.category] || 0) + (Number(e.amount) || 0);
+        const txType = String(e.transaction_type || "").toLowerCase();
+        const tags = Array.isArray(e.tags) ? e.tags : [];
+        if (
+          txType === "transfer_out" ||
+          txType === "transfer_in" ||
+          txType === "transfer" ||
+          Boolean(e.transfer_id) ||
+          tags.some((t) => ["family", "family_support", "transfer", "internal_transfer"].includes(String(t || "").toLowerCase())) ||
+          String(e.category || "").toLowerCase() === "transfer" ||
+          String(e.title || "").toLowerCase().includes("money sent to")
+        ) {
+          return;
+        }
+        const norm = normalizeCategoryName(e.category || "Other").toLowerCase();
+        spentMap[norm] = (spentMap[norm] || 0) + (Number(e.amount) || 0);
       });
 
       const budgetList = (budgetRecordsRes.data || []).map((b) => {
         const budgeted = Number(b.amount) || 0;
-        const spent = spentMap[b.category] || 0;
+        const norm = normalizeCategoryName(b.category || "Other").toLowerCase();
+        const spent = Math.max(0, spentMap[norm] || 0);
         const percent = budgeted > 0 ? Math.round((spent / budgeted) * 100) : 0;
         return { category: b.category, budgeted, spent, percent };
       });
@@ -1337,7 +1386,7 @@ export async function POST(req: NextRequest) {
 
       const { data: monthExpenses } = await supabaseAdmin
         .from("expenses")
-        .select("amount, category, expense_date")
+        .select("amount, category, expense_date, title, transaction_type, transfer_id, tags")
         .eq("user_id", userId)
         .gte("expense_date", monthStart)
         .lte("expense_date", today);
@@ -1347,6 +1396,19 @@ export async function POST(req: NextRequest) {
       const categoryTotals: Record<string, number> = {};
 
       (monthExpenses || []).forEach((e) => {
+        const txType = String(e.transaction_type || "").toLowerCase();
+        const tags = Array.isArray(e.tags) ? e.tags : [];
+        if (
+          txType === "transfer_out" ||
+          txType === "transfer_in" ||
+          txType === "transfer" ||
+          Boolean(e.transfer_id) ||
+          tags.some((t) => ["family", "family_support", "transfer", "internal_transfer"].includes(String(t || "").toLowerCase())) ||
+          String(e.category || "").toLowerCase() === "transfer" ||
+          String(e.title || "").toLowerCase().includes("money sent to")
+        ) {
+          return;
+        }
         const amt = Number(e.amount) || 0;
         monthTotal += amt;
         if (e.expense_date === today) {

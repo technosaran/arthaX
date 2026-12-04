@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { isBondInstrument } from "@/utils/zerodha";
-import { POPULAR_BONDS } from "@/app/api/v1/bonds/directory/route";
+import { POPULAR_BONDS } from "@/utils/bondDirectory";
 
 describe("Bonds & Fixed Income Portfolio Logic (IndiaBonds, GoldenPi & Zerodha Demat)", () => {
   describe("isBondInstrument Detector", () => {

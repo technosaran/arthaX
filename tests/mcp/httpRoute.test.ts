@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
-import { GET, POST, OPTIONS, resolveMcpUser } from "../../src/app/api/v1/mcp/route";
+import { GET, POST, OPTIONS } from "../../src/app/api/v1/mcp/route";
+import { resolveMcpUser } from "../../src/lib/backend/mcpRouteAuth";
 import { createPersonalMcpToken, verifyPersonalMcpToken } from "../../src/utils/mcpAuth";
 
 vi.mock("@/utils/auth", () => ({

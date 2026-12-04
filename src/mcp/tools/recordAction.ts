@@ -5,6 +5,8 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
+import { getLocalDateString } from "../../utils/monthUtils";
+import { invalidateUserCaches } from "../../lib/backend/cacheInvalidation";
 
 export interface RecordExpenseParams {
   accountId: string;
@@ -35,6 +37,20 @@ export interface RecordTransferParams {
   notes?: string;
 }
 
+function validatePositiveFiniteAmount(amount: number) {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error("Amount must be greater than zero.");
+  }
+}
+
+function resolveIstOrValidatedDate(dateStr?: string): string {
+  if (!dateStr) return getLocalDateString(new Date(), "Asia/Kolkata");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw new Error("Invalid date format: expected YYYY-MM-DD.");
+  }
+  return dateStr;
+}
+
 function extractRpcId(data: unknown, key: string): unknown {
   if (data && typeof data === "object" && key in (data as Record<string, unknown>)) {
     return (data as Record<string, unknown>)[key];
@@ -47,14 +63,12 @@ export async function handleRecordExpense(
   userId: string,
   params: RecordExpenseParams
 ) {
-  if (!params.amount || params.amount <= 0) {
-    throw new Error("Amount must be greater than zero.");
-  }
+  validatePositiveFiniteAmount(params.amount);
   if (!params.accountId) {
     throw new Error("accountId is required.");
   }
 
-  const expenseDate = params.date || new Date().toISOString().slice(0, 10);
+  const expenseDate = resolveIstOrValidatedDate(params.date);
 
   const { data, error } = await db.rpc("fn_record_expense_atomic", {
     p_user_id: userId,
@@ -71,6 +85,12 @@ export async function handleRecordExpense(
     throw new Error(`Failed to record expense: ${error.message}`);
   }
 
+  try {
+    await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"], {
+      monthPrefix: expenseDate.slice(0, 7),
+    });
+  } catch {}
+
   return {
     success: true,
     message: `Recorded expense of ₹${params.amount} under ${params.category} successfully.`,
@@ -83,14 +103,12 @@ export async function handleRecordIncome(
   userId: string,
   params: RecordIncomeParams
 ) {
-  if (!params.amount || params.amount <= 0) {
-    throw new Error("Amount must be greater than zero.");
-  }
+  validatePositiveFiniteAmount(params.amount);
   if (!params.accountId) {
     throw new Error("accountId is required.");
   }
 
-  const receivedDate = params.date || new Date().toISOString().slice(0, 10);
+  const receivedDate = resolveIstOrValidatedDate(params.date);
 
   const { data, error } = await db.rpc("fn_record_income_atomic", {
     p_user_id: userId,
@@ -108,6 +126,12 @@ export async function handleRecordIncome(
     throw new Error(`Failed to record income: ${error.message}`);
   }
 
+  try {
+    await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"], {
+      monthPrefix: receivedDate.slice(0, 7),
+    });
+  } catch {}
+
   return {
     success: true,
     message: `Recorded income of ₹${params.amount} from ${params.title} successfully.`,
@@ -120,14 +144,15 @@ export async function handleRecordTransfer(
   userId: string,
   params: RecordTransferParams
 ) {
-  if (!params.amount || params.amount <= 0) {
-    throw new Error("Amount must be greater than zero.");
-  }
+  validatePositiveFiniteAmount(params.amount);
   if (!params.fromAccountId || !params.toAccountId) {
     throw new Error("fromAccountId and toAccountId are required.");
   }
+  if (params.fromAccountId === params.toAccountId) {
+    throw new Error("Source and destination accounts must be distinct.");
+  }
 
-  const transferDate = params.date || new Date().toISOString().slice(0, 10);
+  const transferDate = resolveIstOrValidatedDate(params.date);
 
   const { data, error } = await db.rpc("fn_record_transfer_atomic", {
     p_user_id: userId,
@@ -141,6 +166,12 @@ export async function handleRecordTransfer(
   if (error) {
     throw new Error(`Failed to record transfer: ${error.message}`);
   }
+
+  try {
+    await invalidateUserCaches(userId, ["TRANSFERS", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"], {
+      monthPrefix: transferDate.slice(0, 7),
+    });
+  } catch {}
 
   return {
     success: true,

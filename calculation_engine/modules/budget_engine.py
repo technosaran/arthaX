@@ -78,11 +78,13 @@ class BudgetEngine(BaseCalculator):
         category_expense_counts = defaultdict(int)
         category_display: Dict[str, str] = {}
 
+        from .expense_engine import is_transfer_or_reversal
+
         for exp in raw_expenses:
-            # Skip internal transfers
-            tx_type = str(exp.get("transaction_type") or "expense").lower()
-            if tx_type in ("transfer_out", "transfer", "transfer_in") or exp.get("transfer_id"):
+            # Skip internal & family transfers uniformly with ExpenseEngine
+            if is_transfer_or_reversal(exp):
                 continue
+            tx_type = str(exp.get("transaction_type") or "expense").lower()
 
             d_val = exp.get("expense_date") or exp.get("transaction_date") or ""
             parsed_d = parse_iso_date(d_val)
@@ -101,8 +103,10 @@ class BudgetEngine(BaseCalculator):
 
             is_refund = (
                 amt_raw < Decimal("0")
+                or bool(exp.get("is_refund"))
                 or tx_type in ("refund", "refund_payout", "reversal")
                 or "refund" in str(exp.get("title", "")).lower()
+                or "reversal" in str(exp.get("title", "")).lower()
             )
 
             if is_refund:
@@ -122,19 +126,33 @@ class BudgetEngine(BaseCalculator):
         category_cards = []
         processed_categories = set()
 
+        merged_budgets: Dict[str, Dict[str, Any]] = {}
         for b in raw_budgets:
-            b_month = str(b.get("month_year") or "")
+            b_month = str(b.get("month_year") or "")[:7]
             if target_month and b_month and b_month != target_month:
                 continue
 
-            cat_display = str(b.get("category") or "Other").strip()
-            cat = normalize_budget_category(cat_display)
-            cat_key = cat.lower()
-            processed_categories.add(cat_key)
-
-            budget_amt = to_decimal(b.get("amount", 0))
-            spent_amt = category_spending.get(cat_key, Decimal("0.00"))
+            cat_display = normalize_budget_category(str(b.get("category") or "Other").strip())
+            cat_key = cat_display.lower()
+            amt = to_decimal(b.get("amount", 0))
             threshold = int(b.get("alert_threshold") or 80)
+
+            if cat_key in merged_budgets:
+                merged_budgets[cat_key]["amount"] += amt
+                merged_budgets[cat_key]["alert_threshold"] = min(merged_budgets[cat_key]["alert_threshold"], threshold)
+            else:
+                merged_budgets[cat_key] = {
+                    "category": cat_display,
+                    "amount": amt,
+                    "alert_threshold": threshold,
+                }
+
+        for cat_key, b_entry in merged_budgets.items():
+            processed_categories.add(cat_key)
+            cat_display = b_entry["category"]
+            budget_amt = b_entry["amount"]
+            spent_amt = max(Decimal("0.00"), category_spending.get(cat_key, Decimal("0.00")))
+            threshold = b_entry["alert_threshold"]
 
             total_budgeted += budget_amt
             total_spent_in_budgeted_categories += spent_amt
@@ -219,9 +237,15 @@ class BudgetEngine(BaseCalculator):
                     next_month_start = date(y_num, m_num + 1, 1)
                 days_in_month = (next_month_start - timedelta(days=1)).day
                 today = today_ist()
-                is_curr_m = (today.year == y_num and today.month == m_num)
-                days_elapsed = today.day if is_curr_m else days_in_month
-                days_remaining = max(1, days_in_month - days_elapsed)
+                if (y_num, m_num) == (today.year, today.month):
+                    days_elapsed = today.day
+                    days_remaining = max(1, days_in_month - days_elapsed)
+                elif (y_num, m_num) < (today.year, today.month):
+                    days_elapsed = days_in_month
+                    days_remaining = 1
+                else:
+                    days_elapsed = 0
+                    days_remaining = days_in_month
 
                 month_elapsed_percent = safe_percentage(Decimal(days_elapsed), Decimal(days_in_month))
                 # Pacing Index = % Budget Used / % Month Elapsed
@@ -245,8 +269,8 @@ class BudgetEngine(BaseCalculator):
             pacing_status = "UNDERPACING_THRIFTY"
 
         # 6. 50/30/20 Budget Rule Categorization
-        needs_cats = {"groceries", "grocery", "rent", "utilities", "bills", "electricity", "water", "gas", "health", "medical", "insurance", "education", "emi", "fuel", "commute", "maintenance"}
-        savings_cats = {"savings", "investment", "sip", "stocks", "mutual_fund", "emergency", "ppf", "nps"}
+        needs_cats = {"groceries", "grocery", "rent", "housing", "utilities", "bills", "electricity", "water", "gas", "health", "healthcare", "medical", "insurance", "education", "emi", "fuel", "commute", "transport", "transportation", "maintenance", "tax", "taxes"}
+        savings_cats = {"savings", "investment", "investments", "wealth", "sip", "stocks", "mutual_fund", "emergency", "ppf", "nps"}
         needs_pattern = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in needs_cats) + r")\b")
         savings_pattern = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in savings_cats) + r")\b")
         

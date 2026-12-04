@@ -195,14 +195,16 @@ class NetWorthEngine(BaseCalculator):
         for bul in bullion:
             metal = str(bul.get("metal") or "GOLD").upper()
             weight = to_decimal(bul.get("weight_grams", 0))
+            qty = to_decimal(bul.get("quantity") if bul.get("quantity") is not None else 1)
+            effective_weight = weight * max(Decimal("0"), qty)
             rate = to_decimal(bul.get("current_rate_per_gram", 0))
             inv = to_decimal(bul.get("total_buy_price", 0))
 
-            if rate <= Decimal("0") and weight > Decimal("0"):
+            if rate <= Decimal("0") and effective_weight > Decimal("0"):
                 unpriced_bullion_count += 1
                 val = inv
             else:
-                val = weight * rate
+                val = effective_weight * rate
 
             bullion_invested += inv
 

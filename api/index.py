@@ -275,8 +275,8 @@ def calculate_runway_logic(
 
     return RunwayResponse(
         average_monthly_burn=round(burn_rate, 2),
-        median_monthly_burn=round(median_burn, 2) if median_burn else None,
-        burn_volatility_std=round(std_dev, 2) if std_dev else None,
+        median_monthly_burn=round(median_burn, 2) if median_burn is not None else None,
+        burn_volatility_std=round(std_dev, 2) if std_dev is not None else None,
         runway_months=runway,
         status=status,
         burn_trend=trend,

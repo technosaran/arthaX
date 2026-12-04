@@ -904,8 +904,8 @@ class TaxEngine(BaseCalculator):
 
         if not realized_trades and not (buy_lots or sell_orders) and inputs.get("transactions"):
             txs = inputs.get("transactions", [])
-            buy_lots = [t for t in txs if str(t.get("type", "")).upper() == "BUY"]
-            sell_orders = [t for t in txs if str(t.get("type", "")).upper() == "SELL"]
+            buy_lots = [t for t in txs if str(t.get("type", "")).upper() in ("BUY", "SIP", "PURCHASE", "SWITCH_IN")]
+            sell_orders = [t for t in txs if str(t.get("type", "")).upper() in ("SELL", "REDEEM", "SWP", "MATURITY_REDEMPTION", "SWITCH_OUT")]
 
         if not realized_trades and sell_orders:
             realized_trades = self.match_lots_fifo(buy_lots, sell_orders)
@@ -972,9 +972,11 @@ class TaxEngine(BaseCalculator):
                     })
                 continue
 
-            net_gain = to_decimal(trade.get("gain", 0))
-            if "gain" not in trade and "sell_amount" in trade and "buy_amount" in trade:
+            raw_gain = trade.get("gain")
+            if raw_gain is None and "sell_amount" in trade and "buy_amount" in trade:
                 net_gain = to_decimal(trade.get("sell_amount", 0)) - to_decimal(trade.get("buy_amount", 0))
+            else:
+                net_gain = to_decimal(raw_gain if raw_gain is not None else 0)
 
             raw_buy = trade.get("buy_date")
             raw_sell = trade.get("sell_date")
@@ -1383,18 +1385,18 @@ class TaxEngine(BaseCalculator):
         advice = []
         if taxable_equity_ltcg > Decimal("0.00"):
             advice.append(
-                f"Your equity LTCG of ₹{equity_ltcg_gain:,.2f} exceeds the Section 112A ₹{ltcg_exemption:,.0f} exemption limit by ₹{taxable_equity_ltcg:,.2f}. Consider harvesting available long-term losses before March 31st to reduce tax liability."
+                f"Your equity LTCG of ₹{adjusted_equity_ltcg:,.2f} exceeds the Section 112A ₹{ltcg_exemption:,.0f} exemption limit by ₹{taxable_equity_ltcg:,.2f}. Consider harvesting available long-term losses before March 31st to reduce tax liability."
             )
-        elif equity_ltcg_gain > Decimal("0.00"):
-            rem = ltcg_exemption - equity_ltcg_gain
+        elif adjusted_equity_ltcg > Decimal("0.00"):
+            rem = ltcg_exemption - adjusted_equity_ltcg
             advice.append(
                 f"You have ₹{rem:,.2f} in remaining tax-free LTCG exemption under Section 112A for AY {rules['assessment_year']}."
             )
 
-        if equity_stcg_gain > Decimal("0.00") and total_harvestable_loss > Decimal("0.00"):
+        if adjusted_equity_stcg > Decimal("0.00") and total_harvestable_loss > Decimal("0.00"):
             stcg_pct = float(quantize_currency(eq_rules["stcg_rate"] * Decimal("100")))
             advice.append(
-                f"You have ₹{equity_stcg_gain:,.2f} in taxable STCG (taxed at {stcg_pct:g}%). You can harvest available short-term losses to directly neutralize this liability."
+                f"You have ₹{adjusted_equity_stcg:,.2f} in taxable STCG (taxed at {stcg_pct:g}%). You can harvest available short-term losses to directly neutralize this liability."
             )
 
         if crypto_losses > Decimal("0.00") and not crypto_rules.get("allow_loss_setoff", False):

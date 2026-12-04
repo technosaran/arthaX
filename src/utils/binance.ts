@@ -166,8 +166,27 @@ export function calculateCryptoValuations(
 
   for (const item of balances) {
     let cleanAsset = item.asset;
-    if (cleanAsset.startsWith("LD")) {
-      cleanAsset = cleanAsset.slice(2);
+    if (cleanAsset.startsWith("LD") && cleanAsset.length > 2) {
+      const stripped = cleanAsset.slice(2);
+      const hasDirectMarket =
+        STABLECOINS.has(cleanAsset) ||
+        Boolean(
+          tickers[`${cleanAsset}USDT`] ||
+            tickers[`${cleanAsset}USDC`] ||
+            tickers[`${cleanAsset}FDUSD`] ||
+            tickers[`${cleanAsset}BTC`]
+        );
+      const hasStrippedMarket =
+        STABLECOINS.has(stripped) ||
+        Boolean(
+          tickers[`${stripped}USDT`] ||
+            tickers[`${stripped}USDC`] ||
+            tickers[`${stripped}FDUSD`] ||
+            tickers[`${stripped}BTC`]
+        );
+      if (!hasDirectMarket && hasStrippedMarket) {
+        cleanAsset = stripped;
+      }
     }
 
     let priceUsd = 0;

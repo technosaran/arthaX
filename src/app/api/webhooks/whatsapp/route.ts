@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { parseExpenseMessage, matchAccount, AccountSummary } from "@/utils/expenseParser";
 import { sendWhatsAppTextMessage } from "@/utils/whatsapp";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
 import { rateLimit } from "@/utils/rateLimit";
@@ -163,23 +164,43 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     let userId = explicitUserId || null;
 
+    const trailingTen = (raw: string | undefined | null) => {
+      const digits = String(raw || "").replace(/\D/g, "");
+      return digits.length >= 10 ? digits.slice(-10) : "";
+    };
+    const senderTen = trailingTen(senderPhone);
     const authorizedPhone = process.env.WHATSAPP_AUTHORIZED_PHONE;
     const authorizedUserId = process.env.WHATSAPP_AUTHORIZED_USER_ID;
-    if (authorizedUserId && ((authorizedPhone && senderPhone === authorizedPhone) || (isTest && senderPhone === "test_user"))) {
+    const authPhoneMatches = Boolean(
+      authorizedPhone &&
+        (senderPhone === authorizedPhone ||
+          (senderTen && senderTen === trailingTen(authorizedPhone)))
+    );
+    if (authorizedUserId && (authPhoneMatches || (isTest && senderPhone === "test_user"))) {
       userId = authorizedUserId;
     }
 
-    // Check if phone matches user in user_settings or family_members
+    // Check if phone matches user in family_members (exact match first, then 10-digit suffix)
     if (!userId && senderPhone && senderPhone !== "test_user") {
-      const { data: memberRecord } = await supabaseAdmin
+      const { data: exactMember } = await supabaseAdmin
         .from("family_members")
         .select("user_id")
         .eq("phone", senderPhone)
         .limit(1)
         .maybeSingle();
 
-      if (memberRecord?.user_id) {
-        userId = memberRecord.user_id;
+      if (exactMember?.user_id) {
+        userId = exactMember.user_id;
+      } else if (senderTen) {
+        const { data: fuzzyMembers } = await supabaseAdmin
+          .from("family_members")
+          .select("user_id, phone")
+          .ilike("phone", `%${senderTen}`)
+          .limit(5);
+        const matched = (fuzzyMembers || []).find((m) => trailingTen(m.phone) === senderTen);
+        if (matched?.user_id) {
+          userId = matched.user_id;
+        }
       }
     }
 
@@ -223,20 +244,22 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     const { data: accounts, error: accErr } = await supabaseAdmin
       .from("accounts")
-      .select("id, name, type, balance, last_four, classification")
+      .select("id, name, type, balance, last_four, classification, is_active, archived_at")
       .eq("user_id", userId);
 
     if (accErr) {
       console.error("[WhatsApp Webhook] Error fetching accounts:", accErr);
     }
 
-    const userAccounts: AccountSummary[] = (accounts || []).map((a) => ({
-      id: a.id,
-      name: a.name,
-      type: a.type,
-      balance: Number(a.balance) || 0,
-      last_four: a.last_four,
-    }));
+    const userAccounts: AccountSummary[] = (accounts || [])
+      .filter((a) => a.is_active !== false && !a.archived_at)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        type: a.type,
+        balance: Number(a.balance) || 0,
+        last_four: a.last_four,
+      }));
 
     // -------------------------------------------------------------
     // 5. Parse Message (Amount, Category, Title, Account)
@@ -313,14 +336,14 @@ export async function POST(req: NextRequest) {
     // 8. Invalidate Multi-Tier Redis Caches
     // -------------------------------------------------------------
     try {
-      await invalidateCachedData([
-        getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-        getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-        getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-        getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-        getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
-      ]);
+      await invalidateUserCaches(
+        userId,
+        ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"],
+        { monthPrefix: expenseDate.slice(0, 7) }
+      );
+      if (familyMatch) {
+        await invalidateCachedData([getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)]);
+      }
     } catch (cErr) {
       console.warn("[WhatsApp Webhook] Redis cache invalidation warning:", cErr);
     }
