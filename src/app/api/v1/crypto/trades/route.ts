@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import {
   CalculatedCryptoTrade,
@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
     );
   } catch (err) {
     return apiError(
-      err instanceof Error ? err.message : "Internal error fetching crypto trade history",
+      safeServerErrorMessage(err, "Internal error fetching crypto trade history"),
       "SERVER_ERROR",
       500,
       undefined,

@@ -79,6 +79,44 @@ export const POST = createApiRoute({
     }
 
     const literalPattern = cleanPattern.replace(/[\\%_]/g, "\\$&");
+
+    // Capture only transactions that are not yet user_overridden before flipping user_overridden=true
+    let matchedRows: Array<{
+      id: string;
+      direction?: string;
+      original_narration?: string | null;
+      counterparty_name?: string | null;
+      counterparty_identifier?: string | null;
+    }> = [];
+    try {
+      const lookupQuery = supabaseAdmin
+        .from("canonical_transactions")
+        .select("id, direction, original_narration, counterparty_name, counterparty_identifier")
+        .eq("user_id", userId!)
+        .eq("user_overridden", false);
+
+      const lookupRes =
+        match_field === "NARATION_CONTAINS"
+          ? await lookupQuery.ilike("original_narration", `%${literalPattern}%`)
+          : match_field === "COUNTERPARTY"
+            ? await lookupQuery.ilike("counterparty_name", `%${literalPattern}%`)
+            : await lookupQuery.ilike("counterparty_identifier", literalPattern);
+
+      if (lookupRes?.error) {
+        logger.warn("Failed to pre-lookup unoverridden transactions for rule propagation", "ClassificationRulesAPI", {
+          userId,
+          error: lookupRes.error.message,
+        });
+      } else if (Array.isArray(lookupRes?.data)) {
+        matchedRows = lookupRes.data;
+      }
+    } catch (lookupErr) {
+      logger.warn("Pre-lookup for classification rule propagation threw unexpectedly", "ClassificationRulesAPI", {
+        userId,
+        error: lookupErr instanceof Error ? lookupErr.message : String(lookupErr),
+      });
+    }
+
     const updateQuery = supabaseAdmin
       .from("canonical_transactions")
       .update({
@@ -113,27 +151,8 @@ export const POST = createApiRoute({
       );
     }
 
-    // Propagate updated category/tags to linked expenses & income ledger tables
+    // Propagate updated category/tags strictly to previously unoverridden linked ledger rows
     try {
-      const lookupQuery = supabaseAdmin
-        .from("canonical_transactions")
-        .select("id, direction, original_narration, counterparty_name, counterparty_identifier")
-        .eq("user_id", userId!);
-
-      const lookupRes =
-        match_field === "NARATION_CONTAINS"
-          ? await lookupQuery.ilike("original_narration", `%${literalPattern}%`)
-          : match_field === "COUNTERPARTY"
-            ? await lookupQuery.ilike("counterparty_name", `%${literalPattern}%`)
-            : await lookupQuery.ilike("counterparty_identifier", literalPattern);
-
-      const matchedRows = (Array.isArray(lookupRes?.data) ? lookupRes.data : []) as Array<{
-        id: string;
-        direction?: string;
-        original_narration?: string | null;
-        counterparty_name?: string | null;
-        counterparty_identifier?: string | null;
-      }>;
       if (matchedRows.length > 0) {
         const debitRows = matchedRows.filter((r) => String(r.direction || "").toUpperCase() === "DEBIT");
         const debitIds = debitRows.map((r) => r.id);
@@ -145,13 +164,18 @@ export const POST = createApiRoute({
           if (assigned_category === "Family & Child Care") {
             const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
             const rowById = new Map(debitRows.map((r) => [r.id, r]));
-            const { data: existingExps } = await supabaseAdmin
+            const { data: existingExps, error: fetchExpErr } = await supabaseAdmin
               .from("expenses")
               .select("id, canonical_transaction_id, tags")
               .eq("user_id", userId!)
               .in("canonical_transaction_id", debitIds);
 
-            if (Array.isArray(existingExps) && existingExps.length > 0) {
+            if (fetchExpErr) {
+              logger.warn("Failed fetching linked expenses for family rule propagation", "ClassificationRulesAPI", {
+                userId,
+                error: fetchExpErr.message,
+              });
+            } else if (Array.isArray(existingExps) && existingExps.length > 0) {
               for (const exp of existingExps as Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }>) {
                 const canon = exp.canonical_transaction_id ? rowById.get(exp.canonical_transaction_id) : undefined;
                 const famMatch = canon
@@ -177,14 +201,21 @@ export const POST = createApiRoute({
                 if (famMatch) {
                   updatePayload.title = `Money sent to ${famMatch.member.name}`;
                 }
-                await supabaseAdmin
+                const { error: expUpdErr } = await supabaseAdmin
                   .from("expenses")
                   .update(updatePayload)
                   .eq("id", exp.id)
                   .eq("user_id", userId!);
+                if (expUpdErr) {
+                  logger.warn("Failed updating linked expense during rule propagation", "ClassificationRulesAPI", {
+                    userId,
+                    expenseId: exp.id,
+                    error: expUpdErr.message,
+                  });
+                }
               }
             } else {
-              await supabaseAdmin
+              const { error: bulkExpErr } = await supabaseAdmin
                 .from("expenses")
                 .update({
                   category: assigned_category,
@@ -192,21 +223,32 @@ export const POST = createApiRoute({
                 })
                 .eq("user_id", userId!)
                 .in("canonical_transaction_id", debitIds);
+              if (bulkExpErr) {
+                logger.warn("Failed bulk updating linked expenses during family rule propagation", "ClassificationRulesAPI", {
+                  userId,
+                  error: bulkExpErr.message,
+                });
+              }
             }
           } else {
             // If user explicitly overrides a transaction away from Family & Child Care, strip family tags
-            const { data: existingExps } = await supabaseAdmin
+            const { data: existingExps, error: fetchExpErr } = await supabaseAdmin
               .from("expenses")
               .select("id, tags")
               .eq("user_id", userId!)
               .in("canonical_transaction_id", debitIds);
 
-            if (Array.isArray(existingExps) && existingExps.length > 0) {
+            if (fetchExpErr) {
+              logger.warn("Failed fetching linked expenses for rule propagation", "ClassificationRulesAPI", {
+                userId,
+                error: fetchExpErr.message,
+              });
+            } else if (Array.isArray(existingExps) && existingExps.length > 0) {
               for (const exp of existingExps as Array<{ id: string; tags?: string[] | null }>) {
                 const cleanedTags = Array.isArray(exp.tags)
                   ? exp.tags.filter((t) => t !== "family" && t !== "family_support" && !t.startsWith("family_member:"))
                   : [];
-                await supabaseAdmin
+                const { error: expUpdErr } = await supabaseAdmin
                   .from("expenses")
                   .update({
                     category: assigned_category,
@@ -214,27 +256,49 @@ export const POST = createApiRoute({
                   })
                   .eq("id", exp.id)
                   .eq("user_id", userId!);
+                if (expUpdErr) {
+                  logger.warn("Failed updating linked expense during rule propagation", "ClassificationRulesAPI", {
+                    userId,
+                    expenseId: exp.id,
+                    error: expUpdErr.message,
+                  });
+                }
               }
             } else {
-              await supabaseAdmin
+              const { error: bulkExpErr } = await supabaseAdmin
                 .from("expenses")
                 .update({ category: assigned_category })
                 .eq("user_id", userId!)
                 .in("canonical_transaction_id", debitIds);
+              if (bulkExpErr) {
+                logger.warn("Failed bulk updating linked expenses during rule propagation", "ClassificationRulesAPI", {
+                  userId,
+                  error: bulkExpErr.message,
+                });
+              }
             }
           }
         }
 
         if (creditIds.length > 0 && assigned_type !== "TRANSFER") {
-          await supabaseAdmin
+          const { error: incUpdErr } = await supabaseAdmin
             .from("income")
             .update({ category: assigned_category })
             .eq("user_id", userId!)
             .in("canonical_transaction_id", creditIds);
+          if (incUpdErr) {
+            logger.warn("Failed updating linked income during rule propagation", "ClassificationRulesAPI", {
+              userId,
+              error: incUpdErr.message,
+            });
+          }
         }
       }
-    } catch {
-      // Non-blocking ledger propagation
+    } catch (propErr) {
+      logger.warn("Non-blocking ledger propagation failed after rule creation", "ClassificationRulesAPI", {
+        userId,
+        error: propErr instanceof Error ? propErr.message : String(propErr),
+      });
     }
 
     await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER", "BUDGETS", "ANALYTICS"]);

@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
@@ -136,7 +136,8 @@ export const POST = createApiRoute({
       .maybeSingle();
 
     if (fetchIntErr) {
-      return apiError(fetchIntErr.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed fetching Gmail integration", "GmailIntegrationAPI", fetchIntErr, { userId });
+      return apiError(safeServerErrorMessage(fetchIntErr, "Failed to load Gmail integration."), "DATABASE_ERROR", 500, undefined, req);
     }
 
     let hasRealTokens = false;
@@ -175,7 +176,8 @@ export const POST = createApiRoute({
           .single();
 
         if (updateErr) {
-          return apiError(updateErr.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed updating Gmail email", "GmailIntegrationAPI", updateErr, { userId });
+          return apiError(safeServerErrorMessage(updateErr, "Failed to update Gmail integration."), "DATABASE_ERROR", 500, undefined, req);
         }
         updatedIntegration = data;
       } else {
@@ -201,7 +203,8 @@ export const POST = createApiRoute({
           .single();
 
         if (upsertErr) {
-          return apiError(upsertErr.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed saving Gmail integration", "GmailIntegrationAPI", upsertErr, { userId });
+          return apiError(safeServerErrorMessage(upsertErr, "Failed to save Gmail integration."), "DATABASE_ERROR", 500, undefined, req);
         }
         updatedIntegration = data;
       }
@@ -227,7 +230,8 @@ export const POST = createApiRoute({
         encryptedSecret: encryptedIdentity,
       });
       if (idSave.error) {
-        return apiError(idSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+        logger.error("Failed saving Gmail banking identity", "GmailIntegrationAPI", idSave.error, { userId });
+        return apiError(safeServerErrorMessage(idSave.error, "Failed to save identity details."), "DATABASE_ERROR", 500, undefined, req);
       }
 
       // Generate individual candidates and save primary SBI hint
@@ -242,7 +246,8 @@ export const POST = createApiRoute({
           encryptedSecret: encryptedPrimary,
         });
         if (permSave.error) {
-          return apiError(permSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed saving Gmail password permutation", "GmailIntegrationAPI", permSave.error, { userId });
+          return apiError(safeServerErrorMessage(permSave.error, "Failed to save identity details."), "DATABASE_ERROR", 500, undefined, req);
         }
       }
     }
@@ -257,7 +262,8 @@ export const POST = createApiRoute({
         encryptedSecret,
       });
       if (hintSave.error) {
-        return apiError(hintSave.error.message, "DATABASE_ERROR", 500, undefined, req);
+        logger.error("Failed saving Gmail statement password hint", "GmailIntegrationAPI", hintSave.error, { userId });
+        return apiError(safeServerErrorMessage(hintSave.error, "Failed to save password hint."), "DATABASE_ERROR", 500, undefined, req);
       }
     }
 
@@ -324,7 +330,8 @@ export const DELETE = createApiRoute({
       .eq("user_id", userId!);
 
     if (delErr) {
-      return apiError(delErr.message, "DATABASE_ERROR", 500, undefined, req);
+      logger.error("Failed disconnecting Gmail integration", "GmailIntegrationAPI", delErr, { userId });
+      return apiError(safeServerErrorMessage(delErr, "Failed to disconnect Gmail integration."), "DATABASE_ERROR", 500, undefined, req);
     }
 
     await invalidateUserCaches(userId, ["ACCOUNTS", "PORTFOLIO", "LEDGER"]);

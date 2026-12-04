@@ -15,12 +15,30 @@ function sanitizeCsvField(val: unknown): string {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+const ALLOWED_EXPORT_FORMATS = new Set(["json", "csv"]);
+const ALLOWED_EXPORT_ENTITIES = new Set([
+  "all",
+  "expenses",
+  "income",
+  "accounts",
+  "canonical_transactions",
+  "transactions",
+]);
+
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 10, windowSeconds: 60 },
   handler: async ({ userId, query, req }) => {
-    const format = (query.get("format") || "json").toLowerCase();
-    const entity = (query.get("entity") || "all").toLowerCase();
+    const format = (query.get("format") || "json").toLowerCase().trim();
+    const entity = (query.get("entity") || "all").toLowerCase().trim();
+
+    if (!ALLOWED_EXPORT_FORMATS.has(format)) {
+      return apiError("Invalid export format. Supported values: json, csv.", "BAD_REQUEST", 400, undefined, req);
+    }
+    if (!ALLOWED_EXPORT_ENTITIES.has(entity)) {
+      return apiError("Invalid export entity.", "BAD_REQUEST", 400, undefined, req);
+    }
+    const safeFilenameEntity = entity.replace(/[^a-z0-9_-]/g, "_");
 
     try {
       // 1. Fetch user data scoped strictly to authenticated userId
@@ -109,7 +127,8 @@ export const GET = createApiRoute({
           status: 200,
           headers: {
             "Content-Type": "text/csv; charset=utf-8",
-            "Content-Disposition": `attachment; filename="arthax_export_${entity}_${nowStr}.csv"`,
+            "Content-Disposition": `attachment; filename="arthax_export_${safeFilenameEntity}_${nowStr}.csv"`,
+            "X-Content-Type-Options": "nosniff",
           },
         });
       }

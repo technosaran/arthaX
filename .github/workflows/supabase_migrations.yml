@@ -9,6 +9,13 @@ on:
       - '.github/workflows/supabase_migrations.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-migrations-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
     name: Apply Database Migrations
@@ -21,24 +28,27 @@ jobs:
           fetch-depth: 0
 
       - name: 2. Validate Secrets & Configuration
+        env:
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
         run: |
           echo "=========================================================="
           echo "Starting Supabase Migration CI/CD Pipeline"
-          echo "Target Project ID: ${{ secrets.SUPABASE_PROJECT_ID }}"
-          echo "Triggered by: ${{ github.actor }} on commit ${{ github.sha }}"
+          echo "Triggered by: ${GITHUB_ACTOR} on commit ${GITHUB_SHA}"
           echo "=========================================================="
 
-          if [ -z "${{ secrets.SUPABASE_PROJECT_ID }}" ]; then
+          if [ -z "$SUPABASE_PROJECT_ID" ]; then
             echo "::error::SUPABASE_PROJECT_ID is missing! Please configure it in Repository Secrets."
             exit 1
           fi
 
-          if [ -z "${{ secrets.SUPABASE_ACCESS_TOKEN }}" ]; then
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
             echo "::error::SUPABASE_ACCESS_TOKEN is missing! Please configure it in Repository Secrets."
             exit 1
           fi
 
-          if [ -z "${{ secrets.SUPABASE_DB_PASSWORD }}" ]; then
+          if [ -z "$SUPABASE_DB_PASSWORD" ]; then
             echo "::error::SUPABASE_DB_PASSWORD is missing! Please configure it in Repository Secrets."
             exit 1
           fi
@@ -58,9 +68,9 @@ jobs:
 
       - name: 5. Link Project to Supabase
         run: |
-          echo "Connecting to remote Supabase project: $SUPABASE_PROJECT_ID..."
+          echo "Connecting to remote Supabase project..."
           supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD"
-          echo "✔ Successfully linked project $SUPABASE_PROJECT_ID."
+          echo "✔ Successfully linked remote Supabase project."
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -78,10 +88,10 @@ jobs:
       - name: 7. Publish Migration Summary
         if: always()
         run: |
-          echo "### 🚀 Supabase Migration Deployment Summary" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- **Project ID**: \`${{ secrets.SUPABASE_PROJECT_ID }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Triggered By**: @${{ github.actor }}" >> $GITHUB_STEP_SUMMARY
+          echo "### 🚀 Supabase Migration Deployment Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Project**: Configured Supabase Production Reference" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Triggered By**: @${GITHUB_ACTOR}" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Commit**: \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
           echo "- **Status**: ${{ job.status == 'success' && '✅ Migrations Successfully Applied' || '❌ Migration Failed' }}" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY

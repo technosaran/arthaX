@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound } from "@/utils/apiResponse";
+import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -325,7 +325,8 @@ export const POST = createApiRoute({
         .single();
 
       if (updateErr) {
-        return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed updating bond holding", "BondHoldingsAPI", updateErr, { userId });
+        return apiError(safeServerErrorMessage(updateErr, "Failed to update bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
       holdingId = existing.id;
     } else {
@@ -362,7 +363,8 @@ export const POST = createApiRoute({
         .single();
 
       if (insertErr) {
-        return apiError(insertErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed inserting bond holding", "BondHoldingsAPI", insertErr, { userId });
+        return apiError(safeServerErrorMessage(insertErr, "Failed to create bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
       holdingId = inserted.id;
     }
@@ -438,7 +440,8 @@ export const PUT = createApiRoute({
       .maybeSingle();
 
     if (updateErr) {
-      return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed patching bond holding", "BondHoldingsAPI", updateErr, { userId });
+      return apiError(safeServerErrorMessage(updateErr, "Failed to update bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!updated) {
       return apiNotFound("Bond holding not found", req);
@@ -469,7 +472,8 @@ export const DELETE = createApiRoute({
       .maybeSingle();
 
     if (delErr) {
-      return apiError(delErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed deleting bond holding", "BondHoldingsAPI", delErr, { userId });
+      return apiError(safeServerErrorMessage(delErr, "Failed to delete bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!deleted) {
       return apiNotFound("Bond holding not found", req);

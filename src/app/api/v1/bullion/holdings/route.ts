@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound } from "@/utils/apiResponse";
+import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -137,7 +137,8 @@ export const POST = createApiRoute({
       .single();
 
     if (holdingError) {
-      return apiError(holdingError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed creating bullion holding", "BullionHoldingsAPI", holdingError, { userId });
+      return apiError(safeServerErrorMessage(holdingError, "Failed to create bullion holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     // 2. Automatically record in bullion_transactions ledger (matches schema columns)
@@ -233,7 +234,8 @@ export const PUT = createApiRoute({
       .single();
 
     if (updateError) {
-      return apiError(updateError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed updating bullion holding", "BullionHoldingsAPI", updateError, { userId });
+      return apiError(safeServerErrorMessage(updateError, "Failed to update bullion holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     await invalidateUserCaches(userId, ["BULLION", "PORTFOLIO", "ANALYTICS"]);
@@ -264,7 +266,8 @@ export const DELETE = createApiRoute({
       .maybeSingle();
 
     if (deleteError) {
-      return apiError(deleteError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed deleting bullion holding", "BullionHoldingsAPI", deleteError, { userId });
+      return apiError(safeServerErrorMessage(deleteError, "Failed to delete bullion holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     if (!deleted) {

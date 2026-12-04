@@ -4,7 +4,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
-import { extractRequestId } from "@/utils/apiResponse";
+import { extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
 function generateCode(): string {
@@ -87,10 +87,13 @@ export async function GET(req: NextRequest) {
       { headers: { "X-Request-Id": requestId } }
     );
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to retrieve telegram link status";
     logger.error("Error in GET telegram link status", "TelegramLinkAPI", err, { userId, requestId });
     return NextResponse.json(
-      { success: false, error: msg, requestId },
+      {
+        success: false,
+        error: safeServerErrorMessage(err, "Failed to retrieve telegram link status"),
+        requestId,
+      },
       { status: 500, headers: { "X-Request-Id": requestId } }
     );
   }
@@ -168,7 +171,7 @@ export async function POST(req: NextRequest) {
     const appUri = `tg://resolve?domain=${botUsername}&start=${encodeURIComponent(newToken)}`;
     const webTelegramUrl = `https://web.telegram.org/a/#?tgaddr=${encodeURIComponent(`tg://resolve?domain=${botUsername}&start=${newToken}`)}`;
 
-    logger.info(`User ${userId} generated new link token: ${newToken}`, "TelegramLinkAPI", { userId });
+    logger.info("User generated new Telegram link token", "TelegramLinkAPI", { userId });
 
     return NextResponse.json(
       {
@@ -183,10 +186,13 @@ export async function POST(req: NextRequest) {
       { headers: { "X-Request-Id": requestId } }
     );
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to update telegram token";
     logger.error("Error in POST telegram link", "TelegramLinkAPI", err, { userId, requestId });
     return NextResponse.json(
-      { success: false, error: msg, requestId },
+      {
+        success: false,
+        error: safeServerErrorMessage(err, "Failed to update telegram token"),
+        requestId,
+      },
       { status: 500, headers: { "X-Request-Id": requestId } }
     );
   }

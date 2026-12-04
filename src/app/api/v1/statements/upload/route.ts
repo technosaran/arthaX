@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -313,7 +313,9 @@ export const POST = createApiRoute({
               return apiError(
                 isMissingRpcError(blockedErr)
                   ? "Atomic statement ingestion service is unavailable. Refusing partial writes."
-                  : blockedErr.message || "Failed to record blocked statement.",
+                  : status === 500
+                    ? safeServerErrorMessage(blockedErr, "Failed to record blocked statement.")
+                    : blockedErr.message || "Failed to record blocked statement.",
                 isMissingRpcError(blockedErr) ? "SERVICE_UNAVAILABLE" : "DATABASE_ERROR",
                 status,
                 undefined,
@@ -667,7 +669,9 @@ export const POST = createApiRoute({
             return apiError(
               isMissingRpcError(atomicErr)
                 ? "Atomic statement ingestion service is unavailable. Refusing partial writes."
-                : atomicErr.message || "Statement ingestion failed.",
+                : status === 500
+                  ? safeServerErrorMessage(atomicErr, "Statement ingestion failed.")
+                  : atomicErr.message || "Statement ingestion failed.",
               code,
               status,
               undefined,

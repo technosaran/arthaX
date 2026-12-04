@@ -2,7 +2,7 @@ import { NextRequest, after } from "next/server";
 import crypto from "crypto";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { createSignedOAuthState } from "@/utils/oauthSecurity";
@@ -267,8 +267,14 @@ export async function POST(req: NextRequest) {
     );
     return attachZerodhaStateCookie(res, oauthFlow.state);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to save Zerodha credentials";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Failed to save Zerodha credentials", "ZerodhaIntegration", err, { userId });
+    return apiError(
+      safeServerErrorMessage(err, "Failed to save Zerodha credentials"),
+      "INTERNAL_SERVER_ERROR",
+      500,
+      undefined,
+      req
+    );
   }
 }
 
@@ -279,11 +285,32 @@ export async function DELETE(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
+  const rl = await rateLimit(`api_zerodha_delete:${userId}`, 20, 60, { failClosed: true });
+  if (!rl.success) {
+    return apiRateLimitFailure(rl, "Too many requests. Please slow down.", req);
+  }
+
   try {
-    await supabaseAdmin.from("zerodha_integrations").delete().eq("user_id", userId);
+    const { error: delErr } = await supabaseAdmin.from("zerodha_integrations").delete().eq("user_id", userId);
+    if (delErr) {
+      logger.error("Failed to remove Zerodha integration", "ZerodhaIntegration", delErr, { userId });
+      return apiError(
+        safeServerErrorMessage(delErr, "Failed to remove Zerodha integration"),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
     return apiSuccess({ message: "Zerodha integration removed successfully" }, undefined, 200, req);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Failed to remove Zerodha integration";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    logger.error("Failed to remove Zerodha integration", "ZerodhaIntegration", err, { userId });
+    return apiError(
+      safeServerErrorMessage(err, "Failed to remove Zerodha integration"),
+      "INTERNAL_SERVER_ERROR",
+      500,
+      undefined,
+      req
+    );
   }
 }

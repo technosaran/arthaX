@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
@@ -64,6 +65,25 @@ export const GET = createApiRoute({
   },
 });
 
+const GmailSyncRequestSchema = z
+  .object({
+    maxMessages: z.number().finite().int().min(1).max(100).optional(),
+    lookbackDays: z.number().finite().int().min(1).max(3650).optional(),
+    afterDate: z
+      .string()
+      .trim()
+      .regex(/^\d{4}[-/]\d{2}[-/]\d{2}$/, "afterDate must be in YYYY-MM-DD or YYYY/MM/DD format")
+      .optional(),
+    customQuery: z.string().trim().max(500).optional(),
+    passwords: z.array(z.string().min(1).max(128)).max(25).optional(),
+    bankPasswords: z
+      .record(z.string().trim().min(1).max(64), z.string().min(1).max(128))
+      .refine((obj) => Object.keys(obj).length <= 25, "At most 25 bank password entries allowed")
+      .optional(),
+    storePasswords: z.boolean().optional(),
+  })
+  .strict();
+
 /**
  * POST: Trigger on-demand automated Gmail bank statement discovery & ingestion
  */
@@ -71,6 +91,7 @@ export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 10, windowSeconds: 60, failClosed: true },
   idempotent: true,
+  schema: GmailSyncRequestSchema,
   handler: async ({ userId, req, body }) => {
     // 1. Verify user has active Gmail integration
     const { data: integration } = await supabaseAdmin
@@ -89,31 +110,18 @@ export const POST = createApiRoute({
       );
     }
 
-    // 2. Parse optional query parameters or request body (e.g. maxMessages, customQuery, lookbackDays, afterDate)
-    let maxMessages = 30;
-    let customQuery: string | undefined = undefined;
-    let lookbackDays: number | undefined = undefined;
-    let afterDate: string | undefined = undefined;
-
-    const requestBody = (body || {}) as Record<string, unknown>;
-    if (typeof requestBody?.maxMessages === "number") {
-      maxMessages = Math.min(Math.max(requestBody.maxMessages, 5), 100);
-    }
-    if (typeof requestBody?.lookbackDays === "number") {
-      lookbackDays = Math.max(requestBody.lookbackDays, 1);
-    }
-    if (typeof requestBody?.afterDate === "string" && requestBody.afterDate.trim()) {
-      afterDate = requestBody.afterDate.trim();
-    }
-    if (typeof requestBody?.customQuery === "string" && requestBody.customQuery.trim()) {
-      customQuery = requestBody.customQuery.trim();
-    }
-
-    const passwords = Array.isArray(requestBody?.passwords) ? (requestBody.passwords as string[]) : undefined;
-    const bankPasswords = (typeof requestBody?.bankPasswords === "object" && requestBody.bankPasswords !== null)
-      ? (requestBody.bankPasswords as Record<string, string>)
-      : undefined;
-    const storePasswords = requestBody?.storePasswords !== false;
+    // 2. Normalize validated request parameters
+    const requestBody = body || {};
+    const maxMessages =
+      typeof requestBody.maxMessages === "number"
+        ? Math.min(Math.max(requestBody.maxMessages, 5), 100)
+        : 30;
+    const lookbackDays = requestBody.lookbackDays;
+    const afterDate = requestBody.afterDate || undefined;
+    const customQuery = requestBody.customQuery ? requestBody.customQuery : undefined;
+    const passwords = requestBody.passwords;
+    const bankPasswords = requestBody.bankPasswords;
+    const storePasswords = requestBody.storePasswords !== false;
 
     // 3. Execute statement sync pipeline
     const syncOptions: Parameters<typeof syncUserGmailStatements>[1] = {

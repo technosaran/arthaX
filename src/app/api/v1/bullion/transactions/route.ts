@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, extractRequestId } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { parseIntParam } from "@/lib/backend/queryParams";
 import { rateLimit } from "@/utils/rateLimit";
@@ -159,7 +159,8 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (txError) {
-        return apiError(txError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed inserting bullion transaction", "BullionTxAPI", txError, { userId });
+        return apiError(safeServerErrorMessage(txError, "Failed to record bullion transaction."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       // Update remaining weight with optimistic concurrency guard
@@ -184,7 +185,7 @@ export async function POST(req: NextRequest) {
           const { error: delErr } = await delBase;
           if (delErr) {
             await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
-            return apiError(delErr.message || "Failed to delete holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+            return apiError(safeServerErrorMessage(delErr, "Failed to delete holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
           }
         }
       } else {
@@ -218,7 +219,7 @@ export async function POST(req: NextRequest) {
           const { error: updErr } = await updBase;
           if (updErr) {
             await supabaseAdmin.from("bullion_transactions").delete().eq("id", createdTx.id).eq("user_id", userId);
-            return apiError(updErr.message || "Failed to update holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+            return apiError(safeServerErrorMessage(updErr, "Failed to update holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
           }
         }
       }
@@ -259,7 +260,8 @@ export async function POST(req: NextRequest) {
         .single();
 
       if (txError) {
-        return apiError(txError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed inserting bullion transaction", "BullionTxAPI", txError, { userId });
+        return apiError(safeServerErrorMessage(txError, "Failed to record bullion transaction."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       const { error: buyUpdErr } = await supabaseAdmin

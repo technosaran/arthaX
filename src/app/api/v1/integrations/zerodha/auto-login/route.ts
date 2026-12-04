@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { getZerodhaIntegration, syncAllZerodhaSections } from "@/utils/zerodha";
@@ -121,9 +121,8 @@ export async function POST(req: NextRequest) {
       req
     );
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Internal server error during Zerodha auto-login";
     return apiError(
-      msg,
+      safeServerErrorMessage(err, "Internal server error during Zerodha auto-login"),
       "INTERNAL_SERVER_ERROR",
       500,
       undefined,

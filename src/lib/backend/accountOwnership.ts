@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { isValidUuid } from "./queryParams";
 
 export interface AccountOwnershipResult {
@@ -39,7 +40,10 @@ export async function verifyUserAccountOwnership(
     return {
       valid: false,
       reason: "DATABASE_ERROR",
-      message: `Failed to verify account ownership: ${error.message}`,
+      message: safeServerErrorMessage(
+        `Failed to verify account ownership: ${error.message}`,
+        "Failed to verify account ownership."
+      ),
     };
   }
 

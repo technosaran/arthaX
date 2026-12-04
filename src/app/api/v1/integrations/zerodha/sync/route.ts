@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { syncAllZerodhaSections } from "@/utils/zerodha";
@@ -40,7 +40,12 @@ export async function POST(req: NextRequest) {
       req
     );
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Internal server error during sync";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    return apiError(
+      safeServerErrorMessage(err, "Internal server error during sync"),
+      "INTERNAL_SERVER_ERROR",
+      500,
+      undefined,
+      req
+    );
   }
 }

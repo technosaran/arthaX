@@ -140,3 +140,25 @@ export const apiValidationError = (details: unknown, msg: string = "Validation f
 
 export const apiRateLimited = (msg: string = "Rate limit exceeded. Please try again shortly.", req?: Request) =>
   apiError(msg, "RATE_LIMITED", 429, undefined, req);
+
+/**
+ * Masks internal database or exception details in production responses while
+ * preserving full diagnostics in local development and test environments.
+ */
+export function safeServerErrorMessage(errOrMessage: unknown, fallback: string): string {
+  const isProd =
+    process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  if (isProd) {
+    return fallback;
+  }
+  if (typeof errOrMessage === "string") {
+    return errOrMessage.trim() || fallback;
+  }
+  if (errOrMessage && typeof errOrMessage === "object" && "message" in errOrMessage) {
+    const msg = (errOrMessage as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim()) {
+      return msg;
+    }
+  }
+  return fallback;
+}

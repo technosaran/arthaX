@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     if (intError) {
-      return apiError(`Database error: ${intError.message}`, "DATABASE_ERROR", 500, undefined, req);
+      return apiError(safeServerErrorMessage(intError, "Failed to verify Binance integration."), "DATABASE_ERROR", 500, undefined, req);
     }
 
     if (!integration || !integration.is_active) {
@@ -221,7 +221,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     return apiError(
-      err instanceof Error ? err.message : "Internal error syncing Binance portfolio",
+      safeServerErrorMessage(err, "Internal error syncing Binance portfolio"),
       "SERVER_ERROR",
       500,
       undefined,

@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { calculateZerodhaCharges } from "@/utils/fnoCalculations";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
@@ -146,7 +146,7 @@ export const POST = createApiRoute({
 
     if (posError) {
       console.error("[F&O API] Insert error:", posError);
-      return apiError(posError.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      return apiError(safeServerErrorMessage(posError, "Failed to create F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     // 3. Log initial entry in fno_trades (roll back position if trade insert fails)
@@ -170,7 +170,7 @@ export const POST = createApiRoute({
     });
     if (tradeErr) {
       await supabaseAdmin.from("fno_positions").delete().eq("id", newPosition.id).eq("user_id", userId!);
-      return apiError(tradeErr.message || "Failed to log F&O entry trade.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      return apiError(safeServerErrorMessage(tradeErr, "Failed to log F&O entry trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS"]);
@@ -275,7 +275,8 @@ export const PUT = createApiRoute({
           }
           updatedPos = rpcRes.position as Record<string, unknown>;
         } else if (rpcErr && !isMissing) {
-          return apiError(rpcErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          logger.error("F&O square-off RPC failed", "FnoAPI", rpcErr, { userId });
+          return apiError(safeServerErrorMessage(rpcErr, "Failed to square off F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       }
 
@@ -298,7 +299,8 @@ export const PUT = createApiRoute({
           .maybeSingle();
 
         if (updateErr) {
-          return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          logger.error("Failed updating F&O position", "FnoAPI", updateErr, { userId });
+          return apiError(safeServerErrorMessage(updateErr, "Failed to update F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
         if (!fallbackUpdated) {
           return apiError("Position is already squared off and closed", "BAD_REQUEST", 400, undefined, req);
@@ -324,7 +326,8 @@ export const PUT = createApiRoute({
           notes: notes || `Square-off exit on Zerodha Kite at ₹${exit_price}`,
         });
         if (exitTradeErr) {
-          return apiError(exitTradeErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          logger.error("Failed logging F&O exit trade", "FnoAPI", exitTradeErr, { userId });
+          return apiError(safeServerErrorMessage(exitTradeErr, "Failed to log F&O exit trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       }
 
@@ -397,7 +400,8 @@ export const DELETE = createApiRoute({
       .maybeSingle();
 
     if (delErr) {
-      return apiError(delErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed deleting F&O position", "FnoAPI", delErr, { userId });
+      return apiError(safeServerErrorMessage(delErr, "Failed to delete F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!deleted) {
       return apiNotFound("Position not found or unauthorized", req);

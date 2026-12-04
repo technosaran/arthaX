@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { fetchBinanceSpotAccount } from "@/utils/binance";
@@ -70,7 +70,13 @@ export async function POST(req: NextRequest) {
       );
 
     if (dbError) {
-      return apiError(`Failed to save integration: ${dbError.message}`, "DATABASE_ERROR", 500, undefined, req);
+      return apiError(
+        safeServerErrorMessage(dbError, "Failed to save integration."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     return apiSuccess(
@@ -85,7 +91,7 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     return apiError(
-      err instanceof Error ? err.message : "Internal server error connecting Binance",
+      safeServerErrorMessage(err, "Internal server error connecting Binance"),
       "SERVER_ERROR",
       500,
       undefined,

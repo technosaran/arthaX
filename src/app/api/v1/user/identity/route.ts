@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
@@ -164,7 +164,8 @@ export const POST = createApiRoute({
         encryptedSecret: encryptedIdentity,
       });
       if (idRes.error) {
-        return apiError(idRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+        logger.error("Failed saving banking identity", "UserIdentityAPI", idRes.error, { userId });
+        return apiError(safeServerErrorMessage(idRes.error, "Failed to save identity details."), "DATABASE_ERROR", 500, undefined, req);
       }
 
       // Store specific Account Number candidate for Indian Bank & Axis auto-decryption
@@ -177,7 +178,8 @@ export const POST = createApiRoute({
           encryptedSecret: encryptedAcc,
         });
         if (accRes.error) {
-          return apiError(accRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed saving account number password hint", "UserIdentityAPI", accRes.error, { userId });
+          return apiError(safeServerErrorMessage(accRes.error, "Failed to save identity details."), "DATABASE_ERROR", 500, undefined, req);
         }
       }
 
@@ -193,7 +195,8 @@ export const POST = createApiRoute({
           encryptedSecret: encryptedPrimary,
         });
         if (permRes.error) {
-          return apiError(permRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed saving generated password hint", "UserIdentityAPI", permRes.error, { userId });
+          return apiError(safeServerErrorMessage(permRes.error, "Failed to save identity details."), "DATABASE_ERROR", 500, undefined, req);
         }
       }
     }
@@ -211,7 +214,8 @@ export const POST = createApiRoute({
           encryptedSecret: encrypted,
         });
         if (saveRes.error) {
-          return apiError(saveRes.error.message, "DATABASE_ERROR", 500, undefined, req);
+          logger.error("Failed saving bank password hint", "UserIdentityAPI", saveRes.error, { userId });
+          return apiError(safeServerErrorMessage(saveRes.error, "Failed to save bank password."), "DATABASE_ERROR", 500, undefined, req);
         }
       }
     }

@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound } from "@/utils/apiResponse";
+import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -108,7 +108,8 @@ export const POST = createApiRoute({
       .maybeSingle();
 
     if (fetchErr) {
-      return apiError(fetchErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed checking existing stock holding", "StocksAPI", fetchErr, { userId });
+      return apiError(safeServerErrorMessage(fetchErr, "Failed to look up stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     let holdingId: string;
@@ -151,7 +152,8 @@ export const POST = createApiRoute({
         .single();
 
       if (updateErr) {
-        return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed updating stock holding", "StocksAPI", updateErr, { userId });
+        return apiError(safeServerErrorMessage(updateErr, "Failed to update stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       holdingId = existingHolding.id;
@@ -178,7 +180,8 @@ export const POST = createApiRoute({
         .single();
 
       if (createErr) {
-        return apiError(createErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed creating stock holding", "StocksAPI", createErr, { userId });
+        return apiError(safeServerErrorMessage(createErr, "Failed to create stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       holdingId = created.id;
@@ -242,7 +245,8 @@ export const PUT = createApiRoute({
       .maybeSingle();
 
     if (updateErr) {
-      return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed patching stock holding", "StocksAPI", updateErr, { userId });
+      return apiError(safeServerErrorMessage(updateErr, "Failed to update stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!updated) {
       return apiNotFound("Stock holding not found", req);
@@ -273,7 +277,8 @@ export const DELETE = createApiRoute({
       .maybeSingle();
 
     if (delErr) {
-      return apiError(delErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed deleting stock holding", "StocksAPI", delErr, { userId });
+      return apiError(safeServerErrorMessage(delErr, "Failed to delete stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!deleted) {
       return apiNotFound("Stock holding not found", req);

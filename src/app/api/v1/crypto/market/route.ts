@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
-import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import {
   fetchBinance24hrTickers,
@@ -187,7 +187,7 @@ export async function GET(req: NextRequest) {
     );
   } catch (err) {
     return apiError(
-      err instanceof Error ? err.message : "Internal error fetching Binance market data",
+      safeServerErrorMessage(err, "Internal error fetching Binance market data"),
       "SERVER_ERROR",
       500,
       undefined,

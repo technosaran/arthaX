@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound } from "@/utils/apiResponse";
+import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -152,7 +152,7 @@ export const POST = createApiRoute({
       const existingInvested = Number(existingHolding.invested_amount) > 0
         ? Number(existingHolding.invested_amount)
         : roundMoney(mulMoney(existingUnits, existingAvgNav));
-      const newPurchaseInvested = roundMoney(mulMoney(units, avg_nav));
+      const newPurchaseInvested = actualInvested;
       const totalUnits = +(existingUnits + units).toFixed(4);
 
       const totalInvested = addMoney(existingInvested, newPurchaseInvested);
@@ -184,7 +184,8 @@ export const POST = createApiRoute({
         .single();
 
       if (updateErr) {
-        return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed updating MF holding", "MutualFundsAPI", updateErr, { userId });
+        return apiError(safeServerErrorMessage(updateErr, "Failed to update mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       holdingId = existingHolding.id;
@@ -228,7 +229,8 @@ export const POST = createApiRoute({
         .single();
 
       if (insertErr) {
-        return apiError(insertErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        logger.error("Failed inserting MF holding", "MutualFundsAPI", insertErr, { userId });
+        return apiError(safeServerErrorMessage(insertErr, "Failed to create mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       holdingId = inserted.id;
@@ -245,7 +247,7 @@ export const POST = createApiRoute({
       type: txType,
       units,
       nav: avg_nav,
-      amount: roundMoney(mulMoney(units, avg_nav)),
+      amount: actualInvested,
       transaction_date: transaction_date || new Date().toISOString().split("T")[0],
       notes: notes || (is_sip_active ? "Initial SIP investment" : "Lumpsum investment"),
     });
@@ -306,7 +308,8 @@ export const PUT = createApiRoute({
       .maybeSingle();
 
     if (updateErr) {
-      return apiError(updateErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed patching MF holding", "MutualFundsAPI", updateErr, { userId });
+      return apiError(safeServerErrorMessage(updateErr, "Failed to update mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!updated) {
       return apiNotFound("Mutual fund holding not found", req);
@@ -337,7 +340,8 @@ export const DELETE = createApiRoute({
       .maybeSingle();
 
     if (delErr) {
-      return apiError(delErr.message, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      logger.error("Failed deleting MF holding", "MutualFundsAPI", delErr, { userId });
+      return apiError(safeServerErrorMessage(delErr, "Failed to delete mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
     if (!deleted) {
       return apiNotFound("Mutual fund holding not found", req);

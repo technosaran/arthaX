@@ -6,6 +6,7 @@ import {
   apiValidationError,
   apiForbidden,
   extractRequestId,
+  safeServerErrorMessage,
 } from "@/utils/apiResponse";
 import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
 
@@ -120,6 +121,32 @@ describe("Advanced Backend Architecture Suite", () => {
       // 2nd attempt with same key: Must be rejected as duplicate
       const duplicateAttempt = await checkAndSetIdempotency(idempotencyKey, 60);
       expect(duplicateAttempt).toBe(false);
+    });
+  });
+
+  describe("Production Error Message Sanitization", () => {
+    it("masks internal DB messages in production and exposes details in non-production", () => {
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevVercelEnv = process.env.VERCEL_ENV;
+      try {
+        (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+        delete (process.env as Record<string, string | undefined>).VERCEL_ENV;
+        expect(
+          safeServerErrorMessage(new Error("relation public.accounts violates FK"), "Operation failed.")
+        ).toBe("Operation failed.");
+
+        (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+        expect(
+          safeServerErrorMessage(new Error("relation public.accounts violates FK"), "Operation failed.")
+        ).toBe("relation public.accounts violates FK");
+      } finally {
+        (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+        if (prevVercelEnv === undefined) {
+          delete (process.env as Record<string, string | undefined>).VERCEL_ENV;
+        } else {
+          process.env.VERCEL_ENV = prevVercelEnv;
+        }
+      }
     });
   });
 });

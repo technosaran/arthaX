@@ -19,8 +19,9 @@ export async function GET(request: Request) {
   if (authError) {
     console.error("[Auth Callback] OAuth provider error received:", authError, authErrorDescription);
     const target = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
+    const sep = target.includes("?") ? "&" : "?";
     return NextResponse.redirect(
-      `${baseOrigin}${target}?error=${encodeURIComponent(authErrorDescription || authError)}`
+      `${baseOrigin}${target}${sep}error=${encodeURIComponent(authErrorDescription || authError)}`
     );
   }
 
@@ -103,5 +104,6 @@ export async function GET(request: Request) {
   }
 
   const fallbackTarget = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
-  return NextResponse.redirect(`${baseOrigin}${fallbackTarget}?error=auth_callback_failed`);
+  const fallbackSep = fallbackTarget.includes("?") ? "&" : "?";
+  return NextResponse.redirect(`${baseOrigin}${fallbackTarget}${fallbackSep}error=auth_callback_failed`);
 }

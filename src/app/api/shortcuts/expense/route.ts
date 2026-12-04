@@ -5,6 +5,7 @@ import { classifyFinancialMessage } from "@/utils/financeParser";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { getLocalDateString, getCurrentMonthYear } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import {
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-real-ip") ||
       (forwardedFor ? forwardedFor.split(",").pop()?.trim() : null) ||
       "anonymous";
-    const ipLimit = await rateLimit(`shortcuts_ip:${clientIp}`, 30, 60);
+    const ipLimit = await rateLimit(`shortcuts_ip:${clientIp}`, 30, 60, { failClosed: true });
     if (!ipLimit.success) {
       return NextResponse.json(
         {
@@ -251,10 +252,11 @@ export async function POST(req: NextRequest) {
       });
 
       if (tErr) {
+        const safeMsg = safeServerErrorMessage(tErr, "Unable to complete transfer right now.");
         return NextResponse.json({
           success: false,
-          speech: `Transfer failed: ${tErr.message}`,
-          display: `Error: ${tErr.message}`,
+          speech: `Transfer failed: ${safeMsg}`,
+          display: `Error: ${safeMsg}`,
         }, { status: 500 });
       }
 
@@ -296,10 +298,11 @@ export async function POST(req: NextRequest) {
       });
 
       if (incErr) {
+        const safeMsg = safeServerErrorMessage(incErr, "Unable to log income right now.");
         return NextResponse.json({
           success: false,
-          speech: `Income logging failed: ${incErr.message}`,
-          display: `Error: ${incErr.message}`,
+          speech: `Income logging failed: ${safeMsg}`,
+          display: `Error: ${safeMsg}`,
         }, { status: 500 });
       }
 
@@ -373,7 +376,7 @@ export async function POST(req: NextRequest) {
         {
           success: false,
           speech: "Sorry, I ran into an error saving that expense to your database.",
-          details: rpcErr.message,
+          details: safeServerErrorMessage(rpcErr, "Unable to save expense."),
         },
         { status: 500 }
       );
