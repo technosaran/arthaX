@@ -33,6 +33,7 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
 import { downloadCsvFile } from "@/utils/csvExport";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   CalculatedCryptoAsset,
   CalculatedCryptoTrade,
@@ -322,9 +323,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
         "success"
       );
 
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
-      }
+      await invalidateAllFinancialCache(user?.id);
     } catch (err) {
       showToast(
         "Sync Error",
@@ -376,7 +375,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, [portfolio.assets, formatUSD]);
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1144,6 +1143,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           )}
         </div>
       )}
-    </main>
+    </div>
   );
 }

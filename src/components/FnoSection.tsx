@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
+import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import {
   Zap,
   TrendingUp,
@@ -31,6 +32,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Modal } from "@/components/ui/Modal";
 import { downloadCsvFile } from "@/utils/csvExport";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 
 // Types
 export interface FnoPosition {
@@ -166,18 +168,11 @@ export default function FnoSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          const headers: Record<string, string> = {};
-          if (session?.access_token) {
-            headers["Authorization"] = `Bearer ${session.access_token}`;
-          }
-          const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-          const json = await res.json();
-          if (json.success) {
-            fetchData();
-          }
-        } catch {}
+        const { data: { session } } = await supabase.auth.getSession();
+        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        if (synced) {
+          fetchData();
+        }
       })();
     }
   }, [fetchData, supabase]);
@@ -209,6 +204,7 @@ export default function FnoSection() {
           : `Zerodha F&O sync completed! No open derivative positions in Zerodha.`,
         "success"
       );
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: any) {
       showToast("F&O Sync Failed", err.message || "Failed to sync Zerodha F&O positions.", "error");
@@ -312,6 +308,7 @@ export default function FnoSection() {
         "success"
       );
       setIsPosModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Save Failed", err instanceof Error ? err.message : "Could not save F&O contract", "error");
@@ -356,6 +353,7 @@ export default function FnoSection() {
         "success"
       );
       setSquareOffTarget(null);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Square-Off Failed", err instanceof Error ? err.message : "Error closing position", "error");
@@ -380,6 +378,7 @@ export default function FnoSection() {
         throw new Error(json.error?.message || json.error || "Failed to delete position");
       }
       showToast("F&O Removed", `Deleted ${p.symbol} ${p.instrument_type}.`, "success");
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Delete Failed", err instanceof Error ? err.message : "Could not delete position", "error");
@@ -529,7 +528,7 @@ export default function FnoSection() {
     `https://kite.zerodha.com/chart/ext/ciq/NFO/${encodeURIComponent(sym)}`;
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1244,6 +1243,6 @@ export default function FnoSection() {
         </form>
       </Modal>
 
-    </main>
+    </div>
   );
 }

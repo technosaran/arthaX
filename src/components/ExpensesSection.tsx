@@ -110,11 +110,6 @@ const EXPENSE_CATEGORIES = [
   "Office & Coworking",
   "Alcohol & Nightlife",
   "Other & Contingency",
-  // Legacy aliases
-  "Travel",
-  "Investments",
-  "Personal & Education",
-  "Other",
 ];
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -743,7 +738,7 @@ export default function ExpensesSection() {
   };
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1313,7 +1308,11 @@ export default function ExpensesSection() {
               label="Category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              options={EXPENSE_CATEGORIES.map((cat) => ({ value: cat, label: cat }))}
+              options={(
+                category && !EXPENSE_CATEGORIES.includes(category)
+                  ? [...EXPENSE_CATEGORIES, category]
+                  : EXPENSE_CATEGORIES
+              ).map((cat) => ({ value: cat, label: cat }))}
             />
 
             <Select
@@ -1403,6 +1402,6 @@ export default function ExpensesSection() {
           void fetchExpenses(true);
         }}
       />
-    </main>
+    </div>
   );
 }

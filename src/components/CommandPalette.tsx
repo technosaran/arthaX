@@ -97,7 +97,7 @@ export default function CommandPalette({
             .ilike("name", pattern)
             .limit(4),
           supabase
-            .from("goals")
+            .from("family_goals")
             .select("id, title, current_amount, target_amount")
             .eq("user_id", user.id)
             .ilike("title", pattern)

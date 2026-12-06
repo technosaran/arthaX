@@ -40,6 +40,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { downloadCsvFile } from "@/utils/csvExport";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   BullionHolding,
   BullionRates,
@@ -411,6 +412,7 @@ export default function GoldSilverSection() {
 
       showToast("Asset Added", `${formName} recorded successfully`, "success");
       setIsAddModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       fetchData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error saving asset";
@@ -463,6 +465,7 @@ export default function GoldSilverSection() {
 
       showToast("Updated", "Asset details updated successfully", "success");
       setIsEditModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       fetchData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error updating asset";
@@ -512,6 +515,7 @@ export default function GoldSilverSection() {
 
       showToast("Sale Recorded", `Sold ${weight}g at ₹${price}/g`, "success");
       setIsSellModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       fetchData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error executing sale";
@@ -537,6 +541,7 @@ export default function GoldSilverSection() {
       showToast("Asset Removed", "Physical asset removed from tracker", "info");
       setIsDeleteModalOpen(false);
       setSelectedHolding(null);
+      await invalidateAllFinancialCache(user?.id);
       fetchData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error deleting asset";
@@ -583,7 +588,7 @@ export default function GoldSilverSection() {
   };
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1693,6 +1698,6 @@ export default function GoldSilverSection() {
           </div>
         </div>
       </Modal>
-    </main>
+    </div>
   );
 }

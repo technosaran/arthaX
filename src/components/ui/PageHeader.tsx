@@ -19,9 +19,9 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
 }) => {
   return (
     <div
-      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 sm:pb-6 mb-6 sm:mb-8 border-b border-[var(--app-border)] select-none ${className}`}
+      className={`flex flex-col lg:flex-row lg:items-center lg:flex-wrap justify-between gap-4 pb-5 sm:pb-6 mb-6 sm:mb-8 border-b border-[var(--app-border)] select-none ${className}`}
     >
-      <div className="space-y-1">
+      <div className="space-y-1 min-w-0 flex-1 lg:min-w-[260px]">
         <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--app-fg)] flex items-center gap-2 flex-wrap">
             {icon && <span className="flex-shrink-0">{icon}</span>}
@@ -36,7 +36,7 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
       </div>
 
       {actions && (
-        <div className="flex items-center gap-2.5 flex-wrap flex-shrink-0">
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0 max-w-full">
           {actions}
         </div>
       )}

@@ -1066,7 +1066,7 @@ export default function FamilySection() {
   // Loading state with Skeletons
   if (loading) {
     return (
-      <main className="flex-1 h-full p-4 sm:p-6 md:p-8 space-y-6 overflow-y-auto">
+      <div className="flex-1 h-full p-4 sm:p-6 md:p-8 space-y-6 overflow-y-auto">
         <div className="flex items-center justify-between pb-6 border-b border-[var(--app-border)]">
           <div className="space-y-2">
             <Skeleton className="h-7 w-48 rounded-lg" />
@@ -1079,12 +1079,12 @@ export default function FamilySection() {
             <CardSkeleton key={i} />
           ))}
         </div>
-      </main>
+      </div>
     );
   }
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-3.5 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -2662,6 +2662,6 @@ export default function FamilySection() {
           </div>
         </form>
       </Modal>
-    </main>
+    </div>
   );
 }

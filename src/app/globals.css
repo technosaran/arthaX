@@ -102,6 +102,14 @@ body {
   transition: background-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), color 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+/* Synchronize theme switches atomically across all cards, inputs, and text */
+.theme-switching,
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
 /* Headings with crisp fintech geometric tracking */
 h1, h2, h3, h4, h5, h6 {
   font-family: var(--font-plus-jakarta), var(--font-inter), sans-serif;
@@ -265,6 +273,22 @@ input,
 select,
 textarea {
   color: var(--app-fg);
+}
+
+select.appearance-none {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+
+select.appearance-none::-ms-expand {
+  display: none;
+}
+
+select.appearance-none::picker-icon {
+  display: none !important;
+  content: none !important;
 }
 
 option {

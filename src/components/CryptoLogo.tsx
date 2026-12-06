@@ -475,6 +475,32 @@ function UniswapMark({ size }: { size: number }) {
   );
 }
 
+function Usd1Mark({ size }: { size: number }) {
+  return (
+    <div
+      className="flex items-center justify-center flex-shrink-0 select-none overflow-hidden"
+      style={{ width: size, height: size }}
+      title="USD1"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="50" cy="50" r="50" fill="#065F46" />
+        <circle cx="50" cy="50" r="41" stroke="#34D399" strokeWidth="4" strokeOpacity="0.65" />
+        <text
+          x="50"
+          y="58"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontSize="26"
+          fontWeight="800"
+          fontFamily="Inter, system-ui, sans-serif"
+        >
+          $1
+        </text>
+      </svg>
+    </div>
+  );
+}
+
 /**
  * Renders the authentic built-in vector mark for top cryptocurrencies.
  */
@@ -525,6 +551,8 @@ function renderBuiltInVector(symbol: string, size: number): React.ReactNode | nu
       return <DaiMark size={size} />;
     case "UNI":
       return <UniswapMark size={size} />;
+    case "USD1":
+      return <Usd1Mark size={size} />;
     default:
       return null;
   }

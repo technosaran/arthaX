@@ -30,6 +30,14 @@ export interface AnalyticsSummary {
     netWorth: number;
     accountsCount: number;
     currency: "INR";
+    breakdown?: {
+      liquidCash: number;
+      stocks: number;
+      mutualFunds: number;
+      bonds: number;
+      bullion: number;
+      totalInvestments: number;
+    };
   };
   usdPortfolio: {
     cryptoUsd: number;
@@ -506,6 +514,14 @@ export const GET = createApiRoute({
           netWorth,
           accountsCount: mappedAccounts.length,
           currency: "INR",
+          breakdown: {
+            liquidCash: liquidAssets,
+            stocks: stocksValuation,
+            mutualFunds: mfValuation,
+            bonds: bondsValuation,
+            bullion: bullionValuation,
+            totalInvestments: investmentsTotal,
+          },
         },
         usdPortfolio: {
           cryptoUsd: cryptoUsdTotal,

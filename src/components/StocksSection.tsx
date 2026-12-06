@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
+import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import {
   TrendingUp,
   TrendingDown,
@@ -33,7 +34,9 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
+import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { downloadCsvFile } from "@/utils/csvExport";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
@@ -161,10 +164,12 @@ export default function StocksSection() {
   const [stockModalOpen, setStockModalOpen] = useState(false);
   const [editingStock, setEditingStock] = useState<StockHolding | null>(null);
   const [savingStock, setSavingStock] = useState(false);
+  const [deleteConfirmHolding, setDeleteConfirmHolding] = useState<StockHolding | null>(null);
+  const [deletingStock, setDeletingStock] = useState(false);
   const [formSymbol, setFormSymbol] = useState("");
   const [formExchange, setFormExchange] = useState<"NSE" | "BSE">("NSE");
   const [formCompanyName, setFormCompanyName] = useState("");
-  const [formSector, setFormSector] = useState("Financial Services");
+  const [formSector, setFormSector] = useState("");
   const [formQuantity, setFormQuantity] = useState("");
   const [formAvgBuyPrice, setFormAvgBuyPrice] = useState("");
   const [formTargetPrice, setFormTargetPrice] = useState("");
@@ -260,18 +265,11 @@ export default function StocksSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          const headers: Record<string, string> = {};
-          if (session?.access_token) {
-            headers["Authorization"] = `Bearer ${session.access_token}`;
-          }
-          const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-          const json = await res.json();
-          if (json.success) {
-            fetchData();
-          }
-        } catch {}
+        const { data: { session } } = await supabase.auth.getSession();
+        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        if (synced) {
+          fetchData();
+        }
       })();
     }
   }, [fetchData, supabase]);
@@ -304,6 +302,7 @@ export default function StocksSection() {
           : `Zerodha sync completed! Wallet balance: ₹${wallet ?? 0}. No active stock holdings in Zerodha DEMAT.`,
         "success"
       );
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to sync Zerodha stocks";
@@ -318,7 +317,7 @@ export default function StocksSection() {
     setFormSymbol("");
     setFormExchange("NSE");
     setFormCompanyName("");
-    setFormSector("Financial Services");
+    setFormSector("");
     setFormQuantity("");
     setFormAvgBuyPrice("");
     setFormTargetPrice("");
@@ -420,6 +419,7 @@ export default function StocksSection() {
         "success"
       );
       setStockModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Could not save stock holding";
@@ -429,14 +429,19 @@ export default function StocksSection() {
     }
   };
 
-  const handleDeleteStock = async (holding: StockHolding) => {
-    if (!window.confirm(`Delete ${holding.symbol} (${holding.exchange}) from your portfolio?`)) return;
+  const handleDeleteStock = (holding: StockHolding) => {
+    setDeleteConfirmHolding(holding);
+  };
+
+  const confirmDeleteStock = async () => {
+    if (!deleteConfirmHolding) return;
+    setDeletingStock(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const headers: Record<string, string> = {};
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
-      const res = await fetch(`/api/v1/stocks/holdings?id=${encodeURIComponent(holding.id)}`, {
+      const res = await fetch(`/api/v1/stocks/holdings?id=${encodeURIComponent(deleteConfirmHolding.id)}`, {
         method: "DELETE",
         headers,
       });
@@ -444,11 +449,19 @@ export default function StocksSection() {
       if (!res.ok) {
         throw new Error(json.error?.message || json.error || "Failed to delete holding");
       }
-      showToast("Holding Removed", `Removed ${holding.symbol} (${holding.exchange}).`, "success");
+      showToast(
+        "Holding Removed",
+        `Removed ${deleteConfirmHolding.symbol} (${deleteConfirmHolding.exchange}).`,
+        "success"
+      );
+      setDeleteConfirmHolding(null);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Delete failed";
       showToast("Delete Failed", msg, "error");
+    } finally {
+      setDeletingStock(false);
     }
   };
 
@@ -652,7 +665,7 @@ export default function StocksSection() {
   }, [accounts]);
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -867,9 +880,9 @@ export default function StocksSection() {
       {viewTab === "holdings" && (
         <div className="space-y-5 animate-in fade-in duration-200">
           {/* SEARCH & FILTERS BAR */}
-          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:flex-wrap justify-between gap-3">
             {/* Search Box */}
-            <div className="relative flex-1 max-w-md">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
               <Search
                 size={15}
                 className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--app-muted)]"
@@ -921,31 +934,35 @@ export default function StocksSection() {
               </div>
 
               {/* Sector Dropdown */}
-              <select
-                value={selectedSector}
-                onChange={(e) => setSelectedSector(e.target.value)}
-                className="px-2.5 py-1.5 text-xs rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
-              >
-                <option value="all">All Sectors</option>
-                {SECTOR_OPTIONS.map((sec) => (
-                  <option key={sec} value={sec}>
-                    {sec}
-                  </option>
-                ))}
-              </select>
+              <div className="w-36 sm:w-40">
+                <Select
+                  aria-label="Filter by sector"
+                  value={selectedSector}
+                  onChange={(e) => setSelectedSector(e.target.value)}
+                >
+                  <option value="all">All Sectors</option>
+                  {SECTOR_OPTIONS.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}
+                    </option>
+                  ))}
+                </Select>
+              </div>
 
               {/* Sort Dropdown */}
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
-                className="px-2.5 py-1.5 text-xs rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
-              >
-                <option value="value_desc">Sort: Highest Value</option>
-                <option value="pnl_desc">Sort: Highest P&L %</option>
-                <option value="pnl_asc">Sort: Lowest P&L %</option>
-                <option value="day_desc">Sort: Day Change %</option>
-                <option value="symbol_asc">Sort: Symbol (A-Z)</option>
-              </select>
+              <div className="w-40 sm:w-44">
+                <Select
+                  aria-label="Sort stocks"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as any)}
+                >
+                  <option value="value_desc">Sort: Highest Value</option>
+                  <option value="pnl_desc">Sort: Highest P&L %</option>
+                  <option value="pnl_asc">Sort: Lowest P&L %</option>
+                  <option value="day_desc">Sort: Day Change %</option>
+                  <option value="symbol_asc">Sort: Symbol (A-Z)</option>
+                </Select>
+              </div>
             </div>
           </div>
 
@@ -1011,14 +1028,14 @@ export default function StocksSection() {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[var(--app-border)] bg-[var(--app-card-elevated)]/60 text-[var(--app-muted)] uppercase tracking-wider font-semibold">
-                      <th className="py-3 px-4">Instrument</th>
-                      <th className="py-3 px-4 text-right">Qty</th>
-                      <th className="py-3 px-4 text-right">Avg. Cost</th>
-                      <th className="py-3 px-4 text-right">LTP (Live)</th>
-                      <th className="py-3 px-4 text-right">Cur. Value</th>
-                      <th className="py-3 px-4 text-right">Total P&L</th>
-                      <th className="py-3 px-4 text-right">Day&apos;s Chg</th>
-                      <th className="py-3 px-4 text-center">Actions</th>
+                      <th className="py-3 px-3">Instrument</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">Qty</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">Avg. Cost</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">LTP (Live)</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">Cur. Value</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">Total P&L</th>
+                      <th className="py-3 px-2.5 text-right whitespace-nowrap">Day&apos;s Chg</th>
+                      <th className="py-3 px-3 text-center whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
@@ -1032,17 +1049,17 @@ export default function StocksSection() {
                           className="hover:bg-[var(--app-card-hover)] transition-colors group"
                         >
                           {/* Instrument / Symbol */}
-                          <td className="py-3.5 px-4">
-                            <div className="flex items-center gap-2.5">
+                          <td className="py-3 px-3">
+                            <div className="flex items-center gap-2">
                               {/* Stock Avatar / Emblem */}
                               <EntityLogo
                                 name={h.company_name || h.symbol}
                                 category="Investment"
-                                size={32}
+                                size={30}
                                 className="rounded-xl flex-shrink-0"
                               />
-                              <div>
-                                <div className="flex items-center gap-2">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
                                   <span className="font-bold text-[var(--app-fg)] group-hover:text-sky-400 transition-colors">
                                     {h.symbol}
                                   </span>
@@ -1053,7 +1070,7 @@ export default function StocksSection() {
                                     {h.exchange}
                                   </Badge>
                                 </div>
-                                <div className="text-[11px] text-[var(--app-muted)] truncate max-w-[170px]">
+                                <div className="text-[11px] text-[var(--app-muted)] truncate max-w-[130px]">
                                   {h.company_name}
                                 </div>
                               </div>
@@ -1061,17 +1078,17 @@ export default function StocksSection() {
                           </td>
 
                           {/* Quantity */}
-                          <td className="py-3.5 px-4 text-right font-mono font-medium text-[var(--app-fg)]">
+                          <td className="py-3 px-2.5 text-right font-mono font-medium text-[var(--app-fg)] whitespace-nowrap">
                             {formatNumber(h.qty)}
                           </td>
 
                           {/* Average Buy Price */}
-                          <td className="py-3.5 px-4 text-right font-mono text-[var(--app-muted)]">
+                          <td className="py-3 px-2.5 text-right font-mono text-[var(--app-muted)] whitespace-nowrap">
                             {formatINR(h.avgPrice)}
                           </td>
 
                           {/* Last Traded Price (LTP) */}
-                          <td className="py-3.5 px-4 text-right font-mono font-bold text-[var(--app-fg)]">
+                          <td className="py-3 px-2.5 text-right font-mono font-bold text-[var(--app-fg)] whitespace-nowrap">
                             <div className="flex items-center justify-end gap-1">
                               <span>{formatINR(h.ltp)}</span>
                               {h.quote?.isStale && (
@@ -1083,12 +1100,12 @@ export default function StocksSection() {
                           </td>
 
                           {/* Current Value */}
-                          <td className="py-3.5 px-4 text-right font-mono font-semibold text-[var(--app-fg)]">
+                          <td className="py-3 px-2.5 text-right font-mono font-semibold text-[var(--app-fg)] whitespace-nowrap">
                             {formatINR(h.currentValue)}
                           </td>
 
                           {/* Total P&L (₹ and %) */}
-                          <td className="py-3.5 px-4 text-right">
+                          <td className="py-3 px-2.5 text-right whitespace-nowrap">
                             <div
                               className={`font-mono font-bold ${
                                 isProfit ? "text-emerald-400" : "text-rose-400"
@@ -1108,7 +1125,7 @@ export default function StocksSection() {
                           </td>
 
                           {/* Day's Change (₹ and %) */}
-                          <td className="py-3.5 px-4 text-right">
+                          <td className="py-3 px-2.5 text-right whitespace-nowrap">
                             <div
                               className={`font-mono text-xs font-semibold ${
                                 isDayPositive ? "text-emerald-400" : "text-rose-400"
@@ -1124,7 +1141,7 @@ export default function StocksSection() {
                           </td>
 
                           {/* Zerodha Kite Chart & Actions */}
-                          <td className="py-3.5 px-4 text-center">
+                          <td className="py-3 px-3 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1.5">
                               <a
                                 href={getKiteChartUrl(h.symbol, h.exchange)}
@@ -1255,8 +1272,8 @@ export default function StocksSection() {
                         <button
                           type="button"
                           onClick={() => handleDeleteStock(h)}
-                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
-                          title="Delete Stock"
+                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                          title="Delete holding"
                         >
                           <Trash2 size={13} />
                         </button>
@@ -1428,13 +1445,13 @@ export default function StocksSection() {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-[var(--app-border)] bg-[var(--app-card-elevated)]/60 text-[var(--app-muted)] uppercase tracking-wider font-semibold">
-                      <th className="py-3 px-4">Date</th>
-                      <th className="py-3 px-4">Type</th>
-                      <th className="py-3 px-4">Stock</th>
-                      <th className="py-3 px-4 text-right">Quantity</th>
-                      <th className="py-3 px-4 text-right">Price (₹)</th>
-                      <th className="py-3 px-4 text-right">Total (₹)</th>
-                      <th className="py-3 px-4">Notes</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Date</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Type</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Stock</th>
+                      <th className="py-3 px-3 text-right whitespace-nowrap">Quantity</th>
+                      <th className="py-3 px-3 text-right whitespace-nowrap">Price (₹)</th>
+                      <th className="py-3 px-3 text-right whitespace-nowrap">Total (₹)</th>
+                      <th className="py-3 px-3 whitespace-nowrap">Notes</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
@@ -1444,10 +1461,10 @@ export default function StocksSection() {
 
                       return (
                         <tr key={txn.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
-                          <td className="py-3 px-4 text-[var(--app-muted)] font-mono">
+                          <td className="py-2.5 px-3 text-[var(--app-muted)] font-mono whitespace-nowrap">
                             {txn.transaction_date}
                           </td>
-                          <td className="py-3 px-4">
+                          <td className="py-2.5 px-3 whitespace-nowrap">
                             <span
                               className={`px-2 py-0.5 rounded-md font-semibold text-[10px] ${
                                 isBuy
@@ -1458,7 +1475,7 @@ export default function StocksSection() {
                               {txn.type}
                             </span>
                           </td>
-                          <td className="py-3 px-4 font-bold text-[var(--app-fg)]">
+                          <td className="py-2.5 px-3 font-bold text-[var(--app-fg)] whitespace-nowrap">
                             <div className="flex items-center gap-1.5">
                               <span>{txn.symbol}</span>
                               <Badge size="xs" variant="neutral">
@@ -1466,20 +1483,20 @@ export default function StocksSection() {
                               </Badge>
                             </div>
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-[var(--app-fg)] font-medium">
+                          <td className="py-2.5 px-3 text-right font-mono text-[var(--app-fg)] font-medium whitespace-nowrap">
                             {formatNumber(txn.quantity)}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono text-[var(--app-muted)]">
+                          <td className="py-2.5 px-3 text-right font-mono text-[var(--app-muted)] whitespace-nowrap">
                             {formatINR(txn.price)}
                           </td>
                           <td
-                            className={`py-3 px-4 text-right font-mono font-bold ${
+                            className={`py-2.5 px-3 text-right font-mono font-bold whitespace-nowrap ${
                               isBuy ? "text-emerald-400" : "text-sky-400"
                             }`}
                           >
                             {formatINR(totalAmount)}
                           </td>
-                          <td className="py-3 px-4 text-[var(--app-muted)] max-w-xs truncate">
+                          <td className="py-2.5 px-3 text-[var(--app-muted)] max-w-[180px] truncate">
                             {txn.notes || "-"}
                           </td>
                         </tr>
@@ -1515,20 +1532,15 @@ export default function StocksSection() {
               disabled={Boolean(editingStock)}
               required
             />
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                Exchange
-              </label>
-              <select
-                value={formExchange}
-                onChange={(e) => setFormExchange(e.target.value as "NSE" | "BSE")}
-                disabled={Boolean(editingStock)}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50 disabled:opacity-60"
-              >
-                <option value="NSE">NSE</option>
-                <option value="BSE">BSE</option>
-              </select>
-            </div>
+            <Select
+              label="Exchange"
+              value={formExchange}
+              onChange={(e) => setFormExchange(e.target.value as "NSE" | "BSE")}
+              disabled={Boolean(editingStock)}
+            >
+              <option value="NSE">NSE</option>
+              <option value="BSE">BSE</option>
+            </Select>
             <Input
               label="Sector"
               placeholder="e.g. IT, Banking, Energy"
@@ -1594,35 +1606,10 @@ export default function StocksSection() {
                 onChange={(e) => setFormTransactionDate(e.target.value)}
               />
             ) : (
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                  Demat Account
-                </label>
-                <select
-                  value={formAccountId}
-                  onChange={(e) => setFormAccountId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
-                >
-                  <option value="">Unlinked / External Demat</option>
-                  {accounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {!editingStock && accounts.length > 0 && (
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
-                Demat / Investment Account
-              </label>
-              <select
+              <Select
+                label="Demat Account"
                 value={formAccountId}
                 onChange={(e) => setFormAccountId(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
               >
                 <option value="">Unlinked / External Demat</option>
                 {accounts.map((acc) => (
@@ -1630,8 +1617,23 @@ export default function StocksSection() {
                     {acc.name}
                   </option>
                 ))}
-              </select>
-            </div>
+              </Select>
+            )}
+          </div>
+
+          {!editingStock && accounts.length > 0 && (
+            <Select
+              label="Demat / Investment Account"
+              value={formAccountId}
+              onChange={(e) => setFormAccountId(e.target.value)}
+            >
+              <option value="">Unlinked / External Demat</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name}
+                </option>
+              ))}
+            </Select>
           )}
 
           <Input
@@ -1652,6 +1654,47 @@ export default function StocksSection() {
         </form>
       </Modal>
 
-    </main>
+      {/* Delete Stock Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteConfirmHolding)}
+        onClose={() => !deletingStock && setDeleteConfirmHolding(null)}
+        title="Delete Stock Holding"
+        size="sm"
+        footer={
+          <div className="flex items-center justify-end gap-2 w-full">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deletingStock}
+              onClick={() => setDeleteConfirmHolding(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={deletingStock}
+              icon={<Trash2 size={13} />}
+              onClick={confirmDeleteStock}
+            >
+              Delete Holding
+            </Button>
+          </div>
+        }
+      >
+        {deleteConfirmHolding && (
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Remove{" "}
+            <span className="font-bold text-[var(--app-fg)]">
+              {deleteConfirmHolding.symbol} ({deleteConfirmHolding.exchange})
+            </span>{" "}
+            from your equity portfolio? This removes the holding record and recalculates your Dashboard net worth.
+          </p>
+        )}
+      </Modal>
+
+    </div>
   );
 }

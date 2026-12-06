@@ -561,7 +561,7 @@ export default function LedgerSection() {
       if (entry.type === "CREDIT") {
         creditsTotal += entry.amount;
         creditsCount += 1;
-      } else {
+      } else if (entry.type === "DEBIT") {
         debitsTotal += entry.amount;
         debitsCount += 1;
       }
@@ -657,7 +657,7 @@ export default function LedgerSection() {
   };
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-3.5 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1050,7 +1050,11 @@ export default function LedgerSection() {
 
                       {/* Category */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <Badge variant="outline">{entry.category}</Badge>
+                        {isTransfer ? (
+                          <Badge variant="info">Transfer · {formatINR(entry.amount)}</Badge>
+                        ) : (
+                          <Badge variant="outline">{entry.category}</Badge>
+                        )}
                       </td>
 
                       {/* Debit */}
@@ -1062,8 +1066,6 @@ export default function LedgerSection() {
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
                         {isCredit ? (
                           `+${formatINR(entry.amount)}`
-                        ) : isTransfer ? (
-                          <span className="text-sky-400">{formatINR(entry.amount)}</span>
                         ) : (
                           <span className="opacity-20">-</span>
                         )}
@@ -1136,14 +1138,26 @@ export default function LedgerSection() {
               }}
             >
               <div className="text-[9px] font-bold uppercase tracking-wider opacity-60">
-                {selectedVoucher.type === "CREDIT" ? "Credit Inflow" : "Debit Outflow"}
+                {selectedVoucher.type === "CREDIT"
+                  ? "Credit Inflow"
+                  : selectedVoucher.type === "TRANSFER"
+                  ? "Internal Transfer"
+                  : "Debit Outflow"}
               </div>
               <div
                 className={`text-xl sm:text-2xl font-extrabold font-mono tabular-nums ${
-                  selectedVoucher.type === "CREDIT" ? "text-emerald-400" : "text-rose-400"
+                  selectedVoucher.type === "CREDIT"
+                    ? "text-emerald-400"
+                    : selectedVoucher.type === "TRANSFER"
+                    ? "text-sky-400"
+                    : "text-rose-400"
                 }`}
               >
-                {selectedVoucher.type === "CREDIT" ? "+" : "-"}
+                {selectedVoucher.type === "CREDIT"
+                  ? "+"
+                  : selectedVoucher.type === "TRANSFER"
+                  ? "⇄ "
+                  : "-"}
                 {formatINR(selectedVoucher.amount)}
               </div>
               <div className="flex items-center justify-center gap-1.5 pt-0.5">
@@ -1268,13 +1282,38 @@ export default function LedgerSection() {
                 }}
               >
                 <div className="flex items-center gap-1.5 font-bold text-[11px]">
-                  <RotateCcw size={12} className={entryToDelete.type === "DEBIT" ? "text-emerald-400" : "text-amber-400"} />
-                  <span>Automatic Balance Reversal</span>
+                  <RotateCcw
+                    size={12}
+                    className={
+                      entryToDelete.type === "DEBIT"
+                        ? "text-emerald-400"
+                        : entryToDelete.type === "TRANSFER"
+                        ? "text-sky-400"
+                        : "text-amber-400"
+                    }
+                  />
+                  <span>
+                    {entryToDelete.type === "TRANSFER"
+                      ? "Automatic Transfer Reversal"
+                      : "Automatic Balance Reversal"}
+                  </span>
                 </div>
                 {entryToDelete.type === "DEBIT" ? (
                   <p className="opacity-80 text-[10px] leading-relaxed">
                     Will <span className="text-emerald-400 font-semibold">refund +{formatINR(entryToDelete.amount)}</span> back into{" "}
                     <span className="font-bold">{entryToDelete.account.name}</span>.
+                  </p>
+                ) : entryToDelete.type === "TRANSFER" ? (
+                  <p className="opacity-80 text-[10px] leading-relaxed">
+                    Will <span className="text-emerald-400 font-semibold">restore +{formatINR(entryToDelete.amount)}</span> back into{" "}
+                    <span className="font-bold">{entryToDelete.account.name}</span>
+                    {entryToDelete.toAccount && (
+                      <>
+                        {" "}and <span className="text-rose-400 font-semibold">deduct -{formatINR(entryToDelete.amount)}</span> from{" "}
+                        <span className="font-bold">{entryToDelete.toAccount.name}</span>
+                      </>
+                    )}
+                    .
                   </p>
                 ) : (
                   <p className="opacity-80 text-[10px] leading-relaxed">
@@ -1287,6 +1326,6 @@ export default function LedgerSection() {
           </div>
         )}
       </Modal>
-    </main>
+    </div>
   );
 }

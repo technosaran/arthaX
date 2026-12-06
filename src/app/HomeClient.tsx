@@ -93,7 +93,7 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
 };
 
 const TabLoadingFallback = () => (
-  <main
+  <div
     className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
     style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
   >
@@ -125,7 +125,7 @@ const TabLoadingFallback = () => (
         <CardSkeleton rows={4} />
       </div>
     </div>
-  </main>
+  </div>
 );
 
 const AccountsSection = dynamic(() => import("@/components/AccountsSection"), {
@@ -290,11 +290,18 @@ export default function HomeClient() {
         setCommandPaletteOpen((prev) => !prev);
       }
     };
+    const handleResize = () => {
+      if (window.innerWidth < 768) {
+        setCollapsed(true);
+      }
+    };
     window.addEventListener("popstate", handlePopState);
     window.addEventListener("keydown", handleGlobalShortcut);
+    window.addEventListener("resize", handleResize);
     return () => {
       window.removeEventListener("popstate", handlePopState);
       window.removeEventListener("keydown", handleGlobalShortcut);
+      window.removeEventListener("resize", handleResize);
     };
   }, []);
 
@@ -357,13 +364,12 @@ export default function HomeClient() {
 
       {/* Main Viewport Container with 0ms Instant Tab Switching */}
       <div className="flex-1 h-screen flex flex-col overflow-hidden relative w-full min-w-0">
-        {/* Universal Top Header Bar with Search, Theme Switcher & Profile Avatar */}
+        {/* Universal Top Header Bar with Theme Switcher & Profile Avatar */}
         <TopNav
           activeTab={activeTab}
           setActiveTab={handleTabChange}
           collapsed={collapsed}
           setCollapsed={setCollapsed}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         />
 
         {/* Content Viewport Landmark */}

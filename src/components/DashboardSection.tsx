@@ -139,6 +139,7 @@ function formatDisplayName(raw: string): string {
     .trim()
     .split(/\s+/)
     .map((part) => {
+      if (part === part.toUpperCase() && /[A-Z]/.test(part) && part.length <= 4) return part;
       if (part.length <= 2 && !/[aeiou]/i.test(part)) return part.toUpperCase();
       return part.charAt(0).toUpperCase() + part.slice(1).toLowerCase();
     })
@@ -212,6 +213,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const { showToast } = useToast();
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
+  const pendingForceRef = useRef<boolean>(false);
 
   const displayName = profile?.name || name;
 
@@ -232,10 +234,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     []
   );
 
-  const fetchDashboardData = useCallback(async () => {
+  const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     if (!user) return;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
+      if (forceRefresh) pendingForceRef.current = true;
       return;
     }
     inFlightRef.current = true;
@@ -308,12 +311,12 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .select("metal, weight_grams, quantity, total_buy_price")
           .eq("user_id", user.id),
         supabase
-          .from("goals")
+          .from("family_goals")
           .select("id, title, current_amount, target_amount, target_date")
           .eq("user_id", user.id)
           .order("created_at", { ascending: false })
           .limit(4),
-        fetch(`/api/v1/analytics?month=${encodeURIComponent(istMonth)}`)
+        fetch(`/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
         fetch("/api/v1/recurring?active=true")
@@ -432,6 +435,17 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           setLivePortfolioAssets(analyticsPayload.portfolio.totalAssets);
           setNetWorth(analyticsPayload.portfolio.netWorth);
         }
+        if (analyticsPayload.portfolio?.breakdown) {
+          const bd = analyticsPayload.portfolio.breakdown;
+          setInvestmentsBreakdown({
+            stocks: Number(bd.stocks || 0),
+            mutualFunds: Number(bd.mutualFunds || 0),
+            bonds: Number(bd.bonds || 0),
+            bullion: Number(bd.bullion || 0),
+            cryptoInr: 0,
+            total: Number(bd.totalInvestments || 0),
+          });
+        }
         if (Array.isArray(analyticsPayload.netWorthHistory)) {
           setNetWorthHistory(analyticsPayload.netWorthHistory);
         }
@@ -539,8 +553,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setLoading(false);
       inFlightRef.current = false;
       if (pendingRefetchRef.current) {
+        const shouldForce = pendingForceRef.current;
         pendingRefetchRef.current = false;
-        fetchDashboardData();
+        pendingForceRef.current = false;
+        fetchDashboardData(shouldForce);
       }
     }
   }, [user, redisPortfolioKey, profile?.name]);
@@ -567,47 +583,47 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "accounts", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "income", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "transfers", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "stock_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "mutual_fund_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "bullion_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "bond_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "crypto_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData()
+        () => fetchDashboardData(true)
       )
       .on(
         "postgres_changes",
@@ -634,7 +650,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   // Synchronize dashboard whenever financial data is updated in any tab
   useEffect(() => {
     const handleDataUpdated = () => {
-      fetchDashboardData();
+      fetchDashboardData(true);
     };
     if (typeof window !== "undefined") {
       window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
@@ -887,7 +903,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, [expenses, incomes, transfers, accounts]);
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -984,7 +1000,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 </div>
 
                 {/* Independent Currency View Toggle: [ ₹ INR | $ USD ] (No conversion) */}
-                <div className="flex items-center p-0.5 rounded-lg bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs font-mono select-none">
+                <div
+                  data-privacy="false"
+                  className="flex items-center p-0.5 rounded-lg bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs font-mono select-none"
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -1715,6 +1734,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           )}
         </div>
       </div>
-    </main>
+    </div>
   );
 }

@@ -664,7 +664,7 @@ export default function GoalsSection() {
   };
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-5 sm:space-y-6"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1463,6 +1463,6 @@ export default function GoalsSection() {
           </Button>
         </div>
       </Modal>
-    </main>
+    </div>
   );
 }

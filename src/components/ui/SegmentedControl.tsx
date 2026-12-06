@@ -27,7 +27,7 @@ export function SegmentedControl<T extends string>({
 
   return (
     <div
-      className={`inline-flex max-w-full overflow-x-auto items-center p-1 rounded-xl border border-[var(--app-border)] select-none ${className}`}
+      className={`inline-flex max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center p-1 rounded-xl border border-[var(--app-border)] select-none ${className}`}
       style={{
         backgroundColor: "var(--app-card-subtle)",
       }}

@@ -38,18 +38,25 @@ export async function GET(request: Request) {
       return NextResponse.redirect(`${baseOrigin}/login?error=missing_config`);
     }
 
+    const pendingCookies: Array<{
+      name: string;
+      value: string;
+      options: Parameters<typeof cookieStore.set>[2];
+    }> = [];
+
     const supabase = createServerClient(supabaseUrl, supabaseKey, {
       cookies: {
         getAll() {
           return cookieStore.getAll();
         },
         setAll(cookiesToSet) {
+          pendingCookies.push(...cookiesToSet);
           try {
             cookiesToSet.forEach(({ name, value, options }) =>
               cookieStore.set(name, value, options)
             );
           } catch {
-            // Handled in server components/routes
+            // Handled via redirect response cookies below
           }
         },
       },
@@ -97,10 +104,22 @@ export async function GET(request: Request) {
         }
       }
 
-      return NextResponse.redirect(`${baseOrigin}${safeNext}`);
+      const redirectResponse = NextResponse.redirect(`${baseOrigin}${safeNext}`);
+      pendingCookies.forEach(({ name, value, options }) => {
+        redirectResponse.cookies.set(name, value, options);
+      });
+      return redirectResponse;
     }
 
-    console.error("[Auth Callback] Error exchanging code for session:", error?.message || "No session returned");
+    const exchangeErrMsg = error?.message || "No session returned";
+    console.error("[Auth Callback] Error exchanging code for session:", exchangeErrMsg);
+    if (process.env.NODE_ENV === "development") {
+      const fallbackTarget = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
+      const fallbackSep = fallbackTarget.includes("?") ? "&" : "?";
+      return NextResponse.redirect(
+        `${baseOrigin}${fallbackTarget}${fallbackSep}error=${encodeURIComponent(exchangeErrMsg)}`
+      );
+    }
   }
 
   const fallbackTarget = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";

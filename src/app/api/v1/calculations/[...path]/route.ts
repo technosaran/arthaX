@@ -281,10 +281,10 @@ export async function POST(
     clearTimeout(timeoutId);
 
     if (!res.ok) {
-      if (res.status >= 500) {
+      if (res.status >= 500 || res.status === 401 || res.status === 403) {
         const fallbackResult = executeEmbeddedFallback(subPath, body);
         if (fallbackResult !== null) {
-          logger.warn("Python engine returned 5xx, serving embedded TS fallback", "CalculationEngineBridge", {
+          logger.warn("Python engine unavailable or unconfigured, serving embedded TS fallback", "CalculationEngineBridge", {
             subPath,
             status: res.status,
             userId,

@@ -55,7 +55,12 @@ export default function LoginClient() {
   const [errorMessage, setErrorMessage] = useState<string | null>(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
-      const err = params.get("error");
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const err =
+        params.get("error_description") ||
+        params.get("error") ||
+        hashParams.get("error_description") ||
+        hashParams.get("error");
       if (err) {
         if (err === "auth_callback_failed") {
           return "Google authentication failed or was cancelled. Please try again.";
@@ -70,12 +75,22 @@ export default function LoginClient() {
   });
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  const safeNextPath = (() => {
+    if (typeof window !== "undefined") {
+      const rawNext = new URLSearchParams(window.location.search).get("next");
+      if (rawNext && /^\/(?![/\\])[^\r\n]*$/.test(rawNext)) {
+        return rawNext;
+      }
+    }
+    return "/";
+  })();
+
   // Auto-redirect if user already has an active session
   useEffect(() => {
     if (!authLoading && user) {
-      router.replace("/");
+      router.replace(safeNextPath);
     }
-  }, [user, authLoading, router]);
+  }, [user, authLoading, router, safeNextPath]);
 
   // Clean error translation for user-friendly UX
   const formatAuthError = (msg: string) => {
@@ -185,7 +200,7 @@ export default function LoginClient() {
           setSuccessMessage(welcomeMsg);
           showToast("Account Created", welcomeMsg, "success");
           setTimeout(() => {
-            router.push("/");
+            router.push(safeNextPath);
           }, 400);
         } else {
           const { error: signInError } = await supabase.auth.signInWithPassword({
@@ -204,7 +219,7 @@ export default function LoginClient() {
             setSuccessMessage(welcomeMsg);
             showToast("Welcome to arthaX", welcomeMsg, "success");
             setTimeout(() => {
-              router.push("/");
+              router.push(safeNextPath);
             }, 400);
           }
         }
@@ -235,7 +250,7 @@ export default function LoginClient() {
         setSuccessMessage(successText);
         showToast("Welcome Back!", successText, "success");
         setTimeout(() => {
-          router.push("/");
+          router.push(safeNextPath);
         }, 300);
       }
     } catch (err: unknown) {
@@ -253,10 +268,14 @@ export default function LoginClient() {
     try {
       const supabase = createClient();
       const origin = typeof window !== "undefined" ? window.location.origin : "";
+      const redirectTo =
+        safeNextPath !== "/"
+          ? `${origin}/auth/callback?next=${encodeURIComponent(safeNextPath)}`
+          : `${origin}/auth/callback`;
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${origin}/auth/callback?next=/`,
+          redirectTo,
           scopes: "email profile openid https://www.googleapis.com/auth/gmail.readonly",
           queryParams: {
             access_type: "offline",
@@ -494,7 +513,10 @@ export default function LoginClient() {
               {mode !== "forgot" && (
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-mono uppercase tracking-wider block opacity-70">
+                    <label
+                      htmlFor="login-password"
+                      className="block text-[11px] sm:text-xs font-semibold tracking-tight text-[var(--app-fg)] select-none"
+                    >
                       Password
                     </label>
                     {mode === "signin" && (
@@ -512,6 +534,7 @@ export default function LoginClient() {
                     )}
                   </div>
                   <Input
+                    id="login-password"
                     type={showPassword ? "text" : "password"}
                     name="password"
                     autoComplete={mode === "signin" ? "current-password" : "new-password"}

@@ -149,7 +149,7 @@ function ToastItem({
       role="alert"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
-      className="pointer-events-auto group relative w-full overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 hover:scale-[1.01] animate-in fade-in slide-in-from-top-4 select-none"
+      className="pointer-events-auto group relative w-full overflow-hidden rounded-2xl border shadow-2xl backdrop-blur-xl transition-all duration-300 hover:scale-[1.01] animate-in fade-in slide-in-from-bottom-4 select-none"
       style={{
         backgroundColor: "var(--app-card-elevated)",
         borderColor: "var(--app-border)",
@@ -256,9 +256,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={{ showToast }}>
       {children}
 
-      {/* Floating Notifications Hub - Top Center */}
+      {/* Floating Notifications Hub - Bottom Right on Desktop, Bottom Above Nav on Mobile */}
       <div
-        className="fixed top-5 inset-x-0 mx-auto max-w-md w-[calc(100%-2rem)] z-50 flex flex-col items-center gap-2.5 pointer-events-none px-2 sm:px-0"
+        className="fixed bottom-24 sm:bottom-6 inset-x-0 sm:inset-x-auto sm:right-6 mx-auto sm:mx-0 max-w-sm w-[calc(100%-2rem)] z-50 flex flex-col items-center sm:items-end gap-2.5 pointer-events-none px-2 sm:px-0"
         aria-live="polite"
         role="region"
         aria-label="Notifications"

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
+import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import {
   Coins,
   RefreshCw,
@@ -29,6 +30,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { downloadCsvFile } from "@/utils/csvExport";
 import {
@@ -274,18 +276,11 @@ export default function MutualFundsSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          const headers: Record<string, string> = {};
-          if (session?.access_token) {
-            headers["Authorization"] = `Bearer ${session.access_token}`;
-          }
-          const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-          const json = await res.json();
-          if (json.success) {
-            fetchData();
-          }
-        } catch {}
+        const { data: { session } } = await supabase.auth.getSession();
+        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        if (synced) {
+          fetchData();
+        }
       })();
     }
   }, [fetchData, supabase]);
@@ -317,6 +312,7 @@ export default function MutualFundsSection() {
           : `Zerodha Coin sync completed! No active mutual fund holdings in Zerodha DEMAT.`,
         "success"
       );
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to sync Zerodha mutual funds";
@@ -552,6 +548,7 @@ export default function MutualFundsSection() {
         "success"
       );
       setMfModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Could not save mutual fund";
@@ -577,6 +574,7 @@ export default function MutualFundsSection() {
         throw new Error(json.error?.message || json.error || "Failed to delete mutual fund");
       }
       showToast("Mutual Fund Removed", `Removed ${h.scheme_name}.`, "success");
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Delete failed";
@@ -782,7 +780,7 @@ export default function MutualFundsSection() {
   }, [holdings, quotes]);
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1894,6 +1892,6 @@ export default function MutualFundsSection() {
         </form>
       </Modal>
 
-    </main>
+    </div>
   );
 }

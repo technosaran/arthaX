@@ -926,7 +926,7 @@ export default function AccountsSection() {
   );
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1376,30 +1376,57 @@ export default function AccountsSection() {
         size="md"
       >
         <form onSubmit={handleExecuteTransfer} className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
             <Select
               label="From Account"
               value={transferFromId}
-              onChange={(e) => setTransferFromId(e.target.value)}
+              onChange={(e) => {
+                const nextFrom = e.target.value;
+                if (nextFrom === transferToId) {
+                  setTransferToId(transferFromId);
+                }
+                setTransferFromId(nextFrom);
+              }}
               required
             >
               <option value="" disabled>Select source account</option>
               {accounts.map((a) => (
-                <option key={a.id} value={a.id} disabled={a.id === transferToId}>
+                <option key={a.id} value={a.id}>
                   {a.name} ({formatINR(a.balance)})
                 </option>
               ))}
             </Select>
 
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              className="mb-0.5 self-center sm:self-end"
+              title="Swap From & To accounts"
+              aria-label="Swap From and To accounts"
+              onClick={() => {
+                setTransferFromId(transferToId);
+                setTransferToId(transferFromId);
+              }}
+            >
+              <ArrowRightLeft size={14} />
+            </Button>
+
             <Select
               label="To Account"
               value={transferToId}
-              onChange={(e) => setTransferToId(e.target.value)}
+              onChange={(e) => {
+                const nextTo = e.target.value;
+                if (nextTo === transferFromId) {
+                  setTransferFromId(transferToId);
+                }
+                setTransferToId(nextTo);
+              }}
               required
             >
               <option value="" disabled>Select destination account</option>
               {accounts.map((a) => (
-                <option key={a.id} value={a.id} disabled={a.id === transferFromId}>
+                <option key={a.id} value={a.id}>
                   {a.name} ({formatINR(a.balance)})
                 </option>
               ))}
@@ -1717,6 +1744,6 @@ export default function AccountsSection() {
           </div>
         </div>
       </Modal>
-    </main>
+    </div>
   );
 }

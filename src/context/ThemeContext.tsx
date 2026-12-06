@@ -31,24 +31,30 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   });
   const [loading, setLoading] = useState(true);
 
-  // Apply theme to DOM
+  // Apply theme to DOM atomically without mid-transition contrast flicker
   const applyThemeToDOM = (t: ThemeMode) => {
-    document.documentElement.setAttribute("data-theme", t);
-    document.documentElement.style.colorScheme = t === "light" ? "light" : "dark";
+    const root = document.documentElement;
+    root.classList.add("theme-switching");
+    root.setAttribute("data-theme", t);
+    root.style.colorScheme = t === "light" ? "light" : "dark";
     if (t === "light") {
-      document.documentElement.classList.remove("dark");
-      document.documentElement.classList.add("light");
+      root.classList.remove("dark");
+      root.classList.add("light");
     } else {
-      document.documentElement.classList.remove("light");
-      document.documentElement.classList.add("dark");
+      root.classList.remove("light");
+      root.classList.add("dark");
     }
 
-    if (typeof document !== "undefined") {
-      const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-      if (metaThemeColor) {
-        metaThemeColor.setAttribute("content", t === "light" ? "#f8fafc" : "#07080c");
-      }
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute("content", t === "light" ? "#f8fafc" : "#07080c");
     }
+
+    // Flush styles synchronously, then re-enable transitions on the next animation frame
+    void root.offsetHeight;
+    requestAnimationFrame(() => {
+      root.classList.remove("theme-switching");
+    });
   };
 
   useEffect(() => {

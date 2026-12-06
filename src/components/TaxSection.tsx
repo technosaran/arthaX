@@ -658,7 +658,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   ];
 
   return (
-    <main
+    <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1464,6 +1464,6 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
           )}
         </div>
       )}
-    </main>
+    </div>
   );
 }

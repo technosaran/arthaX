@@ -31,15 +31,6 @@ const nextConfig: NextConfig = {
       },
     ];
   },
-  redirects: async () => {
-    return [
-      {
-        source: "/settings",
-        destination: "/?tab=settings",
-        permanent: false,
-      },
-    ];
-  },
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },

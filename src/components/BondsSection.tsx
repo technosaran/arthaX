@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
+import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import {
   ShieldCheck,
   TrendingUp,
@@ -36,6 +37,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
 import { downloadCsvFile } from "@/utils/csvExport";
@@ -290,6 +292,7 @@ export default function BondsSection() {
           "success"
         );
       }
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to sync Zerodha Demat holdings";
@@ -312,18 +315,11 @@ export default function BondsSection() {
 
     // Silent background auto-sync from Zerodha when active session exists
     (async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const headers: Record<string, string> = {};
-        if (session?.access_token) {
-          headers["Authorization"] = `Bearer ${session.access_token}`;
-        }
-        const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-        const json = await res.json();
-        if (json.success) {
-          fetchData();
-        }
-      } catch {}
+      const { data: { session } } = await supabase.auth.getSession();
+      const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+      if (synced) {
+        fetchData();
+      }
     })();
   }, [fetchData, supabase]);
 
@@ -386,6 +382,7 @@ export default function BondsSection() {
       if (res.ok) {
         showToast("Interest Credited", `Recorded ₹${couponPayoutAmount} coupon payout!`, "success");
         setIsCouponModalOpen(false);
+        await invalidateAllFinancialCache(user?.id);
         await fetchData();
       } else {
         const j = await res.json();
@@ -536,6 +533,7 @@ export default function BondsSection() {
 
       showToast(editingBond ? "Bond Updated" : "Bond Added", `${bondName.trim()} saved.`, "success");
       setIsBondModalOpen(false);
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Save Failed", err instanceof Error ? err.message : "Could not save bond holding", "error");
@@ -559,6 +557,7 @@ export default function BondsSection() {
         throw new Error(json.error?.message || json.error || "Failed to delete bond");
       }
       showToast("Bond Removed", `Removed ${b.name}.`, "success");
+      await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Delete Failed", err instanceof Error ? err.message : "Could not remove bond", "error");
@@ -771,7 +770,7 @@ export default function BondsSection() {
   }, [holdings, selectedType, selectedRating, searchQuery, sortBy]);
 
   return (
-    <main
+    <div
       className="flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 space-y-6 sm:space-y-8 select-none transition-colors"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
@@ -1966,6 +1965,6 @@ export default function BondsSection() {
           </div>
         </form>
       </Modal>
-    </main>
+    </div>
   );
 }

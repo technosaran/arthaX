@@ -37,6 +37,7 @@ export const KNOWN_CRYPTO_BRANDS: Record<string, CryptoBrandInfo> = {
   BUSD: { name: "Binance USD", color: "#F3BA2F", bg: "#F3BA2F", text: "#000000" },
   DAI: { name: "Dai", color: "#F5AC37", bg: "#F5AC37", text: "#FFFFFF" },
   FDUSD: { name: "First Digital USD", color: "#00A86B", bg: "#00A86B", text: "#FFFFFF" },
+  USD1: { name: "World Liberty Financial USD1", color: "#10B981", bg: "#065F46", text: "#FFFFFF" },
   ATOM: { name: "Cosmos", color: "#2E3148", bg: "#2E3148", text: "#FFFFFF" },
   XLM: { name: "Stellar", color: "#14B6EB", bg: "#14B6EB", text: "#FFFFFF" },
   ICP: { name: "Internet Computer", color: "#29ABE2", bg: "#29ABE2", text: "#FFFFFF" },

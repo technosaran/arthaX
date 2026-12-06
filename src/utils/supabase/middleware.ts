@@ -33,6 +33,14 @@ export const updateSession = async (request: NextRequest) => {
     return NextResponse.redirect(callbackUrl);
   }
 
+  // Forward OAuth errors landing on / to /login so the error message is surfaced clearly
+  if (pathname === "/" && (url.searchParams.has("error") || url.searchParams.has("error_description"))) {
+    const loginErrUrl = new URL("/login", request.url);
+    const errMsg = url.searchParams.get("error_description") || url.searchParams.get("error")!;
+    loginErrUrl.searchParams.set("error", errMsg);
+    return NextResponse.redirect(loginErrUrl);
+  }
+
   let supabaseResponse = NextResponse.next({
     request: {
       headers: request.headers,
@@ -63,8 +71,9 @@ export const updateSession = async (request: NextRequest) => {
   // Fast-path 1: Unauthenticated request to private app routes (e.g. /settings) without any auth cookies.
   // Unknown routes fall through to Next.js App Router so not-found.tsx renders HTTP 404 properly.
   if (!hasAuthCookie && isProtectedAppRoute) {
-    url.pathname = "/login";
-    return NextResponse.redirect(url);
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("next", "/?tab=settings");
+    return NextResponse.redirect(loginUrl);
   }
 
   // Fast-path 2: Unauthenticated request without any auth cookies proceeds immediately without Supabase round-trip
@@ -97,8 +106,9 @@ export const updateSession = async (request: NextRequest) => {
 
   // If user is not authenticated and trying to access private application routes (e.g. /settings)
   if (!user && isProtectedAppRoute) {
-    url.pathname = "/login";
-    const redirectResponse = NextResponse.redirect(url);
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("next", "/?tab=settings");
+    const redirectResponse = NextResponse.redirect(loginUrl);
     // Forward any session cookies refreshed during getUser() preserving all cookie flags
     supabaseResponse.cookies.getAll().forEach((cookie) => {
       redirectResponse.cookies.set(cookie);

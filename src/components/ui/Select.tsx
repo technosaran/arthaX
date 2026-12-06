@@ -77,6 +77,10 @@ export const Select = forwardRef<HTMLSelectElement, SelectProps>(
             style={{
               backgroundColor: "var(--app-input-bg)",
               color: "var(--app-fg)",
+              WebkitAppearance: "none",
+              MozAppearance: "none",
+              appearance: "none",
+              backgroundImage: "none",
             }}
             {...props}
           >
