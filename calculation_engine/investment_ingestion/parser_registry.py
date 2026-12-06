@@ -14,7 +14,7 @@ from ..bank_ingestion.pdf_decryptor import (
     UnsupportedEncryptionError,
 )
 from .base_adapter import BaseInvestmentAdapter
-from .models import InvestmentStatementParseResult, StatementSource
+from .models import IngestionStatus, InvestmentStatementParseResult, StatementSource
 
 
 def get_cas_password_format_hint(filename: Optional[str] = None, source_hint: Optional[str] = None) -> str:

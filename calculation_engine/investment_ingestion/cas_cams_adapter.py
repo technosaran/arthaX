@@ -14,10 +14,14 @@ from .base_adapter import (
     extract_masked_pan_from_text,
     parse_cas_date,
     parse_indian_decimal,
+    resolve_ingestion_status,
+    validate_isin,
 )
 from .models import (
     AssetClass,
+    IngestionStatus,
     InvestmentStatementParseResult,
+    PanVerificationStatus,
     ParsedInvestmentHolding,
     ParsedInvestmentTransaction,
     StatementSource,
@@ -62,16 +66,19 @@ def _classify_mf_tx(desc: str, amount: Decimal, units: Decimal) -> str:
     return "BUY"
 
 
-def _infer_plan_and_option(scheme_name: str) -> Tuple[str, str]:
+def _infer_plan_and_option(scheme_name: str) -> Tuple[str, str, bool]:
     lower = scheme_name.lower()
-    plan = "Regular" if ("regular" in lower and "direct" not in lower) else "Direct"
+    has_direct = "direct" in lower
+    has_regular = "regular" in lower
+    plan_explicit = has_direct or has_regular
+    plan = "Regular" if (has_regular and not has_direct) else "Direct"
     if "bonus" in lower:
         option = "Bonus"
     elif "idcw" in lower or "dividend" in lower:
         option = "IDCW"
     else:
         option = "Growth"
-    return plan, option
+    return plan, option, plan_explicit
 
 
 class CamsCasAdapter(BaseInvestmentAdapter):
@@ -108,6 +115,10 @@ class CamsCasAdapter(BaseInvestmentAdapter):
 
         holdings: List[ParsedInvestmentHolding] = []
         transactions: List[ParsedInvestmentTransaction] = []
+        warnings: List[str] = []
+        rejected_rows: List[dict] = []
+        review_reasons: List[str] = []
+        seen_holding_keys = set()
 
         current_amc = "Other"
         current_folio: Optional[str] = None
@@ -124,35 +135,72 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             if not current_scheme and not current_isin:
                 return
             scheme_name = (current_scheme or current_isin or "Mutual Fund Scheme").strip()
-            plan_type, div_opt = _infer_plan_and_option(scheme_name)
+            plan_type, div_opt, plan_explicit = _infer_plan_and_option(scheme_name)
+            fmt_ok, chk_ok, norm_isin = validate_isin(current_isin)
+            if current_isin and not fmt_ok:
+                rejected_rows.append({"scheme": scheme_name, "isin": current_isin, "reason": "INVALID_ISIN_FORMAT"})
+                warnings.append(f"Scheme '{scheme_name}' has malformed ISIN '{current_isin}'.")
+                norm_isin = None
+                review_reasons.append("INVALID_ISIN")
+            elif norm_isin and not chk_ok:
+                warnings.append(f"Scheme '{scheme_name}' ISIN '{norm_isin}' failed ISO-6166 check digit validation.")
+                review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
+
+            if not plan_explicit:
+                warnings.append(f"Scheme '{scheme_name}' omitted Direct/Regular plan marker; defaulting to Direct until AMFI verification.")
+
             qty = closing_units if closing_units is not None else Decimal("0")
             invested = cost_value if cost_value is not None else Decimal("0")
             cur_val = market_value if market_value is not None else Decimal("0")
             nav = current_nav if current_nav is not None else Decimal("0")
+            if closing_units is None and len(scheme_txs) > 0:
+                warnings.append(f"Scheme '{scheme_name}' omitted Closing Unit Balance summary.")
+                review_reasons.append("MISSING_CLOSING_SUMMARY")
+            if qty < 0 or invested < 0 or cur_val < 0 or nav < 0:
+                rejected_rows.append({"scheme": scheme_name, "isin": current_isin, "reason": "NEGATIVE_HOLDING_VALUES"})
+                current_scheme = None
+                current_isin = None
+                scheme_txs = []
+                closing_units = None
+                cost_value = None
+                market_value = None
+                current_nav = None
+                return
+
             if nav == 0 and qty > 0 and cur_val > 0:
                 nav = (cur_val / qty).quantize(Decimal("0.0001"))
             avg_cost = (invested / qty).quantize(Decimal("0.0001")) if qty > 0 and invested > 0 else Decimal("0")
 
-            holdings.append(
-                ParsedInvestmentHolding(
-                    asset_class=AssetClass.MUTUAL_FUND,
-                    isin=current_isin,
-                    name=scheme_name,
-                    quantity=max(qty, Decimal("0")),
-                    avg_cost=max(avg_cost, Decimal("0")),
-                    invested_amount=max(invested, Decimal("0")),
-                    current_price=max(nav, Decimal("0")),
-                    current_value=max(cur_val, Decimal("0")),
-                    as_of_date=period_end,
-                    broker_or_rta=source_type.value,
-                    demat_account="SOA",
-                    folio_number=current_folio or "UNKNOWN_FOLIO",
-                    scheme_code=current_isin or scheme_name[:32],
-                    fund_house=current_amc,
-                    plan_type=plan_type,
-                    dividend_option=div_opt,
+            h_key = (norm_isin or scheme_name.upper(), current_folio or "UNKNOWN_FOLIO")
+            if h_key in seen_holding_keys:
+                warnings.append(f"Duplicate holding block detected in CAS for folio '{current_folio or 'UNKNOWN_FOLIO'}' ({norm_isin or scheme_name}).")
+                review_reasons.append("DUPLICATE_HOLDING_ROW")
+            else:
+                seen_holding_keys.add(h_key)
+                holdings.append(
+                    ParsedInvestmentHolding(
+                        asset_class=AssetClass.MUTUAL_FUND,
+                        isin=norm_isin,
+                        name=scheme_name,
+                        quantity=qty,
+                        avg_cost=avg_cost,
+                        invested_amount=invested,
+                        current_price=nav,
+                        current_value=cur_val,
+                        as_of_date=period_end,
+                        broker_or_rta=source_type.value,
+                        demat_account="SOA",
+                        folio_number=current_folio or "UNKNOWN_FOLIO",
+                        scheme_code=norm_isin or scheme_name[:32],
+                        fund_house=current_amc,
+                        plan_type=plan_type,
+                        dividend_option=div_opt,
+                        raw_metadata={
+                            "plan_explicit": plan_explicit,
+                            "isin_check_digit_valid": chk_ok if norm_isin else False,
+                        },
+                    )
                 )
-            )
             transactions.extend(scheme_txs)
             current_scheme = None
             current_isin = None
@@ -214,10 +262,12 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             if m_tx and (current_scheme or current_isin):
                 tx_dt = parse_cas_date(m_tx.group(1))
                 if not tx_dt:
+                    rejected_rows.append({"line": line[:160], "reason": "INVALID_TX_DATE"})
                     continue
                 rest = m_tx.group(2).strip()
                 nums = list(NUM_TOKEN_REGEX.finditer(rest))
                 if not nums:
+                    rejected_rows.append({"line": line[:160], "reason": "MISSING_NUMERIC_FIELDS"})
                     continue
                 desc = rest[: nums[0].start()].strip()
                 parsed_nums = [parse_indian_decimal(m.group(0)) for m in nums]
@@ -231,11 +281,12 @@ class CamsCasAdapter(BaseInvestmentAdapter):
                 amount = abs(parsed_nums[0])
                 units = abs(parsed_nums[1]) if len(parsed_nums) >= 2 else Decimal("0")
                 nav = abs(parsed_nums[2]) if len(parsed_nums) >= 3 else Decimal("0")
+                _, _, clean_tx_isin = validate_isin(current_isin)
 
                 scheme_txs.append(
                     ParsedInvestmentTransaction(
                         asset_class=AssetClass.MUTUAL_FUND,
-                        isin=current_isin,
+                        isin=clean_tx_isin,
                         symbol_or_scheme=(current_scheme or current_isin or "MF").strip(),
                         demat_account="SOA",
                         folio_number=current_folio or "UNKNOWN_FOLIO",
@@ -253,8 +304,19 @@ class CamsCasAdapter(BaseInvestmentAdapter):
         assign_occurrence_dedup_hashes(transactions)
 
         success = len(holdings) > 0 or len(transactions) > 0
+        if not period_start or not period_end:
+            warnings.append("Statement period start/end dates were not detected.")
+            review_reasons.append("MISSING_STATEMENT_PERIOD")
+        if not pan_masked:
+            warnings.append("Investor PAN was not detected in CAS header.")
+        status = resolve_ingestion_status(
+            parsing_success=success,
+            rejected_count=len(rejected_rows),
+            review_reasons=review_reasons if review_reasons else None,
+        )
         return InvestmentStatementParseResult(
             parsing_success=success,
+            status=status,
             source_type=source_type,
             file_name=filename,
             file_hash=file_hash,
@@ -262,8 +324,13 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             period_start=period_start,
             period_end=period_end,
             pan_masked=pan_masked,
+            pan_verification_status=PanVerificationStatus.UNVERIFIED,
             holdings=holdings,
             transactions=transactions,
+            warnings=warnings,
+            rejected_count=len(rejected_rows),
+            rejected_rows=rejected_rows[:50],
+            is_partial_snapshot=(status == IngestionStatus.PARTIAL_SUCCESS or (len(holdings) == 0 and len(transactions) > 0)),
             detected_source=source_type.value,
             errors=[] if success else ["No mutual fund folios or transactions found in CAS document."],
         )

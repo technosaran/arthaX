@@ -344,23 +344,33 @@ DEFAULT_GMAIL_CAS_QUERY = (
 )
 
 
-def pan_matches_masked(saved_pan: Optional[str], cas_pan_masked: Optional[str]) -> bool:
+def evaluate_pan_match(saved_pan: Optional[str], cas_pan_masked: Optional[str]) -> str:
     """
-    Verifies whether a parsed CAS masked PAN (e.g. 'AB***1234F' or 'ABCDE****F')
-    is compatible with the user's saved 10-character PAN. Returns True if either is absent.
+    Evaluates masked CAS PAN against the user's saved 10-character PAN.
+    Returns explicit outcome: MATCHED | MISMATCH | UNVERIFIED.
+    Missing or malformed PAN must never automatically be considered a verified match.
     """
     if not saved_pan or not cas_pan_masked:
-        return True
+        return "UNVERIFIED"
     s = re.sub(r"[^A-Za-z0-9]", "", saved_pan).upper()
     m = re.sub(r"[^A-Za-z0-9*X]", "", cas_pan_masked).upper()
-    if len(s) != 10 or len(m) != 10:
-        return True
+    if not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", s) or len(m) != 10:
+        return "UNVERIFIED"
+    visible_chars = 0
     for ch_s, ch_m in zip(s, m):
         if ch_m in ("*", "X"):
             continue
+        visible_chars += 1
         if ch_s != ch_m:
-            return False
-    return True
+            return "MISMATCH"
+    if visible_chars < 4:
+        return "UNVERIFIED"
+    return "MATCHED"
+
+
+def pan_matches_masked(saved_pan: Optional[str], cas_pan_masked: Optional[str]) -> bool:
+    """Strict boolean helper returning True only when PAN explicitly matches."""
+    return evaluate_pan_match(saved_pan, cas_pan_masked) == "MATCHED"
 
 
 def is_investment_cas_email(sender: str, subject: str, filename: str) -> bool:
@@ -723,12 +733,14 @@ class GmailStatementIngestor:
                 "statements": [],
                 "investment_statements": [],
                 "skipped_pan_mismatch": [],
+                "review_required_cas": [],
                 "checkpoint": self.compute_sync_checkpoint(None, 0, status="COMPLETED"),
             }
 
         parsed_statements: List[Dict[str, Any]] = []
         investment_statements: List[Dict[str, Any]] = []
         skipped_pan_mismatch: List[Dict[str, Any]] = []
+        review_required_cas: List[Dict[str, Any]] = []
         failed_statements: List[Dict[str, Any]] = []
         total_transactions = 0
         all_transactions_for_matching: List[Dict[str, Any]] = []
@@ -840,16 +852,35 @@ class GmailStatementIngestor:
                             source_hint=cas_hint,
                         )
                         if cas_res.parsing_success:
-                            if saved_pan and not pan_matches_masked(saved_pan, cas_res.pan_masked):
+                            pan_outcome = evaluate_pan_match(saved_pan, cas_res.pan_masked)
+                            if pan_outcome == "MISMATCH":
                                 skipped_pan_mismatch.append({
                                     "status": "SKIPPED_PAN_MISMATCH",
+                                    "pan_verification_status": "MISMATCH",
                                     "file_name": fn,
                                     "file_hash": file_hash,
                                     "message_id": msg_id,
                                     "pan_masked": cas_res.pan_masked,
                                 })
                                 continue
+                            if pan_outcome == "UNVERIFIED":
+                                review_required_cas.append({
+                                    "success": False,
+                                    "is_cas": True,
+                                    "status": "REVIEW_REQUIRED",
+                                    "pan_verification_status": "UNVERIFIED",
+                                    "file_name": fn,
+                                    "file_hash": file_hash,
+                                    "message_id": msg_id,
+                                    "attachment_id": att_id or "inline",
+                                    "pan_masked": cas_res.pan_masked,
+                                    "error_code": "PAN_UNVERIFIED_REVIEW_REQUIRED",
+                                    "errors": ["CAS PAN could not be verified against saved profile PAN; manual review required before automatic import."],
+                                    "email_metadata": email_meta,
+                                })
+                                continue
                             cas_dict = cas_res.model_dump(mode="json")
+                            cas_dict["pan_verification_status"] = pan_outcome
                             cas_dict["message_id"] = msg_id
                             cas_dict["attachment_id"] = att_id or "inline"
                             cas_dict["email_date"] = email_date
@@ -1011,6 +1042,7 @@ class GmailStatementIngestor:
             "statements": parsed_statements,
             "investment_statements": investment_statements,
             "skipped_pan_mismatch": skipped_pan_mismatch,
+            "review_required_cas": review_required_cas,
             "checkpoint": self.compute_sync_checkpoint(
                 None,
                 len(parsed_statements) + len(investment_statements),

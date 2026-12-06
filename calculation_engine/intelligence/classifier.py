@@ -55,12 +55,12 @@ _INVESTMENT_SIP_RE = re.compile(
 )
 
 _BUSINESS_GUARD_RE = re.compile(
-    r"\b(MEDICAL|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|"
-    r"HOTEL|RESTAURANT|CAFE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|"
-    r"STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISES|AGENCIES|"
+    r"\b(MEDICAL|PHARMA|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|"
+    r"HOTEL|RESTAURANT|CAFE|BAKERY|BAKERS|SWEETS|DHABA|CANTEEN|CATERERS|"
+    r"SHOP|STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISE|ENTERPRISES|AGENCIES|AGENCY|"
     r"PVT\.?\s*LTD|PRIVATE\s+LIMITED|LLP|SERVICES|SOLUTIONS|MOTORS|AUTOMOBILES|"
-    r"PETROL|FUEL|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|"
-    r"SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM)\b",
+    r"PETROL|FUEL|FUELS|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|"
+    r"SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM|RETAIL|VENTURES|DAIRY|TELECOM|DIGITAL)\b",
     re.IGNORECASE,
 )
 
@@ -392,6 +392,15 @@ class TransactionClassifier:
         if res.counterparty_type == "UNKNOWN":
             upper = self._normalize_narration(tx.original_narration).upper()
             res.counterparty_type = self._infer_counterparty_type(res, tx, upper, res.counterparty_identifier)
+        if res.confidence >= Decimal("0.9000"):
+            res.confidence_tier = "HIGH"
+        elif res.confidence >= Decimal("0.7500"):
+            res.confidence_tier = "MEDIUM"
+        else:
+            res.confidence_tier = "LOW"
+            res.needs_review = True
+        if "UNCATEGORIZED" in res.reason or (res.counterparty_type == "UNKNOWN" and res.category in ("Other Expense", "Other Inflow")):
+            res.needs_review = True
         return res
 
     def _classify_waterfall(self, tx: TransactionClassificationInput) -> ClassificationResult:
@@ -677,17 +686,23 @@ class TransactionClassifier:
         # 13. UPI P2P / Named Counterparty Resolution (and NEFT/IMPS/ACH counterparties)
         if (upi_meta or transfer_meta) and cp_name:
             display_cp = clean_upi_counterparty(cp_name) or cp_name
-            is_p2p = bool(upi_meta and upi_meta.get("mode") == "P2P")
-            is_p2m = bool(upi_meta and upi_meta.get("mode") == "P2M")
+            looks_merchant = bool(
+                is_merchant_qr_vpa(vpa)
+                or _BUSINESS_GUARD_RE.search(display_cp)
+                or _BUSINESS_GUARD_RE.search(narration)
+            )
+            is_p2m = bool((upi_meta and upi_meta.get("mode") == "P2M") or looks_merchant)
+            is_p2p = bool(not is_p2m and upi_meta and (upi_meta.get("mode") == "P2P" or vpa))
             if direction == "CREDIT":
                 return ClassificationResult(
                     category="Other Inflow",
                     transaction_type="P2P_CREDIT" if is_p2p else "OTHER_CREDIT",
-                    confidence=Decimal("0.7500"),
+                    confidence=Decimal("0.7500") if (is_p2p or is_p2m) else Decimal("0.7000"),
                     reason="UPI:COUNTERPARTY_CREDIT" if upi_meta else "BANK:COUNTERPARTY_CREDIT",
                     merchant_name=display_cp,
                     counterparty_name=display_cp,
                     counterparty_identifier=vpa,
+                    counterparty_type="MERCHANT" if is_p2m else ("INDIVIDUAL" if is_p2p else "UNKNOWN"),
                     channel=channel_resolved,
                     normalized_narration=narration,
                 )

@@ -4,6 +4,7 @@ Calculates CAGR, XIRR with dated cash flows, weighted average purchase prices,
 holdings valuations, asset-wise returns, and corporate cash flows.
 """
 
+from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 import math
@@ -18,6 +19,7 @@ from ..core.precision import (
 )
 from ..core.validators import parse_iso_date, today_ist
 from ..core.base_calculator import BaseCalculator
+from .tax_engine import classify_holding_tax_horizon
 
 
 def calculate_cagr(
@@ -45,45 +47,90 @@ def calculate_cagr(
         return None
 
 
-def calculate_xirr(
+def _exact_calendar_years(start_dt: date, end_dt: date) -> Decimal:
+    """
+    Computes exact day-count fraction respecting leap years by weighting days within
+    each calendar year by that year's actual length (365 or 366).
+    """
+    if end_dt <= start_dt:
+        return Decimal("0")
+    total = 0.0
+    cur = start_dt
+    while cur.year < end_dt.year:
+        year_end = date(cur.year + 1, 1, 1)
+        is_leap = (cur.year % 4 == 0 and (cur.year % 100 != 0 or cur.year % 400 == 0))
+        year_days = 366.0 if is_leap else 365.0
+        total += (year_end - cur).days / year_days
+        cur = year_end
+    is_leap = (end_dt.year % 4 == 0 and (end_dt.year % 100 != 0 or end_dt.year % 400 == 0))
+    year_days = 366.0 if is_leap else 365.0
+    total += (end_dt - cur).days / year_days
+    return to_decimal(total)
+
+
+def calculate_xirr_with_status(
     cash_flows: List[Tuple[date, Decimal]],
     guess: float = 0.10,
     max_iterations: int = 100,
     tolerance: float = 1e-7,
-) -> Optional[Decimal]:
+) -> Dict[str, Any]:
     """
     Computes Extended Internal Rate of Return (XIRR) for irregular dated cash flows:
-    sum( C_i / (1 + r)^((d_i - d_0)/365) ) = 0
-    Employs Newton-Raphson with bounded Bisection fallback for guaranteed convergence.
+    sum( C_i / (1 + r)^((d_i - d_0)/365.0) ) = 0
+    Features:
+    - Aggregates same-day cash flows cleanly to avoid duplicate-date conditioning distortion
+    - Validates invalid inputs (non-finite amounts, <2 distinct dates, missing sign change)
+    - Detects multiple roots across a broad financial rate grid [-0.9999, 1000.0]
+    - Uses Newton-Raphson with strict NPV residual validation + dynamic root bracketing bisection fallback
+    - Returns explicit status: CONVERGED | MULTIPLE_ROOTS | INVALID_CASHFLOWS | FAILED_NO_BRACKET | FAILED_RESIDUAL
     """
-    if len(cash_flows) < 2:
-        return None
+    if not cash_flows or len(cash_flows) < 2:
+        return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
 
-    # Check for at least one positive and one negative cash flow
-    has_positive = any(cf[1] > Decimal("0") for cf in cash_flows)
-    has_negative = any(cf[1] < Decimal("0") for cf in cash_flows)
+    # Aggregate same-day cash flows and validate finite numbers
+    daily_totals: Dict[date, Decimal] = defaultdict(lambda: Decimal("0"))
+    for dt, amt in cash_flows:
+        if not isinstance(dt, date):
+            return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
+        try:
+            d_amt = Decimal(str(amt))
+        except Exception:
+            return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
+        if not d_amt.is_finite():
+            return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
+        daily_totals[dt] += d_amt
+
+    aggregated = [(d, a) for d, a in sorted(daily_totals.items()) if a != Decimal("0")]
+    if len(aggregated) < 2:
+        return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
+
+    has_positive = any(a > Decimal("0") for _, a in aggregated)
+    has_negative = any(a < Decimal("0") for _, a in aggregated)
     if not (has_positive and has_negative):
-        return None
+        return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
 
-    # Sort cash flows chronologically
-    sorted_flows = sorted(cash_flows, key=lambda x: x[0])
-    d0 = sorted_flows[0][0]
+    d0 = aggregated[0][0]
+    if aggregated[-1][0] <= d0:
+        return {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
 
-    # Convert to float tuples for mathematical root finding
-    flows: List[Tuple[float, float]] = []
-    for d, amt in sorted_flows:
-        days = (d - d0).days
-        year_frac = days / 365.0
-        flows.append((year_frac, float(amt)))
+    flows: List[Tuple[float, float]] = [((d - d0).days / 365.0, float(a)) for d, a in aggregated]
+    cash_scale = max((abs(c) for _, c in flows), default=1.0)
+    npv_tol = max(tolerance, tolerance * cash_scale * 1e-2)
 
     def npv(rate: float) -> float:
         if rate <= -1.0:
             return float("inf")
         total = 0.0
+        base = 1.0 + rate
         for t, c in flows:
             try:
-                total += c / math.pow(1.0 + rate, t)
-            except (OverflowError, ZeroDivisionError):
+                log_term = t * math.log(base)
+                if log_term > 700.0:
+                    continue
+                if log_term < -700.0:
+                    return float("inf") if c > 0 else float("-inf")
+                total += c / math.exp(log_term)
+            except (OverflowError, ZeroDivisionError, ValueError):
                 return float("inf")
         return total
 
@@ -91,57 +138,153 @@ def calculate_xirr(
         if rate <= -1.0:
             return float("-inf")
         total = 0.0
+        base = 1.0 + rate
         for t, c in flows:
             if t == 0:
                 continue
             try:
-                total -= (t * c) / math.pow(1.0 + rate, t + 1.0)
-            except (OverflowError, ZeroDivisionError):
+                log_term = (t + 1.0) * math.log(base)
+                if log_term > 700.0:
+                    continue
+                if log_term < -700.0:
+                    return float("-inf") if c > 0 else float("inf")
+                total -= (t * c) / math.exp(log_term)
+            except (OverflowError, ZeroDivisionError, ValueError):
                 return float("-inf")
         return total
 
-    # Newton-Raphson Method
+    # Scan rate grid (with dynamic exponential upper expansion) for sign changes
+    scan_grid = [
+        -0.999999, -0.9999, -0.999, -0.99, -0.95, -0.9, -0.75, -0.5, -0.25, -0.1,
+        0.0, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 50.0, 250.0, 1000.0,
+    ]
+    exp_hi = 1000.0
+    for _ in range(8):
+        exp_hi *= 10.0
+        scan_grid.append(exp_hi)
+    brackets: List[Tuple[float, float]] = []
+    prev_r: Optional[float] = None
+    prev_val: Optional[float] = None
+    for r_pt in scan_grid:
+        val = npv(r_pt)
+        if not math.isfinite(val):
+            continue
+        if abs(val) < npv_tol:
+            brackets.append((r_pt, r_pt))
+        elif prev_r is not None and prev_val is not None and (prev_val * val < 0):
+            brackets.append((prev_r, r_pt))
+        prev_r = r_pt
+        prev_val = val
+
+    multiple_roots = len(brackets) > 1
+
+    # Newton-Raphson from initial guess (require BOTH step convergence AND NPV residual convergence)
     r = guess
     for _ in range(max_iterations):
         val = npv(r)
-        if math.isnan(val) or math.isinf(val):
+        if not math.isfinite(val):
             break
-        if abs(val) < tolerance:
-            return quantize_rate(Decimal(str(r)))
-        
+        if abs(val) <= npv_tol:
+            return {
+                "rate": quantize_rate(Decimal(str(r))),
+                "status": "MULTIPLE_ROOTS" if multiple_roots else "CONVERGED",
+                "npv_residual": round(val, 8),
+                "multiple_roots": multiple_roots,
+            }
+
         deriv = npv_prime(r)
-        if deriv == 0.0 or math.isnan(deriv) or math.isinf(deriv):
+        if deriv == 0.0 or not math.isfinite(deriv):
             break
-        
+
         step = val / deriv
         r_new = r - step
-        # Keep rate within realistic financial boundaries (-99% to +10000%)
-        if r_new <= -0.999 or r_new > 100.0:
+        if r_new <= -0.9999995 or r_new > 1e11 or not math.isfinite(r_new):
             break
         if abs(r_new - r) < tolerance:
-            return quantize_rate(Decimal(str(r_new)))
+            res_new = npv(r_new)
+            if math.isfinite(res_new) and abs(res_new) <= npv_tol:
+                return {
+                    "rate": quantize_rate(Decimal(str(r_new))),
+                    "status": "MULTIPLE_ROOTS" if multiple_roots else "CONVERGED",
+                    "npv_residual": round(res_new, 8),
+                    "multiple_roots": multiple_roots,
+                }
+            break
         r = r_new
 
-    # Fallback: Robust Bisection Method on bracket [-0.99, 10.0]
-    low = -0.99
-    high = 10.0
+    if not brackets:
+        return {"rate": None, "status": "FAILED_NO_BRACKET", "npv_residual": None, "multiple_roots": False}
+
+    # Prefer bracket closest to guess (or economically meaningful bracket above -99%)
+    brackets.sort(key=lambda b: abs(((b[0] + b[1]) / 2.0) - guess))
+    low, high = brackets[0]
+    if low == high:
+        val_exact = npv(low)
+        return {
+            "rate": quantize_rate(Decimal(str(low))),
+            "status": "MULTIPLE_ROOTS" if multiple_roots else "CONVERGED",
+            "npv_residual": round(val_exact, 8),
+            "multiple_roots": multiple_roots,
+        }
+
     f_low = npv(low)
-    f_high = npv(high)
+    for _ in range(160):
+        mid = (low + high) / 2.0
+        f_mid = npv(mid)
+        if not math.isfinite(f_mid):
+            return {"rate": None, "status": "FAILED_RESIDUAL", "npv_residual": None, "multiple_roots": multiple_roots}
+        if abs(f_mid) <= npv_tol or (high - low) / 2.0 < tolerance:
+            if abs(f_mid) <= max(npv_tol * 100.0, 1e-3):
+                return {
+                    "rate": quantize_rate(Decimal(str(mid))),
+                    "status": "MULTIPLE_ROOTS" if multiple_roots else "CONVERGED",
+                    "npv_residual": round(f_mid, 8),
+                    "multiple_roots": multiple_roots,
+                }
+            return {
+                "rate": None,
+                "status": "FAILED_RESIDUAL",
+                "npv_residual": round(f_mid, 8),
+                "multiple_roots": multiple_roots,
+            }
+        if f_low * f_mid <= 0:
+            high = mid
+        else:
+            low = mid
+            f_low = f_mid
 
-    if not (math.isnan(f_low) or math.isnan(f_high)) and (f_low * f_high <= 0):
-        for _ in range(120):
-            mid = (low + high) / 2.0
-            f_mid = npv(mid)
-            if abs(f_mid) < tolerance or (high - low) / 2.0 < tolerance:
-                return quantize_rate(Decimal(str(mid)))
-            if f_low * f_mid <= 0:
-                high = mid
-                f_high = f_mid
-            else:
-                low = mid
-                f_low = f_mid
+    final_mid = (low + high) / 2.0
+    final_val = npv(final_mid)
+    if math.isfinite(final_val) and abs(final_val) <= max(npv_tol * 100.0, 1e-3):
+        return {
+            "rate": quantize_rate(Decimal(str(final_mid))),
+            "status": "MULTIPLE_ROOTS" if multiple_roots else "CONVERGED",
+            "npv_residual": round(final_val, 8),
+            "multiple_roots": multiple_roots,
+        }
+    return {
+        "rate": None,
+        "status": "FAILED_RESIDUAL",
+        "npv_residual": round(final_val, 8) if math.isfinite(final_val) else None,
+        "multiple_roots": multiple_roots,
+    }
 
-    return None
+
+def calculate_xirr(
+    cash_flows: List[Tuple[date, Decimal]],
+    guess: float = 0.10,
+    max_iterations: int = 100,
+    tolerance: float = 1e-7,
+) -> Optional[Decimal]:
+    """
+    Computes Extended Internal Rate of Return (XIRR) for irregular dated cash flows.
+    """
+    return calculate_xirr_with_status(
+        cash_flows,
+        guess=guess,
+        max_iterations=max_iterations,
+        tolerance=tolerance,
+    )["rate"]
 
 
 class PortfolioEngine(BaseCalculator):
@@ -182,24 +325,24 @@ class PortfolioEngine(BaseCalculator):
                     unpriced_holdings_count += 1
 
             inv = to_decimal(h.get("invested_amount", 0))
-            if inv <= Decimal("0"):
+            if qty <= Decimal("0"):
+                # Exited zero-quantity holding carries zero open cost basis
+                inv = Decimal("0.00")
+            elif inv <= Decimal("0"):
                 inv = qty * avg_p
 
             val = qty * cur_p
             total_invested += inv
             computed_current_value += val
 
-            # Earliest date tracking and holding status
+            # Earliest date tracking and centralized statutory holding-period tax status
             p_date = parse_iso_date(h.get("purchase_date") or h.get("created_at"))
-            days_held = None
-            tax_status = "UNKNOWN"
-            days_to_ltcg = None
-            if p_date:
-                days_held = (today_ist() - p_date).days
-                tax_status = "LTCG_QUALIFIED" if days_held >= 365 else "STCG_ACTIVE"
-                days_to_ltcg = max(0, 365 - days_held)
-                if earliest_buy_date is None or p_date < earliest_buy_date:
-                    earliest_buy_date = p_date
+            tax_horizon = classify_holding_tax_horizon(h, eval_dt=today_ist())
+            days_held = tax_horizon["days_held"]
+            tax_status = tax_horizon["tax_holding_status"]
+            days_to_ltcg = tax_horizon["days_to_ltcg"]
+            if p_date and (earliest_buy_date is None or p_date < earliest_buy_date):
+                earliest_buy_date = p_date
 
             unrealized = val - inv
             ret_pct = safe_percentage(unrealized, inv) if inv > Decimal("0") else Decimal("0.00")
@@ -217,24 +360,12 @@ class PortfolioEngine(BaseCalculator):
                 "days_held": days_held,
                 "tax_holding_status": tax_status,
                 "days_to_ltcg": days_to_ltcg,
+                "tax_rule_applied": tax_horizon.get("rule"),
             })
 
         final_portfolio_value = to_decimal(current_valuation_in) if current_valuation_in is not None else computed_current_value
 
-        # 2. CAGR Calculation
-        cagr_rate: Optional[Decimal] = None
-        portfolio_years = Decimal("0.00")
-        if earliest_buy_date and total_invested > Decimal("0") and final_portfolio_value > Decimal("0"):
-            today = today_ist()
-            days_held = (today - earliest_buy_date).days
-            if days_held >= 30:  # Minimum 30 days to calculate meaningful annualized CAGR
-                portfolio_years = to_decimal(days_held / 365.25)
-                cagr_rate = calculate_cagr(total_invested, final_portfolio_value, portfolio_years)
-
-        # 3. XIRR Cash Flows Construction
-        # Cash outflows (Investments): negative
-        # Cash inflows (Dividends, Payouts, Sells): positive
-        # Terminal value at today: positive
+        # 2. Construct Dated XIRR Cash Flows first so CAGR applicability can detect irregular SIPs/withdrawals
         cash_flows: List[Tuple[date, Decimal]] = []
 
         for tx in transactions:
@@ -248,13 +379,32 @@ class PortfolioEngine(BaseCalculator):
             d_val = parse_iso_date(tx.get("transaction_date") or tx.get("date"))
             if not d_val or amt <= Decimal("0"):
                 continue
+            if earliest_buy_date is None or d_val < earliest_buy_date:
+                earliest_buy_date = d_val
 
-            if t_type in ("BUY", "SIP", "INVESTMENT", "PURCHASE"):
-                # Cash outflow
+            if t_type in ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN"):
                 cash_flows.append((d_val, -amt))
-            elif t_type in ("SELL", "REDEEM", "SWP", "MATURITY_REDEMPTION", "DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
-                # Cash inflow
+            elif t_type in ("SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
                 cash_flows.append((d_val, amt))
+
+        distinct_tx_dates = {dt for dt, _ in cash_flows}
+        has_withdrawals_or_payouts = any(amt > Decimal("0") for _, amt in cash_flows)
+        has_irregular_cashflows = len(distinct_tx_dates) > 1 or has_withdrawals_or_payouts
+
+        # 3. CAGR Calculation (strictly applicable only for single-date lump-sum investments without irregular cash flows)
+        cagr_rate: Optional[Decimal] = None
+        cagr_applicable = not has_irregular_cashflows
+        cagr_inapplicable_reason: Optional[str] = (
+            "IRREGULAR_CASHFLOWS_USE_XIRR" if has_irregular_cashflows else None
+        )
+        portfolio_years = Decimal("0.00")
+        if earliest_buy_date:
+            today = today_ist()
+            days_held_portfolio = (today - earliest_buy_date).days
+            if days_held_portfolio > 0:
+                portfolio_years = _exact_calendar_years(earliest_buy_date, today)
+            if cagr_applicable and total_invested > Decimal("0") and final_portfolio_value > Decimal("0") and days_held_portfolio >= 30:
+                cagr_rate = calculate_cagr(total_invested, final_portfolio_value, portfolio_years)
 
         # If no explicit transaction cash flows provided, use holdings as initial investments
         if not cash_flows and earliest_buy_date and total_invested > Decimal("0"):
@@ -264,7 +414,12 @@ class PortfolioEngine(BaseCalculator):
         if final_portfolio_value > Decimal("0"):
             cash_flows.append((today_ist(), final_portfolio_value))
 
-        xirr_rate = calculate_xirr(cash_flows) if len(cash_flows) >= 2 else None
+        xirr_diag = (
+            calculate_xirr_with_status(cash_flows)
+            if len(cash_flows) >= 2
+            else {"rate": None, "status": "INVALID_CASHFLOWS", "npv_residual": None, "multiple_roots": False}
+        )
+        xirr_rate = xirr_diag["rate"]
 
         # 4. Absolute Return
         total_pnl = final_portfolio_value - total_invested
@@ -299,9 +454,14 @@ class PortfolioEngine(BaseCalculator):
             "current_valuation": str(quantize_currency(final_portfolio_value)),
             "total_pnl": str(quantize_currency(total_pnl)),
             "absolute_return_percent": float(absolute_return_pct),
-            "portfolio_holding_years": float(portfolio_years),
+            "portfolio_holding_years": float(quantize_currency(portfolio_years)),
             "cagr_percent": float(cagr_rate * Decimal("100")) if cagr_rate is not None else None,
+            "cagr_applicable": cagr_applicable,
+            "cagr_inapplicable_reason": cagr_inapplicable_reason,
             "xirr_percent": float(xirr_rate * Decimal("100")) if xirr_rate is not None else None,
+            "xirr_status": xirr_diag["status"],
+            "xirr_npv_residual": xirr_diag["npv_residual"],
+            "xirr_multiple_roots": xirr_diag["multiple_roots"],
             "holdings_count": len(holdings),
             "unpriced_holdings_count": unpriced_holdings_count,
             "performance_attribution": {

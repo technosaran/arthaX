@@ -489,3 +489,27 @@ def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
     assert parsed_tx is not None
     assert "SECTOR 18 SHOP 12" in parsed_tx.normalized_narration
     assert "450.00" not in parsed_tx.normalized_narration
+
+    # Merchant/shop UPI IDs without explicit P2M tag must NOT be classified as P2P_TRANSFER / INDIVIDUAL
+    shop_upi_cls = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("240.00"),
+            direction="DEBIT",
+            original_narration="UPI/631982736999/SHARMA KIRANA/paytm-987654@ptybl/UPI",
+            transaction_date=date(2026, 11, 20),
+        )
+    )
+    assert shop_upi_cls.counterparty_type == "MERCHANT"
+    assert shop_upi_cls.transaction_type != "P2P_TRANSFER"
+
+    # Low-confidence uncategorized transactions must set needs_review=True & confidence_tier="LOW"
+    low_conf = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("777.00"),
+            direction="DEBIT",
+            original_narration="MISC TXN 9918273",
+            transaction_date=date(2026, 11, 21),
+        )
+    )
+    assert low_conf.needs_review is True
+    assert low_conf.confidence_tier == "LOW"

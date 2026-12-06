@@ -108,6 +108,7 @@ async function setupInvestmentDb() {
 
   await runSqlFile("supabase/migrations/20261130000008_harden_mf_provenance_and_catchup_status.sql");
   await runSqlFile("supabase/migrations/20261206120000_investment_ingestion_reconciliation.sql");
+  await runSqlFile("supabase/migrations/20261206130000_harden_investment_constraints_and_rpc.sql");
 
   return db;
 }
@@ -347,5 +348,46 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     );
     expect(Number(infyHolding.rows[0].quantity)).toBe(8);
     expect(Number(infyHolding.rows[0].avg_buy_price)).toBe(1800);
+
+    // Partial snapshot (e.g. Groww single-broker CSV) must NOT overwrite existing authoritative holding quantity
+    await db.query(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'GROWW_CSV', 'partial.csv', 'file_hash_partial', '2026-12-06', NULL, NULL, $2::jsonb, '[]'::jsonb, '{"is_partial_snapshot": true, "parse_status": "PARTIAL_SUCCESS"}'::jsonb)`,
+      [
+        userId,
+        JSON.stringify([
+          {
+            asset_class: "STOCK",
+            isin: "INE002A01018",
+            symbol: "RELIANCE",
+            exchange: "NSE",
+            name: "Reliance Industries Ltd",
+            demat_account: "12088700-99887766",
+            quantity: 999,
+            avg_cost: 1,
+          },
+        ]),
+      ]
+    );
+    const partialGuardCheck = await db.query<{ quantity: string }>(
+      `SELECT quantity::text FROM public.stock_holdings WHERE user_id = $1 AND isin = 'INE002A01018' AND demat_account = '12088700-99887766'`,
+      [userId]
+    );
+    expect(Number(partialGuardCheck.rows[0].quantity)).toBe(4);
+
+    // Invalid RPC arguments (empty file_hash) and unauthorized role calls must be rejected
+    await expect(
+      db.query(
+        `SELECT public.fn_ingest_investment_statement_atomic($1, 'CAS', 'empty.pdf', '', NULL, NULL, NULL, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb)`,
+        [userId]
+      )
+    ).rejects.toThrow();
+
+    await db.exec(`SET request.jwt.claim.role = 'authenticated';`);
+    await expect(
+      db.query(
+        `SELECT public.fn_ingest_investment_statement_atomic($1, 'CAS', 'unauth.pdf', 'hash_unauth', NULL, NULL, NULL, '[]'::jsonb, '[]'::jsonb, '{}'::jsonb)`,
+        [userId]
+      )
+    ).rejects.toThrow(/Unauthorized caller/i);
   }, 20000);
 });

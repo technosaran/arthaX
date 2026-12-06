@@ -15,10 +15,14 @@ from .base_adapter import (
     extract_masked_pan_from_text,
     parse_cas_date,
     parse_indian_decimal,
+    resolve_ingestion_status,
+    validate_isin,
 )
 from .models import (
     AssetClass,
+    IngestionStatus,
     InvestmentStatementParseResult,
+    PanVerificationStatus,
     ParsedInvestmentHolding,
     ParsedInvestmentTransaction,
     StatementSource,
@@ -138,6 +142,10 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
 
         holdings: List[ParsedInvestmentHolding] = []
         transactions: List[ParsedInvestmentTransaction] = []
+        warnings: List[str] = []
+        rejected_rows: List[dict] = []
+        review_reasons: List[str] = []
+        seen_holding_keys = set()
 
         current_demat = "DEFAULT"
         current_broker = source_type.value
@@ -173,8 +181,16 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
             if m_tx:
                 tx_dt = parse_cas_date(m_tx.group(1))
                 if not tx_dt:
+                    rejected_rows.append({"line": line[:160], "reason": "INVALID_TX_DATE"})
                     continue
                 isin = m_tx.group(2).upper()
+                fmt_ok, chk_ok, _ = validate_isin(isin)
+                if not fmt_ok:
+                    rejected_rows.append({"line": line[:160], "isin": isin, "reason": "INVALID_ISIN_FORMAT"})
+                    continue
+                if not chk_ok:
+                    warnings.append(f"Transaction ISIN '{isin}' failed ISO-6166 check digit validation.")
+                    review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
                 rest = m_tx.group(3).strip()
                 m_trail = TRAILING_NUM_BLOCK_REGEX.search(rest)
                 if m_trail:
@@ -182,7 +198,10 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                     parsed_nums = [parse_indian_decimal(tok) for tok in m_trail.group(1).split()]
                 else:
                     nums = list(NUM_TOKEN_REGEX.finditer(rest))
-                    desc_part = rest[: nums[0].start()].strip() if nums else rest
+                    if not nums:
+                        rejected_rows.append({"line": line[:160], "isin": isin, "reason": "MISSING_NUMERIC_FIELDS"})
+                        continue
+                    desc_part = rest[: nums[0].start()].strip()
                     parsed_nums = [parse_indian_decimal(m.group(0)) for m in nums]
                 tx_type, split_ratio = _classify_depository_tx(desc_part)
                 units = abs(parsed_nums[0]) if len(parsed_nums) >= 1 else Decimal("0")
@@ -222,6 +241,13 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
             m_isin = ISIN_LINE_REGEX.match(line)
             if m_isin and not in_transactions_block:
                 isin = m_isin.group(1).upper()
+                fmt_ok, chk_ok, _ = validate_isin(isin)
+                if not fmt_ok:
+                    rejected_rows.append({"line": line[:160], "isin": isin, "reason": "INVALID_ISIN_FORMAT"})
+                    continue
+                if not chk_ok:
+                    warnings.append(f"Holding ISIN '{isin}' failed ISO-6166 check digit validation.")
+                    review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
                 rest = m_isin.group(2).strip()
                 m_trail = TRAILING_NUM_BLOCK_REGEX.search(rest)
                 if m_trail:
@@ -230,9 +256,13 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                 else:
                     nums = list(NUM_TOKEN_REGEX.finditer(rest))
                     if not nums:
+                        rejected_rows.append({"line": line[:160], "isin": isin, "reason": "MISSING_HOLDING_QUANTITIES"})
                         continue
                     name = rest[: nums[0].start()].strip(" -–")
                     parsed_nums = [parse_indian_decimal(m.group(0)) for m in nums]
+                if parsed_nums[0] < 0:
+                    rejected_rows.append({"line": line[:160], "isin": isin, "reason": "NEGATIVE_QUANTITY"})
+                    continue
                 qty = max(parsed_nums[0], Decimal("0"))
                 avg_cost = Decimal("0")
                 cur_price = Decimal("0")
@@ -255,6 +285,13 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                     if m_coupon:
                         coupon_rate = Decimal(m_coupon.group(1))
 
+                h_key = (isin, current_demat)
+                if h_key in seen_holding_keys:
+                    warnings.append(f"Duplicate holding row in e-CAS for {isin} in {current_demat}.")
+                    review_reasons.append("DUPLICATE_HOLDING_ROW")
+                    continue
+                seen_holding_keys.add(h_key)
+
                 holdings.append(
                     ParsedInvestmentHolding(
                         asset_class=asset_class,
@@ -274,13 +311,25 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                         scheme_code=isin if asset_class == AssetClass.MUTUAL_FUND else None,
                         bond_type=_infer_bond_type(name, isin) if asset_class == AssetClass.BOND else None,
                         coupon_rate=coupon_rate,
+                        raw_metadata={"isin_check_digit_valid": chk_ok},
                     )
                 )
 
         assign_occurrence_dedup_hashes(transactions)
         success = len(holdings) > 0 or len(transactions) > 0
+        if not period_start or not period_end:
+            warnings.append("Statement period start/end dates were not detected.")
+            review_reasons.append("MISSING_STATEMENT_PERIOD")
+        if not pan_masked:
+            warnings.append("Investor PAN was not detected in e-CAS header.")
+        status = resolve_ingestion_status(
+            parsing_success=success,
+            rejected_count=len(rejected_rows),
+            review_reasons=review_reasons if review_reasons else None,
+        )
         return InvestmentStatementParseResult(
             parsing_success=success,
+            status=status,
             source_type=source_type,
             file_name=filename,
             file_hash=file_hash,
@@ -288,8 +337,13 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
             period_start=period_start,
             period_end=period_end,
             pan_masked=pan_masked,
+            pan_verification_status=PanVerificationStatus.UNVERIFIED,
             holdings=holdings,
             transactions=transactions,
+            warnings=warnings,
+            rejected_count=len(rejected_rows),
+            rejected_rows=rejected_rows[:50],
+            is_partial_snapshot=(status == IngestionStatus.PARTIAL_SUCCESS or (len(holdings) == 0 and len(transactions) > 0)),
             detected_source=source_type.value,
             errors=[] if success else ["No demat holdings or transactions found in NSDL/CDSL e-CAS."],
         )

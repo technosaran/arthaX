@@ -14,10 +14,14 @@ from .base_adapter import (
     assign_occurrence_dedup_hashes,
     parse_cas_date,
     parse_indian_decimal,
+    resolve_ingestion_status,
+    validate_isin,
 )
 from .models import (
     AssetClass,
+    IngestionStatus,
     InvestmentStatementParseResult,
+    PanVerificationStatus,
     ParsedInvestmentHolding,
     ParsedInvestmentTransaction,
     StatementSource,
@@ -102,6 +106,10 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         holdings: List[ParsedInvestmentHolding] = []
         transactions: List[ParsedInvestmentTransaction] = []
+        warnings: List[str] = []
+        rejected_rows: List[dict] = []
+        review_reasons: List[str] = []
+        seen_holding_keys = set()
         source_type = StatementSource.GENERIC_INVESTMENT_CSV
 
         is_zerodha_holdings = "instrument" in hdrs and ("qty." in hdrs or "qty" in hdrs) and ("avg. cost" in hdrs or "avg cost" in hdrs)
@@ -110,18 +118,48 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         is_groww_mf = "scheme name" in hdrs and ("units" in hdrs or "folio number" in hdrs)
         is_groww_stocks = "stock name" in hdrs and "isin" in hdrs
 
+        def _check_csv_isin(raw_isin: Optional[str], row_idx: int, label: str) -> Optional[str]:
+            if not raw_isin:
+                return None
+            fmt_ok, chk_ok, norm_isin = validate_isin(raw_isin)
+            if not fmt_ok:
+                warnings.append(f"Row {row_idx} ({label}) has invalid ISIN format '{raw_isin}'.")
+                rejected_rows.append({"row": row_idx, "label": label, "isin": raw_isin, "reason": "INVALID_ISIN_FORMAT"})
+                review_reasons.append("INVALID_ISIN")
+                return None
+            if not chk_ok:
+                warnings.append(f"Row {row_idx} ({label}) ISIN '{norm_isin}' failed ISO-6166 check digit validation.")
+                review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
+            return norm_isin
+
         if is_zerodha_holdings or is_zerodha_console_holdings:
             source_type = StatementSource.ZERODHA_CSV
-            for row in reader:
+            for idx, row in enumerate(reader, start=2):
                 sym = _sanitize_cell(row.get(hdrs.get("instrument") or hdrs.get("symbol") or ""))
                 if not sym:
+                    rejected_rows.append({"row": idx, "reason": "MISSING_SYMBOL"})
                     continue
-                isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
-                qty = max(parse_indian_decimal(row.get(hdrs.get("qty.") or hdrs.get("qty") or hdrs.get("quantity available") or "")), Decimal("0"))
-                avg_cost = max(parse_indian_decimal(row.get(hdrs.get("avg. cost") or hdrs.get("avg cost") or hdrs.get("average price") or "")), Decimal("0"))
-                ltp = max(parse_indian_decimal(row.get(hdrs.get("ltp") or "")), Decimal("0"))
+                raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+                isin = _check_csv_isin(raw_isin, idx, sym)
+                if raw_isin and isin is None:
+                    continue
+                raw_qty = parse_indian_decimal(row.get(hdrs.get("qty.") or hdrs.get("qty") or hdrs.get("quantity available") or ""))
+                raw_avg = parse_indian_decimal(row.get(hdrs.get("avg. cost") or hdrs.get("avg cost") or hdrs.get("average price") or ""))
+                raw_ltp = parse_indian_decimal(row.get(hdrs.get("ltp") or ""))
+                if raw_qty < 0 or raw_avg < 0 or raw_ltp < 0:
+                    rejected_rows.append({"row": idx, "symbol": sym, "reason": "NEGATIVE_NUMERIC_VALUE"})
+                    continue
+                qty = raw_qty
+                avg_cost = raw_avg
+                ltp = raw_ltp
                 cur_val = max(parse_indian_decimal(row.get(hdrs.get("cur. val") or hdrs.get("cur val") or "")), (qty * ltp).quantize(Decimal("0.01")))
                 asset_class = _infer_asset_from_isin_or_label(isin, sym)
+                h_key = (asset_class.value, isin or sym.upper(), "ZERODHA")
+                if h_key in seen_holding_keys:
+                    warnings.append(f"Duplicate holding row {idx} for {sym} in CSV.")
+                    review_reasons.append("DUPLICATE_HOLDING_ROW")
+                    continue
+                seen_holding_keys.add(h_key)
                 holdings.append(
                     ParsedInvestmentHolding(
                         asset_class=asset_class,
@@ -141,16 +179,26 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         elif is_zerodha_tradebook:
             source_type = StatementSource.ZERODHA_CSV
-            for row in reader:
+            for idx, row in enumerate(reader, start=2):
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
-                isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+                raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+                isin = _check_csv_isin(raw_isin, idx, sym or "TRADE")
+                if raw_isin and isin is None:
+                    continue
                 tx_dt = _parse_iso_or_cas_date(row.get(hdrs.get("trade_date") or ""))
                 if not sym or not tx_dt:
+                    rejected_rows.append({"row": idx, "symbol": sym, "reason": "MISSING_OR_INVALID_TRADE_DATE_OR_SYMBOL"})
                     continue
                 raw_type = _sanitize_cell(row.get(hdrs.get("trade_type") or "")).upper()
-                tx_type = "SELL" if "SELL" in raw_type else "BUY"
-                qty = abs(parse_indian_decimal(row.get(hdrs.get("quantity") or "")))
-                price = abs(parse_indian_decimal(row.get(hdrs.get("price") or "")))
+                tx_type = "SELL" if "SELL" in raw_type else ("BUY" if "BUY" in raw_type else "")
+                if not tx_type:
+                    rejected_rows.append({"row": idx, "symbol": sym, "reason": f"UNKNOWN_TRADE_TYPE:{raw_type}"})
+                    continue
+                qty = parse_indian_decimal(row.get(hdrs.get("quantity") or ""))
+                price = parse_indian_decimal(row.get(hdrs.get("price") or ""))
+                if qty <= 0 or price < 0:
+                    rejected_rows.append({"row": idx, "symbol": sym, "reason": "INVALID_TRADE_QUANTITY_OR_PRICE"})
+                    continue
                 amount = (qty * price).quantize(Decimal("0.01"))
                 asset_class = _infer_asset_from_isin_or_label(isin, sym)
                 transactions.append(
@@ -170,15 +218,27 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         elif is_groww_mf or is_groww_stocks or "groww" in fn_lower:
             source_type = StatementSource.GROWW_CSV
-            for row in reader:
-                isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+            has_date_col = "execution date" in hdrs or "date" in hdrs
+            for idx, row in enumerate(reader, start=2):
+                raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 name = _sanitize_cell(row.get(hdrs.get("scheme name") or hdrs.get("stock name") or hdrs.get("symbol") or ""))
                 if not name:
+                    rejected_rows.append({"row": idx, "reason": "MISSING_INSTRUMENT_NAME"})
+                    continue
+                isin = _check_csv_isin(raw_isin, idx, name)
+                if raw_isin and isin is None:
                     continue
                 folio = _sanitize_cell(row.get(hdrs.get("folio number") or "")) or None
-                tx_dt = _parse_iso_or_cas_date(row.get(hdrs.get("execution date") or hdrs.get("date") or ""))
-                units = abs(parse_indian_decimal(row.get(hdrs.get("units") or hdrs.get("quantity") or "")))
-                nav_or_price = abs(parse_indian_decimal(row.get(hdrs.get("nav") or hdrs.get("buy price") or hdrs.get("price") or "")))
+                raw_date_str = _sanitize_cell(row.get(hdrs.get("execution date") or hdrs.get("date") or ""))
+                tx_dt = _parse_iso_or_cas_date(raw_date_str)
+                if has_date_col and not tx_dt:
+                    rejected_rows.append({"row": idx, "name": name, "reason": "INVALID_OR_MISSING_EXECUTION_DATE"})
+                    continue
+                units = parse_indian_decimal(row.get(hdrs.get("units") or hdrs.get("quantity") or ""))
+                nav_or_price = parse_indian_decimal(row.get(hdrs.get("nav") or hdrs.get("buy price") or hdrs.get("price") or ""))
+                if units < 0 or nav_or_price < 0:
+                    rejected_rows.append({"row": idx, "name": name, "reason": "NEGATIVE_UNITS_OR_PRICE"})
+                    continue
                 amount = abs(parse_indian_decimal(row.get(hdrs.get("amount") or ""))) or (units * nav_or_price).quantize(Decimal("0.01"))
                 asset_class = AssetClass.MUTUAL_FUND if is_groww_mf else _infer_asset_from_isin_or_label(isin, name)
 
@@ -226,21 +286,34 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         else:
             # Generic Investment CSV fallback
-            for row in reader:
-                isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+            has_date_col = "date" in hdrs or "transaction_date" in hdrs
+            has_type_col = "type" in hdrs or "tx_type" in hdrs
+            for idx, row in enumerate(reader, start=2):
+                raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
-                name = _sanitize_cell(row.get(hdrs.get("name") or hdrs.get("scheme_name") or "")) or sym or (isin or "")
+                name = _sanitize_cell(row.get(hdrs.get("name") or hdrs.get("scheme_name") or "")) or sym or (raw_isin or "")
                 if not name:
+                    rejected_rows.append({"row": idx, "reason": "MISSING_NAME_SYMBOL_AND_ISIN"})
+                    continue
+                isin = _check_csv_isin(raw_isin, idx, name)
+                if raw_isin and isin is None:
                     continue
                 demat = _sanitize_cell(row.get(hdrs.get("demat_account") or hdrs.get("broker") or "")) or "DEFAULT"
                 folio = _sanitize_cell(row.get(hdrs.get("folio_number") or "")) or None
                 asset_class = _infer_asset_from_isin_or_label(isin, name, row.get(hdrs.get("asset_class") or ""))
-                tx_dt = _parse_iso_or_cas_date(row.get(hdrs.get("date") or hdrs.get("transaction_date") or ""))
-                qty = abs(parse_indian_decimal(row.get(hdrs.get("quantity") or hdrs.get("units") or "")))
-                price = abs(parse_indian_decimal(row.get(hdrs.get("price") or hdrs.get("nav") or "")))
+                raw_date_str = _sanitize_cell(row.get(hdrs.get("date") or hdrs.get("transaction_date") or ""))
+                tx_dt = _parse_iso_or_cas_date(raw_date_str)
+                raw_tx_type = _sanitize_cell(row.get(hdrs.get("type") or hdrs.get("tx_type") or "")).upper()
+                if (has_date_col or has_type_col) and (not tx_dt or not raw_tx_type):
+                    rejected_rows.append({"row": idx, "name": name, "reason": "MISSING_OR_INVALID_TX_DATE_OR_TYPE"})
+                    continue
+                qty = parse_indian_decimal(row.get(hdrs.get("quantity") or hdrs.get("units") or ""))
+                price = parse_indian_decimal(row.get(hdrs.get("price") or hdrs.get("nav") or ""))
+                if qty < 0 or price < 0:
+                    rejected_rows.append({"row": idx, "name": name, "reason": "NEGATIVE_QUANTITY_OR_PRICE"})
+                    continue
                 amount = abs(parse_indian_decimal(row.get(hdrs.get("amount") or ""))) or (qty * price).quantize(Decimal("0.01"))
                 charges = abs(parse_indian_decimal(row.get(hdrs.get("charges") or hdrs.get("stamp_duty") or "")))
-                raw_tx_type = _sanitize_cell(row.get(hdrs.get("type") or hdrs.get("tx_type") or "")).upper()
                 if raw_tx_type in ("REDEMPTION", "REDEEM", "SWP", "SALE"):
                     tx_type = "SELL"
                 elif raw_tx_type in ("PURCHASE", "ALLOTMENT"):
@@ -289,14 +362,26 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         assign_occurrence_dedup_hashes(transactions)
         latest_tx_date = max((t.tx_date for t in transactions), default=None)
         success = len(holdings) > 0 or len(transactions) > 0
+        status = resolve_ingestion_status(
+            parsing_success=success,
+            rejected_count=len(rejected_rows),
+            review_reasons=review_reasons if review_reasons else None,
+        )
         return InvestmentStatementParseResult(
             parsing_success=success,
+            status=status,
             source_type=source_type,
             file_name=filename,
             file_hash=file_hash,
             statement_date=latest_tx_date,
+            pan_masked=None,
+            pan_verification_status=PanVerificationStatus.UNVERIFIED,
             holdings=holdings,
             transactions=transactions,
+            warnings=warnings,
+            rejected_count=len(rejected_rows),
+            rejected_rows=rejected_rows[:50],
+            is_partial_snapshot=True,  # Broker CSVs represent single-broker / tradebook snapshots
             detected_source=source_type.value,
             errors=[] if success else ["CSV does not contain recognizable investment holdings or trades."],
         )

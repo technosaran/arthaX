@@ -129,3 +129,22 @@ def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
     assert resp_locked.status_code == 422
     detail = resp_locked.json()["detail"]
     assert detail["error_code"] == "PASSWORD_REQUIRED"
+
+
+def test_broker_csv_rejects_malformed_dates_and_bad_isin_as_partial_success():
+    from calculation_engine.investment_ingestion import IngestionStatus, validate_isin
+
+    bad_csv = """Scheme Name,Folio Number,ISIN,Order Type,Units,NAV,Amount,Execution Date
+Parag Parikh Flexi Cap Fund Direct Growth,123/45,INF879O01027,SIP,50.0,100.0,5000.0,2026-11-05
+Broken Date Fund,123/46,INF879O01027,SIP,20.0,100.0,2000.0,NOT_A_DATE
+Malformed ISIN Fund,123/47,BAD_ISIN,BUY,10.0,100.0,1000.0,2026-11-06
+"""
+    res = investment_parser_registry.parse_statement(bad_csv.encode("utf-8"), "groww_partial.csv")
+    assert res.parsing_success is True
+    assert res.status == IngestionStatus.PARTIAL_SUCCESS
+    assert res.rejected_count == 2
+    assert len(res.holdings) == 0  # Malformed date row must NEVER silently become a holding
+    assert len(res.transactions) == 1
+    assert validate_isin("INF879O01027") == (True, True, "INF879O01027")
+    assert validate_isin("INE134E08KJ9") == (True, False, "INE134E08KJ9")
+    assert validate_isin("BAD_ISIN") == (False, False, "BAD_ISIN")

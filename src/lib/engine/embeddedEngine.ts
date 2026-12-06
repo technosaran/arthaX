@@ -835,52 +835,170 @@ export function executeBudgetAnalysisTS(inputs: {
 // ---------------------------------------------------------------------------
 // 6. Portfolio XIRR, CAGR & HHI Concentration Engine (TS Embedded Fallback)
 // ---------------------------------------------------------------------------
-function solveXirrNewtonBisection(flows: Array<{ dayOffset: number; amount: number }>): number | null {
-  if (flows.length < 2) return null;
+type XirrStatus =
+  | "CONVERGED"
+  | "MULTIPLE_ROOTS"
+  | "INVALID_CASHFLOWS"
+  | "FAILED_NO_BRACKET"
+  | "FAILED_RESIDUAL";
+
+interface XirrDiagnostics {
+  rate: number | null;
+  status: XirrStatus;
+  npvResidual: number | null;
+  multipleRoots: boolean;
+}
+
+function solveXirrWithDiagnostics(flowsInput: Array<{ dayOffset: number; amount: number }>): XirrDiagnostics {
+  if (flowsInput.length < 2) {
+    return { rate: null, status: "INVALID_CASHFLOWS", npvResidual: null, multipleRoots: false };
+  }
+
+  // Aggregate identical day offsets cleanly
+  const dailyMap = new Map<number, number>();
+  for (const f of flowsInput) {
+    if (!Number.isFinite(f.dayOffset) || !Number.isFinite(f.amount)) {
+      return { rate: null, status: "INVALID_CASHFLOWS", npvResidual: null, multipleRoots: false };
+    }
+    const day = Math.round(f.dayOffset * 1000) / 1000;
+    dailyMap.set(day, (dailyMap.get(day) || 0) + f.amount);
+  }
+  const flows = Array.from(dailyMap.entries())
+    .map(([dayOffset, amount]) => ({ dayOffset, amount }))
+    .filter((f) => Math.abs(f.amount) > 1e-9)
+    .sort((a, b) => a.dayOffset - b.dayOffset);
+
+  if (flows.length < 2) {
+    return { rate: null, status: "INVALID_CASHFLOWS", npvResidual: null, multipleRoots: false };
+  }
   const hasPos = flows.some((f) => f.amount > 0);
   const hasNeg = flows.some((f) => f.amount < 0);
-  if (!hasPos || !hasNeg) return null;
+  if (!hasPos || !hasNeg || flows[flows.length - 1].dayOffset <= flows[0].dayOffset) {
+    return { rate: null, status: "INVALID_CASHFLOWS", npvResidual: null, multipleRoots: false };
+  }
+
+  const cashScale = Math.max(...flows.map((f) => Math.abs(f.amount)), 1);
+  const npvTol = Math.max(1e-7, 1e-9 * cashScale);
 
   const npv = (rate: number): number => {
     if (rate <= -1) return Infinity;
+    const base = 1 + rate;
     let sum = 0;
     for (const f of flows) {
       const t = f.dayOffset / 365;
-      sum += f.amount / Math.pow(1 + rate, t);
+      const logTerm = t * Math.log(base);
+      if (logTerm > 700) continue;
+      if (logTerm < -700) return f.amount > 0 ? Infinity : -Infinity;
+      sum += f.amount / Math.exp(logTerm);
     }
     return sum;
   };
 
   const npvPrime = (rate: number): number => {
     if (rate <= -1) return -Infinity;
+    const base = 1 + rate;
     let sum = 0;
     for (const f of flows) {
       if (f.dayOffset === 0) continue;
       const t = f.dayOffset / 365;
-      sum -= (t * f.amount) / Math.pow(1 + rate, t + 1);
+      const logTerm = (t + 1) * Math.log(base);
+      if (logTerm > 700) continue;
+      if (logTerm < -700) return f.amount > 0 ? -Infinity : Infinity;
+      sum -= (t * f.amount) / Math.exp(logTerm);
     }
     return sum;
   };
 
+  const scanGrid = [
+    -0.999999, -0.9999, -0.999, -0.99, -0.95, -0.9, -0.75, -0.5, -0.25, -0.1,
+    0, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 50, 250, 1000,
+  ];
+  let expHi = 1000;
+  for (let i = 0; i < 8; i++) {
+    expHi *= 10;
+    scanGrid.push(expHi);
+  }
+  const brackets: Array<[number, number]> = [];
+  let prevR: number | null = null;
+  let prevV: number | null = null;
+  for (const rPt of scanGrid) {
+    const val = npv(rPt);
+    if (!Number.isFinite(val)) continue;
+    if (Math.abs(val) <= npvTol) {
+      brackets.push([rPt, rPt]);
+    } else if (prevR !== null && prevV !== null && prevV * val < 0) {
+      brackets.push([prevR, rPt]);
+    }
+    prevR = rPt;
+    prevV = val;
+  }
+
+  const multipleRoots = brackets.length > 1;
+
   let rate = 0.1;
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 80; i++) {
     const fVal = npv(rate);
-    if (Math.abs(fVal) < 1e-6) return rate;
+    if (Number.isFinite(fVal) && Math.abs(fVal) <= npvTol) {
+      return {
+        rate,
+        status: multipleRoots ? "MULTIPLE_ROOTS" : "CONVERGED",
+        npvResidual: +fVal.toFixed(8),
+        multipleRoots,
+      };
+    }
     const fDer = npvPrime(rate);
     if (!Number.isFinite(fDer) || Math.abs(fDer) < 1e-12) break;
     const next = rate - fVal / fDer;
-    if (!Number.isFinite(next) || next <= -0.99 || next > 100) break;
+    if (!Number.isFinite(next) || next <= -0.9999995 || next > 1e11) break;
+    if (Math.abs(next - rate) < 1e-8) {
+      const resNext = npv(next);
+      if (Number.isFinite(resNext) && Math.abs(resNext) <= npvTol) {
+        return {
+          rate: next,
+          status: multipleRoots ? "MULTIPLE_ROOTS" : "CONVERGED",
+          npvResidual: +resNext.toFixed(8),
+          multipleRoots,
+        };
+      }
+      break;
+    }
     rate = next;
   }
 
-  let lo = -0.95;
-  let hi = 10.0;
+  if (brackets.length === 0) {
+    return { rate: null, status: "FAILED_NO_BRACKET", npvResidual: null, multipleRoots: false };
+  }
+
+  brackets.sort((a, b) => Math.abs((a[0] + a[1]) / 2 - 0.1) - Math.abs((b[0] + b[1]) / 2 - 0.1));
+  let [lo, hi] = brackets[0];
+  if (lo === hi) {
+    const res = npv(lo);
+    return {
+      rate: lo,
+      status: multipleRoots ? "MULTIPLE_ROOTS" : "CONVERGED",
+      npvResidual: +res.toFixed(8),
+      multipleRoots,
+    };
+  }
+
   let fLo = npv(lo);
-  if (fLo * npv(hi) > 0) return null;
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 140; i++) {
     const mid = (lo + hi) / 2;
     const fMid = npv(mid);
-    if (Math.abs(fMid) < 1e-6 || (hi - lo) / 2 < 1e-7) return mid;
+    if (!Number.isFinite(fMid)) {
+      return { rate: null, status: "FAILED_RESIDUAL", npvResidual: null, multipleRoots };
+    }
+    if (Math.abs(fMid) <= npvTol || (hi - lo) / 2 < 1e-8) {
+      if (Math.abs(fMid) <= Math.max(npvTol * 100, 1e-3)) {
+        return {
+          rate: mid,
+          status: multipleRoots ? "MULTIPLE_ROOTS" : "CONVERGED",
+          npvResidual: +fMid.toFixed(8),
+          multipleRoots,
+        };
+      }
+      return { rate: null, status: "FAILED_RESIDUAL", npvResidual: +fMid.toFixed(8), multipleRoots };
+    }
     if (fLo * fMid <= 0) {
       hi = mid;
     } else {
@@ -888,7 +1006,22 @@ function solveXirrNewtonBisection(flows: Array<{ dayOffset: number; amount: numb
       fLo = fMid;
     }
   }
-  return null;
+  const finalMid = (lo + hi) / 2;
+  const finalRes = npv(finalMid);
+  if (Number.isFinite(finalRes) && Math.abs(finalRes) <= Math.max(npvTol * 100, 1e-3)) {
+    return {
+      rate: finalMid,
+      status: multipleRoots ? "MULTIPLE_ROOTS" : "CONVERGED",
+      npvResidual: +finalRes.toFixed(8),
+      multipleRoots,
+    };
+  }
+  return {
+    rate: null,
+    status: "FAILED_RESIDUAL",
+    npvResidual: Number.isFinite(finalRes) ? +finalRes.toFixed(8) : null,
+    multipleRoots,
+  };
 }
 
 /**
@@ -917,13 +1050,17 @@ export function executePortfolioMetricsTS(inputs: {
     const unitPrice = curPriceRaw > 0 ? curPriceRaw : avgCost;
 
     const invested =
-      Number(h.invested_amount || 0) > 0
-        ? roundMoney(Number(h.invested_amount))
-        : mulMoney(qty, avgCost);
+      qty <= 0
+        ? 0
+        : Number(h.invested_amount || 0) > 0
+          ? roundMoney(Number(h.invested_amount))
+          : mulMoney(qty, avgCost);
     const currentVal =
-      Number(h.current_value || 0) > 0
-        ? roundMoney(Number(h.current_value))
-        : mulMoney(qty, unitPrice);
+      qty <= 0
+        ? 0
+        : Number(h.current_value || 0) > 0
+          ? roundMoney(Number(h.current_value))
+          : mulMoney(qty, unitPrice);
     const pnl = subMoney(currentVal, invested);
 
     totalInvested = addMoney(totalInvested, invested);
@@ -952,12 +1089,25 @@ export function executePortfolioMetricsTS(inputs: {
     const ms = Date.parse(dStr);
     if (!Number.isFinite(ms) || amt <= 0) continue;
     earliestMs = Math.min(earliestMs, ms);
-    if (tType === "BUY" || tType === "SIP" || tType === "INVESTMENT") {
+    if (tType === "BUY" || tType === "SIP" || tType === "INVESTMENT" || tType === "SWITCH_IN") {
       datedFlows.push({ ms, amount: -amt });
-    } else if (tType === "SELL" || tType === "DIVIDEND" || tType === "COUPON_PAYOUT" || tType === "INTEREST") {
+    } else if (
+      tType === "SELL" ||
+      tType === "SWITCH_OUT" ||
+      tType === "REDEEM" ||
+      tType === "SWP" ||
+      tType === "MATURITY_REDEMPTION" ||
+      tType === "DIVIDEND" ||
+      tType === "COUPON_PAYOUT" ||
+      tType === "INTEREST"
+    ) {
       datedFlows.push({ ms, amount: amt });
     }
   }
+
+  const distinctTxDates = new Set(datedFlows.map((f) => Math.floor(f.ms / 86_400_000)));
+  const hasInflowWithdrawals = datedFlows.some((f) => f.amount > 0);
+  const hasIrregularCashflows = distinctTxDates.size > 1 || hasInflowWithdrawals;
 
   const nowMs = Date.now();
   if (datedFlows.length === 0 && Number.isFinite(earliestMs) && totalInvested > 0) {
@@ -969,7 +1119,7 @@ export function executePortfolioMetricsTS(inputs: {
 
   datedFlows.sort((a, b) => a.ms - b.ms);
   const d0Ms = datedFlows[0]?.ms ?? nowMs;
-  const xirrRaw = solveXirrNewtonBisection(
+  const xirrDiag = solveXirrWithDiagnostics(
     datedFlows.map((f) => ({
       dayOffset: (f.ms - d0Ms) / 86_400_000,
       amount: f.amount,
@@ -980,8 +1130,10 @@ export function executePortfolioMetricsTS(inputs: {
     Number.isFinite(earliestMs) && nowMs > earliestMs
       ? +((nowMs - earliestMs) / (365.25 * 86_400_000)).toFixed(2)
       : 0;
+  const cagrApplicable = !hasIrregularCashflows;
+  const cagrInapplicableReason = hasIrregularCashflows ? "IRREGULAR_CASHFLOWS_USE_XIRR" : null;
   const cagrPercent =
-    totalInvested > 0 && finalValuation > 0 && portfolioYears > 0.05
+    cagrApplicable && totalInvested > 0 && finalValuation > 0 && (nowMs - earliestMs) / 86_400_000 >= 30
       ? +((Math.pow(finalValuation / totalInvested, 1 / portfolioYears) - 1) * 100).toFixed(2)
       : null;
 
@@ -1010,7 +1162,12 @@ export function executePortfolioMetricsTS(inputs: {
     absolute_return_percent: totalInvested > 0 ? percentMoney(totalPnl, totalInvested) : 0,
     portfolio_holding_years: portfolioYears,
     cagr_percent: cagrPercent,
-    xirr_percent: xirrRaw !== null ? +(xirrRaw * 100).toFixed(2) : null,
+    cagr_applicable: cagrApplicable,
+    cagr_inapplicable_reason: cagrInapplicableReason,
+    xirr_percent: xirrDiag.rate !== null ? +(xirrDiag.rate * 100).toFixed(2) : null,
+    xirr_status: xirrDiag.status,
+    xirr_npv_residual: xirrDiag.npvResidual,
+    xirr_multiple_roots: xirrDiag.multipleRoots,
     holdings_count: holdings.length,
     unpriced_holdings_count: unpricedCount,
     performance_attribution: {

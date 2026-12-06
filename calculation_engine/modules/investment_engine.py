@@ -57,7 +57,10 @@ class InvestmentEngine(BaseCalculator):
                 cur_p = avg_p
 
             inv = to_decimal(h.get("invested_amount", 0))
-            if inv <= Decimal("0"):
+            if qty <= Decimal("0"):
+                # Exited zero-quantity holding has no active open cost basis
+                inv = Decimal("0.00")
+            elif inv <= Decimal("0"):
                 inv = qty * avg_p
 
             val = qty * cur_p
@@ -70,7 +73,8 @@ class InvestmentEngine(BaseCalculator):
             asset_class_stats[asset_class]["invested"] += inv
             asset_class_stats[asset_class]["current_value"] += val
             asset_class_stats[asset_class]["unrealized_pnl"] += unrealized
-            asset_class_stats[asset_class]["count"] += 1
+            if qty > Decimal("0"):
+                asset_class_stats[asset_class]["count"] += 1
 
             holding_details.append({
                 "id": str(h.get("id") or h.get("symbol") or ""),

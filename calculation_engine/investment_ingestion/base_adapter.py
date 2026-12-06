@@ -9,14 +9,55 @@ from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Tuple
 
 from .models import (
+    IngestionStatus,
     InvestmentStatementParseResult,
     ParsedInvestmentTransaction,
     compute_investment_tx_dedup_hash,
 )
 
-ISIN_REGEX = re.compile(r"\b(IN[A-Z0-9]{10})\b")
+ISIN_REGEX = re.compile(r"\b(IN[A-Z0-9]{9}[0-9])\b")
+ISIN_STRICT_REGEX = re.compile(r"^IN[A-Z0-9]{9}[0-9]$")
 PAN_REGEX = re.compile(r"\b([A-Z]{5}\d{4}[A-Z])\b")
 MASKED_PAN_REGEX = re.compile(r"\b([A-Z*X]{5}[\d*X]{4}[A-Z*X])\b")
+
+
+def validate_isin(isin: Optional[str]) -> Tuple[bool, bool, Optional[str]]:
+    """
+    Validates an Indian ISIN against structural format and ISO 6166 Luhn check digit.
+    Returns (format_valid, check_digit_valid, normalized_isin_or_none).
+    """
+    if not isin:
+        return False, False, None
+    cleaned = re.sub(r"\s+", "", str(isin)).upper()
+    if not ISIN_STRICT_REGEX.match(cleaned):
+        return False, False, cleaned
+    digits_str = "".join(str(ord(ch) - 55) if ch.isalpha() else ch for ch in cleaned[:-1])
+    total = 0
+    for idx, ch in enumerate(reversed(digits_str)):
+        val = int(ch)
+        if idx % 2 == 0:
+            val *= 2
+            if val > 9:
+                val = (val // 10) + (val % 10)
+        total += val
+    expected_check = (10 - (total % 10)) % 10
+    return True, expected_check == int(cleaned[-1]), cleaned
+
+
+def resolve_ingestion_status(
+    *,
+    parsing_success: bool,
+    rejected_count: int = 0,
+    review_reasons: Optional[List[str]] = None,
+) -> IngestionStatus:
+    """Computes explicit ingestion lifecycle status without silently masking failures."""
+    if not parsing_success:
+        return IngestionStatus.FAILED
+    if rejected_count > 0:
+        return IngestionStatus.PARTIAL_SUCCESS
+    if review_reasons:
+        return IngestionStatus.REVIEW_REQUIRED
+    return IngestionStatus.SUCCESS
 
 
 def parse_indian_decimal(raw: Optional[str], default: str = "0") -> Decimal:

@@ -7,6 +7,7 @@ import pymupdf
 
 from calculation_engine.bank_ingestion.gmail_service import (
     GmailStatementIngestor,
+    evaluate_pan_match,
     pan_matches_masked,
 )
 
@@ -40,11 +41,17 @@ def test_build_cas_query_includes_rta_and_depositories():
 
 
 def test_pan_matches_masked_guard():
+    assert evaluate_pan_match("ABCDE1234F", "AB***1234F") == "MATCHED"
+    assert evaluate_pan_match("ABCDE1234F", "ABCDE****F") == "MATCHED"
+    assert evaluate_pan_match("ABCDE1234F", "ABCDE1234F") == "MATCHED"
+    assert evaluate_pan_match("ABCDE1234F", "XY***9999Z") == "MISMATCH"
+    assert evaluate_pan_match("ABCDE1234F", None) == "UNVERIFIED"
+    assert evaluate_pan_match(None, "AB***1234F") == "UNVERIFIED"
+    assert evaluate_pan_match("BADPAN", "AB***1234F") == "UNVERIFIED"
+
     assert pan_matches_masked("ABCDE1234F", "AB***1234F") is True
-    assert pan_matches_masked("ABCDE1234F", "ABCDE****F") is True
-    assert pan_matches_masked("ABCDE1234F", "ABCDE1234F") is True
     assert pan_matches_masked("ABCDE1234F", "XY***9999Z") is False
-    assert pan_matches_masked("ABCDE1234F", None) is True
+    assert pan_matches_masked("ABCDE1234F", None) is False
 
 
 def test_sync_statements_routes_cas_and_skips_family_pan_mismatch():
@@ -133,5 +140,45 @@ INE002A01018  RELIANCE INDUSTRIES LTD  10.0000  2500.00  2900.00  29000.00
 
     assert len(res["investment_statements"]) == 1
     assert res["investment_statements"][0]["holdings"][0]["isin"] == "INF879O01027"
+    assert res["investment_statements"][0]["pan_verification_status"] == "MATCHED"
     assert len(res["skipped_pan_mismatch"]) == 1
     assert res["skipped_pan_mismatch"][0]["status"] == "SKIPPED_PAN_MISMATCH"
+
+
+def test_sync_statements_routes_unverified_pan_cas_to_review():
+    ingestor = GmailStatementIngestor(access_token="tok")
+    unverified_cas_pdf = _make_pdf(
+        """Consolidated Account Statement
+01-Nov-2026 To 30-Nov-2026
+CAMS + KFintech
+PPFAS Mutual Fund
+Folio No: 12345/67
+Parag Parikh Flexi Cap Fund Direct Growth - ISIN: INF879O01027
+05-Nov-2026  Systematic Investment  5,000.00  50.0000  100.0000  50.0000
+Closing Unit Balance: 50.0000  Total Cost Value: 5,000.00  Market Value on 30-Nov-2026: INR 5,200.00
+"""
+    )
+    with (
+        patch.object(ingestor, "search_all_messages", side_effect=lambda max_total_messages=15, query=None: [{"id": "cas_nopan"}] if query and "camsonline" in query else []),
+        patch.object(ingestor, "fetch_message_detail", return_value={
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "donotreply@camsonline.com"},
+                    {"name": "Subject", "value": "Consolidated Account Statement"},
+                    {"name": "Date", "value": "Mon, 01 Dec 2026 08:00:00 +0530"},
+                ],
+                "parts": [{"filename": "CAS_NoPan.pdf", "mimeType": "application/pdf", "body": {"attachmentId": "att_1"}}],
+            }
+        }),
+        patch.object(ingestor, "download_attachment", return_value=unverified_cas_pdf),
+    ):
+        res = ingestor.sync_statements(
+            password_candidates=[],
+            saved_pan="ABCDE1234F",
+            include_cas=True,
+            max_messages=10,
+        )
+    assert len(res["investment_statements"]) == 0
+    assert len(res["review_required_cas"]) == 1
+    assert res["review_required_cas"][0]["error_code"] == "PAN_UNVERIFIED_REVIEW_REQUIRED"
+    assert res["review_required_cas"][0]["status"] == "REVIEW_REQUIRED"

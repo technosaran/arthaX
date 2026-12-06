@@ -38,6 +38,8 @@ class ClassificationResult(BaseModel):
     normalized_narration: str
     matched_family_member_id: Optional[str] = None
     matched_family_member_name: Optional[str] = None
+    needs_review: bool = False
+    confidence_tier: str = "MEDIUM"  # HIGH | MEDIUM | LOW
     tags: List[str] = Field(default_factory=list)
 
 

@@ -664,10 +664,14 @@ export async function syncUserGmailStatements(
     const pyInvestmentStatements: any[] = pyData?.investment_statements || [];
     const pyFailedStatements: any[] = pyData?.failed_statements || [];
     const pySkippedPanMismatch: any[] = pyData?.skipped_pan_mismatch || [];
+    const pyReviewRequiredCas: any[] = pyData?.review_required_cas || [];
 
     let casStatementsCount = 0;
     let investmentTransactionsImported = 0;
-    const casFailedStatements: any[] = pyFailedStatements.filter((f: any) => Boolean(f?.is_cas));
+    const casFailedStatements: any[] = [
+      ...pyFailedStatements.filter((f: any) => Boolean(f?.is_cas)),
+      ...pyReviewRequiredCas,
+    ];
 
     for (const casStmt of pyInvestmentStatements) {
       try {
@@ -1709,6 +1713,8 @@ export async function syncUserGmailStatements(
             investmentTransactionsImported,
             skippedPanMismatchCount: pySkippedPanMismatch.length,
             skipped_pan_mismatch: pySkippedPanMismatch,
+            reviewRequiredCasCount: pyReviewRequiredCas.length,
+            review_required_cas: pyReviewRequiredCas,
             failedCount: actionableFailedStatements.length,
             transactionsExtracted: totalExtracted,
             transactionsImported: totalImported,

@@ -28,6 +28,19 @@ class StatementSource(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+class IngestionStatus(str, Enum):
+    SUCCESS = "SUCCESS"
+    PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    FAILED = "FAILED"
+
+
+class PanVerificationStatus(str, Enum):
+    MATCHED = "MATCHED"
+    MISMATCH = "MISMATCH"
+    UNVERIFIED = "UNVERIFIED"
+
+
 def compute_investment_tx_dedup_hash(
     *,
     asset_class: str,
@@ -106,6 +119,7 @@ class ParsedInvestmentTransaction(BaseModel):
 
 class InvestmentStatementParseResult(BaseModel):
     parsing_success: bool
+    status: IngestionStatus = IngestionStatus.FAILED
     source_type: StatementSource = StatementSource.UNKNOWN
     file_name: str
     file_hash: str
@@ -113,10 +127,14 @@ class InvestmentStatementParseResult(BaseModel):
     period_start: Optional[date] = None
     period_end: Optional[date] = None
     pan_masked: Optional[str] = None
+    pan_verification_status: PanVerificationStatus = PanVerificationStatus.UNVERIFIED
     holdings: List[ParsedInvestmentHolding] = Field(default_factory=list)
     transactions: List[ParsedInvestmentTransaction] = Field(default_factory=list)
     errors: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
+    rejected_count: int = 0
+    rejected_rows: List[Dict[str, Any]] = Field(default_factory=list)
+    is_partial_snapshot: bool = False
     error_code: Optional[str] = None
     detected_source: Optional[str] = None
     raw_metadata: Dict[str, Any] = Field(default_factory=dict)

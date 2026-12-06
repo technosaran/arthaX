@@ -80,7 +80,9 @@ jobs:
         run: |
           echo "Applying pending migrations to Supabase database..."
           supabase db push --password "$SUPABASE_DB_PASSWORD"
-          echo "✔ Database migrations applied successfully."
+          echo "Verifying remote migration ledger..."
+          supabase migration list --password "$SUPABASE_DB_PASSWORD"
+          echo "✔ Database migrations applied and verified."
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -92,7 +94,11 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Project**: Configured Supabase Production Reference" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Triggered By**: @${GITHUB_ACTOR}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Commit**: \`${{ github.sha }}\`" >> $GITHUB_STEP_SUMMARY
-          echo "- **Status**: ${{ job.status == 'success' && '✅ Migrations Successfully Applied' || '❌ Migration Failed' }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "All migrations located in \`supabase/migrations/\` have been synchronized with your live Supabase database." >> $GITHUB_STEP_SUMMARY
+          echo "- **Commit**: \`${{ github.sha }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Status**: ${{ job.status == 'success' && '✅ Migrations Successfully Applied' || '❌ Migration Failed' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ job.status }}" = "success" ]; then
+            echo "All migrations located in \`supabase/migrations/\` have been synchronized and verified with your live Supabase database." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "⚠️ Migration push or verification failed. Check step logs before assuming the remote database schema is up to date." >> "$GITHUB_STEP_SUMMARY"
+          fi

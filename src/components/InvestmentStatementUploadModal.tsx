@@ -18,10 +18,13 @@ interface InvestmentStatementUploadModalProps {
 
 interface UploadResultSummary {
   sourceType: string;
+  status: string;
   holdingsAdded: number;
   holdingsUpdated: number;
   transactionsImported: number;
   duplicatesSkipped: number;
+  rejectedCount: number;
+  warnings: string[];
   alreadyIngested: boolean;
   panMasked?: string | null;
 }
@@ -94,10 +97,13 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
       const payload = json.data || json;
       setSummary({
         sourceType: payload.sourceType || "CAS",
+        status: String(payload.status || "SUCCESS"),
         holdingsAdded: Number(payload.holdingsAdded || 0),
         holdingsUpdated: Number(payload.holdingsUpdated || 0),
         transactionsImported: Number(payload.transactionsImported || 0),
         duplicatesSkipped: Number(payload.duplicatesSkipped || 0),
+        rejectedCount: Number(payload.rejectedCount || 0),
+        warnings: Array.isArray(payload.warnings) ? payload.warnings.map(String) : [],
         alreadyIngested: Boolean(payload.alreadyIngested),
         panMasked: payload.panMasked || null,
       });
@@ -190,11 +196,29 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
         )}
 
         {summary && (
-          <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs space-y-1.5">
-            <div className="flex items-center gap-2 font-semibold text-emerald-300">
-              <CheckCircle2 size={15} />
+          <div
+            className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${
+              summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED"
+                ? "border-amber-500/30 bg-amber-500/10"
+                : "border-emerald-500/30 bg-emerald-500/10"
+            }`}
+          >
+            <div
+              className={`flex items-center gap-2 font-semibold ${
+                summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED"
+                  ? "text-amber-300"
+                  : "text-emerald-300"
+              }`}
+            >
+              {summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED" ? (
+                <AlertTriangle size={15} />
+              ) : (
+                <CheckCircle2 size={15} />
+              )}
               <span>
-                {summary.alreadyIngested ? "Statement already imported (no duplicates added)" : `Imported (${summary.sourceType})`}
+                {summary.alreadyIngested
+                  ? "Statement already imported (no duplicates added)"
+                  : `Imported (${summary.sourceType} — ${summary.status})`}
               </span>
             </div>
             <div className="grid grid-cols-2 gap-1 text-[11px] text-[var(--app-fg)]">
@@ -202,7 +226,19 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
               <span>Holdings updated: <strong>{summary.holdingsUpdated}</strong></span>
               <span>Trades imported: <strong>{summary.transactionsImported}</strong></span>
               <span>Duplicates skipped: <strong>{summary.duplicatesSkipped}</strong></span>
+              {summary.rejectedCount > 0 && (
+                <span className="col-span-2 text-amber-300">
+                  Rejected malformed rows: <strong>{summary.rejectedCount}</strong>
+                </span>
+              )}
             </div>
+            {summary.warnings.length > 0 && (
+              <ul className="list-disc list-inside text-[11px] text-amber-200/90 space-y-0.5 pt-1 border-t border-amber-500/20">
+                {summary.warnings.slice(0, 4).map((w, idx) => (
+                  <li key={idx}>{w}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 

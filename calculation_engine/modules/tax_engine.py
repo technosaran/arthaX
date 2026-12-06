@@ -675,6 +675,87 @@ def _resolve_date_aware_holding(
     return {"status": "UNVERIFIED", "rule": "UNKNOWN_ASSET_CLASS_REQUIRES_REVIEW", "threshold": None}
 
 
+def classify_holding_tax_horizon(
+    holding: Dict[str, Any],
+    eval_dt: Optional[date] = None,
+    assessment_year: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Centralized statutory holding-period tax classifier shared across PortfolioEngine
+    and TaxEngine so portfolio holdings views never diverge from TaxEngine rules.
+    """
+    resolved_eval_dt = eval_dt or now_ist().date()
+    rules = resolve_tax_rules(assessment_year or get_current_indian_ay())
+    eq_threshold = int(rules["equity"]["holding_threshold_days"])
+    bul_threshold = int(rules["bullion"]["holding_threshold_days"])
+    bond_threshold = int(rules["bonds_listed"]["holding_threshold_days"])
+
+    raw_asset = str(holding.get("asset_class") or holding.get("assetClass") or "").strip().lower()
+    if not raw_asset:
+        if holding.get("scheme_code") or holding.get("folio_number") or holding.get("fund_house"):
+            raw_asset = "mutual_fund"
+        elif holding.get("coupon_rate") is not None or holding.get("bond_type") or holding.get("maturity_date"):
+            raw_asset = "bond"
+        elif holding.get("weight_grams") is not None or holding.get("metal"):
+            raw_asset = "bullion"
+        else:
+            raw_asset = "equity"
+
+    buy_dt = parse_iso_date(holding.get("purchase_date") or holding.get("buy_date") or holding.get("created_at"))
+    days_held = max(0, (resolved_eval_dt - buy_dt).days) if buy_dt else None
+
+    if raw_asset in ("mutual_fund", "unknown_mf", "etf", "equity_mf", "debt_mf", "hybrid_mf", "intl_mf", "gold_etf", "silver_etf", "commodity_etf"):
+        # Require provenance verification when MF category is ambiguous or provenance metadata is attached
+        has_prov_fields = any(
+            k in holding for k in ("classification_source", "server_verified", "is_user_declared", "verified_by")
+        )
+        if has_prov_fields or raw_asset in ("mutual_fund", "unknown_mf", "etf"):
+            verified, _mf_status, mf_reason = _evaluate_mf_provenance(holding, resolved_eval_dt)
+            if not verified or raw_asset in ("mutual_fund", "unknown_mf", "etf"):
+                return {
+                    "tax_holding_status": "REVIEW_REQUIRED",
+                    "days_held": days_held,
+                    "days_to_ltcg": None,
+                    "threshold_days": None,
+                    "rule": mf_reason if not verified else "UNVERIFIED_MUTUAL_FUND_CATEGORY_REVIEW_REQUIRED",
+                }
+
+    eq_pct_raw = holding.get("equity_allocation_pct")
+    eq_pct = float(eq_pct_raw) if eq_pct_raw is not None else None
+    classification = _resolve_date_aware_holding(
+        asset=raw_asset,
+        buy_dt=buy_dt,
+        eval_dt=resolved_eval_dt,
+        holding_days=days_held,
+        eq_threshold=eq_threshold,
+        bul_threshold=bul_threshold,
+        bond_threshold=bond_threshold,
+        equity_allocation_pct=eq_pct,
+    )
+    status = str(classification.get("status") or "UNVERIFIED")
+    threshold = classification.get("threshold")
+    if status == "UNVERIFIED":
+        mapped_status = "REVIEW_REQUIRED" if raw_asset not in ("equity", "stock", "bond", "bonds", "bonds_listed", "bullion", "gold", "silver") or buy_dt is not None else "UNKNOWN"
+        days_to_ltcg = None
+    elif status == "SLAB_RATE":
+        mapped_status = "SLAB_RATE"
+        days_to_ltcg = None
+    elif classification.get("is_long_term"):
+        mapped_status = "LTCG_QUALIFIED"
+        days_to_ltcg = 0
+    else:
+        mapped_status = "STCG_ACTIVE"
+        days_to_ltcg = max(0, int(threshold) - days_held) if (threshold is not None and days_held is not None) else None
+
+    return {
+        "tax_holding_status": mapped_status,
+        "days_held": days_held,
+        "days_to_ltcg": days_to_ltcg,
+        "threshold_days": threshold,
+        "rule": classification.get("rule"),
+    }
+
+
 class TaxEngine(BaseCalculator):
     CALCULATION_TYPE = "TAX"
 

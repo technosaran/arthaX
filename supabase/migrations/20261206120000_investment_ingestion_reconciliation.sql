@@ -96,21 +96,10 @@ ALTER TABLE public.stock_transactions
   ADD COLUMN IF NOT EXISTS dedup_hash text NULL,
   ADD COLUMN IF NOT EXISTS statement_id uuid NULL REFERENCES public.investment_statements(id) ON DELETE SET NULL;
 
-DO $$
-DECLARE
-  v_con record;
-BEGIN
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON c.conrelid = t.oid
-    JOIN pg_namespace n ON t.relnamespace = n.oid
-    WHERE n.nspname = 'public' AND t.relname = 'stock_transactions' AND c.contype = 'c'
-      AND (pg_get_constraintdef(c.oid) ILIKE '%type%' OR pg_get_constraintdef(c.oid) ILIKE '%quantity%')
-  LOOP
-    EXECUTE format('ALTER TABLE public.stock_transactions DROP CONSTRAINT IF EXISTS %I', v_con.conname);
-  END LOOP;
-END $$;
+ALTER TABLE public.stock_transactions DROP CONSTRAINT IF EXISTS stock_transactions_type_check;
+ALTER TABLE public.stock_transactions DROP CONSTRAINT IF EXISTS stock_transactions_quantity_check;
+ALTER TABLE public.stock_transactions DROP CONSTRAINT IF EXISTS chk_stock_tx_type;
+ALTER TABLE public.stock_transactions DROP CONSTRAINT IF EXISTS chk_stock_tx_qty;
 
 ALTER TABLE public.stock_transactions
   ADD CONSTRAINT chk_stock_tx_type CHECK (type IN ('BUY', 'SELL', 'DIVIDEND', 'BONUS', 'SPLIT')),
@@ -139,21 +128,10 @@ ALTER TABLE public.mutual_fund_transactions
   ADD COLUMN IF NOT EXISTS dedup_hash text NULL,
   ADD COLUMN IF NOT EXISTS statement_id uuid NULL REFERENCES public.investment_statements(id) ON DELETE SET NULL;
 
-DO $$
-DECLARE
-  v_con record;
-BEGIN
-  FOR v_con IN
-    SELECT c.conname
-    FROM pg_constraint c
-    JOIN pg_class t ON c.conrelid = t.oid
-    JOIN pg_namespace n ON t.relnamespace = n.oid
-    WHERE n.nspname = 'public' AND t.relname = 'mutual_fund_transactions' AND c.contype = 'c'
-      AND (pg_get_constraintdef(c.oid) ILIKE '%type%' OR pg_get_constraintdef(c.oid) ILIKE '%units%')
-  LOOP
-    EXECUTE format('ALTER TABLE public.mutual_fund_transactions DROP CONSTRAINT IF EXISTS %I', v_con.conname);
-  END LOOP;
-END $$;
+ALTER TABLE public.mutual_fund_transactions DROP CONSTRAINT IF EXISTS mutual_fund_transactions_type_check;
+ALTER TABLE public.mutual_fund_transactions DROP CONSTRAINT IF EXISTS mutual_fund_transactions_units_check;
+ALTER TABLE public.mutual_fund_transactions DROP CONSTRAINT IF EXISTS chk_mf_tx_type;
+ALTER TABLE public.mutual_fund_transactions DROP CONSTRAINT IF EXISTS chk_mf_tx_units;
 
 ALTER TABLE public.mutual_fund_transactions
   ADD CONSTRAINT chk_mf_tx_type CHECK (type IN ('SIP', 'BUY', 'SELL', 'SWITCH_IN', 'SWITCH_OUT', 'DIVIDEND', 'BONUS')),
@@ -190,20 +168,8 @@ BEGIN
       ADD COLUMN IF NOT EXISTS dedup_hash text NULL,
       ADD COLUMN IF NOT EXISTS statement_id uuid NULL REFERENCES public.investment_statements(id) ON DELETE SET NULL;
 
-    DECLARE
-      v_bcon record;
-    BEGIN
-      FOR v_bcon IN
-        SELECT c.conname
-        FROM pg_constraint c
-        JOIN pg_class t ON c.conrelid = t.oid
-        JOIN pg_namespace n ON t.relnamespace = n.oid
-        WHERE n.nspname = 'public' AND t.relname = 'bond_transactions' AND c.contype = 'c'
-          AND pg_get_constraintdef(c.oid) ILIKE '%quantity%'
-      LOOP
-        EXECUTE format('ALTER TABLE public.bond_transactions DROP CONSTRAINT IF EXISTS %I', v_bcon.conname);
-      END LOOP;
-    END;
+    ALTER TABLE public.bond_transactions DROP CONSTRAINT IF EXISTS bond_transactions_quantity_check;
+    ALTER TABLE public.bond_transactions DROP CONSTRAINT IF EXISTS chk_bond_tx_qty;
 
     ALTER TABLE public.bond_transactions
       ADD CONSTRAINT chk_bond_tx_qty CHECK (quantity >= 0);
@@ -735,7 +701,7 @@ $$;
 
 REVOKE ALL ON FUNCTION public.fn_ingest_investment_statement_atomic(
   text, text, text, text, date, date, date, jsonb, jsonb, jsonb
-) FROM PUBLIC;
+) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_ingest_investment_statement_atomic(
   text, text, text, text, date, date, date, jsonb, jsonb, jsonb
 ) TO service_role;

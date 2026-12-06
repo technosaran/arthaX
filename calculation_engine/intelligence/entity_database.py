@@ -363,9 +363,10 @@ _MERCHANT_CANONICAL_PREFIXES: List[Tuple[str, Dict[str, Any]]] = [
 ]
 
 _MERCHANT_QR_VPA_RE = re.compile(
-    r"(?:^|\b)(?:paytmqr[0-9a-z]*|bharatpe[0-9a-z.]*|vyapar[0-9a-z.]*|q\d{6,}|pos\.[0-9a-z]+|"
-    r"gpay-\d+|ezetap[0-9a-z.]*|pinelabs[0-9a-z.]*|rzp[0-9a-z.]*|cashfree[0-9a-z.]*)@"
-    r"|@(?:okbizaxis|okbizicici|okbizhdfcbank|okbizsbi|fbpe|bp\w*)"
+    r"(?:^|\b)(?:paytmqr[0-9a-z]*|paytm-\d+|bharatpe[0-9a-z.]*|vyapar[0-9a-z.]*|q\d{5,}|pe\d+|pos\.[0-9a-z]+|"
+    r"gpay-\d+|ezetap[0-9a-z.]*|pinelabs[0-9a-z.]*|rzp[0-9a-z.]*|cashfree[0-9a-z.]*|"
+    r"[a-z0-9._-]*(?:shop|store|mart|traders|enterprise|enterprises|pharma|medical|kirana|bakery|hotel|cafe|motors|fuels|jewellers|retail|merchant|ventures)[a-z0-9._-]*)@"
+    r"|@(?:okbizaxis|okbizicici|okbizhdfcbank|okbizsbi|ptyes|ptaxis|pthdfc|ptsbi|yespay|fbpe|bp\w*)"
     r"|\.merchant@",
     re.IGNORECASE,
 )
