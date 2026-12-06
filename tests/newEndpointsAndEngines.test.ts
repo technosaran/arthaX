@@ -14,22 +14,24 @@ import * as transfersRoute from "@/app/api/v1/transfers/route";
 import * as transactionsRoute from "@/app/api/v1/transactions/route";
 import * as statementsRoute from "@/app/api/v1/statements/route";
 import { formatIndianCurrency } from "../mobile/src/engine/currency";
-
-vi.mock("../mobile/src/api/supabase", () => ({
-  supabase: {
-    auth: {
-      getUser: vi.fn().mockResolvedValue({ data: { user: null }, error: null }),
-    },
-    from: vi.fn(),
-    rpc: vi.fn(),
-  },
-}));
-
 import {
-  fetchAccounts as mobileFetchAccounts,
-  fetchStocks as mobileFetchStocks,
-  fetchGoals as mobileFetchGoals,
-} from "../mobile/src/api/financialService";
+  createFinancialService,
+  type SupabaseClientLike,
+} from "../mobile/src/api/financialServiceCore";
+
+const mockMobileSupabase: SupabaseClientLike = {
+  auth: {
+    getUser: vi.fn().mockResolvedValue({ data: { user: null }, error: null }),
+  },
+  from: vi.fn(),
+  rpc: vi.fn(),
+};
+
+const {
+  fetchAccounts: mobileFetchAccounts,
+  fetchStocks: mobileFetchStocks,
+  fetchGoals: mobileFetchGoals,
+} = createFinancialService(mockMobileSupabase);
 
 describe("TS fallback engines parity & solvency metrics", () => {
   it("computes cash runway, volatility, and status accurately", () => {
