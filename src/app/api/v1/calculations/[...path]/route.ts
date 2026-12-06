@@ -7,9 +7,52 @@ import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/p
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
+  executeAnomalyDetectionTS,
+  executeBudgetAnalysisTS,
+  executeCashRunwayTS,
   executeNetWorthTS,
+  executePortfolioMetricsTS,
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
+
+const DIRECT_PYTHON_ROUTES = new Set([
+  "forecast/runway",
+  "analytics/anomalies",
+  "categorize",
+  "transactions/classify",
+]);
+
+function resolvePythonCalculationUrl(baseUrl: string, subPath: string, queryString = ""): string {
+  if (DIRECT_PYTHON_ROUTES.has(subPath)) {
+    return `${baseUrl}/api/py/${subPath}${queryString}`;
+  }
+  return `${baseUrl}/api/py/calculations/${subPath}${queryString}`;
+}
+
+function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>): unknown | null {
+  switch (subPath) {
+    case "networth":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeNetWorthTS(body as any);
+    case "tax/regimes":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeTaxRegimesTS(body as any);
+    case "forecast/runway":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeCashRunwayTS(body as any);
+    case "analytics/anomalies":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeAnomalyDetectionTS(body as any);
+    case "budget":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeBudgetAnalysisTS(body as any);
+    case "portfolio":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executePortfolioMetricsTS(body as any);
+    default:
+      return null;
+  }
+}
 
 function validateCalcSubPath(segments: string[] | undefined): string | null {
   if (!segments || segments.length === 0) return "";
@@ -108,7 +151,7 @@ export async function GET(
   const adminKey = isDeveloperOrAdmin(req, userId) ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl();
-  const targetUrl = `${baseUrl}/api/py/calculations/${subPath}${effectiveSearch}`;
+  const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath, effectiveSearch);
 
   try {
     const res = await fetch(targetUrl, {
@@ -203,7 +246,7 @@ export async function POST(
   }
 
   const baseUrl = getPythonServiceUrl();
-  const targetUrl = `${baseUrl}/api/py/calculations/${subPath}`;
+  const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath);
 
   let body: Record<string, unknown> = {};
   try {
@@ -238,6 +281,26 @@ export async function POST(
     clearTimeout(timeoutId);
 
     if (!res.ok) {
+      if (res.status >= 500) {
+        const fallbackResult = executeEmbeddedFallback(subPath, body);
+        if (fallbackResult !== null) {
+          logger.warn("Python engine returned 5xx, serving embedded TS fallback", "CalculationEngineBridge", {
+            subPath,
+            status: res.status,
+            userId,
+          });
+          return NextResponse.json(
+            formatEngineResponse({
+              success: true,
+              result: fallbackResult,
+              ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
+              _engine: "ts_embedded_fallback",
+            }),
+            { headers: { "X-Request-Id": requestId } }
+          );
+        }
+      }
+
       let errDetail = "Calculation engine execution error";
       if (process.env.NODE_ENV !== "production") {
         try {
@@ -264,21 +327,17 @@ export async function POST(
       error: errMsg,
     }, err);
 
-    // High-resilience embedded TypeScript calculation fallback
-    if (subPath === "networth") {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const result = executeNetWorthTS(body as any);
-      return NextResponse.json(formatEngineResponse({ success: true, result, ...result, _engine: "ts_embedded_fallback" }), {
-        headers: { "X-Request-Id": requestId },
-      });
-    }
-
-    if (subPath === "tax/regimes") {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const result = executeTaxRegimesTS(body as any);
-      return NextResponse.json(formatEngineResponse({ success: true, result, ...result, _engine: "ts_embedded_fallback" }), {
-        headers: { "X-Request-Id": requestId },
-      });
+    const fallbackResult = executeEmbeddedFallback(subPath, body);
+    if (fallbackResult !== null) {
+      return NextResponse.json(
+        formatEngineResponse({
+          success: true,
+          result: fallbackResult,
+          ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
+          _engine: "ts_embedded_fallback",
+        }),
+        { headers: { "X-Request-Id": requestId } }
+      );
     }
 
     return apiError(

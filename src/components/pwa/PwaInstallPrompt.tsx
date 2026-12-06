@@ -19,6 +19,7 @@ export default function PwaInstallPrompt() {
   const isIos = useSyncExternalStore(subscribeNoop, isIosSafariBrowser, () => false);
 
   const [showBanner, setShowBanner] = useState(false);
+  const [showUpdateBanner, setShowUpdateBanner] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [installedViaEvent, setInstalledViaEvent] = useState(false);
 
@@ -63,9 +64,14 @@ export default function PwaInstallPrompt() {
       setInstalledViaEvent(true);
     };
 
+    const handleUpdateAvailable = () => {
+      setShowUpdateBanner(true);
+    };
+
     window.addEventListener("arthax:open-pwa-install", handleExplicitOpen);
     window.addEventListener("arthax:pwa-installable", handleInstallable);
     window.addEventListener("arthax:pwa-installed", handleInstalled);
+    window.addEventListener("arthax:pwa-update-available", handleUpdateAvailable);
 
     let initialTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -91,6 +97,7 @@ export default function PwaInstallPrompt() {
       window.removeEventListener("arthax:open-pwa-install", handleExplicitOpen);
       window.removeEventListener("arthax:pwa-installable", handleInstallable);
       window.removeEventListener("arthax:pwa-installed", handleInstalled);
+      window.removeEventListener("arthax:pwa-update-available", handleUpdateAvailable);
     };
   }, [isStandalone, isIos]);
 
@@ -290,6 +297,45 @@ export default function PwaInstallPrompt() {
               className="w-full py-2.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer transition-all active:scale-95"
             >
               Got it, let&apos;s go
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showUpdateBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-2xl flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 backdrop-blur-xl"
+          style={{
+            backgroundColor: "var(--app-card-elevated)",
+            borderColor: "var(--app-border)",
+            color: "var(--app-fg)",
+          }}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-bold">New ArthaX Update Ready</div>
+            <div className="text-[11px] text-[var(--app-muted)] mt-0.5">
+              Reload cleanly to activate the latest build and precision fixes.
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowUpdateBanner(false)}
+              className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+            >
+              Later
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowUpdateBanner(false);
+                window.dispatchEvent(new CustomEvent("arthax:apply-pwa-update"));
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer active:scale-95"
+            >
+              Update Now
             </button>
           </div>
         </div>

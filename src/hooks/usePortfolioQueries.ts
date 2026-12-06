@@ -104,6 +104,8 @@ export interface TaxRegimeComparisonData {
     baseIncomeTax: number;
     section87aRebate: number;
     section87aMarginalRelief: number;
+    surchargeMarginalRelief?: number;
+    effectiveRatePercent?: number;
     taxAfterRebate: number;
     surcharge: number;
     cess: number;
@@ -117,6 +119,8 @@ export interface TaxRegimeComparisonData {
     taxableIncome: number;
     baseIncomeTax: number;
     section87aRebate: number;
+    surchargeMarginalRelief?: number;
+    effectiveRatePercent?: number;
     taxAfterRebate: number;
     surcharge: number;
     cess: number;

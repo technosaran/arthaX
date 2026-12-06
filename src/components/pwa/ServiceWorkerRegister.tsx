@@ -8,25 +8,46 @@ export default function ServiceWorkerRegister() {
       return;
     }
 
-    // Register service worker after window load to preserve maximum LCP performance
+    let waitingWorker: ServiceWorker | null = null;
+    let refreshing = false;
+
+    const notifyUpdateReady = (worker: ServiceWorker | null) => {
+      if (!worker) return;
+      waitingWorker = worker;
+      window.dispatchEvent(new CustomEvent("arthax:pwa-update-available"));
+    };
+
+    const handleControllerChange = () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+
+    const handleApplyUpdate = () => {
+      if (waitingWorker) {
+        waitingWorker.postMessage({ type: "SKIP_WAITING" });
+      }
+    };
+
     const handleLoad = () => {
       navigator.serviceWorker
         .register("/sw.js")
         .then((registration) => {
-          // Check for background updates
+          if (registration.waiting && navigator.serviceWorker.controller) {
+            notifyUpdateReady(registration.waiting);
+          }
+
           registration.addEventListener("updatefound", () => {
             const installingWorker = registration.installing;
-            if (installingWorker) {
-              installingWorker.addEventListener("statechange", () => {
-                if (
-                  installingWorker.state === "installed" &&
-                  navigator.serviceWorker.controller
-                ) {
-                  // New update is available
-                  window.dispatchEvent(new CustomEvent("arthax:pwa-update-available"));
-                }
-              });
-            }
+            if (!installingWorker) return;
+            installingWorker.addEventListener("statechange", () => {
+              if (
+                installingWorker.state === "installed" &&
+                navigator.serviceWorker.controller
+              ) {
+                notifyUpdateReady(installingWorker);
+              }
+            });
           });
         })
         .catch((error) => {
@@ -37,8 +58,9 @@ export default function ServiceWorkerRegister() {
     };
 
     window.addEventListener("load", handleLoad);
+    window.addEventListener("arthax:apply-pwa-update", handleApplyUpdate);
+    navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
 
-    // Capture PWA beforeinstallprompt event
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       (window as any).deferredPrompt = e;
@@ -55,6 +77,8 @@ export default function ServiceWorkerRegister() {
 
     return () => {
       window.removeEventListener("load", handleLoad);
+      window.removeEventListener("arthax:apply-pwa-update", handleApplyUpdate);
+      navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
       window.removeEventListener("appinstalled", handleAppInstalled);
     };

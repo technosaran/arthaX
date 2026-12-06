@@ -25,6 +25,8 @@ import {
   Pause,
   X,
   Target,
+  Download,
+  Users,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -40,6 +42,7 @@ import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
+import { downloadCsvFile } from "@/utils/csvExport";
 
 // ==========================================
 // Types & Metadata
@@ -223,6 +226,7 @@ export default function GoalsSection() {
   const [depositTargetGoal, setDepositTargetGoal] = useState<GoalItem | null>(null);
   const [depositAmount, setDepositAmount] = useState("");
   const [depositType, setDepositType] = useState<"add" | "withdraw">("add");
+  const [depositNote, setDepositNote] = useState("");
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
 
   // Form Fields
@@ -234,6 +238,7 @@ export default function GoalsSection() {
   const [formTargetDate, setFormTargetDate] = useState("");
   const [formStatus, setFormStatus] = useState<"active" | "completed" | "paused">("active");
   const [formNotes, setFormNotes] = useState("");
+  const [formAssignedMembers, setFormAssignedMembers] = useState("");
 
 
   // 1. Fetch Goals from Supabase
@@ -336,6 +341,7 @@ export default function GoalsSection() {
     setFormTargetDate(d.toISOString().split("T")[0]);
     setFormStatus("active");
     setFormNotes("");
+    setFormAssignedMembers("");
     setIsFormModalOpen(true);
   };
 
@@ -350,6 +356,7 @@ export default function GoalsSection() {
     setFormTargetDate(goal.target_date || "");
     setFormStatus(goal.status);
     setFormNotes(goal.notes || "");
+    setFormAssignedMembers(Array.isArray(goal.assigned_members) ? goal.assigned_members.join(", ") : "");
     setIsFormModalOpen(true);
   };
 
@@ -358,6 +365,7 @@ export default function GoalsSection() {
     setDepositTargetGoal(goal);
     setDepositType(type);
     setDepositAmount("");
+    setDepositNote("");
     setIsDepositModalOpen(true);
   };
 
@@ -385,6 +393,11 @@ export default function GoalsSection() {
       const computedStatus: "active" | "completed" | "paused" =
         currentVal >= targetVal ? "completed" : formStatus;
 
+      const parsedMembers = formAssignedMembers
+        .split(",")
+        .map((m) => m.trim())
+        .filter(Boolean);
+
       const payload = {
         user_id: user.id,
         title: formTitle.trim(),
@@ -395,6 +408,7 @@ export default function GoalsSection() {
         target_date: formTargetDate || null,
         status: computedStatus,
         notes: formNotes.trim() || null,
+        assigned_members: parsedMembers.length > 0 ? parsedMembers : null,
       };
 
       if (editingGoal) {
@@ -452,11 +466,23 @@ export default function GoalsSection() {
         ? "active"
         : depositTargetGoal.status;
 
+      const stamp = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+      const signPrefix = depositType === "add" ? "+" : "-";
+      const logEntry = depositNote.trim()
+        ? `[${stamp} ${signPrefix}${formatINR(delta)}: ${depositNote.trim()}]`
+        : null;
+      const updatedNotes = logEntry
+        ? depositTargetGoal.notes
+          ? `${logEntry} • ${depositTargetGoal.notes}`
+          : logEntry
+        : depositTargetGoal.notes;
+
       const { error } = await supabase
         .from("family_goals")
         .update({
           current_amount: newAmount,
           status: newStatus,
+          ...(logEntry ? { notes: updatedNotes } : {}),
         })
         .eq("id", depositTargetGoal.id)
         .eq("user_id", user.id);
@@ -476,6 +502,7 @@ export default function GoalsSection() {
       setIsDepositModalOpen(false);
       setDepositTargetGoal(null);
       setDepositAmount("");
+      setDepositNote("");
       invalidateCacheKeys([redisGoalsKey]);
       await fetchGoals(true);
     } catch (err: any) {
@@ -647,14 +674,41 @@ export default function GoalsSection() {
         icon={<Trophy className="text-amber-400" size={24} />}
         description="Set targets, track savings velocity, and achieve personal & family milestones."
         actions={
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<Plus size={15} />}
-            onClick={openCreateModal}
-          >
-            Create Goal
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Download size={14} />}
+              disabled={goals.length === 0}
+              onClick={() =>
+                downloadCsvFile(
+                  `arthax-goals-${new Date().toISOString().split("T")[0]}.csv`,
+                  ["Title", "Category", "Status", "Saved (INR)", "Target (INR)", "Progress (%)", "Target Date", "Assigned Members", "Notes"],
+                  goals.map((g) => [
+                    g.title,
+                    g.category,
+                    g.status,
+                    g.current_amount,
+                    g.target_amount,
+                    g.target_amount > 0 ? Math.min(100, Math.round((g.current_amount / g.target_amount) * 100)) : 0,
+                    g.target_date || "",
+                    Array.isArray(g.assigned_members) ? g.assigned_members.join("; ") : "",
+                    g.notes || "",
+                  ])
+                )
+              }
+            >
+              Export CSV
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus size={15} />}
+              onClick={openCreateModal}
+            >
+              Create Goal
+            </Button>
+          </div>
         }
       />
 
@@ -905,11 +959,24 @@ export default function GoalsSection() {
                     </div>
                   </div>
 
-                  {/* Notes / Description */}
+                  {/* Notes / Description & Assigned Members */}
                   {goal.notes && (
-                    <p className="text-xs text-[var(--app-muted)] line-clamp-2 mb-3.5 leading-relaxed">
+                    <p className="text-xs text-[var(--app-muted)] line-clamp-2 mb-2.5 leading-relaxed">
                       {goal.notes}
                     </p>
+                  )}
+                  {Array.isArray(goal.assigned_members) && goal.assigned_members.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 mb-3">
+                      <Users size={11} className="text-[var(--app-muted)]" />
+                      {goal.assigned_members.map((m: unknown) => (
+                        <span
+                          key={String(m)}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-[var(--app-fg)]"
+                        >
+                          {String(m)}
+                        </span>
+                      ))}
+                    </div>
                   )}
 
                   {/* Amounts & Visual Progress Section */}
@@ -1211,9 +1278,30 @@ export default function GoalsSection() {
                 ]}
               />
             ) : (
-              <div />
+              <Input
+                label="Assigned Members (Optional)"
+                placeholder="e.g. Self, Spouse, Kids"
+                value={formAssignedMembers}
+                onChange={(e) => setFormAssignedMembers(e.target.value)}
+              />
             )}
           </div>
+
+          {editingGoal && (
+            <Input
+              label="Assigned Members (comma-separated)"
+              placeholder="e.g. Self, Spouse, Kids"
+              value={formAssignedMembers}
+              onChange={(e) => setFormAssignedMembers(e.target.value)}
+            />
+          )}
+
+          <Input
+            label="Milestone Notes & Target Plan"
+            placeholder="Monthly SIP allocation, bank goal account details..."
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+          />
 
           {/* Footer Actions */}
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
@@ -1266,6 +1354,13 @@ export default function GoalsSection() {
             step="any"
             autoFocus
             required
+          />
+
+          <Input
+            label="Contribution Note (Optional)"
+            placeholder="e.g. Salary SIP, Bonus allocation, Partial redemption"
+            value={depositNote}
+            onChange={(e) => setDepositNote(e.target.value)}
           />
 
           {/* Quick Preset Amount Chips */}

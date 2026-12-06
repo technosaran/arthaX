@@ -7,6 +7,13 @@ import { getMonthBounds, parseMonthParam } from "@/lib/backend/queryParams";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { logger } from "@/utils/logger";
 import {
+  computeBullionHoldingValuation,
+  fetchBatchStockQuotes,
+  fetchLiveBullionRates,
+  fetchLiveUsdInrRate,
+  resolveStockUnitPrice,
+} from "@/lib/backend/marketValuation";
+import {
   addMoney,
   subMoney,
   mulMoney,
@@ -29,6 +36,19 @@ export interface AnalyticsSummary {
     assetsCount: number;
     currency: "USD";
   };
+  usdInrRate?: number;
+  valuationMetadata?: {
+    stocksLive: boolean;
+    bullionLive: boolean;
+    fxLive: boolean;
+    isPartialFallback: boolean;
+  };
+  netWorthHistory?: Array<{
+    date: string;
+    netWorth: number;
+    totalAssets: number;
+    totalLiabilities: number;
+  }>;
   monthlyCashFlow: {
     month: string;
     monthName: string;
@@ -109,6 +129,7 @@ export const GET = createApiRoute({
         bondsRes,
         bullionRes,
         cryptoRes,
+        snapshotsRes,
       ] = await Promise.all([
         supabaseAdmin
           .from("accounts")
@@ -133,7 +154,7 @@ export const GET = createApiRoute({
           .eq("month_year", targetMonth),
         supabaseAdmin
           .from("stock_holdings")
-          .select("quantity, avg_buy_price")
+          .select("symbol, exchange, quantity, avg_buy_price")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("mutual_fund_holdings")
@@ -145,12 +166,23 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         supabaseAdmin
           .from("bullion_holdings")
-          .select("metal, weight_grams, quantity, total_buy_price")
+          .select("metal, purity, purity_percentage, weight_grams, quantity, total_buy_price")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("crypto_holdings")
           .select("asset, total_value_usd")
           .eq("user_id", userId!),
+        (async () => {
+          try {
+            return await supabaseAdmin
+              .from("net_worth_snapshots")
+              .select("snapshot_date, net_worth, total_assets, total_liabilities")
+              .eq("user_id", userId!)
+              .order("snapshot_date", { ascending: true });
+          } catch {
+            return { data: [], error: null };
+          }
+        })(),
       ]);
 
       if (accountsRes.error) throw accountsRes.error;
@@ -162,6 +194,37 @@ export const GET = createApiRoute({
       if (bondsRes?.error) throw bondsRes.error;
       if (bullionRes?.error) throw bullionRes.error;
       if (cryptoRes?.error) throw cryptoRes.error;
+
+      // Live market pricing lookup (gracefully falls back to cost basis when offline or in test mode)
+      const rawStocks = (stocksRes?.data || []) as Array<{
+        symbol?: string;
+        exchange?: string | null;
+        quantity?: number;
+        avg_buy_price?: number;
+        current_price?: number;
+      }>;
+      const rawBullion = (bullionRes?.data || []) as Array<{
+        metal?: string;
+        purity?: string | null;
+        purity_percentage?: number | null;
+        weight_grams?: number;
+        quantity?: number;
+        total_buy_price?: number;
+        current_rate_per_gram?: number;
+      }>;
+
+      const [stockQuotesRes, bullionRatesRes, fxRateRes] = await Promise.all([
+        rawStocks.length > 0
+          ? fetchBatchStockQuotes(
+              rawStocks.map((s) => ({ symbol: String(s.symbol || ""), exchange: s.exchange })),
+              { forceRefresh: bypassCache }
+            )
+          : Promise.resolve({ quotes: {}, cachedCount: 0, fetchedCount: 0, anyFallback: false }),
+        rawBullion.length > 0
+          ? fetchLiveBullionRates({ forceRefresh: bypassCache, allowEmergencyFallback: false })
+          : Promise.resolve({ rates: null, cached: false, source: "unavailable" as const, isFallback: true }),
+        fetchLiveUsdInrRate({ forceRefresh: bypassCache }),
+      ]);
 
       // 1. Portfolio calculations using Decimal-precision arithmetic
       const rawAccounts = accountsRes.data || [];
@@ -188,12 +251,15 @@ export const GET = createApiRoute({
 
       // Investments valuation (Accurate Real-Time Market Valuation with Decimal precision)
       let stocksValuation = 0;
-      if (stocksRes?.data) {
+      let stocksAnyFallback = false;
+      if (rawStocks.length > 0) {
         stocksValuation = sumMoney(
-          stocksRes.data.map((s) => {
+          rawStocks.map((s) => {
             const qty = Number(s.quantity) || 0;
             if (qty <= 0) return 0;
-            return mulMoney(qty, s.avg_buy_price || 0);
+            const resolved = resolveStockUnitPrice(s, stockQuotesRes.quotes);
+            if (resolved.isFallback) stocksAnyFallback = true;
+            return mulMoney(qty, resolved.unitPrice);
           })
         );
       }
@@ -225,12 +291,13 @@ export const GET = createApiRoute({
       }
 
       let bullionValuation = 0;
-      if (bullionRes?.data) {
+      let bullionAnyFallback = false;
+      if (rawBullion.length > 0) {
         bullionValuation = sumMoney(
-          bullionRes.data.map((bul) => {
-            const qty = Number(bul.quantity ?? 1);
-            if (qty <= 0 || Number(bul.weight_grams || 0) <= 0) return 0;
-            return roundMoney(bul.total_buy_price || 0);
+          rawBullion.map((bul) => {
+            const val = computeBullionHoldingValuation(bul, bullionRatesRes.rates);
+            if (val.isFallback && val.currentValue > 0) bullionAnyFallback = true;
+            return val.currentValue;
           })
         );
       }
@@ -328,10 +395,24 @@ export const GET = createApiRoute({
         return false;
       };
 
+      const signedExpenseAmount = (e: {
+        amount: number | string;
+        category?: string | null;
+        title?: string | null;
+      }): number => {
+        const amt = roundMoney(e.amount);
+        if (amt < 0) return amt;
+        const text = `${e.category || ""} ${e.title || ""}`.toLowerCase();
+        if (/\b(refund|cashback|reversal)\b/.test(text) && !/\b(fee|charge|penalty)\b/.test(text)) {
+          return -amt;
+        }
+        return amt;
+      };
+
       const rawExpenses = (expensesRes.data || []).filter((e) => !isTransferOrFamily(e));
       const rawIncome = incomeRes.data || [];
 
-      const totalExpense = sumMoney(rawExpenses.map((e) => e.amount));
+      const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => signedExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));
       const netSavings = subMoney(totalIncome, totalExpense);
       const savingsRatePercent = percentMoney(netSavings, totalIncome);
@@ -340,11 +421,11 @@ export const GET = createApiRoute({
       const dailyAverageSpend = currentDay > 0 ? divMoney(totalExpense, currentDay) : 0;
       const projectedMonthEndExpense = roundMoney(mulMoney(dailyAverageSpend, lastDayNum));
 
-      // 4. Category breakdown
+      // 4. Category breakdown (alias-normalized for accurate budget comparison)
       const categoryTotals: Record<string, { amount: number; count: number }> = {};
       for (const exp of rawExpenses) {
-        const cat = exp.category || "General";
-        const amt = roundMoney(exp.amount);
+        const cat = normalizeCategoryName(exp.category || "General") || "General";
+        const amt = signedExpenseAmount(exp);
         if (!categoryTotals[cat]) {
           categoryTotals[cat] = { amount: 0, count: 0 };
         }
@@ -355,9 +436,9 @@ export const GET = createApiRoute({
       const categoryBreakdown = Object.entries(categoryTotals)
         .map(([cat, info]) => ({
           category: cat,
-          amount: info.amount,
+          amount: Math.max(0, roundMoney(info.amount)),
           count: info.count,
-          percentage: percentMoney(info.amount, totalExpense),
+          percentage: percentMoney(Math.max(0, info.amount), totalExpense),
         }))
         .sort((a, b) => b.amount - a.amount);
 
@@ -365,7 +446,10 @@ export const GET = createApiRoute({
       const normalizedCategoryTotals = new Map<string, number>();
       for (const [catKey, info] of Object.entries(categoryTotals)) {
         const norm = normalizeCategoryName(catKey).trim().toLowerCase();
-        normalizedCategoryTotals.set(norm, addMoney(normalizedCategoryTotals.get(norm) || 0, info.amount));
+        normalizedCategoryTotals.set(
+          norm,
+          addMoney(normalizedCategoryTotals.get(norm) || 0, Math.max(0, info.amount))
+        );
       }
       const rawBudgets = budgetsRes.data || [];
       const mergedBudgets = new Map<string, { category: string; budgeted: number }>();
@@ -397,6 +481,24 @@ export const GET = createApiRoute({
         };
       });
 
+      const snapshotRows = (!snapshotsRes?.error && Array.isArray(snapshotsRes?.data)
+        ? snapshotsRes.data
+        : []) as Array<{
+        snapshot_date?: string;
+        net_worth?: number;
+        total_assets?: number;
+        total_liabilities?: number;
+      }>;
+      const netWorthHistory = snapshotRows
+        .filter((r) => Boolean(r.snapshot_date))
+        .slice(-90)
+        .map((r) => ({
+          date: String(r.snapshot_date),
+          netWorth: roundMoney(r.net_worth || 0),
+          totalAssets: roundMoney(r.total_assets || 0),
+          totalLiabilities: roundMoney(r.total_liabilities || 0),
+        }));
+
       const summary: AnalyticsSummary = {
         portfolio: {
           totalAssets,
@@ -410,6 +512,15 @@ export const GET = createApiRoute({
           assetsCount: cryptoAssetsCount,
           currency: "USD",
         },
+        usdInrRate: fxRateRes.rate,
+        valuationMetadata: {
+          stocksLive: rawStocks.length === 0 ? true : !stocksAnyFallback,
+          bullionLive: rawBullion.length === 0 ? true : !bullionAnyFallback,
+          fxLive: !fxRateRes.isFallback,
+          isPartialFallback:
+            stocksAnyFallback || bullionAnyFallback || fxRateRes.isFallback,
+        },
+        netWorthHistory,
         monthlyCashFlow: {
           month: targetMonth,
           monthName: formatMonthDisplay(targetMonth),

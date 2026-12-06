@@ -23,6 +23,30 @@ export function getCurrentMonthYear(date: Date = new Date()): string {
   return getLocalDateString(date, "Asia/Kolkata").slice(0, 7);
 }
 
+/**
+ * Computes ISO month boundaries (`start` inclusive YYYY-MM-01, `end` inclusive YYYY-MM-DD,
+ * `nextMonthStart` exclusive YYYY-MM-01) cleanly in UTC calendar math.
+ */
+export function getMonthDateRange(monthYear: string): {
+  start: string;
+  end: string;
+  nextMonthStart: string;
+  lastDay: number;
+} {
+  const [yStr, mStr] = (monthYear || getCurrentMonthYear()).split("-");
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const nextY = m === 12 ? y + 1 : y;
+  const nextM = m === 12 ? 1 : m + 1;
+  return {
+    start: `${yStr}-${mStr}-01`,
+    end: `${yStr}-${mStr}-${String(lastDay).padStart(2, "0")}`,
+    nextMonthStart: `${nextY}-${String(nextM).padStart(2, "0")}-01`,
+    lastDay,
+  };
+}
+
 export function formatMonthDisplay(monthYear: string): string {
   if (!monthYear || !monthYear.includes("-")) {
     return formatMonthDisplay(getCurrentMonthYear());

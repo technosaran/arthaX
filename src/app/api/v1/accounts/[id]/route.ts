@@ -11,6 +11,23 @@ const AccountIdParamSchema = z
   .string()
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, "Invalid account ID");
 
+const AccountPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    type: z.string().trim().min(1).max(60).optional(),
+    classification: z.enum(["asset", "liability"]).optional(),
+    balance: z.number().finite().optional(),
+    last_four: z
+      .string()
+      .trim()
+      .regex(/^\d{1,4}$/, "last_four must be 1 to 4 digits")
+      .optional()
+      .nullable(),
+  })
+  .refine((v) => Object.values(v).some((val) => val !== undefined), {
+    message: "At least one account field must be provided.",
+  });
+
 function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   if (err.code === "PGRST202" || err.code === "42883") return true;
@@ -333,5 +350,90 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
       200,
       req
     );
+  },
+});
+
+export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: string }>({
+  auth: "required",
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
+  schema: AccountPatchSchema,
+  handler: async ({ req, userId, params, body, requestId }) => {
+    const idCheck = AccountIdParamSchema.safeParse(params?.id);
+    if (!idCheck.success) {
+      return apiError("Invalid account ID.", "VALIDATION_ERROR", 422, idCheck.error.format(), req);
+    }
+    const accountId = idCheck.data;
+
+    const { data: existing, error: fetchErr } = await supabaseAdmin
+      .from("accounts")
+      .select("id, name, type, classification, balance, last_four")
+      .eq("id", accountId)
+      .eq("user_id", userId!)
+      .maybeSingle();
+
+    if (fetchErr) {
+      logger.error("Failed to fetch account for update", "AccountsAPI", fetchErr, {
+        userId,
+        accountId,
+        requestId,
+      });
+      return apiError("Failed to inspect account.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (!existing) {
+      return apiNotFound("Account not found.", req);
+    }
+
+    const updates: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (body.name !== undefined) updates.name = body.name;
+    if (body.type !== undefined) updates.type = body.type;
+    if (body.classification !== undefined) updates.classification = body.classification;
+    if (body.balance !== undefined) updates.balance = body.balance;
+    if (body.last_four !== undefined) updates.last_four = body.last_four;
+
+    const { data: updated, error: updateErr } = await supabaseAdmin
+      .from("accounts")
+      .update(updates)
+      .eq("id", accountId)
+      .eq("user_id", userId!)
+      .select("id, name, type, classification, balance, last_four, updated_at")
+      .single();
+
+    if (updateErr) {
+      logger.error("Failed to update account", "AccountsAPI", updateErr, {
+        userId,
+        accountId,
+        requestId,
+      });
+      return apiError("Failed to update account.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    try {
+      const oldBal = Number(existing.balance) || 0;
+      const newBal = body.balance !== undefined ? Number(body.balance) : oldBal;
+      await supabaseAdmin.from("financial_audit_logs").insert({
+        user_id: userId!,
+        entity_type: "account",
+        entity_id: accountId,
+        action: "UPDATE",
+        delta_amount: newBal - oldBal,
+        old_state: existing,
+        new_state: updated,
+        performed_by: userId!,
+      });
+    } catch {
+      // Non-blocking audit log
+    }
+
+    await invalidateUserCaches(userId, [
+      "ACCOUNTS",
+      "TRANSFERS",
+      "PORTFOLIO",
+      "LEDGER",
+      "ANALYTICS",
+    ]);
+
+    return apiSuccess({ account: updated }, undefined, 200, req);
   },
 });

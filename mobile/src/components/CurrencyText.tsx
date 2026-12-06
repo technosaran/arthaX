@@ -3,6 +3,9 @@ import { Text, TextStyle } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 import { useFinancial } from '../context/FinancialContext';
 import { TABULAR_NUMS_STYLE } from '../theme/platform';
+import { formatIndianCurrency } from '../engine/currency';
+
+export { formatIndianCurrency };
 
 interface CurrencyTextProps {
   amount: number;
@@ -11,33 +14,8 @@ interface CurrencyTextProps {
   compact?: boolean;
   colored?: boolean;
   showSign?: boolean;
+  direction?: 'DEBIT' | 'CREDIT';
 }
-
-export const formatIndianCurrency = (amount: number, compact = false, currency = '₹'): string => {
-  const absAmount = Math.abs(amount);
-  
-  if (compact) {
-    if (absAmount >= 10000000) {
-      return `${currency}${(absAmount / 10000000).toFixed(2)} Cr`;
-    }
-    if (absAmount >= 100000) {
-      return `${currency}${(absAmount / 100000).toFixed(2)} L`;
-    }
-    if (absAmount >= 1000) {
-      return `${currency}${(absAmount / 1000).toFixed(1)} K`;
-    }
-    return `${currency}${absAmount.toLocaleString('en-IN')}`;
-  }
-
-  const parts = absAmount.toFixed(2).split('.');
-  let lastThree = parts[0].substring(parts[0].length - 3);
-  const otherNumbers = parts[0].substring(0, parts[0].length - 3);
-  if (otherNumbers !== '') {
-    lastThree = ',' + lastThree;
-  }
-  const formatted = otherNumbers.replace(/\B(?=(\d{2})+(?!\d))/g, ',') + lastThree;
-  return `${currency} ${formatted}`;
-};
 
 export const CurrencyText: React.FC<CurrencyTextProps> = ({
   amount,
@@ -46,6 +24,7 @@ export const CurrencyText: React.FC<CurrencyTextProps> = ({
   compact = false,
   colored = false,
   showSign = false,
+  direction,
 }) => {
   const { colors } = useTheme();
   const { isPrivacyMasked } = useFinancial();
@@ -58,14 +37,19 @@ export const CurrencyText: React.FC<CurrencyTextProps> = ({
     );
   }
 
+  const isNegativeOrDebit = direction === 'DEBIT' || amount < 0;
+  const isPositiveOrCredit = direction === 'CREDIT' || (!direction && amount > 0);
+
   let sign = '';
   if (showSign) {
-    sign = amount > 0 ? '+ ' : amount < 0 ? '- ' : '';
+    sign = isNegativeOrDebit ? '- ' : isPositiveOrCredit ? '+ ' : '';
+  } else if (amount < 0) {
+    sign = '-';
   }
 
   let color = colors.text;
   if (colored) {
-    color = amount > 0 ? colors.credit : amount < 0 ? colors.debit : colors.text;
+    color = isNegativeOrDebit ? colors.debit : isPositiveOrCredit ? colors.credit : colors.text;
   }
 
   const formatted = formatIndianCurrency(amount, compact, currency);

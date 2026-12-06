@@ -284,25 +284,40 @@ def calculate_runway_logic(
         monte_carlo=monte_carlo_res,
     )
 
-def categorize_transaction_logic(title: str) -> CategorizationResponse:
+def categorize_transaction_logic(title: str, amount: Optional[float] = None) -> CategorizationResponse:
+    """
+    Delegates single-transaction categorization to the hybrid Indian banking
+    TransactionClassifier so merchant DB, UPI P2P/P2M, EMIs, refunds, and statutory rules stay unified.
+    """
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if base_dir not in sys.path:
+        sys.path.insert(0, base_dir)
+
     t = title.lower().strip()
-    rules = [
-        (["swiggy", "zomato", "restaurant", "cafe", "mcdonald", "starbucks", "burger", "pizza", "dining", "lunch", "dinner", "breakfast", "food"], "Food & Dining", 0.95),
-        (["blinkit", "zepto", "instamart", "bigbasket", "dmart", "groceries", "supermarket", "vegetables", "milk"], "Groceries", 0.92),
-        (["uber", "ola", "rapido", "metro", "fuel", "petrol", "diesel", "auto", "taxi", "toll", "fastag"], "Transportation", 0.90),
-        (["amazon", "flipkart", "myntra", "ajio", "zara", "h&m", "shopping", "electronics"], "Shopping", 0.88),
-        (["electricity", "water", "gas", "bescom", "airtel", "jio", "wifi", "broadband", "recharge", "utility", "bill"], "Bills & Utilities", 0.95),
-        (["netflix", "spotify", "prime", "hotstar", "cinema", "movie", "bookmyshow", "steam", "playstation"], "Entertainment", 0.94),
-        (["pharmacy", "apollo", "medplus", "doctor", "hospital", "clinic", "medicine", "dentist", "lab"], "Health & Medical", 0.93),
-        (["rent", "maintenance", "society", "house"], "Housing & Rent", 0.96),
-        (["salary", "payroll", "dividend", "freelance", "bonus", "interest", "refund"], "Income", 0.90),
-    ]
+    inflow_hints = ("salary", "payroll", "dividend", "interest credit", "int.pd", "bonus")
+    direction = "CREDIT" if any(k in t for k in inflow_hints) else "DEBIT"
 
-    for keywords, category, conf in rules:
-        if any(k in t for k in keywords):
-            return CategorizationResponse(category=category, confidence=conf, method="keyword_heuristic")
+    try:
+        from decimal import Decimal
+        from calculation_engine.core.validators import today_ist
+        from calculation_engine.intelligence import classifier, TransactionClassificationInput
 
-    return CategorizationResponse(category="Other", confidence=0.40, method="default_fallback")
+        amt_dec = Decimal(str(amount if amount and amount > 0 else 1.0))
+        res = classifier.classify(
+            TransactionClassificationInput(
+                amount=amt_dec,
+                direction=direction,
+                original_narration=title,
+                transaction_date=today_ist(),
+            )
+        )
+        return CategorizationResponse(
+            category=res.category,
+            confidence=round(float(res.confidence), 4),
+            method=res.reason,
+        )
+    except Exception:
+        return CategorizationResponse(category="Other", confidence=0.40, method="default_fallback")
 
 def get_field_val(item: Any, name: str, default: Any = "") -> Any:
     if isinstance(item, dict):
@@ -460,7 +475,7 @@ def categorize_transaction(
     auth=Depends(verify_auth_dependency),
 ):
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
-    return categorize_transaction_logic(payload.title)
+    return categorize_transaction_logic(payload.title, payload.amount)
 
 @app.post("/api/py/analytics/anomalies")
 @app.post("/analytics/anomalies")

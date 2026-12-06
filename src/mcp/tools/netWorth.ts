@@ -1,11 +1,20 @@
 /**
  * Net Worth Tool for arthaX MCP Server
- * Uses arthaX's precision calculation engine to aggregate net worth across all asset classes.
+ * Aggregates multi-asset INR valuations using live market quotes/rates and keeps
+ * USD crypto holdings strictly separated from INR net worth totals.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
 import { executeNetWorthTS } from "../../lib/engine/embeddedEngine";
+import {
+  computeBullionHoldingValuation,
+  fetchBatchStockQuotes,
+  fetchLiveBullionRates,
+  fetchLiveUsdInrRate,
+  resolveStockUnitPrice,
+} from "../../lib/backend/marketValuation";
+import { roundMoney, subMoney } from "../../utils/money";
 
 export async function handleGetNetWorth(
   db: SupabaseClient<Database>,
@@ -39,7 +48,63 @@ export async function handleGetNetWorth(
     (acc: any) => acc.is_active !== false && !acc.archived_at
   );
 
-  // Strict currency separation: USD crypto is kept separate from INR portfolio calculation
+  const rawStocks = (stocksRes.data || []) as Array<Record<string, any>>;
+  const rawBullion = (bullionRes.data || []) as Array<Record<string, any>>;
+
+  const [stockQuotesRes, bullionRatesRes, fxRateRes] = await Promise.all([
+    rawStocks.some((s) => !(Number(s.current_price) > 0))
+      ? fetchBatchStockQuotes(
+          rawStocks.map((s) => ({ symbol: String(s.symbol || ""), exchange: s.exchange }))
+        )
+      : Promise.resolve({ quotes: {} }),
+    rawBullion.some((b) => !(Number(b.current_rate_per_gram) > 0))
+      ? fetchLiveBullionRates({ allowEmergencyFallback: false })
+      : Promise.resolve({ rates: null }),
+    fetchLiveUsdInrRate(),
+  ]);
+
+  let anyPriceFallback = false;
+
+  const enrichedStocks = rawStocks.map((s) => {
+    const resolved = resolveStockUnitPrice(
+      {
+        symbol: s.symbol,
+        exchange: s.exchange,
+        current_price: s.current_price,
+        avg_buy_price: s.avg_buy_price,
+      },
+      stockQuotesRes.quotes
+    );
+    if (resolved.isFallback) anyPriceFallback = true;
+    return {
+      quantity: Number(s.quantity || 0),
+      current_price: resolved.unitPrice,
+      avg_buy_price: Number(s.avg_buy_price || 0),
+    };
+  });
+
+  const enrichedBullion = rawBullion.map((bu) => {
+    const val = computeBullionHoldingValuation(
+      {
+        metal: bu.metal,
+        purity: bu.purity,
+        purity_percentage: bu.purity_percentage,
+        weight_grams: bu.weight_grams,
+        quantity: bu.quantity ?? 1,
+        total_buy_price: bu.total_buy_price,
+        current_rate_per_gram: bu.current_rate_per_gram,
+      },
+      bullionRatesRes.rates
+    );
+    if (val.isFallback && val.currentValue > 0) anyPriceFallback = true;
+    return {
+      metal: bu.metal,
+      weight_grams: Number(bu.weight_grams || 0),
+      quantity: Number(bu.quantity ?? 1),
+      current_rate_per_gram: val.ratePerGram,
+      total_buy_price: Number(bu.total_buy_price || 0),
+    };
+  });
   const calc = executeNetWorthTS({
     accounts: activeAccounts.map((acc) => ({
       id: acc.id,
@@ -48,65 +113,66 @@ export async function handleGetNetWorth(
       classification: acc.classification,
       balance: acc.balance,
     })),
-    stocks: (stocksRes.data || []).map((s: any) => ({
-      quantity: Number(s.quantity),
-      current_price: Number(s.current_price || s.avg_buy_price || 0),
-      avg_buy_price: Number(s.avg_buy_price || 0),
-    })),
+    stocks: enrichedStocks,
     mutual_funds: (mfRes.data || []).map((mf: any) => ({
-      units: Number(mf.units),
+      units: Number(mf.units || 0),
       current_nav: Number(mf.current_nav || mf.avg_nav || 0),
       avg_nav: Number(mf.avg_nav || 0),
       invested_amount: Number(mf.invested_amount || 0),
     })),
     bonds: (bondsRes.data || []).map((b: any) => ({
-      quantity: Number(b.quantity),
+      quantity: Number(b.quantity || 0),
       current_price: Number(b.current_price || b.avg_buy_price || 0),
       avg_buy_price: Number(b.avg_buy_price || 0),
       invested_amount: Number(b.invested_amount || 0),
       face_value: Number(b.face_value || 1000),
     })),
-    bullion: (bullionRes.data || []).map((bu: any) => ({
-      metal: bu.metal,
-      weight_grams: Number(bu.weight_grams),
-      quantity: Number(bu.quantity ?? 1),
-      current_rate_per_gram: Number(bu.current_rate_per_gram || 0),
-      total_buy_price: Number(bu.total_buy_price || 0),
+    bullion: enrichedBullion,
+    crypto: (cryptoRes.data || []).map((c: any) => ({
+      total_value_usd: Number(c.total_value_usd || 0),
+      total_quantity: Number(c.total_quantity || 0),
+      current_price_usd: Number(c.current_price_usd || 0),
     })),
-    crypto: [],
-    currency,
+    usd_inr_rate: fxRateRes.rate,
+    currency: "INR",
   });
 
-  const cryptoUsd = Number(
-    (cryptoRes.data || [])
-      .reduce((sum: number, c: any) => {
-        const val = Number(c.total_value_usd || 0) || Number(c.total_quantity || 0) * Number(c.current_price_usd || 0);
-        return sum + val;
-      }, 0)
-      .toFixed(2)
-  );
+  // Enforce strict INR vs USD currency separation on INR reporting
+  const inrStocks = Number(calc.assets_breakdown.stocks);
+  const inrMf = Number(calc.assets_breakdown.mutual_funds);
+  const inrBonds = Number(calc.assets_breakdown.bonds);
+  const inrBullion = Number(calc.assets_breakdown.bullion);
+  const inrLiquid = Number(calc.total_liquid_accounts);
+  const inrLiabilities = Number(calc.total_liabilities);
+  const inrInvestmentsOnly = roundMoney(inrStocks + inrMf + inrBonds + inrBullion);
+  const inrTotalAssetsOnly = roundMoney(inrLiquid + inrInvestmentsOnly);
+  const inrNetWorthOnly = subMoney(inrTotalAssetsOnly, inrLiabilities);
+  const cryptoUsdTotal = Number(calc.assets_breakdown.crypto_usd);
 
   const isUsd = currency.toUpperCase() === "USD";
-  const rate = 84.5;
+  const rate = fxRateRes.rate;
   const toCurr = (val: number) => (isUsd ? Number((val / rate).toFixed(2)) : val);
 
   return {
-    totalNetWorth: toCurr(Number(calc.net_worth)),
-    liquidCash: toCurr(Number(calc.total_liquid_accounts)),
-    totalLiabilities: toCurr(Number(calc.total_liabilities)),
-    totalInvestments: toCurr(Number(calc.total_investments)),
-    stocksValuation: toCurr(Number(calc.assets_breakdown.stocks)),
-    mutualFundsValuation: toCurr(Number(calc.assets_breakdown.mutual_funds)),
-    bondsValuation: toCurr(Number(calc.assets_breakdown.bonds)),
-    bullionValuation: toCurr(Number(calc.assets_breakdown.bullion)),
-    cryptoUsd,
+    totalNetWorth: isUsd ? Number((toCurr(inrNetWorthOnly) + cryptoUsdTotal).toFixed(2)) : inrNetWorthOnly,
+    liquidCash: toCurr(inrLiquid),
+    totalLiabilities: toCurr(inrLiabilities),
+    totalInvestments: isUsd ? Number((toCurr(inrInvestmentsOnly) + cryptoUsdTotal).toFixed(2)) : inrInvestmentsOnly,
+    stocksValuation: toCurr(inrStocks),
+    mutualFundsValuation: toCurr(inrMf),
+    bondsValuation: toCurr(inrBonds),
+    bullionValuation: toCurr(inrBullion),
+    cryptoValuation: isUsd ? cryptoUsdTotal : 0,
+    cryptoUsd: cryptoUsdTotal,
+    cryptoValuationUsd: cryptoUsdTotal,
     usdPortfolio: {
-      cryptoUsd,
+      cryptoUsd: cryptoUsdTotal,
       assetsCount: (cryptoRes.data || []).length,
       currency: "USD",
     },
     allocationPercentages: calc.allocation_percentages,
     currency: isUsd ? "USD" : "INR",
-    exchangeRate: isUsd ? rate : 1,
+    exchangeRate: rate,
+    isPriceFallback: anyPriceFallback || fxRateRes.isFallback,
   };
 }

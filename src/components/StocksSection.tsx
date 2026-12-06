@@ -17,6 +17,10 @@ import {
   List,
   LayoutGrid,
   RefreshCw,
+  Plus,
+  Pencil,
+  Trash2,
+  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -27,8 +31,11 @@ import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { Modal } from "@/components/ui/Modal";
+import { Input } from "@/components/ui/Input";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { downloadCsvFile } from "@/utils/csvExport";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 
@@ -149,6 +156,22 @@ export default function StocksSection() {
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "day_desc" | "symbol_asc">(
     "value_desc"
   );
+
+  // Add / Edit Stock Modal State
+  const [stockModalOpen, setStockModalOpen] = useState(false);
+  const [editingStock, setEditingStock] = useState<StockHolding | null>(null);
+  const [savingStock, setSavingStock] = useState(false);
+  const [formSymbol, setFormSymbol] = useState("");
+  const [formExchange, setFormExchange] = useState<"NSE" | "BSE">("NSE");
+  const [formCompanyName, setFormCompanyName] = useState("");
+  const [formSector, setFormSector] = useState("Financial Services");
+  const [formQuantity, setFormQuantity] = useState("");
+  const [formAvgBuyPrice, setFormAvgBuyPrice] = useState("");
+  const [formTargetPrice, setFormTargetPrice] = useState("");
+  const [formStopLoss, setFormStopLoss] = useState("");
+  const [formAccountId, setFormAccountId] = useState("");
+  const [formTransactionDate, setFormTransactionDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [formNotes, setFormNotes] = useState("");
 
   // Formatters
 
@@ -290,11 +313,176 @@ export default function StocksSection() {
     }
   };
 
+  const openAddStockModal = () => {
+    setEditingStock(null);
+    setFormSymbol("");
+    setFormExchange("NSE");
+    setFormCompanyName("");
+    setFormSector("Financial Services");
+    setFormQuantity("");
+    setFormAvgBuyPrice("");
+    setFormTargetPrice("");
+    setFormStopLoss("");
+    setFormAccountId(zerodhaAccount?.id || "");
+    setFormTransactionDate(new Date().toISOString().split("T")[0]);
+    setFormNotes("");
+    setStockModalOpen(true);
+  };
+
+  const openEditStockModal = (holding: StockHolding) => {
+    setEditingStock(holding);
+    setFormSymbol(holding.symbol);
+    setFormExchange(holding.exchange);
+    setFormCompanyName(holding.company_name || holding.symbol);
+    setFormSector(holding.sector || "Other");
+    setFormQuantity(String(holding.quantity ?? 0));
+    setFormAvgBuyPrice(String(holding.avg_buy_price ?? 0));
+    setFormTargetPrice(holding.target_price ? String(holding.target_price) : "");
+    setFormStopLoss(holding.stop_loss ? String(holding.stop_loss) : "");
+    setFormAccountId(holding.account_id || "");
+    setFormTransactionDate(new Date().toISOString().split("T")[0]);
+    setFormNotes(holding.notes || "");
+    setStockModalOpen(true);
+  };
+
+  const handleSaveStock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const qty = Number(formQuantity);
+    const avgPrice = Number(formAvgBuyPrice);
+    if (!editingStock && !formSymbol.trim()) {
+      showToast("Missing Symbol", "Please enter an NSE or BSE stock ticker symbol.", "warning");
+      return;
+    }
+    if (!Number.isFinite(qty) || (editingStock ? qty < 0 : qty <= 0)) {
+      showToast("Invalid Quantity", editingStock ? "Quantity cannot be negative." : "Quantity must be greater than 0.", "warning");
+      return;
+    }
+    if (!Number.isFinite(avgPrice) || avgPrice < 0) {
+      showToast("Invalid Price", "Average buy price cannot be negative.", "warning");
+      return;
+    }
+
+    const parsedTarget = formTargetPrice.trim() ? Number(formTargetPrice) : null;
+    const parsedStop = formStopLoss.trim() ? Number(formStopLoss) : null;
+    if ((parsedTarget !== null && parsedTarget <= 0) || (parsedStop !== null && parsedStop <= 0)) {
+      showToast("Invalid Alert Level", "Target price and stop loss must be positive numbers.", "warning");
+      return;
+    }
+
+    setSavingStock(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const method = editingStock ? "PUT" : "POST";
+      const payload = editingStock
+        ? {
+            id: editingStock.id,
+            company_name: formCompanyName.trim() || editingStock.company_name,
+            sector: formSector.trim() || "Other",
+            quantity: qty,
+            avg_buy_price: avgPrice,
+            target_price: parsedTarget,
+            stop_loss: parsedStop,
+            account_id: formAccountId || null,
+            notes: formNotes.trim() || null,
+          }
+        : {
+            symbol: formSymbol.trim().toUpperCase(),
+            exchange: formExchange,
+            company_name: formCompanyName.trim() || formSymbol.trim().toUpperCase(),
+            sector: formSector.trim() || "Other",
+            quantity: qty,
+            avg_buy_price: avgPrice,
+            target_price: parsedTarget,
+            stop_loss: parsedStop,
+            account_id: formAccountId || null,
+            transaction_date: formTransactionDate || undefined,
+            notes: formNotes.trim() || null,
+          };
+
+      const res = await fetch("/api/v1/stocks/holdings", {
+        method,
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to save stock holding");
+      }
+
+      showToast(
+        editingStock ? "Stock Updated" : "Stock Added",
+        editingStock
+          ? `Updated ${editingStock.symbol} holding details.`
+          : `Added ${formSymbol.trim().toUpperCase()} (${formExchange}) to your portfolio.`,
+        "success"
+      );
+      setStockModalOpen(false);
+      await fetchData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not save stock holding";
+      showToast("Save Failed", msg, "error");
+    } finally {
+      setSavingStock(false);
+    }
+  };
+
+  const handleDeleteStock = async (holding: StockHolding) => {
+    if (!window.confirm(`Delete ${holding.symbol} (${holding.exchange}) from your portfolio?`)) return;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch(`/api/v1/stocks/holdings?id=${encodeURIComponent(holding.id)}`, {
+        method: "DELETE",
+        headers,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to delete holding");
+      }
+      showToast("Holding Removed", `Removed ${holding.symbol} (${holding.exchange}).`, "success");
+      await fetchData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Delete failed";
+      showToast("Delete Failed", msg, "error");
+    }
+  };
+
+  const handleExportStocksCsv = () => {
+    if (portfolioStats.enrichedHoldings.length === 0) return;
+    downloadCsvFile(
+      `arthax-stocks-${new Date().toISOString().split("T")[0]}.csv`,
+      ["Symbol", "Exchange", "Company", "Sector", "Quantity", "Avg Cost (INR)", "Live LTP (INR)", "Invested (INR)", "Current Value (INR)", "P&L (INR)", "P&L (%)", "Day Chg (%)", "Target Price", "Stop Loss", "Notes"],
+      portfolioStats.enrichedHoldings.map((h) => [
+        h.symbol,
+        h.exchange,
+        h.company_name,
+        h.sector,
+        h.qty,
+        h.avgPrice,
+        h.ltp,
+        h.invested.toFixed(2),
+        h.currentValue.toFixed(2),
+        h.pnl.toFixed(2),
+        h.pnlPercent.toFixed(2),
+        h.dayChangePercent.toFixed(2),
+        h.target_price ?? "",
+        h.stop_loss ?? "",
+        h.notes ?? "",
+      ])
+    );
+  };
+
   // Portfolio Calculations
   const portfolioStats = useMemo(() => {
     let totalInvested = 0;
     let totalCurrentValue = 0;
     let totalDayChange = 0;
+    let totalPrevValue = 0;
     let profitableCount = 0;
     let lossCount = 0;
 
@@ -316,10 +504,12 @@ export default function StocksSection() {
       const dayChangePerShare = quote?.change || 0;
       const dayChangePercent = quote?.changePercent || 0;
       const dayTotalChange = qty * dayChangePerShare;
+      const prevClose = quote?.previousClose && quote.previousClose > 0 ? quote.previousClose : ltp;
 
       totalInvested += invested;
       totalCurrentValue += currentValue;
       totalDayChange += dayTotalChange;
+      totalPrevValue += qty * prevClose;
 
       if (pnl >= 0) profitableCount++;
       else lossCount++;
@@ -342,7 +532,7 @@ export default function StocksSection() {
 
     const totalPnL = totalCurrentValue - totalInvested;
     const totalPnLPercent = totalInvested > 0 ? (totalPnL / totalInvested) * 100 : 0;
-    const dayChangePercent = totalInvested > 0 ? (totalDayChange / totalInvested) * 100 : 0;
+    const dayChangePercent = totalPrevValue > 0 ? (totalDayChange / totalPrevValue) * 100 : 0;
 
     return {
       totalInvested,
@@ -476,7 +666,26 @@ export default function StocksSection() {
         }
         description="Indian markets (NSE & BSE) portfolio with real-time price updates auto-synced from Zerodha Kite"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Download size={13} />}
+              disabled={holdings.length === 0}
+              onClick={handleExportStocksCsv}
+              title="Export equity holdings to CSV"
+            >
+              Export CSV
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={openAddStockModal}
+              title="Manually record a BUY lot or stock holding"
+            >
+              Add Stock
+            </Button>
             <Button
               variant="primary"
               size="sm"
@@ -758,15 +967,25 @@ export default function StocksSection() {
                   : "Your Demat stock holdings from Zerodha Kite will automatically synchronize and appear here."
               }
               action={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                  disabled={syncingZerodha}
-                  onClick={handleSyncZerodha}
-                >
-                  {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha Now"}
-                </Button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    icon={<Plus size={14} />}
+                    onClick={openAddStockModal}
+                  >
+                    Add Stock Manually
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                    disabled={syncingZerodha}
+                    onClick={handleSyncZerodha}
+                  >
+                    {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha Now"}
+                  </Button>
+                </div>
               }
             />
           ) : displayedHoldings.length === 0 ? (
@@ -799,7 +1018,7 @@ export default function StocksSection() {
                       <th className="py-3 px-4 text-right">Cur. Value</th>
                       <th className="py-3 px-4 text-right">Total P&L</th>
                       <th className="py-3 px-4 text-right">Day&apos;s Chg</th>
-                      <th className="py-3 px-4 text-center">Chart</th>
+                      <th className="py-3 px-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
@@ -904,9 +1123,9 @@ export default function StocksSection() {
                             </div>
                           </td>
 
-                          {/* Zerodha Kite Chart Link */}
+                          {/* Zerodha Kite Chart & Actions */}
                           <td className="py-3.5 px-4 text-center">
-                            <div className="flex items-center justify-center">
+                            <div className="flex items-center justify-center gap-1.5">
                               <a
                                 href={getKiteChartUrl(h.symbol, h.exchange)}
                                 target="_blank"
@@ -916,6 +1135,22 @@ export default function StocksSection() {
                               >
                                 <ExternalLink size={13} />
                               </a>
+                              <button
+                                type="button"
+                                onClick={() => openEditStockModal(h)}
+                                className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                                title="Edit holding, target, stop-loss or notes"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteStock(h)}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                title="Delete holding"
+                              >
+                                <Trash2 size={13} />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -998,16 +1233,34 @@ export default function StocksSection() {
                         </div>
                       </div>
 
-                      {/* Kite Chart Button */}
-                      <a
-                        href={getKiteChartUrl(h.symbol, h.exchange)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1.5 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 transition-colors"
-                        title="View Chart on Zerodha Kite"
-                      >
-                        <ExternalLink size={14} />
-                      </a>
+                      {/* Kite Chart & Edit/Delete */}
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href={getKiteChartUrl(h.symbol, h.exchange)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1.5 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 transition-colors"
+                          title="View Chart on Zerodha Kite"
+                        >
+                          <ExternalLink size={14} />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => openEditStockModal(h)}
+                          className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                          title="Edit Stock"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStock(h)}
+                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                          title="Delete Stock"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Middle Row: Live Price & Day Change */}
@@ -1066,7 +1319,7 @@ export default function StocksSection() {
                       </div>
                     </div>
 
-                    {/* P&L Banner & Buttons */}
+                    {/* P&L Banner & Targets */}
                     <div className="pt-2 flex items-center justify-between gap-3">
                       <div>
                         <div className="text-[10px] text-[var(--app-muted)]">Total Return</div>
@@ -1080,6 +1333,12 @@ export default function StocksSection() {
                           {h.pnlPercent.toFixed(2)}%)
                         </div>
                       </div>
+                      {(h.target_price || h.stop_loss) && (
+                        <div className="text-right text-[10px] text-[var(--app-muted)] font-mono">
+                          {h.target_price ? <div className="text-emerald-400">TGT ₹{formatNumber(h.target_price, 0)}</div> : null}
+                          {h.stop_loss ? <div className="text-rose-400">SL ₹{formatNumber(h.stop_loss, 0)}</div> : null}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1233,6 +1492,165 @@ export default function StocksSection() {
           )}
         </div>
       )}
+
+      {/* Add / Edit Stock Holding Modal */}
+      <Modal
+        isOpen={stockModalOpen}
+        onClose={() => setStockModalOpen(false)}
+        title={editingStock ? `Edit ${editingStock.symbol} (${editingStock.exchange})` : "Add Equity Stock Lot"}
+        description={
+          editingStock
+            ? "Update shares, average cost, price alerts, or research notes."
+            : "Record a BUY lot — if this stock already exists on the selected exchange, arthaX automatically computes weighted average buy price."
+        }
+        size="lg"
+      >
+        <form onSubmit={handleSaveStock} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Ticker Symbol *"
+              placeholder="e.g. RELIANCE"
+              value={formSymbol}
+              onChange={(e) => setFormSymbol(e.target.value.toUpperCase())}
+              disabled={Boolean(editingStock)}
+              required
+            />
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                Exchange
+              </label>
+              <select
+                value={formExchange}
+                onChange={(e) => setFormExchange(e.target.value as "NSE" | "BSE")}
+                disabled={Boolean(editingStock)}
+                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50 disabled:opacity-60"
+              >
+                <option value="NSE">NSE</option>
+                <option value="BSE">BSE</option>
+              </select>
+            </div>
+            <Input
+              label="Sector"
+              placeholder="e.g. IT, Banking, Energy"
+              value={formSector}
+              onChange={(e) => setFormSector(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Company Name"
+            placeholder="e.g. Reliance Industries Ltd"
+            value={formCompanyName}
+            onChange={(e) => setFormCompanyName(e.target.value)}
+          />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Quantity (Shares) *"
+              type="number"
+              step="any"
+              min={editingStock ? "0" : "0.0001"}
+              placeholder="e.g. 25"
+              value={formQuantity}
+              onChange={(e) => setFormQuantity(e.target.value)}
+              required
+            />
+            <Input
+              label="Average Buy Price (INR) *"
+              type="number"
+              step="any"
+              min="0"
+              placeholder="e.g. 2450.50"
+              value={formAvgBuyPrice}
+              onChange={(e) => setFormAvgBuyPrice(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Target Price (Optional)"
+              type="number"
+              step="any"
+              min="0.01"
+              placeholder="e.g. 3100"
+              value={formTargetPrice}
+              onChange={(e) => setFormTargetPrice(e.target.value)}
+            />
+            <Input
+              label="Stop Loss (Optional)"
+              type="number"
+              step="any"
+              min="0.01"
+              placeholder="e.g. 2150"
+              value={formStopLoss}
+              onChange={(e) => setFormStopLoss(e.target.value)}
+            />
+            {!editingStock ? (
+              <Input
+                label="Trade Date"
+                type="date"
+                value={formTransactionDate}
+                onChange={(e) => setFormTransactionDate(e.target.value)}
+              />
+            ) : (
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                  Demat Account
+                </label>
+                <select
+                  value={formAccountId}
+                  onChange={(e) => setFormAccountId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                >
+                  <option value="">Unlinked / External Demat</option>
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {!editingStock && accounts.length > 0 && (
+            <div>
+              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                Demat / Investment Account
+              </label>
+              <select
+                value={formAccountId}
+                onChange={(e) => setFormAccountId(e.target.value)}
+                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+              >
+                <option value="">Unlinked / External Demat</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <Input
+            label="Thesis / Trade Notes"
+            placeholder="Long-term compounder, Q4 thesis..."
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
+            <Button variant="outline" size="sm" type="button" onClick={() => setStockModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" type="submit" disabled={savingStock}>
+              {savingStock ? "Saving..." : editingStock ? "Save Changes" : "Add Stock Holding"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
     </main>
   );

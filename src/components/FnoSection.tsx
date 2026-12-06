@@ -12,6 +12,11 @@ import {
   Layers,
   History,
   Gauge,
+  Plus,
+  Pencil,
+  Trash2,
+  Download,
+  CheckCircle2,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -24,6 +29,8 @@ import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
+import { Modal } from "@/components/ui/Modal";
+import { downloadCsvFile } from "@/utils/csvExport";
 
 // Types
 export interface FnoPosition {
@@ -81,6 +88,7 @@ export default function FnoSection() {
 
   // Primary State
   const [positions, setPositions] = useState<FnoPosition[]>([]);
+  const [trades, setTrades] = useState<FnoTrade[]>([]);
   const [loading, setLoading] = useState(true);
   const inFlightRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
@@ -94,6 +102,29 @@ export default function FnoSection() {
   const [positionFilter, setPositionFilter] = useState<"all" | "open" | "closed">("open");
   const [searchQuery, setSearchQuery] = useState("");
   const [instrumentFilter, setInstrumentFilter] = useState<string>("all");
+
+  // Add / Edit F&O Position & Square Off Modals
+  const [isPosModalOpen, setIsPosModalOpen] = useState(false);
+  const [editingPos, setEditingPos] = useState<FnoPosition | null>(null);
+  const [savingPos, setSavingPos] = useState(false);
+  const [fnoSymbol, setFnoSymbol] = useState("NIFTY");
+  const [fnoInstrumentType, setFnoInstrumentType] = useState<"CE" | "PE" | "FUT">("CE");
+  const [fnoStrikePrice, setFnoStrikePrice] = useState("");
+  const [fnoExpiryDate, setFnoExpiryDate] = useState("");
+  const [fnoSide, setFnoSide] = useState<"BUY" | "SELL">("BUY");
+  const [fnoProduct, setFnoProduct] = useState<"NRML" | "MIS" | "CNC">("NRML");
+  const [fnoLotSize, setFnoLotSize] = useState("25");
+  const [fnoLots, setFnoLots] = useState("1");
+  const [fnoAvgPrice, setFnoAvgPrice] = useState("");
+  const [fnoTargetPrice, setFnoTargetPrice] = useState("");
+  const [fnoStopLoss, setFnoStopLoss] = useState("");
+  const [fnoStrategyName, setFnoStrategyName] = useState("Directional Hedge");
+  const [fnoNotes, setFnoNotes] = useState("");
+
+  const [squareOffTarget, setSquareOffTarget] = useState<FnoPosition | null>(null);
+  const [squareOffExitPrice, setSquareOffExitPrice] = useState("");
+  const [squareOffNotes, setSquareOffNotes] = useState("");
+  const [squaringOff, setSquaringOff] = useState(false);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
 
   // Currency & formatting helpers
@@ -119,6 +150,7 @@ export default function FnoSection() {
       }
       const json = await posRes.json();
       setPositions(json.positions || []);
+      setTrades(json.trades || []);
     } catch (err) {
       console.error("[F&O] Error loading data:", err);
       showToast("F&O Data Failed", "Could not load Futures & Options positions.", "error");
@@ -183,6 +215,200 @@ export default function FnoSection() {
     } finally {
       setSyncingZerodha(false);
     }
+  };
+
+  const openAddPosModal = () => {
+    setEditingPos(null);
+    setFnoSymbol("NIFTY");
+    setFnoInstrumentType("CE");
+    setFnoStrikePrice("24000");
+    setFnoExpiryDate(new Date(Date.now() + 7 * 86_400_000).toISOString().split("T")[0]);
+    setFnoSide("BUY");
+    setFnoProduct("NRML");
+    setFnoLotSize("25");
+    setFnoLots("1");
+    setFnoAvgPrice("");
+    setFnoTargetPrice("");
+    setFnoStopLoss("");
+    setFnoStrategyName("Naked Position");
+    setFnoNotes("");
+    setIsPosModalOpen(true);
+  };
+
+  const openEditPosModal = (p: FnoPosition) => {
+    setEditingPos(p);
+    setFnoSymbol(p.symbol);
+    setFnoInstrumentType(p.instrument_type);
+    setFnoStrikePrice(p.strike_price ? String(p.strike_price) : "");
+    setFnoExpiryDate(p.expiry_date);
+    setFnoSide(p.side);
+    setFnoProduct(p.product);
+    setFnoLotSize(String(p.lot_size));
+    setFnoLots(String(p.lots));
+    setFnoAvgPrice(String(p.avg_price));
+    setFnoTargetPrice(p.target_price ? String(p.target_price) : "");
+    setFnoStopLoss(p.stop_loss ? String(p.stop_loss) : "");
+    setFnoStrategyName(p.strategy_name || "");
+    setFnoNotes(p.notes || "");
+    setIsPosModalOpen(true);
+  };
+
+  const openSquareOffModal = (p: FnoPosition) => {
+    setSquareOffTarget(p);
+    setSquareOffExitPrice(String(p.ltp || p.avg_price || 0));
+    setSquareOffNotes("");
+  };
+
+  const handleSavePosition = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fnoSymbol.trim() || !fnoExpiryDate) {
+      showToast("Missing Contract Details", "Symbol and expiry date are required.", "warning");
+      return;
+    }
+
+    setSavingPos(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const payload = editingPos
+        ? {
+            id: editingPos.id,
+            target_price: fnoTargetPrice.trim() ? Number(fnoTargetPrice) : null,
+            stop_loss: fnoStopLoss.trim() ? Number(fnoStopLoss) : null,
+            strategy_name: fnoStrategyName.trim() || "Naked Position",
+            notes: fnoNotes.trim() || null,
+          }
+        : {
+            symbol: fnoSymbol.trim().toUpperCase(),
+            instrument_type: fnoInstrumentType,
+            strike_price: fnoInstrumentType === "FUT" ? null : fnoStrikePrice.trim() ? Number(fnoStrikePrice) : null,
+            expiry_date: fnoExpiryDate,
+            side: fnoSide,
+            product: fnoProduct,
+            lot_size: Math.max(1, parseInt(fnoLotSize, 10) || 25),
+            lots: Math.max(1, Number(fnoLots) || 1),
+            avg_price: Math.max(0, Number(fnoAvgPrice) || 0),
+            target_price: fnoTargetPrice.trim() ? Number(fnoTargetPrice) : null,
+            stop_loss: fnoStopLoss.trim() ? Number(fnoStopLoss) : null,
+            strategy_name: fnoStrategyName.trim() || "Naked Position",
+            notes: fnoNotes.trim() || null,
+          };
+
+      const res = await fetch("/api/v1/fno/positions", {
+        method: editingPos ? "PUT" : "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to save F&O position");
+      }
+
+      showToast(
+        editingPos ? "F&O Updated" : "F&O Position Added",
+        editingPos ? `Updated ${editingPos.symbol} parameters.` : `Added ${fnoSymbol.toUpperCase()} ${fnoInstrumentType} contract.`,
+        "success"
+      );
+      setIsPosModalOpen(false);
+      await fetchData();
+    } catch (err: unknown) {
+      showToast("Save Failed", err instanceof Error ? err.message : "Could not save F&O contract", "error");
+    } finally {
+      setSavingPos(false);
+    }
+  };
+
+  const handleSquareOffSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!squareOffTarget) return;
+    const exitPrice = Number(squareOffExitPrice);
+    if (!Number.isFinite(exitPrice) || exitPrice < 0) {
+      showToast("Invalid Exit Price", "Exit price must be non-negative.", "warning");
+      return;
+    }
+
+    setSquaringOff(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch("/api/v1/fno/positions", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          action: "SQUARE_OFF",
+          id: squareOffTarget.id,
+          exit_price: exitPrice,
+          notes: squareOffNotes.trim() || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to square off position");
+      }
+
+      showToast(
+        "Position Squared Off",
+        json.data?.message || `${squareOffTarget.symbol} exited cleanly.`,
+        "success"
+      );
+      setSquareOffTarget(null);
+      await fetchData();
+    } catch (err: unknown) {
+      showToast("Square-Off Failed", err instanceof Error ? err.message : "Error closing position", "error");
+    } finally {
+      setSquaringOff(false);
+    }
+  };
+
+  const handleDeletePos = async (p: FnoPosition) => {
+    if (!window.confirm(`Delete ${p.symbol} ${p.instrument_type} (${p.expiry_date})?`)) return;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch(`/api/v1/fno/positions?id=${encodeURIComponent(p.id)}`, {
+        method: "DELETE",
+        headers,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to delete position");
+      }
+      showToast("F&O Removed", `Deleted ${p.symbol} ${p.instrument_type}.`, "success");
+      await fetchData();
+    } catch (err: unknown) {
+      showToast("Delete Failed", err instanceof Error ? err.message : "Could not delete position", "error");
+    }
+  };
+
+  const handleExportFnoCsv = () => {
+    if (positions.length === 0) return;
+    downloadCsvFile(
+      `arthax-fno-${new Date().toISOString().split("T")[0]}.csv`,
+      ["Symbol", "Type", "Strike", "Expiry", "Side", "Product", "Lots", "Quantity", "Avg Price", "LTP/Exit", "Status", "Strategy", "Target", "Stop Loss", "Notes"],
+      positions.map((p) => [
+        p.symbol,
+        p.instrument_type,
+        p.strike_price ?? "",
+        p.expiry_date,
+        p.side,
+        p.product,
+        p.lots,
+        p.quantity,
+        p.avg_price,
+        p.status === "CLOSED" ? (p.exit_price ?? p.avg_price) : (p.ltp ?? p.avg_price),
+        p.status,
+        p.strategy_name,
+        p.target_price ?? "",
+        p.stop_loss ?? "",
+        p.notes || "",
+      ])
+    );
   };
 
   // Aggregated Portfolio Stats
@@ -318,7 +544,26 @@ export default function FnoSection() {
           </span>
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Download size={13} />}
+              disabled={positions.length === 0}
+              onClick={handleExportFnoCsv}
+              title="Export F&O positions to CSV"
+            >
+              Export CSV
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={openAddPosModal}
+              title="Log F&O contract manually"
+            >
+              Add Position
+            </Button>
             <Button
               variant="primary"
               size="sm"
@@ -491,15 +736,25 @@ export default function FnoSection() {
                 }
                 action={
                   positions.length === 0 ? (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                      disabled={syncingZerodha}
-                      onClick={handleSyncZerodha}
-                    >
-                      {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O Now"}
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        icon={<Plus size={14} />}
+                        onClick={openAddPosModal}
+                      >
+                        Add F&O Position
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                        disabled={syncingZerodha}
+                        onClick={handleSyncZerodha}
+                      >
+                        {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O Now"}
+                      </Button>
+                    </div>
                   ) : undefined
                 }
               />
@@ -517,7 +772,7 @@ export default function FnoSection() {
                       <th className="py-3 px-3 text-right">Avg Entry</th>
                       <th className="py-3 px-3 text-right">LTP / Exit</th>
                       <th className="py-3 px-4 text-right">P&L (MTM)</th>
-                      <th className="py-3 px-4 text-center">Chart</th>
+                      <th className="py-3 px-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
@@ -637,9 +892,20 @@ export default function FnoSection() {
                             </div>
                           </td>
 
-                          {/* Zerodha Kite Chart Link */}
+                          {/* Actions: Square Off, Edit, Kite, Delete */}
                           <td className="py-3 px-4 text-center">
-                            <div className="flex items-center justify-center">
+                            <div className="flex items-center justify-center gap-1.5">
+                              {p.status === "OPEN" && (
+                                <button
+                                  type="button"
+                                  onClick={() => openSquareOffModal(p)}
+                                  className="px-2 py-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                                  title="Square Off Position"
+                                >
+                                  <CheckCircle2 size={11} />
+                                  <span>Exit</span>
+                                </button>
+                              )}
                               <a
                                 href={getKiteChartUrl(p.symbol)}
                                 target="_blank"
@@ -649,6 +915,22 @@ export default function FnoSection() {
                               >
                                 <ExternalLink size={13} />
                               </a>
+                              <button
+                                type="button"
+                                onClick={() => openEditPosModal(p)}
+                                className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                                title="Edit strategy, target or stop loss"
+                              >
+                                <Pencil size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePos(p)}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                title="Delete contract"
+                              >
+                                <Trash2 size={12} />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -693,7 +975,274 @@ export default function FnoSection() {
               </div>
             </div>
           )}
+
+          {/* F&O Executions & Zerodha Brokerage Ledger */}
+          {trades.length > 0 && (
+            <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] overflow-hidden shadow-xs">
+              <div className="p-4 border-b border-[var(--app-border)] flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--app-fg)] flex items-center gap-2">
+                    <History size={16} className="text-sky-400" />
+                    <span>F&O Execution &amp; Statutory Charges Ledger</span>
+                  </h3>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Includes computed Zerodha brokerage cap, STT, exchange fees &amp; GST
+                  </p>
+                </div>
+                <Badge size="xs" variant="neutral">
+                  {trades.length} Executions
+                </Badge>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--app-border)] bg-[var(--app-card-elevated)]/60 text-[var(--app-muted)] text-[10px] uppercase tracking-wider font-mono">
+                      <th className="py-2.5 px-4">Date</th>
+                      <th className="py-2.5 px-3">Contract</th>
+                      <th className="py-2.5 px-3">Action</th>
+                      <th className="py-2.5 px-3 text-right">Qty</th>
+                      <th className="py-2.5 px-3 text-right">Price</th>
+                      <th className="py-2.5 px-3 text-right">Charges (Brk+STT+GST)</th>
+                      <th className="py-2.5 px-4 text-right">Net P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)] font-mono">
+                    {trades.slice(0, 20).map((t) => {
+                      const totalFees =
+                        Number(t.brokerage || 0) +
+                        Number(t.exchange_charges || 0) +
+                        Number(t.gst || 0) +
+                        Number(t.stt || 0);
+                      return (
+                        <tr key={t.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
+                          <td className="py-2.5 px-4 text-[11px] text-[var(--app-muted)] whitespace-nowrap">
+                            {new Date(t.trade_date || t.created_at).toLocaleDateString("en-IN", {
+                              day: "2-digit",
+                              month: "short",
+                            })}
+                          </td>
+                          <td className="py-2.5 px-3 font-semibold text-[var(--app-fg)]">
+                            {t.symbol} {t.strike_price || ""} {t.instrument_type}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <Badge size="xs" variant={t.action === "EXIT" ? "amber" : "sky"}>
+                              {t.side} {t.action}
+                            </Badge>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">{t.quantity}</td>
+                          <td className="py-2.5 px-3 text-right">{formatINR(Number(t.price))}</td>
+                          <td className="py-2.5 px-3 text-right text-[var(--app-muted)]">
+                            {formatINR(totalFees)}
+                          </td>
+                          <td
+                            className={`py-2.5 px-4 text-right font-bold ${
+                              Number(t.pnl) > 0
+                                ? "text-emerald-400"
+                                : Number(t.pnl) < 0
+                                ? "text-rose-400"
+                                : "text-[var(--app-muted)]"
+                            }`}
+                          >
+                            {t.action === "ENTRY" ? "-" : `${Number(t.pnl) >= 0 ? "+" : ""}${formatINR(Number(t.pnl))}`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
+
+      {/* Add / Edit F&O Position Modal */}
+      <Modal
+        isOpen={isPosModalOpen}
+        onClose={() => setIsPosModalOpen(false)}
+        title={editingPos ? `Edit ${editingPos.symbol} ${editingPos.instrument_type}` : "Add F&O Contract"}
+        description={
+          editingPos
+            ? "Update strategy tag, target price, stop loss, or notes."
+            : "Record an open Options (CE/PE) or Futures position with automatic Zerodha charge computation."
+        }
+        size="lg"
+      >
+        <form onSubmit={handleSavePosition} className="space-y-3.5">
+          {!editingPos && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label="Underlying Symbol *"
+                  placeholder="e.g. NIFTY, BANKNIFTY, RELIANCE"
+                  value={fnoSymbol}
+                  onChange={(e) => setFnoSymbol(e.target.value.toUpperCase())}
+                  required
+                />
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                    Instrument
+                  </label>
+                  <select
+                    value={fnoInstrumentType}
+                    onChange={(e) => setFnoInstrumentType(e.target.value as "CE" | "PE" | "FUT")}
+                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                  >
+                    <option value="CE">Call Option (CE)</option>
+                    <option value="PE">Put Option (PE)</option>
+                    <option value="FUT">Futures (FUT)</option>
+                  </select>
+                </div>
+                <Input
+                  label="Expiry Date *"
+                  type="date"
+                  value={fnoExpiryDate}
+                  onChange={(e) => setFnoExpiryDate(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <Input
+                  label="Strike Price"
+                  type="number"
+                  step="any"
+                  disabled={fnoInstrumentType === "FUT"}
+                  placeholder={fnoInstrumentType === "FUT" ? "N/A" : "24000"}
+                  value={fnoStrikePrice}
+                  onChange={(e) => setFnoStrikePrice(e.target.value)}
+                />
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                    Side
+                  </label>
+                  <select
+                    value={fnoSide}
+                    onChange={(e) => setFnoSide(e.target.value as "BUY" | "SELL")}
+                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                  >
+                    <option value="BUY">BUY (Long)</option>
+                    <option value="SELL">SELL (Short)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
+                    Product
+                  </label>
+                  <select
+                    value={fnoProduct}
+                    onChange={(e) => setFnoProduct(e.target.value as "NRML" | "MIS" | "CNC")}
+                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)]"
+                  >
+                    <option value="NRML">NRML (Carryforward)</option>
+                    <option value="MIS">MIS (Intraday)</option>
+                  </select>
+                </div>
+                <Input
+                  label="Avg Entry Price *"
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  value={fnoAvgPrice}
+                  onChange={(e) => setFnoAvgPrice(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Lot Size (Units / Lot)"
+                  type="number"
+                  min="1"
+                  value={fnoLotSize}
+                  onChange={(e) => setFnoLotSize(e.target.value)}
+                />
+                <Input
+                  label="Number of Lots"
+                  type="number"
+                  step="any"
+                  min="0.1"
+                  value={fnoLots}
+                  onChange={(e) => setFnoLots(e.target.value)}
+                />
+              </div>
+            </>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Strategy Label"
+              placeholder="e.g. Bull Call Spread, Hedge"
+              value={fnoStrategyName}
+              onChange={(e) => setFnoStrategyName(e.target.value)}
+            />
+            <Input
+              label="Target Price"
+              type="number"
+              step="0.05"
+              value={fnoTargetPrice}
+              onChange={(e) => setFnoTargetPrice(e.target.value)}
+            />
+            <Input
+              label="Stop Loss"
+              type="number"
+              step="0.05"
+              value={fnoStopLoss}
+              onChange={(e) => setFnoStopLoss(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Trade Thesis / Notes"
+            placeholder="IV crush setup, weekly expiry hedge..."
+            value={fnoNotes}
+            onChange={(e) => setFnoNotes(e.target.value)}
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsPosModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={savingPos}>
+              {savingPos ? "Saving..." : editingPos ? "Save Changes" : "Log F&O Contract"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Square Off F&O Position Modal */}
+      <Modal
+        isOpen={Boolean(squareOffTarget)}
+        onClose={() => setSquareOffTarget(null)}
+        title={squareOffTarget ? `Square Off ${squareOffTarget.symbol} ${squareOffTarget.instrument_type}` : "Square Off"}
+        description="Closes this contract atomically, computes exit brokerage & STT, and books net realized P&L."
+        size="md"
+      >
+        <form onSubmit={handleSquareOffSubmit} className="space-y-3">
+          <Input
+            label="Exit Price (INR) *"
+            type="number"
+            step="0.05"
+            min="0"
+            value={squareOffExitPrice}
+            onChange={(e) => setSquareOffExitPrice(e.target.value)}
+            required
+          />
+          <Input
+            label="Closing Notes"
+            placeholder="Booked target, trailed stop-loss..."
+            value={squareOffNotes}
+            onChange={(e) => setSquareOffNotes(e.target.value)}
+          />
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
+            <Button type="button" variant="outline" size="sm" onClick={() => setSquareOffTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={squaringOff}>
+              {squaringOff ? "Squaring Off..." : "Confirm Square Off"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
     </main>
   );

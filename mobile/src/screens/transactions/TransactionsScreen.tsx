@@ -87,11 +87,16 @@ export const TransactionsScreen = () => {
 
   const sectionsMap: Record<string, CanonicalTransaction[]> = {};
   filteredTransactions.forEach((tx) => {
-    let title = 'Earlier in November';
+    let title = 'Earlier';
     if (tx.transaction_date === todayStr) {
       title = 'Today';
     } else if (tx.transaction_date === yesterdayStr) {
       title = 'Yesterday';
+    } else if (tx.transaction_date && /^\d{4}-\d{2}-\d{2}/.test(tx.transaction_date)) {
+      const parsed = new Date(`${tx.transaction_date.slice(0, 10)}T00:00:00`);
+      if (!Number.isNaN(parsed.getTime())) {
+        title = parsed.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+      }
     }
     if (!sectionsMap[title]) sectionsMap[title] = [];
     sectionsMap[title].push(tx);
@@ -254,6 +259,7 @@ export const TransactionsScreen = () => {
               <View style={{ alignItems: 'flex-end' }}>
                 <CurrencyText
                   amount={item.amount}
+                  direction={item.direction}
                   colored
                   showSign
                   style={{ fontSize: 16, fontWeight: '800' }}
@@ -299,6 +305,7 @@ export const TransactionsScreen = () => {
                   </Text>
                   <CurrencyText
                     amount={selectedTx.amount}
+                    direction={selectedTx.direction}
                     colored
                     showSign
                     style={{ fontSize: 32, fontWeight: '900', marginTop: 4 }}
@@ -323,14 +330,14 @@ export const TransactionsScreen = () => {
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontSize: 13, color: colors.textSecondary }}>Reference UTR</Text>
                     <TouchableOpacity
-                      onPress={() => handleCopyReference(selectedTx.transaction_reference || 'REF-882194')}
+                      onPress={() => handleCopyReference(selectedTx.transaction_reference || selectedTx.id.slice(0, 8))}
                       hitSlop={COMPACT_HIT_SLOP}
                       accessibilityRole="button"
                       accessibilityLabel="Share or copy transaction reference"
                       style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}
                     >
                       <Text style={{ fontSize: 12, fontFamily: MONO_FONT, color: colors.primary, fontWeight: '700' }}>
-                        {selectedTx.transaction_reference || 'REF-882194'}
+                        {selectedTx.transaction_reference || selectedTx.id.slice(0, 8)}
                       </Text>
                       <Copy size={12} color={colors.primary} />
                     </TouchableOpacity>

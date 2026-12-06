@@ -17,6 +17,7 @@ import {
   handleRecordIncome,
   handleRecordTransfer,
 } from "./recordAction";
+import { handleGetCashFlowForecast } from "./forecast";
 
 export function registerMcpTools(
   server: McpServer,
@@ -263,6 +264,40 @@ export function registerMcpTools(
     async (params) => {
       try {
         const result = await handleRecordTransfer(db, userId, params);
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify(result, null, 2),
+            },
+          ],
+        };
+      } catch (err: any) {
+        return {
+          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
+          isError: true,
+        };
+      }
+    }
+  );
+
+  // 10. Cash Flow Forecast & Liquidity Runway Tool
+  server.tool(
+    "get_cash_flow_forecast",
+    "Analyze historical cash burn, net monthly savings, liquidity runway months, and upcoming active recurring schedules.",
+    {
+      monthsHistory: z
+        .number()
+        .int()
+        .min(1)
+        .max(24)
+        .optional()
+        .default(6)
+        .describe("Number of historical months to analyze (1-24, defaults to 6)"),
+    },
+    async ({ monthsHistory }) => {
+      try {
+        const result = await handleGetCashFlowForecast(db, userId, monthsHistory);
         return {
           content: [
             {

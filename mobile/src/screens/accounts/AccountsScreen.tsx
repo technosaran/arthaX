@@ -26,44 +26,59 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding, NUMERIC_KEYBOARD } from '../.
 export const AccountsScreen = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { accounts, isRefreshing, refreshData } = useFinancial();
+  const { accounts, isRefreshing, refreshData, createNewAccount } = useFinancial();
 
   const [filterType, setFilterType] = useState<'ALL' | 'SAVINGS' | 'CREDIT_CARD' | 'INVESTMENT'>('ALL');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(accounts[0]?.id || null);
   const [modalVisible, setModalVisible] = useState(false);
+  const [savingAcc, setSavingAcc] = useState(false);
 
   // New Account Form
   const [accName, setAccName] = useState('');
   const [institution, setInstitution] = useState('');
   const [balance, setBalance] = useState('');
-  const [accType, setAccType] = useState<'SAVINGS' | 'CURRENT' | 'CREDIT_CARD' | 'INVESTMENT'>('SAVINGS');
+  const [accType, setAccType] = useState<'SAVINGS' | 'CURRENT' | 'CREDIT_CARD' | 'LOAN' | 'INVESTMENT'>('SAVINGS');
 
   const filteredAccounts = accounts.filter((a) => {
     if (filterType === 'ALL') return true;
-    if (filterType === 'SAVINGS') return a.type === 'SAVINGS' || a.type === 'CURRENT';
+    if (filterType === 'SAVINGS') return a.type === 'SAVINGS' || a.type === 'CURRENT' || a.type === 'WALLET';
+    if (filterType === 'CREDIT_CARD') return a.type === 'CREDIT_CARD' || a.type === 'LOAN' || a.classification === 'liability';
     return a.type === filterType;
   });
 
   const totalBankBalance = sumMoney(
     accounts
-      .filter((a) => a.type === 'SAVINGS' || a.type === 'CURRENT')
+      .filter((a) => (a.type === 'SAVINGS' || a.type === 'CURRENT' || a.type === 'WALLET') && a.classification !== 'liability')
       .map((a) => a.current_balance)
   );
 
   const totalCreditDebt = sumMoney(
     accounts
-      .filter((a) => a.type === 'CREDIT_CARD')
+      .filter((a) => a.type === 'CREDIT_CARD' || a.type === 'LOAN' || a.classification === 'liability')
       .map((a) => Math.abs(a.current_balance))
   );
 
   const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
 
-  const handleCreateAccount = () => {
-    if (!accName.trim() || !balance.trim()) {
-      Alert.alert('Required', 'Please enter account name and balance.');
+  const handleCreateAccount = async () => {
+    const parsedBal = parseFloat(balance);
+    if (!accName.trim() || !Number.isFinite(parsedBal)) {
+      Alert.alert('Required', 'Please enter account name and numeric balance.');
       return;
     }
-    Alert.alert('Account Linked', `Successfully linked ${accName} with balance ₹${balance}`);
+    setSavingAcc(true);
+    const res = await createNewAccount({
+      name: accName.trim(),
+      institution: institution.trim() || 'Bank',
+      type: accType,
+      balance: parsedBal,
+    });
+    setSavingAcc(false);
+    if (!res.success) {
+      Alert.alert('Save Failed', res.error || 'Could not save account.');
+      return;
+    }
+    Alert.alert('Account Linked', `Saved ${accName.trim()} to your vault.`);
     setModalVisible(false);
     setAccName('');
     setInstitution('');
@@ -289,6 +304,30 @@ export const AccountsScreen = () => {
           />
 
           <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
+            Account Type
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+            {(['SAVINGS', 'CURRENT', 'CREDIT_CARD', 'LOAN', 'INVESTMENT'] as const).map((t) => (
+              <TouchableOpacity
+                key={t}
+                onPress={() => setAccType(t)}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 10,
+                  backgroundColor: accType === t ? colors.primary : colors.background,
+                  borderWidth: 1,
+                  borderColor: accType === t ? colors.primary : colors.border,
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: accType === t ? '#ffffff' : colors.textSecondary }}>
+                  {t.replace('_', ' ')}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
             Current Balance (₹)
           </Text>
           <TextInput
@@ -302,7 +341,7 @@ export const AccountsScreen = () => {
 
           <View style={{ flexDirection: 'row', gap: 12 }}>
             <Button title="Cancel" variant="secondary" onPress={() => setModalVisible(false)} style={{ flex: 1 }} />
-            <Button title="Save Account" variant="primary" onPress={handleCreateAccount} style={{ flex: 1 }} />
+            <Button title={savingAcc ? 'Saving...' : 'Save Account'} variant="primary" onPress={handleCreateAccount} style={{ flex: 1 }} />
           </View>
         </ScrollView>
       </BottomSheetModal>

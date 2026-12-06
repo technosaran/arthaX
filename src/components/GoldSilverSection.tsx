@@ -21,6 +21,8 @@ import {
   Building,
   Activity,
   Award,
+  History,
+  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -37,6 +39,7 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { downloadCsvFile } from "@/utils/csvExport";
 import {
   BullionHolding,
   BullionRates,
@@ -105,6 +108,19 @@ export default function GoldSilverSection() {
 
   // Core State
   const [holdings, setHoldings] = useState<BullionHolding[]>([]);
+  const [transactions, setTransactions] = useState<Array<{
+    id: string;
+    holding_id?: string | null;
+    metal: string;
+    type: string;
+    weight_grams: number;
+    price_per_gram: number;
+    making_charges?: number;
+    tax_gst?: number;
+    total_amount: number;
+    transaction_date: string;
+    notes?: string | null;
+  }>>([]);
   const [rates, setRates] = useState<BullionRates>(DEFAULT_RATES);
   const [loading, setLoading] = useState(true);
   const [refreshingRates, setRefreshingRates] = useState(false);
@@ -184,6 +200,7 @@ export default function GoldSilverSection() {
       if (holdingsRes.ok) {
         const json = await holdingsRes.json();
         setHoldings(json.holdings || []);
+        setTransactions(json.transactions || []);
       }
     } catch (err) {
       console.error("[Bullion] Error fetching portfolio:", err);
@@ -529,6 +546,34 @@ export default function GoldSilverSection() {
     }
   };
 
+  const handleExportBullionCsv = () => {
+    if (holdings.length === 0) return;
+    downloadCsvFile(
+      `arthax-bullion-${new Date().toISOString().split("T")[0]}.csv`,
+      ["Metal", "Name", "Item Type", "Purity", "Weight (g)", "Quantity", "Total Weight (g)", "Buy Price/g (INR)", "Making Charges", "Tax/GST", "Storage Location", "HUID/Cert ID", "Purchase Date", "Current Value (INR)", "Notes"],
+      holdings.map((h) => {
+        const metrics = calculateHoldingMetrics(h, rates);
+        return [
+          h.metal,
+          h.name,
+          h.item_type,
+          h.purity,
+          h.weight_grams,
+          h.quantity,
+          metrics.totalWeight.toFixed(3),
+          h.buy_price_per_gram,
+          h.making_charges,
+          h.tax_gst,
+          h.storage_location,
+          h.cert_id || "",
+          h.purchase_date,
+          metrics.currentValue.toFixed(2),
+          h.notes || "",
+        ];
+      })
+    );
+  };
+
   // Copy Hallmark / HUID to Clipboard
   const handleCopyCert = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -549,6 +594,16 @@ export default function GoldSilverSection() {
         icon={<Gem size={26} className="text-amber-400" />}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Download size={14} />}
+              onClick={handleExportBullionCsv}
+              disabled={holdings.length === 0}
+            >
+              Export CSV
+            </Button>
+
             <Button
               variant="outline"
               size="sm"
@@ -1129,6 +1184,78 @@ export default function GoldSilverSection() {
         )}
       </div>
 
+      {/* 6B. BULLION BUY & SELL LEDGER */}
+      {transactions.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-1">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <History size={18} className="text-amber-400" />
+                  <span>Bullion Transaction Ledger</span>
+                </CardTitle>
+                <CardDescription>
+                  Recorded physical gold &amp; silver acquisitions and liquidations
+                </CardDescription>
+              </div>
+              <Badge variant="neutral" size="xs">
+                {transactions.length} Entries
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[var(--app-border)] text-[10px] uppercase tracking-wider text-[var(--app-muted)]">
+                  <tr>
+                    <th className="py-2.5 pr-3">Date</th>
+                    <th className="py-2.5 px-3">Type</th>
+                    <th className="py-2.5 px-3">Metal</th>
+                    <th className="py-2.5 px-3 text-right">Weight (g)</th>
+                    <th className="py-2.5 px-3 text-right">Rate / g</th>
+                    <th className="py-2.5 px-3 text-right">Making + GST</th>
+                    <th className="py-2.5 px-3 text-right">Total (INR)</th>
+                    <th className="py-2.5 pl-3">Notes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--app-border-subtle)]">
+                  {transactions.map((tx) => (
+                    <tr key={tx.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
+                      <td className="py-2.5 pr-3 font-mono text-[11px] text-[var(--app-muted)] whitespace-nowrap">
+                        {tx.transaction_date}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <Badge variant={tx.type === "SELL" ? "rose" : "emerald"} size="xs">
+                          {tx.type}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-[var(--app-fg)]">
+                        {tx.metal}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {Number(tx.weight_grams || 0).toFixed(3)} g
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono">
+                        {formatCurrencyINR(Number(tx.price_per_gram || 0))}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[var(--app-muted)]">
+                        {formatCurrencyINR(Number(tx.making_charges || 0) + Number(tx.tax_gst || 0))}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[var(--app-fg)]">
+                        {formatCurrencyINR(Number(tx.total_amount || 0))}
+                      </td>
+                      <td className="py-2.5 pl-3 text-[var(--app-muted)] max-w-[200px] truncate">
+                        {tx.notes || "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* 7. MODAL: ADD PHYSICAL ASSET */}
       <Modal
         isOpen={isAddModalOpen}
@@ -1243,6 +1370,52 @@ export default function GoldSilverSection() {
             />
           </div>
 
+          {/* Row 5: Making Charges, GST, Storage & HUID */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Making Charges (₹)"
+              type="number"
+              step="0.01"
+              min="0"
+              value={formMakingCharges}
+              onChange={(e) => setFormMakingCharges(e.target.value)}
+            />
+            <Input
+              label="Tax / GST (₹)"
+              type="number"
+              step="0.01"
+              min="0"
+              value={formTaxGst}
+              onChange={(e) => setFormTaxGst(e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Select
+              label="Storage Location"
+              value={formStorageLocation}
+              onChange={(e) => setFormStorageLocation(e.target.value)}
+              options={[
+                { value: "Home Safe", label: "Home Safe" },
+                { value: "Bank Locker", label: "Bank Locker" },
+                { value: "Digital Vault", label: "Digital Vault" },
+              ]}
+            />
+            <Input
+              label="Hallmark / HUID Cert ID"
+              placeholder="e.g. BIS HUID 6-char"
+              value={formCertId}
+              onChange={(e) => setFormCertId(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Notes"
+            placeholder="Dealer invoice #, purity hallmark details..."
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+          />
+
           {/* Total Cost Calculation Summary */}
           {formWeightGrams && formBuyPricePerGram && (
             <div className="p-2.5 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)] flex items-center justify-between text-xs">
@@ -1251,7 +1424,9 @@ export default function GoldSilverSection() {
                 {formatCurrencyINR(
                   (parseFloat(formWeightGrams) || 0) *
                     (parseFloat(formQuantity) || 1) *
-                    (parseFloat(formBuyPricePerGram) || 0)
+                    (parseFloat(formBuyPricePerGram) || 0) +
+                    (parseFloat(formMakingCharges) || 0) +
+                    (parseFloat(formTaxGst) || 0)
                 )}
               </span>
             </div>
@@ -1342,6 +1517,13 @@ export default function GoldSilverSection() {
             )}
           </div>
 
+          <Input
+            label="Sale Notes"
+            placeholder="Dealer name, invoice reference..."
+            value={sellNotes}
+            onChange={(e) => setSellNotes(e.target.value)}
+          />
+
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
             <Button variant="outline" size="sm" type="button" onClick={() => setIsSellModalOpen(false)}>
               Cancel
@@ -1400,6 +1582,76 @@ export default function GoldSilverSection() {
               required
             />
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Quantity *"
+              type="number"
+              min="1"
+              step="1"
+              value={formQuantity}
+              onChange={(e) => setFormQuantity(e.target.value)}
+              required
+            />
+            <Input
+              label="Buy Rate (₹/g) *"
+              type="number"
+              step="0.01"
+              min="0"
+              value={formBuyPricePerGram}
+              onChange={(e) => setFormBuyPricePerGram(e.target.value)}
+              required
+            />
+            <Input
+              label="Purchase Date"
+              type="date"
+              value={formPurchaseDate}
+              onChange={(e) => setFormPurchaseDate(e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Making Charges (₹)"
+              type="number"
+              step="0.01"
+              min="0"
+              value={formMakingCharges}
+              onChange={(e) => setFormMakingCharges(e.target.value)}
+            />
+            <Input
+              label="Tax / GST (₹)"
+              type="number"
+              step="0.01"
+              min="0"
+              value={formTaxGst}
+              onChange={(e) => setFormTaxGst(e.target.value)}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Select
+              label="Storage Location"
+              value={formStorageLocation}
+              onChange={(e) => setFormStorageLocation(e.target.value)}
+              options={[
+                { value: "Home Safe", label: "Home Safe" },
+                { value: "Bank Locker", label: "Bank Locker" },
+                { value: "Digital Vault", label: "Digital Vault" },
+              ]}
+            />
+            <Input
+              label="Hallmark / HUID Cert ID"
+              value={formCertId}
+              onChange={(e) => setFormCertId(e.target.value)}
+            />
+          </div>
+
+          <Input
+            label="Notes"
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+          />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
             <Button variant="outline" size="sm" type="button" onClick={() => setIsEditModalOpen(false)}>

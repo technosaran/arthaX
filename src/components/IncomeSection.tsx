@@ -16,6 +16,9 @@ import {
   ChevronRight,
   Search,
   AlertCircle,
+  CalendarClock,
+  Download,
+  FileSpreadsheet,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -25,6 +28,9 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import RecurringRulesModal from "@/components/RecurringRulesModal";
+import { downloadCsvFile } from "@/utils/csvExport";
+import { exportIncomePDF } from "@/utils/pdfExport";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -53,6 +59,7 @@ interface IncomeItem {
   account_id?: string | null;
   received_date: string;
   notes?: string | null;
+  tags?: string[];
   created_at?: string;
 }
 
@@ -137,6 +144,8 @@ export default function IncomeSection() {
   const [accountId, setAccountId] = useState<string>("");
   const [creditToAccount, setCreditToAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
+  const [tagsInput, setTagsInput] = useState("");
+  const [isRecurringOpen, setIsRecurringOpen] = useState(false);
 
   // Earliest data month
   const earliestMonthYear = useMemo(() => {
@@ -334,6 +343,7 @@ export default function IncomeSection() {
           account_id: item.account_id,
           received_date: item.received_date,
           notes: item.notes,
+          tags: Array.isArray(item.tags) ? item.tags : [],
           created_at: item.created_at,
         }));
 
@@ -417,6 +427,7 @@ export default function IncomeSection() {
     setAccountId("");
     setCreditToAccount(true);
     setNotes("");
+    setTagsInput("");
     setIsModalOpen(true);
   };
 
@@ -430,8 +441,19 @@ export default function IncomeSection() {
     setAccountId(item.account_id || "");
     setCreditToAccount(false);
     setNotes(item.notes || "");
+    setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
     setIsModalOpen(true);
   };
+
+  const parseTagsInput = (raw: string): string[] =>
+    Array.from(
+      new Set(
+        raw
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
 
   const handleSubmitIncome = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -445,104 +467,39 @@ export default function IncomeSection() {
     setSubmitting(true);
     setErrorMsg(null);
     const supabase = createClient();
+    const parsedTags = parseTagsInput(tagsInput);
 
     try {
       if (editingIncome) {
-        const oldAccountId = editingIncome.account_id || null;
-        const oldAmount = Number(editingIncome.amount) || 0;
-        const newAccountId = accountId || null;
+        const res = await fetch("/api/v1/transactions", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `inc-upd-${editingIncome.id}-${Date.now()}`,
+          },
+          body: JSON.stringify({
+            id: editingIncome.id,
+            type: "income",
+            title: title.trim(),
+            amount: parsedAmount,
+            category,
+            frequency,
+            account_id: accountId || null,
+            date: receivedDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+          }),
+        });
+        const json = await res.json().catch(() => ({}));
 
-        // Reconcile account balances to prevent desynchronization
-        if (oldAccountId === newAccountId) {
-          if (newAccountId) {
-            const diff = parsedAmount - oldAmount;
-            if (diff !== 0) {
-              const { data: accData } = await supabase
-                .from("accounts")
-                .select("id, balance, classification")
-                .eq("id", newAccountId)
-                .eq("user_id", user.id)
-                .single();
-
-              if (accData) {
-                const currentBal = Number(accData.balance) || 0;
-                const isLiability = accData.classification === "liability";
-                const newBal = isLiability
-                  ? Math.round((currentBal - diff) * 100) / 100
-                  : Math.round((currentBal + diff) * 100) / 100;
-
-                await supabase
-                  .from("accounts")
-                  .update({ balance: newBal })
-                  .eq("id", newAccountId)
-                  .eq("user_id", user.id);
-              }
-            }
-          }
+        if (!res.ok || !json.success) {
+          showToast(
+            "Income Update Failed",
+            json?.error?.message || "Failed to update record.",
+            "error"
+          );
         } else {
-          // Account changed: revert old account balance
-          if (oldAccountId) {
-            const { data: oldAccData } = await supabase
-              .from("accounts")
-              .select("id, balance, classification")
-              .eq("id", oldAccountId)
-              .eq("user_id", user.id)
-              .single();
-
-            if (oldAccData) {
-              const currentBal = Number(oldAccData.balance) || 0;
-              const isLiability = oldAccData.classification === "liability";
-              const revertedBal = isLiability
-                ? Math.round((currentBal + oldAmount) * 100) / 100
-                : Math.round((currentBal - oldAmount) * 100) / 100;
-
-              await supabase
-                .from("accounts")
-                .update({ balance: revertedBal })
-                .eq("id", oldAccountId)
-                .eq("user_id", user.id);
-            }
-          }
-
-          // Apply to new account
-          if (newAccountId) {
-            const { data: newAccData } = await supabase
-              .from("accounts")
-              .select("id, balance, classification")
-              .eq("id", newAccountId)
-              .eq("user_id", user.id)
-              .single();
-
-            if (newAccData) {
-              const currentBal = Number(newAccData.balance) || 0;
-              const isLiability = newAccData.classification === "liability";
-              const appliedBal = isLiability
-                ? Math.round((currentBal - parsedAmount) * 100) / 100
-                : Math.round((currentBal + parsedAmount) * 100) / 100;
-
-              await supabase
-                .from("accounts")
-                .update({ balance: appliedBal })
-                .eq("id", newAccountId)
-                .eq("user_id", user.id);
-            }
-          }
-        }
-
-        const { error } = await supabase.from("income").update({
-          title: title.trim(),
-          amount: parsedAmount,
-          category,
-          frequency,
-          account_id: newAccountId,
-          received_date: receivedDate,
-          notes: notes.trim() || null,
-        }).eq("id", editingIncome.id).eq("user_id", user.id);
-
-        if (error) {
-          showToast("Income Update Failed", error.message || "Failed to update record.", "error");
-        } else {
-          showToast("Income Updated", `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`, "success");
+          showToast("Income Updated", `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`, "success");
           setIsModalOpen(false);
           await invalidateAllFinancialCache(user.id);
           await fetchIncome(true);
@@ -559,7 +516,7 @@ export default function IncomeSection() {
           p_account_id: targetAccountId,
           p_received_date: receivedDate,
           p_notes: notes.trim() || null,
-          p_tags: [],
+          p_tags: parsedTags,
         });
 
         if (error) {
@@ -691,6 +648,23 @@ export default function IncomeSection() {
     return months;
   }, [incomes]);
 
+  const handleExportIncomeCsv = () => {
+    downloadCsvFile(
+      `arthax_income_${isAllTime ? "all" : selectedMonthYear}.csv`,
+      ["Date", "Title", "Category", "Frequency", "Amount (INR)", "Account", "Notes", "Tags"],
+      displayedIncomes.map((i) => [
+        i.received_date,
+        i.title,
+        i.category,
+        i.frequency,
+        i.amount,
+        accounts.find((a) => a.id === i.account_id)?.name || "Cash / Unlinked",
+        i.notes || "",
+        (i.tags || []).join("; "),
+      ])
+    );
+  };
+
   return (
     <main
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
@@ -752,6 +726,35 @@ export default function IncomeSection() {
               onClick={() => setIsAllTime(!isAllTime)}
             >
               All Time
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<CalendarClock size={13} />}
+              onClick={() => setIsRecurringOpen(true)}
+            >
+              Recurring
+            </Button>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Download size={13} />}
+              onClick={handleExportIncomeCsv}
+              title="Export filtered income as CSV"
+            >
+              CSV
+            </Button>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<FileSpreadsheet size={13} />}
+              onClick={() => void exportIncomePDF(displayedIncomes, accounts)}
+              title="Export filtered income as PDF"
+            >
+              PDF
             </Button>
 
             <Button
@@ -995,6 +998,18 @@ export default function IncomeSection() {
                         <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
                           {item.notes || `${item.category} Inflow`}
                         </p>
+                        {item.tags && item.tags.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {item.tags.slice(0, 3).map((t) => (
+                              <span
+                                key={t}
+                                className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
+                              >
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1255,6 +1270,21 @@ export default function IncomeSection() {
             </label>
           )}
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Notes"
+              placeholder="Optional reference or payout ID"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+            <Input
+              label="Tags (comma-separated)"
+              placeholder="e.g. bonus, freelance, dividend"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+            />
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
               type="button"
@@ -1275,6 +1305,13 @@ export default function IncomeSection() {
           </div>
         </form>
       </Modal>
+
+      <RecurringRulesModal
+        isOpen={isRecurringOpen}
+        onClose={() => setIsRecurringOpen(false)}
+        accounts={accounts}
+        defaultType="income"
+      />
     </main>
   );
 }

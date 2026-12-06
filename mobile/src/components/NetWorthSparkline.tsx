@@ -5,23 +5,37 @@ import * as Haptics from 'expo-haptics';
 import { useTheme } from '../context/ThemeContext';
 import { COMPACT_HIT_SLOP } from '../theme/platform';
 
+import { NetWorthSnapshotPoint } from '../types';
+
 interface NetWorthSparklineProps {
   currentValue: number;
+  history?: NetWorthSnapshotPoint[];
 }
 
-const timelineData: Record<string, number[]> = {
-  '1M': [4100000, 4150000, 4220000, 4310000, 4380000, 4530000],
-  '3M': [3850000, 3950000, 4080000, 4210000, 4350000, 4530000],
-  '6M': [3400000, 3600000, 3850000, 4100000, 4320000, 4530000],
-  '1Y': [2900000, 3200000, 3550000, 3900000, 4250000, 4530000],
-};
-
-export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentValue }) => {
+export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentValue, history = [] }) => {
   const { colors } = useTheme();
   const { width: windowWidth } = useWindowDimensions();
   const [selectedRange, setSelectedRange] = useState<'1M' | '3M' | '6M' | '1Y'>('3M');
 
-  const data = timelineData[selectedRange];
+  const daysCutoff =
+    selectedRange === '1M' ? 30 : selectedRange === '3M' ? 90 : selectedRange === '6M' ? 180 : 365;
+  const cutoffMs = Date.now() - daysCutoff * 86_400_000;
+
+  const filteredValues = history
+    .filter((pt) => {
+      const ms = Date.parse(pt.snapshot_date);
+      return Number.isFinite(ms) ? ms >= cutoffMs : true;
+    })
+    .sort((a, b) => a.snapshot_date.localeCompare(b.snapshot_date))
+    .map((pt) => pt.net_worth);
+
+  const data =
+    filteredValues.length >= 2
+      ? filteredValues
+      : filteredValues.length === 1
+      ? [filteredValues[0], currentValue]
+      : [currentValue, currentValue];
+
   const min = Math.min(...data);
   const max = Math.max(...data);
 

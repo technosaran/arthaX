@@ -12,6 +12,8 @@ import {
   FnoPosition,
   SavingsGoal,
   FinancialInsight,
+  NetWorthSnapshotPoint,
+  BudgetCategoryItem,
 } from '../types';
 
 export const fallbackNetWorth: NetWorthSummary = {
@@ -551,10 +553,23 @@ export const fallbackInsights: FinancialInsight[] = [
   },
 ];
 
-export async function fetchNetWorth(): Promise<NetWorthSummary> {
+export async function fetchNetWorth(isDemoUser = false): Promise<NetWorthSummary> {
+  if (isDemoUser) return fallbackNetWorth;
+  const emptySummary: NetWorthSummary = {
+    totalAssets: 0,
+    totalLiabilities: 0,
+    netWorth: 0,
+    liquidCash: 0,
+    investmentsTotal: 0,
+    creditOutstanding: 0,
+    currency: 'INR',
+    monthlySavingsRate: 0,
+    monthlyBurnRate: 0,
+    projectedRunwayDays: 0,
+  };
   try {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return fallbackNetWorth;
+    if (!user) return emptySummary;
 
     const { data: accounts, error } = await supabase
       .from('accounts')
@@ -562,7 +577,7 @@ export async function fetchNetWorth(): Promise<NetWorthSummary> {
       .eq('user_id', user.id);
 
     if (error || !accounts || accounts.length === 0) {
-      return fallbackNetWorth;
+      return emptySummary;
     }
 
     let assets = 0;
@@ -594,19 +609,20 @@ export async function fetchNetWorth(): Promise<NetWorthSummary> {
       investmentsTotal: investments,
       creditOutstanding: liabilities,
       currency: 'INR',
-      monthlySavingsRate: 42.5,
-      monthlyBurnRate: 95000,
-      projectedRunwayDays: 270,
+      monthlySavingsRate: 0,
+      monthlyBurnRate: 0,
+      projectedRunwayDays: 0,
     };
   } catch {
-    return fallbackNetWorth;
+    return emptySummary;
   }
 }
 
-export async function fetchAccounts(): Promise<Account[]> {
+export async function fetchAccounts(isDemoUser = false): Promise<Account[]> {
+  if (isDemoUser) return fallbackAccounts;
   try {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return fallbackAccounts;
+    if (!user) return [];
 
     const { data, error } = await supabase
       .from('accounts')
@@ -614,32 +630,148 @@ export async function fetchAccounts(): Promise<Account[]> {
       .eq('user_id', user.id)
       .order('name');
 
-    if (error || !data || data.length === 0) return fallbackAccounts;
+    if (error || !data) return [];
     return data.map((acc: Record<string, unknown>) => ({
       ...acc,
       current_balance: Number(acc.balance ?? acc.current_balance) || 0,
     })) as Account[];
   } catch {
-    return fallbackAccounts;
+    return [];
   }
 }
 
-export async function fetchTransactions(): Promise<CanonicalTransaction[]> {
+export async function createAccountInSupabase(params: {
+  name: string;
+  institution: string;
+  type: Account['type'];
+  balance: number;
+}): Promise<{ success: boolean; account?: Account; error?: string }> {
   try {
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return fallbackTransactions;
+    if (!user) return { success: false, error: 'Authentication required' };
 
+    const isLiability = params.type === 'CREDIT_CARD' || params.type === 'LOAN';
     const { data, error } = await supabase
-      .from('canonical_transactions')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('transaction_date', { ascending: false })
-      .limit(50);
+      .from('accounts')
+      .insert({
+        user_id: user.id,
+        name: params.name.trim(),
+        institution: params.institution.trim() || 'Bank',
+        type: params.type,
+        classification: isLiability ? 'liability' : 'asset',
+        balance: params.balance,
+        currency: 'INR',
+        is_active: true,
+      })
+      .select()
+      .single();
 
-    if (error || !data || data.length === 0) return fallbackTransactions;
-    return data as CanonicalTransaction[];
+    if (error || !data) return { success: false, error: error?.message || 'Failed to save account' };
+    return {
+      success: true,
+      account: {
+        ...(data as Record<string, unknown>),
+        current_balance: Number((data as Record<string, unknown>).balance ?? 0),
+      } as Account,
+    };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to create account' };
+  }
+}
+
+export async function fetchTransactions(isDemoUser = false, accountNameMap: Record<string, string> = {}): Promise<CanonicalTransaction[]> {
+  if (isDemoUser) return fallbackTransactions;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+
+    const [canonicalRes, expensesRes, incomeRes] = await Promise.all([
+      supabase
+        .from('canonical_transactions')
+        .select('*')
+        .eq('user_id', user.id)
+        .order('transaction_date', { ascending: false })
+        .limit(60),
+      supabase
+        .from('expenses')
+        .select('id, user_id, account_id, title, amount, category, expense_date, notes, tags')
+        .eq('user_id', user.id)
+        .order('expense_date', { ascending: false })
+        .limit(40),
+      supabase
+        .from('income')
+        .select('id, user_id, account_id, title, amount, category, received_date, notes, tags')
+        .eq('user_id', user.id)
+        .order('received_date', { ascending: false })
+        .limit(30),
+    ]);
+
+    const combined: CanonicalTransaction[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const row of (canonicalRes.data || []) as Array<Record<string, unknown>>) {
+      const tx: CanonicalTransaction = {
+        ...(row as unknown as CanonicalTransaction),
+        account_name: String(row.account_name || accountNameMap[String(row.account_id || '')] || 'Account'),
+        amount: Math.abs(Number(row.amount) || 0),
+      };
+      combined.push(tx);
+      seenKeys.add(`${tx.transaction_date}|${tx.direction}|${tx.amount}|${(tx.clean_merchant || tx.normalized_narration || '').toLowerCase().slice(0, 20)}`);
+    }
+
+    for (const e of (expensesRes.data || []) as Array<Record<string, unknown>>) {
+      const amt = Math.abs(Number(e.amount) || 0);
+      const dateStr = String(e.expense_date || '');
+      const titleStr = String(e.title || 'Expense');
+      const key = `${dateStr}|DEBIT|${amt}|${titleStr.toLowerCase().slice(0, 20)}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      combined.push({
+        id: String(e.id),
+        user_id: String(e.user_id || user.id),
+        account_id: String(e.account_id || ''),
+        account_name: accountNameMap[String(e.account_id || '')] || 'Account',
+        transaction_date: dateStr,
+        amount: amt,
+        currency: 'INR',
+        direction: 'DEBIT',
+        original_narration: titleStr,
+        normalized_narration: titleStr,
+        clean_merchant: titleStr,
+        category: String(e.category || 'Expense'),
+        notes: e.notes ? String(e.notes) : undefined,
+        tags: Array.isArray(e.tags) ? (e.tags as string[]) : undefined,
+      });
+    }
+
+    for (const inc of (incomeRes.data || []) as Array<Record<string, unknown>>) {
+      const amt = Math.abs(Number(inc.amount) || 0);
+      const dateStr = String(inc.received_date || '');
+      const titleStr = String(inc.title || 'Income');
+      const key = `${dateStr}|CREDIT|${amt}|${titleStr.toLowerCase().slice(0, 20)}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      combined.push({
+        id: String(inc.id),
+        user_id: String(inc.user_id || user.id),
+        account_id: String(inc.account_id || ''),
+        account_name: accountNameMap[String(inc.account_id || '')] || 'Account',
+        transaction_date: dateStr,
+        amount: amt,
+        currency: 'INR',
+        direction: 'CREDIT',
+        original_narration: titleStr,
+        normalized_narration: titleStr,
+        clean_merchant: titleStr,
+        category: String(inc.category || 'Income'),
+        notes: inc.notes ? String(inc.notes) : undefined,
+        tags: Array.isArray(inc.tags) ? (inc.tags as string[]) : undefined,
+      });
+    }
+
+    return combined.sort((a, b) => b.transaction_date.localeCompare(a.transaction_date));
   } catch {
-    return fallbackTransactions;
+    return [];
   }
 }
 
@@ -650,18 +782,500 @@ export async function addTransaction(tx: Omit<CanonicalTransaction, 'id' | 'user
       return { success: false, error: 'Authentication required to record transaction.' };
     }
 
-    const { error } = await supabase.from('canonical_transactions').insert([
-      {
-        ...tx,
-        user_id: user.id,
-      },
-    ]);
-
-    if (error) {
-      return { success: false, error: error.message };
+    if (tx.direction === 'DEBIT') {
+      const { error } = await supabase.rpc('fn_record_expense_atomic', {
+        p_user_id: user.id,
+        p_title: tx.clean_merchant || tx.normalized_narration || 'Expense',
+        p_amount: Math.abs(Number(tx.amount) || 0),
+        p_category: tx.category || 'General',
+        p_account_id: tx.account_id,
+        p_expense_date: tx.transaction_date,
+        p_notes: tx.notes || null,
+        p_tags: tx.tags || null,
+      });
+      if (error) return { success: false, error: error.message };
+      return { success: true };
     }
+
+    const { error } = await supabase.rpc('fn_record_income_atomic', {
+      p_user_id: user.id,
+      p_title: tx.clean_merchant || tx.normalized_narration || 'Income',
+      p_amount: Math.abs(Number(tx.amount) || 0),
+      p_category: tx.category || 'Salary',
+      p_frequency: 'one_time',
+      p_account_id: tx.account_id,
+      p_received_date: tx.transaction_date,
+      p_notes: tx.notes || null,
+      p_tags: tx.tags || null,
+    });
+    if (error) return { success: false, error: error.message };
     return { success: true };
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err.message : 'Failed to record transaction' };
+  }
+}
+
+export async function executeInternalTransfer(params: {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  notes?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { success: false, error: 'Authentication required.' };
+    const { error } = await supabase.rpc('fn_record_transfer_atomic', {
+      p_user_id: user.id,
+      p_from_account_id: params.fromAccountId,
+      p_to_account_id: params.toAccountId,
+      p_amount: Math.abs(Number(params.amount) || 0),
+      p_transfer_date: new Date().toISOString().split('T')[0],
+      p_notes: params.notes || null,
+    });
+    if (error) return { success: false, error: error.message };
+    return { success: true };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to record transfer' };
+  }
+}
+
+export async function fetchStocks(isDemoUser = false): Promise<StockHolding[]> {
+  if (isDemoUser) return fallbackStocks;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('stock_holdings')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('symbol');
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((s) => {
+      const qty = Number(s.quantity) || 0;
+      const avg = Number(s.avg_buy_price) || 0;
+      const curPrice = Number(s.current_price || avg);
+      const invested = qty * avg;
+      const curVal = qty * curPrice;
+      const pnl = curVal - invested;
+      return {
+        id: String(s.id),
+        symbol: String(s.symbol),
+        name: String(s.company_name || s.symbol),
+        quantity: qty,
+        avgPrice: avg,
+        ltp: curPrice,
+        currentValue: curVal,
+        totalPnl: pnl,
+        pnlPercentage: invested > 0 ? Number(((pnl / invested) * 100).toFixed(2)) : 0,
+        dayChangePercentage: 0,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchMutualFunds(isDemoUser = false): Promise<MutualFundHolding[]> {
+  if (isDemoUser) return fallbackMutualFunds;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('mutual_fund_holdings')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('scheme_name');
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((m) => {
+      const units = Number(m.units) || 0;
+      const avgNav = Number(m.avg_nav) || 0;
+      const curNav = Number(m.current_nav || avgNav);
+      const invested = Number(m.invested_amount) > 0 ? Number(m.invested_amount) : units * avgNav;
+      const curVal = units * curNav;
+      const pnl = curVal - invested;
+      return {
+        id: String(m.id),
+        fundName: String(m.scheme_name || 'Mutual Fund'),
+        amfiCode: String(m.scheme_code || ''),
+        investedValue: invested,
+        currentValue: curVal,
+        pnl,
+        xirr: invested > 0 ? Number(((pnl / invested) * 100).toFixed(1)) : 0,
+        nav: curNav,
+        folioNumber: String(m.folio_number || 'COIN'),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchBullionPortfolio(isDemoUser = false): Promise<{
+  rates: BullionRate[];
+  totalInvested: number;
+  totalCurrentValue: number;
+}> {
+  if (isDemoUser) {
+    return {
+      rates: fallbackBullion,
+      totalInvested: 300000,
+      totalCurrentValue: 440000,
+    };
+  }
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { rates: [], totalInvested: 0, totalCurrentValue: 0 };
+    const { data, error } = await supabase
+      .from('bullion_holdings')
+      .select('*')
+      .eq('user_id', user.id);
+    if (error || !data || data.length === 0) {
+      return { rates: [], totalInvested: 0, totalCurrentValue: 0 };
+    }
+    let totalInvested = 0;
+    let totalCurrentValue = 0;
+    let goldGrams = 0;
+    let silverGrams = 0;
+    let goldInvested = 0;
+    let silverInvested = 0;
+
+    for (const row of data as Array<Record<string, unknown>>) {
+      const weight = (Number(row.weight_grams) || 0) * (Number(row.quantity) || 1);
+      const buyPerGram = Number(row.buy_price_per_gram) || 0;
+      const rowTotalBuy = Number(row.total_buy_price) > 0
+        ? Number(row.total_buy_price)
+        : weight * buyPerGram + (Number(row.making_charges) || 0) + (Number(row.tax_gst) || 0);
+      totalInvested += rowTotalBuy;
+      totalCurrentValue += rowTotalBuy;
+      if (String(row.metal).toUpperCase() === 'SILVER') {
+        silverGrams += weight;
+        silverInvested += rowTotalBuy;
+      } else {
+        goldGrams += weight;
+        goldInvested += rowTotalBuy;
+      }
+    }
+
+    const rates: BullionRate[] = [];
+    if (goldGrams > 0) {
+      rates.push({
+        asset: 'GOLD_24K',
+        name: `Gold Holdings (${goldGrams.toFixed(1)}g)`,
+        pricePerUnit: Math.round(goldInvested / goldGrams),
+        unit: '1 gm cost basis',
+        dayChange: 0,
+        dayChangePercentage: 0,
+        investedValue: goldInvested,
+        currentValue: goldInvested,
+        totalWeightGrams: goldGrams,
+      });
+    }
+    if (silverGrams > 0) {
+      rates.push({
+        asset: 'SILVER',
+        name: `Silver Holdings (${silverGrams.toFixed(1)}g)`,
+        pricePerUnit: Math.round((silverInvested / silverGrams) * 1000),
+        unit: '1 kg cost basis',
+        dayChange: 0,
+        dayChangePercentage: 0,
+        investedValue: silverInvested,
+        currentValue: silverInvested,
+        totalWeightGrams: silverGrams,
+      });
+    }
+    return { rates, totalInvested, totalCurrentValue };
+  } catch {
+    return { rates: [], totalInvested: 0, totalCurrentValue: 0 };
+  }
+}
+
+export async function fetchCryptoHoldings(isDemoUser = false): Promise<CryptoHolding[]> {
+  if (isDemoUser) return fallbackCrypto.map((c) => ({ ...c, currency: 'INR' }));
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('crypto_holdings')
+      .select('*')
+      .eq('user_id', user.id);
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>)
+      .filter((c) => (Number(c.total_quantity) || 0) > 0)
+      .map((c) => ({
+        id: String(c.id),
+        symbol: String(c.asset),
+        name: String(c.name || c.asset),
+        holdings: Number(c.total_quantity) || 0,
+        currentPrice: Number(c.current_price_usd) || 0,
+        currentValue: Number(c.total_value_usd) || 0,
+        avgBuyPrice: Number(c.current_price_usd) || 0,
+        totalPnl: 0,
+        pnlPercentage: Number(c.change_24h) || 0,
+        dayChangePercentage: Number(c.change_24h) || 0,
+        currency: 'USD' as const,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchBonds(isDemoUser = false): Promise<BondHolding[]> {
+  if (isDemoUser) return fallbackBonds;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('bond_holdings')
+      .select('*')
+      .eq('user_id', user.id);
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((b) => {
+      const qty = Number(b.quantity) || 0;
+      const avg = Number(b.avg_buy_price) || Number(b.face_value) || 0;
+      const cur = Number(b.current_price) > 0 ? Number(b.current_price) : avg;
+      const bondTypeRaw = String(b.bond_type || 'CORPORATE').toUpperCase();
+      const mappedType: BondHolding['bondType'] =
+        bondTypeRaw === 'GOVERNMENT' || bondTypeRaw === 'STATE_DEVELOPMENT'
+          ? 'GOVERNMENT'
+          : bondTypeRaw === 'SGB'
+          ? 'SGB'
+          : bondTypeRaw === 'TAX_FREE'
+          ? 'TAX_FREE'
+          : 'CORPORATE';
+      return {
+        id: String(b.id),
+        name: String(b.name),
+        issuer: String(b.issuer_name || 'Issuer'),
+        bondType: mappedType,
+        couponRate: Number(b.coupon_rate) || 0,
+        investedAmount: Number(b.invested_amount) > 0 ? Number(b.invested_amount) : qty * avg,
+        currentValue: qty * cur,
+        maturityDate: String(b.maturity_date || ''),
+        creditRating: String(b.credit_rating || 'AAA'),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchFnoPositions(isDemoUser = false): Promise<FnoPosition[]> {
+  if (isDemoUser) return fallbackFno;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('fno_positions')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false });
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((p) => {
+      const qty = Number(p.quantity) || 0;
+      const avg = Number(p.avg_price) || 0;
+      const ltp = Number(p.status === 'CLOSED' ? (p.exit_price ?? avg) : (p.ltp ?? avg));
+      const side = String(p.side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      const pnl = side === 'BUY' ? (ltp - avg) * qty : (avg - ltp) * qty;
+      const basis = side === 'BUY' ? avg * qty : (Number(p.lots) || 1) * 110000;
+      return {
+        id: String(p.id),
+        symbol: String(p.symbol),
+        instrumentType: (String(p.instrument_type || 'CE').toUpperCase() as FnoPosition['instrumentType']),
+        strikePrice: Number(p.strike_price) || 0,
+        expiryDate: String(p.expiry_date || ''),
+        side,
+        quantity: qty,
+        lots: Number(p.lots) || 1,
+        avgPrice: avg,
+        ltp,
+        pnl,
+        pnlPercentage: basis > 0 ? Number(((pnl / basis) * 100).toFixed(2)) : 0,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchGoals(isDemoUser = false): Promise<SavingsGoal[]> {
+  if (isDemoUser) return fallbackGoals;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('family_goals')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false });
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((g) => ({
+      id: String(g.id),
+      title: String(g.title),
+      targetAmount: Number(g.target_amount) || 0,
+      currentAmount: Number(g.current_amount) || 0,
+      category: (String(g.category || 'EMERGENCY').toUpperCase() as SavingsGoal['category']),
+      deadline: String(g.target_date || 'Open'),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function createGoalInSupabase(goal: Omit<SavingsGoal, 'id'>): Promise<{ success: boolean; goal?: SavingsGoal; error?: string }> {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { success: false, error: 'Authentication required' };
+    const { data, error } = await supabase
+      .from('family_goals')
+      .insert({
+        user_id: user.id,
+        title: goal.title,
+        target_amount: goal.targetAmount,
+        current_amount: goal.currentAmount,
+        category: goal.category || 'Emergency Fund',
+        target_date: /^\d{4}-\d{2}-\d{2}$/.test(goal.deadline) ? goal.deadline : null,
+        status: goal.currentAmount >= goal.targetAmount ? 'completed' : 'active',
+      })
+      .select()
+      .single();
+    if (error || !data) return { success: false, error: error?.message || 'Failed to save goal' };
+    return {
+      success: true,
+      goal: {
+        id: String((data as Record<string, unknown>).id),
+        title: String((data as Record<string, unknown>).title),
+        targetAmount: Number((data as Record<string, unknown>).target_amount) || 0,
+        currentAmount: Number((data as Record<string, unknown>).current_amount) || 0,
+        category: goal.category,
+        deadline: String((data as Record<string, unknown>).target_date || goal.deadline),
+      },
+    };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : 'Failed to create goal' };
+  }
+}
+
+export async function fetchBudgetsWithSpend(
+  isDemoUser: boolean,
+  transactions: CanonicalTransaction[]
+): Promise<{ totalLimit: number; items: BudgetCategoryItem[] }> {
+  if (isDemoUser) {
+    return {
+      totalLimit: 150000,
+      items: [
+        { id: 'b-1', name: 'Food & Dining', spent: 28500, limit: 35000, color: '#f43f5e' },
+        { id: 'b-2', name: 'Investments & SIPs', spent: 45000, limit: 50000, color: '#10b981' },
+        { id: 'b-3', name: 'Shopping & Tech', spent: 14200, limit: 30000, color: '#3b82f6' },
+        { id: 'b-4', name: 'Bills & Utilities', spent: 7300, limit: 10000, color: '#eab308' },
+      ],
+    };
+  }
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return { totalLimit: 0, items: [] };
+    const { data, error } = await supabase
+      .from('budgets')
+      .select('id, category, amount')
+      .eq('user_id', user.id);
+    if (error || !data || data.length === 0) return { totalLimit: 0, items: [] };
+
+    const palette = ['#f43f5e', '#10b981', '#3b82f6', '#eab308', '#8b5cf6', '#06b6d4'];
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const items: BudgetCategoryItem[] = (data as Array<Record<string, unknown>>).map((b, idx) => {
+      const cat = String(b.category || 'Other');
+      const catLower = cat.toLowerCase();
+      const spent = transactions
+        .filter(
+          (tx) =>
+            tx.direction === 'DEBIT' &&
+            !tx.is_transfer &&
+            tx.transaction_date?.startsWith(currentMonth) &&
+            (tx.category || '').toLowerCase() === catLower
+        )
+        .reduce((acc, tx) => acc + Math.abs(Number(tx.amount) || 0), 0);
+      return {
+        id: String(b.id),
+        name: cat,
+        spent,
+        limit: Number(b.amount) || 0,
+        color: palette[idx % palette.length],
+      };
+    });
+    return {
+      totalLimit: items.reduce((s, i) => s + i.limit, 0),
+      items,
+    };
+  } catch {
+    return { totalLimit: 0, items: [] };
+  }
+}
+
+export async function fetchFamilyMembersCount(isDemoUser = false): Promise<number> {
+  if (isDemoUser) return 3;
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+    const { count, error } = await supabase
+      .from('family_members')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', user.id);
+    if (error) return 0;
+    return count || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function fetchNetWorthSnapshots(isDemoUser = false): Promise<NetWorthSnapshotPoint[]> {
+  if (isDemoUser) {
+    return [
+      { snapshot_date: '2026-09-01', net_worth: 3850000 },
+      { snapshot_date: '2026-10-01', net_worth: 4100000 },
+      { snapshot_date: '2026-11-01', net_worth: 4350000 },
+      { snapshot_date: '2026-12-01', net_worth: 4530000 },
+    ];
+  }
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return [];
+    const { data, error } = await supabase
+      .from('net_worth_snapshots')
+      .select('snapshot_date, net_worth, total_assets, total_liabilities')
+      .eq('user_id', user.id)
+      .order('snapshot_date', { ascending: true });
+    if (error || !data) return [];
+    return (data as Array<Record<string, unknown>>).map((s) => ({
+      snapshot_date: String(s.snapshot_date),
+      net_worth: Number(s.net_worth) || 0,
+      total_assets: Number(s.total_assets) || 0,
+      total_liabilities: Number(s.total_liabilities) || 0,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchLatestStatementSummary(isDemoUser = false): Promise<{
+  openingBalance: number;
+  closingBalance: number;
+} | null> {
+  if (isDemoUser) return { openingBalance: 524500, closingBalance: 624500 };
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return null;
+    const { data, error } = await supabase
+      .from('bank_statements')
+      .select('opening_balance, closing_balance')
+      .eq('user_id', user.id)
+      .order('period_end', { ascending: false })
+      .limit(1);
+    if (error || !data || data.length === 0) return null;
+    const row = data[0] as Record<string, unknown>;
+    return {
+      openingBalance: Number(row.opening_balance) || 0,
+      closingBalance: Number(row.closing_balance) || 0,
+    };
+  } catch {
+    return null;
   }
 }

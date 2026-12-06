@@ -145,9 +145,14 @@ export function calculateNetWorth(
 
   for (const acc of accounts) {
     const bal = roundMoney(acc.current_balance);
-    if (acc.type === 'CREDIT_CARD' || acc.type === 'LOAN') {
+    const typeUpper = String(acc.type || '').toUpperCase();
+    const classLower = String(acc.classification || '').toLowerCase();
+    const isLiability = classLower === 'liability' || /credit|loan/i.test(typeUpper);
+    const isInvestment = classLower === 'investment' || typeUpper === 'INVESTMENT' || /demat|broker/i.test(typeUpper);
+
+    if (isLiability) {
       totalLiabilities = addMoney(totalLiabilities, Math.abs(bal));
-    } else if (acc.type !== 'INVESTMENT') {
+    } else if (!isInvestment) {
       liquidCash = addMoney(liquidCash, bal);
     }
   }

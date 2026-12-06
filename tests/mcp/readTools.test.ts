@@ -5,6 +5,7 @@ import { handleGetNetWorth } from "../../src/mcp/tools/netWorth";
 import { handleListAccounts } from "../../src/mcp/tools/accounts";
 import { handleGetHoldings } from "../../src/mcp/tools/holdings";
 import { handleGetBudgets } from "../../src/mcp/tools/budgets";
+import { handleGetCashFlowForecast } from "../../src/mcp/tools/forecast";
 
 describe("MCP Read Tools", () => {
   it("calculates net worth using embedded calculation engine", async () => {
@@ -121,5 +122,63 @@ describe("MCP Read Tools", () => {
     expect(res.budgets).toHaveLength(1);
     expect(res.budgets[0].spent).toBe(6500);
     expect(res.budgets[0].remaining).toBe(8500);
+  });
+
+  it("projects cash flow runway and active recurring commitments via get_cash_flow_forecast", async () => {
+    const mockDb = {
+      from: vi.fn((table: string) => {
+        const builder: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          gte: vi.fn().mockReturnThis(),
+          lte: vi.fn().mockReturnThis(),
+          order: vi.fn().mockImplementation(() => {
+            if (table === "recurring_rules") {
+              return Promise.resolve({
+                data: [
+                  {
+                    id: "rec-1",
+                    title: "Rent",
+                    amount: 25000,
+                    transaction_type: "expense",
+                    frequency: "monthly",
+                    next_run_date: "2026-12-01",
+                    category: "Housing",
+                  },
+                ],
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: [], error: null });
+          }),
+        };
+        if (table === "accounts") {
+          builder.eq = vi.fn().mockResolvedValue({
+            data: [{ id: "a1", name: "Savings", type: "SAVINGS", classification: "asset", balance: 240000 }],
+            error: null,
+          });
+        } else if (table === "expenses") {
+          builder.lte = vi.fn().mockResolvedValue({
+            data: [
+              { amount: 40000, category: "Food", title: "Groceries", expense_date: "2026-11-10" },
+              { amount: 40000, category: "Rent", title: "Rent", expense_date: "2026-10-05" },
+            ],
+            error: null,
+          });
+        } else if (table === "income") {
+          builder.lte = vi.fn().mockResolvedValue({
+            data: [{ amount: 100000, received_date: "2026-11-01" }],
+            error: null,
+          });
+        }
+        return builder;
+      }),
+    } as unknown as SupabaseClient<Database>;
+
+    const forecast = await handleGetCashFlowForecast(mockDb, "user-test", 6);
+    expect(forecast.liquidCash).toBe(240000);
+    expect(forecast.recurringCommitments.upcomingRules).toHaveLength(1);
+    expect(forecast.runway).toBeDefined();
+    expect(forecast.monthlyHistory.length).toBeGreaterThanOrEqual(1);
   });
 });

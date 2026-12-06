@@ -27,8 +27,21 @@ import { getScrollBottomPadding } from '../../theme/platform';
 
 export const InvestmentsScreen = () => {
   const insets = useSafeAreaInsets();
-  const { colors, isDark } = useTheme();
-  const { investments, stocks, mutualFunds, bullion, cryptoAssets, bonds, fnoPositions, isRefreshing, refreshData } = useFinancial();
+  const { colors } = useTheme();
+  const {
+    investments,
+    stocks,
+    mutualFunds,
+    bullion,
+    bullionTotalValue,
+    bullionTotalInvested,
+    cryptoAssets,
+    cryptoTotalUsd,
+    bonds,
+    fnoPositions,
+    isRefreshing,
+    refreshData,
+  } = useFinancial();
 
   const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'STOCKS' | 'MUTUAL_FUNDS' | 'CRYPTO' | 'BONDS' | 'FNO' | 'BULLION'>('OVERVIEW');
 
@@ -36,6 +49,8 @@ export const InvestmentsScreen = () => {
   const totalCurrent = sumMoney(investments.map((i) => i.currentValue));
   const totalPnl = subMoney(totalCurrent, totalInvested);
   const overallReturnPercentage = totalInvested > 0 ? Number(((totalPnl / totalInvested) * 100).toFixed(2)) : 0;
+  const sgbHoldings = bonds.filter((b) => b.bondType === 'SGB');
+  const bullionPnl = subMoney(bullionTotalValue, bullionTotalInvested);
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -117,7 +132,7 @@ export const InvestmentsScreen = () => {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
                 <CurrencyText amount={totalPnl} colored showSign style={{ fontSize: 15, fontWeight: '800' }} />
                 <Badge
-                  label={`+${overallReturnPercentage.toFixed(2)}%`}
+                  label={`${overallReturnPercentage >= 0 ? '+' : ''}${overallReturnPercentage.toFixed(2)}%`}
                   size="sm"
                   variant={totalPnl >= 0 ? 'credit' : 'debit'}
                 />
@@ -223,7 +238,7 @@ export const InvestmentsScreen = () => {
                       <CurrencyText amount={asset.currentValue} style={{ fontSize: 16, fontWeight: '700' }} />
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
                         <CurrencyText amount={asset.pnl} colored showSign style={{ fontSize: 12, fontWeight: '600' }} />
-                        <Text style={{ fontSize: 11, color: colors.credit, fontWeight: '700' }}>
+                        <Text style={{ fontSize: 11, color: asset.pnl >= 0 ? colors.credit : colors.debit, fontWeight: '700' }}>
                           ({asset.pnlPercentage.toFixed(1)}%)
                         </Text>
                       </View>
@@ -273,7 +288,7 @@ export const InvestmentsScreen = () => {
                     <CurrencyText amount={stk.currentValue} style={{ fontSize: 16, fontWeight: '800' }} />
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
                       <CurrencyText amount={stk.totalPnl} colored showSign style={{ fontSize: 12, fontWeight: '700' }} />
-                      <Text style={{ fontSize: 11, color: colors.credit, fontWeight: '700' }}>
+                      <Text style={{ fontSize: 11, color: stk.totalPnl >= 0 ? colors.credit : colors.debit, fontWeight: '700' }}>
                         ({stk.pnlPercentage.toFixed(1)}%)
                       </Text>
                     </View>
@@ -314,6 +329,14 @@ export const InvestmentsScreen = () => {
         {/* TAB 4: CRYPTO & DIGITAL ASSETS */}
         {activeTab === 'CRYPTO' && (
           <View style={{ gap: 10 }}>
+            {cryptoTotalUsd > 0 && (
+              <Card style={{ padding: 14, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textSecondary }}>
+                  Separate USD Crypto Total
+                </Text>
+                <CurrencyText amount={cryptoTotalUsd} currency="$" style={{ fontSize: 16, fontWeight: '800' }} />
+              </Card>
+            )}
             {cryptoAssets.map((cry) => (
               <Card key={cry.id} style={{ padding: 14 }}>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -335,18 +358,20 @@ export const InvestmentsScreen = () => {
                     </View>
 
                     <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 2 }}>
-                      {cry.holdings} {cry.symbol} • Avg: <CurrencyText amount={cry.avgBuyPrice} style={{ fontSize: 11 }} />
+                      {cry.holdings} {cry.symbol} • Unit: <CurrencyText amount={cry.currentPrice} currency={cry.currency === 'USD' ? '$' : '₹'} style={{ fontSize: 11 }} />
                     </Text>
                   </View>
 
                   <View style={{ alignItems: 'flex-end' }}>
-                    <CurrencyText amount={cry.currentValue} style={{ fontSize: 16, fontWeight: '800' }} />
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                      <CurrencyText amount={cry.totalPnl} colored showSign style={{ fontSize: 12, fontWeight: '700' }} />
-                      <Text style={{ fontSize: 11, color: colors.credit, fontWeight: '700' }}>
-                        ({cry.pnlPercentage.toFixed(1)}%)
-                      </Text>
-                    </View>
+                    <CurrencyText amount={cry.currentValue} currency={cry.currency === 'USD' ? '$' : '₹'} style={{ fontSize: 16, fontWeight: '800' }} />
+                    {cry.totalPnl !== 0 && (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
+                        <CurrencyText amount={cry.totalPnl} currency={cry.currency === 'USD' ? '$' : '₹'} colored showSign style={{ fontSize: 12, fontWeight: '700' }} />
+                        <Text style={{ fontSize: 11, color: cry.totalPnl >= 0 ? colors.credit : colors.debit, fontWeight: '700' }}>
+                          ({cry.pnlPercentage.toFixed(1)}%)
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 </View>
               </Card>
@@ -424,20 +449,26 @@ export const InvestmentsScreen = () => {
                 <View style={{ width: 44, height: 44, borderRadius: 12, backgroundColor: 'rgba(234, 179, 8, 0.15)', alignItems: 'center', justifyContent: 'center' }}>
                   <Gem size={22} color="#eab308" />
                 </View>
-                <View>
-                  <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>Sovereign Gold Bonds (SGB)</Text>
-                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>RBI 2.50% Annual Coupon • Capital Gains Tax Exempt</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                    Physical Bullion &amp; Sovereign Gold
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                    {sgbHoldings.length > 0
+                      ? `${sgbHoldings.length} SGB holding(s) tracked • Physical Gold & Silver`
+                      : 'Physical Gold, Coins, Jewelry & Silver Bars'}
+                  </Text>
                 </View>
               </View>
 
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingTop: 10, borderTopWidth: 1, borderTopColor: colors.border }}>
                 <View>
                   <Text style={{ fontSize: 11, color: colors.textMuted }}>HOLDING VALUE</Text>
-                  <CurrencyText amount={440000} style={{ fontSize: 18, fontWeight: '800', color: colors.text, marginTop: 2 }} />
+                  <CurrencyText amount={bullionTotalValue} style={{ fontSize: 18, fontWeight: '800', color: colors.text, marginTop: 2 }} />
                 </View>
                 <View style={{ alignItems: 'flex-end' }}>
-                  <Text style={{ fontSize: 11, color: colors.textMuted }}>CAPITAL APPRECIATION</Text>
-                  <CurrencyText amount={140000} colored showSign style={{ fontSize: 18, fontWeight: '800', marginTop: 2 }} />
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>APPRECIATION</Text>
+                  <CurrencyText amount={bullionPnl} colored showSign style={{ fontSize: 18, fontWeight: '800', marginTop: 2 }} />
                 </View>
               </View>
             </Card>

@@ -18,6 +18,10 @@ const TransactionSchema = z.object({
   tags: z.array(z.string()).default([]),
 });
 
+const TransactionUpdateSchema = TransactionSchema.extend({
+  id: z.string().uuid("Invalid transaction UUID"),
+});
+
 export const GET = createApiRoute({
   rateLimit: { limit: 120, windowSeconds: 60 },
   handler: async ({ userId, query, req }) => {
@@ -241,6 +245,72 @@ export const DELETE = createApiRoute({
       "BUDGETS",
       "ANALYTICS",
     ]);
+
+    return apiSuccess(result, undefined, 200, req);
+  },
+});
+
+export const PATCH = createApiRoute({
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true },
+  idempotent: true,
+  schema: TransactionUpdateSchema,
+  handler: async ({ userId, body, req }) => {
+    let result: unknown;
+    let rpcErr: { code?: string; message?: string } | null = null;
+
+    if (body.type === "expense") {
+      const res = await supabaseAdmin.rpc("fn_update_expense_atomic", {
+        p_expense_id: body.id,
+        p_user_id: userId!,
+        p_title: body.title,
+        p_amount: body.amount,
+        p_category: body.category,
+        p_account_id: body.account_id || null,
+        p_expense_date: body.date,
+        p_notes: body.notes || null,
+        p_tags: body.tags || [],
+      });
+      result = res.data;
+      rpcErr = res.error;
+    } else {
+      const res = await supabaseAdmin.rpc("fn_update_income_atomic", {
+        p_income_id: body.id,
+        p_user_id: userId!,
+        p_title: body.title,
+        p_amount: body.amount,
+        p_category: body.category,
+        p_frequency: body.frequency || "Monthly",
+        p_account_id: body.account_id || null,
+        p_received_date: body.date,
+        p_notes: body.notes || null,
+        p_tags: body.tags || [],
+      });
+      result = res.data;
+      rpcErr = res.error;
+    }
+
+    if (rpcErr) {
+      const errMsgLower = (rpcErr.message || "").toLowerCase();
+      if (rpcErr.code === "P0002" || errMsgLower.includes("not found or unauthorized")) {
+        return apiNotFound("Transaction not found or unauthorized.", req);
+      }
+      logger.error("Failed to update transaction RPC", "TransactionsAPI", { error: rpcErr.message });
+      return apiError("Failed to update transaction.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
+
+    if (
+      !result ||
+      (typeof result === "object" && "success" in result && (result as { success?: boolean }).success === false)
+    ) {
+      return apiNotFound("Transaction not found or unauthorized.", req);
+    }
+
+    const monthPrefix = body.date.slice(0, 7);
+    await invalidateUserCaches(
+      userId,
+      ["EXPENSES", "INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"],
+      { monthPrefix }
+    );
 
     return apiSuccess(result, undefined, 200, req);
   },

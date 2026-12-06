@@ -61,7 +61,7 @@ npm run mcp
 | `list_accounts` | `includeArchived?: boolean` | Lists bank accounts, credit cards, and cash wallets with current balances and asset/liability classifications. |
 | `get_portfolio_holdings` | `assetClass?: "all" \| "stocks" \| "mutual_funds" \| "bullion" \| "bonds" \| "crypto"` | Returns granular holdings, quantities, invested amounts, current prices, and P&L. |
 | `get_budget_status` | `month?: string` (`YYYY-MM`) | Inspects monthly budgets, limits, actual category spending, remaining balances, and over-budget warnings (with dynamic month-end calendar bounds). |
-| `get_cash_flow_forecast` | `monthsAhead?: number` (1 to 12) | Projects liquid cash runway and monthly balance burn based on historical expenses and active recurring rules. |
+| `get_cash_flow_forecast` | `monthsHistory?: number` (1 to 24, default `6`) | Projects liquid cash runway, monthly burn volatility, net savings, and active recurring schedules using `handleGetCashFlowForecast`. |
 | `query_transactions` | `type`, `accountId`, `category`, `startDate`, `endDate`, `limit` | Searches expenses, incomes, and transfers with pagination and date filtering. |
 | `record_expense` | `accountId`, `amount`, `category`, `title`, `date?`, `notes?`, `tags?` | **Atomically** logs an expense and decrements account balance via PostgreSQL stored procedure (`fn_record_expense_atomic`). |
 | `record_income` | `accountId`, `amount`, `category`, `title`, `date?`, `frequency?`, `notes?` | **Atomically** logs income and increments account balance via PostgreSQL stored procedure (`fn_record_income_atomic`). |

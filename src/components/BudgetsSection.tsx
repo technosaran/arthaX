@@ -35,7 +35,9 @@ import {
 } from "@/utils/monthUtils";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { exportBudgetsPDF } from "@/utils/pdfExport";
+import { downloadCsvFile } from "@/utils/csvExport";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   BudgetItem,
@@ -436,6 +438,26 @@ export default function BudgetsSection() {
     });
   }, [drillDownCategory, drillDownSearch]);
 
+  // 6-Month Budget Cap vs Actual Outflow Trend
+  const multiMonthTrend = useMemo(() => {
+    const [baseY, baseM] = selectedMonthYear.split("-").map(Number);
+    const pts: Array<LinePoint & { budgetCap: number }> = [];
+    for (let offset = 5; offset >= 0; offset--) {
+      const d = new Date(baseY, baseM - 1 - offset, 1);
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const label = d.toLocaleString("default", { month: "short" });
+      const fullLabel = d.toLocaleString("default", { month: "long", year: "numeric" });
+      const spent = expenses
+        .filter((e) => e.expense_date && e.expense_date.startsWith(ym))
+        .reduce((sum, e) => sum + e.amount, 0);
+      const budgetCap = budgets
+        .filter((b) => b.month_year === ym)
+        .reduce((sum, b) => sum + b.amount, 0);
+      pts.push({ key: ym, label, fullLabel, value: spent, budgetCap });
+    }
+    return pts;
+  }, [budgets, expenses, selectedMonthYear]);
+
   // Modal Handlers
   const handleOpenAddModal = (presetCategory?: string, defaultAmt?: number) => {
     setEditingBudget(null);
@@ -694,7 +716,31 @@ export default function BudgetsSection() {
               Analytics
             </Button>
 
-            {/* Export PDF */}
+            {/* Export PDF & CSV */}
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Download size={13} />}
+              onClick={() =>
+                downloadCsvFile(
+                  `arthax_budgets_${selectedMonthYear}.csv`,
+                  ["Category", "Limit (INR)", "Spent (INR)", "Remaining (INR)", "Used %", "Status", "Notes"],
+                  allCategoryCards.map((c) => [
+                    c.category,
+                    c.budgetAmount,
+                    c.spentAmount,
+                    c.remainingAmount,
+                    Number(c.percentUsed.toFixed(1)),
+                    c.isOverBudget ? "OVER_BUDGET" : c.isWarning ? "WARNING" : c.isBudgeted ? "ON_TRACK" : "UNBUDGETED",
+                    c.budgetItem?.notes || "",
+                  ])
+                )
+              }
+              title="Export Budgets CSV"
+            >
+              CSV
+            </Button>
+
             <Button
               size="sm"
               variant="secondary"
@@ -1688,6 +1734,33 @@ export default function BudgetsSection() {
             </div>
           </div>
 
+          {/* MULTI-MONTH BUDGET UTILIZATION & ACTUAL SPEND TREND */}
+          <div className="p-5 sm:p-6 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] shadow-xs mt-5 space-y-4">
+            <InteractiveLineChart
+              data={multiMonthTrend}
+              type="expense"
+              color="#f59e0b"
+              gradientId="budgetMultiMonthTrend"
+              title="6-Month Outflow vs Budget Trajectory"
+              subtitle="Historical monthly spending trend against active budget ceilings"
+              formatter={(v) => formatINR(v)}
+            />
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 pt-2 border-t border-[var(--app-border-subtle)]">
+              {multiMonthTrend.map((pt) => (
+                <div
+                  key={pt.key}
+                  className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-xs font-mono"
+                >
+                  <div className="text-[10px] text-[var(--app-muted)] font-semibold">{pt.label}</div>
+                  <div className="font-bold text-[var(--app-fg)] mt-0.5 tabular-nums">{formatINR(pt.value)}</div>
+                  <div className="text-[10px] text-[var(--app-muted)] tabular-nums">
+                    Cap: {pt.budgetCap > 0 ? formatINR(pt.budgetCap) : "None"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* UNBUDGETED OUTFLOWS LEAKS CARD IN ANALYTICS */}
           {totalUnbudgeted > 0 && (
             <div className="p-5 rounded-2xl border border-amber-500/30 bg-amber-500/10 shadow-xs">
@@ -1810,6 +1883,13 @@ export default function BudgetsSection() {
               className="w-full accent-amber-400 cursor-pointer h-1.5"
             />
           </div>
+
+          <Input
+            label="Budget Notes / Strategy"
+            placeholder="Optional notes (e.g. includes annual insurance accrual)"
+            value={formNotes}
+            onChange={(e) => setFormNotes(e.target.value)}
+          />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button

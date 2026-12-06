@@ -158,17 +158,32 @@ export default function TopNav({
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
-        {/* Mobile Command Trigger */}
+        {/* Desktop & Mobile Command Palette Trigger */}
         {onOpenCommandPalette && (
-          <button
-            type="button"
-            onClick={onOpenCommandPalette}
-            className="md:hidden w-8 h-8 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus"
-            title="Quick Jump"
-            aria-label="Quick Jump Search"
-          >
-            <Search size={14} />
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="hidden md:inline-flex items-center gap-2 h-8 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-xs text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer active:scale-95 fintech-focus"
+              title="Search & Quick Jump (Ctrl+K / Cmd+K)"
+              aria-label="Open global search and command palette"
+            >
+              <Search size={13} className="text-[var(--app-accent)]" />
+              <span className="font-medium">Search...</span>
+              <kbd className="px-1.5 py-0.5 rounded-md bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] text-[10px] font-mono text-[var(--app-muted)]">
+                Ctrl+K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              className="md:hidden w-8 h-8 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus"
+              title="Quick Jump"
+              aria-label="Quick Jump Search"
+            >
+              <Search size={14} />
+            </button>
+          </>
         )}
 
         {/* Quick Theme Toggle Button */}

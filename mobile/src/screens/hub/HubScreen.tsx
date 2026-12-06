@@ -36,6 +36,8 @@ export const HubScreen = () => {
     budgetPacing,
     taxHarvesting,
     reconciliation,
+    budgets,
+    familyMembersCount,
   } = useFinancial();
 
   const [activeWorkspace, setActiveWorkspace] = useState<'PERSONAL' | 'FAMILY'>('PERSONAL');
@@ -47,14 +49,11 @@ export const HubScreen = () => {
   const [goalCurrent, setGoalCurrent] = useState('');
   const [goalDeadline, setGoalDeadline] = useState('');
 
-  const categories = [
-    { name: 'Food & Dining', spent: 28500, limit: 35000, color: '#f43f5e' },
-    { name: 'Investments & SIPs', spent: 45000, limit: 50000, color: '#10b981' },
-    { name: 'Shopping & Tech', spent: 14200, limit: 30000, color: '#3b82f6' },
-    { name: 'Bills & Utilities', spent: 7300, limit: 10000, color: '#eab308' },
-  ];
+  const nowDate = new Date();
+  const fyStartYear = nowDate.getMonth() >= 3 ? nowDate.getFullYear() : nowDate.getFullYear() - 1;
+  const fyLabel = `FY ${String(fyStartYear).slice(-2)}-${String(fyStartYear + 1).slice(-2)}`;
 
-  const handleCreateGoal = () => {
+  const handleCreateGoal = async () => {
     const target = parseFloat(goalTarget);
     const curr = parseFloat(goalCurrent || '0');
     if (!goalTitle.trim() || isNaN(target) || target <= 0) {
@@ -62,7 +61,7 @@ export const HubScreen = () => {
       return;
     }
 
-    addNewGoal({
+    await addNewGoal({
       title: goalTitle.trim(),
       targetAmount: target,
       currentAmount: curr,
@@ -75,7 +74,7 @@ export const HubScreen = () => {
     setGoalTarget('');
     setGoalCurrent('');
     setGoalDeadline('');
-    Alert.alert('Goal Added', `Created target for ${goalTitle}`);
+    Alert.alert('Goal Added', `Created target for ${goalTitle.trim()}`);
   };
 
   return (
@@ -139,7 +138,7 @@ export const HubScreen = () => {
                 color: activeWorkspace === 'FAMILY' ? '#ffffff' : colors.textSecondary,
               }}
             >
-              Family Workspace (3)
+              Family Workspace ({familyMembersCount})
             </Text>
           </TouchableOpacity>
         </View>
@@ -150,7 +149,11 @@ export const HubScreen = () => {
             <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
               Monthly Cash Flow (Inflow vs Outflow)
             </Text>
-            <Badge label={`+${cashFlow.savingsRate}% Saved`} variant="credit" size="sm" />
+            <Badge
+              label={`${cashFlow.savingsRate >= 0 ? '+' : ''}${cashFlow.savingsRate}% Saved`}
+              variant={cashFlow.savingsRate >= 0 ? 'credit' : 'debit'}
+              size="sm"
+            />
           </View>
 
           <View style={{ flexDirection: 'row', gap: 10, marginBottom: 14 }}>
@@ -234,17 +237,23 @@ export const HubScreen = () => {
           )}
 
           {/* Category Breakdown */}
-          {categories.map((cat, i) => (
-            <View key={i} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: cat.color }} />
-                <Text style={{ fontSize: 13, color: colors.text, fontWeight: '600' }}>{cat.name}</Text>
+          {budgets.length === 0 ? (
+            <Text style={{ fontSize: 12, color: colors.textMuted, marginTop: 8 }}>
+              No monthly category budgets configured yet.
+            </Text>
+          ) : (
+            budgets.map((cat) => (
+              <View key={cat.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: cat.color }} />
+                  <Text style={{ fontSize: 13, color: colors.text, fontWeight: '600' }}>{cat.name}</Text>
+                </View>
+                <Text style={{ fontSize: 13, color: colors.textSecondary, fontWeight: '700' }}>
+                  <CurrencyText amount={cat.spent} style={{ fontSize: 13 }} /> / <CurrencyText amount={cat.limit} style={{ fontSize: 13, color: colors.textMuted }} />
+                </Text>
               </View>
-              <Text style={{ fontSize: 13, color: colors.textSecondary, fontWeight: '700' }}>
-                <CurrencyText amount={cat.spent} style={{ fontSize: 13 }} /> / <CurrencyText amount={cat.limit} style={{ fontSize: 13, color: colors.textMuted }} />
-              </Text>
-            </View>
-          ))}
+            ))
+          )}
         </Card>
 
         {/* 3. Bank Statement Balance Reconciliation Checksum */}
@@ -339,7 +348,7 @@ export const HubScreen = () => {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Scale size={18} color="#f59e0b" />
               <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
-                Capital Gains Tax (FY 26-27)
+                Capital Gains Tax ({fyLabel})
               </Text>
             </View>
             <Badge label="Section 112A" variant="warning" size="sm" />

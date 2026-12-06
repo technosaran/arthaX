@@ -50,7 +50,7 @@ All ArthaX API endpoints (both Next.js Route Handlers and FastAPI Python routes)
     - `search`: string (case-insensitive substring match)
   - **Behavior**: Merges expenses and income into a globally sorted chronological stream without pagination skew.
 - `POST /api/v1/transactions`
-  - **Headers**: `Idempotency-Key` (optional, recommended for mutations)
+  - **Headers**: `Idempotency-Key` (optional, recommended for mutations; fails closed with HTTP `503 SERVICE_UNAVAILABLE` in production if idempotency storage is unreachable)
   - **Payload**:
     ```json
     {
@@ -62,8 +62,11 @@ All ArthaX API endpoints (both Next.js Route Handlers and FastAPI Python routes)
       "account_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
     }
     ```
+- `PATCH /api/v1/transactions`
+  - **Headers**: `Idempotency-Key`
+  - **Behavior**: Atomically updates an existing `expense` or `income` record and adjusts affected account balances via `fn_update_expense_atomic` / `fn_update_income_atomic`.
 
-### 2.3 Transfers
+### 2.3 Transfers & Accounts
 - `GET /api/v1/transfers`
   - **Parameters**: `month`, `page`, `limit`
   - **Behavior**: Uses robust boundary query `gte(transfer_date, start).lt(transfer_date, nextMonthStart)`.
@@ -79,6 +82,20 @@ All ArthaX API endpoints (both Next.js Route Handlers and FastAPI Python routes)
       "notes": "Savings transfer"
     }
     ```
+- `DELETE /api/v1/transfers?id=<uuid>`
+  - **Behavior**: Atomically deletes an internal transfer and reverses debit/credit balance deltas via `fn_delete_transfer_atomic`.
+- `PATCH /api/v1/accounts/[id]`
+  - **Behavior**: Updates account metadata (`name`, `type`, `classification`, `balance`, `last_four`).
+
+### 2.3B Recurring Rules, Statements & Auto-Classification
+- `GET / POST / PATCH / DELETE /api/v1/recurring`
+  - **Behavior**: Full CRUD for user recurring expense, income, and transfer rules (validating owned accounts and IST schedule dates).
+- `GET / DELETE /api/v1/statements`
+  - **Behavior**: Lists uploaded bank statements (`GET`) and deletes statements with optional `?purge_transactions=true` (`DELETE ?id=<uuid>`).
+- `GET / POST / DELETE /api/v1/transactions/rules`
+  - **Behavior**: Manages user auto-classification keyword/regex/UPI rules.
+- `GET /api/v1/workspace/export?format=json|csv`
+  - **Behavior**: Exports full user-scoped workspace snapshot including accounts, expenses, income, transfers, statements, canonical transactions, and audit logs.
 
 ### 2.4 Analytics & Tax Engine
 - `GET /api/v1/analytics`
@@ -106,3 +123,6 @@ Mounted under `/api/calculations/*` and `/api/py/calculations/*`:
 | `/calculations/reconciliation` | POST | `ReconciliationCalculationRequest` | Double-entry accounting balance verification |
 | `/calculations/validation` | GET | None | Developer dashboard pass-rate metrics |
 | `/calculations/history` | GET | `limit`, `type`, `status` | User-scoped calculation audit trail |
+| `/calculations/forecast/runway` | POST | `CashRunwayRequest` | Liquid cash runway, burn volatility & stress projection |
+| `/calculations/analytics/anomalies` | POST | `AnomalyRequest` | Z-score statistical spending outlier detection |
+| `/calculations/tax/regimes` | POST | `TaxRegimesRequest` | Old vs New Indian Income Tax Regime comparison |

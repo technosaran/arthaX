@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { formatINRFlex } from "@/utils/money";
-import { Banknote, Loader2, RefreshCw, Trash2, TrendingUp, Plus, Minus } from "lucide-react";
+import { Banknote, Loader2, RefreshCw, Trash2, TrendingUp, Plus, Minus, Pencil } from "lucide-react";
 import BankLogo from "@/components/BankLogo";
 
 export interface AccountData {
@@ -11,6 +11,7 @@ export interface AccountData {
   type: string;
   balance: number;
   last_four?: string;
+  classification?: "asset" | "liability";
   created_at?: string;
 }
 
@@ -442,6 +443,7 @@ export interface AppleWalletCardProps {
   isDemat?: boolean;
   isZerodha?: boolean;
   onEditCash?: (acc: AccountData) => void;
+  onEdit?: (acc: AccountData) => void;
   onAdjust?: (acc: AccountData, mode: "deposit" | "withdraw" | "adjust") => void;
   onSyncZerodha?: (acc: AccountData) => void;
   isSyncing?: boolean;
@@ -463,6 +465,7 @@ export default function AppleWalletCard({
   isDemat = false,
   isZerodha = false,
   onEditCash,
+  onEdit,
   onAdjust,
   onSyncZerodha,
   isSyncing = false,
@@ -679,6 +682,21 @@ export default function AppleWalletCard({
             >
               <RefreshCw size={11} className={isSyncing ? "animate-spin" : ""} />
               <span>{isSyncing ? "Syncing..." : "Sync"}</span>
+            </button>
+          )}
+
+          {!isCash && onEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEdit(account);
+              }}
+              title={`Edit ${account.name}`}
+              aria-label={`Edit ${account.name}`}
+              className="w-7 h-7 rounded-full bg-white/10 hover:bg-amber-500/25 active:scale-90 text-white/60 hover:text-amber-200 border border-white/10 hover:border-amber-400/40 backdrop-blur-md flex items-center justify-center transition-all opacity-70 group-hover:opacity-100 shadow-sm cursor-pointer"
+            >
+              <Pencil size={12} />
             </button>
           )}
 

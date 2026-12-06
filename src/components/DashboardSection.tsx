@@ -15,6 +15,9 @@ import {
   Clock,
   AlertCircle,
   RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  CalendarClock,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -22,11 +25,14 @@ import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import { getFromLocalCache, saveToCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { formatINR, formatUSD as formatUsdShared } from "@/utils/money";
+import { getCurrentMonthYear, getMonthDateRange } from "@/utils/monthUtils";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -87,6 +93,46 @@ interface ActivityItem {
   notes?: string | null;
 }
 
+interface GoalSummaryItem {
+  id: string;
+  title: string;
+  current_amount: number;
+  target_amount: number;
+  target_date?: string | null;
+}
+
+interface RecurringSummaryItem {
+  id: string;
+  title: string;
+  amount: number;
+  transaction_type: "expense" | "income" | "transfer";
+  frequency: string;
+  next_run_date: string;
+}
+
+interface BudgetSummaryItem {
+  category: string;
+  budgeted: number;
+  spent: number;
+  remaining: number;
+  percent: number;
+  isOverBudget: boolean;
+}
+
+interface RunwaySummary {
+  runway_months: number;
+  average_monthly_burn: number;
+  status: string;
+  burn_trend: string;
+}
+
+interface AnalyticsSnapshotPoint {
+  date: string;
+  netWorth: number;
+  totalAssets: number;
+  totalLiabilities: number;
+}
+
 function formatDisplayName(raw: string): string {
   if (!raw) return "";
   return raw
@@ -145,6 +191,22 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const [expenses, setExpenses] = useState<ExpenseItem[]>(initialCache?.expenses || []);
   const [incomes, setIncomes] = useState<IncomeItem[]>(initialCache?.incomes || []);
   const [transfers, setTransfers] = useState<TransferItem[]>(initialCache?.transfers || []);
+  const [netWorthHistory, setNetWorthHistory] = useState<AnalyticsSnapshotPoint[]>([]);
+  const [budgetStatus, setBudgetStatus] = useState<BudgetSummaryItem[]>([]);
+  const [analyticsCashFlow, setAnalyticsCashFlow] = useState<{
+    totalIncome: number;
+    totalExpense: number;
+    netSavings: number;
+    savingsRatePercent: number;
+    dailyAverageSpend: number;
+    projectedMonthEndExpense: number;
+    inflowsCount?: number;
+  } | null>(null);
+  const [livePortfolioAssets, setLivePortfolioAssets] = useState<number | null>(null);
+  const [goalsSummary, setGoalsSummary] = useState<GoalSummaryItem[]>([]);
+  const [recurringUpcoming, setRecurringUpcoming] = useState<RecurringSummaryItem[]>([]);
+  const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
+  const [anomalyCount, setAnomalyCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!initialCache);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { showToast } = useToast();
@@ -157,23 +219,18 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return formatDisplayName(displayName);
   }, [displayName]);
 
-  // Currency Formatter (INR)
-  const formatCurrency = useCallback((val: number) => {
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 2,
-    }).format(val);
-  }, []);
-
-  // Currency Formatter (USD)
-  const formatUSD = useCallback((val: number) => {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 2,
-    }).format(val);
-  }, []);
+  // INR & USD Currency Formatters (delegating INR to shared money helper and preserving en-US USD formatting)
+  const formatCurrency = useCallback((val: number) => formatINR(val), []);
+  const formatUSD = useCallback(
+    (val: number) =>
+      formatUsdShared(val) ||
+      new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency: "USD",
+        maximumFractionDigits: 2,
+      }).format(val),
+    []
+  );
 
   const fetchDashboardData = useCallback(async () => {
     if (!user) return;
@@ -186,8 +243,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
     try {
       const supabase = createClient();
+      const istMonth = getCurrentMonthYear();
+      const { start: monthStart, nextMonthStart } = getMonthDateRange(istMonth);
 
-      // Parallel concurrent burst: accounts, expenses, income, transfers, crypto, stocks, mutual funds, bonds, bullion
+      // Parallel concurrent burst: accounts, active month expenses/income, recent activity, investments, analytics, goals, recurring
       const [
         accountsRes,
         expensesRes,
@@ -198,6 +257,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         mfRes,
         bondsRes,
         bullionRes,
+        goalsRes,
+        analyticsRes,
+        recurringRes,
       ] = await Promise.all([
         supabase
           .from("accounts")
@@ -207,14 +269,18 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .from("expenses")
           .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at, transaction_type, transfer_id")
           .eq("user_id", user.id)
+          .gte("expense_date", monthStart)
+          .lt("expense_date", nextMonthStart)
           .order("expense_date", { ascending: false })
-          .limit(100),
+          .limit(500),
         supabase
           .from("income")
           .select("id, title, amount, category, account_id, received_date, created_at, transaction_type, transfer_id")
           .eq("user_id", user.id)
+          .gte("received_date", monthStart)
+          .lt("received_date", nextMonthStart)
           .order("received_date", { ascending: false })
-          .limit(100),
+          .limit(500),
         supabase
           .from("transfers")
           .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
@@ -227,7 +293,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .eq("user_id", user.id),
         supabase
           .from("stock_holdings")
-          .select("quantity, avg_buy_price")
+          .select("symbol, exchange, quantity, avg_buy_price")
           .eq("user_id", user.id),
         supabase
           .from("mutual_fund_holdings")
@@ -239,8 +305,20 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .eq("user_id", user.id),
         supabase
           .from("bullion_holdings")
-          .select("metal, weight_grams, total_buy_price")
+          .select("metal, weight_grams, quantity, total_buy_price")
           .eq("user_id", user.id),
+        supabase
+          .from("goals")
+          .select("id, title, current_amount, target_amount, target_date")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false })
+          .limit(4),
+        fetch(`/api/v1/analytics?month=${encodeURIComponent(istMonth)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch("/api/v1/recurring?active=true")
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
 
       const queryErrors = [accountsRes.error, expensesRes.error, incomeRes.error, transfersRes.error].filter(Boolean);
@@ -342,20 +420,112 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setAccounts(mapped);
       setNetWorth(total);
 
-      if (expensesRes.data) {
-        setExpenses((expensesRes.data as ExpenseItem[]).filter((e) => !isFamilyTransfer(e)));
-      }
+      const cleanMonthlyExpenses = ((expensesRes.data as ExpenseItem[]) || []).filter((e) => !isFamilyTransfer(e));
+      if (expensesRes.data) setExpenses(cleanMonthlyExpenses);
       if (incomeRes.data) setIncomes(incomeRes.data as IncomeItem[]);
       if (transfersRes.data) setTransfers(transfersRes.data as TransferItem[]);
+
+      // Hydrate live analytics telemetry (live stocks/bullion pricing, snapshot history, budget pace)
+      const analyticsPayload = analyticsRes?.data;
+      if (analyticsPayload) {
+        if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
+          setLivePortfolioAssets(analyticsPayload.portfolio.totalAssets);
+          setNetWorth(analyticsPayload.portfolio.netWorth);
+        }
+        if (Array.isArray(analyticsPayload.netWorthHistory)) {
+          setNetWorthHistory(analyticsPayload.netWorthHistory);
+        }
+        if (Array.isArray(analyticsPayload.budgetStatus)) {
+          setBudgetStatus(analyticsPayload.budgetStatus);
+        }
+        if (analyticsPayload.monthlyCashFlow && analyticsPayload.velocity) {
+          setAnalyticsCashFlow({
+            totalIncome: Number(analyticsPayload.monthlyCashFlow.totalIncome || 0),
+            totalExpense: Number(analyticsPayload.monthlyCashFlow.totalExpense || 0),
+            netSavings: Number(analyticsPayload.monthlyCashFlow.netSavings || 0),
+            savingsRatePercent: Number(analyticsPayload.monthlyCashFlow.savingsRatePercent || 0),
+            dailyAverageSpend: Number(analyticsPayload.velocity.dailyAverageSpend || 0),
+            projectedMonthEndExpense: Number(analyticsPayload.velocity.projectedMonthEndExpense || 0),
+          });
+        }
+      }
+
+      if (!goalsRes.error && Array.isArray(goalsRes.data)) {
+        setGoalsSummary(
+          goalsRes.data.map((g: any) => ({
+            id: g.id,
+            title: g.title,
+            current_amount: Number(g.current_amount || 0),
+            target_amount: Number(g.target_amount || 0),
+            target_date: g.target_date || null,
+          }))
+        );
+      }
+
+      if (recurringRes?.success && Array.isArray(recurringRes.data?.rules)) {
+        setRecurringUpcoming(recurringRes.data.rules.slice(0, 4));
+      }
+
+      // Compute Liquidity Runway & Spending Anomalies via server calculation bridge (non-blocking)
+      const liquidBalance = mapped
+        .filter((a) => a.classification !== "liability" && !/investment|demat|broker/i.test(a.type || ""))
+        .reduce((acc, a) => acc + Math.max(0, a.balance), 0);
+      const monthlyBurnEst =
+        analyticsPayload?.monthlyCashFlow?.totalExpense ??
+        cleanMonthlyExpenses.reduce((acc, e) => acc + Math.max(0, Number(e.amount || 0)), 0);
+
+      void Promise.all([
+        fetch("/api/v1/calculations/forecast/runway", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            liquid_cash: liquidBalance,
+            monthly_expenses: [Math.max(0, monthlyBurnEst)],
+          }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j) => {
+            if (j && (j.runway_months !== undefined || j.result?.runway_months !== undefined)) {
+              const rData = j.result || j;
+              setRunwaySummary({
+                runway_months: Number(rData.runway_months || 0),
+                average_monthly_burn: Number(rData.average_monthly_burn || 0),
+                status: String(rData.status || "healthy"),
+                burn_trend: String(rData.burn_trend || "stable"),
+              });
+            }
+          })
+          .catch(() => null),
+        cleanMonthlyExpenses.length >= 4
+          ? fetch("/api/v1/calculations/analytics/anomalies", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                transactions: cleanMonthlyExpenses.slice(0, 120).map((e) => ({
+                  id: e.id,
+                  title: e.title,
+                  amount: Number(e.amount || 0),
+                  date: e.expense_date,
+                })),
+              }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((j) => {
+                const count = Number(j?.anomalies_found ?? j?.result?.anomalies_found ?? 0);
+                setAnomalyCount(Number.isFinite(count) ? count : 0);
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
 
       // 3. Update multi-tier cache (synchronized snapshot with 120s warm TTL)
       saveToCache(
         redisPortfolioKey,
         {
           name: resolvedName,
-          netWorth: total,
+          netWorth: analyticsPayload?.portfolio?.netWorth ?? total,
           accounts: mapped,
-          expenses: (expensesRes.data as ExpenseItem[])?.filter((e) => !isFamilyTransfer(e)) || [],
+          expenses: cleanMonthlyExpenses,
           incomes: (incomeRes.data as IncomeItem[]) || [],
           transfers: (transfersRes.data as TransferItem[]) || [],
         },
@@ -476,10 +646,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     };
   }, [fetchDashboardData]);
 
-  // Current Month Calculations
-  const currentMonthPrefix = useMemo(() => {
-    return new Date().toISOString().slice(0, 7); // e.g. "2026-11"
-  }, []);
+  // Current Month Calculations (IST-anchored via getCurrentMonthYear)
+  const currentMonthPrefix = useMemo(() => getCurrentMonthYear(), []);
 
   const currentMonthIncomes = useMemo(() => {
     return incomes.filter((i) => i.received_date?.startsWith(currentMonthPrefix));
@@ -490,12 +658,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, [expenses, currentMonthPrefix]);
 
   const totalMonthIncome = useMemo(() => {
+    if (analyticsCashFlow) return analyticsCashFlow.totalIncome;
     return currentMonthIncomes.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-  }, [currentMonthIncomes]);
+  }, [analyticsCashFlow, currentMonthIncomes]);
 
   const totalMonthExpense = useMemo(() => {
+    if (analyticsCashFlow) return analyticsCashFlow.totalExpense;
     return currentMonthExpenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
-  }, [currentMonthExpenses]);
+  }, [analyticsCashFlow, currentMonthExpenses]);
 
   const netSavings = useMemo(() => {
     return totalMonthIncome - totalMonthExpense;
@@ -513,16 +683,20 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, []);
 
   const dailyBurnRate = useMemo(() => {
+    if (analyticsCashFlow && analyticsCashFlow.dailyAverageSpend > 0) {
+      return analyticsCashFlow.dailyAverageSpend;
+    }
     return totalMonthExpense / dayOfMonth;
-  }, [totalMonthExpense, dayOfMonth]);
+  }, [analyticsCashFlow, totalMonthExpense, dayOfMonth]);
 
-  // Asset Totals
+  // Asset Totals (prefers live analytics valuation when hydrated)
   const totalAssets = useMemo(() => {
+    if (livePortfolioAssets !== null) return livePortfolioAssets;
     const liquidAssets = accounts
       .filter((a) => a.classification !== "liability")
       .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
     return liquidAssets + (investmentsBreakdown?.total || 0);
-  }, [accounts, investmentsBreakdown]);
+  }, [livePortfolioAssets, accounts, investmentsBreakdown]);
 
   const totalLiabilities = useMemo(() => {
     return accounts
@@ -1076,6 +1250,163 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         )}
 
         {/* TWO COLUMN ANALYTICS & INSIGHTS GRID */}
+        {/* WEALTH TREND & PLANNING PULSE (Net Worth History, Runway, Budgets, Goals & Recurring) */}
+        {!loading && (
+          <div className="space-y-6 sm:space-y-8">
+            {netWorthHistory.length >= 2 && currencyView === "INR" && (
+              <div
+                className="rounded-2xl p-5 sm:p-7 border border-[var(--app-border)] transition-all shadow-xs"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <InteractiveLineChart
+                  data={netWorthHistory.map(
+                    (pt): LinePoint => ({
+                      key: pt.date,
+                      label: pt.date.slice(5),
+                      fullLabel: pt.date,
+                      value: pt.netWorth,
+                    })
+                  )}
+                  type="networth"
+                  color="#10b981"
+                  gradientId="dashboardNetWorthTrend"
+                  title="Net Worth Trajectory"
+                  subtitle={`Snapshot trend across last ${netWorthHistory.length} recorded days`}
+                  formatter={(v) => formatCurrency(v)}
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+              {/* 1. Liquidity Runway & Spend Anomalies */}
+              <div
+                className="rounded-2xl p-5 border border-[var(--app-border)] flex flex-col justify-between gap-3"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
+                      <ShieldCheck size={14} className="text-emerald-400" />
+                      <span>Liquidity Runway</span>
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono text-[var(--app-fg)] mt-1 tabular-nums">
+                      {runwaySummary
+                        ? runwaySummary.runway_months >= 900
+                          ? "99+ mo"
+                          : `${runwaySummary.runway_months.toFixed(1)} mo`
+                        : "—"}
+                    </div>
+                  </div>
+                  <Badge
+                    variant={
+                      runwaySummary?.status === "critical"
+                        ? "danger"
+                        : runwaySummary?.status === "caution"
+                        ? "warning"
+                        : "success"
+                    }
+                    size="xs"
+                  >
+                    {runwaySummary?.status === "infinite" ? "SURPLUS" : (runwaySummary?.status || "ACTIVE").toUpperCase()}
+                  </Badge>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)]">
+                  <span>
+                    {anomalyCount > 0 ? (
+                      <span className="text-amber-400 font-semibold">{anomalyCount} spend spike{anomalyCount > 1 ? "s" : ""} flagged</span>
+                    ) : (
+                      <span>No unusual burn spikes</span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.("expenses")}
+                    className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer"
+                  >
+                    Inspect →
+                  </button>
+                </div>
+              </div>
+
+              {/* 2. Monthly Budget Pace */}
+              <div
+                className="rounded-2xl p-5 border border-[var(--app-border)] flex flex-col justify-between gap-3"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
+                      <Target size={14} className="text-sky-400" />
+                      <span>Budget Discipline</span>
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono text-[var(--app-fg)] mt-1 tabular-nums">
+                      {budgetStatus.length > 0
+                        ? `${budgetStatus.filter((b) => !b.isOverBudget).length}/${budgetStatus.length} on track`
+                        : "No limits set"}
+                    </div>
+                  </div>
+                  {budgetStatus.some((b) => b.isOverBudget) && (
+                    <Badge variant="danger" size="xs">
+                      {budgetStatus.filter((b) => b.isOverBudget).length} OVER
+                    </Badge>
+                  )}
+                </div>
+                <div className="text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)] flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    {budgetStatus.length > 0
+                      ? `Top usage: ${[...budgetStatus].sort((a, b) => b.percent - a.percent)[0]?.category} (${Math.round([...budgetStatus].sort((a, b) => b.percent - a.percent)[0]?.percent || 0)}%)`
+                      : "Set category budgets to track pace"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.("budgets")}
+                    className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer shrink-0"
+                  >
+                    Budgets →
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. Goals & Upcoming Recurring Rules */}
+              <div
+                className="rounded-2xl p-5 border border-[var(--app-border)] flex flex-col justify-between gap-3"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
+                      <Sparkles size={14} className="text-amber-400" />
+                      <span>Goals &amp; Scheduled</span>
+                    </div>
+                    <div className="text-base font-bold text-[var(--app-fg)] mt-1 truncate">
+                      {goalsSummary[0]
+                        ? `${goalsSummary[0].title} (${goalsSummary[0].target_amount > 0 ? Math.min(100, Math.round((goalsSummary[0].current_amount / goalsSummary[0].target_amount) * 100)) : 0}%)`
+                        : recurringUpcoming[0]
+                        ? `Next: ${recurringUpcoming[0].title}`
+                        : "Track Goals & Auto-Rules"}
+                    </div>
+                  </div>
+                  <CalendarClock size={16} className="text-[var(--app-muted)] shrink-0 mt-0.5" />
+                </div>
+                <div className="text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)] flex items-center justify-between gap-2">
+                  <span className="truncate">
+                    {recurringUpcoming.length > 0
+                      ? `${recurringUpcoming.length} active auto-rule${recurringUpcoming.length > 1 ? "s" : ""} · Next ${recurringUpcoming[0].next_run_date}`
+                      : `${goalsSummary.length} active milestone${goalsSummary.length === 1 ? "" : "s"}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate?.(goalsSummary.length > 0 ? "goals" : "settings")}
+                    className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer shrink-0"
+                  >
+                    {goalsSummary.length > 0 ? "Goals →" : "Automate →"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8">
           {/* Left Column: Top Spending Categories Breakdown */}
           <div

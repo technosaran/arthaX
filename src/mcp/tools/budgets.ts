@@ -1,13 +1,13 @@
 /**
  * Budget Status Tool for arthaX MCP Server
- * Compares defined budget limits with actual category expenditures.
+ * Compares defined budget limits with actual category expenditures using alias-normalized matching.
  */
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
-import { getCurrentMonthYear } from "../../utils/monthUtils";
 import { normalizeCategoryName } from "../../utils/budgetUtils";
-import { addMoney, subMoney, roundMoney } from "../../utils/money";
+import { getCurrentMonthYear } from "../../utils/monthUtils";
+import { addMoney, roundMoney, subMoney } from "../../utils/money";
 
 function isTransferOrFamilyExpense(exp: Record<string, unknown>): boolean {
   const txType = String(exp.transaction_type || "").toLowerCase();
@@ -53,27 +53,32 @@ export async function handleGetBudgets(
   if (budgetsRes.error) throw new Error(`Failed to fetch budgets: ${budgetsRes.error.message}`);
   if (expensesRes.error) throw new Error(`Failed to fetch expenses: ${expensesRes.error.message}`);
 
-  const expensesByCategory: Record<string, number> = {};
+  const expensesByNormalizedCat: Record<string, number> = {};
   for (const exp of expensesRes.data || []) {
     if (isTransferOrFamilyExpense(exp as unknown as Record<string, unknown>)) continue;
-    const norm = normalizeCategoryName(exp.category || "Other").toLowerCase();
-    expensesByCategory[norm] = addMoney(expensesByCategory[norm] || 0, Number(exp.amount) || 0);
+    const norm = normalizeCategoryName(exp.category || "Uncategorized").trim().toLowerCase();
+    expensesByNormalizedCat[norm] = addMoney(
+      expensesByNormalizedCat[norm] || 0,
+      Math.max(0, roundMoney(exp.amount))
+    );
   }
 
-  const monthBudgets = (budgetsRes.data || []).filter(
+  // Filter budgets in JS to match target month when month_year is present (preserving single-.eq mock compatibility)
+  const scopedBudgets = (budgetsRes.data || []).filter(
     (b: any) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
   );
 
-  const budgets = monthBudgets.map((b: any) => {
-    const limit = roundMoney(Number(b.monthly_limit || b.amount || 0));
-    const norm = normalizeCategoryName(String(b.category || "Other")).toLowerCase();
-    const spent = Math.max(0, roundMoney(expensesByCategory[norm] || 0));
+  const budgets = scopedBudgets.map((b: any) => {
+    const limit = roundMoney(Number(b.amount ?? b.monthly_limit ?? 0));
+    const normBudgetKey = normalizeCategoryName(b.category || "Uncategorized").trim().toLowerCase();
+    const spent = Math.max(0, roundMoney(expensesByNormalizedCat[normBudgetKey] || 0));
     const remaining = subMoney(limit, spent);
     const percentageUsed = limit > 0 ? Number(((spent / limit) * 100).toFixed(1)) : 0;
 
     return {
       id: b.id,
       category: b.category,
+      monthYear: b.month_year || currentMonth,
       limit,
       spent,
       remaining,
@@ -92,7 +97,8 @@ export async function handleGetBudgets(
       totalBudgetLimit,
       totalBudgetSpent,
       totalRemaining: subMoney(totalBudgetLimit, totalBudgetSpent),
-      overallPercentageUsed: totalBudgetLimit > 0 ? Number(((totalBudgetSpent / totalBudgetLimit) * 100).toFixed(1)) : 0,
+      overallPercentageUsed:
+        totalBudgetLimit > 0 ? Number(((totalBudgetSpent / totalBudgetLimit) * 100).toFixed(1)) : 0,
     },
   };
 }

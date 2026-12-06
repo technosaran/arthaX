@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -28,7 +28,7 @@ import { COMPACT_HIT_SLOP, getTabBarHeight, NUMERIC_KEYBOARD } from '../theme/pl
 export const FloatingActionHub: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { accounts, addNewTransaction } = useFinancial();
+  const { accounts, addNewTransaction, executeTransfer, refreshData } = useFinancial();
 
   const [isOpen, setIsOpen] = useState(false);
   const [activeAction, setActiveAction] = useState<'NONE' | 'EXPENSE' | 'INCOME' | 'TRANSFER' | 'STATEMENT'>('NONE');
@@ -37,11 +37,21 @@ export const FloatingActionHub: React.FC = () => {
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('General');
-  const [selectedAccount, setSelectedAccount] = useState(accounts[0]?.id || 'acc-1');
-  const [targetAccount, setTargetAccount] = useState(accounts[1]?.id || 'acc-2');
+  const [selectedAccount, setSelectedAccount] = useState(accounts[0]?.id || '');
+  const [targetAccount, setTargetAccount] = useState(accounts[1]?.id || accounts[0]?.id || '');
 
-  // Statement Upload state
+  // Statement Password state
   const [statementPassword, setStatementPassword] = useState('');
+
+  useEffect(() => {
+    if (accounts.length > 0 && !accounts.some((a) => a.id === selectedAccount)) {
+      setSelectedAccount(accounts[0].id);
+    }
+    if (accounts.length > 1 && (!targetAccount || !accounts.some((a) => a.id === targetAccount) || targetAccount === selectedAccount)) {
+      const other = accounts.find((a) => a.id !== (selectedAccount || accounts[0]?.id));
+      if (other) setTargetAccount(other.id);
+    }
+  }, [accounts, selectedAccount, targetAccount]);
 
   const triggerHaptic = () => {
     try {
@@ -97,7 +107,7 @@ export const FloatingActionHub: React.FC = () => {
 
   const handleTransfer = async () => {
     const num = parseFloat(amount);
-    if (isNaN(num) || num <= 0 || selectedAccount === targetAccount) {
+    if (isNaN(num) || num <= 0 || !selectedAccount || !targetAccount || selectedAccount === targetAccount) {
       Alert.alert('Invalid Transfer', 'Please select two different accounts and a valid amount.');
       return;
     }
@@ -105,47 +115,30 @@ export const FloatingActionHub: React.FC = () => {
     const sourceAcc = accounts.find((a) => a.id === selectedAccount);
     const destAcc = accounts.find((a) => a.id === targetAccount);
 
-    // Record source debit transfer
-    await addNewTransaction({
-      account_id: selectedAccount,
-      account_name: sourceAcc?.name || 'Source',
+    const res = await executeTransfer({
+      fromAccountId: selectedAccount,
+      toAccountId: targetAccount,
       amount: num,
-      currency: 'INR',
-      direction: 'DEBIT',
-      transaction_date: new Date().toISOString().split('T')[0],
-      original_narration: `Internal Transfer to ${destAcc?.name}`,
-      normalized_narration: `Transfer to ${destAcc?.name}`,
-      clean_merchant: 'Internal Transfer',
-      is_transfer: true,
-      category: 'Transfer',
+      notes: `Mobile transfer: ${sourceAcc?.name || 'Source'} -> ${destAcc?.name || 'Destination'}`,
     });
 
-    // Record dest credit transfer
-    await addNewTransaction({
-      account_id: targetAccount,
-      account_name: destAcc?.name || 'Destination',
-      amount: num,
-      currency: 'INR',
-      direction: 'CREDIT',
-      transaction_date: new Date().toISOString().split('T')[0],
-      original_narration: `Internal Transfer from ${sourceAcc?.name}`,
-      normalized_narration: `Transfer from ${sourceAcc?.name}`,
-      clean_merchant: 'Internal Transfer',
-      is_transfer: true,
-      category: 'Transfer',
-    });
+    if (!res.success) {
+      Alert.alert('Transfer Failed', res.error || 'Could not execute internal transfer.');
+      return;
+    }
 
     triggerHaptic();
     handleClose();
     Alert.alert('Transfer Completed', `Moved ₹${num} from ${sourceAcc?.name} to ${destAcc?.name}`);
   };
 
-  const handleSimulateStatementUpload = () => {
+  const handleSyncStatements = async () => {
     triggerHaptic();
+    await refreshData();
     handleClose();
     Alert.alert(
-      'Decryption & Ingestion Simulated',
-      'Bank statement PDF ingested. The Universal Bank Ingestion Engine normalized 24 transactions, checked opening/closing balance checksums, and added them to your ledger.'
+      'Ledger Refreshed',
+      'Synced latest Supabase accounts, transactions, and statement reconciliation records. Upload PDFs from the web app for automated password decryption.'
     );
   };
 
@@ -321,8 +314,36 @@ export const FloatingActionHub: React.FC = () => {
                   placeholderTextColor={colors.textMuted}
                   value={category}
                   onChangeText={setCategory}
-                  style={{ backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 12, color: colors.text, marginBottom: 20 }}
+                  style={{ backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: 12, color: colors.text, marginBottom: 14 }}
                 />
+
+                {accounts.length > 0 && (
+                  <>
+                    <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 6 }}>Account</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 18 }}>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        {accounts.map((acc) => (
+                          <TouchableOpacity
+                            key={acc.id}
+                            onPress={() => setSelectedAccount(acc.id)}
+                            style={{
+                              paddingHorizontal: 12,
+                              paddingVertical: 8,
+                              borderRadius: 10,
+                              backgroundColor: selectedAccount === acc.id ? colors.primary : colors.background,
+                              borderWidth: 1,
+                              borderColor: selectedAccount === acc.id ? colors.primary : colors.border,
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: selectedAccount === acc.id ? '#ffffff' : colors.text }}>
+                              {acc.name}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </ScrollView>
+                  </>
+                )}
 
                 <View style={{ flexDirection: 'row', gap: 12 }}>
                   <Button title="Back" variant="secondary" onPress={() => setActiveAction('NONE')} style={{ flex: 1 }} />
@@ -430,7 +451,7 @@ export const FloatingActionHub: React.FC = () => {
 
                 <View style={{ flexDirection: 'row', gap: 12 }}>
                   <Button title="Back" variant="secondary" onPress={() => setActiveAction('NONE')} style={{ flex: 1 }} />
-                  <Button title="Upload & Decrypt" variant="primary" onPress={handleSimulateStatementUpload} style={{ flex: 1 }} />
+                  <Button title="Sync Latest Ledger" variant="primary" onPress={handleSyncStatements} style={{ flex: 1 }} />
                 </View>
               </View>
             )}

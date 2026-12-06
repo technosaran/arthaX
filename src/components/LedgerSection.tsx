@@ -14,12 +14,18 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
+  Download,
+  FileSpreadsheet,
+  ArrowRightLeft,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
+import { downloadCsvFile } from "@/utils/csvExport";
+import { exportLedgerPDF } from "@/utils/pdfExport";
+import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -62,6 +68,17 @@ interface RawExpenseItem {
   account_id?: string | null;
   expense_date: string;
   notes?: string | null;
+  tags?: string[];
+  created_at?: string;
+}
+
+interface RawTransferItem {
+  id: string;
+  from_account_id: string;
+  to_account_id: string;
+  amount: number;
+  transfer_date: string;
+  notes?: string | null;
   created_at?: string;
 }
 
@@ -77,17 +94,19 @@ interface AccountItem {
 
 export interface LedgerEntry {
   id: string;
-  sourceType: "income" | "expense";
-  type: "CREDIT" | "DEBIT";
+  sourceType: "income" | "expense" | "transfer";
+  type: "CREDIT" | "DEBIT" | "TRANSFER";
   title: string;
   amount: number;
   category: string;
   account_id?: string | null;
   date: string; // YYYY-MM-DD
   notes?: string | null;
+  tags?: string[];
   frequency?: string;
   created_at?: string;
   account?: AccountItem | null;
+  toAccount?: AccountItem | null;
   runningBalance?: number;
 }
 
@@ -112,6 +131,7 @@ export default function LedgerSection() {
   // Raw Data State
   const [incomes, setIncomes] = useState<RawIncomeItem[]>(initialCache?.incomes || []);
   const [expenses, setExpenses] = useState<RawExpenseItem[]>(initialCache?.expenses || []);
+  const [transfers, setTransfers] = useState<RawTransferItem[]>([]);
   const [accounts, setAccounts] = useState<AccountItem[]>(initialCache?.accounts || []);
   const [loading, setLoading] = useState<boolean>(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -120,7 +140,7 @@ export default function LedgerSection() {
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "CREDIT" | "DEBIT">("all");
+  const [typeFilter, setTypeFilter] = useState<"all" | "CREDIT" | "DEBIT" | "TRANSFER" | "FAMILY">("all");
   const [accountFilter, setAccountFilter] = useState("all");
 
   // Active month in YYYY-MM format with strict boundary constraints
@@ -254,10 +274,11 @@ export default function LedgerSection() {
     try {
       const supabase = createClient();
 
-      const [accountsRes, incomeRes, expensesRes] = await Promise.all([
+      const [accountsRes, incomeRes, expensesRes, transfersRes] = await Promise.all([
         supabase.from("accounts").select("*").eq("user_id", user.id).order("name", { ascending: true }),
         supabase.from("income").select("*").eq("user_id", user.id).order("received_date", { ascending: false }),
         supabase.from("expenses").select("*").eq("user_id", user.id).order("expense_date", { ascending: false }),
+        supabase.from("transfers").select("*").eq("user_id", user.id).order("transfer_date", { ascending: false }),
       ]);
 
       if (accountsRes.error || incomeRes.error || expensesRes.error) {
@@ -305,12 +326,24 @@ export default function LedgerSection() {
           account_id: item.account_id,
           expense_date: item.expense_date,
           notes: item.notes,
+          tags: Array.isArray(item.tags) ? item.tags : [],
           created_at: item.created_at,
+        }));
+
+        const mappedTransfers: RawTransferItem[] = (transfersRes?.data || []).map((t) => ({
+          id: t.id,
+          from_account_id: t.from_account_id,
+          to_account_id: t.to_account_id,
+          amount: Number(t.amount) || 0,
+          transfer_date: t.transfer_date,
+          notes: t.notes,
+          created_at: t.created_at,
         }));
 
         setAccounts(mappedAccounts);
         setIncomes(mappedIncome);
         setExpenses(mappedExpenses);
+        setTransfers(mappedTransfers);
 
         saveToCache(
           redisLedgerKey,
@@ -348,6 +381,9 @@ export default function LedgerSection() {
         fetchAllData(true);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "accounts", filter: `user_id=eq.${user.id}` }, () => {
+        fetchAllData(true);
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "transfers", filter: `user_id=eq.${user.id}` }, () => {
         fetchAllData(true);
       })
       .subscribe();
@@ -415,11 +451,31 @@ export default function LedgerSection() {
       account_id: exp.account_id,
       date: exp.expense_date,
       notes: exp.notes,
+      tags: exp.tags,
       created_at: exp.created_at,
       account: exp.account_id ? accountsMap.get(exp.account_id) || null : null,
     }));
 
-    const combined = [...incomeEntries, ...expenseEntries];
+    const transferEntries: LedgerEntry[] = transfers.map((tr) => {
+      const fromAcc = accountsMap.get(tr.from_account_id) || null;
+      const toAcc = accountsMap.get(tr.to_account_id) || null;
+      return {
+        id: tr.id,
+        sourceType: "transfer",
+        type: "TRANSFER",
+        title: `Transfer: ${fromAcc?.name || "Source"} → ${toAcc?.name || "Destination"}`,
+        amount: tr.amount,
+        category: "Transfer",
+        account_id: tr.from_account_id,
+        date: tr.transfer_date,
+        notes: tr.notes,
+        created_at: tr.created_at,
+        account: fromAcc,
+        toAccount: toAcc,
+      };
+    });
+
+    const combined = [...incomeEntries, ...expenseEntries, ...transferEntries];
     combined.sort((a, b) => {
       const dateA = new Date(a.date).getTime();
       const dateB = new Date(b.date).getTime();
@@ -442,14 +498,14 @@ export default function LedgerSection() {
     combined.forEach((entry) => {
       if (entry.type === "CREDIT") {
         running += entry.amount;
-      } else {
+      } else if (entry.type === "DEBIT") {
         running -= entry.amount;
       }
       entry.runningBalance = running;
     });
 
     return combined;
-  }, [incomes, expenses, accountsMap, totalPortfolioBalance]);
+  }, [incomes, expenses, transfers, accountsMap, totalPortfolioBalance]);
 
   // Filtered ledger entries
   const ledgerEntries = useMemo(() => {
@@ -457,11 +513,17 @@ export default function LedgerSection() {
     if (!isAllTime) {
       list = list.filter((e) => e.date.startsWith(selectedMonthYear));
     }
-    if (typeFilter !== "all") {
+    if (typeFilter === "FAMILY") {
+      list = list.filter((e) => isFamilyTransfer(e));
+    } else if (typeFilter !== "all") {
       list = list.filter((e) => e.type === typeFilter);
     }
     if (accountFilter !== "all") {
-      list = list.filter((e) => (e.account_id || "unallocated") === accountFilter);
+      list = list.filter(
+        (e) =>
+          (e.account_id || "unallocated") === accountFilter ||
+          (e.toAccount && e.toAccount.id === accountFilter)
+      );
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -543,6 +605,23 @@ export default function LedgerSection() {
           showToast("Deletion Failed", rpcError.message || "Could not delete ledger entry.", "error");
         } else {
           showToast("Transaction Reversed", `"${entryToDelete.title}" deleted and balance restored to account.`, "info");
+          setIsDeleteModalOpen(false);
+          if (selectedVoucher?.id === entryToDelete.id) {
+            setSelectedVoucher(null);
+          }
+          setEntryToDelete(null);
+          await invalidateAllCaches();
+          await fetchAllData(true);
+        }
+      } else if (entryToDelete.sourceType === "transfer") {
+        const res = await fetch(`/api/v1/transfers?id=${encodeURIComponent(entryToDelete.id)}`, {
+          method: "DELETE",
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || !json.success) {
+          showToast("Reversal Failed", json?.error?.message || "Could not reverse internal transfer.", "error");
+        } else {
+          showToast("Transfer Reversed", `"${entryToDelete.title}" reversed and both account balances restored.`, "info");
           setIsDeleteModalOpen(false);
           if (selectedVoucher?.id === entryToDelete.id) {
             setSelectedVoucher(null);
@@ -645,6 +724,41 @@ export default function LedgerSection() {
             >
               All Time
             </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Download size={13} />}
+              onClick={() =>
+                downloadCsvFile(
+                  `arthax_ledger_${isAllTime ? "all" : selectedMonthYear}.csv`,
+                  ["Date", "Type", "Title", "Category", "Account", "Amount (INR)", "Running Balance", "Notes"],
+                  ledgerEntries.map((e) => [
+                    e.date,
+                    e.type,
+                    e.title,
+                    e.category,
+                    e.account?.name || "Unallocated",
+                    e.type === "DEBIT" ? -e.amount : e.amount,
+                    e.runningBalance ?? "",
+                    e.notes || "",
+                  ])
+                )
+              }
+              title="Export visible ledger CSV"
+            >
+              CSV
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<FileSpreadsheet size={13} />}
+              onClick={() => void exportLedgerPDF(incomes, expenses, accounts)}
+              title="Export Ledger Statement PDF"
+            >
+              PDF
+            </Button>
           </div>
         }
       />
@@ -734,12 +848,14 @@ export default function LedgerSection() {
           {/* Type Segmented Pill */}
           <SegmentedControl
             options={[
-              { value: "all", label: "All Types" },
+              { value: "all", label: "All" },
               { value: "CREDIT", label: "Credits (+)" },
               { value: "DEBIT", label: "Debits (-)" },
+              { value: "TRANSFER", label: "Transfers" },
+              { value: "FAMILY", label: "Family" },
             ]}
             value={typeFilter}
-            onChange={(val) => setTypeFilter(val as "all" | "CREDIT" | "DEBIT")}
+            onChange={(val) => setTypeFilter(val as "all" | "CREDIT" | "DEBIT" | "TRANSFER" | "FAMILY")}
             size="sm"
           />
 
@@ -787,8 +903,52 @@ export default function LedgerSection() {
           }
         />
       ) : (
-        /* JOURNAL TABULAR VIEW */
-        <Card className="overflow-hidden shadow-sm">
+        /* RESPONSIVE MOBILE CARDS + DESKTOP JOURNAL TABLE */
+        <>
+          <div className="md:hidden space-y-2.5">
+            {ledgerEntries.map((entry) => {
+              const isCredit = entry.type === "CREDIT";
+              const isTransfer = entry.type === "TRANSFER";
+              return (
+                <div
+                  key={`mob-${entry.id}`}
+                  onClick={() => setSelectedVoucher(entry)}
+                  className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {isTransfer ? (
+                      <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                        <ArrowRightLeft size={15} />
+                      </div>
+                    ) : (
+                      <EntityLogo name={entry.title} category={entry.category} size={36} />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs text-[var(--app-fg)] truncate">{entry.title}</div>
+                      <div className="text-[11px] text-[var(--app-muted)] font-mono truncate">
+                        {formatDateDisplay(entry.date)} · {entry.category}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`font-mono font-bold text-xs tabular-nums ${
+                        isCredit ? "text-emerald-400" : isTransfer ? "text-sky-400" : "text-rose-400"
+                      }`}
+                    >
+                      {isCredit ? "+" : isTransfer ? "" : "-"}
+                      {formatINR(entry.amount)}
+                    </div>
+                    <div className="text-[10px] font-mono text-[var(--app-muted)] tabular-nums">
+                      Bal: {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <Card className="hidden md:block overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
@@ -814,6 +974,7 @@ export default function LedgerSection() {
                 {ledgerEntries.map((entry) => {
                   const relTag = getRelativeDateTag(entry.date);
                   const isCredit = entry.type === "CREDIT";
+                  const isTransfer = entry.type === "TRANSFER";
 
                   return (
                     <tr
@@ -841,11 +1002,17 @@ export default function LedgerSection() {
                       {/* Description & Details */}
                       <td className="py-3.5 px-4 max-w-xs">
                         <div className="flex items-center gap-3 min-w-0">
-                          <EntityLogo
-                            name={entry.title}
-                            category={entry.category}
-                            size={36}
-                          />
+                          {isTransfer ? (
+                            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                              <ArrowRightLeft size={16} />
+                            </div>
+                          ) : (
+                            <EntityLogo
+                              name={entry.title}
+                              category={entry.category}
+                              size={36}
+                            />
+                          )}
                           <div className="min-w-0">
                             <div className="font-semibold text-sm tracking-tight truncate" title={entry.title}>
                               {entry.title}
@@ -864,7 +1031,10 @@ export default function LedgerSection() {
                         {entry.account ? (
                           <div className="flex items-center gap-2.5">
                             <BankLogo name={entry.account.name} size={24} />
-                            <span className="font-medium text-xs">{entry.account.name}</span>
+                            <span className="font-medium text-xs">
+                              {entry.account.name}
+                              {isTransfer && entry.toAccount ? ` → ${entry.toAccount.name}` : ""}
+                            </span>
                             {entry.account.last_four &&
                               entry.account.last_four.toUpperCase() !== "CASH" &&
                               /^\d+$/.test(entry.account.last_four.trim()) && (
@@ -885,12 +1055,18 @@ export default function LedgerSection() {
 
                       {/* Debit */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
-                        {!isCredit ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
+                        {entry.type === "DEBIT" ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
                       </td>
 
                       {/* Credit */}
                       <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
-                        {isCredit ? `+${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
+                        {isCredit ? (
+                          `+${formatINR(entry.amount)}`
+                        ) : isTransfer ? (
+                          <span className="text-sky-400">{formatINR(entry.amount)}</span>
+                        ) : (
+                          <span className="opacity-20">-</span>
+                        )}
                       </td>
 
                       {/* Running Balance */}
@@ -917,7 +1093,8 @@ export default function LedgerSection() {
               </tbody>
             </table>
           </div>
-        </Card>
+          </Card>
+        </>
       )}
 
       {/* MODAL 1: TRANSACTION VOUCHER DETAIL MODAL */}

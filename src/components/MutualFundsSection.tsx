@@ -14,6 +14,11 @@ import {
   LayoutGrid,
   Calendar,
   Wallet,
+  Plus,
+  Pencil,
+  Trash2,
+  Download,
+  TrendingUp,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -22,7 +27,10 @@ import { Button } from "@/components/ui/Button";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { Modal } from "@/components/ui/Modal";
+import { Input } from "@/components/ui/Input";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+import { downloadCsvFile } from "@/utils/csvExport";
 import {
   DISTINCT_CHART_PALETTE,
   buildDistinctColorMap,
@@ -55,8 +63,31 @@ export interface MutualFundHolding {
   sip_step_up_percent: number;
   account_id?: string | null;
   notes?: string | null;
+  classification_source?: string | null;
+  source_reference?: string | null;
+  classification_date?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface MutualFundSearchResult {
+  schemeCode: string;
+  schemeName: string;
+  fundHouse: string;
+  category: string;
+  assetClass: string;
+  planType: "Direct" | "Regular";
+}
+
+export interface PortfolioQuantMetrics {
+  cagr_percent: number | null;
+  xirr_percent: number | null;
+  portfolio_holding_years: number;
+  concentration_analytics?: {
+    herfindahl_index_hhi: number;
+    effective_number_of_bets: number;
+    concentration_tier: string;
+  };
 }
 
 export interface MutualFundTransaction {
@@ -137,6 +168,36 @@ export default function MutualFundsSection() {
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "returns_desc" | "name_asc">(
     "value_desc"
   );
+
+  // Portfolio quantitative metrics (XIRR / CAGR / HHI)
+  const [quantMetrics, setQuantMetrics] = useState<PortfolioQuantMetrics | null>(null);
+
+  // Add / Edit Mutual Fund Modal State
+  const [mfModalOpen, setMfModalOpen] = useState(false);
+  const [editingMf, setEditingMf] = useState<MutualFundHolding | null>(null);
+  const [savingMf, setSavingMf] = useState(false);
+  const [amfiQuery, setAmfiQuery] = useState("");
+  const [amfiResults, setAmfiResults] = useState<MutualFundSearchResult[]>([]);
+  const [searchingAmfi, setSearchingAmfi] = useState(false);
+  const [showAmfiDropdown, setShowAmfiDropdown] = useState(false);
+  const [mfSchemeCode, setMfSchemeCode] = useState("");
+  const [mfSchemeName, setMfSchemeName] = useState("");
+  const [mfFundHouse, setMfFundHouse] = useState("Other");
+  const [mfCategory, setMfCategory] = useState("Flexi Cap");
+  const [mfSubCategory, setMfSubCategory] = useState("");
+  const [mfPlanType, setMfPlanType] = useState<"Direct" | "Regular">("Direct");
+  const [mfDividendOption, setMfDividendOption] = useState<"Growth" | "IDCW" | "Bonus">("Growth");
+  const [mfFolioNumber, setMfFolioNumber] = useState("MANUAL_FOLIO");
+  const [mfUnits, setMfUnits] = useState("");
+  const [mfAvgNav, setMfAvgNav] = useState("");
+  const [mfCurrentNav, setMfCurrentNav] = useState("");
+  const [mfIsSipActive, setMfIsSipActive] = useState(false);
+  const [mfSipAmount, setMfSipAmount] = useState("");
+  const [mfSipFrequency, setMfSipFrequency] = useState<"WEEKLY" | "MONTHLY" | "QUARTERLY">("MONTHLY");
+  const [mfSipDay, setMfSipDay] = useState("5");
+  const [mfSipStepUp, setMfSipStepUp] = useState("0");
+  const [mfTxDate, setMfTxDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [mfNotes, setMfNotes] = useState("");
 
   // Formatters
 
@@ -263,6 +324,297 @@ export default function MutualFundsSection() {
     } finally {
       setSyncingZerodha(false);
     }
+  };
+
+  // Debounced live AMFI scheme search for Add Mutual Fund modal
+  useEffect(() => {
+    if (!mfModalOpen || editingMf) return;
+    const trimmed = amfiQuery.trim();
+    if (trimmed.length < 2) {
+      setAmfiResults([]);
+      setShowAmfiDropdown(false);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingAmfi(true);
+      try {
+        const res = await fetch(`/api/v1/mutual-funds/search?q=${encodeURIComponent(trimmed)}`);
+        if (res.ok) {
+          const json = await res.json();
+          const list: MutualFundSearchResult[] = json.results || [];
+          setAmfiResults(list);
+          setShowAmfiDropdown(list.length > 0);
+        }
+      } catch {
+        setAmfiResults([]);
+      } finally {
+        setSearchingAmfi(false);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [amfiQuery, mfModalOpen, editingMf]);
+
+  // Compute quantitative XIRR / CAGR / HHI metrics via calculation engine
+  useEffect(() => {
+    if (holdings.length === 0) {
+      setQuantMetrics(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+        const enrichedHoldings = holdings.map((h) => {
+          const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
+          return {
+            symbol: h.scheme_name,
+            scheme_name: h.scheme_name,
+            units: Number(h.units) || 0,
+            avg_nav: Number(h.avg_nav) || 0,
+            current_nav: liveNav,
+            invested_amount: Number(h.invested_amount) || (Number(h.units) || 0) * (Number(h.avg_nav) || 0),
+            current_value: (Number(h.units) || 0) * liveNav,
+            created_at: h.created_at,
+          };
+        });
+
+        const res = await fetch("/api/v1/calculations/portfolio", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            holdings: enrichedHoldings,
+            transactions,
+            currency: "INR",
+          }),
+        });
+        if (res.ok && !cancelled) {
+          const json = await res.json();
+          setQuantMetrics(json.data || json);
+        }
+      } catch {
+        // Silent fallback if engine offline
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [holdings, quotes, transactions, supabase]);
+
+  const openAddMfModal = () => {
+    setEditingMf(null);
+    setAmfiQuery("");
+    setAmfiResults([]);
+    setShowAmfiDropdown(false);
+    setMfSchemeCode("");
+    setMfSchemeName("");
+    setMfFundHouse("Other");
+    setMfCategory("Flexi Cap");
+    setMfSubCategory("");
+    setMfPlanType("Direct");
+    setMfDividendOption("Growth");
+    setMfFolioNumber("MANUAL_FOLIO");
+    setMfUnits("");
+    setMfAvgNav("");
+    setMfCurrentNav("");
+    setMfIsSipActive(false);
+    setMfSipAmount("");
+    setMfSipFrequency("MONTHLY");
+    setMfSipDay("5");
+    setMfSipStepUp("0");
+    setMfTxDate(new Date().toISOString().split("T")[0]);
+    setMfNotes("");
+    setMfModalOpen(true);
+  };
+
+  const openEditMfModal = (h: MutualFundHolding) => {
+    setEditingMf(h);
+    setAmfiQuery(h.scheme_name);
+    setAmfiResults([]);
+    setShowAmfiDropdown(false);
+    setMfSchemeCode(h.scheme_code);
+    setMfSchemeName(h.scheme_name);
+    setMfFundHouse(h.fund_house || "Other");
+    setMfCategory(h.category || "Equity");
+    setMfSubCategory(h.sub_category || "");
+    setMfPlanType(h.plan_type || "Direct");
+    setMfDividendOption(h.dividend_option || "Growth");
+    setMfFolioNumber(h.folio_number || "COIN_DEMAT");
+    setMfUnits(String(h.units ?? 0));
+    setMfAvgNav(String(h.avg_nav ?? 0));
+    setMfCurrentNav(String(quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav || 0));
+    setMfIsSipActive(Boolean(h.is_sip_active));
+    setMfSipAmount(String(h.sip_amount ?? 0));
+    setMfSipFrequency(h.sip_frequency || "MONTHLY");
+    setMfSipDay(String(h.sip_day || 5));
+    setMfSipStepUp(String(h.sip_step_up_percent || 0));
+    setMfTxDate(new Date().toISOString().split("T")[0]);
+    setMfNotes(h.notes || "");
+    setMfModalOpen(true);
+  };
+
+  const handleSelectAmfiScheme = (scheme: MutualFundSearchResult) => {
+    setMfSchemeCode(scheme.schemeCode);
+    setMfSchemeName(scheme.schemeName);
+    setMfFundHouse(scheme.fundHouse || "Other");
+    setMfCategory(scheme.category || "Equity");
+    setMfPlanType(scheme.planType === "Regular" ? "Regular" : "Direct");
+    setAmfiQuery(scheme.schemeName);
+    setShowAmfiDropdown(false);
+  };
+
+  const handleSaveMf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const units = Number(mfUnits);
+    const avgNav = Number(mfAvgNav);
+    if (!mfSchemeCode.trim() || !mfSchemeName.trim()) {
+      showToast("Missing Scheme Details", "Please search or enter AMFI scheme code and scheme name.", "warning");
+      return;
+    }
+    if (!Number.isFinite(units) || (editingMf ? units < 0 : units <= 0)) {
+      showToast("Invalid Units", editingMf ? "Units cannot be negative." : "Units must be greater than 0.", "warning");
+      return;
+    }
+    if (!Number.isFinite(avgNav) || avgNav < 0) {
+      showToast("Invalid Average NAV", "Average NAV cannot be negative.", "warning");
+      return;
+    }
+
+    const parsedCurNav = mfCurrentNav.trim() ? Number(mfCurrentNav) : undefined;
+    const parsedSipAmount = mfIsSipActive ? Math.max(0, Number(mfSipAmount) || 0) : 0;
+    const parsedSipDay = Math.min(31, Math.max(1, Number(mfSipDay) || 5));
+    const parsedStepUp = Math.max(0, Number(mfSipStepUp) || 0);
+
+    setSavingMf(true);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const method = editingMf ? "PUT" : "POST";
+      const payload = editingMf
+        ? {
+            id: editingMf.id,
+            scheme_code: mfSchemeCode.trim(),
+            scheme_name: mfSchemeName.trim(),
+            fund_house: mfFundHouse.trim() || "Other",
+            category: mfCategory.trim() || "Equity",
+            sub_category: mfSubCategory.trim() || null,
+            folio_number: mfFolioNumber.trim() || "COIN_DEMAT",
+            units,
+            avg_nav: avgNav,
+            invested_amount: +(units * avgNav).toFixed(2),
+            current_nav: parsedCurNav ?? avgNav,
+            is_sip_active: mfIsSipActive,
+            sip_amount: parsedSipAmount,
+            sip_frequency: mfSipFrequency,
+            sip_day: parsedSipDay,
+            sip_step_up_percent: parsedStepUp,
+            notes: mfNotes.trim() || null,
+          }
+        : {
+            scheme_code: mfSchemeCode.trim(),
+            scheme_name: mfSchemeName.trim(),
+            fund_house: mfFundHouse.trim() || "Other",
+            category: mfCategory.trim() || "Equity",
+            sub_category: mfSubCategory.trim() || null,
+            plan_type: mfPlanType,
+            dividend_option: mfDividendOption,
+            folio_number: mfFolioNumber.trim() || "MANUAL_FOLIO",
+            units,
+            avg_nav: avgNav,
+            invested_amount: +(units * avgNav).toFixed(2),
+            current_nav: parsedCurNav ?? avgNav,
+            is_sip_active: mfIsSipActive,
+            sip_amount: parsedSipAmount,
+            sip_frequency: mfSipFrequency,
+            sip_day: parsedSipDay,
+            sip_step_up_percent: parsedStepUp,
+            transaction_date: mfTxDate || undefined,
+            notes: mfNotes.trim() || null,
+          };
+
+      const res = await fetch("/api/v1/mutual-funds/holdings", {
+        method,
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to save mutual fund holding");
+      }
+
+      showToast(
+        editingMf ? "Mutual Fund Updated" : "Mutual Fund Added",
+        editingMf ? `Updated ${mfSchemeName}.` : `Added ${mfSchemeName} to your portfolio.`,
+        "success"
+      );
+      setMfModalOpen(false);
+      await fetchData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not save mutual fund";
+      showToast("Save Failed", msg, "error");
+    } finally {
+      setSavingMf(false);
+    }
+  };
+
+  const handleDeleteMf = async (h: MutualFundHolding) => {
+    if (!window.confirm(`Delete ${h.scheme_name} (Folio: ${h.folio_number})?`)) return;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch(`/api/v1/mutual-funds/holdings?id=${encodeURIComponent(h.id)}`, {
+        method: "DELETE",
+        headers,
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error?.message || json.error || "Failed to delete mutual fund");
+      }
+      showToast("Mutual Fund Removed", `Removed ${h.scheme_name}.`, "success");
+      await fetchData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Delete failed";
+      showToast("Delete Failed", msg, "error");
+    }
+  };
+
+  const handleExportMfCsv = () => {
+    if (holdings.length === 0) return;
+    downloadCsvFile(
+      `arthax-mutual-funds-${new Date().toISOString().split("T")[0]}.csv`,
+      ["Scheme Code", "Scheme Name", "Fund House", "Category", "Plan", "Folio", "Units", "Avg NAV", "Live NAV", "Invested (INR)", "Current Value (INR)", "P&L (INR)", "SIP Active", "SIP Amount", "Provenance", "Notes"],
+      holdings.map((h) => {
+        const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
+        const units = Number(h.units) || 0;
+        const avgNav = Number(h.avg_nav) || 0;
+        const invested = Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * avgNav).toFixed(2);
+        const curVal = +(units * liveNav).toFixed(2);
+        return [
+          h.scheme_code,
+          h.scheme_name,
+          h.fund_house,
+          h.category,
+          h.plan_type,
+          h.folio_number,
+          units,
+          avgNav,
+          liveNav,
+          invested.toFixed(2),
+          curVal.toFixed(2),
+          (curVal - invested).toFixed(2),
+          h.is_sip_active ? "Yes" : "No",
+          h.sip_amount || 0,
+          h.classification_source || "USER_DECLARED",
+          h.notes || "",
+        ];
+      })
+    );
   };
 
   // Portfolio aggregates and calculations
@@ -444,9 +796,28 @@ export default function MutualFundsSection() {
             </h1>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
+            size="sm"
+            icon={<Download size={13} />}
+            disabled={holdings.length === 0}
+            onClick={handleExportMfCsv}
+            title="Export mutual funds to CSV"
+          >
+            Export CSV
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Plus size={13} />}
+            onClick={openAddMfModal}
+            title="Add Mutual Fund or SIP manually using AMFI Search"
+          >
+            Add Fund / SIP
+          </Button>
+          <Button
+            variant="primary"
             size="sm"
             icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
             disabled={syncingZerodha}
@@ -735,15 +1106,25 @@ export default function MutualFundsSection() {
               }
               action={
                 !searchQuery && filterType === "all" ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                    disabled={syncingZerodha}
-                    onClick={handleSyncZerodha}
-                  >
-                    {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin Now"}
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      icon={<Plus size={14} />}
+                      onClick={openAddMfModal}
+                    >
+                      Add Fund Manually
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                      disabled={syncingZerodha}
+                      onClick={handleSyncZerodha}
+                    >
+                      {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin Now"}
+                    </Button>
+                  </div>
                 ) : undefined
               }
             />
@@ -765,6 +1146,7 @@ export default function MutualFundsSection() {
                       <th className="py-3 px-4 text-right">Invested Value</th>
                       <th className="py-3 px-4 text-right">Current Value</th>
                       <th className="py-3 px-4 text-right">Total Returns</th>
+                      <th className="py-3 px-4 text-center">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
@@ -794,10 +1176,15 @@ export default function MutualFundsSection() {
                               <span className="font-bold text-[var(--app-fg)] group-hover:text-[#387ED1] transition-colors line-clamp-1 max-w-xs sm:max-w-md">
                                 {h.scheme_name}
                               </span>
-                              <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[var(--app-muted)]">
+                              <div className="flex items-center flex-wrap gap-2 mt-0.5 text-[11px] text-[var(--app-muted)]">
                                 <span>{h.fund_house}</span>
                                 <span>•</span>
                                 <span className="font-mono">Folio: {h.folio_number}</span>
+                                {h.classification_source && (
+                                  <span className="px-1.5 py-0.2 rounded bg-sky-500/10 text-sky-400 border border-sky-500/20 text-[9px] font-semibold">
+                                    {h.classification_source.replace(/_/g, " ")}
+                                  </span>
+                                )}
                                 {h.is_sip_active && (
                                   <>
                                     <span>•</span>
@@ -879,6 +1266,28 @@ export default function MutualFundsSection() {
                             >
                               {isProfit ? "+" : ""}
                               {pnlPercent}%
+                            </div>
+                          </td>
+
+                          {/* Edit / Delete Actions */}
+                          <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openEditMfModal(h)}
+                                className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                                title="Edit mutual fund units, NAV, or SIP"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteMf(h)}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                title="Delete mutual fund holding"
+                              >
+                                <Trash2 size={13} />
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -971,8 +1380,8 @@ export default function MutualFundsSection() {
                       </div>
                     </div>
 
-                    {/* Card Footer: Returns */}
-                    <div className="mt-4 pt-3 border-t border-[var(--app-border)] flex items-center justify-between">
+                    {/* Card Footer: Returns & Actions */}
+                    <div className="mt-4 pt-3 border-t border-[var(--app-border)] flex items-center justify-between gap-2">
                       <div>
                         <div className="text-[10px] text-[var(--app-muted)] uppercase font-semibold">
                           Returns
@@ -985,6 +1394,24 @@ export default function MutualFundsSection() {
                           {isProfit ? "+" : ""}
                           {formatINR(pnl)} ({pnlPercent}%)
                         </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditMfModal(h)}
+                          className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                          title="Edit Fund"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteMf(h)}
+                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                          title="Delete Fund"
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -1057,6 +1484,14 @@ export default function MutualFundsSection() {
                           </div>
                           <div className="text-[10px] text-emerald-400 font-semibold">Active</div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => openEditMfModal(h)}
+                          className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
+                          title="Edit SIP schedule"
+                        >
+                          <Pencil size={13} />
+                        </button>
                       </div>
                     </div>
                   ))
@@ -1066,9 +1501,53 @@ export default function MutualFundsSection() {
         </div>
       )}
 
-      {/* 6. ALLOCATION CHARTS TAB */}
+      {/* 6. ALLOCATION & QUANT METRICS TAB */}
       {viewTab === "allocations" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {quantMetrics && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)] flex items-center gap-1.5">
+                  <TrendingUp size={12} className="text-emerald-400" />
+                  Portfolio XIRR
+                </div>
+                <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
+                  {quantMetrics.xirr_percent !== null && quantMetrics.xirr_percent !== undefined
+                    ? `${quantMetrics.xirr_percent.toFixed(2)}% p.a.`
+                    : "Need >1 dated cashflow"}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">CAGR Return</div>
+                <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
+                  {quantMetrics.cagr_percent !== null && quantMetrics.cagr_percent !== undefined
+                    ? `${quantMetrics.cagr_percent.toFixed(2)}%`
+                    : "N/A"}
+                </div>
+                <div className="text-[10px] text-[var(--app-muted)] mt-0.5">
+                  Span: {quantMetrics.portfolio_holding_years ?? 0} yrs
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">Concentration (HHI)</div>
+                <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
+                  {quantMetrics.concentration_analytics?.herfindahl_index_hhi ?? 0}
+                </div>
+                <div className="text-[10px] text-[var(--app-muted)] mt-0.5">
+                  {(quantMetrics.concentration_analytics?.concentration_tier || "WELL_DIVERSIFIED").replace(/_/g, " ")}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">Effective Bets</div>
+                <div className="text-xl font-black font-mono text-sky-400 mt-1">
+                  {quantMetrics.concentration_analytics?.effective_number_of_bets ?? 0}
+                </div>
+                <div className="text-[10px] text-[var(--app-muted)] mt-0.5">Inverse HHI score</div>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div
             className="rounded-2xl border border-[var(--app-border)] p-5 shadow-xs"
             style={{ backgroundColor: "var(--app-card)" }}
@@ -1099,6 +1578,7 @@ export default function MutualFundsSection() {
               emptyMessage="No funds logged"
               emptySubMessage="Log funds to view concentration across Indian AMCs"
             />
+          </div>
           </div>
         </div>
       )}
@@ -1179,6 +1659,240 @@ export default function MutualFundsSection() {
           )}
         </div>
       )}
+
+      {/* Add / Edit Mutual Fund Modal with Live AMFI Search */}
+      <Modal
+        isOpen={mfModalOpen}
+        onClose={() => setMfModalOpen(false)}
+        title={editingMf ? "Edit Mutual Fund / SIP" : "Add Mutual Fund Holding"}
+        description={
+          editingMf
+            ? "Update folio units, NAV, or SIP configuration."
+            : "Search live AMFI scheme directory to auto-fill scheme code, AMC, and SEBI category."
+        }
+        size="lg"
+      >
+        <form onSubmit={handleSaveMf} className="space-y-4">
+          {!editingMf && (
+            <div className="relative">
+              <Input
+                label="Search AMFI Directory (Live)"
+                placeholder="Type scheme name (e.g. Parag Parikh Flexi Cap, Nifty 50)..."
+                value={amfiQuery}
+                onChange={(e) => setAmfiQuery(e.target.value)}
+                onFocus={() => amfiResults.length > 0 && setShowAmfiDropdown(true)}
+              />
+              {searchingAmfi && (
+                <div className="text-[11px] text-[var(--app-muted)] mt-1">Searching AMFI registry...</div>
+              )}
+              {showAmfiDropdown && amfiResults.length > 0 && (
+                <div className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] shadow-xl divide-y divide-[var(--app-border)]">
+                  {amfiResults.slice(0, 12).map((s) => (
+                    <button
+                      key={s.schemeCode}
+                      type="button"
+                      onClick={() => handleSelectAmfiScheme(s)}
+                      className="w-full text-left px-3 py-2.5 hover:bg-[var(--app-card-hover)] transition-colors"
+                    >
+                      <div className="text-xs font-semibold text-[var(--app-fg)] line-clamp-1">
+                        {s.schemeName}
+                      </div>
+                      <div className="text-[10px] text-[var(--app-muted)] flex items-center gap-2 mt-0.5">
+                        <span className="font-mono">AMFI #{s.schemeCode}</span>
+                        <span>•</span>
+                        <span>{s.fundHouse}</span>
+                        <span>•</span>
+                        <span className="text-sky-400">{s.category}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="AMFI Scheme Code *"
+              placeholder="e.g. 122639"
+              value={mfSchemeCode}
+              onChange={(e) => setMfSchemeCode(e.target.value)}
+              required
+            />
+            <div className="sm:col-span-2">
+              <Input
+                label="Scheme Name *"
+                placeholder="e.g. Parag Parikh Flexi Cap Fund Direct Growth"
+                value={mfSchemeName}
+                onChange={(e) => setMfSchemeName(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Fund House (AMC)"
+              placeholder="e.g. PPFAS Mutual Fund"
+              value={mfFundHouse}
+              onChange={(e) => setMfFundHouse(e.target.value)}
+            />
+            <Input
+              label="Category"
+              placeholder="e.g. Flexi Cap, ELSS, Index"
+              value={mfCategory}
+              onChange={(e) => setMfCategory(e.target.value)}
+            />
+            <Input
+              label="Folio Number"
+              placeholder="e.g. COIN_DEMAT"
+              value={mfFolioNumber}
+              onChange={(e) => setMfFolioNumber(e.target.value)}
+            />
+          </div>
+
+          {!editingMf && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                  Plan Type
+                </label>
+                <select
+                  value={mfPlanType}
+                  onChange={(e) => setMfPlanType(e.target.value as "Direct" | "Regular")}
+                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                >
+                  <option value="Direct">Direct</option>
+                  <option value="Regular">Regular</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                  Option
+                </label>
+                <select
+                  value={mfDividendOption}
+                  onChange={(e) => setMfDividendOption(e.target.value as "Growth" | "IDCW" | "Bonus")}
+                  className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                >
+                  <option value="Growth">Growth</option>
+                  <option value="IDCW">IDCW</option>
+                  <option value="Bonus">Bonus</option>
+                </select>
+              </div>
+              <Input
+                label="Allotment Date"
+                type="date"
+                value={mfTxDate}
+                onChange={(e) => setMfTxDate(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Units Held *"
+              type="number"
+              step="any"
+              min={editingMf ? "0" : "0.0001"}
+              placeholder="e.g. 125.450"
+              value={mfUnits}
+              onChange={(e) => setMfUnits(e.target.value)}
+              required
+            />
+            <Input
+              label="Average Buy NAV (INR) *"
+              type="number"
+              step="any"
+              min="0"
+              placeholder="e.g. 68.40"
+              value={mfAvgNav}
+              onChange={(e) => setMfAvgNav(e.target.value)}
+              required
+            />
+            <Input
+              label="Current NAV (Optional)"
+              type="number"
+              step="any"
+              min="0"
+              placeholder="Auto-fetched via AMFI"
+              value={mfCurrentNav}
+              onChange={(e) => setMfCurrentNav(e.target.value)}
+            />
+          </div>
+
+          <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card-elevated)]/40 p-3.5 space-y-3">
+            <label className="flex items-center gap-2.5 text-xs font-semibold text-[var(--app-fg)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={mfIsSipActive}
+                onChange={(e) => setMfIsSipActive(e.target.checked)}
+                className="rounded border-[var(--app-border)]"
+              />
+              <span>Active Systematic Investment Plan (SIP)</span>
+            </label>
+            {mfIsSipActive && (
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <Input
+                  label="SIP Amount (INR)"
+                  type="number"
+                  step="any"
+                  min="0"
+                  placeholder="5000"
+                  value={mfSipAmount}
+                  onChange={(e) => setMfSipAmount(e.target.value)}
+                />
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1.5">
+                    Frequency
+                  </label>
+                  <select
+                    value={mfSipFrequency}
+                    onChange={(e) => setMfSipFrequency(e.target.value as "WEEKLY" | "MONTHLY" | "QUARTERLY")}
+                    className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-sm text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
+                  >
+                    <option value="MONTHLY">MONTHLY</option>
+                    <option value="WEEKLY">WEEKLY</option>
+                    <option value="QUARTERLY">QUARTERLY</option>
+                  </select>
+                </div>
+                <Input
+                  label="SIP Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  value={mfSipDay}
+                  onChange={(e) => setMfSipDay(e.target.value)}
+                />
+                <Input
+                  label="Annual Step-Up %"
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={mfSipStepUp}
+                  onChange={(e) => setMfSipStepUp(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
+          <Input
+            label="Sub-category / Notes"
+            placeholder="ELSS Lock-in details, goal tag..."
+            value={mfNotes}
+            onChange={(e) => setMfNotes(e.target.value)}
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
+            <Button variant="outline" size="sm" type="button" onClick={() => setMfModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="sm" type="submit" disabled={savingMf}>
+              {savingMf ? "Saving..." : editingMf ? "Save Changes" : "Add Mutual Fund"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
     </main>
   );

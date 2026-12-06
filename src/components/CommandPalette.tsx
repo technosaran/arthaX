@@ -1,11 +1,28 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { Search, ArrowRight, Sun, Moon, Eye, EyeOff, User, X } from "lucide-react";
+import {
+  Search,
+  ArrowRight,
+  Sun,
+  Moon,
+  Eye,
+  EyeOff,
+  User,
+  X,
+  Landmark,
+  Target,
+  TrendingUp,
+  Receipt,
+  Loader2,
+} from "lucide-react";
 import { NAV_ITEMS } from "@/components/Sidebar";
 import { useTheme } from "@/context/ThemeContext";
 import { usePrivacyMode } from "@/utils/privacyMode";
 import { useToast } from "@/context/ToastContext";
+import { useAuth } from "@/context/AuthContext";
+import { createClient } from "@/utils/supabase/client";
+import { formatINR } from "@/utils/money";
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -16,6 +33,7 @@ interface CommandPaletteProps {
 interface PaletteEntry {
   id: string;
   label: string;
+  subtitle?: string;
   section: string;
   icon: React.ReactNode;
   onExecute: () => void;
@@ -26,16 +44,20 @@ export default function CommandPalette({
   onClose,
   onSelectTab,
 }: CommandPaletteProps) {
+  const { user } = useAuth();
   const { theme, setTheme } = useTheme();
   const { isPrivacyMasked, togglePrivacyMask } = usePrivacyMode();
   const { showToast } = useToast();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [searchingRemote, setSearchingRemote] = useState(false);
+  const [liveEntries, setLiveEntries] = useState<PaletteEntry[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const closePalette = useCallback(() => {
     setQuery("");
     setSelectedIndex(0);
+    setLiveEntries([]);
     onClose();
   }, [onClose]);
 
@@ -45,7 +67,128 @@ export default function CommandPalette({
     return () => clearTimeout(focusTimer);
   }, [isOpen]);
 
-  const entries: PaletteEntry[] = useMemo(() => {
+  // Debounced live data search across transactions, accounts, goals, stocks, and mutual funds
+  useEffect(() => {
+    if (!isOpen || !user) return;
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      setLiveEntries([]);
+      setSearchingRemote(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setSearchingRemote(true);
+      try {
+        const supabase = createClient();
+        const pattern = `%${trimmed.replace(/[%_,()]/g, "")}%`;
+
+        const [txRes, accRes, goalsRes, stocksRes] = await Promise.all([
+          fetch(`/api/v1/transactions?search=${encodeURIComponent(trimmed)}&limit=6`, {
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+          supabase
+            .from("accounts")
+            .select("id, name, type, balance")
+            .eq("user_id", user.id)
+            .ilike("name", pattern)
+            .limit(4),
+          supabase
+            .from("goals")
+            .select("id, title, current_amount, target_amount")
+            .eq("user_id", user.id)
+            .ilike("title", pattern)
+            .limit(4),
+          supabase
+            .from("stock_holdings")
+            .select("id, symbol, company_name, quantity")
+            .eq("user_id", user.id)
+            .or(`symbol.ilike.${pattern},company_name.ilike.${pattern}`)
+            .limit(4),
+        ]);
+
+        if (controller.signal.aborted) return;
+
+        const dynamic: PaletteEntry[] = [];
+
+        const txs = Array.isArray(txRes?.data) ? txRes.data : [];
+        for (const tx of txs.slice(0, 6)) {
+          const isInc = tx.entryType === "income";
+          dynamic.push({
+            id: `tx:${tx.entryType}:${tx.id}`,
+            label: `${tx.title || "Transaction"} (${formatINR(Number(tx.amount || 0))})`,
+            subtitle: `${tx.category || "General"} · ${String(tx.date || "").slice(0, 10)}`,
+            section: isInc ? "Income Match" : "Expense Match",
+            icon: <Receipt size={15} className={isInc ? "text-emerald-400" : "text-rose-400"} />,
+            onExecute: () => {
+              onSelectTab(isInc ? "income" : "expenses");
+              closePalette();
+            },
+          });
+        }
+
+        for (const acc of accRes.data || []) {
+          dynamic.push({
+            id: `acc:${acc.id}`,
+            label: `${acc.name} (${formatINR(Number(acc.balance || 0))})`,
+            subtitle: acc.type,
+            section: "Account",
+            icon: <Landmark size={15} className="text-sky-400" />,
+            onExecute: () => {
+              onSelectTab("accounts");
+              closePalette();
+            },
+          });
+        }
+
+        for (const g of goalsRes.data || []) {
+          dynamic.push({
+            id: `goal:${g.id}`,
+            label: g.title,
+            subtitle: `${formatINR(Number(g.current_amount || 0))} / ${formatINR(Number(g.target_amount || 0))}`,
+            section: "Goal",
+            icon: <Target size={15} className="text-amber-400" />,
+            onExecute: () => {
+              onSelectTab("goals");
+              closePalette();
+            },
+          });
+        }
+
+        for (const s of stocksRes.data || []) {
+          dynamic.push({
+            id: `stock:${s.id}`,
+            label: `${s.symbol}${s.company_name ? ` — ${s.company_name}` : ""}`,
+            subtitle: `${Number(s.quantity || 0)} shares`,
+            section: "Stock Holding",
+            icon: <TrendingUp size={15} className="text-emerald-400" />,
+            onExecute: () => {
+              onSelectTab("stocks");
+              closePalette();
+            },
+          });
+        }
+
+        setLiveEntries(dynamic);
+      } catch {
+        // Ignore aborted searches
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearchingRemote(false);
+        }
+      }
+    }, 220);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, query, user, onSelectTab, closePalette]);
+
+  const staticEntries: PaletteEntry[] = useMemo(() => {
     const navEntries: PaletteEntry[] = NAV_ITEMS.map((item) => {
       const Icon = item.icon;
       return {
@@ -118,14 +261,15 @@ export default function CommandPalette({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return entries;
-    return entries.filter(
+    if (!q) return staticEntries;
+    const navMatches = staticEntries.filter(
       (e) =>
         e.label.toLowerCase().includes(q) ||
         e.section.toLowerCase().includes(q) ||
         e.id.toLowerCase().includes(q)
     );
-  }, [entries, query]);
+    return [...navMatches, ...liveEntries];
+  }, [staticEntries, liveEntries, query]);
 
   const safeIndex = Math.min(selectedIndex, Math.max(0, filtered.length - 1));
 
@@ -186,9 +330,12 @@ export default function CommandPalette({
               setQuery(e.target.value);
               setSelectedIndex(0);
             }}
-            placeholder="Jump to module, tax, forecast, or quick action..."
+            placeholder="Search transactions, accounts, goals, stocks, or jump to module..."
             className="flex-1 bg-transparent text-sm outline-hidden placeholder:text-[var(--app-muted)]"
           />
+          {searchingRemote && (
+            <Loader2 size={14} className="animate-spin text-[var(--app-muted)] shrink-0" />
+          )}
           <button
             type="button"
             onClick={closePalette}
@@ -202,7 +349,7 @@ export default function CommandPalette({
         <div className="max-h-80 overflow-y-auto p-2 space-y-0.5" role="listbox" aria-label="Navigation options">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--app-muted)]">
-              No matching modules or actions found.
+              No matching modules, accounts, or transactions found.
             </div>
           ) : (
             filtered.map((entry, idx) => {
@@ -227,8 +374,9 @@ export default function CommandPalette({
                     </span>
                     <div className="min-w-0">
                       <div className="font-semibold truncate">{entry.label}</div>
-                      <div className="text-[10px] font-mono text-[var(--app-muted)] uppercase tracking-wider">
+                      <div className="text-[10px] font-mono text-[var(--app-muted)] uppercase tracking-wider truncate">
                         {entry.section}
+                        {entry.subtitle ? ` · ${entry.subtitle}` : ""}
                       </div>
                     </div>
                   </div>

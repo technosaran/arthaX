@@ -3,8 +3,13 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
-import { fetchStockQuote } from "@/utils/stockQuote";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
+import {
+  computeBullionHoldingValuation,
+  fetchBatchStockQuotes,
+  fetchLiveBullionRates,
+  resolveStockUnitPrice,
+} from "@/lib/backend/marketValuation";
 import {
   assessMutualFundProvenance,
   CanonicalMfCategory,
@@ -560,7 +565,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("bullion_holdings")
-      .select("id, metal, weight_grams, quantity, total_buy_price, created_at")
+      .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, purchase_date, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("stock_transactions")
@@ -806,41 +811,36 @@ async function computeTaxAnalysis(
     }
   };
 
-  const stockRows = (stocksRes.data || []) as Array<Record<string, unknown>>;
-  const liveStockPrices = new Map<string, number>();
-  const shouldFetchLiveStockQuotes = process.env.NODE_ENV !== "test" && !process.env.VITEST;
-  if (shouldFetchLiveStockQuotes && stockRows.length > 0) {
-    const missingQuoteItems = Array.from(
-      new Map(
-        stockRows
-          .filter((s) => s.current_price == null && s.symbol)
-          .map((s) => {
-            const sym = String(s.symbol).trim().toUpperCase();
-            const ex = String(s.exchange || "NSE").trim().toUpperCase() === "BSE" ? ("BSE" as const) : ("NSE" as const);
-            return [`${sym}:${ex}`, { sym, ex }] as const;
-          })
-      ).values()
-    ).slice(0, 25);
+  const stockHoldingsList = (stocksRes.data || []) as Array<Record<string, unknown>>;
+  const bullionHoldingsList = (bullionRes.data || []) as Array<Record<string, unknown>>;
 
-    const quotes = await Promise.allSettled(
-      missingQuoteItems.map(({ sym, ex }) => fetchStockQuote(sym, ex))
-    );
-    quotes.forEach((outcome, idx) => {
-      if (outcome.status === "fulfilled" && outcome.value && outcome.value.currentPrice > 0) {
-        const { sym, ex } = missingQuoteItems[idx];
-        liveStockPrices.set(`${sym}:${ex}`, outcome.value.currentPrice);
-      }
-    });
-  }
+  const [taxStockQuotesRes, taxBullionRatesRes] = await Promise.all([
+    stockHoldingsList.length > 0
+      ? fetchBatchStockQuotes(
+          stockHoldingsList.map((s) => ({
+            symbol: String(s.symbol || ""),
+            exchange: (s.exchange as string | undefined) || "NSE",
+          }))
+        )
+      : Promise.resolve({ quotes: {}, cachedCount: 0, fetchedCount: 0, anyFallback: false }),
+    bullionHoldingsList.length > 0
+      ? fetchLiveBullionRates({ allowEmergencyFallback: false })
+      : Promise.resolve({ rates: null, cached: false, source: "unavailable" as const, isFallback: true }),
+  ]);
 
-  for (const s of stockRows) {
+  for (const s of stockHoldingsList) {
     const qty = Number(s.quantity || 0);
     const sym = String(s.symbol || "").trim().toUpperCase();
-    const ex = String(s.exchange || "NSE").trim().toUpperCase() === "BSE" ? "BSE" : "NSE";
-    const resolvedCurPrice = Number(
-      s.current_price ?? liveStockPrices.get(`${sym}:${ex}`) ?? s.avg_buy_price ?? 0
-    );
     const verifiedBuy = (s.purchase_date as string | undefined) || openStockBuyDate.get(sym) || null;
+    const priceInfo = resolveStockUnitPrice(
+      {
+        symbol: String(s.symbol || ""),
+        exchange: (s.exchange as string | undefined) || "NSE",
+        current_price: s.current_price as number | undefined,
+        avg_buy_price: s.avg_buy_price as number | undefined,
+      },
+      taxStockQuotesRes.quotes
+    );
     pushResult(
       buildHarvestingOpportunity({
         id: String(s.id),
@@ -848,7 +848,7 @@ async function computeTaxAnalysis(
         assetClass: "equity",
         verifiedBuyDate: verifiedBuy,
         invested: mulMoney(qty, Number(s.avg_buy_price || 0)),
-        currentValue: mulMoney(qty, resolvedCurPrice),
+        currentValue: mulMoney(qty, priceInfo.unitPrice),
         isLtcg: (d) => d >= rules.equity.ltcgThresholdDays,
         taxRate: (ltcg) => (ltcg ? rules.equity.ltcgRate : rules.equity.stcgRate),
         recommendation: (loss, savings, gt) =>
@@ -991,14 +991,25 @@ async function computeTaxAnalysis(
     totalPotentialTaxSavings = addMoney(totalPotentialTaxSavings, savings);
   }
 
-  for (const bul of (bullionRes.data || []) as Array<Record<string, unknown>>) {
+  for (const bul of bullionHoldingsList) {
     const qty = Number(bul.quantity ?? 1);
     const weight = Number(bul.weight_grams || 0);
     if (qty <= 0 || weight <= 0) continue;
     const invested = Number(bul.total_buy_price || 0);
-    const curRate = Number(bul.current_rate_per_gram || 0);
     const metalKey = String(bul.metal || "GOLD").trim().toUpperCase();
     const verifiedBuy = (bul.purchase_date as string | undefined) || openBullionBuyDate.get(metalKey) || null;
+    const bullionVal = computeBullionHoldingValuation(
+      {
+        metal: bul.metal as string | undefined,
+        purity: bul.purity as string | undefined,
+        purity_percentage: bul.purity_percentage as number | undefined,
+        weight_grams: weight,
+        quantity: qty,
+        total_buy_price: invested,
+        current_rate_per_gram: bul.current_rate_per_gram as number | undefined,
+      },
+      taxBullionRatesRes.rates
+    );
     pushResult(
       buildHarvestingOpportunity({
         id: String(bul.id),
@@ -1006,7 +1017,7 @@ async function computeTaxAnalysis(
         assetClass: "bullion",
         verifiedBuyDate: verifiedBuy,
         invested,
-        currentValue: curRate > 0 ? mulMoney(mulMoney(weight, qty), curRate) : invested,
+        currentValue: bullionVal.currentValue,
         isLtcg: (d) => d >= rules.bullion.ltcgThresholdDays,
         taxRate: (ltcg) => (ltcg ? rules.bullion.ltcgRate : slabRate),
         recommendation: (loss, savings) =>

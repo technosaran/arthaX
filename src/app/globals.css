@@ -284,7 +284,7 @@ option {
 
 .privacy-masked .privacy-mask,
 .privacy-masked [data-privacy="true"],
-.privacy-masked .font-mono:not(button):not(input):not(select):not(.uppercase):not([class*="uppercase"]):not([class*="tracking-widest"]):not([class*="tracking-wider"]):not(label):not(th) {
+.privacy-masked .font-mono:not([data-privacy="false"]):not(time):not(button):not(input):not(select):not(.uppercase):not([class*="uppercase"]):not([class*="tracking-widest"]):not([class*="tracking-wider"]):not(label):not(th) {
   filter: blur(8px) !important;
   user-select: none !important;
   transition: filter 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
@@ -293,7 +293,7 @@ option {
 /* Hover-peek: Temporarily reveal a blurred value on hover */
 .privacy-masked .privacy-mask:hover,
 .privacy-masked [data-privacy="true"]:hover,
-.privacy-masked .font-mono:not(button):not(input):not(select):not(.uppercase):not([class*="uppercase"]):not([class*="tracking-widest"]):not([class*="tracking-wider"]):not(label):not(th):hover {
+.privacy-masked .font-mono:not([data-privacy="false"]):not(time):not(button):not(input):not(select):not(.uppercase):not([class*="uppercase"]):not([class*="tracking-widest"]):not([class*="tracking-wider"]):not(label):not(th):hover {
   filter: blur(0px) !important;
 }
 

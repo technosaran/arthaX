@@ -86,7 +86,9 @@ export async function claimDatabaseIdempotency(
 
       if (!isMissingRpc && isProd) {
         logger.error("Database idempotency RPC failed in production (failing closed)", "IdempotencyGuard", error);
-        throw new Error(`Database idempotency check failed: ${error.message}`);
+        const unavailableErr = new Error(`Database idempotency check failed: ${error.message}`);
+        unavailableErr.name = "DatabaseIdempotencyUnavailableError";
+        throw unavailableErr;
       }
 
       // In tests or environments where RPC is not yet applied, fallback gracefully
@@ -121,6 +123,19 @@ export async function claimDatabaseIdempotency(
       isFirstAttempt: true,
     };
   } catch (err: unknown) {
+    if (err instanceof Error && err.name === "DatabaseIdempotencyUnavailableError") {
+      throw err;
+    }
+    if (process.env.NODE_ENV === "production") {
+      logger.error("Database idempotency exception in production (failing closed)", "IdempotencyGuard", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      const unavailableErr = new Error(
+        `Database idempotency check failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+      unavailableErr.name = "DatabaseIdempotencyUnavailableError";
+      throw unavailableErr;
+    }
     logger.warn("Exception during database idempotency claim", "IdempotencyGuard", {
       error: err instanceof Error ? err.message : String(err),
     });

@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Download,
   Upload,
+  FileSpreadsheet,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -36,6 +37,7 @@ import { useToast } from "@/context/ToastContext";
 import EntityLogo from "@/components/EntityLogo";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { formatINRWhole } from "@/utils/money";
+import { downloadCsvFile } from "@/utils/csvExport";
 import {
   TaxRuleOverride,
   TaxRuleOverrideSchema,
@@ -121,7 +123,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
 
   // Harvesting Filters & Multi-select
   const [searchQuery, setSearchQuery] = useState("");
-  const [assetFilter, setAssetFilter] = useState<"all" | "equity" | "mutual_fund">("all");
+  const [assetFilter, setAssetFilter] = useState<"all" | "equity" | "mutual_fund" | "bullion" | "crypto">("all");
   const [termFilter, setTermFilter] = useState<"all" | "STCG" | "LTCG">("all");
   const [sortBy, setSortBy] = useState<"savings" | "loss" | "holding">("savings");
   const [deselectedIds, setDeselectedIds] = useState<Set<string>>(new Set());
@@ -308,11 +310,12 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
       );
     }
     if (assetFilter !== "all") {
-      list = list.filter((o) =>
-        assetFilter === "equity"
-          ? o.assetClass === "equity"
-          : o.assetClass === "mutual_fund" || o.assetClass === "debt_fund"
-      );
+      list = list.filter((o) => {
+        if (assetFilter === "equity") return o.assetClass === "equity";
+        if (assetFilter === "bullion") return o.assetClass === "bullion";
+        if (assetFilter === "crypto") return o.assetClass === "crypto";
+        return o.assetClass === "mutual_fund" || o.assetClass === "debt_fund";
+      });
     }
     if (termFilter !== "all") list = list.filter((o) => o.gainType === termFilter);
     list.sort((a, b) =>
@@ -399,6 +402,33 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     a.download = `arthax-tax-rules-current-${assessmentYear}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleExportCaTaxCsv = () => {
+    const rows: Array<Array<unknown>> = [
+      ["SUMMARY", "Assessment Year", assessmentYear, activePreset.rulesVersion],
+      ["SUMMARY", "Equity LTCG Realized", taxData?.realized.equityLtcgGain || 0, `Tax: ${taxData?.realized.equityLtcgTax || 0}`],
+      ["SUMMARY", "Equity STCG Realized", taxData?.realized.equityStcgGain || 0, `Tax: ${taxData?.realized.equityStcgTax || 0}`],
+      ["SUMMARY", "Debt & F&O Gains", (taxData?.realized.debtGain || 0) + (taxData?.realized.fnoIncome || 0), `Tax: ${(taxData?.realized.debtTax || 0) + (taxData?.realized.fnoTax || 0)}`],
+      ["SUMMARY", "Bullion & Bonds Gains", (taxData?.realized.bullionLtcgGain || 0) + (taxData?.realized.bullionStcgGain || 0) + (taxData?.realized.bondsLtcgGain || 0) + (taxData?.realized.bondsStcgGain || 0), `Tax: ${(taxData?.realized.bullionLtcgTax || 0) + (taxData?.realized.bullionStcgTax || 0) + (taxData?.realized.bondsLtcgTax || 0) + (taxData?.realized.bondsStcgTax || 0)}`],
+      ["SUMMARY", "Crypto VDA Gains", taxData?.realized.cryptoGain || 0, `Tax: ${taxData?.realized.cryptoTax || 0}`],
+      ["SUMMARY", "Estimated Capital Gains Tax", taxData?.realized.totalEstimatedTax || 0, ""],
+      ["REGIME", "New Regime Tax", regimeResult.newRegime.totalTax, `Effective ${regimeResult.newRegime.effectiveRatePercent ?? 0}%`],
+      ["REGIME", "Old Regime Tax", regimeResult.oldRegime.totalTax, `Effective ${regimeResult.oldRegime.effectiveRatePercent ?? 0}%`],
+      ["REGIME", "Recommended Regime", regimeResult.recommendedRegime, `Savings: ${regimeResult.savingsAmount}`],
+      ...((taxData?.harvestingOpportunities || []).map((opp) => [
+        "HARVEST_OPPORTUNITY",
+        `${opp.symbol} (${ASSET_LABEL_MAP[opp.assetClass] || opp.assetClass})`,
+        `${opp.gainType} (${opp.holdingPeriodMonths}m)`,
+        `Loss: -${opp.unrealizedLoss} | Tax Saving: +${opp.potentialTaxSavings}`,
+      ])),
+    ];
+    downloadCsvFile(
+      `arthax-ca-tax-summary-${assessmentYear}.csv`,
+      ["Section", "Item / Symbol", "Metric / Classification", "Tax / Detail"],
+      rows
+    );
+    showToast("CA Tax Summary Exported", `Downloaded tax schedule CSV for ${activePreset.shortLabel}.`, "success");
   };
 
   const handleImportPresetJson = async () => {
@@ -669,6 +699,16 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
             <Button
               variant="outline"
               size="sm"
+              icon={<FileSpreadsheet size={13} />}
+              onClick={handleExportCaTaxCsv}
+              title="Export CA-ready Tax Summary & Harvesting Schedule CSV"
+            >
+              Export CA CSV
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
               icon={<RefreshCw size={13} className={isRefetching ? "animate-spin" : ""} />}
               disabled={isRefetching || isLoading}
               onClick={() => refetch()}
@@ -831,11 +871,13 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <div className="flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] p-0.5">
+              <div className="flex items-center rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] p-0.5 flex-wrap">
                 {([
                   ["all", "All Assets"],
                   ["equity", "Stocks"],
                   ["mutual_fund", "Mutual Funds"],
+                  ["bullion", "Bullion"],
+                  ["crypto", "Crypto VDA"],
                 ] as const).map(([key, label]) => (
                   <button
                     key={key}
@@ -1105,7 +1147,8 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                   lines: [
                     `Taxable: ${formatINRWhole(regimeResult.newRegime.taxableIncome)}`,
                     `87A Rebate: -${formatINRWhole(regimeResult.newRegime.section87aRebate)}`,
-                    `Marginal Relief + Cess: ${formatINRWhole(regimeResult.newRegime.cess)}`,
+                    `Marginal Relief: -${formatINRWhole((regimeResult.newRegime.section87aMarginalRelief || 0) + (regimeResult.newRegime.surchargeMarginalRelief || 0))} • Cess: ${formatINRWhole(regimeResult.newRegime.cess)}`,
+                    `Effective Rate: ${(regimeResult.newRegime.effectiveRatePercent ?? (regimeResult.newRegime.grossIncome > 0 ? +((regimeResult.newRegime.totalTax / regimeResult.newRegime.grossIncome) * 100).toFixed(2) : 0)).toFixed(2)}%`,
                   ],
                   cardCls: "border-emerald-500/30 bg-emerald-500/5",
                   valCls: "text-emerald-400",
@@ -1118,6 +1161,7 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                     `Deductions: ${formatINRWhole(regimeResult.oldRegime.totalDeductions)}`,
                     `Taxable: ${formatINRWhole(regimeResult.oldRegime.taxableIncome)}`,
                     `Cess (4%): ${formatINRWhole(regimeResult.oldRegime.cess)}`,
+                    `Effective Rate: ${(regimeResult.oldRegime.effectiveRatePercent ?? (regimeResult.oldRegime.grossIncome > 0 ? +((regimeResult.oldRegime.totalTax / regimeResult.oldRegime.grossIncome) * 100).toFixed(2) : 0)).toFixed(2)}%`,
                   ],
                   cardCls: "border-[var(--app-border)] bg-[var(--app-card-subtle)]",
                   valCls: "text-[var(--app-fg)]",
@@ -1175,6 +1219,31 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                 <p className="text-[11px] text-[var(--app-muted)] font-mono">
                   Last auto-check: {new Date(autoStatus.checkedAt).toLocaleString("en-IN")} • Source: {autoStatus.source}
                 </p>
+              )}
+              {Array.isArray(autoStatus?.citations) && autoStatus.citations.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[10px] uppercase font-mono text-[var(--app-muted)]">Official References:</span>
+                  {autoStatus.citations.slice(0, 4).map((cite) =>
+                    cite.startsWith("http") ? (
+                      <a
+                        key={cite}
+                        href={cite}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[10px] px-2 py-0.5 rounded-md border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-sky-400 hover:underline truncate max-w-[260px]"
+                      >
+                        {cite}
+                      </a>
+                    ) : (
+                      <span
+                        key={cite}
+                        className="text-[10px] px-2 py-0.5 rounded-md border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-muted)]"
+                      >
+                        {cite}
+                      </span>
+                    )
+                  )}
+                </div>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">

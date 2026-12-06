@@ -19,6 +19,8 @@ import {
   History,
   DollarSign,
   Zap,
+  Download,
+  Flame,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -30,6 +32,7 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
+import { downloadCsvFile } from "@/utils/csvExport";
 import {
   CalculatedCryptoAsset,
   CalculatedCryptoTrade,
@@ -57,8 +60,10 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   const [syncing, setSyncing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Search state
+  // Search & live FX reference rate state
   const [searchQuery, setSearchQuery] = useState("");
+  const [usdInrRate, setUsdInrRate] = useState<number | null>(null);
+  const [marketPulseTab, setMarketPulseTab] = useState<"gainers" | "losers" | "volume">("volume");
 
   // Portfolio state
   const [portfolio, setPortfolio] = useState<{
@@ -151,13 +156,13 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, []);
 
   const formatINR = useCallback((valUsd: number) => {
-    const inrRate = 86.5; // Estimated USD to INR
+    const inrRate = usdInrRate && usdInrRate > 0 ? usdInrRate : 86.5;
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
       maximumFractionDigits: 0,
     }).format(valUsd * inrRate);
-  }, []);
+  }, [usdInrRate]);
 
   const formatCryptoQuantity = useCallback((val: number) => {
     if (val === 0) return "0.00";
@@ -221,13 +226,64 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     }
   }, []);
 
+  const fetchLiveFxRate = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/bullion/rates");
+      if (res.ok) {
+        const json = await res.json();
+        const rate = Number(json.rates?.usdinr);
+        if (Number.isFinite(rate) && rate > 0) setUsdInrRate(rate);
+      }
+    } catch {
+      // Non-fatal FX reference lookup
+    }
+  }, []);
+
   useEffect(() => {
     if (user) {
       fetchHoldings(true);
       fetchMarket();
       fetchTrades();
+      fetchLiveFxRate();
     }
-  }, [user, fetchHoldings, fetchMarket, fetchTrades]);
+  }, [user, fetchHoldings, fetchMarket, fetchTrades, fetchLiveFxRate]);
+
+  const handleExportCryptoCsv = useCallback(() => {
+    if (activeView === "trades" || activeView === "exited") {
+      if (tradesData.trades.length === 0) return;
+      downloadCsvFile(
+        `arthax-crypto-trades-${new Date().toISOString().split("T")[0]}.csv`,
+        ["Trade ID", "Symbol", "Side", "Price (USD)", "Quantity", "Total (USD)", "Fee", "Fee Asset", "Executed At"],
+        tradesData.trades.map((t) => [
+          t.tradeId,
+          t.symbol,
+          t.side,
+          t.price,
+          t.qty,
+          t.quoteQty,
+          t.commission,
+          t.commissionAsset,
+          t.executedAt,
+        ])
+      );
+      return;
+    }
+    if (portfolio.assets.length === 0) return;
+    downloadCsvFile(
+      `arthax-crypto-holdings-${new Date().toISOString().split("T")[0]}.csv`,
+      ["Asset", "Name", "Quantity", "Locked", "Price (USD)", "Total Value (USD)", "24h Change (%)", "Allocation (%)"],
+      portfolio.assets.map((a) => [
+        a.asset,
+        a.name,
+        a.totalQuantity,
+        a.locked,
+        a.currentPriceUsd,
+        a.totalValueUsd,
+        a.change24h,
+        a.allocationPercent,
+      ])
+    );
+  }, [activeView, portfolio.assets, tradesData.trades]);
 
   // Sync Binance portfolio
   const handleSyncBinance = async () => {
@@ -330,18 +386,30 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
         description="Comprehensive analysis of all Binance API capabilities: live spot wallets, Level-2 depth, OHLCV klines, public tape, swaps & telemetry."
         icon={<Bitcoin size={28} className="text-amber-400" />}
         actions={
-          portfolio.isBinanceConnected ? (
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
-              onClick={handleSyncBinance}
-              disabled={syncing}
-              className="gap-2"
+              onClick={handleExportCryptoCsv}
+              disabled={portfolio.assets.length === 0 && tradesData.trades.length === 0}
+              className="gap-1.5"
             >
-              <RefreshCw size={14} className={syncing ? "animate-spin text-amber-400" : ""} />
-              <span>{syncing ? "Syncing..." : "Sync Now"}</span>
+              <Download size={14} />
+              <span>Export CSV</span>
             </Button>
-          ) : undefined
+            {portfolio.isBinanceConnected && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleSyncBinance}
+                disabled={syncing}
+                className="gap-2"
+              >
+                <RefreshCw size={14} className={syncing ? "animate-spin text-amber-400" : ""} />
+                <span>{syncing ? "Syncing..." : "Sync Now"}</span>
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -428,7 +496,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           iconColor="amber"
           subtitle={
             portfolio.totalPortfolioUsd > 0
-              ? `≈ ${formatINR(portfolio.totalPortfolioUsd)}`
+              ? `≈ ${formatINR(portfolio.totalPortfolioUsd)} (${usdInrRate ? `Live ₹${usdInrRate.toFixed(2)}/USD` : "FX ref"})`
               : "Not synced yet"
           }
         />
@@ -798,6 +866,101 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
               </div>
             </div>
           </div>
+
+          {/* Live Binance Market Pulse from /api/v1/crypto/market */}
+          {marketData.marketSummary && (
+            <div
+              className="rounded-2xl border p-5 sm:p-6 space-y-4"
+              style={{
+                backgroundColor: "var(--app-card)",
+                borderColor: "var(--app-border)",
+              }}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--app-border)]">
+                <div>
+                  <h3 className="text-base font-bold text-[var(--app-fg)] flex items-center gap-2">
+                    <Flame size={16} className="text-amber-400" />
+                    <span>Live Binance Market Pulse</span>
+                  </h3>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Tracking {marketData.marketSummary.totalListedPairs || 0} USDT pairs (real-time 24hr tickers)
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs">
+                  {(
+                    [
+                      { key: "volume", label: "High Volume" },
+                      { key: "gainers", label: "Top Gainers" },
+                      { key: "losers", label: "Top Losers" },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => setMarketPulseTab(t.key)}
+                      className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                        marketPulseTab === t.key
+                          ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
+                          : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                {(marketPulseTab === "gainers"
+                  ? marketData.marketSummary.topGainers
+                  : marketPulseTab === "losers"
+                  ? marketData.marketSummary.topLosers
+                  : marketData.marketSummary.highVolume
+                )
+                  .slice(0, 5)
+                  .map((ticker: {
+                    symbol: string;
+                    baseAsset?: string;
+                    name?: string;
+                    lastPrice: number;
+                    change24h: number;
+                    quoteVolumeUsd?: number;
+                  }) => {
+                    const base = ticker.baseAsset || String(ticker.symbol || "").replace(/USDT$/, "");
+                    const up = Number(ticker.change24h) >= 0;
+                    return (
+                      <div
+                        key={ticker.symbol}
+                        className="p-3 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <CryptoLogo symbol={base} size={22} className="rounded-lg" />
+                            <span className="font-bold text-xs text-[var(--app-fg)] truncate">{base}</span>
+                          </div>
+                          <span
+                            className={`text-[11px] font-mono font-bold ${
+                              up ? "text-emerald-400" : "text-rose-400"
+                            }`}
+                          >
+                            {up ? "+" : ""}
+                            {Number(ticker.change24h || 0).toFixed(2)}%
+                          </span>
+                        </div>
+                        <div className="text-sm font-mono font-bold text-[var(--app-fg)]">
+                          {formatUSD(Number(ticker.lastPrice || 0))}
+                        </div>
+                        {ticker.quoteVolumeUsd ? (
+                          <div className="text-[10px] text-[var(--app-muted)] font-mono">
+                            24h Vol: ${Math.round(Number(ticker.quoteVolumeUsd) / 1_000_000).toLocaleString("en-US")}M
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

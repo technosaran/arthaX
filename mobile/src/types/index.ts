@@ -8,6 +8,7 @@ export interface Account {
   current_balance: number;
   currency: string;
   is_active: boolean;
+  classification?: string;
   color?: string;
   updated_at: string;
 }
@@ -92,6 +93,9 @@ export interface BullionRate {
   unit: string;
   dayChange: number;
   dayChangePercentage: number;
+  investedValue?: number;
+  currentValue?: number;
+  totalWeightGrams?: number;
 }
 
 export interface CryptoHolding {
@@ -105,6 +109,22 @@ export interface CryptoHolding {
   totalPnl: number;
   pnlPercentage: number;
   dayChangePercentage: number;
+  currency?: 'INR' | 'USD';
+}
+
+export interface NetWorthSnapshotPoint {
+  snapshot_date: string;
+  net_worth: number;
+  total_assets?: number;
+  total_liabilities?: number;
+}
+
+export interface BudgetCategoryItem {
+  id: string;
+  name: string;
+  spent: number;
+  limit: number;
+  color: string;
 }
 
 export interface BondHolding {

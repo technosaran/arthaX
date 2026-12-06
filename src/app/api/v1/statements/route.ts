@@ -1,7 +1,8 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
-import { parseIntParam } from "@/lib/backend/queryParams";
+import { isValidUuid, parseIntParam } from "@/lib/backend/queryParams";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { logger } from "@/utils/logger";
 
 export const GET = createApiRoute({
@@ -27,6 +28,111 @@ export const GET = createApiRoute({
       {
         statements: statements || [],
         count: statements?.length || 0,
+      },
+      undefined,
+      200,
+      req
+    );
+  },
+});
+
+export const DELETE = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
+  handler: async ({ userId, query, req }) => {
+    const id = query.get("id");
+    if (!id || !isValidUuid(id)) {
+      return apiError("Missing or invalid statement id UUID.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+
+    const purgeTransactions = query.get("purge_transactions") === "true";
+
+    const { data: existing, error: fetchErr } = await supabaseAdmin
+      .from("bank_statements")
+      .select("id, file_name, account_id")
+      .eq("id", id)
+      .eq("user_id", userId!)
+      .maybeSingle();
+
+    if (fetchErr) {
+      logger.error("Failed to fetch statement for deletion", "StatementsAPI", { error: fetchErr.message });
+      return apiError("Failed to look up bank statement.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (!existing) {
+      return apiNotFound("Bank statement not found.", req);
+    }
+
+    let purgedExpensesCount = 0;
+    let purgedIncomeCount = 0;
+    let purgedCanonicalCount = 0;
+
+    if (purgeTransactions) {
+      const [expRes, incRes] = await Promise.all([
+        supabaseAdmin
+          .from("expenses")
+          .select("id")
+          .eq("user_id", userId!)
+          .eq("source_statement_id", id),
+        supabaseAdmin
+          .from("income")
+          .select("id")
+          .eq("user_id", userId!)
+          .eq("source_statement_id", id),
+      ]);
+
+      for (const exp of expRes.data || []) {
+        const { error: delExpErr } = await supabaseAdmin.rpc("fn_delete_expense_atomic", {
+          p_expense_id: exp.id,
+          p_user_id: userId!,
+        });
+        if (!delExpErr) purgedExpensesCount += 1;
+      }
+
+      for (const inc of incRes.data || []) {
+        const { error: delIncErr } = await supabaseAdmin.rpc("fn_delete_income_atomic", {
+          p_income_id: inc.id,
+          p_user_id: userId!,
+        });
+        if (!delIncErr) purgedIncomeCount += 1;
+      }
+
+      const { data: deletedCanon } = await supabaseAdmin
+        .from("canonical_transactions")
+        .delete()
+        .eq("statement_id", id)
+        .eq("user_id", userId!)
+        .select("id");
+      purgedCanonicalCount = deletedCanon?.length || 0;
+    }
+
+    const { error: delStmtErr } = await supabaseAdmin
+      .from("bank_statements")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", userId!);
+
+    if (delStmtErr) {
+      logger.error("Failed to delete bank statement", "StatementsAPI", { error: delStmtErr.message });
+      return apiError("Failed to delete bank statement.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    await invalidateUserCaches(userId, [
+      "ACCOUNTS",
+      "EXPENSES",
+      "INCOME",
+      "LEDGER",
+      "PORTFOLIO",
+      "ANALYTICS",
+    ]);
+
+    return apiSuccess(
+      {
+        deletedStatementId: id,
+        fileName: existing.file_name,
+        purgedTransactions: purgeTransactions,
+        purgedExpensesCount,
+        purgedIncomeCount,
+        purgedCanonicalCount,
       },
       undefined,
       200,

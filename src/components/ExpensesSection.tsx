@@ -18,6 +18,11 @@ import {
   Flame,
   Search,
   AlertCircle,
+  CalendarClock,
+  Sparkles,
+  Download,
+  FileSpreadsheet,
+  AlertTriangle,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -27,6 +32,10 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import RecurringRulesModal from "@/components/RecurringRulesModal";
+import ClassificationRulesModal from "@/components/ClassificationRulesModal";
+import { downloadCsvFile } from "@/utils/csvExport";
+import { exportExpensesPDF } from "@/utils/pdfExport";
 import { BUDGET_CATEGORY_COLORS } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -161,6 +170,10 @@ export default function ExpensesSection() {
   const [accountId, setAccountId] = useState<string>("");
   const [deductFromAccount, setDeductFromAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
+  const [tagsInput, setTagsInput] = useState("");
+  const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
+  const [isRecurringOpen, setIsRecurringOpen] = useState(false);
+  const [isRulesOpen, setIsRulesOpen] = useState(false);
 
   // Earliest data month
   const earliestMonthYear = useMemo(() => {
@@ -442,6 +455,7 @@ export default function ExpensesSection() {
     setAccountId("");
     setDeductFromAccount(true);
     setNotes("");
+    setTagsInput("");
     setIsModalOpen(true);
   };
 
@@ -454,8 +468,19 @@ export default function ExpensesSection() {
     setAccountId(item.account_id || "");
     setDeductFromAccount(false);
     setNotes(item.notes || "");
+    setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
     setIsModalOpen(true);
   };
+
+  const parseTagsInput = (raw: string): string[] =>
+    Array.from(
+      new Set(
+        raw
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean)
+      )
+    );
 
   const handleSubmitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -471,6 +496,7 @@ export default function ExpensesSection() {
     const supabase = createClient();
 
     try {
+      const parsedTags = parseTagsInput(tagsInput);
       if (editingExpense) {
         const { error } = await supabase.rpc("fn_update_expense_atomic", {
           p_expense_id: editingExpense.id,
@@ -481,7 +507,7 @@ export default function ExpensesSection() {
           p_account_id: accountId || null,
           p_expense_date: expenseDate,
           p_notes: notes.trim() || null,
-          p_tags: [],
+          p_tags: parsedTags,
         });
 
         if (error) {
@@ -503,7 +529,7 @@ export default function ExpensesSection() {
           p_account_id: targetAccountId,
           p_expense_date: expenseDate,
           p_notes: notes.trim() || null,
-          p_tags: [],
+          p_tags: parsedTags,
         });
 
         if (error) {
@@ -668,6 +694,54 @@ export default function ExpensesSection() {
     return months;
   }, [expenses]);
 
+  // Flag statistical spending anomalies in visible expenses (Z-score & MAD)
+  useEffect(() => {
+    if (expenses.length < 4) {
+      setAnomalousIds(new Set());
+      return;
+    }
+    const controller = new AbortController();
+    fetch("/api/v1/calculations/analytics/anomalies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        transactions: expenses.slice(0, 150).map((e) => ({
+          id: e.id,
+          title: e.title,
+          amount: e.amount,
+          date: e.expense_date,
+        })),
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        const items = j?.items || j?.result?.items || [];
+        const ids = new Set<string>(
+          Array.isArray(items) ? items.map((x: { id?: string }) => String(x.id || "")).filter(Boolean) : []
+        );
+        setAnomalousIds(ids);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [expenses]);
+
+  const handleExportExpensesCsv = () => {
+    downloadCsvFile(
+      `arthax_expenses_${isAllTime ? "all" : selectedMonthYear}.csv`,
+      ["Date", "Title", "Category", "Amount (INR)", "Account", "Notes", "Tags"],
+      displayedExpenses.map((e) => [
+        e.expense_date,
+        e.title,
+        e.category,
+        e.amount,
+        accounts.find((a) => a.id === e.account_id)?.name || "Cash / Unlinked",
+        e.notes || "",
+        (e.tags || []).join("; "),
+      ])
+    );
+  };
+
   return (
     <main
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
@@ -729,6 +803,44 @@ export default function ExpensesSection() {
               onClick={() => setIsAllTime(!isAllTime)}
             >
               All Time
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<CalendarClock size={13} />}
+              onClick={() => setIsRecurringOpen(true)}
+            >
+              Recurring
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Sparkles size={13} />}
+              onClick={() => setIsRulesOpen(true)}
+            >
+              Rules
+            </Button>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<Download size={13} />}
+              onClick={handleExportExpensesCsv}
+              title="Export filtered expenses as CSV"
+            >
+              CSV
+            </Button>
+
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<FileSpreadsheet size={13} />}
+              onClick={() => void exportExpensesPDF(displayedExpenses, accounts)}
+              title="Export filtered expenses as PDF"
+            >
+              PDF
             </Button>
 
             <Button
@@ -972,6 +1084,24 @@ export default function ExpensesSection() {
                         <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
                           {item.notes || `${item.category} Outflow`}
                         </p>
+                        {(anomalousIds.has(item.id) || (item.tags && item.tags.length > 0)) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {anomalousIds.has(item.id) && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase">
+                                <AlertTriangle size={9} />
+                                Spike
+                              </span>
+                            )}
+                            {item.tags?.slice(0, 3).map((t) => (
+                              <span
+                                key={t}
+                                className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
+                              >
+                                #{t}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1224,6 +1354,21 @@ export default function ExpensesSection() {
             )}
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Notes"
+              placeholder="Optional receipt ref or context"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+            <Input
+              label="Tags (comma-separated)"
+              placeholder="e.g. reimbursable, office, travel"
+              value={tagsInput}
+              onChange={(e) => setTagsInput(e.target.value)}
+            />
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
               type="button"
@@ -1244,6 +1389,20 @@ export default function ExpensesSection() {
           </div>
         </form>
       </Modal>
+
+      <RecurringRulesModal
+        isOpen={isRecurringOpen}
+        onClose={() => setIsRecurringOpen(false)}
+        accounts={accounts}
+        defaultType="expense"
+      />
+      <ClassificationRulesModal
+        isOpen={isRulesOpen}
+        onClose={() => setIsRulesOpen(false)}
+        onRulesChanged={() => {
+          void fetchExpenses(true);
+        }}
+      />
     </main>
   );
 }

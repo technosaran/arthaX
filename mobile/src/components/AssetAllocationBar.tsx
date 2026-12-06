@@ -11,14 +11,25 @@ interface AssetAllocationBarProps {
 export const AssetAllocationBar: React.FC<AssetAllocationBarProps> = ({ netWorth, investments }) => {
   const { colors } = useTheme();
 
-  const liquid = netWorth.liquidCash || 850000;
-  const stocks = investments.find((i) => i.assetClass === 'STOCKS')?.currentValue || 2240000;
-  const mf = investments.find((i) => i.assetClass === 'MUTUAL_FUNDS')?.currentValue || 1320000;
-  const gold = investments.find((i) => i.assetClass === 'GOLD_SILVER')?.currentValue || 440000;
-  const crypto = investments.find((i) => i.assetClass === 'CRYPTO')?.currentValue || 0;
-  const bonds = investments.find((i) => i.assetClass === 'BONDS')?.currentValue || 0;
+  const liquid = Math.max(0, netWorth.liquidCash || 0);
+  const stocks = Math.max(0, investments.find((i) => i.assetClass === 'STOCKS')?.currentValue || 0);
+  const mf = Math.max(0, investments.find((i) => i.assetClass === 'MUTUAL_FUNDS')?.currentValue || 0);
+  const gold = Math.max(0, investments.find((i) => i.assetClass === 'GOLD_SILVER')?.currentValue || 0);
+  const crypto = Math.max(0, investments.find((i) => i.assetClass === 'CRYPTO')?.currentValue || 0);
+  const bonds = Math.max(0, investments.find((i) => i.assetClass === 'BONDS')?.currentValue || 0);
 
-  const total = Math.max(1, liquid + stocks + mf + gold + crypto + bonds);
+  const rawTotal = liquid + stocks + mf + gold + crypto + bonds;
+  if (rawTotal <= 0) {
+    return (
+      <View style={{ marginTop: 12 }}>
+        <Text style={{ fontSize: 12, color: colors.textMuted }}>
+          No asset allocation recorded yet. Link accounts or holdings to see breakdown.
+        </Text>
+      </View>
+    );
+  }
+
+  const total = rawTotal;
 
   const segments = [
     { label: 'Stocks', pct: (stocks / total) * 100, color: colors.stocks },

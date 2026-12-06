@@ -31,9 +31,14 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding } from '../../theme/platform';
 export const DashboardScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { netWorth, cashFlow, accounts, transactions, investments, insights, isRefreshing, refreshData } = useFinancial();
+  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, isRefreshing, refreshData } = useFinancial();
 
   const recentTransactions = transactions.slice(0, 5);
+  const firstSnap = netWorthHistory[0]?.net_worth;
+  const growthPct =
+    typeof firstSnap === 'number' && firstSnap > 0
+      ? Number((((netWorth.netWorth - firstSnap) / firstSnap) * 100).toFixed(1))
+      : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -83,7 +88,7 @@ export const DashboardScreen = ({ navigation }: any) => {
             <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(16, 185, 129, 0.2)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12 }}>
               <TrendingUp size={12} color="#10b981" />
               <Text style={{ color: '#10b981', fontSize: 12, fontWeight: '700', marginLeft: 4 }}>
-                +14.2% YoY
+                {growthPct !== null ? `${growthPct >= 0 ? '+' : ''}${growthPct}% Period` : `${cashFlow.savingsRate}% Saved`}
               </Text>
             </View>
           </View>
@@ -94,7 +99,7 @@ export const DashboardScreen = ({ navigation }: any) => {
           />
 
           {/* Interactive Trajectory Curve */}
-          <NetWorthSparkline currentValue={netWorth.netWorth} />
+          <NetWorthSparkline currentValue={netWorth.netWorth} history={netWorthHistory} />
 
           {/* Assets & Liabilities Split */}
           <View
@@ -143,7 +148,9 @@ export const DashboardScreen = ({ navigation }: any) => {
             </View>
             <View style={{ flex: 1 }}>
               <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>
-                {netWorth.projectedRunwayDays || 270} Days Liquid Runway
+                {(netWorth.projectedRunwayDays ?? 0) > 0
+                  ? `${netWorth.projectedRunwayDays} Days Liquid Runway`
+                  : 'Liquid Runway Tracker'}
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 1 }}>
                 Safe burn buffer based on monthly burn of ₹{cashFlow.genuineExpense.toLocaleString('en-IN')}
@@ -233,6 +240,7 @@ export const DashboardScreen = ({ navigation }: any) => {
               <View style={{ alignItems: 'flex-end' }}>
                 <CurrencyText
                   amount={tx.amount}
+                  direction={tx.direction}
                   colored
                   showSign
                   style={{ fontSize: 16, fontWeight: '800' }}

@@ -1,0 +1,771 @@
+import * as redisModule from "@/utils/redis";
+
+function getConfiguredRedis() {
+  try {
+    const mod = redisModule as unknown as {
+      redis?: {
+        get: <T>(key: string) => Promise<T | null>;
+        mget: <T extends unknown[]>(...keys: string[]) => Promise<T>;
+        set: (key: string, val: unknown, opts?: { ex?: number }) => Promise<unknown>;
+      } | null;
+      isRedisConfigured?: boolean;
+    };
+    if (mod.isRedisConfigured && mod.redis) {
+      return mod.redis;
+    }
+  } catch {
+    // Partial test mocks of @/utils/redis may omit redis or isRedisConfigured
+  }
+  return null;
+}
+import {
+  BullionRates,
+  GRAMS_PER_TROY_OUNCE,
+  MetalType,
+  getRateForHolding,
+  getStandardPurityPercentage,
+} from "@/utils/bullionCalculations";
+import { mulMoney, roundMoney } from "@/utils/money";
+import { logger } from "@/utils/logger";
+
+export interface StockQuote {
+  symbol: string;
+  exchange: "NSE" | "BSE";
+  companyName: string;
+  currentPrice: number;
+  previousClose: number;
+  change: number;
+  changePercent: number;
+  dayHigh?: number;
+  dayLow?: number;
+  fiftyTwoWeekHigh?: number;
+  fiftyTwoWeekLow?: number;
+  volume?: number;
+  currency: "INR";
+  lastUpdated: string;
+  isStale?: boolean;
+}
+
+export interface IndianMarketStatus {
+  isOpen: boolean;
+  phase: "LIVE" | "PRE_MARKET" | "POST_MARKET" | "CLOSED_WEEKEND" | "CLOSED";
+  message: string;
+  istTime: string;
+}
+
+export interface BullionRatesFetchResult {
+  rates: BullionRates | null;
+  cached: boolean;
+  source: "memory" | "redis" | "live" | "stale_fallback" | "default_fallback" | "unavailable";
+  isFallback: boolean;
+}
+
+interface YahooChartMeta {
+  currency?: string;
+  symbol?: string;
+  shortName?: string;
+  longName?: string;
+  regularMarketPrice?: number;
+  chartPreviousClose?: number;
+  previousClose?: number;
+  regularMarketChangePercent?: number;
+  regularMarketDayHigh?: number;
+  regularMarketDayLow?: number;
+  fiftyTwoWeekHigh?: number;
+  fiftyTwoWeekLow?: number;
+  regularMarketVolume?: number;
+}
+
+const MAX_QUOTE_CACHE_SIZE = 1000;
+const QUOTE_CACHE_TTL_MS = 60_000;
+const BULLION_CACHE_TTL_MS = 60_000;
+const FX_CACHE_TTL_MS = 300_000;
+
+const BULLION_REDIS_KEY = "arthax:cache:system:bullion_rates_v1";
+const FX_REDIS_KEY = "arthax:cache:system:usdinr_rate_v1";
+const DEFAULT_USDINR_FALLBACK = 85.5;
+
+const quoteMemoryCache = new Map<string, { data: StockQuote; expiry: number }>();
+let bullionMemoryCache: { data: BullionRates; expiry: number } | null = null;
+let fxMemoryCache: { rate: number; expiry: number } | null = null;
+
+function isTestEnvironment(): boolean {
+  return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+}
+
+export function cleanEquitySymbol(symbol: string): string {
+  return symbol.trim().toUpperCase().replace(/\.(NS|BO)$/, "");
+}
+
+export function normalizeEquityExchange(exchange?: string | null): "NSE" | "BSE" {
+  return exchange && exchange.trim().toUpperCase() === "BSE" ? "BSE" : "NSE";
+}
+
+function setQuoteMemoryCache(key: string, data: StockQuote, now: number) {
+  if (quoteMemoryCache.size >= MAX_QUOTE_CACHE_SIZE) {
+    for (const [k, v] of quoteMemoryCache.entries()) {
+      if (v.expiry <= now) quoteMemoryCache.delete(k);
+    }
+    while (quoteMemoryCache.size >= MAX_QUOTE_CACHE_SIZE) {
+      const oldest = quoteMemoryCache.keys().next().value;
+      if (!oldest) break;
+      quoteMemoryCache.delete(oldest);
+    }
+  }
+  quoteMemoryCache.set(key, { data, expiry: now + QUOTE_CACHE_TTL_MS });
+}
+
+export function getIndianMarketStatus(): IndianMarketStatus {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istOffset = 5.5 * 3600000;
+  const istDate = new Date(utc + istOffset);
+
+  const dayOfWeek = istDate.getDay();
+  const hours = istDate.getHours();
+  const minutes = istDate.getMinutes();
+  const timeInMinutes = hours * 60 + minutes;
+
+  const istTimeString = istDate.toLocaleTimeString("en-IN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+
+  if (dayOfWeek === 0 || dayOfWeek === 6) {
+    return {
+      isOpen: false,
+      phase: "CLOSED_WEEKEND",
+      message: "Market Closed (Weekend). Opens Monday 9:15 AM IST.",
+      istTime: istTimeString,
+    };
+  }
+
+  if (timeInMinutes >= 540 && timeInMinutes < 555) {
+    return {
+      isOpen: false,
+      phase: "PRE_MARKET",
+      message: "Pre-Market Session (9:00 AM - 9:15 AM IST).",
+      istTime: istTimeString,
+    };
+  }
+  if (timeInMinutes >= 555 && timeInMinutes <= 930) {
+    return {
+      isOpen: true,
+      phase: "LIVE",
+      message: "Market Open (Live trading 9:15 AM - 3:30 PM IST).",
+      istTime: istTimeString,
+    };
+  }
+  if (timeInMinutes > 930 && timeInMinutes <= 960) {
+    return {
+      isOpen: false,
+      phase: "POST_MARKET",
+      message: "Post-Market Closing Session (3:30 PM - 4:00 PM IST).",
+      istTime: istTimeString,
+    };
+  }
+  return {
+    isOpen: false,
+    phase: "CLOSED",
+    message: "Market Closed. Next session at 9:15 AM IST.",
+    istTime: istTimeString,
+  };
+}
+
+export function getBullionMarketStatus(): {
+  isOpen: boolean;
+  phase: "LIVE" | "CLOSED" | "WEEKEND";
+  message: string;
+} {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istDate = new Date(utc + 5.5 * 3600000);
+  const day = istDate.getDay();
+  const minutes = istDate.getHours() * 60 + istDate.getMinutes();
+
+  if (day === 0 || day === 6) {
+    return {
+      isOpen: false,
+      phase: "WEEKEND",
+      message: "Global & MCX bullion markets closed for the weekend.",
+    };
+  }
+
+  if (minutes >= 540 && minutes <= 1410) {
+    return {
+      isOpen: true,
+      phase: "LIVE",
+      message: "Bullion spot & futures trading is active (MCX / COMEX Live).",
+    };
+  }
+
+  return {
+    isOpen: false,
+    phase: "CLOSED",
+    message: "Bullion market closed. Pre-market opens at 9:00 AM IST.",
+  };
+}
+
+/**
+ * Shared Yahoo Finance chart metadata fetcher with bounded timeout.
+ * Skips outbound network I/O under automated unit tests unless explicitly allowed.
+ */
+async function fetchYahooChartMeta(
+  ticker: string,
+  options?: { allowNetworkInTest?: boolean }
+): Promise<YahooChartMeta | null> {
+  if (isTestEnvironment() && !options?.allowNetworkInTest) {
+    return null;
+  }
+
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    ticker
+  )}?interval=1d&range=1d`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 4000);
+
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        Accept: "application/json",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) return null;
+    const json = await res.json();
+    return json?.chart?.result?.[0]?.meta || null;
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  }
+}
+
+/**
+ * Fetch a single Indian equity quote from Yahoo Finance (NSE `.NS` / BSE `.BO`).
+ */
+export async function fetchStockQuote(
+  symbol: string,
+  exchange: "NSE" | "BSE" = "NSE",
+  options?: { allowNetworkInTest?: boolean }
+): Promise<StockQuote | null> {
+  const cleanSymbol = cleanEquitySymbol(symbol);
+  if (!cleanSymbol) return null;
+
+  const suffix = exchange === "BSE" ? ".BO" : ".NS";
+  const ticker = `${cleanSymbol}${suffix}`;
+  const meta = await fetchYahooChartMeta(ticker, options);
+
+  if (!meta || typeof meta.regularMarketPrice !== "number") {
+    return null;
+  }
+
+  const price = meta.regularMarketPrice;
+  const prevClose =
+    typeof meta.chartPreviousClose === "number"
+      ? meta.chartPreviousClose
+      : typeof meta.previousClose === "number"
+      ? meta.previousClose
+      : price;
+
+  const change = +(price - prevClose).toFixed(2);
+  const changePercent = prevClose !== 0 ? +(((price - prevClose) / prevClose) * 100).toFixed(2) : 0;
+
+  return {
+    symbol: cleanSymbol,
+    exchange,
+    companyName: meta.shortName || meta.longName || cleanSymbol,
+    currentPrice: price,
+    previousClose: prevClose,
+    change,
+    changePercent,
+    dayHigh: meta.regularMarketDayHigh || price,
+    dayLow: meta.regularMarketDayLow || price,
+    fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh || price,
+    fiftyTwoWeekLow: meta.fiftyTwoWeekLow || price,
+    volume: meta.regularMarketVolume,
+    currency: "INR",
+    lastUpdated: new Date().toISOString(),
+  };
+}
+
+/**
+ * Batch-resolve equity quotes using in-memory cache -> Redis MGET -> Yahoo Finance.
+ */
+export async function fetchBatchStockQuotes(
+  items: Array<{ symbol: string; exchange?: string | null }>,
+  options?: { forceRefresh?: boolean; allowNetworkInTest?: boolean }
+): Promise<{
+  quotes: Record<string, StockQuote>;
+  cachedCount: number;
+  fetchedCount: number;
+  anyFallback: boolean;
+}> {
+  const deduped = new Map<string, { symbol: string; exchange: "NSE" | "BSE"; key: string }>();
+  for (const raw of items.slice(0, 50)) {
+    const cleanSym = cleanEquitySymbol(raw.symbol || "");
+    if (!cleanSym) continue;
+    const exchange = normalizeEquityExchange(raw.exchange);
+    const key = `${cleanSym}:${exchange}`;
+    if (!deduped.has(key)) {
+      deduped.set(key, { symbol: cleanSym, exchange, key });
+    }
+  }
+
+  const parsedItems = Array.from(deduped.values());
+  const quotesMap: Record<string, StockQuote> = {};
+  const symbolsToFetch: { symbol: string; exchange: "NSE" | "BSE"; key: string }[] = [];
+  const now = Date.now();
+
+  if (options?.forceRefresh) {
+    symbolsToFetch.push(...parsedItems);
+  } else {
+    const memMisses: { symbol: string; exchange: "NSE" | "BSE"; key: string }[] = [];
+    for (const item of parsedItems) {
+      const memCached = quoteMemoryCache.get(`arthax:stock_quote:${item.key}`);
+      if (memCached && memCached.expiry > now) {
+        quotesMap[item.key] = memCached.data;
+      } else {
+        memMisses.push(item);
+      }
+    }
+
+    const redis = getConfiguredRedis();
+    if (memMisses.length > 0 && redis) {
+      try {
+        const cacheKeys = memMisses.map((m) => `arthax:stock_quote:${m.key}`);
+        const redisResults = await redis.mget<(StockQuote | null)[]>(...cacheKeys);
+        memMisses.forEach((item, idx) => {
+          const cached = redisResults?.[idx];
+          if (cached) {
+            quotesMap[item.key] = cached;
+            setQuoteMemoryCache(cacheKeys[idx], cached, now);
+          } else {
+            symbolsToFetch.push(item);
+          }
+        });
+      } catch {
+        symbolsToFetch.push(...memMisses);
+      }
+    } else {
+      symbolsToFetch.push(...memMisses);
+    }
+  }
+
+  let anyFallback = false;
+  if (symbolsToFetch.length > 0) {
+    await Promise.all(
+      symbolsToFetch.map(async (item) => {
+        const quote = await fetchStockQuote(item.symbol, item.exchange, {
+          allowNetworkInTest: options?.allowNetworkInTest,
+        });
+        if (quote) {
+          quotesMap[item.key] = quote;
+          const cacheKey = `arthax:stock_quote:${item.key}`;
+          setQuoteMemoryCache(cacheKey, quote, Date.now());
+          const redis = getConfiguredRedis();
+          if (redis) {
+            redis.set(cacheKey, quote, { ex: 60 }).catch(() => {});
+          }
+        } else {
+          anyFallback = true;
+          quotesMap[item.key] = {
+            symbol: item.symbol,
+            exchange: item.exchange,
+            companyName: item.symbol,
+            currentPrice: 0,
+            previousClose: 0,
+            change: 0,
+            changePercent: 0,
+            currency: "INR",
+            lastUpdated: new Date().toISOString(),
+            isStale: true,
+          };
+        }
+      })
+    );
+  }
+
+  return {
+    quotes: quotesMap,
+    cachedCount: parsedItems.length - symbolsToFetch.length,
+    fetchedCount: symbolsToFetch.length,
+    anyFallback,
+  };
+}
+
+/**
+ * Resolve unit price for a stock holding with provenance flag:
+ * 1) explicit current_price (if provided/injected),
+ * 2) live/cached quote price (> 0),
+ * 3) avg_buy_price cost-basis fallback.
+ */
+export function resolveStockUnitPrice(
+  holding: {
+    symbol?: string | null;
+    exchange?: string | null;
+    current_price?: number | null;
+    avg_buy_price?: number | null;
+  },
+  quotes: Record<string, StockQuote>
+): { unitPrice: number; isFallback: boolean; source: "explicit" | "live" | "cost_basis" } {
+  const explicit = Number(holding.current_price);
+  if (Number.isFinite(explicit) && explicit > 0) {
+    return { unitPrice: roundMoney(explicit), isFallback: false, source: "explicit" };
+  }
+
+  const cleanSym = cleanEquitySymbol(holding.symbol || "");
+  if (cleanSym) {
+    const primaryEx = normalizeEquityExchange(holding.exchange);
+    const secondaryEx = primaryEx === "NSE" ? "BSE" : "NSE";
+    const quote = quotes[`${cleanSym}:${primaryEx}`] ?? quotes[`${cleanSym}:${secondaryEx}`];
+    if (quote && Number(quote.currentPrice) > 0) {
+      return {
+        unitPrice: roundMoney(quote.currentPrice),
+        isFallback: Boolean(quote.isStale),
+        source: "live",
+      };
+    }
+  }
+
+  const avgCost = Number(holding.avg_buy_price || 0);
+  return {
+    unitPrice: Number.isFinite(avgCost) && avgCost > 0 ? roundMoney(avgCost) : 0,
+    isFallback: true,
+    source: "cost_basis",
+  };
+}
+
+function buildEmergencyFallbackBullionRates(): BullionRates {
+  return {
+    gold24kPerGram: 7920,
+    gold22kPerGram: 7260,
+    gold18kPerGram: 5940,
+    gold14kPerGram: 4620,
+    silver999PerGram: 95.25,
+    silver925PerGram: 88.1,
+    goldChange24h: 15.0,
+    goldChangePercent24h: 0.19,
+    silverChange24h: 0.4,
+    silverChangePercent24h: 0.42,
+    goldToSilverRatio: 83.15,
+    usdinr: DEFAULT_USDINR_FALLBACK,
+    goldUsdPerOz: 2680,
+    silverUsdPerOz: 31.5,
+    dayHighGold24k: 7980,
+    dayLowGold24k: 7870,
+    dayHighSilver999: 96.5,
+    dayLowSilver999: 94.2,
+    lastUpdated: new Date().toISOString(),
+    isStale: true,
+    marketStatus: getBullionMarketStatus(),
+  };
+}
+
+/**
+ * Fetch live COMEX + MCX-parity Indian bullion rates with memory and Redis caching.
+ * When `allowEmergencyFallback` is false and live feeds are unavailable (e.g. offline/test),
+ * returns `rates: null` so portfolio valuations safely fall back to cost basis rather than
+ * inventing synthetic gains/losses.
+ */
+export async function fetchLiveBullionRates(options?: {
+  forceRefresh?: boolean;
+  allowEmergencyFallback?: boolean;
+  allowNetworkInTest?: boolean;
+}): Promise<BullionRatesFetchResult> {
+  const now = Date.now();
+  const forceRefresh = Boolean(options?.forceRefresh);
+
+  if (!forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now) {
+    return {
+      rates: bullionMemoryCache.data,
+      cached: true,
+      source: "memory",
+      isFallback: Boolean(bullionMemoryCache.data.isStale),
+    };
+  }
+
+  const redis = getConfiguredRedis();
+  if (!forceRefresh && redis) {
+    try {
+      const cached = await redis.get<BullionRates>(BULLION_REDIS_KEY);
+      if (cached) {
+        bullionMemoryCache = { data: cached, expiry: now + BULLION_CACHE_TTL_MS };
+        if (cached.usdinr > 0) {
+          fxMemoryCache = { rate: cached.usdinr, expiry: now + FX_CACHE_TTL_MS };
+        }
+        return {
+          rates: cached,
+          cached: true,
+          source: "redis",
+          isFallback: Boolean(cached.isStale),
+        };
+      }
+    } catch (err) {
+      logger.warn("[MarketValuation] Redis bullion cache error", "MarketValuation", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  try {
+    const [goldComex, silverComex, inrForex, goldBees, silverBees] = await Promise.all([
+      fetchYahooChartMeta("GC=F", options),
+      fetchYahooChartMeta("SI=F", options),
+      fetchYahooChartMeta("INR=X", options),
+      fetchYahooChartMeta("GOLDBEES.NS", options),
+      fetchYahooChartMeta("SILVERBEES.NS", options),
+    ]);
+
+    const hasLiveGold = Boolean(goldComex?.regularMarketPrice || goldBees?.regularMarketPrice);
+    const hasLiveSilver = Boolean(silverComex?.regularMarketPrice || silverBees?.regularMarketPrice);
+
+    if (!hasLiveGold && !hasLiveSilver) {
+      if (bullionMemoryCache) {
+        return {
+          rates: { ...bullionMemoryCache.data, isStale: true },
+          cached: true,
+          source: "stale_fallback",
+          isFallback: true,
+        };
+      }
+      if (options?.allowEmergencyFallback) {
+        return {
+          rates: buildEmergencyFallbackBullionRates(),
+          cached: false,
+          source: "default_fallback",
+          isFallback: true,
+        };
+      }
+      return {
+        rates: null,
+        cached: false,
+        source: "unavailable",
+        isFallback: true,
+      };
+    }
+
+    const usdinr = inrForex?.regularMarketPrice || fxMemoryCache?.rate || DEFAULT_USDINR_FALLBACK;
+    if (inrForex?.regularMarketPrice && inrForex.regularMarketPrice > 0) {
+      fxMemoryCache = { rate: +inrForex.regularMarketPrice.toFixed(2), expiry: Date.now() + FX_CACHE_TTL_MS };
+    }
+
+    const goldUsd = goldComex?.regularMarketPrice || 2680.0;
+    const silverUsd = silverComex?.regularMarketPrice || 31.5;
+
+    const rawGoldInrPerGram = (goldUsd * usdinr) / GRAMS_PER_TROY_OUNCE;
+    const rawSilverInrPerGram = (silverUsd * usdinr) / GRAMS_PER_TROY_OUNCE;
+
+    let gold24k = +(rawGoldInrPerGram * 1.075).toFixed(2);
+    if (goldBees?.regularMarketPrice && goldBees.regularMarketPrice > 0) {
+      const etfImplied24k = goldBees.regularMarketPrice * 100;
+      gold24k = hasLiveGold && goldComex?.regularMarketPrice
+        ? +(etfImplied24k * 0.6 + gold24k * 0.4).toFixed(2)
+        : +etfImplied24k.toFixed(2);
+    }
+
+    let silver999 = +(rawSilverInrPerGram * 1.1).toFixed(2);
+    if (silverBees?.regularMarketPrice && silverBees.regularMarketPrice > 0) {
+      const etfImpliedSilver = silverBees.regularMarketPrice;
+      silver999 = hasLiveSilver && silverComex?.regularMarketPrice
+        ? +(etfImpliedSilver * 0.6 + silver999 * 0.4).toFixed(2)
+        : +etfImpliedSilver.toFixed(2);
+    }
+
+    const gold22k = +(gold24k * (22 / 24)).toFixed(2);
+    const gold18k = +(gold24k * (18 / 24)).toFixed(2);
+    const gold14k = +(gold24k * (14 / 24)).toFixed(2);
+    const silver925 = +(silver999 * 0.925).toFixed(2);
+
+    const goldPrevClose = goldComex?.chartPreviousClose || goldComex?.previousClose || goldUsd;
+    const goldChangePercent =
+      goldPrevClose !== 0 ? +(((goldUsd - goldPrevClose) / goldPrevClose) * 100).toFixed(2) : 0;
+    const goldChangeInr = +(gold24k * (goldChangePercent / 100)).toFixed(2);
+
+    const silverPrevClose = silverComex?.chartPreviousClose || silverComex?.previousClose || silverUsd;
+    const silverChangePercent =
+      silverPrevClose !== 0 ? +(((silverUsd - silverPrevClose) / silverPrevClose) * 100).toFixed(2) : 0;
+    const silverChangeInr = +(silver999 * (silverChangePercent / 100)).toFixed(2);
+
+    const goldToSilverRatio = +(gold24k / (silver999 || 1)).toFixed(2);
+
+    const rates: BullionRates = {
+      gold24kPerGram: gold24k,
+      gold22kPerGram: gold22k,
+      gold18kPerGram: gold18k,
+      gold14kPerGram: gold14k,
+      silver999PerGram: silver999,
+      silver925PerGram: silver925,
+      goldChange24h: goldChangeInr,
+      goldChangePercent24h: goldChangePercent,
+      silverChange24h: silverChangeInr,
+      silverChangePercent24h: silverChangePercent,
+      goldToSilverRatio,
+      usdinr: +usdinr.toFixed(2),
+      goldUsdPerOz: +goldUsd.toFixed(2),
+      silverUsdPerOz: +silverUsd.toFixed(2),
+      dayHighGold24k: +(gold24k * 1.01).toFixed(2),
+      dayLowGold24k: +(gold24k * 0.99).toFixed(2),
+      dayHighSilver999: +(silver999 * 1.015).toFixed(2),
+      dayLowSilver999: +(silver999 * 0.985).toFixed(2),
+      lastUpdated: new Date().toISOString(),
+      isStale: false,
+      marketStatus: getBullionMarketStatus(),
+    };
+
+    bullionMemoryCache = { data: rates, expiry: now + BULLION_CACHE_TTL_MS };
+    const activeRedis = getConfiguredRedis();
+    if (activeRedis) {
+      activeRedis.set(BULLION_REDIS_KEY, rates, { ex: 90 }).catch(() => {});
+    }
+
+    return {
+      rates,
+      cached: false,
+      source: "live",
+      isFallback: false,
+    };
+  } catch (err) {
+    logger.warn("[MarketValuation] Failed to resolve live bullion rates", "MarketValuation", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    if (bullionMemoryCache) {
+      return {
+        rates: { ...bullionMemoryCache.data, isStale: true },
+        cached: true,
+        source: "stale_fallback",
+        isFallback: true,
+      };
+    }
+    if (options?.allowEmergencyFallback) {
+      return {
+        rates: buildEmergencyFallbackBullionRates(),
+        cached: false,
+        source: "default_fallback",
+        isFallback: true,
+      };
+    }
+    return {
+      rates: null,
+      cached: false,
+      source: "unavailable",
+      isFallback: true,
+    };
+  }
+}
+
+/**
+ * Compute purity-adjusted valuation for an individual bullion holding row.
+ * Uses explicit rate > live bullion rate > total_buy_price cost-basis fallback.
+ */
+export function computeBullionHoldingValuation(
+  holding: {
+    metal?: string | null;
+    purity?: string | null;
+    purity_percentage?: number | null;
+    weight_grams?: number | null;
+    quantity?: number | null;
+    total_buy_price?: number | null;
+    current_rate_per_gram?: number | null;
+  },
+  rates: BullionRates | null
+): {
+  currentValue: number;
+  ratePerGram: number;
+  isFallback: boolean;
+  source: "explicit" | "live" | "cost_basis";
+} {
+  const qty = Number(holding.quantity ?? 1);
+  const weightGrams = Number(holding.weight_grams || 0);
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(weightGrams) || weightGrams <= 0) {
+    return { currentValue: 0, ratePerGram: 0, isFallback: false, source: "cost_basis" };
+  }
+
+  const totalGrams = mulMoney(weightGrams, qty);
+  const explicitRate = Number(holding.current_rate_per_gram);
+  if (Number.isFinite(explicitRate) && explicitRate > 0) {
+    return {
+      currentValue: mulMoney(totalGrams, explicitRate),
+      ratePerGram: roundMoney(explicitRate),
+      isFallback: false,
+      source: "explicit",
+    };
+  }
+
+  if (rates) {
+    const metal: MetalType = String(holding.metal || "GOLD").toUpperCase().includes("SILVER")
+      ? "SILVER"
+      : "GOLD";
+    const purity = String(holding.purity || (metal === "GOLD" ? "22K" : "999"));
+    const purityPct = Number(holding.purity_percentage) || getStandardPurityPercentage(metal, purity);
+    const liveRate = getRateForHolding(metal, purity, purityPct, rates);
+    if (liveRate > 0) {
+      return {
+        currentValue: mulMoney(totalGrams, liveRate),
+        ratePerGram: roundMoney(liveRate),
+        isFallback: Boolean(rates.isStale),
+        source: "live",
+      };
+    }
+  }
+
+  const costBasis = roundMoney(holding.total_buy_price || 0);
+  return {
+    currentValue: costBasis,
+    ratePerGram: totalGrams > 0 ? roundMoney(costBasis / totalGrams) : 0,
+    isFallback: true,
+    source: "cost_basis",
+  };
+}
+
+/**
+ * Resolve live USD/INR FX rate with memory+Redis caching and safe fallback.
+ */
+export async function fetchLiveUsdInrRate(options?: {
+  forceRefresh?: boolean;
+  allowNetworkInTest?: boolean;
+}): Promise<{ rate: number; isFallback: boolean; source: "memory" | "redis" | "live" | "fallback" }> {
+  const now = Date.now();
+  if (!options?.forceRefresh && fxMemoryCache && fxMemoryCache.expiry > now) {
+    return { rate: fxMemoryCache.rate, isFallback: false, source: "memory" };
+  }
+
+  if (!options?.forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now && bullionMemoryCache.data.usdinr > 0) {
+    return { rate: bullionMemoryCache.data.usdinr, isFallback: Boolean(bullionMemoryCache.data.isStale), source: "memory" };
+  }
+
+  const redis = getConfiguredRedis();
+  if (!options?.forceRefresh && redis) {
+    try {
+      const cachedFx = await redis.get<number>(FX_REDIS_KEY);
+      if (typeof cachedFx === "number" && cachedFx > 0) {
+        fxMemoryCache = { rate: cachedFx, expiry: now + FX_CACHE_TTL_MS };
+        return { rate: cachedFx, isFallback: false, source: "redis" };
+      }
+    } catch {
+      // Ignore transient Redis error
+    }
+  }
+
+  const meta = await fetchYahooChartMeta("INR=X", options);
+  if (meta?.regularMarketPrice && meta.regularMarketPrice > 0) {
+    const rate = +meta.regularMarketPrice.toFixed(2);
+    fxMemoryCache = { rate, expiry: Date.now() + FX_CACHE_TTL_MS };
+    if (redis) {
+      redis.set(FX_REDIS_KEY, rate, { ex: 300 }).catch(() => {});
+    }
+    return { rate, isFallback: false, source: "live" };
+  }
+
+  return {
+    rate: fxMemoryCache?.rate || DEFAULT_USDINR_FALLBACK,
+    isFallback: true,
+    source: "fallback",
+  };
+}

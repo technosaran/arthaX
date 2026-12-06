@@ -212,12 +212,26 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     let usesDatabaseIdempotency = false;
 
     if (config.idempotent && idempotencyKey && ["POST", "PUT", "PATCH"].includes(req.method)) {
-      const dbClaim = await claimDatabaseIdempotency(
-        userId || "anonymous",
-        idempotencyKey,
-        `${req.method}:${pathname}`,
-        body
-      );
+      let dbClaim: Awaited<ReturnType<typeof claimDatabaseIdempotency>>;
+      try {
+        dbClaim = await claimDatabaseIdempotency(
+          userId || "anonymous",
+          idempotencyKey,
+          `${req.method}:${pathname}`,
+          body
+        );
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === "DatabaseIdempotencyUnavailableError") {
+          return apiError(
+            "Idempotency verification service unavailable. Please retry.",
+            "SERVICE_UNAVAILABLE",
+            503,
+            undefined,
+            req
+          );
+        }
+        throw err;
+      }
 
       if (dbClaim.action === "CACHED_RESPONSE" && dbClaim.cachedResponse) {
         return NextResponse.json(dbClaim.cachedResponse.body, {

@@ -4,11 +4,19 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 vi.mock("../../src/mcp/db", () => ({
   getMcpDb: () => ({
-    from: vi.fn(() => ({
-      select: vi.fn().mockReturnThis(),
-      eq: vi.fn().mockReturnThis(),
-      is: vi.fn().mockResolvedValue({ data: [], error: null }),
-    })),
+    from: vi.fn(() => {
+      const builder: any = {
+        select: vi.fn().mockReturnThis(),
+        eq: vi.fn().mockReturnThis(),
+        gte: vi.fn().mockReturnThis(),
+        lte: vi.fn().mockReturnThis(),
+        order: vi.fn().mockReturnThis(),
+        is: vi.fn().mockResolvedValue({ data: [], error: null }),
+        then: (resolve: (v: { data: unknown[]; error: null }) => void) =>
+          Promise.resolve({ data: [], error: null }).then(resolve),
+      };
+      return builder;
+    }),
     rpc: vi.fn().mockResolvedValue({ data: "ok", error: null }),
   }),
 }));
@@ -48,7 +56,7 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     expect(toolNames).toContain("get_portfolio_holdings");
     expect(toolNames).toContain("get_budget_status");
     expect(toolNames).toContain("query_transactions");
-    expect(toolNames).not.toContain("get_cash_flow_forecast");
+    expect(toolNames).toContain("get_cash_flow_forecast");
     expect(toolNames).toContain("record_expense");
     expect(toolNames).toContain("record_income");
     expect(toolNames).toContain("record_transfer");
@@ -76,6 +84,15 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     const parsedNetWorth = JSON.parse(toolCallRes.content[0].text);
     expect(parsedNetWorth).toHaveProperty("totalNetWorth");
     expect(parsedNetWorth).toHaveProperty("currency", "INR");
+
+    const forecastRes: any = await client.callTool({
+      name: "get_cash_flow_forecast",
+      arguments: { monthsHistory: 6 },
+    });
+    expect(forecastRes.isError).not.toBe(true);
+    const parsedForecast = JSON.parse(forecastRes.content[0].text);
+    expect(parsedForecast).toHaveProperty("runway");
+    expect(parsedForecast).toHaveProperty("currency", "INR");
 
     // 5. Verify Resource Read over Protocol
     const resourceReadRes: any = await client.readResource({
