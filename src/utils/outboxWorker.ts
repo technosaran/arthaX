@@ -176,7 +176,20 @@ export async function processOutboxBatch(
   let completed = 0;
   let failed = 0;
 
+  // Group jobs by user_id so each user's jobs execute strictly sequentially
+  // while distinct users execute concurrently in bounded waves for higher throughput.
+  const jobsByUser = new Map<string, OutboxJobRecord[]>();
   for (const job of jobs) {
+    const key = job.user_id || "__anon__";
+    const arr = jobsByUser.get(key);
+    if (arr) arr.push(job);
+    else jobsByUser.set(key, [job]);
+  }
+
+  const userQueues = Array.from(jobsByUser.values());
+  const OUTBOX_CONCURRENCY = 4;
+
+  const processSingleJob = async (job: OutboxJobRecord) => {
     try {
       const result = await dispatchOutboxJob(job);
       const { error: completeErr } = await supabaseAdmin.rpc("fn_complete_outbox_job", {
@@ -200,6 +213,17 @@ export async function processOutboxBatch(
         logger.error("[OutboxWorker] fn_fail_outbox_job failed:", "OutboxWorker", failErr);
       }
     }
+  };
+
+  for (let i = 0; i < userQueues.length; i += OUTBOX_CONCURRENCY) {
+    const wave = userQueues.slice(i, i + OUTBOX_CONCURRENCY);
+    await Promise.all(
+      wave.map(async (userJobs) => {
+        for (const job of userJobs) {
+          await processSingleJob(job);
+        }
+      })
+    );
   }
 
   const hasFailures = recoveryFailed || failed > 0;

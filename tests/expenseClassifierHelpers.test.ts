@@ -191,6 +191,39 @@ describe("statementEnricher", () => {
     expect(result[1].category).toBe("Person-to-Person");
     expect(result[1].counterparty_type).toBe("INDIVIDUAL");
   });
+
+  it("enriches gateway-prefixed Indian local businesses deterministically without requiring Gemini API key", async () => {
+    const input: EnrichableTransaction[] = [
+      {
+        direction: "DEBIT",
+        amount: 640,
+        original_narration: "UPI/P2M/123456789012/RAZORPAY*SRI BALAJI MEDICALS/rzp@icici/UPI",
+        normalized_narration: "UPI/P2M/123456789012/RAZORPAY*SRI BALAJI MEDICALS/rzp@icici/UPI",
+        counterparty_name: "RAZORPAY*SRI BALAJI MEDICALS",
+        counterparty_identifier: "rzp@icici",
+        counterparty_type: "UNKNOWN",
+        category: "Payment Gateway",
+        classification_confidence: 0.7,
+      },
+      {
+        direction: "DEBIT",
+        amount: 2000,
+        original_narration: "UPI/P2P/999999999998/RAMESH KUMAR/ramesh@okicici/UPI",
+        normalized_narration: "UPI/P2P/999999999998/RAMESH KUMAR/ramesh@okicici/UPI",
+        counterparty_name: "RAMESH KUMAR",
+        counterparty_identifier: "ramesh@okicici",
+        counterparty_type: "INDIVIDUAL",
+        category: "Person-to-Person",
+        classification_confidence: 0.75,
+      },
+    ];
+
+    const result = await enrichAmbiguousTransactions(input, { apiKey: "" });
+    expect(result[0].category).toBe("Health & Medical");
+    expect(result[0].merchant_name).toBe("Sri Balaji Medicals");
+    expect(result[0].classification_reason).toBe("DETERMINISTIC_LOCAL_ENRICHMENT");
+    expect(result[1].category).toBe("Person-to-Person");
+  });
 });
 
 describe("parser and sync bug fixes", () => {

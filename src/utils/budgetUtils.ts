@@ -30,6 +30,19 @@ import {
   CircleDollarSign,
 } from "lucide-react";
 import { ensureDistinctColors, getCategoryColor } from "@/utils/chartColors";
+import {
+  CATEGORY_ALIASES,
+  MASTER_EXPENSE_CATEGORIES,
+  MASTER_EXPENSE_CATEGORY_SET,
+  normalizeCategoryName,
+} from "@/utils/categoryTaxonomy";
+
+export {
+  CATEGORY_ALIASES,
+  MASTER_EXPENSE_CATEGORIES,
+  MASTER_EXPENSE_CATEGORY_SET,
+  normalizeCategoryName,
+};
 
 export interface BudgetItem {
   id: string;
@@ -135,58 +148,6 @@ export const BUDGET_CATEGORIES: CategoryMeta[] = RAW_BUDGET_CATEGORIES.map((c, i
 export const BUDGET_CATEGORY_COLORS: Record<string, string> = Object.fromEntries(
   BUDGET_CATEGORIES.map((c) => [c.name, c.color])
 );
-
-// Aliases mapping for backward compatibility and Python parser category alignment
-export const CATEGORY_ALIASES: Record<string, string> = {
-  travel: "Travel & Vacations",
-  investments: "Investments & Wealth",
-  "personal & education": "Education & Learning",
-  education: "Education & Learning",
-  groceries: "Groceries & Essentials",
-  utilities: "Utilities & Bills",
-  transportation: "Transport & Fuel",
-  fuel: "Transport & Fuel",
-  shopping: "Shopping & Lifestyle",
-  electronics: "Electronics & Gadgets",
-  "healthcare & fitness": "Health & Medical",
-  "health & medical": "Health & Medical",
-  entertainment: "Entertainment & OTT",
-  "software & services": "Subscriptions & SaaS",
-  "subscriptions & software": "Subscriptions & SaaS",
-  "loans & emis": "Debt & Loan EMI",
-  insurance: "Insurance & Protection",
-  "rent & housing": "Housing & Rent",
-  rent: "Housing & Rent",
-  "home rent": "Housing & Rent",
-  "house rent": "Housing & Rent",
-  "flat rent": "Housing & Rent",
-  "room rent": "Housing & Rent",
-  "pg rent": "Housing & Rent",
-  housing: "Housing & Rent",
-  "home & maintenance": "Home & Maintenance",
-  "home & personal care": "Home & Maintenance",
-  "home & real estate": "Home & Maintenance",
-  "sports & fitness": "Fitness & Sports",
-  taxes: "Taxes & Professional Fees",
-  "other expense": "Other & Contingency",
-  "payment gateway": "Other & Contingency",
-  unknown: "Other & Contingency",
-  other: "Other & Contingency",
-};
-
-/**
- * Normalizes category names to standard master names, resolving aliases.
- */
-export function normalizeCategoryName(rawCategory: string | null | undefined): string {
-  if (!rawCategory) return "Other & Contingency";
-  const trimmed = rawCategory.trim();
-  const lower = trimmed.toLowerCase();
-  if (CATEGORY_ALIASES[lower]) {
-    return CATEGORY_ALIASES[lower];
-  }
-  const match = BUDGET_CATEGORIES.find((c) => c.name.toLowerCase() === lower);
-  return match ? match.name : trimmed;
-}
 
 /**
  * Resolves icon, color, and default metadata for any category.

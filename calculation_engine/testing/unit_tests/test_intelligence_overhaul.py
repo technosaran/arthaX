@@ -144,3 +144,83 @@ def test_gmail_service_deduplicates_mime_parts_and_propagates_transfers():
                 assert res["transfers_matched"] == 1
                 assert res["statements"][0]["transactions"][0]["is_transfer"] is True
                 assert res["statements"][1]["transactions"][0]["is_transfer"] is True
+
+
+def test_gateway_never_shadows_underlying_merchant_and_qr_vpa_is_p2m():
+    rzp_swiggy = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("520.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982736122/RAZORPAY*SWIGGY/razorpay@icici/ORDER",
+            transaction_date=date(2026, 11, 15),
+        )
+    )
+    assert rzp_swiggy.merchant_name == "Swiggy"
+    assert rzp_swiggy.category == "Food & Dining"
+
+    payu_airtel = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("799.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982736123/PAYU*AIRTEL/payu@hdfcbank/BILL",
+            transaction_date=date(2026, 11, 16),
+        )
+    )
+    assert payu_airtel.merchant_name == "Airtel"
+    assert payu_airtel.category == "Utilities"
+
+    qr_tx = parse_upi_narration("UPI/631982736124/paytmqr281005050101@paytm")
+    assert qr_tx is not None
+    assert qr_tx["mode"] == "P2M"
+
+    gw_only = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("300.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982736125/RAZORPAY/razorpay@icici/ORDER",
+            transaction_date=date(2026, 11, 17),
+        )
+    )
+    assert gw_only.category == "Payment Gateway"
+    assert gw_only.confidence <= Decimal("0.7500")
+
+
+def test_structured_neft_imps_and_expanded_categories_and_fast_dates():
+    from calculation_engine.bank_ingestion.sbi_adapter import parse_date
+
+    assert parse_date("18Nov26") == date(2026, 11, 18)
+    assert parse_date("14.11.2026") == date(2026, 11, 14)
+    assert parse_date("14/11/2026 12:34:56") == date(2026, 11, 14)
+
+    neft_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("95000.00"),
+            direction="CREDIT",
+            original_narration="NEFT CR-SBIN0001234-ACME CORP PVT LTD-SALARY",
+            transaction_date=date(2026, 11, 1),
+        )
+    )
+    assert neft_res.channel == "NEFT"
+    assert neft_res.category == "Salary"
+
+    nykaa_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("1850.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982736126/NYKAA/nykaa@icici/ORDER",
+            transaction_date=date(2026, 11, 18),
+        )
+    )
+    assert nykaa_res.merchant_name == "Nykaa"
+    assert nykaa_res.category == "Beauty & Skincare"
+
+    pet_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("1400.00"),
+            direction="DEBIT",
+            original_narration="POS SUPERTAILS PET CARE BANGALORE",
+            transaction_date=date(2026, 11, 19),
+        )
+    )
+    assert pet_res.merchant_name == "Supertails"
+    assert pet_res.category == "Pet Care & Vet"

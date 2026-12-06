@@ -8,6 +8,7 @@ import re
 import csv
 from datetime import datetime, date
 from decimal import Decimal
+from functools import lru_cache
 from typing import Optional, List, Dict, Any
 import pymupdf
 
@@ -27,11 +28,102 @@ DATE_PATTERNS = [
 ]
 
 
+_TIME_SUFFIX_RE = re.compile(
+    r"[T\s]+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*(?:AM|PM|am|pm))?$"
+)
+_COMMA_MONTH_RE = re.compile(r"([A-Za-z]{3,9}),\s*(\d{2,4})")
+_FAST_DMY_RE = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$")
+_FAST_YMD_RE = re.compile(r"^(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})$")
+_FAST_DMONY_RE = re.compile(r"^(\d{1,2})[\s/.\-]?([A-Za-z]{3,9})[\s/.\-]?(\d{2,4})$")
+_FAST_MONDY_RE = re.compile(r"^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{2,4})$")
+
+_MONTH_LOOKUP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+_FALLBACK_DATE_FORMATS = (
+    "%d/%m/%Y", "%d-%m-%Y", "%d-%b-%Y", "%d %b %Y",
+    "%d-%m-%y", "%d/%m/%y", "%d-%b-%y", "%d %b %y", "%Y-%m-%d",
+    "%d.%m.%Y", "%d.%b.%Y", "%d.%m.%y", "%d.%b.%y", "%Y.%m.%d",
+    "%d %B %Y", "%d-%B-%Y", "%d.%B.%Y", "%B %d, %Y", "%b %d, %Y",
+    "%Y/%m/%d", "%d %B %y", "%d-%B-%y",
+    "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M",
+    "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M",
+    "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M",
+    "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S",
+)
+
+
+def _expand_year(yr_str: str) -> int:
+    yr = int(yr_str)
+    if len(yr_str) == 2:
+        # Mirror Python strptime %y century rule: 00-68 -> 2000-2068, 69-99 -> 1969-1999
+        return 2000 + yr if yr <= 68 else 1900 + yr
+    return yr
+
+
+@lru_cache(maxsize=2048)
+def _parse_date_cached(clean: str) -> Optional[date]:
+    clean_no_time = _TIME_SUFFIX_RE.sub("", clean).strip()
+    clean_no_comma = _COMMA_MONTH_RE.sub(r"\1 \2", clean_no_time)
+
+    # Fast O(1) regex dispatch before falling back to strptime matrix
+    for cand in (clean_no_comma, clean_no_time):
+        m_dmy = _FAST_DMY_RE.match(cand)
+        if m_dmy:
+            try:
+                return date(_expand_year(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1)))
+            except ValueError:
+                pass
+        m_ymd = _FAST_YMD_RE.match(cand)
+        if m_ymd:
+            try:
+                return date(int(m_ymd.group(1)), int(m_ymd.group(2)), int(m_ymd.group(3)))
+            except ValueError:
+                pass
+        m_dmony = _FAST_DMONY_RE.match(cand)
+        if m_dmony:
+            mon_num = _MONTH_LOOKUP.get(m_dmony.group(2).lower())
+            if mon_num:
+                try:
+                    return date(_expand_year(m_dmony.group(3)), mon_num, int(m_dmony.group(1)))
+                except ValueError:
+                    pass
+        m_mondy = _FAST_MONDY_RE.match(cand)
+        if m_mondy:
+            mon_num = _MONTH_LOOKUP.get(m_mondy.group(1).lower())
+            if mon_num:
+                try:
+                    return date(_expand_year(m_mondy.group(3)), mon_num, int(m_mondy.group(2)))
+                except ValueError:
+                    pass
+
+    candidates = [clean_no_comma, clean_no_comma.title(), clean_no_time, clean_no_time.title(), clean, clean.title()]
+    for cand in candidates:
+        for fmt in _FALLBACK_DATE_FORMATS:
+            try:
+                return datetime.strptime(cand, fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
 def parse_date(date_str: str) -> Optional[date]:
     """
     Parses Indian bank date string into date object.
     Supports dot separators (e.g. 14.11.2026, 14.Nov.2026),
-    dates with timestamps (e.g. 14/11/2026 12:34:56, 14-11-2026 12:34:56),
+    compact dates (e.g. 18Nov26), dates with timestamps,
     and full month names (e.g. 14 November 2026).
     """
     if not date_str:
@@ -39,62 +131,7 @@ def parse_date(date_str: str) -> Optional[date]:
     clean = " ".join(str(date_str).strip().split())
     if not clean:
         return None
-
-    # Strip optional timestamp part if present (e.g. 14/11/2026 12:34:56 or 2026-11-14T12:34:56)
-    clean_no_time = re.sub(
-        r"[T\s]+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*(?:AM|PM|am|pm))?$",
-        "",
-        clean,
-    ).strip()
-
-    # Strip comma between month and year (e.g. "05 Nov, 2026" -> "05 Nov 2026")
-    clean_no_comma = re.sub(r"([A-Za-z]{3,9}),\s*(\d{2,4})", r"\1 \2", clean_no_time)
-
-    formats = [
-        # Standard slash and dash
-        "%d/%m/%Y",
-        "%d-%m-%Y",
-        "%d-%b-%Y",
-        "%d %b %Y",
-        "%d-%m-%y",
-        "%d/%m/%y",
-        "%d-%b-%y",
-        "%d %b %y",
-        "%Y-%m-%d",
-        # Dot separated dates
-        "%d.%m.%Y",
-        "%d.%b.%Y",
-        "%d.%m.%y",
-        "%d.%b.%y",
-        "%Y.%m.%d",
-        # Full & abbreviated month names
-        "%d %B %Y",
-        "%d-%B-%Y",
-        "%d.%B.%Y",
-        "%B %d, %Y",
-        "%b %d, %Y",
-        "%Y/%m/%d",
-        "%d %B %y",
-        "%d-%B-%y",
-        # Explicit datetime fallback
-        "%d/%m/%Y %H:%M:%S",
-        "%d/%m/%Y %H:%M",
-        "%d-%m-%Y %H:%M:%S",
-        "%d-%m-%Y %H:%M",
-        "%d.%m.%Y %H:%M:%S",
-        "%d.%m.%Y %H:%M",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-    ]
-
-    candidates = [clean_no_comma, clean_no_comma.title(), clean_no_time, clean_no_time.title(), clean, clean.title()]
-    for cand in candidates:
-        for fmt in formats:
-            try:
-                return datetime.strptime(cand, fmt).date()
-            except ValueError:
-                continue
-    return None
+    return _parse_date_cached(clean)
 
 
 class InvalidAmountError(ValueError):

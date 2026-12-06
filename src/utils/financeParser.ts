@@ -156,6 +156,25 @@ export function classifyFinancialMessage(
     TRANSFER_VERBS.test(clean) && /\bfrom\b/i.test(clean) && /(?:\bto\b|->|=>)/i.test(clean);
 
   if (isExplicitTransfer) {
+    const transferToFromRegex = new RegExp(
+      `(?:transfer(?:red)?|move(?:d)?|shift(?:ed)?|send|sent)\\s+${amtPattern}\\s+to\\s+(.+?)\\s+from\\s+(.+)$`,
+      "i"
+    );
+    const tToFromMatch = clean.match(transferToFromRegex);
+    if (tToFromMatch) {
+      const amount = applyIndianMultiplier(parseFormattedNumber(tToFromMatch[1]), tToFromMatch[2]);
+      if (amount > 0) {
+        return {
+          type: "transfer",
+          data: {
+            amount,
+            fromAccountQuery: tToFromMatch[4].trim(),
+            toAccountQuery: tToFromMatch[3].trim(),
+            rawText: clean,
+          },
+        };
+      }
+    }
     const transferRegex = new RegExp(
       `(?:transfer(?:red)?|move(?:d)?|shift(?:ed)?|send|sent)\\s+${amtPattern}\\s+from\\s+(.+?)\\s+(?:to|->|=>)\\s+(.+)$`,
       "i"
@@ -181,10 +200,16 @@ export function classifyFinancialMessage(
     }
   }
 
-  // Check if message has explicit debit SMS phrasing (never misclassify a debit alert as income)
+  // Check if message has explicit debit SMS phrasing (never misclassify an ICICI/Axis debit SMS
+  // like "ICICI Bank Acct XX567 debited for Rs 1,200.00; BLINKIT credited." as income!)
+  const hasOwnAccountCredited =
+    /(?:your\s+)?(?:a\/c|ac\b|acct|account|card)\s+[^.;]{0,45}\bcredited\b/i.test(clean) ||
+    /\bcredited\s+(?:to|with|by|in)\s+(?:your\s+)?(?:a\/c|ac\b|acct|account)/i.test(clean) ||
+    /^\s*(?:rs\.?|inr|₹)?\s*[0-9,]+(?:\.[0-9]{1,2})?\s+(?:has\s+been\s+|was\s+)?credited\b/i.test(clean);
+
   const isDebitSms =
     /\b(?:debited|spent|withdrawn|charged|purchase\s+of)\b/i.test(clean) &&
-    !/\bcredited\b/i.test(clean);
+    (!/\bcredited\b/i.test(clean) || !hasOwnAccountCredited);
 
   // 2. Income Intent Detection (Strict word/phrase boundary — prevents "learned" matching "earned")
   const hasIncomeKeyword =

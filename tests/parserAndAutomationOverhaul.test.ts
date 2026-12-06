@@ -74,6 +74,52 @@ describe("Financial Parser & Automation Overhaul Suite", () => {
         expect(matchAccount(intent.data.toAccountQuery, accounts)?.id).toBe("acc-hdfc-card");
       }
     });
+
+    it("does not misclassify ICICI debit SMS with trailing 'MERCHANT credited' as income", () => {
+      const sms =
+        "ICICI Bank Acct XX5678 debited for Rs 1,200.00 on 18-Nov-26; BLINKIT credited. UPI:631982736122.";
+      const intent = classifyFinancialMessage(sms, accounts);
+      expect(intent.type).toBe("expense");
+      if (intent.type === "expense") {
+        expect(intent.data.amount).toBe(1200);
+        expect(intent.data.title).toBe("Blinkit");
+        expect(intent.data.category).toBe("Groceries & Essentials");
+        expect(intent.data.reference).toBe("631982736122");
+        expect(intent.data.parsedDate).toBe("2026-11-18");
+      }
+    });
+
+    it("parses compact SBI SMS dates (18Nov26) and Refno tokens cleanly", () => {
+      const sms =
+        "Dear UPI user A/C X1234 debited by 450.0 on date 18Nov26 trf to SWIGGY Refno 631982736122.";
+      const parsed = parseExpenseMessage(sms, accounts);
+      expect(parsed.amount).toBe(450);
+      expect(parsed.title).toBe("Swiggy");
+      expect(parsed.category).toBe("Food & Dining");
+      expect(parsed.parsedDate).toBe("2026-11-18");
+      expect(parsed.reference).toBe("631982736122");
+    });
+
+    it("routes specialized categories accurately across all 31 master categories", async () => {
+      const { normalizeCategoryName } = await import("@/utils/categoryTaxonomy");
+      expect(parseExpenseMessage("Nykaa serum 1450 HDFC", accounts).category).toBe("Beauty & Skincare");
+      expect(parseExpenseMessage("Urban Company AC service 899 SBI", accounts).category).toBe("Home & Maintenance");
+      expect(parseExpenseMessage("Star Health insurance premium 12500 HDFC", accounts).category).toBe("Insurance & Protection");
+      expect(parseExpenseMessage("Supertails dog food 1800 HDFC", accounts).category).toBe("Pet Care & Vet");
+      expect(parseExpenseMessage("WeWork coworking pass 2500 HDFC", accounts).category).toBe("Office & Coworking");
+      expect(normalizeCategoryName("Bank Charges")).toBe("Taxes & Professional Fees");
+      expect(normalizeCategoryName("Loans & EMIs")).toBe("Debt & Loan EMI");
+    });
+
+    it("supports 'transfer <amt> to <dest> from <src>' phrasing", () => {
+      const intent = classifyFinancialMessage("Transfer 5000 to Cash in Hand from SBI Savings", accounts);
+      expect(intent.type).toBe("transfer");
+      if (intent.type === "transfer") {
+        expect(intent.data.amount).toBe(5000);
+        expect(matchAccount(intent.data.fromAccountQuery, accounts)?.id).toBe("acc-sbi-bank");
+        expect(matchAccount(intent.data.toAccountQuery, accounts)?.id).toBe("acc-cash");
+      }
+    });
   });
 
   describe("Recurring Automation Idempotency & Status Telemetry", () => {

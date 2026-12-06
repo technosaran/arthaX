@@ -136,6 +136,27 @@ function inferRecurringCategory(
   if (/\b(rent|flat|house|pg|hostel|landlord|society|maint)\b/.test(textBlob)) {
     return "Housing & Rent";
   }
+  if (/\b(netflix|spotify|hotstar|prime|youtube|icloud|google one|chatgpt|claude|cursor|github|subscription|ott)\b/.test(textBlob)) {
+    return "Subscriptions & SaaS";
+  }
+  if (/\b(airtel|jio|vi|bsnl|broadband|fibernet|wifi|electricity|bescom|water|gas|dth|recharge|postpaid)\b/.test(textBlob)) {
+    return "Utilities & Bills";
+  }
+  if (/\b(gym|cult|fitness|yoga|pilates|badminton)\b/.test(textBlob)) {
+    return "Fitness & Sports";
+  }
+  if (/\b(maid|cook|driver|nanny|housekeep|clean|laundry|ironing)\b/.test(textBlob)) {
+    return "Home & Maintenance";
+  }
+  if (/\b(tuition|school|college|coaching|classes|academy|music)\b/.test(textBlob)) {
+    return "Education & Learning";
+  }
+  if (/\b(insurance|lic|policy|premium)\b/.test(textBlob)) {
+    return "Insurance & Protection";
+  }
+  if (/\b(parking|car wash|bike wash|cab|auto|commute)\b/.test(textBlob)) {
+    return "Transport & Fuel";
+  }
 
   const days = items
     .map((i) => {
@@ -237,5 +258,5 @@ export function detectRecurringReviewCandidates(
     });
   }
 
-  return candidates.sort((a, b) => b.totalAmount - a.totalAmount).slice(0, 5);
+  return candidates.sort((a, b) => b.totalAmount - a.totalAmount).slice(0, 8);
 }

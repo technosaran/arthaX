@@ -32,7 +32,7 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import RecurringRulesModal from "@/components/RecurringRulesModal";
 import ClassificationRulesModal from "@/components/ClassificationRulesModal";
-import { BUDGET_CATEGORY_COLORS, normalizeCategoryName } from "@/utils/budgetUtils";
+import { BUDGET_CATEGORY_COLORS, MASTER_EXPENSE_CATEGORIES, normalizeCategoryName } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -81,39 +81,7 @@ interface AccountItem {
   classification?: "asset" | "liability";
 }
 
-const EXPENSE_CATEGORIES = [
-  "Housing & Rent",
-  "Groceries & Essentials",
-  "Food & Dining",
-  "Utilities & Bills",
-  "Transport & Fuel",
-  "Vehicle & Servicing",
-  "Shopping & Lifestyle",
-  "Electronics & Gadgets",
-  "Health & Medical",
-  "Fitness & Sports",
-  "Entertainment & OTT",
-  "Travel & Vacations",
-  "Subscriptions & SaaS",
-  "Debt & Loan EMI",
-  "Insurance & Protection",
-  "Education & Learning",
-  "Personal Care & Grooming",
-  "Beauty & Skincare",
-  "Family & Child Care",
-  "Gifts & Celebrations",
-  "Investments & Wealth",
-  "Taxes & Professional Fees",
-  "Home & Maintenance",
-  "Pet Care & Vet",
-  "Emergency Reserve",
-  "Charity & Community",
-  "Books & Courses",
-  "Hobbies & Creative",
-  "Office & Coworking",
-  "Alcohol & Nightlife",
-  "Other & Contingency",
-];
+const EXPENSE_CATEGORIES: string[] = [...MASTER_EXPENSE_CATEGORIES];
 
 const CATEGORY_COLORS: Record<string, string> = {
   ...BUDGET_CATEGORY_COLORS,

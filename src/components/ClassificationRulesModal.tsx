@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/Select";
 import { Badge } from "@/components/ui/Badge";
 import { useToast } from "@/context/ToastContext";
 import { Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
+import { MASTER_EXPENSE_CATEGORIES } from "@/utils/categoryTaxonomy";
 
 interface ClassificationRule {
   id: string;
@@ -24,31 +25,9 @@ interface ClassificationRulesModalProps {
 }
 
 const CATEGORY_SUGGESTIONS = [
-  "Housing & Rent",
-  "Groceries & Essentials",
-  "Food & Dining",
-  "Utilities & Bills",
-  "Transport & Fuel",
-  "Vehicle & Servicing",
-  "Shopping & Lifestyle",
-  "Electronics & Gadgets",
-  "Health & Medical",
-  "Fitness & Sports",
-  "Entertainment & OTT",
-  "Travel & Vacations",
-  "Subscriptions & SaaS",
-  "Debt & Loan EMI",
-  "Insurance & Protection",
-  "Education & Learning",
-  "Personal Care & Grooming",
-  "Home & Maintenance",
-  "Family & Child Care",
-  "Gifts & Celebrations",
-  "Investments & Wealth",
-  "Taxes & Professional Fees",
+  ...MASTER_EXPENSE_CATEGORIES,
   "Salary",
   "Transfers",
-  "Other & Contingency",
 ];
 
 export default function ClassificationRulesModal({

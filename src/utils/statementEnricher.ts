@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { GEMINI_MODELS } from "@/utils/gemini";
-import { normalizeCategoryName } from "@/utils/budgetUtils";
+import { MASTER_EXPENSE_CATEGORY_SET, normalizeCategoryName } from "@/utils/categoryTaxonomy";
+import { inferExpenseCategory } from "@/utils/expenseParser";
 import { logger } from "@/utils/logger";
 
 export interface EnrichableTransaction {
@@ -20,33 +21,8 @@ export interface EnrichableTransaction {
   is_transfer?: boolean | null;
 }
 
-const ALLOWED_AI_CATEGORIES = new Set([
-  "Housing & Rent",
-  "Groceries & Essentials",
-  "Food & Dining",
-  "Utilities & Bills",
-  "Transport & Fuel",
-  "Vehicle & Servicing",
-  "Shopping & Lifestyle",
-  "Electronics & Gadgets",
-  "Health & Medical",
-  "Fitness & Sports",
-  "Entertainment & OTT",
-  "Travel & Vacations",
-  "Subscriptions & SaaS",
-  "Debt & Loan EMI",
-  "Insurance & Protection",
-  "Education & Learning",
-  "Personal Care & Grooming",
-  "Family & Child Care",
-  "Gifts & Celebrations",
-  "Investments & Wealth",
-  "Taxes & Professional Fees",
-  "Home & Maintenance",
-  "Pet Care & Vet",
-  "Charity & Community",
-  "Books & Courses",
-  "Other & Contingency",
+const ALLOWED_AI_CATEGORIES = new Set<string>([
+  ...MASTER_EXPENSE_CATEGORY_SET,
   "Person-to-Person",
 ]);
 
@@ -71,6 +47,109 @@ const EnrichResponseSchema = z.object({
   items: z.array(EnrichItemSchema).default([]),
 });
 
+const GATEWAY_PREFIX_RE =
+  /^(?:RAZORPAY|RZPX|RZP|PAYU|PYU|PAYTM|CASHFREE|CF|BHARATPE|PINELABS|INSTAMOJO|INM|JUSPAY|STRIPE|GPAY|PP)\s*[*:/-]\s*/i;
+
+const LOCAL_BUSINESS_PATTERNS: Array<{ pattern: RegExp; category: string }> = [
+  {
+    category: "Health & Medical",
+    pattern: /\b(PHARMACY|CHEMIST|MEDICALS?|MEDICINE|HOSPITAL|CLINIC|DIAGNOSTIC|PATHOLOGY|LABS?|DENTAL|OPTICALS?|DOCTOR|HEALTHCARE|LAB\s*TEST)\b/i,
+  },
+  {
+    category: "Groceries & Essentials",
+    pattern: /\b(KIRANA|SUPERMARKET|SUPER\s*MART|SUPER\s*STORE|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|DAIRY|MILK|VEGETABLE|VEGGIES|FRUITS|BAKERY\s*MART|CHICKEN|MUTTON|MEAT|FISH|RATION)\b/i,
+  },
+  {
+    category: "Food & Dining",
+    pattern: /\b(RESTAURANT|CAFE|COFFEE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|BIRYANI|PIZZA|HOTEL|DINING|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI|FOOD\s*COURT|ICE\s*CREAM)\b/i,
+  },
+  {
+    category: "Transport & Fuel",
+    pattern: /\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|CNG|EV\s*CHARGING|FASTAG|TOLL|PARKING)\b/i,
+  },
+  {
+    category: "Vehicle & Servicing",
+    pattern: /\b(GARAGE|AUTO\s*CARE|CAR\s*WASH|CAR\s*SERVICE|BIKE\s*SERVICE|TYRES?|MOTORS|AUTOMOBILES|SPARES)\b/i,
+  },
+  {
+    category: "Beauty & Skincare",
+    pattern: /\b(COSMETICS|SKINCARE|MAKEUP|BEAUTY\s*STORE|BEAUTY\s*PARLOUR|PERFUMES?|FRAGRANCE)\b/i,
+  },
+  {
+    category: "Personal Care & Grooming",
+    pattern: /\b(SALON|SALOON|BARBER|PARLOUR|PARLOR|SPA|GROOMING|HAIR\s*CUT)\b/i,
+  },
+  {
+    category: "Home & Maintenance",
+    pattern: /\b(HARDWARE|PLUMBER|PLUMBING|ELECTRICIAN|CARPENTER|PAINTS|CLEANING|LAUNDRY|DRY\s*CLEAN|FURNITURE|PEST\s*CONTROL)\b/i,
+  },
+  {
+    category: "Fitness & Sports",
+    pattern: /\b(GYM|FITNESS|YOGA|SPORTS\s*COMPLEX|BADMINTON|SWIMMING)\b/i,
+  },
+  {
+    category: "Pet Care & Vet",
+    pattern: /\b(VET|VETERINARY|PET\s*CARE|PET\s*SHOP|PET\s*FOOD)\b/i,
+  },
+  {
+    category: "Alcohol & Nightlife",
+    pattern: /\b(WINES?|LIQUOR|BREWERY|MICROBREWERY|SPIRITS|NIGHTCLUB)\b/i,
+  },
+  {
+    category: "Office & Coworking",
+    pattern: /\b(COWORKING|CO-WORKING|WORKSPACE)\b/i,
+  },
+  {
+    category: "Charity & Community",
+    pattern: /\b(DONATION|CHARITY|NGO|TEMPLE|GURUDWARA|CHURCH|RELIEF\s*FUND)\b/i,
+  },
+  {
+    category: "Books & Courses",
+    pattern: /\b(BOOK\s*STORE|BOOK\s*DEPOT|BOOKS|STATIONERY|XEROX|PRINT\s*SHOP)\b/i,
+  },
+  {
+    category: "Electronics & Gadgets",
+    pattern: /\b(ELECTRONICS|MOBILE\s*SHOP|COMPUTER|LAPTOP|ACCESSORIES)\b/i,
+  },
+  {
+    category: "Shopping & Lifestyle",
+    pattern: /\b(GARMENTS|TEXTILES|APPAREL|FOOTWEAR|TAILORS|EMPORIUM|JEWELLERS|JEWELERS|COURIER|COLLECTION)\b/i,
+  },
+];
+
+// Bounded process-level cache for Gemini enrichment results to avoid repeat API calls for identical merchants
+const ENRICHMENT_CACHE = new Map<
+  string,
+  { category: string; merchant_name?: string | null; confidence: number; expiresAt: number }
+>();
+const ENRICHMENT_CACHE_MAX = 1000;
+const ENRICHMENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export function clearEnrichmentCache(): void {
+  ENRICHMENT_CACHE.clear();
+}
+
+function getCachedEnrichment(sig: string) {
+  const entry = ENRICHMENT_CACHE.get(sig);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    ENRICHMENT_CACHE.delete(sig);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedEnrichment(
+  sig: string,
+  val: { category: string; merchant_name?: string | null; confidence: number }
+) {
+  if (ENRICHMENT_CACHE.size >= ENRICHMENT_CACHE_MAX) {
+    const firstKey = ENRICHMENT_CACHE.keys().next().value;
+    if (firstKey) ENRICHMENT_CACHE.delete(firstKey);
+  }
+  ENRICHMENT_CACHE.set(sig, { ...val, expiresAt: Date.now() + ENRICHMENT_CACHE_TTL_MS });
+}
+
 export function isAmbiguousTransaction(tx: EnrichableTransaction): boolean {
   if (String(tx.direction || "").toUpperCase() !== "DEBIT") return false;
   if (tx.is_transfer) return false;
@@ -80,6 +159,66 @@ export function isAmbiguousTransaction(tx: EnrichableTransaction): boolean {
   const cat = String(tx.category || "").trim().toLowerCase();
   const conf = Number(tx.classification_confidence ?? 0.5);
   return AMBIGUOUS_CATEGORIES.has(cat) || conf < 0.72;
+}
+
+const TITLE_ACRONYMS = new Set([
+  "SBI", "HDFC", "ICICI", "AXIS", "KFC", "PVR", "LIC", "ATM", "DTH", "EMI",
+  "ACT", "LPG", "SMS", "GST", "BSNL", "BPCL", "HPCL", "IOCL", "NGO", "AC",
+  "RO", "EV", "OTT", "AI", "IT", "HP", "LG", "HP", "MTR", "CCD",
+]);
+
+function formatCleanBusinessTitle(raw: string): string | undefined {
+  const stripped = raw.replace(GATEWAY_PREFIX_RE, "").replace(/\b\d{6,}\b/g, "").trim();
+  if (!stripped || stripped.length < 2) return undefined;
+  if (/^(?:razorpay|payu|cashfree|paytm|phonepe|gpay|bharatpe|billdesk)$/i.test(stripped)) {
+    return undefined;
+  }
+  return stripped
+    .replace(/\s+/g, " ")
+    .split(" ")
+    .map((w) => {
+      const up = w.toUpperCase();
+      if (TITLE_ACRONYMS.has(up)) return up;
+      return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+    })
+    .join(" ");
+}
+
+/**
+ * Tier 0 deterministic Indian local-business & gateway-stripped enrichment (0ms, zero external calls).
+ * Never guesses on plain personal names or P2P VPAs.
+ */
+function resolveDeterministicLocalEnrichment(
+  tx: EnrichableTransaction
+): { category: string; merchant_name?: string; confidence: number } | null {
+  const narr = String(tx.normalized_narration || tx.original_narration || "").trim();
+  const cp = String(tx.counterparty_name || tx.merchant_name || "").trim();
+  const vpa = String(tx.counterparty_identifier || "").trim();
+  const combined = `${cp} ${narr}`.trim();
+  if (!combined) return null;
+
+  // Never override plain P2P people unless explicit business keyword exists
+  const cleanCp = cp.replace(GATEWAY_PREFIX_RE, "").trim();
+  const inferred = inferExpenseCategory(`${cleanCp} ${narr.replace(GATEWAY_PREFIX_RE, " ")}`);
+  if (inferred !== "Other & Contingency") {
+    return {
+      category: inferred,
+      merchant_name: formatCleanBusinessTitle(cp || narr),
+      confidence: 0.87,
+    };
+  }
+
+  for (const rule of LOCAL_BUSINESS_PATTERNS) {
+    if (rule.pattern.test(combined) || (vpa && rule.pattern.test(vpa.replace(/[._@-]/g, " ")))) {
+      return {
+        category: rule.category,
+        merchant_name: formatCleanBusinessTitle(cp || narr),
+        confidence: 0.86,
+      };
+    }
+  }
+
+  return null;
 }
 
 function buildDedupSignature(tx: EnrichableTransaction): string {
@@ -143,7 +282,7 @@ ${JSON.stringify(batch)}`;
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: {
               temperature: 0.1,
-              maxOutputTokens: 1200,
+              maxOutputTokens: 1400,
               responseMimeType: "application/json",
             },
           }),
@@ -172,30 +311,79 @@ ${JSON.stringify(batch)}`;
   return [];
 }
 
+function applyEnrichmentToIndices<T extends EnrichableTransaction>(
+  cloned: T[],
+  indices: number[],
+  category: string,
+  merchantName: string | null | undefined,
+  confidence: number,
+  reason: string
+) {
+  const cleanMerchant = merchantName?.trim();
+  for (const txIdx of indices) {
+    const target = cloned[txIdx];
+    target.category = category;
+    target.merchant_category = category;
+    if (cleanMerchant && cleanMerchant.length >= 2) {
+      target.merchant_name = cleanMerchant;
+    }
+    if (String(target.counterparty_type || "").toUpperCase() === "UNKNOWN" || !target.counterparty_type) {
+      target.counterparty_type = "MERCHANT";
+    }
+    target.classification_confidence = confidence;
+    target.classification_reason = reason;
+  }
+}
+
 /**
- * Enriches ambiguous imported bank/Gmail debit transactions using Gemini AI
- * while preserving deterministic matches, user rules, and family attributions.
- * Fails open gracefully if GEMINI_API_KEY is missing or the API is unavailable.
+ * Enriches ambiguous imported bank/Gmail debit transactions using:
+ *  1) Deterministic Indian local-business & gateway-prefix resolver (instant, offline-capable)
+ *  2) Cached / concurrent Gemini AI batching (bounded concurrency)
+ * Preserves deterministic matches, user rules, plain P2P people, and family attributions.
  */
 export async function enrichAmbiguousTransactions<T extends EnrichableTransaction>(
   transactions: T[],
-  options?: { apiKey?: string; maxBatches?: number }
+  options?: { apiKey?: string; maxBatches?: number; concurrency?: number }
 ): Promise<T[]> {
   if (!Array.isArray(transactions) || transactions.length === 0) {
     return transactions;
   }
 
-  const apiKey = (options?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
-  if (!apiKey) {
-    return transactions;
-  }
-
-  // Group ambiguous transaction indices by normalized narration/VPA signature
+  const cloned = transactions.map((t) => ({ ...t }));
   const signatureGroups = new Map<string, number[]>();
-  for (let i = 0; i < transactions.length; i++) {
-    const tx = transactions[i];
+
+  for (let i = 0; i < cloned.length; i++) {
+    const tx = cloned[i];
     if (!isAmbiguousTransaction(tx)) continue;
+
+    // Tier 0: Instant deterministic Indian local-business / gateway-stripped match
+    const det = resolveDeterministicLocalEnrichment(tx);
+    if (det) {
+      applyEnrichmentToIndices(
+        cloned,
+        [i],
+        det.category,
+        det.merchant_name,
+        det.confidence,
+        "DETERMINISTIC_LOCAL_ENRICHMENT"
+      );
+      continue;
+    }
+
     const sig = buildDedupSignature(tx);
+    const cached = getCachedEnrichment(sig);
+    if (cached) {
+      applyEnrichmentToIndices(
+        cloned,
+        [i],
+        cached.category,
+        cached.merchant_name,
+        cached.confidence,
+        "AI_ENRICHMENT:GEMINI"
+      );
+      continue;
+    }
+
     const existing = signatureGroups.get(sig);
     if (existing) {
       existing.push(i);
@@ -205,73 +393,87 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
   }
 
   if (signatureGroups.size === 0) {
-    return transactions;
+    return cloned;
+  }
+
+  const apiKey = (options?.apiKey ?? process.env.GEMINI_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return cloned;
   }
 
   const batchSize = 25;
-  const maxBatches = options?.maxBatches ?? 2;
+  const maxBatches = options?.maxBatches ?? 4;
+  const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
   const signatures = Array.from(signatureGroups.entries()).slice(0, batchSize * maxBatches);
-  const cloned = transactions.map((t) => ({ ...t }));
 
+  const slices: Array<Array<[string, number[]]>> = [];
   for (let offset = 0; offset < signatures.length; offset += batchSize) {
-    const slice = signatures.slice(offset, offset + batchSize);
-    const promptBatch = slice.map(([, indices], localIdx) => {
-      const rep = cloned[indices[0]];
-      return {
-        id: localIdx,
-        narration: String(rep.normalized_narration || rep.original_narration || "").slice(0, 140),
-        counterparty: String(rep.counterparty_name || "").slice(0, 60),
-        vpa: String(rep.counterparty_identifier || "").slice(0, 60),
-        amount: Number(rep.amount) || 0,
-        currentCategory: String(rep.category || "Other Expense"),
-      };
-    });
+    slices.push(signatures.slice(offset, offset + batchSize));
+  }
 
-    try {
-      const results = await classifyBatchWithGemini(promptBatch, apiKey);
-      for (const item of results) {
-        if (item.id < 0 || item.id >= slice.length) continue;
-        const conf = Number(item.confidence ?? 0);
-        if (!Number.isFinite(conf) || conf < 0.76) continue;
+  for (let i = 0; i < slices.length; i += concurrency) {
+    const wave = slices.slice(i, i + concurrency);
+    await Promise.allSettled(
+      wave.map(async (slice) => {
+        const promptBatch = slice.map(([, indices], localIdx) => {
+          const rep = cloned[indices[0]];
+          return {
+            id: localIdx,
+            narration: String(rep.normalized_narration || rep.original_narration || "").slice(0, 140),
+            counterparty: String(rep.counterparty_name || "").slice(0, 60),
+            vpa: String(rep.counterparty_identifier || "").slice(0, 60),
+            amount: Number(rep.amount) || 0,
+            currentCategory: String(rep.category || "Other Expense"),
+          };
+        });
 
-        const rawCat = item.category.trim();
-        if (rawCat.toLowerCase() === "person-to-person") continue;
+        try {
+          const results = await classifyBatchWithGemini(promptBatch, apiKey);
+          for (const item of results) {
+            if (item.id < 0 || item.id >= slice.length) continue;
+            const conf = Number(item.confidence ?? 0);
+            if (!Number.isFinite(conf) || conf < 0.76) continue;
 
-        const normalizedCat = ALLOWED_AI_CATEGORIES.has(rawCat)
-          ? rawCat
-          : normalizeCategoryName(rawCat);
+            const rawCat = item.category.trim();
+            if (rawCat.toLowerCase() === "person-to-person") continue;
 
-        if (
-          !ALLOWED_AI_CATEGORIES.has(normalizedCat) ||
-          normalizedCat === "Other & Contingency" ||
-          normalizedCat === "Person-to-Person"
-        ) {
-          continue;
-        }
+            const normalizedCat = ALLOWED_AI_CATEGORIES.has(rawCat)
+              ? rawCat
+              : normalizeCategoryName(rawCat);
 
-        const [, targetIndices] = slice[item.id];
-        const cleanMerchant = item.merchant_name?.trim();
-        const cappedConf = Number(Math.min(0.9, Math.max(0.76, conf)).toFixed(4));
+            if (
+              !ALLOWED_AI_CATEGORIES.has(normalizedCat) ||
+              normalizedCat === "Other & Contingency" ||
+              normalizedCat === "Person-to-Person"
+            ) {
+              continue;
+            }
 
-        for (const txIdx of targetIndices) {
-          const target = cloned[txIdx];
-          target.category = normalizedCat;
-          target.merchant_category = normalizedCat;
-          if (cleanMerchant && cleanMerchant.length >= 2) {
-            target.merchant_name = cleanMerchant;
+            const [sig, targetIndices] = slice[item.id];
+            const cleanMerchant = item.merchant_name?.trim();
+            const cappedConf = Number(Math.min(0.9, Math.max(0.76, conf)).toFixed(4));
+
+            setCachedEnrichment(sig, {
+              category: normalizedCat,
+              merchant_name: cleanMerchant,
+              confidence: cappedConf,
+            });
+            applyEnrichmentToIndices(
+              cloned,
+              targetIndices,
+              normalizedCat,
+              cleanMerchant,
+              cappedConf,
+              "AI_ENRICHMENT:GEMINI"
+            );
           }
-          if (String(target.counterparty_type || "").toUpperCase() === "UNKNOWN" || !target.counterparty_type) {
-            target.counterparty_type = "MERCHANT";
-          }
-          target.classification_confidence = cappedConf;
-          target.classification_reason = "AI_ENRICHMENT:GEMINI";
+        } catch (err) {
+          logger.warn("Non-blocking AI transaction enrichment skipped", "StatementEnricher", {
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
-      }
-    } catch (err) {
-      logger.warn("Non-blocking AI transaction enrichment skipped", "StatementEnricher", {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+      })
+    );
   }
 
   return cloned;

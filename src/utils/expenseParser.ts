@@ -30,6 +30,25 @@ export function escapeRegExp(str: string): string {
 /** Supports both Western (100,000.00) and Indian (1,25,000.50) grouping plus plain numbers. */
 export const INDIAN_NUMBER_PATTERN = "(?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]+)(?:\\.[0-9]{1,2})?";
 
+const MULTIPLIER_RE = new RegExp(
+  `(?:₹|rs\\.?|inr)?\\s*(${INDIAN_NUMBER_PATTERN})\\s*(k|thousand|lac|lacs|lakh|lakhs|cr|crore|crores|l)(?=\\b|\\s|$)`,
+  "i"
+);
+const EXPLICIT_PREFIX_RE = new RegExp(`(?:₹|rs\\.?|inr)\\s*(${INDIAN_NUMBER_PATTERN})`, "i");
+const EXPLICIT_SUFFIX_RE = new RegExp(`(${INDIAN_NUMBER_PATTERN})\\s*(?:₹|rs\\.?|inr|rupees|/-)`, "i");
+const AMT_STRIP_RE = new RegExp(
+  `(?:₹|rs\\.?|inr)?\\s*${INDIAN_NUMBER_PATTERN}\\s*(?:₹|rs\\.?|inr|rupees|/-|k|thousand|lac|lacs|lakh|lakhs|cr|crore|crores|l)?\\b`,
+  "gi"
+);
+const SMS_VERB_AMT_RE = new RegExp(
+  `(?:debited(?:\\s+(?:by|with|for|of))?|spent|paid|sent|withdrawn|charged|purchase\\s+of|txn\\s+of)\\s*(?:rs\\.?|inr|₹)?\\s*(${INDIAN_NUMBER_PATTERN})`,
+  "i"
+);
+const SMS_PREFIX_VERB_AMT_RE = new RegExp(
+  `(?:rs\\.?|inr|₹)\\s*(${INDIAN_NUMBER_PATTERN})\\s+(?:has\\s+been\\s+|was\\s+)?(?:debited|spent|paid|sent|withdrawn|charged)`,
+  "i"
+);
+
 export function parseFormattedNumber(raw?: string | null): number {
   if (!raw) return 0;
   const normalized = raw.replace(/,/g, "").trim();
@@ -57,36 +76,30 @@ export function extractAmountFromText(text: string): { amount: number; matchedTo
   if (!clean) return { amount: 0 };
 
   // 1. Shorthand multipliers: 2.5k, 1.5 lakh, 2L, 1.2 cr
-  const multiplierRe = new RegExp(
-    `(?:₹|rs\\.?|inr)?\\s*(${INDIAN_NUMBER_PATTERN})\\s*(k|thousand|lac|lacs|lakh|lakhs|cr|crore|crores|l)(?=\\b|\\s|$)`,
-    "i"
-  );
-  const multMatch = clean.match(multiplierRe);
+  const multMatch = clean.match(MULTIPLIER_RE);
   if (multMatch) {
     const val = applyIndianMultiplier(parseFormattedNumber(multMatch[1]), multMatch[2]);
     if (val > 0) return { amount: val, matchedToken: multMatch[0] };
   }
 
   // 2. Explicit currency prefix or suffix: ₹1,25,000, Rs. 420.00, INR 1,250.00, 500/-, 500 rs
-  const explicitPrefixRe = new RegExp(`(?:₹|rs\\.?|inr)\\s*(${INDIAN_NUMBER_PATTERN})`, "i");
-  const prefMatch = clean.match(explicitPrefixRe);
+  const prefMatch = clean.match(EXPLICIT_PREFIX_RE);
   if (prefMatch) {
     const val = parseFormattedNumber(prefMatch[1]);
     if (val > 0) return { amount: val, matchedToken: prefMatch[0] };
   }
 
-  const explicitSuffixRe = new RegExp(`(${INDIAN_NUMBER_PATTERN})\\s*(?:₹|rs\\.?|inr|rupees|/-)`, "i");
-  const sufMatch = clean.match(explicitSuffixRe);
+  const sufMatch = clean.match(EXPLICIT_SUFFIX_RE);
   if (sufMatch) {
     const val = parseFormattedNumber(sufMatch[1]);
     if (val > 0) return { amount: val, matchedToken: sufMatch[0] };
   }
 
-  // 3. Standalone numeric token (ignore 4-digit years like 2026 if another number exists, and ignore card endings after XX/**)
+  // 3. Standalone numeric token (ignore card endings after XX/**, dates, and reference numbers)
   const sanitizedForNumeric = clean
     .replace(/\b(?:ending|xx+|x{1,4}|\*{2,}|a\/c\s*no\.?|acct?|card)\s*[xX*]?\d{4,}\b/gi, " ")
-    .replace(/\b\d{1,2}[/-](?:\d{1,2}|[a-zA-Z]{3})[/-]\d{2,4}\b/g, " ")
-    .replace(/\b(?:ref(?:\s*no)?|utr|rrn)[:\s#-]*[A-Za-z0-9]{6,}\b/gi, " ");
+    .replace(/\b\d{1,2}[-/.\s]?(?:[a-zA-Z]{3,9}|\d{1,2})[-/.\s]?\d{2,4}\b/g, " ")
+    .replace(/\b(?:ref(?:\s*no)?|refno|utr|rrn)[:\s#-]*[A-Za-z0-9]{6,}\b/gi, " ");
 
   const allNumbersRe = new RegExp(`\\b(${INDIAN_NUMBER_PATTERN})\\b`, "g");
   let candidate: { amount: number; matchedToken?: string } = { amount: 0 };
@@ -104,11 +117,16 @@ export function extractAmountFromText(text: string): { amount: number; matchedTo
 const KNOWN_VPA_MERCHANTS: Record<string, string> = {
   swiggy: "Swiggy",
   zomato: "Zomato",
+  eatsure: "EatSure",
+  eatclub: "EatClub",
   blinkit: "Blinkit",
   grofers: "Blinkit",
   zepto: "Zepto",
+  instamart: "Swiggy Instamart",
   bigbasket: "BigBasket",
   bbdaily: "BigBasket",
+  countrydelight: "Country Delight",
+  licious: "Licious",
   amazon: "Amazon",
   amazonpay: "Amazon",
   flipkart: "Flipkart",
@@ -120,6 +138,7 @@ const KNOWN_VPA_MERCHANTS: Record<string, string> = {
   olacabs: "Ola",
   rapido: "Rapido",
   blusmart: "BluSmart",
+  nammayatri: "Namma Yatri",
   irctc: "IRCTC",
   indigo: "IndiGo",
   redbus: "RedBus",
@@ -139,6 +158,11 @@ const KNOWN_VPA_MERCHANTS: Record<string, string> = {
   pharmeasy: "PharmEasy",
   "1mg": "Tata 1mg",
   nobroker: "NoBroker",
+  urbancompany: "Urban Company",
+  urbanclap: "Urban Company",
+  croma: "Croma",
+  decathlon: "Decathlon",
+  lenskart: "Lenskart",
 };
 
 const STOP_WORDS = new Set([
@@ -147,8 +171,8 @@ const STOP_WORDS = new Set([
   "account", "a/c", "ac", "acct", "bank", "card", "credit", "debit", "upi", "ending", "dear",
   "customer", "user", "alert", "sms", "txn", "transaction", "bal", "avl", "available",
   "balance", "transferred", "sent", "withdrawn", "purchase", "purchased", "bought", "buy",
-  "order", "ordered", "payment", "info", "vpa", "ref", "utr", "rrn", "not", "you", "call",
-  "report", "block", "click", "here",
+  "order", "ordered", "payment", "info", "vpa", "ref", "refno", "utr", "rrn", "not", "you",
+  "call", "report", "block", "click", "here", "trf", "date", "if",
 ]);
 
 const ACCOUNT_STOP_WORDS = new Set([
@@ -162,98 +186,170 @@ const KNOWN_BANK_NAMES = [
   "citibank", "citi", "hsbc", "sc", "standard chartered", "gpay", "phonepe", "paytm", "cash",
 ];
 
-// Ordered by specificity — avoid ambiguous short overlaps like bare "auto" or "mobile"
-const CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
+// Ordered by specificity — covers all 31 MASTER_EXPENSE_CATEGORIES cleanly
+const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
+  {
+    category: "Investments & Wealth",
+    keywords: [
+      "zerodha", "groww", "upstox", "angel one", "kite", "coin", "kuvera",
+      "indmoney", "dhan", "fyers", "smallcase", "sip", "mutual fund", "nps", "ppf",
+      "epfo", "sgb", "gold", "safegold", "mmtc-pamp", "wint wealth", "indiabonds",
+    ],
+  },
+  {
+    category: "Insurance & Protection",
+    keywords: [
+      "insurance", "insurance premium", "policybazaar", "lic", "hdfc life", "sbi life",
+      "icici prudential", "icici lombard", "hdfc ergo", "star health", "niva bupa",
+      "acko", "digit insurance", "tata aia", "max life", "term plan",
+    ],
+  },
+  {
+    category: "Debt & Loan EMI",
+    keywords: [
+      "emi", "loan repayment", "home loan", "car loan", "auto loan", "personal loan",
+      "bajaj finserv", "bajaj finance", "hdb financial", "lic housing", "credit card bill", "cc bill",
+    ],
+  },
+  {
+    category: "Taxes & Professional Fees",
+    keywords: [
+      "income tax", "advance tax", "challan 280", "cbdt", "tin nsdl", "gst", "tds",
+      "ca fee", "chartered accountant", "legal fee", "notary", "stamp duty",
+      "bank charges", "sms charges", "annual fee", "late fee", "forex markup",
+    ],
+  },
+  {
+    category: "Pet Care & Vet",
+    keywords: [
+      "supertails", "heads up for tails", "huft", "pet care", "pet shop",
+      "pet food", "vet", "veterinary", "dog food", "cat food",
+    ],
+  },
   {
     category: "Food & Dining",
     keywords: [
-      "swiggy", "zomato", "dinner", "lunch", "breakfast", "brunch", "supper",
-      "coffee", "tea", "chai", "cafe", "starbucks", "chaayos", "chai point",
-      "third wave", "blue tokai", "restaurant", "dhaba", "hotel", "food",
+      "swiggy", "zomato", "eatsure", "eatclub", "box8", "magicpin", "eazydiner",
+      "dinner", "lunch", "breakfast", "brunch", "supper", "coffee", "tea", "chai",
+      "cafe", "starbucks", "chaayos", "chai point", "third wave", "blue tokai",
+      "cafe coffee day", "theobroma", "restaurant", "dhaba", "hotel", "food",
       "pizza", "burger", "mcdonalds", "mcdonald", "kfc", "dominos", "subway",
-      "biryani", "dosa", "idli", "tiffin", "canteen", "bakery", "snacks",
-      "drinks", "pub", "bar", "dining", "eats", "haldiram", "bikanervala",
+      "taco bell", "biryani", "dosa", "idli", "tiffin", "canteen", "bakery", "snacks",
+      "drinks", "dining", "eats", "haldiram", "bikanervala", "barbeque nation",
+    ],
+  },
+  {
+    category: "Alcohol & Nightlife",
+    keywords: [
+      "liquor", "wine shop", "wines", "whisky", "beer", "brewery", "microbrewery",
+      "living liquidz", "tonique", "nightclub", "pub", "bar", "cocktail",
     ],
   },
   {
     category: "Groceries & Essentials",
     keywords: [
-      "blinkit", "zepto", "instamart", "bigbasket", "bbdaily", "dmart", "d-mart",
-      "jiomart", "nature basket", "spencers", "reliance smart", "more supermarket",
-      "grocery", "groceries", "supermarket", "vegetables", "veggies", "fruits",
-      "milk", "dairy", "bread", "provisions", "kirana", "ration", "eggs",
+      "blinkit", "zepto", "instamart", "bigbasket", "bbdaily", "milkbasket",
+      "country delight", "licious", "freshtohome", "dmart", "d-mart", "jiomart",
+      "flipkart minutes", "nature basket", "spencers", "reliance smart", "reliance fresh",
+      "more supermarket", "ratnadeep", "vijetha", "spar hypermarket", "mother dairy",
+      "amul", "nandini", "grocery", "groceries", "supermarket", "vegetables", "veggies",
+      "fruits", "milk", "dairy", "bread", "provisions", "kirana", "ration", "eggs",
       "meat", "chicken", "fish", "mutton", "water can", "bisleri",
+    ],
+  },
+  {
+    category: "Vehicle & Servicing",
+    keywords: [
+      "car service", "bike service", "garage", "car wash", "auto care", "tyre",
+      "tyres", "puncture", "wheel alignment", "service center", "servicing",
     ],
   },
   {
     category: "Transport & Fuel",
     keywords: [
-      "uber", "ola", "rapido", "blusmart", "namma yatri", "meru", "taxi", "cab",
-      "auto rickshaw", "autorickshaw", "rickshaw", "metro", "bmrc", "dmrc", "bus",
-      "train", "irctc", "petrol", "diesel", "cng", "ev charging", "shell",
-      "hpcl", "bpcl", "iocl", "indianoil", "indian oil", "bharat petroleum",
-      "nayara", "fuel", "gas station", "parking", "toll", "fastag",
+      "uber", "ola", "rapido", "blusmart", "namma yatri", "porter", "meru", "taxi", "cab",
+      "auto rickshaw", "autorickshaw", "rickshaw", "metro", "bmrc", "dmrc", "bmtc",
+      "maha metro", "bus", "train", "irctc", "petrol", "diesel", "cng", "ev charging",
+      "shell", "hpcl", "bpcl", "iocl", "indianoil", "indian oil", "bharat petroleum",
+      "nayara", "jio-bp", "fuel", "gas station", "parking", "toll", "fastag",
     ],
   },
   {
     category: "Travel & Vacations",
     keywords: [
       "indigo", "air india", "vistara", "akasa", "spicejet", "makemytrip",
-      "goibibo", "cleartrip", "yatra", "ixigo", "redbus", "abhibus", "airbnb",
-      "oyo", "booking.com", "agoda", "flight", "airline", "airport", "lounge",
-      "resort", "vacation", "trip", "holiday", "visa fee", "passport",
+      "goibibo", "cleartrip", "easemytrip", "yatra", "ixigo", "redbus", "abhibus",
+      "airbnb", "oyo", "treebo", "fabhotels", "marriott", "taj hotels", "booking.com",
+      "agoda", "flight", "airline", "airport", "lounge", "resort", "vacation",
+      "trip", "holiday", "visa fee", "passport",
     ],
   },
   {
     category: "Utilities & Bills",
     keywords: [
-      "electricity", "electric", "power bill", "bescom", "tneb", "msedcl",
-      "mahavitaran", "tata power", "adani electricity", "bses", "water bill",
-      "bwssb", "lpg", "cylinder", "indane", "hp gas", "bharat gas", "piped gas",
-      "igl", "mgl", "adani gas", "wifi", "broadband", "jiofiber", "airtel xstream",
-      "act fibernet", "hathway", "bsnl", "airtel", "jio", "vodafone", "vi postpaid",
-      "mobile recharge", "postpaid", "prepaid", "recharge", "dth", "tata play",
-      "dish tv", "maintenance", "mygate", "apnacomplex", "society bill",
+      "electricity", "electric", "power bill", "bescom", "tneb", "tangedco", "msedcl",
+      "mahavitaran", "tata power", "adani electricity", "torrent power", "bses", "cesc",
+      "water bill", "bwssb", "lpg", "cylinder", "indane", "hp gas", "bharat gas",
+      "piped gas", "igl", "mgl", "adani gas", "mahanagar gas", "wifi", "broadband",
+      "jiofiber", "airtel xstream", "act fibernet", "hathway", "excitel", "bsnl",
+      "airtel", "jio", "vodafone", "vi postpaid", "mobile recharge", "postpaid",
+      "prepaid", "recharge", "dth", "tata play", "dish tv",
     ],
   },
   {
     category: "Housing & Rent",
     keywords: [
-      "rent", "house rent", "pg rent", "flat rent", "nobroker", "housing",
-      "security deposit", "brokerage", "plumber", "electrician", "carpenter",
-      "urban company", "urbanclap",
+      "rent", "house rent", "pg rent", "flat rent", "room rent", "nobroker",
+      "mygate", "apnacomplex", "society bill", "society maintenance", "housing",
+      "security deposit", "brokerage", "landlord",
+    ],
+  },
+  {
+    category: "Home & Maintenance",
+    keywords: [
+      "plumber", "electrician", "carpenter", "urban company", "urbanclap",
+      "hardware", "paints", "cleaning", "maid", "housekeeping", "laundry",
+      "dry clean", "pest control", "ac service", "ro service", "ikea",
+      "pepperfry", "urban ladder", "wakefit", "maintenance",
     ],
   },
   {
     category: "Health & Medical",
     keywords: [
-      "pharmacy", "medical", "medicine", "meds", "apollo", "medplus", "1mg",
-      "tata 1mg", "pharmeasy", "netmeds", "truemeds", "doctor", "clinic",
-      "hospital", "fortis", "max hospital", "manipal", "medanta", "narayana",
-      "health", "dental", "dentist", "lab test", "thyrocare", "lal path",
-      "diagnost", "checkup", "lenskart", "opticals",
+      "pharmacy", "chemist", "medical", "medicine", "meds", "apollo", "medplus",
+      "1mg", "tata 1mg", "pharmeasy", "netmeds", "truemeds", "doctor", "clinic",
+      "hospital", "fortis", "max hospital", "max healthcare", "manipal", "medanta",
+      "narayana", "health", "dental", "dentist", "lab test", "thyrocare",
+      "lal path", "metropolis", "healthians", "diagnost", "pathology", "checkup",
+      "lenskart", "opticals", "practo",
     ],
   },
   {
     category: "Fitness & Sports",
-    keywords: ["gym", "cult.fit", "cultfit", "curefit", "fitness", "workout", "yoga", "decathlon"],
+    keywords: [
+      "gym", "cult.fit", "cultfit", "curefit", "anytime fitness", "gold's gym",
+      "fitpass", "healthifyme", "fitness", "workout", "yoga", "decathlon",
+      "badminton", "swimming",
+    ],
   },
   {
     category: "Subscriptions & SaaS",
     keywords: [
       "spotify", "apple music", "youtube", "yt premium", "icloud",
-      "google one", "google play", "apple.com", "app store", "chatgpt", "openai",
-      "claude", "anthropic", "cursor", "github", "vercel", "aws", "canva",
-      "notion", "adobe", "microsoft 365", "subscription",
+      "google one", "google workspace", "google play", "apple.com", "app store",
+      "chatgpt", "openai", "claude", "anthropic", "perplexity", "midjourney",
+      "cursor", "github", "vercel", "supabase", "cloudflare", "digitalocean",
+      "aws", "canva", "notion", "figma", "adobe", "zoom", "slack", "dropbox",
+      "godaddy", "namecheap", "microsoft 365", "subscription",
     ],
   },
   {
     category: "Entertainment & OTT",
     keywords: [
-      "netflix", "prime video", "amazon prime", "hotstar", "jiohotstar", "sonyliv",
-      "zee5", "bookmyshow", "pvr", "inox", "cinepolis", "movie", "cinema", "concert",
-      "event", "game", "gaming", "steam", "playstation", "xbox", "bowling",
-      "club", "amusement",
+      "netflix", "prime video", "amazon prime", "hotstar", "jiohotstar", "jiocinema",
+      "sonyliv", "zee5", "bookmyshow", "pvr", "inox", "cinepolis", "movie",
+      "cinema", "concert", "event", "game", "gaming", "steam", "playstation",
+      "xbox", "nintendo", "bowling", "club", "amusement",
     ],
   },
   {
@@ -266,49 +362,107 @@ const CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
     ],
   },
   {
-    category: "Shopping & Lifestyle",
+    category: "Beauty & Skincare",
     keywords: [
-      "amazon", "flipkart", "myntra", "ajio", "meesho", "nykaa", "tata cliq",
-      "zudio", "westside", "trends", "lifestyle", "shoppers stop", "pantaloons",
-      "max fashion", "uniqlo", "h&m", "zara", "decathlon", "nike", "adidas",
-      "puma", "ikea", "pepperfry", "tanishq", "kalyan", "malabar", "shopping",
-      "shop", "clothes", "shirt", "shoes", "bag", "apparel", "salon", "spa",
-      "haircut", "barber", "gift", "present",
+      "nykaa", "sephora", "mamaearth", "minimalist", "sugar cosmetics", "purplle",
+      "tirabeauty", "plum goodness", "mcaffeine", "forest essentials", "skincare",
+      "cosmetics", "makeup", "lipstick", "serum", "sunscreen", "perfume", "fragrance",
+    ],
+  },
+  {
+    category: "Personal Care & Grooming",
+    keywords: [
+      "salon", "saloon", "spa", "haircut", "barber", "parlour", "parlor",
+      "grooming", "facial", "manicure", "pedicure", "looks salon", "toni & guy", "enrich",
+    ],
+  },
+  {
+    category: "Family & Child Care",
+    keywords: [
+      "firstcry", "hamleys", "diapers", "baby food", "daycare", "creche", "pediatric",
+    ],
+  },
+  {
+    category: "Gifts & Celebrations",
+    keywords: [
+      "ferns n petals", "fnp", "igp", "archies", "gift", "present",
+      "birthday", "anniversary", "flowers", "bouquet",
+    ],
+  },
+  {
+    category: "Charity & Community",
+    keywords: [
+      "donation", "charity", "ngo", "ketto", "milaap", "temple", "gurudwara",
+      "church", "relief fund",
+    ],
+  },
+  {
+    category: "Office & Coworking",
+    keywords: [
+      "wework", "awfis", "cowrks", "innov8", "coworking", "co-working", "workspace",
+    ],
+  },
+  {
+    category: "Books & Courses",
+    keywords: [
+      "udemy", "coursera", "edx", "audible", "kindle", "books", "bookstore",
+      "crossword", "stationery", "leetcode", "brilliant", "duolingo",
     ],
   },
   {
     category: "Education & Learning",
     keywords: [
-      "course", "tuition", "fees", "school", "college", "university", "udemy",
-      "coursera", "edx", "upgrad", "scaler", "books", "stationery", "exam fee",
+      "course", "tuition", "fees", "school", "college", "university",
+      "upgrad", "scaler", "unacademy", "physics wallah", "exam fee", "coaching",
     ],
   },
   {
-    category: "Investments & Wealth",
+    category: "Hobbies & Creative",
     keywords: [
-      "zerodha", "groww", "upstox", "angel one", "kite", "coin", "kuvera",
-      "indmoney", "sip", "mutual fund", "nps", "ppf", "gold", "safegold",
-      "mmtc-pamp", "lic", "insurance premium", "acko", "hdfc life", "sbi life",
+      "hobby", "art supplies", "guitar", "piano", "music class", "dance class",
+      "pottery", "photography",
+    ],
+  },
+  {
+    category: "Shopping & Lifestyle",
+    keywords: [
+      "amazon", "flipkart", "myntra", "ajio", "meesho", "tata cliq",
+      "zudio", "westside", "trends", "lifestyle", "shoppers stop", "pantaloons",
+      "max fashion", "uniqlo", "h&m", "zara", "decathlon", "nike", "adidas",
+      "puma", "bata", "tanishq", "kalyan", "malabar", "shopping",
+      "shop", "clothes", "shirt", "shoes", "bag", "apparel", "footwear", "garments",
     ],
   },
 ];
 
 const SHORT_BOUNDARY_WORDS = new Set([
   "tea", "bar", "pub", "cab", "bus", "gym", "gas", "pg", "sip", "nps", "ppf",
-  "lic", "aws", "jio", "pvr", "oyo", "lpg", "dth", "shop", "bar", "oil",
+  "lic", "aws", "jio", "pvr", "oyo", "lpg", "dth", "shop", "oil", "vet", "ngo",
+  "fnp", "igp", "tds", "gst", "emi", "sgb",
 ]);
 
-function matchesKeyword(lowerText: string, kw: string): boolean {
-  if (SHORT_BOUNDARY_WORDS.has(kw) || (!kw.includes(" ") && kw.length <= 4)) {
-    return new RegExp(`\\b${escapeRegExp(kw)}\\b`, "i").test(lowerText);
+// Pre-compile one combined regex per category at module load for O(1) per-category matching
+const COMPILED_CATEGORY_RULES: Array<{ category: string; regex: RegExp }> = RAW_CATEGORY_RULES.map(
+  ({ category, keywords }) => {
+    const parts = keywords.map((kw) => {
+      const escaped = escapeRegExp(kw);
+      if (SHORT_BOUNDARY_WORDS.has(kw) || (!kw.includes(" ") && kw.length <= 4)) {
+        return `\\b${escaped}\\b`;
+      }
+      return escaped;
+    });
+    return {
+      category,
+      regex: new RegExp(`(?:${parts.join("|")})`, "i"),
+    };
   }
-  return lowerText.includes(kw);
-}
+);
 
 export function inferExpenseCategory(text: string): string {
   const lower = (text || "").toLowerCase();
-  for (const rule of CATEGORY_RULES) {
-    if (rule.keywords.some((kw) => matchesKeyword(lower, kw))) {
+  if (!lower) return "Other & Contingency";
+  for (const rule of COMPILED_CATEGORY_RULES) {
+    if (rule.regex.test(lower)) {
       return rule.category;
     }
   }
@@ -322,14 +476,17 @@ function parseSmsDate(raw?: string | null): string | undefined {
     jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
     jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12",
   };
-  const dMonY = clean.match(/\b(\d{1,2})[-/\s]([a-zA-Z]{3,9})[-/\s](\d{2,4})\b/);
+  // Supports both "18-Nov-26" / "18 Nov 2026" and compact "18Nov26" (SBI SMS)
+  const dMonY = clean.match(/\b(\d{1,2})[-/\s]?([a-zA-Z]{3,9})[-/\s]?(\d{2,4})\b/);
   if (dMonY) {
-    const day = dMonY[1].padStart(2, "0");
+    const dayNum = Number(dMonY[1]);
     const mon = months[dMonY[2].slice(0, 3).toLowerCase()];
     const yr = dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3];
-    if (mon) return `${yr}-${mon}-${day}`;
+    if (mon && dayNum >= 1 && dayNum <= 31) {
+      return `${yr}-${mon}-${dMonY[1].padStart(2, "0")}`;
+    }
   }
-  const dmy = clean.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/);
+  const dmy = clean.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})\b/);
   if (dmy) {
     const day = dmy[1].padStart(2, "0");
     const mon = dmy[2].padStart(2, "0");
@@ -343,14 +500,18 @@ function parseSmsDate(raw?: string | null): string | undefined {
   return undefined;
 }
 
+const GATEWAY_PREFIX_RE = /^(?:RAZORPAY|RZPX|RZP|PAYU|PYU|PAYTM|CASHFREE|CF|BHARATPE|PINELABS|INSTAMOJO|INM|JUSPAY|STRIPE|GPAY|PP)\s*[*:/-]\s*/i;
+
 function cleanMerchantSegment(raw: string): string {
   let s = raw
-    .replace(/\b(?:on|at|dated?)\s+\d{1,2}[-/ ](?:[a-zA-Z]{3,9}|\d{1,2})[-/ ]\d{2,4}.*$/i, "")
+    .replace(/\b(?:on|at|dated?)\s+\d{1,2}[-/\s]?(?:[a-zA-Z]{3,9}|\d{1,2})[-/\s]?\d{2,4}.*$/i, "")
     .replace(/\b(?:avl|available|clear|closing)?\s*bal(?:ance)?[:\s].*$/i, "")
-    .replace(/\b(?:upi\s*)?(?:ref(?:\s*no)?|utr|rrn|txn\s*id)[:\s#-].*$/i, "")
+    .replace(/\b(?:upi\s*)?(?:ref(?:\s*no)?|refno|utr|rrn|txn\s*id)[:\s#-].*$/i, "")
     .replace(/\bnot\s+you\b.*$/i, "")
     .replace(/\((?:upi|imps|neft|card)[^)]*\)/gi, "")
     .trim();
+
+  s = s.replace(GATEWAY_PREFIX_RE, "").trim();
 
   // Check if merchant segment contains a VPA handle e.g. swiggy@icici
   const vpaMatch = s.match(/([a-zA-Z0-9._+-]+)@[a-zA-Z0-9.-]+/);
@@ -370,11 +531,11 @@ function cleanMerchantSegment(raw: string): string {
   // Handle UPI/P2M/123456789012/SWIGGY/... or UPI/123456789012/SWIGGY or UPI-SWIGGY-...
   const upiSlash = s.match(/UPI\/(?:(?:P2M|P2P|P2A|DR|CR)\/)?\d{6,16}\/([^/\s]+)/i);
   if (upiSlash && upiSlash[1]) {
-    s = upiSlash[1];
+    s = upiSlash[1].replace(GATEWAY_PREFIX_RE, "").trim();
   } else {
-    const upiDash = s.match(/UPI[-/]([A-Za-z][A-Za-z0-9\s]{2,25})(?:[-/]|$)/i);
+    const upiDash = s.match(/UPI[-/]([A-Za-z][A-Za-z0-9\s*]{2,25})(?:[-/]|$)/i);
     if (upiDash && upiDash[1]) {
-      s = upiDash[1];
+      s = upiDash[1].replace(GATEWAY_PREFIX_RE, "").trim();
     }
   }
 
@@ -425,7 +586,6 @@ function detectAccountQueryFromText(
     const accLower = acc.name.toLowerCase();
     let score = 0;
 
-    // Explicit bank or account word match
     const words = accLower
       .split(/\s+/)
       .filter((w) => w.length >= 2 && !ACCOUNT_STOP_WORDS.has(w));
@@ -477,8 +637,8 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
   const channel = detectChannel(clean);
   const parsedDate = parseSmsDate(clean);
   const refMatch =
-    clean.match(/\b(?:upi\s*)?(?:ref(?:\s*no)?|utr|rrn)[:\s#-]*([A-Za-z0-9]{6,22})\b/i) ||
-    clean.match(/\bUPI\/(?:P2M|P2P|DR|CR)\/([0-9]{8,16})\b/i);
+    clean.match(/\b(?:upi\s*)?(?:ref(?:\s*no)?|refno|utr|rrn)[:\s#-]*([A-Za-z0-9]{6,22})\b/i) ||
+    clean.match(/\b(?:UPI|IMPS)[:/](?:(?:P2M|P2P|DR|CR)\/)?([0-9]{8,16})\b/i);
   const reference = refMatch?.[1];
 
   let amount = 0;
@@ -490,18 +650,8 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
     /(?:a\/c|ac\b|acct|account|card|upi|vpa|rs\.?|inr|₹|avl\s*bal|bal\b)/i.test(clean);
 
   if (isDebitSMS) {
-    // Extract exact debited/spent amount (never Avl Bal)
-    const smsAmtRe = new RegExp(
-      `(?:debited(?:\\s+(?:by|with|for|of))?|spent|paid|sent|withdrawn|charged|purchase\\s+of|txn\\s+of)\\s*(?:rs\\.?|inr|₹)?\\s*(${INDIAN_NUMBER_PATTERN})`,
-      "i"
-    );
-    const prefixBeforeVerbAmtRe = new RegExp(
-      `(?:rs\\.?|inr|₹)\\s*(${INDIAN_NUMBER_PATTERN})\\s+(?:has\\s+been\\s+|was\\s+)?(?:debited|spent|paid|sent|withdrawn|charged)`,
-      "i"
-    );
-
-    const mVerb = clean.match(smsAmtRe);
-    const mPre = clean.match(prefixBeforeVerbAmtRe);
+    const mVerb = clean.match(SMS_VERB_AMT_RE);
+    const mPre = clean.match(SMS_PREFIX_VERB_AMT_RE);
     if (mVerb) {
       amount = parseFormattedNumber(mVerb[1]);
     } else if (mPre) {
@@ -509,23 +659,32 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
     }
 
     if (amount <= 0) {
-      // Strip Avl Bal tail before falling back to currency extraction
       const withoutBal = clean.replace(/\b(?:avl|available|clear|closing)?\s*bal(?:ance)?[:\s].*$/i, "");
       amount = extractAmountFromText(withoutBal).amount;
     }
 
-    // Merchant extraction patterns for Indian bank SMS
-    const merchantRe =
-      /(?:\b(?:at|to|towards|for|merchant)\b|info[:\s-]+|vpa\s+)\s*([A-Za-z0-9@._*&/ -]{2,65}?)(?=\s+(?:on\s+\d|via\s+|from\s+|using\s+|avl\s*bal|bal\b|\(?(?:ref|upi\s*ref|utr|rrn)\b|not\s+you|$)|[.;]|$)/i;
-    const mMerch = clean.match(merchantRe);
-    if (mMerch && mMerch[1]) {
-      const cleaned = cleanMerchantSegment(mMerch[1]);
+    // ICICI/Axis style: "... debited for Rs 1,200.00 on 18-Nov-26; BLINKIT credited. UPI:631982736122"
+    const iciciCreditedMerch = clean.match(/;\s*([A-Za-z0-9@._*&/\s-]{2,45}?)\s+credited\b/i);
+    if (iciciCreditedMerch?.[1]) {
+      const cleaned = cleanMerchantSegment(iciciCreditedMerch[1]);
       if (cleaned && !/^(?:your|a\/c|account|card|upi)$/i.test(cleaned)) {
         title = cleaned;
       }
     }
 
-    // Also inspect VPA handles anywhere in the SMS if merchant wasn't clean
+    // Standard Indian bank SMS merchant extraction ("at ZEPTO", "trf to SWIGGY", "Info: UPI/...", "VPA swiggy@icici")
+    if (!title) {
+      const merchantRe =
+        /(?:\b(?:at|trf\s+to|to|towards|for|merchant)\b|info[:\s-]+|vpa\s+)\s*([A-Za-z0-9@._*&/ -]{2,65}?)(?=\s+(?:on\s+\d|via\s+|from\s+|using\s+|avl\s*bal|bal\b|\(?(?:ref|refno|upi\s*ref|utr|rrn|if\s+not)\b|not\s+you|$)|\.UPI\b|[.;]|$)/i;
+      const mMerch = clean.match(merchantRe);
+      if (mMerch && mMerch[1]) {
+        const cleaned = cleanMerchantSegment(mMerch[1]);
+        if (cleaned && !/^(?:your|a\/c|account|card|upi|date)$/i.test(cleaned)) {
+          title = cleaned;
+        }
+      }
+    }
+
     if (!title) {
       const vpaFallback = clean.match(/([a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+)/);
       if (vpaFallback) {
@@ -544,21 +703,15 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
   if (!cleanTitle) {
     let working = clean
       .replace(/\b(?:avl|available|clear|closing)?\s*bal(?:ance)?[:\s].*$/i, "")
-      .replace(/\b(?:upi\s*)?(?:ref(?:\s*no)?|utr|rrn)[:\s#-]*[A-Za-z0-9]{6,22}\b/gi, "");
+      .replace(/\b(?:upi\s*)?(?:ref(?:\s*no)?|refno|utr|rrn)[:\s#-]*[A-Za-z0-9]{6,22}\b/gi, "");
 
-    // Strip amount tokens
-    const amtStripRe = new RegExp(
-      `(?:₹|rs\\.?|inr)?\\s*${INDIAN_NUMBER_PATTERN}\\s*(?:₹|rs\\.?|inr|rupees|/-|k|thousand|lac|lacs|lakh|lakhs|cr|crore|crores|l)?\\b`,
-      "gi"
-    );
-    working = working.replace(amtStripRe, " ");
+    working = working.replace(AMT_STRIP_RE, " ");
 
-    // Strip account indicator phrases & dates (non-greedy across prepositions so "to Ramesh via HDFC bank" keeps "Ramesh")
     working = working
       .replace(/\b(?:on|via|using|with|from|to|in)\s+(?:my\s+)?(?:(?!\b(?:on|via|using|with|from|to|in|for|at)\b)[a-zA-Z0-9]){1,18}(?:\s+(?:(?!\b(?:on|via|using|with|from|to|in|for|at)\b)[a-zA-Z0-9]){1,18}){0,2}\s+(?:bank|account|card|a\/c|cash)\b/gi, " ")
       .replace(/\bending(?:\s+with)?\s+[xX*]?\d{4}\b/gi, " ")
       .replace(/\b(?:xx+|\*+|a\/c\s*no\.?)\s*\d{4,}\b/gi, " ")
-      .replace(/\b\d{1,2}[/-](?:[a-zA-Z]{3,9}|\d{1,2})[/-]\d{2,4}\b/g, " ");
+      .replace(/\b\d{1,2}[-/\s]?(?:[a-zA-Z]{3,9}|\d{1,2})[-/\s]?\d{2,4}\b/g, " ");
 
     if (matchedAccountQuery) {
       for (const word of matchedAccountQuery.split(/\s+/)) {
@@ -601,7 +754,6 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
     cleanTitle = cleanMerchantSegment(cleanTitle) || cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
   }
 
-  // Re-evaluate matchedAccountQuery cleanly if account had explicit name tokens stripped
   if (!matchedAccountQuery) {
     matchedAccountQuery = detectAccountQueryFromText(clean, knownAccounts, channel);
   }
@@ -682,7 +834,6 @@ export function matchAccount(
     return best;
   }
 
-  // Never fall back to Cash in Hand when an explicit bank/card/account hint was given and didn't match
   if (prefersCard || prefersBank || /\d{3,4}/.test(q)) {
     return undefined;
   }

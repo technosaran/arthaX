@@ -5,6 +5,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { buildFamilyMemberTag, matchFamilyMemberForTransfer } from "@/utils/familyMatcher";
 import { logger } from "@/utils/logger";
+import { normalizeCategoryName } from "@/utils/categoryTaxonomy";
 import { z } from "zod";
 
 const CreateClassificationRuleSchema = z.object({
@@ -38,8 +39,12 @@ export const POST = createApiRoute({
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   schema: CreateClassificationRuleSchema,
   handler: async ({ userId, body, req }) => {
-    const { match_field, match_pattern, assigned_category, assigned_type } = body;
+    const { match_field, match_pattern, assigned_category: rawAssignedCategory, assigned_type } = body;
     const cleanPattern = match_pattern.trim();
+    const assigned_category =
+      assigned_type === "EXPENSE" || assigned_type === "INVESTMENT"
+        ? normalizeCategoryName(rawAssignedCategory)
+        : rawAssignedCategory.trim();
 
     if (match_field === "REGEX") {
       return apiError(

@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { parseExpenseMessage, matchAccount, AccountSummary } from "@/utils/expenseParser";
+import { classifyFinancialMessage } from "@/utils/financeParser";
 import { sendWhatsAppTextMessage } from "@/utils/whatsapp";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
-import { rateLimit } from "@/utils/rateLimit";
+import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 
@@ -217,6 +218,14 @@ export async function POST(req: NextRequest) {
     // 3. Idempotency Check: Prevent duplicate logging on webhook retries
     // -------------------------------------------------------------
     if (messageId) {
+      const isFresh = await checkAndSetIdempotency(`wa_msg:${messageId}`, 600);
+      if (!isFresh) {
+        return NextResponse.json({
+          status: "already_processed",
+          duplicate: true,
+        });
+      }
+
       const escapedMsgId = messageId.replace(/[\\%_]/g, (ch) => `\\${ch}`);
       const { data: existingExpense } = await supabaseAdmin
         .from("expenses")
@@ -258,9 +267,121 @@ export async function POST(req: NextRequest) {
       }));
 
     // -------------------------------------------------------------
-    // 5. Parse Message (Amount, Category, Title, Account)
+    // 5. Classify Intent & Parse Message (Transfer vs Income vs Expense)
     // -------------------------------------------------------------
-    const parsed = parseExpenseMessage(messageText, userAccounts);
+    const intent = classifyFinancialMessage(messageText, userAccounts);
+    const txDate = getLocalDateString(new Date(), "Asia/Kolkata");
+    const notesContent = messageId
+      ? `Automated via WhatsApp [${messageId}] ("${messageText}")`
+      : `Automated via WhatsApp ("${messageText}")`;
+    const currencyFormatter = new Intl.NumberFormat("en-IN", {
+      style: "currency",
+      currency: "INR",
+      maximumFractionDigits: 2,
+    });
+
+    if (intent.type === "transfer") {
+      const fromAcc = matchAccount(intent.data.fromAccountQuery, userAccounts);
+      const toAcc = matchAccount(intent.data.toAccountQuery, userAccounts);
+      if (!fromAcc || !toAcc) {
+        const helpMsg =
+          `Could not identify both accounts for transfer in:\n"${messageText}"\n\n` +
+          `Try: *Transfer 5000 from HDFC to Cash*`;
+        if (senderPhone && senderPhone !== "test_user") {
+          await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: helpMsg });
+        }
+        return NextResponse.json({ success: false, message: "Could not identify transfer accounts" });
+      }
+
+      const { data: tResult, error: tErr } = await supabaseAdmin.rpc("fn_record_transfer_atomic", {
+        p_user_id: userId,
+        p_from_account_id: fromAcc.id,
+        p_to_account_id: toAcc.id,
+        p_amount: intent.data.amount,
+        p_transfer_date: txDate,
+        p_notes: notesContent,
+      });
+
+      if (tErr) {
+        console.error("[WhatsApp Webhook] Atomic transfer failed:", tErr);
+        return NextResponse.json({ error: "Failed to record transfer" }, { status: 500 });
+      }
+
+      await invalidateUserCaches(userId, ["ACCOUNTS", "TRANSFERS", "PORTFOLIO", "LEDGER"]).catch(() => {});
+
+      const replyMsg =
+        `*Transfer Logged!*\n\n` +
+        `*Amount:* ${currencyFormatter.format(intent.data.amount)}\n` +
+        `*From:* ${fromAcc.name}\n` +
+        `*To:* ${toAcc.name}\n\n` +
+        `_Logged automatically in ArthaX_`;
+
+      if (senderPhone && senderPhone !== "test_user") {
+        await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: replyMsg });
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          transfer_id: tResult?.transfer_id,
+          from_account: fromAcc.name,
+          to_account: toAcc.name,
+          amount: intent.data.amount,
+          reply_preview: replyMsg,
+        },
+      });
+    }
+
+    if (intent.type === "income") {
+      const targetAccount = matchAccount(intent.data.accountQuery, userAccounts);
+      const { data: incResult, error: incErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
+        p_user_id: userId,
+        p_title: intent.data.title,
+        p_amount: intent.data.amount,
+        p_category: intent.data.category,
+        p_frequency: "one-time",
+        p_account_id: targetAccount?.id || null,
+        p_received_date: txDate,
+        p_notes: notesContent,
+        p_tags: ["whatsapp", "automated", "income"],
+      });
+
+      if (incErr) {
+        console.error("[WhatsApp Webhook] Atomic income creation failed:", incErr);
+        return NextResponse.json({ error: "Failed to record income" }, { status: 500 });
+      }
+
+      await invalidateUserCaches(
+        userId,
+        ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"],
+        { monthPrefix: txDate.slice(0, 7) }
+      ).catch(() => {});
+
+      const accountName = incResult?.account_name || (targetAccount ? targetAccount.name : "None (Unassigned)");
+      const replyMsg =
+        `*Income Logged!*\n\n` +
+        `*Amount:* ${currencyFormatter.format(intent.data.amount)}\n` +
+        `*Category:* ${intent.data.category}\n` +
+        `*Source:* ${intent.data.title}\n` +
+        `*Account:* ${accountName}\n\n` +
+        `_Logged automatically in ArthaX_`;
+
+      if (senderPhone && senderPhone !== "test_user") {
+        await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: replyMsg });
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          income_id: incResult?.income_id,
+          credited_account: accountName,
+          amount: intent.data.amount,
+          reply_preview: replyMsg,
+        },
+      });
+    }
+
+    const parsed = intent.type === "expense" ? intent.data : parseExpenseMessage(messageText, userAccounts);
 
     if (!parsed.amount || parsed.amount <= 0) {
       const helpMsg =
@@ -268,8 +389,8 @@ export async function POST(req: NextRequest) {
         `*Try formats like:*\n` +
         `• *Dinner 500 HDFC*\n` +
         `• *Petrol 1200 Cash*\n` +
-        `• *Groceries 450 SBI*\n` +
-        `• *Uber 320*`;
+        `• *Salary 85000 HDFC*\n` +
+        `• *Transfer 5000 from HDFC to SBI*`;
 
       if (senderPhone && senderPhone !== "test_user") {
         await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: helpMsg });
@@ -290,10 +411,7 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     // 7. Insert Expense via ATOMIC RPC (Row-locked balance deduction & audit log)
     // -------------------------------------------------------------
-    const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
-    const notesContent = messageId
-      ? `Automated via WhatsApp [${messageId}] ("${messageText}")`
-      : `Automated via WhatsApp ("${messageText}")`;
+    const expenseDate = parsed.parsedDate || txDate;
 
     const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
     const familyAttr = resolveFamilyExpenseAttribution({
@@ -347,12 +465,6 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     // 9. Format Confirmation Message & Reply to WhatsApp
     // -------------------------------------------------------------
-    const currencyFormatter = new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 2,
-    });
-
     const replyMsg =
       `*Expense Logged!*\n\n` +
       `*Amount:* ${currencyFormatter.format(parsed.amount)}\n` +

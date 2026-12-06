@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { inferExpenseCategory } from "@/utils/expenseParser";
+import {
+  MASTER_EXPENSE_CATEGORIES,
+  MASTER_EXPENSE_CATEGORY_SET,
+  normalizeCategoryName,
+} from "@/utils/categoryTaxonomy";
 
 const DEFAULT_GEMINI_MODELS = [
   process.env.GEMINI_MODEL?.trim(),
@@ -10,31 +15,7 @@ const DEFAULT_GEMINI_MODELS = [
 
 export const GEMINI_MODELS = Array.from(new Set(DEFAULT_GEMINI_MODELS));
 
-const NORMALIZED_EXPENSE_CATEGORIES = new Set([
-  "Housing & Rent",
-  "Groceries & Essentials",
-  "Food & Dining",
-  "Utilities & Bills",
-  "Transport & Fuel",
-  "Vehicle & Servicing",
-  "Shopping & Lifestyle",
-  "Electronics & Gadgets",
-  "Health & Medical",
-  "Fitness & Sports",
-  "Entertainment & OTT",
-  "Travel & Vacations",
-  "Subscriptions & SaaS",
-  "Debt & Loan EMI",
-  "Insurance & Protection",
-  "Education & Learning",
-  "Personal Care & Grooming",
-  "Investments & Wealth",
-  "Taxes & Professional Fees",
-  "Home & Maintenance",
-  "Family & Child Care",
-  "Gifts & Celebrations",
-  "Other & Contingency",
-]);
+const NORMALIZED_EXPENSE_CATEGORIES = MASTER_EXPENSE_CATEGORY_SET;
 
 const GEMINI_INTENTS = [
   "expense",
@@ -120,8 +101,11 @@ function normalizeAiCategory(
   rawText: string
 ): string | undefined {
   if (intent === "expense" || intent === "set_budget") {
-    if (rawCategory && NORMALIZED_EXPENSE_CATEGORIES.has(rawCategory.trim())) {
-      return rawCategory.trim();
+    if (rawCategory) {
+      const normalized = normalizeCategoryName(rawCategory);
+      if (NORMALIZED_EXPENSE_CATEGORIES.has(normalized)) {
+        return normalized;
+      }
     }
     return inferExpenseCategory(`${title || ""} ${rawCategory || ""} ${rawText}`);
   }
@@ -264,7 +248,7 @@ Analyze the provided input (text, voice audio, or image receipt / UPI screenshot
 }
 
 Rules:
-- EXPENSE categories MUST be one of: "Food & Dining", "Groceries & Essentials", "Transport & Fuel", "Travel & Vacations", "Utilities & Bills", "Housing & Rent", "Health & Medical", "Fitness & Sports", "Subscriptions & SaaS", "Entertainment & OTT", "Electronics & Gadgets", "Shopping & Lifestyle", "Education & Learning", "Family & Child Care", "Investments & Wealth", "Debt & Loan EMI", "Insurance & Protection", "Other & Contingency".
+- EXPENSE categories MUST be one of: ${MASTER_EXPENSE_CATEGORIES.map((c) => `"${c}"`).join(", ")}.
 - For UPI payment screenshots (GPay/PhonePe/Paytm), set "title" to the exact recipient shown after "To:" (plus any unmasked UPI ID or visible phone digits), NOT the sender shown after "From:", and set "accountQuery" to the debited bank account.
 - For query commands like showing balance/spending/budget/chart/portfolio/stocks/mf/bullion or undo last transaction, map to the matching intent.
 - For stock quote or add_stock voice commands, populate "symbol", "quantity", "price", and "exchange" ("NSE" default).

@@ -96,6 +96,11 @@ class StatementParserRegistry:
         if password_hints and passwords:
             passwords = prioritize_passwords_by_hint(passwords, password_hints)
 
+        effective_passwords = passwords
+        tried_adapters = set()
+        pdf_inspected = False
+        detected_pdf_bank: Optional[str] = None
+
         def _enrich_result(res: StatementParseResult) -> StatementParseResult:
             if metadata:
                 res.raw_metadata["email_metadata"] = metadata
@@ -115,10 +120,12 @@ class StatementParserRegistry:
                         break
 
         # 1. If PDF, check if we can inspect decrypted text for high-confidence bank identification
-        fn_lower = filename.lower()
-        if fn_lower.endswith(".pdf") or content.startswith(b"%PDF"):
+        if is_pdf:
             try:
-                doc, _ = open_pdf_document(content, passwords, bank_hint=bank_hint)
+                doc, matched_pw = open_pdf_document(content, effective_passwords, bank_hint=bank_hint)
+                pdf_inspected = True
+                if matched_pw:
+                    effective_passwords = [matched_pw] + [p for p in (effective_passwords or []) if p != matched_pw]
                 try:
                     text_sample = ""
                     for i in range(min(2, doc.page_count)):
@@ -127,6 +134,7 @@ class StatementParserRegistry:
                     doc.close()
 
                 detected_bank = detect_bank_name_from_text(text_sample)
+                detected_pdf_bank = detected_bank
                 candidate_bank = detected_bank if detected_bank != "BANK" else bank_hint
 
                 if candidate_bank:
@@ -135,8 +143,9 @@ class StatementParserRegistry:
                         None
                     )
                     if target_adapter:
+                        tried_adapters.add(id(target_adapter))
                         try:
-                            result = target_adapter.parse(content, filename, passwords)
+                            result = target_adapter.parse(content, filename, effective_passwords)
                             if result.success:
                                 return _enrich_result(result)
                             _update_best_candidate(result)
@@ -154,21 +163,39 @@ class StatementParserRegistry:
                 (a for a in self.adapters if getattr(a, "BANK_NAME", "") == bank_hint),
                 None
             )
-            if hint_adapter:
+            if hint_adapter and id(hint_adapter) not in tried_adapters:
+                tried_adapters.add(id(hint_adapter))
                 try:
-                    result = hint_adapter.parse(content, filename, passwords)
+                    result = hint_adapter.parse(content, filename, effective_passwords)
                     if result.success:
                         return _enrich_result(result)
                     _update_best_candidate(result)
                 except Exception:
                     pass
 
-        # 3. Standard fallback iteration through registered adapters
+        # 3. Standard fallback iteration through registered adapters (skipping already-tried adapters & redundant PDF re-opens)
         last_error = None
         for adapter in self.adapters:
+            if id(adapter) in tried_adapters:
+                continue
+            adapter_bank = getattr(adapter, "BANK_NAME", "")
+            # When PDF text was already inspected and positively identified a specific bank or generic PDF,
+            # skip irrelevant dedicated bank adapters so they don't re-open the PDF via can_parse().
+            if (
+                pdf_inspected
+                and adapter_bank not in ("GENERIC_PDF", "GENERIC_CSV")
+                and detected_pdf_bank
+                and detected_pdf_bank != "BANK"
+                and adapter_bank != detected_pdf_bank
+            ):
+                continue
+            if adapter_bank == "GENERIC_CSV" and is_pdf and not fn_lower.endswith(".csv"):
+                continue
+
             if adapter.can_parse(content, filename):
+                tried_adapters.add(id(adapter))
                 try:
-                    result = adapter.parse(content, filename, passwords)
+                    result = adapter.parse(content, filename, effective_passwords)
                     if result.success:
                         return _enrich_result(result)
                     _update_best_candidate(result)
@@ -177,31 +204,33 @@ class StatementParserRegistry:
                             if err in ("PASSWORD_REQUIRED", "PASSWORD_INCORRECT", "CORRUPTED_PDF", "UNSUPPORTED_ENCRYPTION"):
                                 return _enrich_result(result)
                 except (PasswordRequiredError, PasswordIncorrectError, CorruptedPdfError, UnsupportedEncryptionError) as pe:
-                    pe_bank = getattr(pe, "bank_name", None) or bank_hint or getattr(adapter, "BANK_NAME", None)
+                    pe_bank = getattr(pe, "bank_name", None) or bank_hint or adapter_bank
                     return _build_failure(str(pe), error_code=pe.code, hint_override=pe_bank)
                 except Exception as e:
                     last_error = str(e)
                     continue
 
-        # 4. If specific adapter didn't succeed, try generic fallbacks if applicable
+        # 4. If specific adapter didn't succeed, try generic fallbacks if not already tried
         if fn_lower.endswith(".csv"):
-            try:
-                generic_csv = GenericCsvBankAdapter()
-                result = generic_csv.parse(content, filename, passwords)
-                if result.success:
-                    return _enrich_result(result)
-                _update_best_candidate(result)
-            except Exception as e:
-                last_error = str(e)
+            if not any(getattr(a, "BANK_NAME", "") == "GENERIC_CSV" and id(a) in tried_adapters for a in self.adapters):
+                try:
+                    generic_csv = GenericCsvBankAdapter()
+                    result = generic_csv.parse(content, filename, effective_passwords)
+                    if result.success:
+                        return _enrich_result(result)
+                    _update_best_candidate(result)
+                except Exception as e:
+                    last_error = str(e)
         elif is_pdf:
-            try:
-                generic_pdf = GenericPdfBankAdapter()
-                result = generic_pdf.parse(content, filename, passwords)
-                if result.success:
-                    return _enrich_result(result)
-                _update_best_candidate(result)
-            except Exception as e:
-                last_error = str(e)
+            if not any(getattr(a, "BANK_NAME", "") == "GENERIC_PDF" and id(a) in tried_adapters for a in self.adapters):
+                try:
+                    generic_pdf = GenericPdfBankAdapter()
+                    result = generic_pdf.parse(content, filename, effective_passwords)
+                    if result.success:
+                        return _enrich_result(result)
+                    _update_best_candidate(result)
+                except Exception as e:
+                    last_error = str(e)
 
         # 5. Return best candidate if any adapter successfully extracted transactions
         if best_candidate is not None:

@@ -9,21 +9,95 @@ import re
 from decimal import Decimal
 from typing import Optional, Dict, Any, List, Tuple
 from .models import TransactionClassificationInput, ClassificationResult
-from .entity_database import lookup_merchant_by_name, lookup_merchant_by_vpa
-from .upi_parser import parse_upi_narration, clean_upi_counterparty
+from .entity_database import lookup_merchant_by_name, lookup_merchant_by_vpa, is_merchant_qr_vpa
+from .upi_parser import parse_upi_narration, parse_bank_transfer_narration, clean_upi_counterparty
+
+
+# Pre-compiled channel & waterfall regexes (avoids per-row regex compilation overhead)
+_CH_IMPS_RE = re.compile(r"\bIMPS\b")
+_CH_NEFT_RE = re.compile(r"\bNEFT\b")
+_CH_RTGS_RE = re.compile(r"\bRTGS\b")
+_CH_ATM_RE = re.compile(r"\b(?:ATM|NFS|CDM)\b")
+
+_REFUND_KW_RE = re.compile(
+    r"\b(REFUND|REVERSAL|REVERSED|REV\s+TXN|CHARGEBACK|FAILED\s+TXN|CASHBACK|MERCHANT\s+REFUND)\b"
+)
+_RETURN_KW_RE = re.compile(r"\bRETURN\b")
+_BANK_FEE_RE = re.compile(
+    r"\b(SMS\s*CHARGES?|CONSOLIDATED.*CHARGES?|AMB\s*CHARGE|MIN\s*BAL|ANNUAL\s*FEE|CARD\s*FEE|"
+    r"ISSUANCE\s*FEE|MAINTENANCE\s*CHARGE|RETURN\s*CHARGE|CHEQUE\s*BOUNCE|LATE\s*FEE|"
+    r"FINANCE\s*CHARGE|FOREX\s*MARKUP|MARKUP\s*FEE|CONVENIENCE\s*FEE|PENALTY|PENAL)\b"
+)
+_TAX_RE = re.compile(
+    r"\b(INCOME\s*TAX|ADVANCE\s*TAX|SELF\s*ASSESSMENT|CHALLAN\s*280|CBDT|TIN\s*NSDL|"
+    r"GST\s*PAYMENT|CGST|SGST|IGST|TDS\s*PAYMENT|TRACES|OLTAS)\b"
+)
+_ATM_WDL_RE = re.compile(r"\b(ATM\s*WDL|ATM\s*CASH|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS/ATM|ATM/)\b|\bATM\b")
+_SALARY_RE = re.compile(r"\b(SALARY|PAYROLL|SAL\s*CR|STIPEND|WAGES|SALARY\s*CREDIT)\b")
+_INTEREST_RE = re.compile(
+    r"\b(INT\.?\s*PD|INTEREST\s*PAID|INTEREST\s*CREDIT|CR\s*INTEREST|SAVINGS\s*INT|FD\s*INT|QTRLY\s*INT)\b"
+)
+_DIVIDEND_RE = re.compile(r"\b(DIVIDEND|FINAL\s*DIV|INTERIM\s*DIV|ACH\s*CR.*DIV)\b")
+_SELF_TRANSFER_RE = re.compile(
+    r"\b(SELF\s*TRANSFER|SELF\s*TRF|OWN\s*A/?C|OWN\s*ACCOUNT|TO\s*OWN|INTER[_\s]ACCOUNT|"
+    r"SWEEP\s*(?:TO|FROM)|AUTOSWEEP|MOD\s*TRF|INTERNAL\s*TRANSFER)\b"
+)
+_CC_BILL_RE = re.compile(
+    r"\b(CC\s*BILL|CREDIT\s*CARD\s*BILL|CREDIT\s*CARD\s*PAY|CARD\s*PYMT|"
+    r"HDFC\s*CARD|ICICI\s*CARD|AXIS\s*CARD|SBI\s*CARD|AMEX\s*BILL)\b"
+)
+_LOAN_EMI_RE = re.compile(
+    r"\b(EMI|LOAN\s*REPAY|HOME\s*LOAN|AUTO\s*LOAN|PERSONAL\s*LOAN|CAR\s*LOAN|"
+    r"BAJAJ\s*FIN|HDFC\s*LTD|LIC\s*HOUSING|HDB\s*FIN)\b"
+)
+_INVESTMENT_SIP_RE = re.compile(
+    r"\b(SIP|MUTUAL\s*FUND|MF\s*PURCHASE|BSE\s*STAR|NSEMF|PPFAS|SBI\s*MF|HDFC\s*MF|NIPPON|MIRAE|NPS|PPF|EPFO|SGB)\b"
+)
+
+_BUSINESS_GUARD_RE = re.compile(
+    r"\b(MEDICAL|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|"
+    r"HOTEL|RESTAURANT|CAFE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|"
+    r"STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISES|AGENCIES|"
+    r"PVT\.?\s*LTD|PRIVATE\s+LIMITED|LLP|SERVICES|SOLUTIONS|MOTORS|AUTOMOBILES|"
+    r"PETROL|FUEL|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|"
+    r"SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM)\b",
+    re.IGNORECASE,
+)
+
+_HEURISTIC_RULES: List[Tuple[str, str, re.Pattern[str]]] = [
+    ("Food & Dining", "FOOD_DINING", re.compile(r"\b(RESTAURANT|CAFE|COFFEE|BAKERY|BIRYANI|PIZZA|HOTEL|DINING|CANTEEN|DHABA|SWEETS|FOOD|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI)\b")),
+    ("Groceries", "FOOD_DINING", re.compile(r"\b(GROCERY|GROCERIES|SUPERMARKET|SUPER\s*MARKET|SUPER\s*STORE|KIRANA|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|VEGETABLE|VEGETABLES|FRUITS|DAIRY|MILK|CHICKEN|MUTTON|MEAT|FISH)\b")),
+    ("Transportation", "TRAVEL", re.compile(r"\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|CAB|TAXI|METRO|PARKING|TOLL|AUTO\s*RICKSHAW|FASTAG)\b")),
+    ("Vehicle & Servicing", "MERCHANT_EXPENSE", re.compile(r"\b(GARAGE|AUTO\s*CARE|CAR\s*WASH|CAR\s*SERVICE|BIKE\s*SERVICE|TYRE|TYRES|MOTORS|AUTOMOBILES)\b")),
+    ("Travel", "TRAVEL", re.compile(r"\b(AIRLINE|FLIGHT|AIRPORT|RAILWAY|TRAIN|HOTEL\s*STAY|RESORT|BOOKING)\b")),
+    ("Utilities", "UTILITIES", re.compile(r"\b(ELECTRICITY|POWER\s*BILL|WATER\s*BILL|BROADBAND|FIBERNET|WIFI|GAS\s*BILL|RECHARGE|POSTPAID|DTH|TELECOM|CYLINDER|INDANE|HP\s*GAS|BHARAT\s*GAS)\b")),
+    ("Healthcare & Fitness", "MERCHANT_EXPENSE", re.compile(r"\b(PHARMACY|CHEMIST|MEDICAL|MEDICALS|MEDICINE|HOSPITAL|CLINIC|DOCTOR|DENTAL|DIAGNOSTIC|LAB|PATHOLOGY|GYM|FITNESS|OPTICAL|OPTICALS)\b")),
+    ("Insurance", "INSURANCE", re.compile(r"\b(INSURANCE|POLICY|PREMIUM|GENERAL\s*INS|LIFE\s*INS|HEALTH\s*INS)\b")),
+    ("Rent & Housing", "RENT", re.compile(r"\b(HOUSE\s*RENT|MONTHLY\s*RENT|FLAT\s*RENT|ROOM\s*RENT|PG\s*RENT|HOSTEL\s*RENT|SOCIETY\s*MAINT|MAINTENANCE\s*BILL|RENTAL|LANDLORD)\b")),
+    ("Home & Maintenance", "MERCHANT_EXPENSE", re.compile(r"\b(HARDWARE|PLUMBER|PLUMBING|ELECTRICIAN|CARPENTER|PAINTS|MAID|HOUSEKEEPING|CLEANING|LAUNDRY|DRY\s*CLEAN)\b")),
+    ("Beauty & Skincare", "SHOPPING", re.compile(r"\b(COSMETICS|SKINCARE|BEAUTY\s*PARLOUR|MAKEUP|FRAGRANCE|PERFUME)\b")),
+    ("Personal Care & Grooming", "MERCHANT_EXPENSE", re.compile(r"\b(SALON|SALOON|BARBER|PARLOUR|PARLOR|SPA|GROOMING|HAIR\s*CUT)\b")),
+    ("Pet Care & Vet", "MERCHANT_EXPENSE", re.compile(r"\b(VETERINARY|VET\s*CLINIC|PET\s*CARE|PET\s*SHOP|PET\s*FOOD|GROOMING\s*PET)\b")),
+    ("Charity & Community", "MERCHANT_EXPENSE", re.compile(r"\b(DONATION|CHARITY|NGO|TEMPLE|TRUST\s*DONATION|RELIEF\s*FUND)\b")),
+    ("Office & Coworking", "MERCHANT_EXPENSE", re.compile(r"\b(COWORKING|CO-WORKING|WORK\s*SPACE|OFFICE\s*RENT)\b")),
+    ("Alcohol & Nightlife", "MERCHANT_EXPENSE", re.compile(r"\b(LIQUOR|WINES|WINE\s*SHOP|BREWERY|MICROBREWERY|PUB|BAR\s*AND\s*RESTAURANT|SPIRITS)\b")),
+    ("Education", "MERCHANT_EXPENSE", re.compile(r"\b(SCHOOL\s*FEE|TUITION|COLLEGE|UNIVERSITY|EXAM\s*FEE|COURSE\s*FEE|BOOKS|STATIONERY|XEROX)\b")),
+    ("Entertainment", "MERCHANT_EXPENSE", re.compile(r"\b(CINEMA|MULTIPLEX|MOVIE|THEATRE|TICKET|CONCERT|STREAMING)\b")),
+    ("Shopping", "SHOPPING", re.compile(r"\b(STORES|EMPORIUM|TAILORS|FOOTWEAR|GARMENTS|TEXTILES|APPAREL|FASHION|ELECTRONICS|MOBILE\s*SHOP|JEWELLERS|JEWELERS|COURIER)\b")),
+]
 
 
 class TransactionClassifier:
     def _detect_channel(self, upper: str) -> str:
         if "UPI" in upper or "@" in upper:
             return "UPI"
-        if re.search(r"\bIMPS\b", upper):
+        if _CH_IMPS_RE.search(upper):
             return "IMPS"
-        if re.search(r"\bNEFT\b", upper):
+        if _CH_NEFT_RE.search(upper):
             return "NEFT"
-        if re.search(r"\bRTGS\b", upper):
+        if _CH_RTGS_RE.search(upper):
             return "RTGS"
-        if re.search(r"\b(?:ATM|NFS|CDM)\b", upper):
+        if _CH_ATM_RE.search(upper):
             return "ATM"
         if any(k in upper for k in ("NACH", "ACH ", "ECS ", "AUTOPAY", "MANDATE")):
             return "NACH"
@@ -156,7 +230,6 @@ class TransactionClassifier:
             aliases.extend(str(a).strip() for a in raw_aliases if str(a).strip())
         elif isinstance(raw_aliases, str) and raw_aliases.strip():
             aliases.extend(a.strip() for a in raw_aliases.split(",") if a.strip())
-        # Deduplicate preserving order
         seen = set()
         out = []
         for a in aliases:
@@ -166,15 +239,7 @@ class TransactionClassifier:
                 out.append(a)
         return out
 
-    _BUSINESS_GUARD_RE = re.compile(
-        r"\b(MEDICAL|PHARMACY|CHEMIST|HOSPITAL|CLINIC|DIAGNOSTIC|LAB|PATHOLOGY|"
-        r"HOTEL|RESTAURANT|CAFE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|"
-        r"STORE|STORES|MART|SUPERMARKET|KIRANA|TRADERS|ENTERPRISES|AGENCIES|"
-        r"PVT\.?\s*LTD|PRIVATE\s+LIMITED|LLP|SERVICES|SOLUTIONS|MOTORS|AUTOMOBILES|"
-        r"PETROL|FUEL|FILLING|JEWELLERS|JEWELERS|ELECTRONICS|HARDWARE|FURNITURE|"
-        r"SALON|TAILORS|OPTICALS|BOOK\s*DEPOT|BOOK\s*STORE|COLLECTION|EMPORIUM)\b",
-        re.IGNORECASE,
-    )
+    _BUSINESS_GUARD_RE = _BUSINESS_GUARD_RE
 
     def _extract_vpa_phone_10(self, vpa_low: str) -> Optional[str]:
         if not vpa_low or "@" not in vpa_low:
@@ -238,13 +303,9 @@ class TransactionClassifier:
             return None
 
         # Never use weak name/alias fallback on Person-to-Merchant (P2M) or clear business narrations
-        if upi_mode == "P2M" or (vpa_low and ".merchant" in vpa_low) or self._BUSINESS_GUARD_RE.search(narration):
+        if upi_mode == "P2M" or is_merchant_qr_vpa(vpa_low) or _BUSINESS_GUARD_RE.search(narration):
             return None
 
-        # Filter candidates eligible for Name / Alias matching:
-        # If the tx carries a UPI VPA and a member already has explicit UPI VPAs configured
-        # (none of which matched in Tier 1), do NOT falsely attribute a different person's VPA to them.
-        # Same if the VPA carries a distinct 10-digit phone number that contradicts the member's phone.
         eligible_for_name: List[Dict[str, Any]] = []
         for member in members:
             member_vpas = self._extract_member_vpas(member)
@@ -271,7 +332,6 @@ class TransactionClassifier:
                 return None
 
         # Tier 4: Word-boundary name / alias match (only if unambiguous across ALL family members)
-        # Check against ALL members for ambiguity detection so two members sharing an alias never collide.
         def _matches_any_alias_boundary(member: Dict[str, Any], text: str) -> bool:
             if not text:
                 return False
@@ -323,7 +383,7 @@ class TransactionClassifier:
             return "BROKER"
         if t_type in ("P2P_TRANSFER", "P2P_CREDIT"):
             return "INDIVIDUAL"
-        if res.merchant_name or (vpa and ".merchant" in vpa.lower()) or t_type in ("FOOD_DINING", "TRAVEL", "UTILITIES", "INSURANCE", "MERCHANT_EXPENSE", "REFUND"):
+        if res.merchant_name or is_merchant_qr_vpa(vpa) or t_type in ("FOOD_DINING", "TRAVEL", "UTILITIES", "INSURANCE", "MERCHANT_EXPENSE", "REFUND"):
             return "MERCHANT"
         return "UNKNOWN"
 
@@ -340,10 +400,19 @@ class TransactionClassifier:
         direction = (tx.direction or "DEBIT").upper()
 
         upi_meta = parse_upi_narration(narration)
-        channel_resolved = upi_meta["channel"] if upi_meta else self._detect_channel(upper)
+        transfer_meta = None if upi_meta else parse_bank_transfer_narration(narration)
+        channel_resolved = (
+            upi_meta["channel"]
+            if upi_meta
+            else (transfer_meta["channel"] if transfer_meta else self._detect_channel(upper))
+        )
 
         vpa = upi_meta.get("vpa") if upi_meta else None
-        cp_name = upi_meta.get("counterparty_name") if upi_meta else None
+        cp_name = (
+            upi_meta.get("counterparty_name")
+            if upi_meta
+            else (transfer_meta.get("counterparty_name") if transfer_meta else None)
+        )
 
         # 0. Explicit User Classification Rules (highest priority override)
         user_rule_res = self._apply_user_rules(tx, narration, vpa, cp_name, channel_resolved)
@@ -354,17 +423,17 @@ class TransactionClassifier:
         merchant_entity = None
         if vpa:
             merchant_entity = lookup_merchant_by_vpa(vpa)
-        if not merchant_entity:
-            merchant_entity = lookup_merchant_by_name(narration)
+        # Prefer specific underlying merchant from narration if VPA only resolved to a payment gateway
+        if not merchant_entity or merchant_entity.get("category") == "Payment Gateway":
+            name_entity = lookup_merchant_by_name(narration)
+            if name_entity and (not merchant_entity or name_entity.get("category") != "Payment Gateway"):
+                merchant_entity = name_entity
 
         # 1. Refunds, Reversals & Cashbacks (strictly on CREDIT with explicit refund/reversal signal)
         is_explicit_refund_kw = bool(
-            re.search(
-                r"\b(REFUND|REVERSAL|REVERSED|REV\s+TXN|CHARGEBACK|FAILED\s+TXN|CASHBACK|MERCHANT\s+REFUND)\b",
-                upper,
-            )
+            _REFUND_KW_RE.search(upper)
             or (
-                re.search(r"\bRETURN\b", upper)
+                _RETURN_KW_RE.search(upper)
                 and any(w in upper for w in ("REFUND", "RETAIL", "ORDER", "AMAZON", "FLIPKART", "MYNTRA", "MERCHANT"))
             )
         )
@@ -386,12 +455,7 @@ class TransactionClassifier:
             )
 
         # 2. Bank Charges, Fees & Penalties
-        if direction == "DEBIT" and re.search(
-            r"\b(SMS\s*CHARGES?|CONSOLIDATED.*CHARGES?|AMB\s*CHARGE|MIN\s*BAL|ANNUAL\s*FEE|CARD\s*FEE|"
-            r"ISSUANCE\s*FEE|MAINTENANCE\s*CHARGE|RETURN\s*CHARGE|CHEQUE\s*BOUNCE|LATE\s*FEE|"
-            r"FINANCE\s*CHARGE|FOREX\s*MARKUP|MARKUP\s*FEE|CONVENIENCE\s*FEE|PENALTY|PENAL)\b",
-            upper,
-        ):
+        if direction == "DEBIT" and _BANK_FEE_RE.search(upper):
             return ClassificationResult(
                 category="Bank Charges",
                 transaction_type="BANK_CHARGES",
@@ -404,11 +468,7 @@ class TransactionClassifier:
             )
 
         # 3. Direct Taxes & Government Statutory Payments
-        if direction == "DEBIT" and re.search(
-            r"\b(INCOME\s*TAX|ADVANCE\s*TAX|SELF\s*ASSESSMENT|CHALLAN\s*280|CBDT|TIN\s*NSDL|"
-            r"GST\s*PAYMENT|CGST|SGST|IGST|TDS\s*PAYMENT|TRACES|OLTAS)\b",
-            upper,
-        ):
+        if direction == "DEBIT" and _TAX_RE.search(upper):
             return ClassificationResult(
                 category="Taxes",
                 transaction_type="TAX_PAYMENT",
@@ -421,7 +481,7 @@ class TransactionClassifier:
             )
 
         # 4. ATM Cash Withdrawals
-        if direction == "DEBIT" and re.search(r"\b(ATM\s*WDL|ATM\s*CASH|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS/ATM|ATM/)\b|\bATM\b", upper):
+        if direction == "DEBIT" and _ATM_WDL_RE.search(upper):
             return ClassificationResult(
                 category="Cash & ATM",
                 transaction_type="ATM_WITHDRAWAL",
@@ -434,7 +494,7 @@ class TransactionClassifier:
             )
 
         # 5. Salary & Payroll Credits
-        if direction == "CREDIT" and re.search(r"\b(SALARY|PAYROLL|SAL\s*CR|STIPEND|WAGES|SALARY\s*CREDIT)\b", upper):
+        if direction == "CREDIT" and _SALARY_RE.search(upper):
             return ClassificationResult(
                 category="Salary",
                 transaction_type="SALARY",
@@ -447,10 +507,7 @@ class TransactionClassifier:
             )
 
         # 6. Interest & Dividend Credits
-        if direction == "CREDIT" and re.search(
-            r"\b(INT\.?\s*PD|INTEREST\s*PAID|INTEREST\s*CREDIT|CR\s*INTEREST|SAVINGS\s*INT|FD\s*INT|QTRLY\s*INT)\b",
-            upper,
-        ):
+        if direction == "CREDIT" and _INTEREST_RE.search(upper):
             return ClassificationResult(
                 category="Interest & Dividends",
                 transaction_type="INTEREST_INCOME",
@@ -462,7 +519,7 @@ class TransactionClassifier:
                 normalized_narration=narration,
             )
 
-        if direction == "CREDIT" and re.search(r"\b(DIVIDEND|FINAL\s*DIV|INTERIM\s*DIV|ACH\s*CR.*DIV)\b", upper):
+        if direction == "CREDIT" and _DIVIDEND_RE.search(upper):
             return ClassificationResult(
                 category="Interest & Dividends",
                 transaction_type="DIVIDEND",
@@ -474,11 +531,7 @@ class TransactionClassifier:
             )
 
         # 7. Explicit Internal / Self Account Transfers
-        if re.search(
-            r"\b(SELF\s*TRANSFER|SELF\s*TRF|OWN\s*A/?C|OWN\s*ACCOUNT|TO\s*OWN|INTER[_\s]ACCOUNT|"
-            r"SWEEP\s*(?:TO|FROM)|AUTOSWEEP|MOD\s*TRF|INTERNAL\s*TRANSFER)\b",
-            upper,
-        ):
+        if _SELF_TRANSFER_RE.search(upper):
             return ClassificationResult(
                 category="Transfer",
                 transaction_type="INTERNAL_TRANSFER",
@@ -493,12 +546,8 @@ class TransactionClassifier:
 
         # 8. Credit Card Bill Payments
         if direction == "DEBIT" and (
-            re.search(
-                r"\b(CC\s*BILL|CREDIT\s*CARD\s*BILL|CREDIT\s*CARD\s*PAY|CARD\s*PYMT|"
-                r"HDFC\s*CARD|ICICI\s*CARD|AXIS\s*CARD|SBI\s*CARD|AMEX\s*BILL)\b",
-                upper,
-            )
-            or (merchant_entity and merchant_entity["name"] == "CRED")
+            _CC_BILL_RE.search(upper)
+            or (merchant_entity and merchant_entity["name"] in ("CRED", "CheQ"))
         ):
             return ClassificationResult(
                 category="Credit Card Payment",
@@ -513,11 +562,7 @@ class TransactionClassifier:
             )
 
         # 9. Loan EMI & NACH Auto-Debits
-        if direction == "DEBIT" and re.search(
-            r"\b(EMI|LOAN\s*REPAY|HOME\s*LOAN|AUTO\s*LOAN|PERSONAL\s*LOAN|CAR\s*LOAN|"
-            r"BAJAJ\s*FIN|HDFC\s*LTD|LIC\s*HOUSING|HDB\s*FIN)\b",
-            upper,
-        ):
+        if direction == "DEBIT" and _LOAN_EMI_RE.search(upper):
             return ClassificationResult(
                 category="Loans & EMIs",
                 transaction_type="LOAN_EMI",
@@ -530,10 +575,7 @@ class TransactionClassifier:
             )
 
         # 10. Mutual Funds / SIPs / Investments
-        if direction == "DEBIT" and re.search(
-            r"\b(SIP|MUTUAL\s*FUND|MF\s*PURCHASE|BSE\s*STAR|NSEMF|PPFAS|SBI\s*MF|HDFC\s*MF|NIPPON|MIRAE|NPS|PPF|EPFO|SGB)\b",
-            upper,
-        ):
+        if direction == "DEBIT" and _INVESTMENT_SIP_RE.search(upper):
             return ClassificationResult(
                 category="Investments",
                 transaction_type="INVESTMENT_PURCHASE",
@@ -546,8 +588,8 @@ class TransactionClassifier:
                 normalized_narration=narration,
             )
 
-        # 11. Known Indian Merchant / VPA Database Match
-        if merchant_entity:
+        # 11. Known Indian Merchant / VPA Database Match (except un-resolved Payment Gateway only)
+        if merchant_entity and merchant_entity.get("category") != "Payment Gateway":
             return ClassificationResult(
                 category=merchant_entity["category"],
                 transaction_type=merchant_entity["type"],
@@ -601,31 +643,15 @@ class TransactionClassifier:
                 tags=["statement_import", "verified", "family", *member_tag],
             )
 
-        # 12. Domain Keyword Heuristics (Clean Indian banking terms — no spurious local literals)
-        heuristic_rules = [
-            ("Food & Dining", "FOOD_DINING", r"\b(RESTAURANT|CAFE|COFFEE|BAKERY|BIRYANI|PIZZA|HOTEL|DINING|CANTEEN|DHABA|SWEETS|FOOD|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI)\b"),
-            ("Groceries", "FOOD_DINING", r"\b(GROCERY|GROCERIES|SUPERMARKET|SUPER\s*MARKET|SUPER\s*STORE|KIRANA|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|VEGETABLE|VEGETABLES|FRUITS|DAIRY|MILK|CHICKEN|MUTTON|MEAT|FISH)\b"),
-            ("Transportation", "TRAVEL", r"\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|CAB|TAXI|METRO|PARKING|TOLL|AUTO\s*RICKSHAW|FASTAG)\b"),
-            ("Vehicle & Servicing", "MERCHANT_EXPENSE", r"\b(GARAGE|AUTO\s*CARE|CAR\s*WASH|CAR\s*SERVICE|BIKE\s*SERVICE|TYRE|TYRES|MOTORS|AUTOMOBILES)\b"),
-            ("Travel", "TRAVEL", r"\b(AIRLINE|FLIGHT|AIRPORT|RAILWAY|TRAIN|HOTEL\s*STAY|RESORT|BOOKING)\b"),
-            ("Utilities", "UTILITIES", r"\b(ELECTRICITY|POWER\s*BILL|WATER\s*BILL|BROADBAND|FIBERNET|WIFI|GAS\s*BILL|RECHARGE|POSTPAID|DTH|TELECOM|CYLINDER|INDANE|HP\s*GAS|BHARAT\s*GAS)\b"),
-            ("Healthcare & Fitness", "MERCHANT_EXPENSE", r"\b(PHARMACY|CHEMIST|MEDICAL|MEDICALS|MEDICINE|HOSPITAL|CLINIC|DOCTOR|DENTAL|DIAGNOSTIC|LAB|PATHOLOGY|GYM|FITNESS|OPTICAL|OPTICALS)\b"),
-            ("Insurance", "INSURANCE", r"\b(INSURANCE|POLICY|PREMIUM|GENERAL\s*INS|LIFE\s*INS|HEALTH\s*INS)\b"),
-            ("Rent & Housing", "RENT", r"\b(HOUSE\s*RENT|MONTHLY\s*RENT|FLAT\s*RENT|ROOM\s*RENT|PG\s*RENT|HOSTEL\s*RENT|SOCIETY\s*MAINT|MAINTENANCE\s*BILL|RENTAL|LANDLORD)\b"),
-            ("Home & Maintenance", "MERCHANT_EXPENSE", r"\b(HARDWARE|PLUMBER|PLUMBING|ELECTRICIAN|CARPENTER|PAINTS|MAID|HOUSEKEEPING|CLEANING|LAUNDRY|DRY\s*CLEAN)\b"),
-            ("Personal Care & Grooming", "MERCHANT_EXPENSE", r"\b(SALON|SALOON|BARBER|PARLOUR|PARLOR|SPA|GROOMING|HAIR\s*CUT)\b"),
-            ("Education", "MERCHANT_EXPENSE", r"\b(SCHOOL\s*FEE|TUITION|COLLEGE|UNIVERSITY|EXAM\s*FEE|COURSE\s*FEE|BOOKS|STATIONERY|XEROX)\b"),
-            ("Entertainment", "MERCHANT_EXPENSE", r"\b(CINEMA|MULTIPLEX|MOVIE|THEATRE|TICKET|CONCERT|STREAMING)\b"),
-            ("Shopping", "SHOPPING", r"\b(STORES|EMPORIUM|TAILORS|FOOTWEAR|GARMENTS|TEXTILES|APPAREL|FASHION|ELECTRONICS|MOBILE\s*SHOP|JEWELLERS|JEWELERS|COURIER)\b"),
-        ]
-        for cat, t_type, pattern in heuristic_rules:
-            if re.search(pattern, upper):
+        # 12. Domain Keyword Heuristics (Pre-compiled Indian banking patterns)
+        for cat, t_type, compiled_re in _HEURISTIC_RULES:
+            if compiled_re.search(upper):
                 return ClassificationResult(
                     category=cat,
                     transaction_type=t_type,
-                    confidence=Decimal("0.8400"),
+                    confidence=Decimal("0.8500"),
                     reason=f"HEURISTIC:{t_type}",
-                    merchant_name=cp_name,
+                    merchant_name=cp_name or (merchant_entity["name"] if merchant_entity else None),
                     merchant_category=cat,
                     counterparty_name=cp_name,
                     counterparty_identifier=vpa,
@@ -633,30 +659,48 @@ class TransactionClassifier:
                     normalized_narration=narration,
                 )
 
-        # 13. UPI P2P / Named Counterparty Resolution
-        if upi_meta and cp_name:
+        # 12b. Payment Gateway only fallback (kept low-confidence so AI enrichment can inspect counterparty)
+        if merchant_entity:
+            return ClassificationResult(
+                category=merchant_entity["category"],
+                transaction_type=merchant_entity["type"],
+                confidence=Decimal("0.7000"),
+                reason=f"ENTITY_DB:{merchant_entity['name'].upper()}",
+                merchant_name=cp_name or merchant_entity["name"],
+                merchant_category=merchant_entity["category"],
+                counterparty_name=cp_name or merchant_entity["name"],
+                counterparty_identifier=vpa,
+                channel=channel_resolved,
+                normalized_narration=narration,
+            )
+
+        # 13. UPI P2P / Named Counterparty Resolution (and NEFT/IMPS/ACH counterparties)
+        if (upi_meta or transfer_meta) and cp_name:
             display_cp = clean_upi_counterparty(cp_name) or cp_name
+            is_p2p = bool(upi_meta and upi_meta.get("mode") == "P2P")
+            is_p2m = bool(upi_meta and upi_meta.get("mode") == "P2M")
             if direction == "CREDIT":
                 return ClassificationResult(
                     category="Other Inflow",
-                    transaction_type="P2P_CREDIT" if upi_meta.get("mode") == "P2P" else "OTHER_CREDIT",
+                    transaction_type="P2P_CREDIT" if is_p2p else "OTHER_CREDIT",
                     confidence=Decimal("0.7500"),
-                    reason="UPI:COUNTERPARTY_CREDIT",
+                    reason="UPI:COUNTERPARTY_CREDIT" if upi_meta else "BANK:COUNTERPARTY_CREDIT",
                     merchant_name=display_cp,
                     counterparty_name=display_cp,
                     counterparty_identifier=vpa,
-                    channel="UPI",
+                    channel=channel_resolved,
                     normalized_narration=narration,
                 )
             return ClassificationResult(
-                category="Person-to-Person" if upi_meta.get("mode") == "P2P" else "Other Expense",
-                transaction_type="P2P_TRANSFER" if upi_meta.get("mode") == "P2P" else "MERCHANT_EXPENSE",
-                confidence=Decimal("0.7500"),
-                reason="UPI:COUNTERPARTY_DEBIT",
+                category="Person-to-Person" if is_p2p else "Other Expense",
+                transaction_type="P2P_TRANSFER" if is_p2p else "MERCHANT_EXPENSE",
+                confidence=Decimal("0.7500" if (is_p2p or is_p2m) else "0.7000"),
+                reason="UPI:COUNTERPARTY_DEBIT" if upi_meta else "BANK:COUNTERPARTY_DEBIT",
                 merchant_name=display_cp,
                 counterparty_name=display_cp,
                 counterparty_identifier=vpa,
-                channel="UPI",
+                counterparty_type="MERCHANT" if is_p2m else ("INDIVIDUAL" if is_p2p else "UNKNOWN"),
+                channel=channel_resolved,
                 normalized_narration=narration,
             )
 

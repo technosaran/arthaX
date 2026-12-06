@@ -631,6 +631,36 @@ export async function syncUserGmailStatements(
     let totalImported = 0;
     let totalDuplicates = 0;
 
+    // Fetch user accounts ONCE for the entire Gmail sync cycle (avoids N redundant DB queries)
+    type CachedGmailAccount = {
+      id: string;
+      name: string;
+      type: string;
+      last_four?: string | null;
+      classification?: string | null;
+    };
+    let cachedAccounts: CachedGmailAccount[] | null = null;
+    const getOrLoadUserAccounts = async (): Promise<CachedGmailAccount[]> => {
+      if (cachedAccounts !== null) return cachedAccounts;
+      const { data: accounts, error: accErr } = await supabaseAdmin
+        .from("accounts")
+        .select("id, name, type, last_four, classification")
+        .eq("user_id", userId);
+      if (accErr) {
+        logger.error("Failed to query accounts during Gmail sync", "GmailService", accErr, { userId });
+      }
+      const loaded: CachedGmailAccount[] = Array.isArray(accounts)
+        ? (accounts as CachedGmailAccount[])
+        : [];
+      cachedAccounts = loaded;
+      return loaded;
+    };
+    const appendCachedAccount = (acc: CachedGmailAccount) => {
+      if (cachedAccounts) {
+        cachedAccounts.push(acc);
+      }
+    };
+
     for (const stmt of statements) {
       // Compute stable, deterministic message and attachment IDs (no random strings)
       const messageId =
@@ -746,15 +776,8 @@ export async function syncUserGmailStatements(
         continue;
       }
 
-      // Match or resolve user account
-      const { data: accounts, error: accErr } = await supabaseAdmin
-        .from("accounts")
-        .select("id, name, type, last_four, classification")
-        .eq("user_id", userId);
-
-      if (accErr) {
-        logger.error("Failed to query accounts during Gmail sync", "GmailService", accErr, { userId });
-      }
+      // Match or resolve user account using preloaded accounts list
+      const accounts = await getOrLoadUserAccounts();
 
       const bankNorm = normalizeBankName(bankName);
       const maskedLastFour = meta.account_number_masked?.replace(/\D/g, "").slice(-4) || null;
@@ -976,6 +999,15 @@ export async function syncUserGmailStatements(
               handledAtomically = true;
               if (!targetAccountId && newAccountSpec?.name) {
                 accountsCreated.push(newAccountSpec.name);
+                if (typeof atomicData.account_id === "string") {
+                  appendCachedAccount({
+                    id: atomicData.account_id,
+                    name: newAccountSpec.name,
+                    type: newAccountSpec.type,
+                    last_four: newAccountSpec.lastFour,
+                    classification: newAccountSpec.classification,
+                  });
+                }
               }
               const stmtId = (atomicData.statement as { id?: string } | null)?.id || atomicData.statement_id;
               const importedCnt = Number(atomicData.imported_count || 0);
@@ -1126,6 +1158,15 @@ export async function syncUserGmailStatements(
         targetAccountId = newAcc?.id;
         if (newAcc?.name) {
           accountsCreated.push(newAcc.name);
+          if (targetAccountId) {
+            appendCachedAccount({
+              id: targetAccountId,
+              name: newAcc.name,
+              type: accountType,
+              last_four: finalLastFour,
+              classification,
+            });
+          }
         }
         logger.info(`Auto-created account card "${accountName}" from ${bankName} statement`, "GmailService", {
           userId,
@@ -1314,7 +1355,7 @@ export async function syncUserGmailStatements(
         const syncResult = await syncCanonicalRowsToLedger({
           supabaseAdmin,
           userId,
-          accountId: targetAccountId,
+          accountId: targetAccountId || null,
           canonicalRows: ledgerRows,
           dedupToCanonicalIdMap: newCanonicalMap,
           notePrefix: "Bank statement import",
