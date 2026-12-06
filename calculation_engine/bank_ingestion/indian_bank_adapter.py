@@ -19,6 +19,7 @@ from .base_adapter import (
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
+    extract_transaction_reference,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
@@ -218,10 +219,9 @@ class IndianBankAdapter(BaseBankAdapter):
             else:
                 continue
 
-            ref_no = chq_no if chq_no else None
-            m_ref = re.search(r"(?:UPI/|IMPS/|NEFT/|UTR:?)(\w{8,25})", narration, re.IGNORECASE)
-            if m_ref and not ref_no:
-                ref_no = m_ref.group(1)
+            ref_no = chq_no if chq_no and chq_no != "-" else None
+            if not ref_no and narration:
+                ref_no = extract_transaction_reference(narration)
 
             clean_narration = " ".join(narration.split())
             transactions.append(
@@ -526,12 +526,9 @@ class IndianBankAdapter(BaseBankAdapter):
                 dir_reason = "AMBIGUOUS_VISUAL_LINE"
                 dir_ambiguous = True
 
-        ref_no = None
-        m_ref = re.search(r"(?:UPI/|IMPS/|NEFT/|UTR:?)(\w{8,25})", combined_text, re.IGNORECASE)
-        if m_ref:
-            ref_no = m_ref.group(1)
+        ref_no = extract_transaction_reference(combined_text)
 
-        clean_narration = " ".join([t for t in tokens if not re.match(r"^[\d,.]+$", t)])
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens)).strip() or combined_text
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

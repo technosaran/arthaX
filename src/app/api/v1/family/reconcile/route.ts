@@ -55,9 +55,15 @@ export const POST = createApiRoute({
         narration: `${tx.original_narration || ""} ${tx.normalized_narration || ""}`,
         vpa,
         counterpartyName: tx.counterparty_name,
-        requireIdentifierOnly: true,
       });
-      if (match) {
+      if (
+        match &&
+        (match.method === "UPI_VPA" ||
+          match.method === "PHONE_VPA" ||
+          match.method === "PHONE_NARRATION" ||
+          match.method === "COUNTERPARTY_EXACT" ||
+          match.method === "COUNTERPARTY")
+      ) {
         matchedCanonical.set(tx.id, match.member);
       }
     }
@@ -140,30 +146,77 @@ export const POST = createApiRoute({
       }
     }
 
-    // 2. Also keep titles synchronized for any existing expenses already tagged with family_member:<id>
-    // (handles member rename without breaking attribution)
-    const { data: taggedExpenses } = await supabaseAdmin
+    // 2. Also scan standalone/untagged expenses (e.g. older Telegram/WhatsApp/manual entries)
+    // using strict identifier-only matching (UPI VPA / 10-digit phone) and keep tagged titles synced.
+    const { data: recentExpenses } = await supabaseAdmin
       .from("expenses")
-      .select("id, title, tags")
+      .select("id, title, notes, category, tags")
       .eq("user_id", userId!)
-      .eq("category", "Family & Child Care")
+      .order("expense_date", { ascending: false })
       .limit(1000);
 
-    for (const exp of taggedExpenses || []) {
-      const taggedId = extractFamilyMemberIdFromTags(exp.tags);
-      if (!taggedId) continue;
-      const member = memberById.get(taggedId);
-      if (!member) continue;
-      const expectedTitle = `Money sent to ${member.name}`;
-      if (exp.title !== expectedTitle) {
-        const { error: renameErr } = await supabaseAdmin
-          .from("expenses")
-          .update({ title: expectedTitle })
-          .eq("id", exp.id)
-          .eq("user_id", userId!);
-        if (!renameErr) {
-          updatedExpenses += 1;
+    for (const exp of recentExpenses || []) {
+      const existingTags = Array.isArray(exp.tags) ? exp.tags : [];
+      const taggedId = extractFamilyMemberIdFromTags(existingTags);
+
+      if (taggedId) {
+        const member = memberById.get(taggedId);
+        if (!member) continue;
+        const expectedTitle = `Money sent to ${member.name}`;
+        if (exp.title !== expectedTitle) {
+          const { error: renameErr } = await supabaseAdmin
+            .from("expenses")
+            .update({ title: expectedTitle })
+            .eq("id", exp.id)
+            .eq("user_id", userId!);
+          if (!renameErr) {
+            updatedExpenses += 1;
+          }
         }
+        continue;
+      }
+
+      const combinedText = `${exp.title || ""} ${exp.notes || ""}`.trim();
+      const idMatch = matchFamilyMemberForTransfer({
+        members,
+        narration: combinedText,
+        vpa: extractUpiVpa(combinedText),
+        counterpartyName: exp.title,
+      });
+      if (
+        !idMatch ||
+        (idMatch.method !== "UPI_VPA" &&
+          idMatch.method !== "PHONE_VPA" &&
+          idMatch.method !== "PHONE_NARRATION" &&
+          idMatch.method !== "COUNTERPARTY_EXACT" &&
+          idMatch.method !== "COUNTERPARTY")
+      ) {
+        continue;
+      }
+
+      const member = idMatch.member;
+      const expectedTitle = `Money sent to ${member.name}`;
+      const nextTags = Array.from(
+        new Set([
+          ...existingTags.filter((t: string) => !t.startsWith("family_member:")),
+          "family",
+          "family_support",
+          buildFamilyMemberTag(member.id),
+        ])
+      );
+
+      const { error: linkExpErr } = await supabaseAdmin
+        .from("expenses")
+        .update({
+          category: "Family & Child Care",
+          title: expectedTitle,
+          tags: nextTags,
+        })
+        .eq("id", exp.id)
+        .eq("user_id", userId!);
+
+      if (!linkExpErr) {
+        updatedExpenses += 1;
       }
     }
 

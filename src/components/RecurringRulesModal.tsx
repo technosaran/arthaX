@@ -9,7 +9,8 @@ import { Badge } from "@/components/ui/Badge";
 import { useToast } from "@/context/ToastContext";
 import { formatINR } from "@/utils/money";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { CalendarClock, Loader2, Pause, Play, Plus, Trash2 } from "lucide-react";
+import { BUDGET_CATEGORIES } from "@/utils/budgetUtils";
+import { CalendarClock, Loader2, Pause, Play, Plus, Trash2, Zap } from "lucide-react";
 
 interface AccountOption {
   id: string;
@@ -54,6 +55,24 @@ const FREQUENCY_OPTIONS = [
   { value: "daily", label: "Daily" },
 ];
 
+const EXPENSE_CATEGORY_OPTIONS = BUDGET_CATEGORIES.map((c) => ({
+  value: c.name,
+  label: c.name,
+}));
+
+const INCOME_CATEGORY_OPTIONS = [
+  "Salary",
+  "Freelance",
+  "Business",
+  "Dividends",
+  "Interest",
+  "Rental",
+  "Capital Gains",
+  "Bonus",
+  "Crypto & Web3",
+  "Other",
+].map((c) => ({ value: c, label: c }));
+
 export default function RecurringRulesModal({
   isOpen,
   onClose,
@@ -70,16 +89,19 @@ export default function RecurringRulesModal({
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [txType, setTxType] = useState<"expense" | "income" | "transfer">(defaultType);
-  const [category, setCategory] = useState(defaultType === "income" ? "Salary" : "Subscriptions & SaaS");
+  const [category, setCategory] = useState(
+    defaultType === "income" ? "Salary" : defaultType === "transfer" ? "Transfers" : "Housing & Rent"
+  );
   const [frequency, setFrequency] = useState("monthly");
   const [fromAccountId, setFromAccountId] = useState("");
   const [toAccountId, setToAccountId] = useState("");
   const [nextRunDate, setNextRunDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [notes, setNotes] = useState("");
+  const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
 
   useEffect(() => {
     setTxType(defaultType);
-    setCategory(defaultType === "income" ? "Salary" : defaultType === "transfer" ? "Transfers" : "Subscriptions & SaaS");
+    setCategory(defaultType === "income" ? "Salary" : defaultType === "transfer" ? "Transfers" : "Housing & Rent");
   }, [defaultType]);
 
   const fetchRules = useCallback(async () => {
@@ -144,14 +166,50 @@ export default function RecurringRulesModal({
         return;
       }
 
+      const createdCategory = txType === "transfer" ? "Transfers" : category.trim() || "Other & Contingency";
+      const executedCount = Number(json.data?.executedCount || 0);
+      const nextScheduled = json.data?.rule?.next_run_date || nextRunDate;
+
       setTitle("");
       setAmount("");
       setNotes("");
-      showToast("Recurring Rule Created", `"${title.trim()}" scheduled (${frequency}).`, "success");
+      showToast(
+        executedCount > 0 ? "Recurring Rule Active & Logged" : "Recurring Rule Created",
+        executedCount > 0
+          ? `Logged ${executedCount} ${txType} entry under "${createdCategory}". Next run: ${nextScheduled}.`
+          : `"${title.trim()}" scheduled (${frequency}) for ${nextScheduled}.`,
+        "success"
+      );
       await fetchRules();
       onRulesChanged?.();
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRunNow = async (rule: RecurringRule) => {
+    setBusyId(rule.id);
+    try {
+      const res = await fetch("/api/v1/recurring", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: rule.id, run_now: true }),
+      });
+      const json = await res.json().catch(() => ({}));
+      const executedCount = Number(json.data?.executedCount || 0);
+      if (res.ok && executedCount > 0) {
+        showToast(
+          "Recurring Entry Logged",
+          `Recorded ${executedCount} entry for "${rule.title}" under ${rule.category}.`,
+          "success"
+        );
+        await fetchRules();
+        onRulesChanged?.();
+      } else {
+        showToast("Up to Date", `"${rule.title}" is scheduled for ${rule.next_run_date}.`, "info");
+      }
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -194,11 +252,17 @@ export default function RecurringRulesModal({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Recurring Bills, SIPs & Salary Rules"
-      description="Automate repeating expenses, salary inflows, and inter-account transfers executed by daily cron."
+      title="Recurring Bills, Rent, SIPs & Salary"
+      description="Auto-create repeating transactions on their Next Run Date (logs immediately if due today or earlier)."
       size="xl"
     >
       <div className="space-y-4">
+        <div className="p-3 rounded-xl border border-sky-500/20 bg-sky-500/5 text-[11px] text-[var(--app-muted)] leading-relaxed">
+          <strong className="text-[var(--app-fg)]">When to use Recurring vs Rules:</strong> Use{" "}
+          <strong className="text-[var(--app-fg)]">Recurring</strong> to auto-log fixed monthly bills (e.g. Cash/Manual Rent, SIP, Salary) on a schedule. If you already import bank statements or Gmail alerts for rent, use{" "}
+          <strong className="text-[var(--app-fg)]">Rules</strong> instead to auto-categorize those imported lines without creating duplicates.
+        </div>
+
         <form
           onSubmit={handleCreate}
           className="p-3.5 rounded-2xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5"
@@ -229,7 +293,11 @@ export default function RecurringRulesModal({
             <Select
               label="Type"
               value={txType}
-              onChange={(e) => setTxType(e.target.value as "expense" | "income" | "transfer")}
+              onChange={(e) => {
+                const next = e.target.value as "expense" | "income" | "transfer";
+                setTxType(next);
+                setCategory(next === "income" ? "Salary" : next === "transfer" ? "Transfers" : "Housing & Rent");
+              }}
               options={[
                 { value: "expense", label: "Expense / Bill" },
                 { value: "income", label: "Income / Salary" },
@@ -246,10 +314,11 @@ export default function RecurringRulesModal({
               options={FREQUENCY_OPTIONS}
             />
             {txType !== "transfer" ? (
-              <Input
+              <Select
                 label="Category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
+                options={txType === "income" ? INCOME_CATEGORY_OPTIONS : EXPENSE_CATEGORY_OPTIONS}
               />
             ) : (
               <Select
@@ -384,6 +453,18 @@ export default function RecurringRulesModal({
                     {r.transaction_type === "income" ? "+" : r.transaction_type === "expense" ? "-" : ""}
                     {formatINR(r.amount)}
                   </span>
+                  {r.is_active && r.next_run_date <= todayStr && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRunNow(r)}
+                      disabled={busyId === r.id}
+                      title="Due now — click to log this entry immediately"
+                      className="px-2 h-7 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-[11px] font-semibold flex items-center gap-1 hover:bg-emerald-500/20 cursor-pointer"
+                    >
+                      <Zap size={12} />
+                      <span>Log Now</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleToggleActive(r)}

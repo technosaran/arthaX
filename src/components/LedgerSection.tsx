@@ -14,8 +14,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Search,
-  Download,
-  FileSpreadsheet,
   ArrowRightLeft,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -23,8 +21,6 @@ import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
-import { downloadCsvFile } from "@/utils/csvExport";
-import { exportLedgerPDF } from "@/utils/pdfExport";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -723,41 +719,6 @@ export default function LedgerSection() {
               onClick={() => setIsAllTime(!isAllTime)}
             >
               All Time
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<Download size={13} />}
-              onClick={() =>
-                downloadCsvFile(
-                  `arthax_ledger_${isAllTime ? "all" : selectedMonthYear}.csv`,
-                  ["Date", "Type", "Title", "Category", "Account", "Amount (INR)", "Running Balance", "Notes"],
-                  ledgerEntries.map((e) => [
-                    e.date,
-                    e.type,
-                    e.title,
-                    e.category,
-                    e.account?.name || "Unallocated",
-                    e.type === "DEBIT" ? -e.amount : e.amount,
-                    e.runningBalance ?? "",
-                    e.notes || "",
-                  ])
-                )
-              }
-              title="Export visible ledger CSV"
-            >
-              CSV
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<FileSpreadsheet size={13} />}
-              onClick={() => void exportLedgerPDF(incomes, expenses, accounts)}
-              title="Export Ledger Statement PDF"
-            >
-              PDF
             </Button>
           </div>
         }

@@ -4,11 +4,13 @@ import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { reconcileInternalTransfers } from "@/utils/transfers";
-import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
+import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
+import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import crypto from "crypto";
 
 export interface GoogleTokenRefreshResult {
@@ -875,13 +877,19 @@ export async function syncUserGmailStatements(
       }
 
       // Attempt atomic SQL ingestion via fn_ingest_bank_statement_atomic first (single-txn account + statement + canonical + ledger + balance)
+      const enrichedTxs = await enrichAmbiguousTransactions(txs as any[]);
       const isProdRuntime =
         process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
-      const rpcTxPayload = txs.map((t: any) => {
+      const rpcTxPayload = enrichedTxs.map((t: any) => {
         const parsedAmount = validateMonetaryAmount(t.amount, {
           fieldName: "Gmail transaction amount",
           allowNegative: false,
         });
+        const normalizedCat =
+          !t.is_transfer && String(t.direction || "").toUpperCase() === "DEBIT" && t.category
+            ? normalizeCategoryName(t.category)
+            : t.category || "Unknown";
+        const resolvedMerchant = t.merchant_name || t.counterparty_name || undefined;
         return {
           transaction_date: t.transaction_date,
           value_date: t.value_date || t.transaction_date,
@@ -896,10 +904,10 @@ export async function syncUserGmailStatements(
           counterparty_type: t.counterparty_type,
           matched_family_member_id: t.matched_family_member_id,
           matched_family_member_name: t.matched_family_member_name,
-          merchant_name: t.merchant_name,
-          merchant_category: t.merchant_category,
+          merchant_name: resolvedMerchant,
+          merchant_category: normalizedCat,
           channel: t.channel || "OTHER",
-          category: t.category || "Unknown",
+          category: normalizedCat,
           transaction_type: t.transaction_type || "UNKNOWN",
           classification_confidence: t.classification_confidence || 0.85,
           classification_reason: t.classification_reason,
@@ -974,6 +982,14 @@ export async function syncUserGmailStatements(
               const dupCnt = Number(atomicData.duplicate_count || 0);
               totalImported += importedCnt;
               totalDuplicates += dupCnt;
+              if (importedCnt > 0) {
+                await deduplicateUnlinkedExpensesAfterStatementImport({
+                  supabaseAdmin,
+                  userId,
+                  accountId: (atomicData.account_id as string | null) || targetAccountId || null,
+                  transactions: enrichedTxs,
+                });
+              }
               const balanceConflictMessage =
                 typeof atomicData.balance_conflict_error === "string"
                   ? atomicData.balance_conflict_error
@@ -1213,7 +1229,7 @@ export async function syncUserGmailStatements(
         dedup_hash: string;
       }> = [];
 
-      for (const t of txs) {
+      for (const t of enrichedTxs) {
         const parsedAmount = validateMonetaryAmount(t.amount, {
           fieldName: "Gmail transaction amount",
           allowNegative: false,
@@ -1223,6 +1239,12 @@ export async function syncUserGmailStatements(
         occurrenceCounter.set(baseKey, occIndex + 1);
         const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
         const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
+
+        const normalizedCat =
+          !t.is_transfer && String(t.direction || "").toUpperCase() === "DEBIT" && t.category
+            ? normalizeCategoryName(t.category)
+            : t.category || "Unknown";
+        const resolvedMerchant = t.merchant_name || t.counterparty_name || undefined;
 
         canonicalRows.push({
           user_id: userId,
@@ -1238,10 +1260,10 @@ export async function syncUserGmailStatements(
           transaction_reference: t.transaction_reference,
           counterparty_name: t.counterparty_name,
           counterparty_identifier: t.counterparty_identifier,
-          merchant_name: t.merchant_name,
-          merchant_category: t.merchant_category,
+          merchant_name: resolvedMerchant,
+          merchant_category: normalizedCat,
           channel: t.channel || "OTHER",
-          category: t.category || "Unknown",
+          category: normalizedCat,
           transaction_type: t.transaction_type || "UNKNOWN",
           classification_confidence: t.classification_confidence || 0.8500,
           classification_reason: t.classification_reason,
@@ -1252,7 +1274,7 @@ export async function syncUserGmailStatements(
 
         ledgerRows.push({
           amount: parsedAmount,
-          category: t.category || "Unknown",
+          category: normalizedCat,
           transaction_date: t.transaction_date,
           direction: t.direction,
           original_narration: t.original_narration,
@@ -1261,7 +1283,7 @@ export async function syncUserGmailStatements(
           counterparty_type: t.counterparty_type,
           matched_family_member_id: t.matched_family_member_id,
           matched_family_member_name: t.matched_family_member_name,
-          merchant_name: t.merchant_name,
+          merchant_name: resolvedMerchant,
           tags: t.tags,
           is_transfer: t.is_transfer || false,
           dedup_hash: dedupHash,

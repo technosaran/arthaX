@@ -24,7 +24,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -40,7 +39,6 @@ import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
-import { downloadCsvFile } from "@/utils/csvExport";
 
 interface BondDirectoryPreset {
   isin: string;
@@ -564,31 +562,6 @@ export default function BondsSection() {
     }
   };
 
-  const handleExportBondsCsv = () => {
-    if (holdings.length === 0) return;
-    downloadCsvFile(
-      `arthax-bonds-${new Date().toISOString().split("T")[0]}.csv`,
-      ["ISIN", "Name", "Issuer", "Type", "Platform", "Demat Broker", "Credit Rating", "Coupon Rate (%)", "Frequency", "Next Payout", "Maturity", "Quantity", "Face Value", "Current Price", "Notes"],
-      holdings.map((b) => [
-        b.isin,
-        b.name,
-        b.issuer_name,
-        b.bond_type,
-        b.platform,
-        b.demat_broker,
-        b.credit_rating || "",
-        b.coupon_rate,
-        b.coupon_frequency,
-        b.next_coupon_date || "",
-        b.maturity_date,
-        b.quantity,
-        b.face_value,
-        b.current_price ?? b.avg_buy_price,
-        b.notes || "",
-      ])
-    );
-  };
-
   // Portfolio Aggregates & Calculations
   const stats = useMemo(() => {
     let totalInvested = 0;
@@ -785,17 +758,6 @@ export default function BondsSection() {
         description="Automated portfolio for Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportBondsCsv}
-              disabled={holdings.length === 0}
-              leftIcon={<Download size={13} />}
-              className="text-xs font-semibold"
-            >
-              Export CSV
-            </Button>
-
             <Button
               variant="outline"
               size="sm"

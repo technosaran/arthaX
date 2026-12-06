@@ -145,6 +145,68 @@ describe("new REST endpoints (/recurring, /transfers, /transactions PATCH, /stat
     expect(json.data.rules).toHaveLength(1);
   });
 
+  it("normalizes 'rent' category and executes due rule immediately on POST /api/v1/recurring", async () => {
+    vi.spyOn(authHelper, "getAuthenticatedUser").mockResolvedValueOnce({
+      user: { id: userId } as never,
+      userId,
+      error: null,
+    });
+
+    let insertedCategory = "";
+    const insertChain: Record<string, unknown> = {
+      insert: vi.fn((payload: { category: string }) => {
+        insertedCategory = payload.category;
+        return insertChain;
+      }),
+      select: vi.fn().mockReturnThis(),
+      single: vi.fn().mockResolvedValueOnce({
+        data: {
+          id: "44444444-4444-4444-8444-444444444444",
+          title: "Home Rent",
+          amount: 15000,
+          transaction_type: "expense",
+          category: "Housing & Rent",
+          frequency: "monthly",
+          next_run_date: "2026-11-01",
+          is_active: true,
+        },
+        error: null,
+      }),
+    };
+
+    vi.spyOn(getSupabaseAdmin(), "from").mockImplementation(((table: string) =>
+      table === "recurring_rules" ? insertChain : { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis() }
+    ) as never);
+
+    const rpcSpy = vi.spyOn(getSupabaseAdmin(), "rpc").mockResolvedValueOnce({
+      data: { executed: true, next_run_date: "2027-01-01" },
+      error: null,
+    } as never);
+
+    const req = new NextRequest("http://localhost:3000/api/v1/recurring", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title: "Home Rent",
+        amount: 15000,
+        transaction_type: "expense",
+        category: "rent",
+        frequency: "monthly",
+        next_run_date: "2026-11-01",
+      }),
+    });
+    const res = await recurringRoute.POST(req);
+    expect(res.status).toBe(201);
+    const json = await res.json();
+    expect(insertedCategory).toBe("Housing & Rent");
+    expect(json.data.executedCount).toBe(1);
+    expect(json.data.rule.next_run_date).toBe("2027-01-01");
+    expect(rpcSpy).toHaveBeenCalledWith(
+      "fn_execute_recurring_rule_atomic",
+      expect.objectContaining({ p_recurring_rule_id: "44444444-4444-4444-8444-444444444444" })
+    );
+  });
+
   it("updates an expense transaction atomically via PATCH /api/v1/transactions", async () => {
     vi.spyOn(authHelper, "getAuthenticatedUser").mockResolvedValueOnce({
       user: { id: userId } as never,

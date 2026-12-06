@@ -239,6 +239,230 @@ export function extractFamilyMemberIdFromTags(tags?: string[] | null): string | 
   return null;
 }
 
+export interface FamilyExpenseAttributionResult {
+  matchedMember: FamilyMemberMatcherInput | null;
+  method: FamilyMatchMethod | null;
+  title: string;
+  category: string;
+  tags: string[];
+}
+
+/**
+ * Resolves automatic family member attribution for any incoming expense payload
+ * (bank import, Telegram/WhatsApp/Siri webhook, REST API, or manual expense form).
+ * Only promotes to "Family & Child Care" when a configured family member matches
+ * deterministically; otherwise preserves the original title, category, and tags.
+ */
+export function resolveFamilyExpenseAttribution(params: {
+  members: FamilyMemberMatcherInput[];
+  title?: string | null;
+  category?: string | null;
+  notes?: string | null;
+  tags?: string[] | null;
+  narration?: string | null;
+  vpa?: string | null;
+  defaultTitle?: string;
+  defaultCategory?: string;
+}): FamilyExpenseAttributionResult {
+  const baseTitle = (params.title || params.defaultTitle || "Expense").trim();
+  const baseCategory = (params.category || params.defaultCategory || "Other & Contingency").trim();
+  const baseTags = Array.isArray(params.tags)
+    ? Array.from(new Set(params.tags.map((t) => String(t).trim()).filter(Boolean)))
+    : [];
+
+  if (!Array.isArray(params.members) || params.members.length === 0) {
+    return {
+      matchedMember: null,
+      method: null,
+      title: baseTitle,
+      category: baseCategory,
+      tags: baseTags,
+    };
+  }
+
+  const combinedNarration = (
+    params.narration ||
+    `${params.title || ""} ${params.notes || ""}`
+  ).trim();
+  const resolvedVpa =
+    params.vpa ||
+    extractUpiVpa(params.narration) ||
+    extractUpiVpa(params.title) ||
+    extractUpiVpa(params.notes);
+
+  const match = matchFamilyMemberForTransfer({
+    members: params.members,
+    narration: combinedNarration,
+    vpa: resolvedVpa,
+    counterpartyName: params.title,
+  });
+
+  if (!match) {
+    return {
+      matchedMember: null,
+      method: null,
+      title: baseTitle,
+      category: baseCategory,
+      tags: baseTags,
+    };
+  }
+
+  const finalTitle = baseTitle.toLowerCase().startsWith("money sent to ")
+    ? baseTitle
+    : `Money sent to ${match.member.name}`;
+
+  const mergedTags = Array.from(
+    new Set([
+      ...baseTags.filter((t) => !t.startsWith(FAMILY_MEMBER_TAG_PREFIX)),
+      "family",
+      "family_support",
+      buildFamilyMemberTag(match.member.id),
+    ])
+  );
+
+  return {
+    matchedMember: match.member,
+    method: match.method,
+    title: finalTitle,
+    category: "Family & Child Care",
+    tags: mergedTags,
+  };
+}
+
+export interface AddToFamilyIntentSpec {
+  name: string;
+  relationship: string;
+  upiVpa: string | null;
+  phone: string | null;
+  aliases: string[];
+  cleanedAmountText: string;
+}
+
+const RELATIONSHIP_KEYWORDS: Array<{ re: RegExp; relationship: string; label: string }> = [
+  { re: /\b(?:mother-in-law|father-in-law|brother-in-law|sister-in-law|in-?laws?)\b/i, relationship: "In-law", label: "In-law" },
+  { re: /\b(?:grandmother|grandma|grandfather|grandpa|grandparent)\b/i, relationship: "Grandparent", label: "Grandparent" },
+  { re: /\b(?:mom|mother|amma|maa|mummy)\b/i, relationship: "Parent", label: "Mom" },
+  { re: /\b(?:dad|father|appa|papa|pappa|daddy)\b/i, relationship: "Parent", label: "Dad" },
+  { re: /\b(?:parent|parents)\b/i, relationship: "Parent", label: "Parent" },
+  { re: /\b(?:wife|husband|spouse|partner)\b/i, relationship: "Spouse", label: "Spouse" },
+  { re: /\b(?:daughter|son|child|kid)\b/i, relationship: "Child", label: "Child" },
+  { re: /\b(?:sister|brother|sibling)\b/i, relationship: "Sibling", label: "Sibling" },
+  { re: /\b(?:uncle|aunt|cousin|nephew|niece|relative)\b/i, relationship: "Relative", label: "Relative" },
+];
+
+const ADD_TO_FAMILY_TRIGGER_RE =
+  /(?:\badd\b.{0,60}\bto\s+(?:my\s+)?family\b|\b(?:add|save|create)\s+(?:new\s+|a\s+)?family\s+(?:member|card)\b|\b(?:this\s+is|he\s+is|she\s+is)\s+(?:my\s+)?(?:mom|mother|amma|maa|dad|father|appa|papa|wife|husband|spouse|son|daughter|brother|sister|grandma|grandpa|relative|uncle|aunt|cousin)\b.{0,40}\b(?:add|save|create)\b.{0,20}\bfamily\b)/i;
+
+function isMaskedToken(val?: string | null): boolean {
+  if (!val) return true;
+  return /[•*xX]{3,}/.test(val);
+}
+
+function toDisplayName(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1).toLowerCase()))
+    .join(" ");
+}
+
+/**
+ * Parses an explicit user instruction like "this is my mom, add to family" or
+ * "add mom R Vallinayaki 9876541044 mom@okhdfcbank to family" into a structured
+ * FamilyMember creation payload. Returns null unless the user explicitly asks to add to family.
+ */
+export function parseAddToFamilyIntent(params: {
+  text?: string | null;
+  extractedTitle?: string | null;
+  extractedVpa?: string | null;
+}): AddToFamilyIntentSpec | null {
+  const rawText = (params.text || "").trim();
+  if (!rawText || !ADD_TO_FAMILY_TRIGGER_RE.test(rawText)) {
+    return null;
+  }
+
+  // Extract unmasked UPI VPA
+  const vpaFromText = extractUpiVpa(rawText);
+  const rawVpa =
+    (vpaFromText && !isMaskedToken(vpaFromText) ? vpaFromText : null) ||
+    (params.extractedVpa && !isMaskedToken(params.extractedVpa) ? params.extractedVpa.trim().toLowerCase() : null);
+
+  // Extract unmasked 10-digit phone number (ignore masked digits & 12-digit RRN/ref numbers unless 10-digit mobile)
+  let working = rawText;
+  if (rawVpa) {
+    working = working.replace(new RegExp(escapeRegExp(rawVpa), "ig"), " ");
+  }
+  const phoneMatches = working.match(/(?:\+?91[\s-]?)?[6-9]\d{9}\b/g) || [];
+  const rawPhone = phoneMatches.length > 0 ? normalizePhone10(phoneMatches[0]) : null;
+  if (phoneMatches.length > 0) {
+    for (const pm of phoneMatches) {
+      working = working.replace(pm, " ");
+    }
+  }
+
+  const cleanedAmountText = working.trim();
+
+  // Infer relationship & friendly label
+  let relationship = "Relative";
+  let relLabel: string | null = null;
+  for (const entry of RELATIONSHIP_KEYWORDS) {
+    if (entry.re.test(rawText)) {
+      relationship = entry.relationship;
+      relLabel = entry.label;
+      break;
+    }
+  }
+
+  // Strip command/boilerplate words and amounts to see if user typed a person name in text
+  let nameCandidate = working
+    .replace(/\b(?:add|save|create|new|card|member|this|is|my|to|in|into|as|for|from|via|with|family|sent|send|paid|pay|transfer|transferred|rs\.?|inr)\b/gi, " ")
+    .replace(/₹\s*[0-9,.]+/g, " ")
+    .replace(/\b[0-9]+(?:\.[0-9]+)?k?\b/gi, " ");
+
+  for (const entry of RELATIONSHIP_KEYWORDS) {
+    nameCandidate = nameCandidate.replace(entry.re, " ");
+  }
+  nameCandidate = nameCandidate.replace(/[,.;:!?()'"`~]+/g, " ").replace(/\s+/g, " ").trim();
+
+  const genericExtracted = new Set(["expense", "receipt scan", "quick expense", "payment", "upi transfer", "transfer"]);
+  const cleanExtractedTitle = (params.extractedTitle || "").replace(/\s+/g, " ").trim();
+  const validExtractedTitle =
+    cleanExtractedTitle &&
+    !genericExtracted.has(cleanExtractedTitle.toLowerCase()) &&
+    !isMaskedToken(cleanExtractedTitle)
+      ? cleanExtractedTitle
+      : "";
+
+  const chosenRawName = validExtractedTitle || nameCandidate || relLabel || "Family Member";
+  const finalName = toDisplayName(chosenRawName);
+
+  // Build deduplicated aliases (relationship label, surname/given name tokens >= 3 chars, extracted title)
+  const aliasSet = new Map<string, string>();
+  const addAlias = (val?: string | null) => {
+    const clean = (val || "").replace(/\s+/g, " ").trim();
+    if (!clean || clean.length < 2) return;
+    const low = clean.toLowerCase();
+    if (low === finalName.toLowerCase()) return;
+    if (!aliasSet.has(low)) aliasSet.set(low, clean);
+  };
+
+  if (relLabel) addAlias(relLabel);
+  if (validExtractedTitle) addAlias(validExtractedTitle);
+  if (nameCandidate) addAlias(nameCandidate);
+  for (const part of finalName.split(/\s+/)) {
+    if (part.length >= 4) addAlias(part);
+  }
+
+  return {
+    name: finalName,
+    relationship,
+    upiVpa: rawVpa,
+    phone: rawPhone,
+    aliases: Array.from(aliasSet.values()),
+    cleanedAmountText,
+  };
+}
+
 /**
  * Deterministically attributes a family expense row to a specific FamilyMember.
  * 1. If `family_member:<uuid>` tag is present, matches strictly by UUID (zero same-name collisions).

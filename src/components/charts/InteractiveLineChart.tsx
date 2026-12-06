@@ -56,8 +56,8 @@ export default function InteractiveLineChart({
   // SVG coordinate boundaries (600 x 210)
   const svgWidth = 600;
   const svgHeight = 210;
-  const paddingLeft = 56;
-  const paddingRight = 24;
+  const paddingLeft = 58;
+  const paddingRight = 20;
   const paddingTop = 26;
   const paddingBottom = 40;
   const plotWidth = svgWidth - paddingLeft - paddingRight;
@@ -101,9 +101,10 @@ export default function InteractiveLineChart({
     if (count === 0) return [];
 
     return data.map((item, idx) => {
+      // Center each bar inside its own horizontal slot so the first/last bars never overlap Y-axis ticks or clip edges
       const x =
         paddingLeft +
-        (count > 1 ? (idx / (count - 1)) * plotWidth : plotWidth / 2);
+        (count > 0 ? ((idx + 0.5) / count) * plotWidth : plotWidth / 2);
       const ratio = maxVal > 0 ? Math.min(1, Math.max(0, item.value / maxVal)) : 0;
       const y = paddingTop + plotHeight - ratio * plotHeight;
       return {

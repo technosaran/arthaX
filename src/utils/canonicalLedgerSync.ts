@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
+import { extractFamilyMemberIdFromTags } from "@/utils/familyMatcher";
 
 export interface CanonicalLedgerRowInput {
   amount: number;
@@ -148,7 +150,9 @@ export async function syncCanonicalRowsToLedger({
     }
 
     if (dir === "DEBIT") {
-      const resolvedCategory = row.category || defaultExpenseCategory;
+      const resolvedCategory = row.category
+        ? normalizeCategoryName(row.category)
+        : defaultExpenseCategory;
       const isFamilyDebit =
         resolvedCategory === "Family & Child Care" ||
         String(row.counterparty_type || "").toUpperCase() === "FAMILY_MEMBER" ||
@@ -164,7 +168,7 @@ export async function syncCanonicalRowsToLedger({
       }
 
       const memberDisplayName = (row.matched_family_member_name || row.counterparty_name || "").trim();
-      const rawTitle = row.merchant_name || row.normalized_narration || "Bank Debit";
+      const rawTitle = row.merchant_name || row.counterparty_name || row.normalized_narration || "Bank Debit";
       const finalTitle =
         isFamilyDebit && memberDisplayName && !rawTitle.toLowerCase().startsWith("money sent to ")
           ? `Money sent to ${memberDisplayName}`
@@ -250,4 +254,106 @@ export async function syncCanonicalRowsToLedger({
     insertedIncome,
     errors,
   };
+}
+
+/**
+ * Removes redundant unlinked manual/Telegram/Siri expense rows (`canonical_transaction_id IS NULL`)
+ * that duplicate an imported bank statement DEBIT row (matched strictly by exact amount +
+ * UTR/RRN reference or exact amount + date + account + family_member:<id> tag).
+ */
+export async function deduplicateUnlinkedExpensesAfterStatementImport(params: {
+  supabaseAdmin: SupabaseClient;
+  userId: string;
+  accountId: string | null;
+  transactions: Array<{
+    amount: unknown;
+    transaction_date: string;
+    direction?: string | null;
+    transaction_reference?: string | null;
+    matched_family_member_id?: string | null;
+    is_transfer?: boolean | null;
+  }>;
+}): Promise<number> {
+  const { supabaseAdmin, userId, accountId, transactions } = params;
+  const debits = transactions.filter(
+    (t) =>
+      String(t.direction || "").toUpperCase() === "DEBIT" &&
+      !t.is_transfer &&
+      t.transaction_date &&
+      (Boolean(t.transaction_reference && t.transaction_reference.trim().length >= 8) ||
+        Boolean(t.matched_family_member_id))
+  );
+  if (debits.length === 0) return 0;
+
+  try {
+    const dates = debits.map((d) => d.transaction_date).sort();
+    const minDate = new Date(`${dates[0]}T00:00:00Z`);
+    minDate.setUTCDate(minDate.getUTCDate() - 1);
+    const maxDate = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
+    maxDate.setUTCDate(maxDate.getUTCDate() + 1);
+
+    const query = supabaseAdmin
+      .from("expenses")
+      .select("id, amount, expense_date, account_id, notes, tags")
+      .eq("user_id", userId)
+      .gte("expense_date", minDate.toISOString().slice(0, 10))
+      .lte("expense_date", maxDate.toISOString().slice(0, 10));
+
+    if (typeof (query as unknown as { is?: unknown }).is !== "function") {
+      return 0;
+    }
+
+    const { data: unlinkedRows, error } = await query.is("canonical_transaction_id", null);
+    if (error || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
+      return 0;
+    }
+
+    const duplicateIds = new Set<string>();
+    for (const row of unlinkedRows as Array<{
+      id: string;
+      amount: number | string;
+      expense_date: string;
+      account_id?: string | null;
+      notes?: string | null;
+      tags?: string[] | null;
+    }>) {
+      const rowAmt = Math.round((Number(row.amount) || 0) * 100);
+      const rowNotes = String(row.notes || "").toLowerCase();
+      const rowFamId = extractFamilyMemberIdFromTags(row.tags);
+
+      for (const tx of debits) {
+        const txAmt = Math.round((Number(tx.amount) || 0) * 100);
+        if (rowAmt <= 0 || rowAmt !== txAmt) continue;
+
+        const ref = (tx.transaction_reference || "").trim().toLowerCase();
+        const refMatch = ref.length >= 8 && rowNotes.includes(ref);
+
+        const sameDate = row.expense_date === tx.transaction_date;
+        const accountMatch = !row.account_id || !accountId || row.account_id === accountId;
+        const famMatch =
+          Boolean(tx.matched_family_member_id) &&
+          rowFamId === tx.matched_family_member_id &&
+          sameDate &&
+          accountMatch;
+
+        if (refMatch || famMatch) {
+          duplicateIds.add(row.id);
+          break;
+        }
+      }
+    }
+
+    if (duplicateIds.size === 0) return 0;
+
+    const { error: delErr } = await supabaseAdmin
+      .from("expenses")
+      .delete()
+      .eq("user_id", userId)
+      .is("canonical_transaction_id", null)
+      .in("id", Array.from(duplicateIds));
+
+    return delErr ? 0 : duplicateIds.size;
+  } catch {
+    return 0;
+  }
 }

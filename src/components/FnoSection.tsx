@@ -16,7 +16,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  Download,
   CheckCircle2,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -31,7 +30,6 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Modal } from "@/components/ui/Modal";
-import { downloadCsvFile } from "@/utils/csvExport";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 
 // Types
@@ -385,31 +383,6 @@ export default function FnoSection() {
     }
   };
 
-  const handleExportFnoCsv = () => {
-    if (positions.length === 0) return;
-    downloadCsvFile(
-      `arthax-fno-${new Date().toISOString().split("T")[0]}.csv`,
-      ["Symbol", "Type", "Strike", "Expiry", "Side", "Product", "Lots", "Quantity", "Avg Price", "LTP/Exit", "Status", "Strategy", "Target", "Stop Loss", "Notes"],
-      positions.map((p) => [
-        p.symbol,
-        p.instrument_type,
-        p.strike_price ?? "",
-        p.expiry_date,
-        p.side,
-        p.product,
-        p.lots,
-        p.quantity,
-        p.avg_price,
-        p.status === "CLOSED" ? (p.exit_price ?? p.avg_price) : (p.ltp ?? p.avg_price),
-        p.status,
-        p.strategy_name,
-        p.target_price ?? "",
-        p.stop_loss ?? "",
-        p.notes || "",
-      ])
-    );
-  };
-
   // Aggregated Portfolio Stats
   const portfolioMetrics = useMemo(() => {
     let totalUnrealizedPnL = 0;
@@ -544,16 +517,6 @@ export default function FnoSection() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Download size={13} />}
-              disabled={positions.length === 0}
-              onClick={handleExportFnoCsv}
-              title="Export F&O positions to CSV"
-            >
-              Export CSV
-            </Button>
             <Button
               variant="outline"
               size="sm"

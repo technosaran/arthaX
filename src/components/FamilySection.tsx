@@ -21,15 +21,10 @@ import {
   History,
   LayoutGrid,
   List,
-  Search,
   Calendar,
   Clock,
   AlertTriangle,
   RefreshCw,
-  Download,
-  Shield,
-  CheckSquare,
-  Plus,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -55,7 +50,6 @@ import {
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
-import { downloadCsvFile } from "@/utils/csvExport";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge, BadgeVariant } from "@/components/ui/Badge";
@@ -104,30 +98,6 @@ interface FamilyExpenseItem {
   notes?: string | null;
   account_id?: string | null;
   tags?: string[];
-  created_at?: string;
-}
-
-interface FamilyResponsibilityItem {
-  id: string;
-  title: string;
-  category: string;
-  amount: number;
-  frequency: string;
-  due_date?: string | null;
-  assigned_to?: string | null;
-  is_completed: boolean;
-  notes?: string | null;
-  created_at?: string;
-}
-
-interface FamilyVaultItem {
-  id: string;
-  title: string;
-  type: string;
-  provider_or_name: string;
-  contact_number?: string | null;
-  reference_number?: string | null;
-  notes?: string | null;
   created_at?: string;
 }
 
@@ -189,35 +159,14 @@ export default function FamilySection() {
   const [members, setMembers] = useState<FamilyMember[]>(() => getFromLocalCache<FamilyMember[]>(membersKey) || []);
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
   const [familyExpenses, setFamilyExpenses] = useState<FamilyExpenseItem[]>([]);
-  const [responsibilities, setResponsibilities] = useState<FamilyResponsibilityItem[]>([]);
-  const [vaultItems, setVaultItems] = useState<FamilyVaultItem[]>([]);
   const [chartMode, setChartMode] = useState<"spending" | "allowance">("spending");
-  const [activeTab, setActiveTab] = useState<"members" | "history" | "responsibilities" | "vault">("members");
-
-  // Add Responsibility & Vault Modal States
-  const [respModalOpen, setRespModalOpen] = useState(false);
-  const [respTitle, setRespTitle] = useState("");
-  const [respCategory, setRespCategory] = useState("Bills & Utilities");
-  const [respAmount, setRespAmount] = useState("");
-  const [respFrequency, setRespFrequency] = useState("Monthly");
-  const [respDueDate, setRespDueDate] = useState("");
-  const [respAssignedTo, setRespAssignedTo] = useState("");
-  const [respNotes, setRespNotes] = useState("");
-
-  const [vaultModalOpen, setVaultModalOpen] = useState(false);
-  const [vaultTitle, setVaultTitle] = useState("");
-  const [vaultType, setVaultType] = useState("Insurance Policy");
-  const [vaultProvider, setVaultProvider] = useState("");
-  const [vaultContact, setVaultContact] = useState("");
-  const [vaultReference, setVaultReference] = useState("");
-  const [vaultNotes, setVaultNotes] = useState("");
+  const [activeTab, setActiveTab] = useState<"members" | "history">("members");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
-  const [historySearch, setHistorySearch] = useState<string>("");
-  const [historyMemberFilter, setHistoryMemberFilter] = useState<string>("all");
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
   const [reconcilingUpi, setReconcilingUpi] = useState(false);
   const inFlightRef = useRef<boolean>(false);
+  const hasAutoReconciledRef = useRef<boolean>(false);
 
   // Add / Edit Member Modal
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -246,17 +195,15 @@ export default function FamilySection() {
     try {
       const supabase = createClient();
 
-      const [mRes, aRes, expRes, respRes, vaultRes] = await Promise.all([
+      const [mRes, aRes, expRes] = await Promise.all([
         supabase.from("family_members").select("*").eq("user_id", user.id).order("created_at", { ascending: true }),
         supabase.from("accounts").select("id, name, type, balance").eq("user_id", user.id).order("name", { ascending: true }),
         supabase
           .from("expenses")
-          .select("id, amount, expense_date, title, notes, account_id, tags, created_at")
+          .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
           .eq("user_id", user.id)
           .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
           .order("expense_date", { ascending: false }),
-        supabase.from("family_responsibilities").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
-        supabase.from("family_emergency_vault").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
       ]);
 
       if (mRes.data) {
@@ -295,20 +242,6 @@ export default function FamilySection() {
               created_at: e.created_at,
             }))
         );
-      }
-
-      if (respRes.data) {
-        setResponsibilities(
-          respRes.data.map((r: any) => ({
-            ...r,
-            amount: Number(r.amount) || 0,
-            is_completed: Boolean(r.is_completed),
-          }))
-        );
-      }
-
-      if (vaultRes.data) {
-        setVaultItems(vaultRes.data);
       }
     } catch (err) {
       console.error("[FamilySection] Failed to fetch data:", err);
@@ -423,39 +356,12 @@ export default function FamilySection() {
   }, [familyExpenses, isAllTime, selectedMonthYear]);
 
   const filteredFamilyHistory = useMemo(() => {
-    let list = displayedFamilyExpenses;
-
-    if (historyMemberFilter !== "all") {
-      const matchedMember =
-        members.find((m) => m.id === historyMemberFilter) ||
-        members.find((m) => (m.name || "").toLowerCase() === historyMemberFilter.toLowerCase());
-      if (matchedMember) {
-        list = list.filter((item) => doesExpenseMatchMember(item, matchedMember, members));
-      } else {
-        const q = historyMemberFilter.toLowerCase();
-        list = list.filter(
-          (item) => (item.title || "").toLowerCase().includes(q) || (item.notes || "").toLowerCase().includes(q)
-        );
-      }
-    }
-
-    if (historySearch.trim()) {
-      const q = historySearch.toLowerCase();
-      list = list.filter((item) => {
-        const t = (item.title || "").toLowerCase();
-        const n = (item.notes || "").toLowerCase();
-        const acc = accounts.find((a) => a.id === item.account_id);
-        const accName = (acc?.name || "").toLowerCase();
-        return t.includes(q) || n.includes(q) || accName.includes(q) || String(item.amount).includes(q);
-      });
-    }
-
-    return [...list].sort((a, b) => {
+    return [...displayedFamilyExpenses].sort((a, b) => {
       const dateA = a.expense_date ? new Date(a.expense_date).getTime() : 0;
       const dateB = b.expense_date ? new Date(b.expense_date).getTime() : 0;
       return dateB - dateA;
     });
-  }, [displayedFamilyExpenses, historyMemberFilter, historySearch, accounts, members]);
+  }, [displayedFamilyExpenses]);
 
   const historyStats = useMemo(() => {
     const totalSent = filteredFamilyHistory.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
@@ -659,6 +565,17 @@ export default function FamilySection() {
       setReconcilingUpi(false);
     }
   }, [user, reconcilingUpi, membersKey, fetchAllData, showToast]);
+
+  // Automatically scan & link any new imported UPI transfers on first Family view load
+  useEffect(() => {
+    if (!user || hasAutoReconciledRef.current || members.length === 0) return;
+    const hasConfiguredIdentifiers = members.some(
+      (m) => parseUpiVpaList(m.upi_vpa).length > 0 || Boolean(normalizePhone10(m.phone))
+    );
+    if (!hasConfiguredIdentifiers) return;
+    hasAutoReconciledRef.current = true;
+    void handleReconcileFamilyUpi(true);
+  }, [user, members, handleReconcileFamilyUpi]);
 
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -959,110 +876,6 @@ export default function FamilySection() {
     }
   };
 
-  // Responsibilities CRUD
-  const handleSaveResponsibility = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !respTitle.trim()) return;
-    setSubmitting(true);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("family_responsibilities").insert({
-        user_id: user.id,
-        title: respTitle.trim(),
-        category: respCategory.trim() || "Household",
-        amount: Math.max(0, Number(respAmount) || 0),
-        frequency: respFrequency,
-        due_date: respDueDate || null,
-        assigned_to: respAssignedTo.trim() || null,
-        is_completed: false,
-        notes: respNotes.trim() || null,
-      });
-      if (error) throw error;
-      showToast("Responsibility Added", `"${respTitle.trim()}" added to household checklist.`, "success");
-      setRespModalOpen(false);
-      setRespTitle("");
-      setRespAmount("");
-      setRespNotes("");
-      await fetchAllData();
-    } catch {
-      showToast("Save Failed", "Could not add household responsibility.", "error");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleToggleResponsibility = async (item: FamilyResponsibilityItem) => {
-    if (!user) return;
-    try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("family_responsibilities")
-        .update({ is_completed: !item.is_completed })
-        .eq("id", item.id)
-        .eq("user_id", user.id);
-      if (error) throw error;
-      await fetchAllData();
-    } catch {
-      showToast("Update Failed", "Could not update task status.", "error");
-    }
-  };
-
-  const handleDeleteResponsibility = async (id: string) => {
-    if (!user) return;
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("family_responsibilities").delete().eq("id", id).eq("user_id", user.id);
-      if (error) throw error;
-      await fetchAllData();
-    } catch {
-      showToast("Delete Failed", "Could not remove responsibility.", "error");
-    }
-  };
-
-  // Emergency Vault CRUD
-  const handleSaveVaultItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !vaultTitle.trim() || !vaultProvider.trim()) return;
-    setSubmitting(true);
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("family_emergency_vault").insert({
-        user_id: user.id,
-        title: vaultTitle.trim(),
-        type: vaultType,
-        provider_or_name: vaultProvider.trim(),
-        contact_number: vaultContact.trim() || null,
-        reference_number: vaultReference.trim() || null,
-        notes: vaultNotes.trim() || null,
-      });
-      if (error) throw error;
-      showToast("Vault Entry Saved", `"${vaultTitle.trim()}" stored in Emergency Vault.`, "success");
-      setVaultModalOpen(false);
-      setVaultTitle("");
-      setVaultProvider("");
-      setVaultContact("");
-      setVaultReference("");
-      setVaultNotes("");
-      await fetchAllData();
-    } catch {
-      showToast("Save Failed", "Could not save emergency vault entry.", "error");
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDeleteVaultItem = async (id: string) => {
-    if (!user || !confirm("Remove this emergency vault record?")) return;
-    try {
-      const supabase = createClient();
-      const { error } = await supabase.from("family_emergency_vault").delete().eq("id", id).eq("user_id", user.id);
-      if (error) throw error;
-      await fetchAllData();
-    } catch {
-      showToast("Delete Failed", "Could not remove emergency vault item.", "error");
-    }
-  };
-
   // Loading state with Skeletons
   if (loading) {
     return (
@@ -1164,28 +977,6 @@ export default function FamilySection() {
                 Sync UPI
               </Button>
             )}
-
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Download size={13} />}
-              disabled={members.length === 0 && displayedFamilyExpenses.length === 0}
-              onClick={() =>
-                downloadCsvFile(
-                  `arthax-family-${isAllTime ? "all-time" : selectedMonthYear}.csv`,
-                  ["Date", "Recipient / Title", "Amount (INR)", "Notes", "Account"],
-                  displayedFamilyExpenses.map((e) => [
-                    e.expense_date,
-                    e.title || "Family Support",
-                    e.amount,
-                    e.notes || "",
-                    accounts.find((a) => a.id === e.account_id)?.name || "Direct / Cash",
-                  ])
-                )
-              }
-            >
-              Export CSV
-            </Button>
 
             <Button
               variant="primary"
@@ -1356,33 +1147,9 @@ export default function FamilySection() {
                   </span>
                 ),
               },
-              {
-                value: "responsibilities",
-                label: (
-                  <span className="flex items-center gap-1.5">
-                    <CheckSquare size={13} />
-                    <span>Responsibilities</span>
-                    <Badge variant="neutral" className="ml-1">
-                      {responsibilities.length}
-                    </Badge>
-                  </span>
-                ),
-              },
-              {
-                value: "vault",
-                label: (
-                  <span className="flex items-center gap-1.5">
-                    <Shield size={13} />
-                    <span>Emergency Vault</span>
-                    <Badge variant="neutral" className="ml-1">
-                      {vaultItems.length}
-                    </Badge>
-                  </span>
-                ),
-              },
             ]}
             value={activeTab}
-            onChange={(val) => setActiveTab(val as "members" | "history" | "responsibilities" | "vault")}
+            onChange={(val) => setActiveTab(val as "members" | "history")}
           />
 
           {/* Right Controls Header */}
@@ -1405,42 +1172,9 @@ export default function FamilySection() {
                 </Badge>
               </>
             ) : (
-              <>
-                {/* Search in History */}
-                <div className="w-36 sm:w-48">
-                  <Input
-                    placeholder="Search transfers..."
-                    value={historySearch}
-                    onChange={(e) => setHistorySearch(e.target.value)}
-                    leftIcon={<Search size={13} />}
-                  />
-                </div>
-
-                {/* Filter by Member Dropdown */}
-                {members.length > 0 && (
-                  <select
-                    value={historyMemberFilter}
-                    onChange={(e) => setHistoryMemberFilter(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs rounded-xl border font-sans cursor-pointer focus:outline-none"
-                    style={{
-                      borderColor: "var(--app-border)",
-                      backgroundColor: "var(--app-card)",
-                      color: "var(--app-fg)",
-                    }}
-                  >
-                    <option value="all">All Members ({members.length})</option>
-                    {members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({m.relationship})
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <Badge variant="outline" className="font-mono">
-                  {filteredFamilyHistory.length} Transfers • {isAllTime ? "All Time" : monthDisplayTitle}
-                </Badge>
-              </>
+              <Badge variant="outline" className="font-mono">
+                {filteredFamilyHistory.length} Transfers • {isAllTime ? "All Time" : monthDisplayTitle}
+              </Badge>
             )}
           </div>
         </div>
@@ -1967,11 +1701,7 @@ export default function FamilySection() {
               <EmptyState
                 icon={<History size={24} className="text-muted-foreground" />}
                 title="No Transfer History Found"
-                description={
-                  historySearch || historyMemberFilter !== "all"
-                    ? "No transfers match your current filter criteria."
-                    : `No family support transfers recorded for ${isAllTime ? "all time" : monthDisplayTitle}.`
-                }
+                description={`No family support transfers recorded for ${isAllTime ? "all time" : monthDisplayTitle}.`}
                 action={
                   members.length > 0 ? (
                     <Button
@@ -2140,128 +1870,6 @@ export default function FamilySection() {
                     </tbody>
                   </table>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 3: Household Responsibilities */}
-        {activeTab === "responsibilities" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-[var(--app-fg)]">Household Bills &amp; Obligations</h3>
-                <p className="text-xs text-[var(--app-muted)]">Track family utility bills, tuition fees, insurance premiums, and assigned owners.</p>
-              </div>
-              <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setRespModalOpen(true)}>
-                Add Obligation
-              </Button>
-            </div>
-            {responsibilities.length === 0 ? (
-              <EmptyState
-                icon={<CheckSquare size={28} className="text-sky-400" />}
-                title="No Household Responsibilities Logged"
-                description="Assign recurring family obligations such as parents medical insurance, school fees, or society maintenance."
-              />
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {responsibilities.map((r) => (
-                  <Card key={r.id} className="p-4 flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <button
-                        type="button"
-                        onClick={() => handleToggleResponsibility(r)}
-                        className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center transition-colors cursor-pointer ${
-                          r.is_completed
-                            ? "bg-emerald-500 border-emerald-500 text-white"
-                            : "border-[var(--app-border)] bg-[var(--app-card-subtle)]"
-                        }`}
-                        title="Toggle completion"
-                      >
-                        {r.is_completed && <CheckCircle2 size={13} />}
-                      </button>
-                      <div className="space-y-1">
-                        <div className={`text-sm font-bold ${r.is_completed ? "line-through opacity-60" : ""}`}>
-                          {r.title}
-                        </div>
-                        <div className="text-[11px] text-[var(--app-muted)] flex flex-wrap items-center gap-2">
-                          <Badge size="xs" variant="neutral">{r.category}</Badge>
-                          <span>{r.frequency}</span>
-                          {r.assigned_to && <span>• Owner: {r.assigned_to}</span>}
-                          {r.due_date && <span>• Due: {r.due_date}</span>}
-                        </div>
-                        {r.notes && <p className="text-[11px] text-[var(--app-muted)]">{r.notes}</p>}
-                      </div>
-                    </div>
-                    <div className="text-right flex flex-col items-end gap-1.5">
-                      <span className="font-mono font-bold text-sm text-emerald-400">{formatINR(r.amount)}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteResponsibility(r.id)}
-                        className="p-1 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                        title="Delete obligation"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </Card>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Tab 4: Family Emergency Vault */}
-        {activeTab === "vault" && (
-          <div className="space-y-4 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-[var(--app-fg)]">Family Emergency &amp; Policy Vault</h3>
-                <p className="text-xs text-[var(--app-muted)]">Keep nominee contacts, health insurance policy IDs, and emergency contacts accessible for family.</p>
-              </div>
-              <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setVaultModalOpen(true)}>
-                Add Vault Entry
-              </Button>
-            </div>
-            {vaultItems.length === 0 ? (
-              <EmptyState
-                icon={<Shield size={28} className="text-emerald-400" />}
-                title="Emergency Vault Empty"
-                description="Store critical policy numbers, family doctor numbers, CA contacts, and bank locker nominees here."
-              />
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {vaultItems.map((v) => (
-                  <Card key={v.id} className="p-4 space-y-2.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <Badge size="xs" variant="sky">{v.type}</Badge>
-                        <h4 className="font-bold text-sm text-[var(--app-fg)] mt-1.5">{v.title}</h4>
-                        <p className="text-xs text-[var(--app-muted)]">{v.provider_or_name}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteVaultItem(v.id)}
-                        className="p-1 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                        title="Delete vault record"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                    {v.reference_number && (
-                      <div className="text-xs font-mono bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)] px-2.5 py-1.5 rounded-lg">
-                        Ref / Policy #: {v.reference_number}
-                      </div>
-                    )}
-                    {v.contact_number && (
-                      <div className="text-xs font-mono text-emerald-400 flex items-center gap-1.5">
-                        <Phone size={12} />
-                        <span>{v.contact_number}</span>
-                      </div>
-                    )}
-                    {v.notes && <p className="text-[11px] text-[var(--app-muted)]">{v.notes}</p>}
-                  </Card>
-                ))}
               </div>
             )}
           </div>
@@ -2526,141 +2134,6 @@ export default function FamilySection() {
             </Button>
           </div>
         </div>
-      </Modal>
-
-      {/* MODAL 4: ADD HOUSEHOLD RESPONSIBILITY */}
-      <Modal
-        isOpen={respModalOpen}
-        onClose={() => setRespModalOpen(false)}
-        title="Add Household Responsibility"
-        size="md"
-      >
-        <form onSubmit={handleSaveResponsibility} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Title *"
-              placeholder="e.g. Parents Health Insurance"
-              value={respTitle}
-              onChange={(e) => setRespTitle(e.target.value)}
-              required
-            />
-            <Input
-              label="Category"
-              placeholder="e.g. Insurance, Education, Utilities"
-              value={respCategory}
-              onChange={(e) => setRespCategory(e.target.value)}
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <Input
-              label="Amount (₹)"
-              type="number"
-              min="0"
-              value={respAmount}
-              onChange={(e) => setRespAmount(e.target.value)}
-            />
-            <Select
-              label="Frequency"
-              value={respFrequency}
-              onChange={(e) => setRespFrequency(e.target.value)}
-              options={[
-                { value: "Monthly", label: "Monthly" },
-                { value: "Quarterly", label: "Quarterly" },
-                { value: "Annual", label: "Annual" },
-                { value: "One-Time", label: "One-Time" },
-              ]}
-            />
-            <Input
-              label="Due Date"
-              type="date"
-              value={respDueDate}
-              onChange={(e) => setRespDueDate(e.target.value)}
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Assigned Member"
-              placeholder="e.g. Self, Spouse"
-              value={respAssignedTo}
-              onChange={(e) => setRespAssignedTo(e.target.value)}
-            />
-            <Input
-              label="Notes"
-              placeholder="Auto-debit bank info..."
-              value={respNotes}
-              onChange={(e) => setRespNotes(e.target.value)}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button type="button" variant="outline" size="sm" onClick={() => setRespModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" loading={submitting}>
-              Save Obligation
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* MODAL 5: ADD EMERGENCY VAULT ENTRY */}
-      <Modal
-        isOpen={vaultModalOpen}
-        onClose={() => setVaultModalOpen(false)}
-        title="Add Emergency Vault Entry"
-        size="md"
-      >
-        <form onSubmit={handleSaveVaultItem} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Title *"
-              placeholder="e.g. Term Life Policy, Family CA"
-              value={vaultTitle}
-              onChange={(e) => setVaultTitle(e.target.value)}
-              required
-            />
-            <Input
-              label="Category / Type"
-              placeholder="e.g. Insurance Policy, Medical, Bank Nominee"
-              value={vaultType}
-              onChange={(e) => setVaultType(e.target.value)}
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Provider or Contact Name *"
-              placeholder="e.g. HDFC Ergo / Dr. Mehta"
-              value={vaultProvider}
-              onChange={(e) => setVaultProvider(e.target.value)}
-              required
-            />
-            <Input
-              label="Emergency Contact Number"
-              placeholder="+91 98..."
-              value={vaultContact}
-              onChange={(e) => setVaultContact(e.target.value)}
-            />
-          </div>
-          <Input
-            label="Policy / Reference Number"
-            placeholder="e.g. POL-9941827"
-            value={vaultReference}
-            onChange={(e) => setVaultReference(e.target.value)}
-          />
-          <Input
-            label="Important Instructions / Notes"
-            placeholder="Nominee details, locker key location..."
-            value={vaultNotes}
-            onChange={(e) => setVaultNotes(e.target.value)}
-          />
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button type="button" variant="outline" size="sm" onClick={() => setVaultModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" loading={submitting}>
-              Save to Vault
-            </Button>
-          </div>
-        </form>
       </Modal>
     </div>
   );

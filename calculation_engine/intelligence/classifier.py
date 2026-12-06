@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Optional, Dict, Any, List, Tuple
 from .models import TransactionClassificationInput, ClassificationResult
 from .entity_database import lookup_merchant_by_name, lookup_merchant_by_vpa
-from .upi_parser import parse_upi_narration
+from .upi_parser import parse_upi_narration, clean_upi_counterparty
 
 
 class TransactionClassifier:
@@ -603,16 +603,20 @@ class TransactionClassifier:
 
         # 12. Domain Keyword Heuristics (Clean Indian banking terms — no spurious local literals)
         heuristic_rules = [
-            ("Food & Dining", "FOOD_DINING", r"\b(RESTAURANT|CAFE|COFFEE|BAKERY|BIRYANI|PIZZA|HOTEL|DINING|CANTEEN|DHABA|SWEETS|FOOD)\b"),
-            ("Groceries", "FOOD_DINING", r"\b(GROCERY|GROCERIES|SUPERMARKET|KIRANA|VEGETABLE|FRUITS|DAIRY|MILK|PROVISION)\b"),
+            ("Food & Dining", "FOOD_DINING", r"\b(RESTAURANT|CAFE|COFFEE|BAKERY|BIRYANI|PIZZA|HOTEL|DINING|CANTEEN|DHABA|SWEETS|FOOD|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI)\b"),
+            ("Groceries", "FOOD_DINING", r"\b(GROCERY|GROCERIES|SUPERMARKET|SUPER\s*MARKET|SUPER\s*STORE|KIRANA|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|VEGETABLE|VEGETABLES|FRUITS|DAIRY|MILK|CHICKEN|MUTTON|MEAT|FISH)\b"),
             ("Transportation", "TRAVEL", r"\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|CAB|TAXI|METRO|PARKING|TOLL|AUTO\s*RICKSHAW|FASTAG)\b"),
+            ("Vehicle & Servicing", "MERCHANT_EXPENSE", r"\b(GARAGE|AUTO\s*CARE|CAR\s*WASH|CAR\s*SERVICE|BIKE\s*SERVICE|TYRE|TYRES|MOTORS|AUTOMOBILES)\b"),
             ("Travel", "TRAVEL", r"\b(AIRLINE|FLIGHT|AIRPORT|RAILWAY|TRAIN|HOTEL\s*STAY|RESORT|BOOKING)\b"),
-            ("Utilities", "UTILITIES", r"\b(ELECTRICITY|POWER\s*BILL|WATER\s*BILL|BROADBAND|FIBERNET|WIFI|GAS\s*BILL|RECHARGE|POSTPAID|DTH|TELECOM)\b"),
-            ("Healthcare & Fitness", "MERCHANT_EXPENSE", r"\b(PHARMACY|CHEMIST|MEDICAL|MEDICINE|HOSPITAL|CLINIC|DOCTOR|DENTAL|DIAGNOSTIC|LAB|PATHOLOGY|GYM|FITNESS)\b"),
+            ("Utilities", "UTILITIES", r"\b(ELECTRICITY|POWER\s*BILL|WATER\s*BILL|BROADBAND|FIBERNET|WIFI|GAS\s*BILL|RECHARGE|POSTPAID|DTH|TELECOM|CYLINDER|INDANE|HP\s*GAS|BHARAT\s*GAS)\b"),
+            ("Healthcare & Fitness", "MERCHANT_EXPENSE", r"\b(PHARMACY|CHEMIST|MEDICAL|MEDICALS|MEDICINE|HOSPITAL|CLINIC|DOCTOR|DENTAL|DIAGNOSTIC|LAB|PATHOLOGY|GYM|FITNESS|OPTICAL|OPTICALS)\b"),
             ("Insurance", "INSURANCE", r"\b(INSURANCE|POLICY|PREMIUM|GENERAL\s*INS|LIFE\s*INS|HEALTH\s*INS)\b"),
-            ("Rent & Housing", "RENT", r"\b(HOUSE\s*RENT|MONTHLY\s*RENT|FLAT\s*RENT|SOCIETY\s*MAINT|MAINTENANCE\s*BILL|RENTAL)\b"),
-            ("Education", "MERCHANT_EXPENSE", r"\b(SCHOOL\s*FEE|TUITION|COLLEGE|UNIVERSITY|EXAM\s*FEE|COURSE\s*FEE|BOOKS)\b"),
+            ("Rent & Housing", "RENT", r"\b(HOUSE\s*RENT|MONTHLY\s*RENT|FLAT\s*RENT|ROOM\s*RENT|PG\s*RENT|HOSTEL\s*RENT|SOCIETY\s*MAINT|MAINTENANCE\s*BILL|RENTAL|LANDLORD)\b"),
+            ("Home & Maintenance", "MERCHANT_EXPENSE", r"\b(HARDWARE|PLUMBER|PLUMBING|ELECTRICIAN|CARPENTER|PAINTS|MAID|HOUSEKEEPING|CLEANING|LAUNDRY|DRY\s*CLEAN)\b"),
+            ("Personal Care & Grooming", "MERCHANT_EXPENSE", r"\b(SALON|SALOON|BARBER|PARLOUR|PARLOR|SPA|GROOMING|HAIR\s*CUT)\b"),
+            ("Education", "MERCHANT_EXPENSE", r"\b(SCHOOL\s*FEE|TUITION|COLLEGE|UNIVERSITY|EXAM\s*FEE|COURSE\s*FEE|BOOKS|STATIONERY|XEROX)\b"),
             ("Entertainment", "MERCHANT_EXPENSE", r"\b(CINEMA|MULTIPLEX|MOVIE|THEATRE|TICKET|CONCERT|STREAMING)\b"),
+            ("Shopping", "SHOPPING", r"\b(STORES|EMPORIUM|TAILORS|FOOTWEAR|GARMENTS|TEXTILES|APPAREL|FASHION|ELECTRONICS|MOBILE\s*SHOP|JEWELLERS|JEWELERS|COURIER)\b"),
         ]
         for cat, t_type, pattern in heuristic_rules:
             if re.search(pattern, upper):
@@ -631,13 +635,15 @@ class TransactionClassifier:
 
         # 13. UPI P2P / Named Counterparty Resolution
         if upi_meta and cp_name:
+            display_cp = clean_upi_counterparty(cp_name) or cp_name
             if direction == "CREDIT":
                 return ClassificationResult(
                     category="Other Inflow",
                     transaction_type="P2P_CREDIT" if upi_meta.get("mode") == "P2P" else "OTHER_CREDIT",
                     confidence=Decimal("0.7500"),
                     reason="UPI:COUNTERPARTY_CREDIT",
-                    counterparty_name=cp_name,
+                    merchant_name=display_cp,
+                    counterparty_name=display_cp,
                     counterparty_identifier=vpa,
                     channel="UPI",
                     normalized_narration=narration,
@@ -647,7 +653,8 @@ class TransactionClassifier:
                 transaction_type="P2P_TRANSFER" if upi_meta.get("mode") == "P2P" else "MERCHANT_EXPENSE",
                 confidence=Decimal("0.7500"),
                 reason="UPI:COUNTERPARTY_DEBIT",
-                counterparty_name=cp_name,
+                merchant_name=display_cp,
+                counterparty_name=display_cp,
                 counterparty_identifier=vpa,
                 channel="UPI",
                 normalized_narration=narration,

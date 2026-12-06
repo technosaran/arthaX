@@ -18,6 +18,7 @@ from .base_adapter import (
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
+    extract_transaction_reference,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
@@ -298,12 +299,9 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             dir_reason = "AMBIGUOUS_VISUAL_LINE"
             dir_ambiguous = True
 
-        ref_no = None
-        m_ref = re.search(r"\b(\d{12})\b", combined) or re.search(r"(UPI/\d+|NEFT[A-Z0-9]+|IMPS/\d+)", combined)
-        if m_ref:
-            ref_no = m_ref.group(1)
+        ref_no = extract_transaction_reference(combined)
 
-        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^[\d,.]+$", t)])
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens[1:]).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

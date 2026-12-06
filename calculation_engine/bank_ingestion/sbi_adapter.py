@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import pymupdf
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text, is_non_financial_document
+from .base_adapter import BaseBankAdapter, detect_account_type_from_text, is_non_financial_document, extract_transaction_reference
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -276,6 +276,8 @@ class SbiBankAdapter(BaseBankAdapter):
                 or row_dict.get("CHEQUE NO.")
                 or (row[3].strip() if len(row) > 3 else "")
             )
+            if (not ref_no or ref_no == "-") and narration:
+                ref_no = extract_transaction_reference(narration)
 
             debit_str = (
                 row_dict["DEBIT"]
@@ -566,12 +568,9 @@ class SbiBankAdapter(BaseBankAdapter):
                 dir_reason = "AMBIGUOUS_VISUAL_LINE"
                 dir_ambig = True
 
-        ref_no = None
-        m_ref = re.search(r"(?:UPI/|CMS/|NEFT/|IMPS/|CHQ\s*:?\s*)(\w{8,25})", combined_text, re.IGNORECASE)
-        if m_ref:
-            ref_no = m_ref.group(1)
+        ref_no = extract_transaction_reference(combined_text)
 
-        clean_narration = " ".join([t for t in tokens if not re.match(r"^-?[\d,.]+$", t)])
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

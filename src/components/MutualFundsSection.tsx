@@ -18,7 +18,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  Download,
   TrendingUp,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -32,7 +31,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import { downloadCsvFile } from "@/utils/csvExport";
 import {
   DISTINCT_CHART_PALETTE,
   buildDistinctColorMap,
@@ -582,39 +580,6 @@ export default function MutualFundsSection() {
     }
   };
 
-  const handleExportMfCsv = () => {
-    if (holdings.length === 0) return;
-    downloadCsvFile(
-      `arthax-mutual-funds-${new Date().toISOString().split("T")[0]}.csv`,
-      ["Scheme Code", "Scheme Name", "Fund House", "Category", "Plan", "Folio", "Units", "Avg NAV", "Live NAV", "Invested (INR)", "Current Value (INR)", "P&L (INR)", "SIP Active", "SIP Amount", "Provenance", "Notes"],
-      holdings.map((h) => {
-        const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
-        const units = Number(h.units) || 0;
-        const avgNav = Number(h.avg_nav) || 0;
-        const invested = Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * avgNav).toFixed(2);
-        const curVal = +(units * liveNav).toFixed(2);
-        return [
-          h.scheme_code,
-          h.scheme_name,
-          h.fund_house,
-          h.category,
-          h.plan_type,
-          h.folio_number,
-          units,
-          avgNav,
-          liveNav,
-          invested.toFixed(2),
-          curVal.toFixed(2),
-          (curVal - invested).toFixed(2),
-          h.is_sip_active ? "Yes" : "No",
-          h.sip_amount || 0,
-          h.classification_source || "USER_DECLARED",
-          h.notes || "",
-        ];
-      })
-    );
-  };
-
   // Portfolio aggregates and calculations
   const portfolioStats = useMemo(() => {
     let totalInvested = 0;
@@ -795,16 +760,6 @@ export default function MutualFundsSection() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<Download size={13} />}
-            disabled={holdings.length === 0}
-            onClick={handleExportMfCsv}
-            title="Export mutual funds to CSV"
-          >
-            Export CSV
-          </Button>
           <Button
             variant="outline"
             size="sm"

@@ -22,7 +22,6 @@ import {
   Activity,
   Award,
   History,
-  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -39,7 +38,6 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import { downloadCsvFile } from "@/utils/csvExport";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   BullionHolding,
@@ -551,34 +549,6 @@ export default function GoldSilverSection() {
     }
   };
 
-  const handleExportBullionCsv = () => {
-    if (holdings.length === 0) return;
-    downloadCsvFile(
-      `arthax-bullion-${new Date().toISOString().split("T")[0]}.csv`,
-      ["Metal", "Name", "Item Type", "Purity", "Weight (g)", "Quantity", "Total Weight (g)", "Buy Price/g (INR)", "Making Charges", "Tax/GST", "Storage Location", "HUID/Cert ID", "Purchase Date", "Current Value (INR)", "Notes"],
-      holdings.map((h) => {
-        const metrics = calculateHoldingMetrics(h, rates);
-        return [
-          h.metal,
-          h.name,
-          h.item_type,
-          h.purity,
-          h.weight_grams,
-          h.quantity,
-          metrics.totalWeight.toFixed(3),
-          h.buy_price_per_gram,
-          h.making_charges,
-          h.tax_gst,
-          h.storage_location,
-          h.cert_id || "",
-          h.purchase_date,
-          metrics.currentValue.toFixed(2),
-          h.notes || "",
-        ];
-      })
-    );
-  };
-
   // Copy Hallmark / HUID to Clipboard
   const handleCopyCert = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -599,16 +569,6 @@ export default function GoldSilverSection() {
         icon={<Gem size={26} className="text-amber-400" />}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Download size={14} />}
-              onClick={handleExportBullionCsv}
-              disabled={holdings.length === 0}
-            >
-              Export CSV
-            </Button>
-
             <Button
               variant="outline"
               size="sm"

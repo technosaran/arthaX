@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import pymupdf
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text
+from .base_adapter import BaseBankAdapter, detect_account_type_from_text, extract_transaction_reference
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -141,6 +141,8 @@ class KotakBankAdapter(BaseBankAdapter):
             val_d = parse_date(row[val_date_col]) if (val_date_col != -1 and val_date_col < len(row)) else d
             narration = row[narration_col].strip() if narration_col < len(row) else ""
             ref_no = row[ref_col].strip() if (ref_col != -1 and ref_col < len(row)) else None
+            if (not ref_no or ref_no == "-") and narration:
+                ref_no = extract_transaction_reference(narration)
 
             dir_ambig = False
             dir_conf = 1.0
@@ -296,7 +298,7 @@ class KotakBankAdapter(BaseBankAdapter):
                         "lines": [line_str],
                     }
             elif current_tx:
-                if not any(k in line_str.upper() for k in ["STATEMENT SUMMARY", "PAGE ", "TOTAL", "CLOSING BALANCE"]):
+                if not any(k in line_str.upper() for k in ["STATEMENT SUMMARY", "STATEMENT PERIOD", "OPENING BALANCE", "BROUGHT FORWARD", "CARRIED FORWARD", "PAGE ", "TOTAL", "CLOSING BALANCE"]):
                     current_tx["lines"].append(line_str)
                 else:
                     parsed = self._finalize_pdf_tx(current_tx)

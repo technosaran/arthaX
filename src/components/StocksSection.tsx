@@ -21,7 +21,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -38,7 +37,6 @@ import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import { downloadCsvFile } from "@/utils/csvExport";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 
@@ -465,31 +463,6 @@ export default function StocksSection() {
     }
   };
 
-  const handleExportStocksCsv = () => {
-    if (portfolioStats.enrichedHoldings.length === 0) return;
-    downloadCsvFile(
-      `arthax-stocks-${new Date().toISOString().split("T")[0]}.csv`,
-      ["Symbol", "Exchange", "Company", "Sector", "Quantity", "Avg Cost (INR)", "Live LTP (INR)", "Invested (INR)", "Current Value (INR)", "P&L (INR)", "P&L (%)", "Day Chg (%)", "Target Price", "Stop Loss", "Notes"],
-      portfolioStats.enrichedHoldings.map((h) => [
-        h.symbol,
-        h.exchange,
-        h.company_name,
-        h.sector,
-        h.qty,
-        h.avgPrice,
-        h.ltp,
-        h.invested.toFixed(2),
-        h.currentValue.toFixed(2),
-        h.pnl.toFixed(2),
-        h.pnlPercent.toFixed(2),
-        h.dayChangePercent.toFixed(2),
-        h.target_price ?? "",
-        h.stop_loss ?? "",
-        h.notes ?? "",
-      ])
-    );
-  };
-
   // Portfolio Calculations
   const portfolioStats = useMemo(() => {
     let totalInvested = 0;
@@ -680,16 +653,6 @@ export default function StocksSection() {
         description="Indian markets (NSE & BSE) portfolio with real-time price updates auto-synced from Zerodha Kite"
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Download size={13} />}
-              disabled={holdings.length === 0}
-              onClick={handleExportStocksCsv}
-              title="Export equity holdings to CSV"
-            >
-              Export CSV
-            </Button>
             <Button
               variant="outline"
               size="sm"

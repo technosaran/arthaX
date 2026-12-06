@@ -6,12 +6,14 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { logger } from "@/utils/logger";
 import { reconcileInternalTransfers } from "@/utils/transfers";
-import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
+import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { createServiceDelegationToken } from "@/utils/crypto";
+import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import crypto from "crypto";
 
 function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
@@ -229,7 +231,7 @@ export const POST = createApiRoute({
       const parseResult = pyData.result;
       const metadata = parseResult.metadata;
       const validation = parseResult.validation;
-      const transactions = parseResult.transactions || [];
+      let transactions = parseResult.transactions || [];
 
       const reconciliationTier = String(
         validation?.reconciliation_tier ||
@@ -454,6 +456,8 @@ export const POST = createApiRoute({
         raw_metadata?: Record<string, unknown>;
       }
 
+      transactions = await enrichAmbiguousTransactions(transactions as StatementTxInput[]);
+
       const buildLedgerAndCanonicalRows = (resolvedAccountId: string) => {
         const occurrenceCounter = new Map<string, number>();
         const canonicalRows: Array<Record<string, unknown>> = [];
@@ -485,6 +489,12 @@ export const POST = createApiRoute({
           const dedupRaw = occIndex === 0 ? baseKey : `${baseKey}#${occIndex}`;
           const dedupHash = crypto.createHash("sha256").update(dedupRaw).digest("hex");
 
+          const normalizedCat =
+            !t.is_transfer && String(t.direction || "").toUpperCase() === "DEBIT" && t.category
+              ? normalizeCategoryName(t.category)
+              : t.category || "Unknown";
+          const resolvedMerchant = t.merchant_name || t.counterparty_name || undefined;
+
           canonicalRows.push({
             user_id: userId!,
             account_id: resolvedAccountId,
@@ -498,10 +508,10 @@ export const POST = createApiRoute({
             transaction_reference: t.transaction_reference,
             counterparty_name: t.counterparty_name,
             counterparty_identifier: t.counterparty_identifier,
-            merchant_name: t.merchant_name,
-            merchant_category: t.merchant_category,
+            merchant_name: resolvedMerchant,
+            merchant_category: normalizedCat,
             channel: t.channel || "OTHER",
-            category: t.category || "Unknown",
+            category: normalizedCat,
             transaction_type: t.transaction_type || "UNKNOWN",
             classification_confidence: t.classification_confidence || 0.5000,
             classification_reason: t.classification_reason,
@@ -512,7 +522,7 @@ export const POST = createApiRoute({
 
           ledgerRows.push({
             amount: parsedAmount,
-            category: t.category || "Unknown",
+            category: normalizedCat,
             transaction_date: t.transaction_date,
             direction: t.direction,
             original_narration: t.original_narration,
@@ -521,7 +531,7 @@ export const POST = createApiRoute({
             counterparty_type: t.counterparty_type,
             matched_family_member_id: t.matched_family_member_id,
             matched_family_member_name: t.matched_family_member_name,
-            merchant_name: t.merchant_name,
+            merchant_name: resolvedMerchant,
             tags: t.tags,
             is_transfer: t.is_transfer || false,
             dedup_hash: dedupHash,
@@ -554,6 +564,11 @@ export const POST = createApiRoute({
           fieldName: "Statement transaction amount",
           allowNegative: false,
         });
+        const normalizedCat =
+          !t.is_transfer && String(t.direction || "").toUpperCase() === "DEBIT" && t.category
+            ? normalizeCategoryName(t.category)
+            : t.category || "Unknown";
+        const resolvedMerchant = t.merchant_name || t.counterparty_name || undefined;
         return {
           transaction_date: t.transaction_date,
           value_date: t.value_date || t.transaction_date,
@@ -568,10 +583,10 @@ export const POST = createApiRoute({
           counterparty_type: t.counterparty_type,
           matched_family_member_id: t.matched_family_member_id,
           matched_family_member_name: t.matched_family_member_name,
-          merchant_name: t.merchant_name,
-          merchant_category: t.merchant_category,
+          merchant_name: resolvedMerchant,
+          merchant_category: normalizedCat,
           channel: t.channel || "OTHER",
-          category: t.category || "Unknown",
+          category: normalizedCat,
           transaction_type: t.transaction_type || "UNKNOWN",
           classification_confidence: t.classification_confidence || 0.5000,
           classification_reason: t.classification_reason,
@@ -653,6 +668,14 @@ export const POST = createApiRoute({
             typeof atomicData.balance_conflict_error === "string"
               ? atomicData.balance_conflict_error
               : null;
+          if (importedCount > 0) {
+            await deduplicateUnlinkedExpensesAfterStatementImport({
+              supabaseAdmin,
+              userId: userId!,
+              accountId: targetAccountId || null,
+              transactions: transactions as StatementTxInput[],
+            });
+          }
         } else if (atomicErr) {
           if (isMissingRpcError(atomicErr) && !isProdRuntime) {
             logger.warn("Atomic ingestion RPC unavailable in non-production runtime; using dev/test fallback", "StatementUpload", { userId });

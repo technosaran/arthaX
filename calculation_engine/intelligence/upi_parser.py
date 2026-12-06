@@ -32,7 +32,18 @@ KNOWN_MERCHANTS = {
     "DMART": "DMart",
     "APOLLO": "Apollo Pharmacy",
     "NOBROKER": "NoBroker",
+    "KFC": "KFC",
+    "STARBUCKS": "Starbucks",
+    "DOMINOS": "Domino's Pizza",
+    "MCDONALDS": "McDonald's",
+    "BOOKMYSHOW": "BookMyShow",
+    "BLUSMART": "BluSmart",
+    "NAMMA YATRI": "Namma Yatri",
+    "PHARMEASY": "PharmEasy",
+    "1MG": "Tata 1mg",
 }
+
+KNOWN_ACRONYMS = {"KFC", "PVR", "SBI", "HDFC", "ICICI", "LIC", "ATM", "DTH", "EMI", "ACT", "LPG", "SMS", "GST", "BSNL", "MTNL", "BPCL", "HPCL", "IOCL"}
 
 KNOWN_BANK_CODES = {
     "SBIN", "HDFC", "ICIC", "UTIB", "KKBK", "IDIB", "PUNB", "BARB",
@@ -46,7 +57,7 @@ def clean_upi_counterparty(raw: str) -> str:
     if not raw:
         return ""
     s = re.sub(
-        r"\b(PAY\s*TO|PAID\s*TO|TRANSFER\s*TO|SENT\s*TO|PAID|FROM|UPI|NA|NONE|MB|INET|POS|REV)\b",
+        r"\b(PAY\s*TO|PAID\s*TO|TRANSFER\s*TO|SENT\s*TO|PAID|UPI|NONE|INET|POS)\b",
         "",
         raw,
         flags=re.IGNORECASE,
@@ -58,7 +69,12 @@ def clean_upi_counterparty(raw: str) -> str:
     for kw, formatted in KNOWN_MERCHANTS.items():
         if re.search(rf"\b{re.escape(kw)}\b", s.upper()):
             return formatted
-    return s.title() if s.isupper() and len(s) > 4 else s
+    if s.isupper():
+        words = s.split()
+        if len(words) == 1 and words[0] in KNOWN_ACRONYMS:
+            return words[0]
+        return " ".join(w if w in KNOWN_ACRONYMS else w.title() for w in words)
+    return s
 
 
 def _looks_like_bank_code(token: str) -> bool:
@@ -93,15 +109,31 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
                 break
 
     if not vpa:
-        vpa_match = re.search(r"([a-zA-Z0-9._+]{2,64}@[a-zA-Z0-9.]{2,32})", clean_narr)
-        if vpa_match:
-            vpa = vpa_match.group(1).lower()
+        # Domain after '@' in UPI VPAs never contains '-', so match domain strictly without '-'
+        raw_vpa_m = re.search(
+            r"(?:^|[\s/\-])([a-zA-Z0-9._+]+(?:-[a-zA-Z0-9._+]{1,3})?@[a-zA-Z0-9.]{2,32})(?=$|[\s/\-])",
+            clean_narr,
+        )
+        if raw_vpa_m:
+            cand = raw_vpa_m.group(1).lower()
+            local_part, dom_part = cand.split("@", 1)
+            if "-" in local_part:
+                head, tail = local_part.rsplit("-", 1)
+                # Only keep hyphen in VPA if tail is a short suffix (e.g. rahul-1@okaxis) and head isn't UPI/DR/CR
+                if head.upper() in ("UPI", "DR", "CR", "POS", "ATM") or (len(tail) > 3 and not tail.isdigit()):
+                    cand = f"{tail}@{dom_part}" if len(tail) >= 2 else ""
+            if cand and len(cand.split("@", 1)[0]) >= 2:
+                vpa = cand
+        if not vpa:
+            vpa_match = re.search(r"([a-zA-Z0-9._+]{2,64}@[a-zA-Z0-9.]{2,32})", clean_narr)
+            if vpa_match:
+                vpa = vpa_match.group(1).lower()
 
     is_upi = "UPI" in upper or bool(vpa)
     if not is_upi:
         return None
 
-    mode = "P2M" if "P2M" in upper else ("P2P" if "P2P" in upper else None)
+    mode = "P2M" if "P2M" in upper else ("P2P" if ("P2P" in upper or "P2A" in upper) else None)
 
     rrn: Optional[str] = None
     rrn_match = re.search(r"\b(\d{12})\b", clean_narr) or re.search(r"(?:UPI|RRN|UTR)[/:-](\d{9,16})\b", upper)
@@ -118,13 +150,18 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
         upi_idx = next((idx for idx, part in enumerate(raw_parts) if "UPI" in part.upper()), 0)
         parts = raw_parts[upi_idx:]
 
-        if len(parts) >= 4 and parts[1].upper() in ("P2M", "P2P"):
+        if len(parts) >= 4 and parts[1].upper() in ("P2M", "P2P", "P2A"):
             # NPCI standard: UPI / P2M / RRN / Counterparty / VPA / Note
-            mode = parts[1].upper()
+            mode = "P2M" if parts[1].upper() == "P2M" else "P2P"
             if not rrn and re.match(r"^\d{6,16}$", parts[2]):
                 rrn = parts[2]
             raw_cp = parts[3]
-            if not raw_cp.isdigit() and "@" not in raw_cp:
+            if (
+                not raw_cp.isdigit()
+                and "@" not in raw_cp
+                and raw_cp.upper() not in ("DR", "CR", "NA")
+                and not _looks_like_bank_code(raw_cp)
+            ):
                 counterparty_name = raw_cp
             if len(parts) >= 5 and "@" in parts[4] and not vpa:
                 vpa = parts[4].lower()
@@ -135,7 +172,7 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
             candidate_names = []
             for p in parts[1:]:
                 p_up = p.upper()
-                if p_up in ("UPI", "DR", "CR", "P2M", "P2P", "NA", "MB"):
+                if p_up in ("UPI", "DR", "CR", "P2M", "P2P", "P2A", "NA", "MB"):
                     continue
                 if rrn and p == rrn:
                     continue
@@ -149,11 +186,14 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
 
     # Branch 2: Hyphen-delimited HDFC / IndusInd style: UPI-NAME-VPA-IFSC-RRN-NOTE
     elif "-" in clean_narr:
-        parts = [p.strip() for p in clean_narr.split("-") if p.strip()]
+        narr_for_split = clean_narr
+        if vpa:
+            narr_for_split = re.sub(re.escape(vpa), " __VPA__ ", narr_for_split, flags=re.IGNORECASE)
+        parts = [p.strip() for p in narr_for_split.split("-") if p.strip()]
         candidate_names = []
         for p in parts:
             p_up = p.upper()
-            if p_up in ("UPI", "DR", "CR", "POS", "ATM"):
+            if p_up in ("UPI", "DR", "CR", "POS", "ATM", "__VPA__"):
                 continue
             if rrn and p == rrn:
                 continue

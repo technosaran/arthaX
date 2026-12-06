@@ -2,6 +2,8 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -142,16 +144,27 @@ export const POST = createApiRoute({
     const data = body;
     let rpcResponse: unknown;
 
+    let matchedFamilyMember = false;
     if (data.type === "expense") {
+      const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
+      const familyAttr = resolveFamilyExpenseAttribution({
+        members: familyMembers,
+        title: data.title,
+        category: data.category,
+        notes: data.notes,
+        tags: data.tags || [],
+      });
+      matchedFamilyMember = Boolean(familyAttr.matchedMember);
+
       const { data: result, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
         p_user_id: userId!,
-        p_title: data.title,
+        p_title: familyAttr.title,
         p_amount: data.amount,
-        p_category: data.category,
+        p_category: familyAttr.category,
         p_account_id: data.account_id || null,
         p_expense_date: data.date,
         p_notes: data.notes || null,
-        p_tags: data.tags || [],
+        p_tags: familyAttr.tags,
       });
       if (rpcErr) {
         logger.error("Failed to record expense RPC", "TransactionsAPI", { error: rpcErr.message });
@@ -180,7 +193,16 @@ export const POST = createApiRoute({
     const monthPrefix = data.date.slice(0, 7);
     await invalidateUserCaches(
       userId,
-      ["EXPENSES", "INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"],
+      [
+        "EXPENSES",
+        "INCOME",
+        "ACCOUNTS",
+        "PORTFOLIO",
+        "LEDGER",
+        "BUDGETS",
+        "ANALYTICS",
+        ...(matchedFamilyMember ? ["FAMILY_MEMBERS" as const] : []),
+      ],
       { monthPrefix }
     );
 
@@ -308,7 +330,16 @@ export const PATCH = createApiRoute({
     const monthPrefix = body.date.slice(0, 7);
     await invalidateUserCaches(
       userId,
-      ["EXPENSES", "INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"],
+      [
+        "EXPENSES",
+        "INCOME",
+        "ACCOUNTS",
+        "PORTFOLIO",
+        "LEDGER",
+        "BUDGETS",
+        "ANALYTICS",
+        ...(body.category === "Family & Child Care" ? ["FAMILY_MEMBERS" as const] : []),
+      ],
       { monthPrefix }
     );
 

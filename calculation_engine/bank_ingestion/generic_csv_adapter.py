@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text
+from .base_adapter import BaseBankAdapter, detect_account_type_from_text, extract_transaction_reference
 from .generic_pdf_adapter import detect_bank_name_from_text
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import compute_file_hash
@@ -125,6 +125,8 @@ class GenericCsvBankAdapter(BaseBankAdapter):
 
             narration = row[col_map["narration"]].strip() if "narration" in col_map and col_map["narration"] < len(row) else ""
             ref_no = row[col_map["reference"]].strip() if "reference" in col_map and col_map["reference"] < len(row) else None
+            if not ref_no and narration:
+                ref_no = extract_transaction_reference(narration)
 
             # Resolve amount and direction
             try:

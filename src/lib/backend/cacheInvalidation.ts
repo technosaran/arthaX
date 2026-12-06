@@ -15,7 +15,8 @@ export type CacheTarget =
   | "LEDGER"
   | "BUDGETS"
   | "TRANSFERS"
-  | "ANALYTICS";
+  | "ANALYTICS"
+  | "FAMILY_MEMBERS";
 
 /**
  * Universal Cache Invalidator for Backend API Mutations.
@@ -69,6 +70,9 @@ export async function invalidateUserCaches(
         break;
       case "TRANSFERS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.TRANSFERS));
+        break;
+      case "FAMILY_MEMBERS":
+        keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS));
         break;
       case "ANALYTICS": {
         if (options?.monthPrefix) {

@@ -19,7 +19,6 @@ import {
   RotateCcw,
   Download,
   Upload,
-  FileSpreadsheet,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -37,7 +36,6 @@ import { useToast } from "@/context/ToastContext";
 import EntityLogo from "@/components/EntityLogo";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { formatINRWhole } from "@/utils/money";
-import { downloadCsvFile } from "@/utils/csvExport";
 import {
   TaxRuleOverride,
   TaxRuleOverrideSchema,
@@ -404,33 +402,6 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     URL.revokeObjectURL(url);
   };
 
-  const handleExportCaTaxCsv = () => {
-    const rows: Array<Array<unknown>> = [
-      ["SUMMARY", "Assessment Year", assessmentYear, activePreset.rulesVersion],
-      ["SUMMARY", "Equity LTCG Realized", taxData?.realized.equityLtcgGain || 0, `Tax: ${taxData?.realized.equityLtcgTax || 0}`],
-      ["SUMMARY", "Equity STCG Realized", taxData?.realized.equityStcgGain || 0, `Tax: ${taxData?.realized.equityStcgTax || 0}`],
-      ["SUMMARY", "Debt & F&O Gains", (taxData?.realized.debtGain || 0) + (taxData?.realized.fnoIncome || 0), `Tax: ${(taxData?.realized.debtTax || 0) + (taxData?.realized.fnoTax || 0)}`],
-      ["SUMMARY", "Bullion & Bonds Gains", (taxData?.realized.bullionLtcgGain || 0) + (taxData?.realized.bullionStcgGain || 0) + (taxData?.realized.bondsLtcgGain || 0) + (taxData?.realized.bondsStcgGain || 0), `Tax: ${(taxData?.realized.bullionLtcgTax || 0) + (taxData?.realized.bullionStcgTax || 0) + (taxData?.realized.bondsLtcgTax || 0) + (taxData?.realized.bondsStcgTax || 0)}`],
-      ["SUMMARY", "Crypto VDA Gains", taxData?.realized.cryptoGain || 0, `Tax: ${taxData?.realized.cryptoTax || 0}`],
-      ["SUMMARY", "Estimated Capital Gains Tax", taxData?.realized.totalEstimatedTax || 0, ""],
-      ["REGIME", "New Regime Tax", regimeResult.newRegime.totalTax, `Effective ${regimeResult.newRegime.effectiveRatePercent ?? 0}%`],
-      ["REGIME", "Old Regime Tax", regimeResult.oldRegime.totalTax, `Effective ${regimeResult.oldRegime.effectiveRatePercent ?? 0}%`],
-      ["REGIME", "Recommended Regime", regimeResult.recommendedRegime, `Savings: ${regimeResult.savingsAmount}`],
-      ...((taxData?.harvestingOpportunities || []).map((opp) => [
-        "HARVEST_OPPORTUNITY",
-        `${opp.symbol} (${ASSET_LABEL_MAP[opp.assetClass] || opp.assetClass})`,
-        `${opp.gainType} (${opp.holdingPeriodMonths}m)`,
-        `Loss: -${opp.unrealizedLoss} | Tax Saving: +${opp.potentialTaxSavings}`,
-      ])),
-    ];
-    downloadCsvFile(
-      `arthax-ca-tax-summary-${assessmentYear}.csv`,
-      ["Section", "Item / Symbol", "Metric / Classification", "Tax / Detail"],
-      rows
-    );
-    showToast("CA Tax Summary Exported", `Downloaded tax schedule CSV for ${activePreset.shortLabel}.`, "success");
-  };
-
   const handleImportPresetJson = async () => {
     try {
       const json = JSON.parse(jsonImportText);
@@ -695,16 +666,6 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                 </button>
               ))}
             </div>
-
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<FileSpreadsheet size={13} />}
-              onClick={handleExportCaTaxCsv}
-              title="Export CA-ready Tax Summary & Harvesting Schedule CSV"
-            >
-              Export CA CSV
-            </Button>
 
             <Button
               variant="outline"

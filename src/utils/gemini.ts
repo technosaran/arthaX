@@ -264,7 +264,8 @@ Analyze the provided input (text, voice audio, or image receipt / UPI screenshot
 }
 
 Rules:
-- EXPENSE categories MUST be one of: "Food & Dining", "Groceries & Essentials", "Transport & Fuel", "Travel & Vacations", "Utilities & Bills", "Housing & Rent", "Health & Medical", "Fitness & Sports", "Subscriptions & SaaS", "Entertainment & OTT", "Electronics & Gadgets", "Shopping & Lifestyle", "Education & Learning", "Investments & Wealth", "Debt & Loan EMI", "Insurance & Protection", "Other & Contingency".
+- EXPENSE categories MUST be one of: "Food & Dining", "Groceries & Essentials", "Transport & Fuel", "Travel & Vacations", "Utilities & Bills", "Housing & Rent", "Health & Medical", "Fitness & Sports", "Subscriptions & SaaS", "Entertainment & OTT", "Electronics & Gadgets", "Shopping & Lifestyle", "Education & Learning", "Family & Child Care", "Investments & Wealth", "Debt & Loan EMI", "Insurance & Protection", "Other & Contingency".
+- For UPI payment screenshots (GPay/PhonePe/Paytm), set "title" to the exact recipient shown after "To:" (plus any unmasked UPI ID or visible phone digits), NOT the sender shown after "From:", and set "accountQuery" to the debited bank account.
 - For query commands like showing balance/spending/budget/chart/portfolio/stocks/mf/bullion or undo last transaction, map to the matching intent.
 - For stock quote or add_stock voice commands, populate "symbol", "quantity", "price", and "exchange" ("NSE" default).
 - For set_budget commands, set intent="set_budget", category, amount.

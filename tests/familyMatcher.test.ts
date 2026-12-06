@@ -4,6 +4,8 @@ import {
   doesExpenseMatchFamilyMember,
   extractUpiVpa,
   matchFamilyMemberForTransfer,
+  parseAddToFamilyIntent,
+  resolveFamilyExpenseAttribution,
   type FamilyMemberMatcherInput,
 } from "../src/utils/familyMatcher";
 
@@ -105,5 +107,95 @@ describe("Family Transfer Matching & Same-Name Disambiguation", () => {
     };
     expect(doesExpenseMatchFamilyMember(legacySiblingExp, members[0], members)).toBe(true);
     expect(doesExpenseMatchFamilyMember(legacySiblingExp, members[1], members)).toBe(false);
+  });
+
+  it("auto-promotes matching manual/receipt/API expenses into Family & Child Care with deterministic tags", () => {
+    const matched = resolveFamilyExpenseAttribution({
+      members,
+      title: "UPI to rahul.bro@okaxis",
+      category: "Other & Contingency",
+      notes: "🧾 Receipt Photo Scan",
+      tags: ["telegram", "receipt", "photo"],
+    });
+
+    expect(matched.matchedMember?.id).toBe("uuid-rahul-bro");
+    expect(matched.title).toBe("Money sent to Rahul");
+    expect(matched.category).toBe("Family & Child Care");
+    expect(matched.tags).toEqual(
+      expect.arrayContaining(["telegram", "receipt", "photo", "family", "family_support", "family_member:uuid-rahul-bro"])
+    );
+
+    const unmatched = resolveFamilyExpenseAttribution({
+      members,
+      title: "Swiggy Order",
+      category: "Food & Dining",
+      notes: "Lunch",
+      tags: ["telegram"],
+    });
+    expect(unmatched.matchedMember).toBeNull();
+    expect(unmatched.title).toBe("Swiggy Order");
+    expect(unmatched.category).toBe("Food & Dining");
+    expect(unmatched.tags).toEqual(["telegram"]);
+  });
+
+  it("parses explicit add-to-family Telegram prompts without auto-creating on normal transfers", () => {
+    // 1. Screenshot caption "this is my mom add to family" with Gemini-extracted recipient "R VALLINAYAKI"
+    const fromPhoto = parseAddToFamilyIntent({
+      text: "this is my mom add to family",
+      extractedTitle: "R VALLINAYAKI",
+      extractedVpa: "••••home@okhdfcbank",
+    });
+    expect(fromPhoto).not.toBeNull();
+    expect(fromPhoto?.name).toBe("R Vallinayaki");
+    expect(fromPhoto?.relationship).toBe("Parent");
+    expect(fromPhoto?.upiVpa).toBeNull(); // Masked VPA is safely ignored
+    expect(fromPhoto?.aliases).toEqual(expect.arrayContaining(["Mom", "Vallinayaki"]));
+
+    // 2. Explicit text command with phone, VPA, and amount
+    const fromText = parseAddToFamilyIntent({
+      text: "sent 1500 to mom R Vallinayaki 9876541044 r.valli@okhdfcbank add to family",
+    });
+    expect(fromText).not.toBeNull();
+    expect(fromText?.name).toBe("R Vallinayaki");
+    expect(fromText?.relationship).toBe("Parent");
+    expect(fromText?.phone).toBe("9876541044");
+    expect(fromText?.upiVpa).toBe("r.valli@okhdfcbank");
+    expect(fromText?.cleanedAmountText).not.toContain("9876541044");
+    expect(fromText?.cleanedAmountText).toContain("1500");
+
+    // 3. Normal transfer message MUST NOT trigger card creation
+    expect(parseAddToFamilyIntent({ text: "sent 1500 to mom" })).toBeNull();
+    expect(parseAddToFamilyIntent({ text: "paid 500 to Swiggy" })).toBeNull();
+  });
+
+  it("matches both Indian Bank full VPA and SBI truncated counterparty narrations for the same member", () => {
+    const momList: FamilyMemberMatcherInput[] = [
+      {
+        id: "uuid-mom",
+        name: "R Vallinayaki",
+        relationship: "Parent",
+        upi_vpa: "technosaran.home@okhdfcbank",
+        aliases: ["Mom", "R Valli", "Vallinayaki"],
+      },
+    ];
+
+    const indianBankMatch = matchFamilyMemberForTransfer({
+      members: momList,
+      narration:
+        "SBIN0014619/R VALLINAYAKI,XXXXX81044/TECHNOSARAN.HOME@OKHDFCBANK,UPI/63180571533 3/UPI, UPI DR",
+      vpa: "technosaran.home@okhdfcbank",
+      counterpartyName: "3",
+    });
+    expect(indianBankMatch?.member.id).toBe("uuid-mom");
+    expect(indianBankMatch?.method).toBe("UPI_VPA");
+
+    const sbiTruncatedMatch = matchFamilyMemberForTransfer({
+      members: momList,
+      narration: "WDL TFR UPI/DR/633258835498/R VALLI/SBIN/technosara/UPI 0097695162091",
+      vpa: null,
+      counterpartyName: "R Valli",
+    });
+    expect(sbiTruncatedMatch?.member.id).toBe("uuid-mom");
+    expect(sbiTruncatedMatch?.method).toBe("COUNTERPARTY_EXACT");
   });
 });

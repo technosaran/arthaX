@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getBaseUrl } from "@/config/seo";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { matchAccount, AccountSummary } from "@/utils/expenseParser";
+import { matchAccount, parseExpenseMessage, AccountSummary } from "@/utils/expenseParser";
 import { classifyFinancialMessage } from "@/utils/financeParser";
 import {
   sendTelegramMessage,
@@ -46,10 +46,11 @@ import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/u
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
 import { fetchStockQuote } from "@/utils/stockQuote";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import { ensureFamilyMemberCard } from "@/lib/backend/familyAutoCreate";
 import {
   buildFamilyMemberTag,
-  extractUpiVpa,
-  matchFamilyMemberForTransfer,
+  parseAddToFamilyIntent,
+  resolveFamilyExpenseAttribution,
 } from "@/utils/familyMatcher";
 import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
@@ -580,8 +581,63 @@ export async function POST(req: NextRequest) {
               // Photo of Receipt / Bill / Debit Screenshot
               const targetAccount = matchAccount(aiMediaParsed.accountQuery, userAccounts);
               const amt = aiMediaParsed.amount!;
-              const title = aiMediaParsed.title || "Receipt Scan";
-              const category = aiMediaParsed.category || "Other & Contingency";
+              const rawPhotoTitle = aiMediaParsed.title || "Receipt Scan";
+              const rawPhotoCategory = aiMediaParsed.category || "Other & Contingency";
+              const photoNotes = `🧾 Receipt Photo Scan${captionText ? ` ("${captionText}")` : ""}`;
+
+              const addToFamilySpec = parseAddToFamilyIntent({
+                text: captionText,
+                extractedTitle: rawPhotoTitle,
+              });
+
+              let title = rawPhotoTitle;
+              let category = rawPhotoCategory;
+              let finalTags = ["telegram", "receipt", "photo"];
+              let matchedFamily = false;
+              let familyBanner = "";
+
+              if (addToFamilySpec) {
+                try {
+                  const ensured = await ensureFamilyMemberCard({ userId, spec: addToFamilySpec });
+                  title = `Money sent to ${ensured.member.name}`;
+                  category = "Family & Child Care";
+                  finalTags = [
+                    "telegram",
+                    "receipt",
+                    "photo",
+                    "family",
+                    "family_support",
+                    buildFamilyMemberTag(ensured.member.id),
+                  ];
+                  matchedFamily = true;
+                  const statusLabel = ensured.created
+                    ? "Family Card Created"
+                    : ensured.updated
+                      ? "Family Card Updated"
+                      : "Matched Family Card";
+                  familyBanner = `👨‍👩‍👧‍👦 <b>${statusLabel}:</b> ${escapeTelegramHtml(ensured.member.name)} (${escapeTelegramHtml(addToFamilySpec.relationship)})\n\n`;
+                } catch (famErr) {
+                  logger.warn("Failed to auto-create family card from photo", "TelegramWebhook", {
+                    error: famErr instanceof Error ? famErr.message : String(famErr),
+                  });
+                }
+              }
+
+              if (!matchedFamily) {
+                const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
+                const familyAttr = resolveFamilyExpenseAttribution({
+                  members: familyMembers,
+                  title: rawPhotoTitle,
+                  category: rawPhotoCategory,
+                  notes: photoNotes,
+                  narration: `${rawPhotoTitle} ${captionText}`,
+                  tags: ["telegram", "receipt", "photo"],
+                });
+                title = familyAttr.title;
+                category = familyAttr.category;
+                finalTags = familyAttr.tags;
+                matchedFamily = Boolean(familyAttr.matchedMember);
+              }
 
               const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
                 p_user_id: userId,
@@ -590,8 +646,8 @@ export async function POST(req: NextRequest) {
                 p_category: category,
                 p_account_id: targetAccount?.id || null,
                 p_expense_date: expenseDate,
-                p_notes: `🧾 Receipt Photo Scan${captionText ? ` ("${captionText}")` : ""}`,
-                p_tags: ["telegram", "receipt", "photo"],
+                p_notes: photoNotes,
+                p_tags: finalTags,
               });
 
               if (!rpcErr) {
@@ -601,12 +657,13 @@ export async function POST(req: NextRequest) {
                   getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
                   getUserCacheKey(userId, CACHE_KEYS.LEDGER),
                   getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+                  ...(matchedFamily ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
                 ]);
 
                 await sendTelegramMessage({
                   chatId,
                   text:
-                    `🧾 <b>Receipt Scanned &amp; Logged!</b>\n\n` +
+                    `${familyBanner}🧾 <b>Receipt Scanned &amp; Logged!</b>\n\n` +
                     formatExpenseConfirmation({
                       amount: amt,
                       category,
@@ -1495,6 +1552,116 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     const idempotencyTag = messageId ? `[telegram_${messageId}]` : null;
 
+    // Explicit "add ... to family" command (creates/updates Family card ONLY when user asks)
+    const explicitAddFamilySpec = parseAddToFamilyIntent({ text: rawText });
+    if (explicitAddFamilySpec) {
+      try {
+        const ensured = await ensureFamilyMemberCard({ userId, spec: explicitAddFamilySpec });
+        const parsedAmountCtx = parseExpenseMessage(explicitAddFamilySpec.cleanedAmountText, userAccounts);
+        const transferAmount =
+          parsedAmountCtx.amount && parsedAmountCtx.amount > 0 && parsedAmountCtx.amount <= 10_000_000
+            ? parsedAmountCtx.amount
+            : 0;
+
+        let expenseId: string | undefined;
+        let accountName = "None";
+        let newBalance: number | undefined;
+
+        if (transferAmount > 0) {
+          const targetAccount = matchAccount(parsedAmountCtx.accountQuery, userAccounts);
+          const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
+          const notesContent = idempotencyTag
+            ? `Automated via Telegram ${idempotencyTag} ("${rawText}")`
+            : `Automated via Telegram ("${rawText}")`;
+
+          const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
+            p_user_id: userId,
+            p_title: `Money sent to ${ensured.member.name}`,
+            p_amount: transferAmount,
+            p_category: "Family & Child Care",
+            p_account_id: targetAccount?.id || null,
+            p_expense_date: expenseDate,
+            p_notes: notesContent,
+            p_tags: [
+              "telegram",
+              "automated",
+              "family",
+              "family_support",
+              buildFamilyMemberTag(ensured.member.id),
+            ],
+          });
+
+          if (!rpcErr && rpcResult) {
+            expenseId = rpcResult.expense_id;
+            accountName = rpcResult.account_name || targetAccount?.name || "None";
+            newBalance = targetAccount ? rpcResult.new_balance : undefined;
+          }
+        }
+
+        await invalidateCachedData([
+          getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS),
+          ...(transferAmount > 0
+            ? [
+                getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
+                getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
+                getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
+                getUserCacheKey(userId, CACHE_KEYS.LEDGER),
+                getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
+              ]
+            : []),
+        ]);
+
+        const cardActionLabel = ensured.created
+          ? "Family Card Created"
+          : ensured.updated
+            ? "Family Card Updated"
+            : "Family Card Matched";
+        const detailLines = [
+          `• <b>Name:</b> ${escapeTelegramHtml(ensured.member.name)}`,
+          `• <b>Relation:</b> ${escapeTelegramHtml(explicitAddFamilySpec.relationship)}`,
+          ensured.member.upi_vpa ? `• <b>UPI ID:</b> <code>${escapeTelegramHtml(ensured.member.upi_vpa)}</code>` : null,
+          ensured.member.phone ? `• <b>Phone:</b> <code>${escapeTelegramHtml(ensured.member.phone)}</code>` : null,
+          Array.isArray(ensured.member.aliases) && ensured.member.aliases.length > 0
+            ? `• <b>Aliases:</b> ${escapeTelegramHtml(ensured.member.aliases.join(", "))}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const transferSection =
+          transferAmount > 0
+            ? `\n\n` +
+              formatExpenseConfirmation({
+                amount: transferAmount,
+                category: "Family & Child Care",
+                title: `Money sent to ${ensured.member.name}`,
+                accountName,
+                newBalance,
+              })
+            : "";
+
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}👨‍👩‍👧‍👦 <b>${cardActionLabel}!</b>\n\n${detailLines}${transferSection}`,
+          replyMarkup: expenseId ? getExpenseActionKeyboard(expenseId) : getStandardInlineKeyboard(webAppUrl),
+        });
+
+        return NextResponse.json({
+          success: true,
+          family_member_id: ensured.member.id,
+          created: ensured.created,
+          expense_id: expenseId,
+        });
+      } catch (famErr) {
+        logger.error("Failed to process add-to-family command", "TelegramWebhook", famErr);
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Could not add family member right now.</b> Please try again.`,
+        });
+        return NextResponse.json({ success: false, error: "Failed to create family member" }, { status: 500 });
+      }
+    }
+
     // Pure Standalone Number (e.g. "623", "500") -> 1-Tap Category Picker Keyboard
     const isPureNumber = /^(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:rs\.?|inr|₹)?$/i.test(rawText.trim());
     if (isPureNumber) {
@@ -1712,18 +1879,18 @@ export async function POST(req: NextRequest) {
         : `Automated via Telegram ("${rawText}")`;
 
       const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
-      const familyMatch = matchFamilyMemberForTransfer({
+      const familyAttr = resolveFamilyExpenseAttribution({
         members: familyMembers,
+        title: intent.data.title,
+        category: intent.data.category,
+        notes: notesContent,
         narration: `${rawText} ${intent.data.title || ""}`,
-        vpa: extractUpiVpa(rawText) || extractUpiVpa(intent.data.title),
-        counterpartyName: intent.data.title,
+        tags: ["telegram", "automated"],
       });
 
-      const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : intent.data.title;
-      const finalCategory = familyMatch ? "Family & Child Care" : intent.data.category;
-      const finalTags = familyMatch
-        ? ["telegram", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
-        : ["telegram", "automated"];
+      const finalTitle = familyAttr.title;
+      const finalCategory = familyAttr.category;
+      const finalTags = familyAttr.tags;
 
       const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
         p_user_id: userId,
@@ -1747,7 +1914,7 @@ export async function POST(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
         getUserCacheKey(userId, CACHE_KEYS.LEDGER),
         getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
+        ...(familyAttr.matchedMember ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
       ]);
 
       const updatedBalance = rpcResult?.new_balance;

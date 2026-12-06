@@ -8,11 +8,7 @@ import { constantTimeCompare } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
-import {
-  buildFamilyMemberTag,
-  extractUpiVpa,
-  matchFamilyMemberForTransfer,
-} from "@/utils/familyMatcher";
+import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 
 interface ShortcutRequestBody {
   text?: string;
@@ -346,18 +342,17 @@ export async function POST(req: NextRequest) {
     const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
 
     const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
-    const familyMatch = matchFamilyMemberForTransfer({
+    const familyAttr = resolveFamilyExpenseAttribution({
       members: familyMembers,
+      title: parsed.title,
+      category: parsed.category,
       narration: rawText,
-      vpa: extractUpiVpa(rawText),
-      counterpartyName: parsed.title,
+      tags: ["siri", "voice", "automated"],
     });
 
-    const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : parsed.title;
-    const finalCategory = familyMatch ? "Family & Child Care" : parsed.category;
-    const finalTags = familyMatch
-      ? ["siri", "voice", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
-      : ["siri", "voice", "automated"];
+    const finalTitle = familyAttr.title;
+    const finalCategory = familyAttr.category;
+    const finalTags = familyAttr.tags;
 
     const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
       p_user_id: userId,
@@ -392,7 +387,7 @@ export async function POST(req: NextRequest) {
         getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
         getUserCacheKey(userId, CACHE_KEYS.LEDGER),
         getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-        ...(familyMatch ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
+        ...(familyAttr.matchedMember ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
       ]);
     } catch (cErr) {
       console.warn("[Siri Endpoint] Redis cache invalidation warning:", cErr);

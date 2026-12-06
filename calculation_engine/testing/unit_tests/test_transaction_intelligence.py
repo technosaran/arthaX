@@ -409,3 +409,83 @@ def test_classifier_applies_user_classification_rules():
     assert res.category == "Housing & Rent"
     assert res.confidence == Decimal("0.9900")
     assert res.reason.startswith("USER_RULE:")
+
+
+def test_classifier_handles_indian_local_shop_heuristics():
+    kirana = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("240.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982737200/BALAJI GENERAL STORE/q123@ybl/UPI",
+            transaction_date=date(2026, 11, 12),
+        )
+    )
+    assert kirana.category == "Groceries"
+
+    salon = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("350.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982737201/TRENDZ SALON/q456@ybl/UPI",
+            transaction_date=date(2026, 11, 13),
+        )
+    )
+    assert salon.category == "Personal Care & Grooming"
+
+    hardware = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("680.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2M/631982737202/LAXMI HARDWARE/q789@ybl/UPI",
+            transaction_date=date(2026, 11, 14),
+        )
+    )
+    assert hardware.category == "Home & Maintenance"
+
+
+def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
+    from calculation_engine.bank_ingestion.base_adapter import BaseBankAdapter, extract_transaction_reference
+
+    # Hyphenated VPA in HDFC hyphen-delimited format must not split or lose VPA
+    hdfc_upi = parse_upi_narration("UPI-RAHUL SHARMA-rahul-1@okaxis-HDFC0000123-631982736122-RENT")
+    assert hdfc_upi is not None
+    assert hdfc_upi["vpa"] == "rahul-1@okaxis"
+    assert hdfc_upi["counterparty_name"] == "Rahul Sharma"
+    assert hdfc_upi["note"] == "RENT"
+
+    # P2P / unknown shop classification must set merchant_name so title isn't raw narration
+    p2p_cls = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("1500.00"),
+            direction="DEBIT",
+            original_narration="UPI/P2P/631982736122/SURESH KUMAR/suresh@okicici/UPI",
+            transaction_date=date(2026, 11, 15),
+        )
+    )
+    assert p2p_cls.merchant_name == "Suresh Kumar"
+    assert p2p_cls.counterparty_name == "Suresh Kumar"
+
+    # Unified reference extraction across slash & visual lines
+    assert extract_transaction_reference("UPI/P2M/631982736122/SWIGGY/swiggy@icici") == "631982736122"
+    assert extract_transaction_reference("UPI/631982736122/SWIGGY") == "631982736122"
+
+    # Visual PDF parser must ignore header/summary Opening Balance lines and keep middle narration numbers
+    class _DummyAdapter(BaseBankAdapter):
+        def can_parse(self, content, filename): return False
+        def parse(self, content, filename, passwords=None): raise NotImplementedError
+
+    dummy = _DummyAdapter()
+    assert dummy.finalize_visual_pdf_tx({
+        "date": date(2026, 11, 1),
+        "raw_idx": 1,
+        "lines": ["01/11/2026 OPENING BALANCE 50,000.00"],
+    }) is None
+
+    parsed_tx = dummy.finalize_visual_pdf_tx({
+        "date": date(2026, 11, 5),
+        "raw_idx": 2,
+        "lines": ["05/11/2026 UPI DR SECTOR 18 SHOP 12 450.00 DR 49,550.00 CR"],
+    })
+    assert parsed_tx is not None
+    assert "SECTOR 18 SHOP 12" in parsed_tx.normalized_narration
+    assert "450.00" not in parsed_tx.normalized_narration

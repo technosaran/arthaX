@@ -9,11 +9,7 @@ import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
-import {
-  buildFamilyMemberTag,
-  extractUpiVpa,
-  matchFamilyMemberForTransfer,
-} from "@/utils/familyMatcher";
+import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 
 /**
  * Webhook Verification Handler (GET)
@@ -300,18 +296,18 @@ export async function POST(req: NextRequest) {
       : `Automated via WhatsApp ("${messageText}")`;
 
     const familyMembers = await fetchUserFamilyMembers(userId).catch(() => []);
-    const familyMatch = matchFamilyMemberForTransfer({
+    const familyAttr = resolveFamilyExpenseAttribution({
       members: familyMembers,
+      title: parsed.title,
+      category: parsed.category,
+      notes: notesContent,
       narration: messageText,
-      vpa: extractUpiVpa(messageText),
-      counterpartyName: parsed.title,
+      tags: ["whatsapp", "automated"],
     });
 
-    const finalTitle = familyMatch ? `Money sent to ${familyMatch.member.name}` : parsed.title;
-    const finalCategory = familyMatch ? "Family & Child Care" : parsed.category;
-    const finalTags = familyMatch
-      ? ["whatsapp", "automated", "family", "family_support", buildFamilyMemberTag(familyMatch.member.id)]
-      : ["whatsapp", "automated"];
+    const finalTitle = familyAttr.title;
+    const finalCategory = familyAttr.category;
+    const finalTags = familyAttr.tags;
 
     const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_record_expense_atomic", {
       p_user_id: userId,
@@ -341,7 +337,7 @@ export async function POST(req: NextRequest) {
         ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"],
         { monthPrefix: expenseDate.slice(0, 7) }
       );
-      if (familyMatch) {
+      if (familyAttr.matchedMember) {
         await invalidateCachedData([getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)]);
       }
     } catch (cErr) {

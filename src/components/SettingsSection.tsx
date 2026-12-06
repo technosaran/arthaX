@@ -59,8 +59,6 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import BankLogo from "@/components/BankLogo";
 import { McpIntegrationCard } from "@/components/McpIntegrationCard";
 import { StatementPasswordModal } from "@/components/StatementPasswordModal";
-import RecurringRulesModal from "@/components/RecurringRulesModal";
-import ClassificationRulesModal from "@/components/ClassificationRulesModal";
 import {
   getDeferredInstallPrompt,
   isIosSafariBrowser,
@@ -366,9 +364,6 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
   const [gmailEmail, setGmailEmail] = useState("");
   const [panInput, setPanInput] = useState("");
   const [dobInput, setDobInput] = useState("");
-  const [recurringRulesModalOpen, setRecurringRulesModalOpen] = useState(false);
-  const [classificationRulesModalOpen, setClassificationRulesModalOpen] = useState(false);
-  const [ruleAccounts, setRuleAccounts] = useState<Array<{ id: string; name: string; type?: string; last_four?: string | null }>>([]);
   const [phoneInput, setPhoneInput] = useState("");
   const [accountNumberInput, setAccountNumberInput] = useState("");
   const [savingIdentity, setSavingIdentity] = useState(false);
@@ -3209,135 +3204,6 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
         {/* TAB 3: INTEGRATIONS & BOTS */}
         {activeTab === "integrations" && (
           <div className="space-y-6 animate-in fade-in duration-200">
-            {/* AUTOMATION ENGINE TELEMETRY & RULES SHORTCUTS */}
-            <Card className="p-6 sm:p-7 space-y-5">
-              <div className="flex items-center justify-between flex-wrap gap-3 pb-4 border-b border-[var(--app-border-subtle)]">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center flex-shrink-0">
-                    <Zap size={20} />
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-bold tracking-tight">Automation Telemetry &amp; Rules Center</h2>
-                    <p className="text-xs opacity-60">
-                      Live statement parser health, recurring execution queue, and custom auto-classification rules
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    icon={<Calendar size={12} />}
-                    onClick={async () => {
-                      try {
-                        const supabase = createClient();
-                        const { data } = await supabase
-                          .from("accounts")
-                          .select("id, name, type, last_four")
-                          .order("name");
-                        setRuleAccounts((data || []) as Array<{ id: string; name: string; type?: string; last_four?: string | null }>);
-                      } catch {}
-                      setRecurringRulesModalOpen(true);
-                    }}
-                  >
-                    Recurring Rules ({automationStatus?.recurring?.activeCount ?? 0})
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    icon={<ShieldCheck size={12} />}
-                    onClick={() => setClassificationRulesModalOpen(true)}
-                  >
-                    Classification Rules
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    icon={<RefreshCw size={12} />}
-                    onClick={() => fetchAutomationStatus(true)}
-                  >
-                    Refresh Telemetry
-                  </Button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-1">
-                  <div className="text-[10px] uppercase font-mono opacity-60">Statements Reconciled</div>
-                  <div className="text-base font-extrabold font-mono text-emerald-400">
-                    {automationStatus?.statements?.reconciled ?? 0} / {automationStatus?.statements?.totalIngested ?? 0}
-                  </div>
-                  <div className="text-[10px] opacity-70">
-                    Pass Rate: {automationStatus?.statements?.reconciliationPassRate ?? "N/A"}%
-                  </div>
-                </div>
-                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-1">
-                  <div className="text-[10px] uppercase font-mono opacity-60">Canonical Ledger</div>
-                  <div className="text-base font-extrabold font-mono text-[var(--app-fg)]">
-                    {automationStatus?.transactions?.totalCanonical ?? 0} txns
-                  </div>
-                  <div className="text-[10px] opacity-70">
-                    AI Confidence: {((automationStatus?.transactions?.averageConfidence ?? 0) * 100).toFixed(0)}%
-                  </div>
-                </div>
-                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-1">
-                  <div className="text-[10px] uppercase font-mono opacity-60">Recurring Queue</div>
-                  <div className="text-base font-extrabold font-mono text-sky-400">
-                    {automationStatus?.recurring?.activeCount ?? 0} active
-                  </div>
-                  <div className="text-[10px] opacity-70">
-                    Due Today: {automationStatus?.recurring?.dueCount ?? 0} • Next: {automationStatus?.recurring?.nextRunDate || "None"}
-                  </div>
-                </div>
-                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] space-y-1">
-                  <div className="text-[10px] uppercase font-mono opacity-60">Pending Inbox Queue</div>
-                  <div className="text-base font-extrabold font-mono text-amber-400">
-                    {automationStatus?.pendingAttachments?.totalPending ?? 0}
-                  </div>
-                  <div className="text-[10px] opacity-70">
-                    Locked PDFs: {automationStatus?.pendingAttachments?.passwordRequiredCount ?? 0}
-                  </div>
-                </div>
-              </div>
-
-              {automationStatus?.recentJobs && automationStatus.recentJobs.length > 0 && (
-                <div className="space-y-2 pt-2 border-t border-[var(--app-border-subtle)]">
-                  <div className="text-[10px] uppercase font-mono font-bold opacity-60">
-                    Recent Background Jobs
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    {automationStatus.recentJobs.slice(0, 4).map((job) => (
-                      <div
-                        key={job.id}
-                        className="px-3 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex items-center justify-between gap-2 text-[11px]"
-                      >
-                        <div className="truncate font-mono font-semibold">{job.job_type}</div>
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          <Badge
-                            variant={
-                              job.status === "COMPLETED"
-                                ? "emerald"
-                                : job.status === "FAILED"
-                                ? "rose"
-                                : "amber"
-                            }
-                            size="xs"
-                          >
-                            {job.status}
-                          </Badge>
-                          {job.completed_at && (
-                            <span className="text-[10px] opacity-60 font-mono">
-                              {new Date(job.completed_at).toLocaleDateString("en-IN")}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </Card>
-
             {/* MODEL CONTEXT PROTOCOL (MCP) CARD */}
             <McpIntegrationCard userId={userId} />
 
@@ -4375,23 +4241,6 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
         noticeMessage={passwordModalState.noticeMessage}
         isSubmitting={decryptingModal}
         onDecrypt={handleDecryptModalSubmit}
-      />
-
-      <RecurringRulesModal
-        isOpen={recurringRulesModalOpen}
-        onClose={() => {
-          setRecurringRulesModalOpen(false);
-          fetchAutomationStatus(false);
-        }}
-        accounts={ruleAccounts}
-      />
-
-      <ClassificationRulesModal
-        isOpen={classificationRulesModalOpen}
-        onClose={() => {
-          setClassificationRulesModalOpen(false);
-          fetchAutomationStatus(false);
-        }}
       />
 
     </div>

@@ -7,6 +7,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../../types/database.types";
 import { getLocalDateString } from "../../utils/monthUtils";
 import { invalidateUserCaches } from "../../lib/backend/cacheInvalidation";
+import { resolveFamilyExpenseAttribution, type FamilyMemberMatcherInput } from "../../utils/familyMatcher";
 
 export interface RecordExpenseParams {
   accountId: string;
@@ -70,15 +71,36 @@ export async function handleRecordExpense(
 
   const expenseDate = resolveIstOrValidatedDate(params.date);
 
+  let familyMembers: FamilyMemberMatcherInput[] = [];
+  try {
+    const { data: fmData } = await db
+      .from("family_members")
+      .select("id, name, relationship, phone, upi_vpa, aliases")
+      .eq("user_id", userId);
+    if (Array.isArray(fmData)) {
+      familyMembers = fmData as FamilyMemberMatcherInput[];
+    }
+  } catch {
+    // Fail open when mock/schema lacks family_members
+  }
+
+  const familyAttr = resolveFamilyExpenseAttribution({
+    members: familyMembers,
+    title: params.title,
+    category: params.category,
+    notes: params.notes,
+    tags: params.tags || [],
+  });
+
   const { data, error } = await db.rpc("fn_record_expense_atomic", {
     p_user_id: userId,
     p_account_id: params.accountId,
     p_amount: params.amount,
-    p_category: params.category,
-    p_title: params.title,
+    p_category: familyAttr.category,
+    p_title: familyAttr.title,
     p_notes: params.notes,
     p_expense_date: expenseDate,
-    p_tags: params.tags || [],
+    p_tags: familyAttr.tags,
   });
 
   if (error) {
@@ -86,14 +108,26 @@ export async function handleRecordExpense(
   }
 
   try {
-    await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"], {
-      monthPrefix: expenseDate.slice(0, 7),
-    });
+    await invalidateUserCaches(
+      userId,
+      [
+        "EXPENSES",
+        "ACCOUNTS",
+        "PORTFOLIO",
+        "LEDGER",
+        "BUDGETS",
+        "ANALYTICS",
+        ...(familyAttr.matchedMember ? ["FAMILY_MEMBERS" as const] : []),
+      ],
+      {
+        monthPrefix: expenseDate.slice(0, 7),
+      }
+    );
   } catch {}
 
   return {
     success: true,
-    message: `Recorded expense of ₹${params.amount} under ${params.category} successfully.`,
+    message: `Recorded expense of ₹${params.amount} under ${familyAttr.category} successfully.`,
     expenseId: extractRpcId(data, "expense_id"),
   };
 }

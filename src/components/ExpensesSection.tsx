@@ -20,8 +20,6 @@ import {
   AlertCircle,
   CalendarClock,
   Sparkles,
-  Download,
-  FileSpreadsheet,
   AlertTriangle,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -34,9 +32,7 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import RecurringRulesModal from "@/components/RecurringRulesModal";
 import ClassificationRulesModal from "@/components/ClassificationRulesModal";
-import { downloadCsvFile } from "@/utils/csvExport";
-import { exportExpensesPDF } from "@/utils/pdfExport";
-import { BUDGET_CATEGORY_COLORS } from "@/utils/budgetUtils";
+import { BUDGET_CATEGORY_COLORS, normalizeCategoryName } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -47,6 +43,13 @@ import {
   computePrevMonth,
 } from "@/utils/monthUtils";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { resolveFamilyExpenseAttribution, type FamilyMemberMatcherInput } from "@/utils/familyMatcher";
+import {
+  detectRecurringReviewCandidates,
+  extractRuleSuggestionFromExpense,
+  isNeedsReviewExpense,
+  type RecurringReviewCandidate,
+} from "@/utils/expenseClassifierHelpers";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
@@ -131,7 +134,10 @@ export default function ExpensesSection() {
   // Synchronous Tier 1 & 2 Local Cache load (0ms latency)
   const initialExpenses = useMemo(() => {
     const raw = getFromLocalCache<ExpenseItem[]>(redisExpensesKey) || [];
-    return raw.filter((item) => !isFamilyTransfer(item));
+    return raw.map((item) => ({
+      ...item,
+      category: normalizeCategoryName(item.category),
+    }));
   }, [redisExpensesKey]);
 
   const initialAccounts = useMemo(() => {
@@ -152,6 +158,7 @@ export default function ExpensesSection() {
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [reviewOnly, setReviewOnly] = useState(false);
 
   // Add / Edit Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -166,6 +173,12 @@ export default function ExpensesSection() {
   const [deductFromAccount, setDeductFromAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
+  const [rememberRule, setRememberRule] = useState(false);
+  const [ruleField, setRuleField] = useState<"UPI_VPA" | "NARATION_CONTAINS">("UPI_VPA");
+  const [rulePattern, setRulePattern] = useState("");
+  const [dismissedCandidateKeys, setDismissedCandidateKeys] = useState<Set<string>>(new Set());
+  const [candidateCategoryOverrides, setCandidateCategoryOverrides] = useState<Record<string, string>>({});
+  const [applyingCandidateKey, setApplyingCandidateKey] = useState<string | null>(null);
   const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [isRulesOpen, setIsRulesOpen] = useState(false);
@@ -357,19 +370,17 @@ export default function ExpensesSection() {
       if (error) {
         setErrorMsg("Unable to retrieve expense records. Please try again.");
       } else if (data) {
-        const mapped: ExpenseItem[] = data
-          .map((item) => ({
-            id: item.id,
-            title: item.title,
-            amount: Number(item.amount) || 0,
-            category: item.category,
-            account_id: item.account_id,
-            expense_date: item.expense_date,
-            notes: item.notes,
-            tags: item.tags || [],
-            created_at: item.created_at,
-          }))
-          .filter((item) => !isFamilyTransfer(item));
+        const mapped: ExpenseItem[] = data.map((item) => ({
+          id: item.id,
+          title: item.title,
+          amount: Number(item.amount) || 0,
+          category: normalizeCategoryName(item.category),
+          account_id: item.account_id,
+          expense_date: item.expense_date,
+          notes: item.notes,
+          tags: item.tags || [],
+          created_at: item.created_at,
+        }));
 
         setExpenses(mapped);
         saveToCache(redisExpensesKey, mapped, 3600);
@@ -451,6 +462,8 @@ export default function ExpensesSection() {
     setDeductFromAccount(true);
     setNotes("");
     setTagsInput("");
+    setRememberRule(false);
+    setRulePattern("");
     setIsModalOpen(true);
   };
 
@@ -464,6 +477,16 @@ export default function ExpensesSection() {
     setDeductFromAccount(false);
     setNotes(item.notes || "");
     setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
+    const suggestion = extractRuleSuggestionFromExpense(item);
+    if (suggestion) {
+      setRuleField(suggestion.matchField);
+      setRulePattern(suggestion.matchPattern);
+      setRememberRule(isNeedsReviewExpense(item));
+    } else {
+      setRuleField("NARATION_CONTAINS");
+      setRulePattern("");
+      setRememberRule(false);
+    }
     setIsModalOpen(true);
   };
 
@@ -508,7 +531,31 @@ export default function ExpensesSection() {
         if (error) {
           showToast("Expense Update Failed", error.message || "Failed to update record.", "error");
         } else {
-          showToast("Expense Updated", `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`, "success");
+          let ruleSaved = false;
+          if (rememberRule && rulePattern.trim().length >= 2) {
+            try {
+              const ruleRes = await fetch("/api/v1/transactions/rules", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  match_field: ruleField,
+                  match_pattern: rulePattern.trim(),
+                  assigned_category: category,
+                  assigned_type: "EXPENSE",
+                }),
+              });
+              ruleSaved = ruleRes.ok;
+            } catch {
+              // Non-blocking: expense edit already succeeded
+            }
+          }
+          showToast(
+            ruleSaved ? "Expense Updated & Rule Saved" : "Expense Updated",
+            ruleSaved
+              ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${category}.`
+              : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
+            "success"
+          );
           setIsModalOpen(false);
           await invalidateAllFinancialCache(user.id);
           await fetchExpenses(true);
@@ -516,21 +563,58 @@ export default function ExpensesSection() {
         }
       } else {
         const targetAccountId = (accountId && deductFromAccount) ? accountId : null;
+        let familyMembers: FamilyMemberMatcherInput[] = [];
+        try {
+          const fmRes = await supabase
+            .from("family_members")
+            .select("id, name, relationship, phone, upi_vpa, aliases")
+            .eq("user_id", user.id);
+          if (!fmRes.error && Array.isArray(fmRes.data)) {
+            familyMembers = fmRes.data as FamilyMemberMatcherInput[];
+          } else if (fmRes.error) {
+            const legacyFmRes = await supabase
+              .from("family_members")
+              .select("id, name, relationship, phone")
+              .eq("user_id", user.id);
+            if (!legacyFmRes.error && Array.isArray(legacyFmRes.data)) {
+              familyMembers = legacyFmRes.data as FamilyMemberMatcherInput[];
+            }
+          }
+        } catch {
+          // Fail open if family_members query is unavailable
+        }
+
+        const familyAttr = resolveFamilyExpenseAttribution({
+          members: familyMembers,
+          title: title.trim(),
+          category,
+          notes: notes.trim() || null,
+          tags: parsedTags,
+        });
+
         const { error } = await supabase.rpc("fn_record_expense_atomic", {
           p_user_id: user.id,
-          p_title: title.trim(),
+          p_title: familyAttr.title,
           p_amount: parsedAmount,
-          p_category: category,
+          p_category: familyAttr.category,
           p_account_id: targetAccountId,
           p_expense_date: expenseDate,
           p_notes: notes.trim() || null,
-          p_tags: parsedTags,
+          p_tags: familyAttr.tags,
         });
 
         if (error) {
           showToast("Expense Record Failed", error.message || "Failed to log expense.", "error");
         } else {
-          showToast("Expense Recorded", `${title.trim()} (${formatINR(parsedAmount)}) recorded successfully.`, "success");
+          if (familyAttr.matchedMember) {
+            showToast(
+              "Family Transfer Auto-Logged",
+              `Matched to ${familyAttr.matchedMember.name} (${formatINR(parsedAmount)}) and added to your Family section.`,
+              "success"
+            );
+          } else {
+            showToast("Expense Recorded", `${title.trim()} (${formatINR(parsedAmount)}) recorded successfully.`, "success");
+          }
           setIsModalOpen(false);
           await invalidateAllFinancialCache(user.id);
           await fetchExpenses(true);
@@ -569,6 +653,67 @@ export default function ExpensesSection() {
     }
   };
 
+  const handleApplyRecurringCandidate = async (candidate: RecurringReviewCandidate) => {
+    if (!user) return;
+    const chosenCategory = candidateCategoryOverrides[candidate.key] || candidate.suggestedCategory;
+    setApplyingCandidateKey(candidate.key);
+    try {
+      const ruleRes = await fetch("/api/v1/transactions/rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          match_field: candidate.matchField,
+          match_pattern: candidate.matchPattern,
+          assigned_category: chosenCategory,
+          assigned_type: "EXPENSE",
+        }),
+      });
+      if (!ruleRes.ok) {
+        showToast("Rule Save Failed", "Could not apply recurring category rule.", "error");
+        return;
+      }
+
+      // Also update any matching expense rows directly (covers non-canonical/manual logs too)
+      if (candidate.expenseIds.length > 0) {
+        const supabase = createClient();
+        await supabase
+          .from("expenses")
+          .update({ category: chosenCategory })
+          .in("id", candidate.expenseIds)
+          .eq("user_id", user.id);
+      }
+
+      showToast(
+        "Recurring Payee Categorized",
+        `${candidate.count} transactions for "${candidate.displayName}" & all future imports set to ${chosenCategory}.`,
+        "success"
+      );
+      await invalidateAllFinancialCache(user.id);
+      await fetchExpenses(true);
+    } catch {
+      showToast("Operation Failed", "Could not apply recurring category rule.", "error");
+    } finally {
+      setApplyingCandidateKey(null);
+    }
+  };
+
+  // Count of items in active time window that still need categorization review
+  const needsReviewCount = useMemo(() => {
+    return expenses.filter((item) => {
+      if (!isAllTime && (!item.expense_date || !item.expense_date.startsWith(selectedMonthYear))) {
+        return false;
+      }
+      return isNeedsReviewExpense(item);
+    }).length;
+  }, [expenses, isAllTime, selectedMonthYear]);
+
+  // Recurring uncategorized / P2P payees detected across months (e.g., rent to a person, regular local shop)
+  const recurringCandidates = useMemo(() => {
+    return detectRecurringReviewCandidates(expenses).filter(
+      (c) => !dismissedCandidateKeys.has(c.key)
+    );
+  }, [expenses, dismissedCandidateKeys]);
+
   // Filter displayed expenses by month and search/category filters
   const displayedExpenses = useMemo(() => {
     return expenses.filter((item) => {
@@ -579,12 +724,17 @@ export default function ExpensesSection() {
         }
       }
 
-      // 2. Category filter
+      // 2. Needs Review quick filter
+      if (reviewOnly && !isNeedsReviewExpense(item)) {
+        return false;
+      }
+
+      // 3. Category filter
       if (categoryFilter !== "all" && item.category !== categoryFilter) {
         return false;
       }
 
-      // 3. Search query
+      // 4. Search query
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const matchesTitle = item.title.toLowerCase().includes(q);
@@ -595,7 +745,7 @@ export default function ExpensesSection() {
 
       return true;
     });
-  }, [expenses, isAllTime, selectedMonthYear, categoryFilter, searchTerm]);
+  }, [expenses, isAllTime, selectedMonthYear, reviewOnly, categoryFilter, searchTerm]);
 
   // Aggregate Metrics for Displayed Month
   const totalExpenses = useMemo(() => {
@@ -721,22 +871,6 @@ export default function ExpensesSection() {
     return () => controller.abort();
   }, [expenses]);
 
-  const handleExportExpensesCsv = () => {
-    downloadCsvFile(
-      `arthax_expenses_${isAllTime ? "all" : selectedMonthYear}.csv`,
-      ["Date", "Title", "Category", "Amount (INR)", "Account", "Notes", "Tags"],
-      displayedExpenses.map((e) => [
-        e.expense_date,
-        e.title,
-        e.category,
-        e.amount,
-        accounts.find((a) => a.id === e.account_id)?.name || "Cash / Unlinked",
-        e.notes || "",
-        (e.tags || []).join("; "),
-      ])
-    );
-  };
-
   return (
     <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
@@ -804,6 +938,7 @@ export default function ExpensesSection() {
               size="sm"
               variant="outline"
               icon={<CalendarClock size={13} />}
+              title="Schedule repeating bills or rent to auto-log on their due date"
               onClick={() => setIsRecurringOpen(true)}
             >
               Recurring
@@ -813,29 +948,10 @@ export default function ExpensesSection() {
               size="sm"
               variant="outline"
               icon={<Sparkles size={13} />}
+              title="Auto-categorize imported bank statement and Gmail transactions by UPI ID or payee"
               onClick={() => setIsRulesOpen(true)}
             >
               Rules
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<Download size={13} />}
-              onClick={handleExportExpensesCsv}
-              title="Export filtered expenses as CSV"
-            >
-              CSV
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<FileSpreadsheet size={13} />}
-              onClick={() => void exportExpensesPDF(displayedExpenses, accounts)}
-              title="Export filtered expenses as PDF"
-            >
-              PDF
             </Button>
 
             <Button
@@ -974,6 +1090,79 @@ export default function ExpensesSection() {
         </div>
       </div>
 
+      {/* SMART RECURRING PAYEE CLASSIFICATION SUGGESTIONS */}
+      {!loading && recurringCandidates.length > 0 && (
+        <div className="mb-4 p-3.5 sm:p-4 rounded-2xl border border-amber-500/25 bg-amber-500/5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-400">
+              <Sparkles size={14} />
+              <span>Recurring Uncategorized Payees Detected (Rent, Maids, Regular Shops)</span>
+            </div>
+            <span className="text-[10px] font-mono text-[var(--app-muted)]">
+              1-click applies to past &amp; future imports
+            </span>
+          </div>
+          <div className="space-y-2">
+            {recurringCandidates.slice(0, 3).map((cand) => {
+              const selectedCat = candidateCategoryOverrides[cand.key] || cand.suggestedCategory;
+              return (
+                <div
+                  key={cand.key}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card)]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[var(--app-fg)] truncate">
+                      {cand.displayName}
+                    </div>
+                    <div className="text-[11px] text-[var(--app-muted)] font-mono">
+                      {cand.count} payments across {cand.monthsCount} months • ~{formatINR(cand.typicalAmount)}/txn • Match:{" "}
+                      <span className="text-[var(--app-fg)]">{cand.matchPattern}</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    <select
+                      value={selectedCat}
+                      onChange={(e) =>
+                        setCandidateCategoryOverrides((prev) => ({
+                          ...prev,
+                          [cand.key]: e.target.value,
+                        }))
+                      }
+                      className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
+                    >
+                      {EXPENSE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="primary"
+                      loading={applyingCandidateKey === cand.key}
+                      onClick={() => handleApplyRecurringCandidate(cand)}
+                    >
+                      Apply &amp; Remember
+                    </Button>
+                    <button
+                      type="button"
+                      aria-label={`Dismiss suggestion for ${cand.displayName}`}
+                      onClick={() =>
+                        setDismissedCandidateKeys((prev) => new Set(prev).add(cand.key))
+                      }
+                      className="p-1.5 rounded-lg text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-subtle)] cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* SEARCH & CATEGORY FILTER TOOLBAR */}
       <div
         className="p-3 sm:p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] mb-4 flex flex-col sm:flex-row items-center justify-between gap-3 shadow-xs"
@@ -1001,11 +1190,31 @@ export default function ExpensesSection() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
+        <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
+          {(needsReviewCount > 0 || reviewOnly) && (
+            <button
+              type="button"
+              onClick={() => setReviewOnly((prev) => !prev)}
+              className={`px-3 py-2 text-xs rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                reviewOnly
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                  : "border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+              }`}
+              title="Show only uncategorized, Other Expense, or Person-to-Person transactions"
+            >
+              <AlertTriangle size={12} className="text-amber-400" />
+              <span>Needs Review ({needsReviewCount})</span>
+            </button>
+          )}
           <CategoryFilterDropdown
             value={categoryFilter}
             onChange={setCategoryFilter}
-            categories={EXPENSE_CATEGORIES}
+            categories={Array.from(
+              new Set([
+                ...EXPENSE_CATEGORIES,
+                ...expenses.map((e) => e.category).filter(Boolean),
+              ])
+            )}
             categoryColors={resolvedCategoryColors}
             allLabel="All Categories"
             align="right"
@@ -1079,8 +1288,13 @@ export default function ExpensesSection() {
                         <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
                           {item.notes || `${item.category} Outflow`}
                         </p>
-                        {(anomalousIds.has(item.id) || (item.tags && item.tags.length > 0)) && (
+                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || (item.tags && item.tags.length > 0)) && (
                           <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {isFamilyTransfer(item) && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                                Family
+                              </span>
+                            )}
                             {anomalousIds.has(item.id) && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase">
                                 <AlertTriangle size={9} />
@@ -1236,6 +1450,11 @@ export default function ExpensesSection() {
                         >
                           {item.category}
                         </span>
+                        {isFamilyTransfer(item) && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                            Family
+                          </span>
+                        )}
                         <span className="text-[10px] font-mono text-[var(--app-muted)] flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
                           <BankLogo name={account?.name || "Cash"} size={11} />
                           <span>{account?.name || "Cash in Hand"}</span>
@@ -1368,6 +1587,43 @@ export default function ExpensesSection() {
             />
           </div>
 
+          {editingExpense && (
+            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2">
+              <label className="flex items-center gap-2 text-xs font-medium text-[var(--app-fg)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rememberRule}
+                  onChange={(e) => setRememberRule(e.target.checked)}
+                  className="rounded accent-emerald-500 cursor-pointer"
+                />
+                <span>
+                  Always categorize matching past &amp; future transactions as{" "}
+                  <strong className="text-emerald-400">{category}</strong>
+                </span>
+              </label>
+
+              {rememberRule && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <Select
+                    label="Match By"
+                    value={ruleField}
+                    onChange={(e) => setRuleField(e.target.value as "UPI_VPA" | "NARATION_CONTAINS")}
+                    options={[
+                      { value: "UPI_VPA", label: "UPI VPA (@handle)" },
+                      { value: "NARATION_CONTAINS", label: "Narration / Payee Contains" },
+                    ]}
+                  />
+                  <Input
+                    label="Match Pattern"
+                    placeholder="e.g. landlord@okicici or KIRANA"
+                    value={rulePattern}
+                    onChange={(e) => setRulePattern(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
               type="button"
@@ -1394,6 +1650,10 @@ export default function ExpensesSection() {
         onClose={() => setIsRecurringOpen(false)}
         accounts={accounts}
         defaultType="expense"
+        onRulesChanged={() => {
+          void fetchExpenses(true);
+          void fetchAccounts(true);
+        }}
       />
       <ClassificationRulesModal
         isOpen={isRulesOpen}

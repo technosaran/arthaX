@@ -25,7 +25,6 @@ import {
   Pause,
   X,
   Target,
-  Download,
   Users,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -42,7 +41,6 @@ import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
-import { downloadCsvFile } from "@/utils/csvExport";
 
 // ==========================================
 // Types & Metadata
@@ -675,31 +673,6 @@ export default function GoalsSection() {
         description="Set targets, track savings velocity, and achieve personal & family milestones."
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Download size={14} />}
-              disabled={goals.length === 0}
-              onClick={() =>
-                downloadCsvFile(
-                  `arthax-goals-${new Date().toISOString().split("T")[0]}.csv`,
-                  ["Title", "Category", "Status", "Saved (INR)", "Target (INR)", "Progress (%)", "Target Date", "Assigned Members", "Notes"],
-                  goals.map((g) => [
-                    g.title,
-                    g.category,
-                    g.status,
-                    g.current_amount,
-                    g.target_amount,
-                    g.target_amount > 0 ? Math.min(100, Math.round((g.current_amount / g.target_amount) * 100)) : 0,
-                    g.target_date || "",
-                    Array.isArray(g.assigned_members) ? g.assigned_members.join("; ") : "",
-                    g.notes || "",
-                  ])
-                )
-              }
-            >
-              Export CSV
-            </Button>
             <Button
               variant="primary"
               size="sm"

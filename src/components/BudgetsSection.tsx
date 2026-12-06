@@ -17,7 +17,6 @@ import {
   Copy,
   PieChart,
   Eye,
-  Download,
   ArrowUpDown,
 } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -34,8 +33,6 @@ import {
   computePrevMonth,
 } from "@/utils/monthUtils";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
-import { exportBudgetsPDF } from "@/utils/pdfExport";
-import { downloadCsvFile } from "@/utils/csvExport";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
@@ -82,7 +79,6 @@ export default function BudgetsSection() {
   const inFlightRef = useRef<{ budgets: boolean; expenses: boolean }>({ budgets: false, expenses: false });
   const pendingRefetchRef = useRef<{ budgets: boolean; expenses: boolean }>({ budgets: false, expenses: false });
   const [submitting, setSubmitting] = useState(false);
-  const [exportingPdf, setExportingPdf] = useState(false);
   const [submittingCopy, setSubmittingCopy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -216,17 +212,15 @@ export default function BudgetsSection() {
 
       if (!error && data) {
         setExpenses(
-          data
-            .map((e) => ({
-              id: e.id,
-              title: e.title,
-              amount: Number(e.amount) || 0,
-              category: e.category,
-              expense_date: e.expense_date,
-              notes: e.notes,
-              tags: e.tags || [],
-            }))
-            .filter((e) => !isFamilyTransfer(e))
+          data.map((e) => ({
+            id: e.id,
+            title: e.title,
+            amount: Number(e.amount) || 0,
+            category: normalizeCategoryName(e.category),
+            expense_date: e.expense_date,
+            notes: e.notes,
+            tags: e.tags || [],
+          }))
         );
       }
     } catch {
@@ -281,10 +275,22 @@ export default function BudgetsSection() {
     };
   }, [fetchBudgets, fetchExpenses]);
 
-  // Expenses filtered to active month
+  // Expenses filtered to active month (keep Family & Child Care when budgeted; exclude unbudgeted family transfers)
+  const hasFamilyBudget = useMemo(() => {
+    return budgets.some(
+      (b) => b.month_year === selectedMonthYear && normalizeCategoryName(b.category) === "Family & Child Care"
+    );
+  }, [budgets, selectedMonthYear]);
+
   const currentMonthExpenses = useMemo(() => {
-    return expenses.filter((e) => e.expense_date && e.expense_date.startsWith(selectedMonthYear));
-  }, [expenses, selectedMonthYear]);
+    return expenses.filter((e) => {
+      if (!e.expense_date || !e.expense_date.startsWith(selectedMonthYear)) return false;
+      if (isFamilyTransfer(e)) {
+        return hasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
+      }
+      return true;
+    });
+  }, [expenses, selectedMonthYear, hasFamilyBudget]);
 
   // Budgets filtered to active month
   const currentMonthBudgets = useMemo(() => {
@@ -624,19 +630,6 @@ export default function BudgetsSection() {
     }
   };
 
-  // Export PDF statement
-  const handleExportPDF = async () => {
-    try {
-      setExportingPdf(true);
-      await exportBudgetsPDF(currentMonthBudgets, currentMonthExpenses);
-      showToast("PDF Exported", "Category budget statement downloaded successfully.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate budget PDF statement.", "error");
-    } finally {
-      setExportingPdf(false);
-    }
-  };
-
   return (
     <div
       className="flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 transition-colors select-none"
@@ -714,42 +707,6 @@ export default function BudgetsSection() {
               title={activeTab === "analytics" ? "Switch to Budgets View" : "Switch to Budget Analytics"}
             >
               Analytics
-            </Button>
-
-            {/* Export PDF & CSV */}
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<Download size={13} />}
-              onClick={() =>
-                downloadCsvFile(
-                  `arthax_budgets_${selectedMonthYear}.csv`,
-                  ["Category", "Limit (INR)", "Spent (INR)", "Remaining (INR)", "Used %", "Status", "Notes"],
-                  allCategoryCards.map((c) => [
-                    c.category,
-                    c.budgetAmount,
-                    c.spentAmount,
-                    c.remainingAmount,
-                    Number(c.percentUsed.toFixed(1)),
-                    c.isOverBudget ? "OVER_BUDGET" : c.isWarning ? "WARNING" : c.isBudgeted ? "ON_TRACK" : "UNBUDGETED",
-                    c.budgetItem?.notes || "",
-                  ])
-                )
-              }
-              title="Export Budgets CSV"
-            >
-              CSV
-            </Button>
-
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Download size={13} />}
-              onClick={handleExportPDF}
-              loading={exportingPdf}
-              title="Download Budget Statement PDF"
-            >
-              PDF
             </Button>
 
             <Button

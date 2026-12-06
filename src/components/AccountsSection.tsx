@@ -12,10 +12,7 @@ import {
   AlertTriangle,
   Landmark,
   RefreshCw,
-  FileUp,
-  FileSpreadsheet,
   Trash2,
-  Download,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -33,9 +30,6 @@ import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
-import { downloadCsvFile } from "@/utils/csvExport";
-import { exportAccountsPDF } from "@/utils/pdfExport";
-import { Badge } from "@/components/ui/Badge";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -141,29 +135,6 @@ export default function AccountsSection() {
   const [editLastFour, setEditLastFour] = useState("");
   const [editSubmitting, setEditSubmitting] = useState(false);
 
-  // Bank Statements drawer/modal state
-  interface BankStatementRow {
-    id: string;
-    file_name: string;
-    bank_name: string;
-    statement_source: string;
-    period_start: string;
-    period_end: string;
-    opening_balance: number;
-    closing_balance: number;
-    transaction_count: number;
-    reconciliation_status: string;
-    account?: { name: string; type: string; last_four?: string | null } | null;
-  }
-  const [statementsModalOpen, setStatementsModalOpen] = useState(false);
-  const [statements, setStatements] = useState<BankStatementRow[]>([]);
-  const [statementsLoading, setStatementsLoading] = useState(false);
-  const [uploadingStmt, setUploadingStmt] = useState(false);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
-  const [uploadAccountId, setUploadAccountId] = useState("");
-  const [uploadPassword, setUploadPassword] = useState("");
-  const [purgeOnStmtDelete, setPurgeOnStmtDelete] = useState(false);
-  const [deletingStmtId, setDeletingStmtId] = useState<string | null>(null);
   const [deletingTransferId, setDeletingTransferId] = useState<string | null>(null);
 
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
@@ -528,86 +499,6 @@ export default function AccountsSection() {
     }
   };
 
-  const fetchStatementsList = useCallback(async () => {
-    if (!user) return;
-    setStatementsLoading(true);
-    try {
-      const res = await fetch("/api/v1/statements?limit=40");
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json.success) {
-        setStatements(json.data?.statements || []);
-      }
-    } finally {
-      setStatementsLoading(false);
-    }
-  }, [user]);
-
-  const handleUploadStatement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !uploadFile) {
-      showToast("Select File", "Choose a bank statement PDF, CSV, or Excel file first.", "warning");
-      return;
-    }
-    setUploadingStmt(true);
-    try {
-      const formData = new FormData();
-      formData.append("file", uploadFile);
-      if (uploadAccountId) formData.append("account_id", uploadAccountId);
-      if (uploadPassword.trim()) formData.append("password", uploadPassword.trim());
-
-      const res = await fetch("/api/v1/statements/upload", {
-        method: "POST",
-        body: formData,
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        showToast(
-          "Upload Issue",
-          json?.error?.message || json?.message || "Could not ingest statement.",
-          "error"
-        );
-        return;
-      }
-
-      showToast("Statement Ingested", `${uploadFile.name} processed cleanly.`, "success");
-      setUploadFile(null);
-      setUploadPassword("");
-      await invalidateAllFinancialCache(user.id);
-      await Promise.all([fetchStatementsList(), fetchAccounts(true)]);
-    } finally {
-      setUploadingStmt(false);
-    }
-  };
-
-  const handleDeleteStatement = async (stmt: BankStatementRow) => {
-    setDeletingStmtId(stmt.id);
-    try {
-      const res = await fetch(
-        `/api/v1/statements?id=${encodeURIComponent(stmt.id)}&purge_transactions=${purgeOnStmtDelete ? "true" : "false"}`,
-        { method: "DELETE" }
-      );
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        showToast("Delete Failed", json?.error?.message || "Could not remove statement.", "error");
-        return;
-      }
-      setStatements((prev) => prev.filter((s) => s.id !== stmt.id));
-      showToast(
-        "Statement Removed",
-        purgeOnStmtDelete
-          ? `${stmt.file_name} and linked ledger transactions reverted.`
-          : `${stmt.file_name} removed from history.`,
-        "info"
-      );
-      if (purgeOnStmtDelete && user?.id) {
-        await invalidateAllFinancialCache(user.id);
-        await fetchAccounts(true);
-      }
-    } finally {
-      setDeletingStmtId(null);
-    }
-  };
-
   const handleReverseTransfer = async (trId: string) => {
     if (!user) return;
     setDeletingTransferId(trId);
@@ -628,14 +519,6 @@ export default function AccountsSection() {
     } finally {
       setDeletingTransferId(null);
     }
-  };
-
-  const handleExportAccountsCsv = () => {
-    downloadCsvFile(
-      `arthax_accounts_${new Date().toISOString().slice(0, 10)}.csv`,
-      ["Account Name", "Type", "Classification", "Last 4", "Balance (INR)"],
-      accounts.map((a) => [a.name, a.type, a.classification || "asset", a.last_four || "", a.balance])
-    );
   };
 
   const getAuthHeaders = async (): Promise<Record<string, string>> => {
@@ -945,38 +828,6 @@ export default function AccountsSection() {
               title="Sync Zerodha wallet margin and holdings"
             >
               {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha"}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<FileUp size={13} />}
-              onClick={() => {
-                setStatementsModalOpen(true);
-                void fetchStatementsList();
-              }}
-            >
-              Statements
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<Download size={13} />}
-              onClick={handleExportAccountsCsv}
-              title="Export Accounts CSV"
-            >
-              CSV
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={<FileSpreadsheet size={13} />}
-              onClick={() => void exportAccountsPDF(accounts)}
-              title="Export Accounts PDF"
-            >
-              PDF
             </Button>
 
             <Button
@@ -1625,124 +1476,6 @@ export default function AccountsSection() {
             </Button>
           </div>
         </form>
-      </Modal>
-
-      {/* POPUP MODAL: Statements Upload & History */}
-      <Modal
-        isOpen={statementsModalOpen}
-        onClose={() => setStatementsModalOpen(false)}
-        title="Bank Statements & Ingestion History"
-        description="Upload PDF/CSV/Excel bank statements for deterministic parsing & reconciliation, or clean up past imports."
-        size="xl"
-      >
-        <div className="space-y-4">
-          <form
-            onSubmit={handleUploadStatement}
-            className="p-3.5 rounded-2xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-semibold text-[var(--app-muted)] mb-1">
-                  Statement File (PDF/CSV/XLS)
-                </label>
-                <input
-                  type="file"
-                  accept=".pdf,.csv,.xlsx,.xls"
-                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-[var(--app-fg)] file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[var(--app-accent)] file:text-white cursor-pointer"
-                />
-              </div>
-              <Select
-                label="Target Account (Optional)"
-                value={uploadAccountId}
-                onChange={(e) => setUploadAccountId(e.target.value)}
-              >
-                <option value="">Auto-detect / Create</option>
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </Select>
-              <Input
-                label="PDF Password (If Encrypted)"
-                type="password"
-                placeholder="Optional statement password"
-                value={uploadPassword}
-                onChange={(e) => setUploadPassword(e.target.value)}
-              />
-            </div>
-            <div className="flex justify-end">
-              <Button type="submit" size="sm" variant="primary" loading={uploadingStmt} icon={<FileUp size={13} />}>
-                Upload &amp; Reconcile
-              </Button>
-            </div>
-          </form>
-
-          <label className="flex items-center gap-2 text-xs text-[var(--app-muted)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={purgeOnStmtDelete}
-              onChange={(e) => setPurgeOnStmtDelete(e.target.checked)}
-              className="rounded accent-rose-500 cursor-pointer"
-            />
-            <span>When deleting a statement, also atomically revert its imported ledger transactions</span>
-          </label>
-
-          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-            {statementsLoading ? (
-              <div className="py-6 flex items-center justify-center gap-2 text-xs text-[var(--app-muted)]">
-                <Loader2 size={15} className="animate-spin" />
-                <span>Loading statement history...</span>
-              </div>
-            ) : statements.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[var(--app-muted)]">
-                No bank statements imported yet.
-              </div>
-            ) : (
-              statements.map((stmt) => (
-                <div
-                  key={stmt.id}
-                  className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card)] flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-[var(--app-fg)] truncate">{stmt.file_name}</span>
-                      <Badge
-                        variant={
-                          stmt.reconciliation_status === "RECONCILED"
-                            ? "success"
-                            : stmt.reconciliation_status === "DISCREPANCY" || stmt.reconciliation_status === "FAILED"
-                            ? "danger"
-                            : "warning"
-                        }
-                        size="xs"
-                      >
-                        {stmt.reconciliation_status}
-                      </Badge>
-                    </div>
-                    <div className="text-[11px] text-[var(--app-muted)] font-mono mt-0.5">
-                      {stmt.bank_name} · {stmt.period_start} → {stmt.period_end} · {stmt.transaction_count} txns · Closing {formatINR(stmt.closing_balance)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteStatement(stmt)}
-                    disabled={deletingStmtId === stmt.id}
-                    className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer shrink-0"
-                    title="Delete statement"
-                  >
-                    {deletingStmtId === stmt.id ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Trash2 size={13} />
-                    )}
-                  </button>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
       </Modal>
     </div>
   );

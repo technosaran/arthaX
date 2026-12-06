@@ -163,6 +163,42 @@ def extract_pdf_visual_lines(doc) -> List[str]:
     return all_lines
 
 
+def extract_transaction_reference(text: Optional[str]) -> Optional[str]:
+    """Unified transaction reference (UTR / RRN / NEFT / IMPS / Cheque) extractor across all adapters."""
+    if not text:
+        return None
+    s = str(text)
+    m_upi = re.search(r"UPI/(?:(?:P2M|P2P|P2A|DR|CR)/)?(\d{9,16})\b", s, re.IGNORECASE)
+    if m_upi:
+        return m_upi.group(1)
+    m_12 = re.search(r"\b(\d{12})\b", s)
+    if m_12:
+        return m_12.group(1)
+    m_tagged = re.search(
+        r"(?:IMPS/|NEFT/|RTGS/|CMS/|UTR[:\s/-]*|RRN[:\s/-]*|CHQ[:\s/-]*)([A-Za-z0-9]{8,25})",
+        s,
+        re.IGNORECASE,
+    )
+    if m_tagged:
+        return m_tagged.group(1)
+    m_neft = re.search(r"\b(NEFT[A-Z0-9]{6,22}|IMPS/\d+|UPI/\d+)\b", s)
+    if m_neft:
+        return m_neft.group(1)
+    return None
+
+
+def _is_nested_bbox(inner_bbox: Tuple[float, float, float, float], outer_bbox: Tuple[float, float, float, float]) -> bool:
+    ix0, iy0, ix1, iy1 = inner_bbox
+    ox0, oy0, ox1, oy1 = outer_bbox
+    return (
+        ix0 >= ox0 - 2.0
+        and iy0 >= oy0 - 2.0
+        and ix1 <= ox1 + 2.0
+        and iy1 <= oy1 + 2.0
+        and (ix0 > ox0 + 1.0 or iy0 > oy0 + 1.0 or ix1 < ox1 - 1.0 or iy1 < oy1 - 1.0)
+    )
+
+
 def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_amount_exc):
     """
     Extracts structured transaction items from PDF tables using PyMuPDF's table finder.
@@ -218,9 +254,24 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
             break
         try:
             table_finder = page.find_tables()
-            tables = getattr(table_finder, "tables", None) or []
+            raw_tables = getattr(table_finder, "tables", None) or []
         except Exception:
-            tables = []
+            raw_tables = []
+
+        # Filter out PyMuPDF nested inner/outer duplicate bounding boxes on the same page
+        tables = []
+        for idx_t, tbl in enumerate(raw_tables):
+            bbox = getattr(tbl, "bbox", None)
+            if bbox is not None:
+                is_nested = any(
+                    idx_o != idx_t
+                    and getattr(other, "bbox", None) is not None
+                    and _is_nested_bbox(bbox, other.bbox)
+                    for idx_o, other in enumerate(raw_tables)
+                )
+                if is_nested:
+                    continue
+            tables.append(tbl)
 
         for tbl in tables:
             try:
@@ -358,9 +409,7 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
 
                 raw_idx += 1
                 if not ref_no and narration:
-                    m_ref = re.search(r"(?:UPI/|IMPS/|NEFT/|UTR:?)(\w{8,25})", narration, re.IGNORECASE)
-                    if m_ref:
-                        ref_no = m_ref.group(1)
+                    ref_no = extract_transaction_reference(narration)
 
                 transactions.append(
                     ParsedTransactionItem(
@@ -659,11 +708,47 @@ class BaseBankAdapter(ABC):
             tx_dir = dir_by_slot[0]
         return amt_candidates, tx_dir
 
+    @staticmethod
+    def _strip_trailing_amount_tokens(tokens: List[str]) -> List[str]:
+        """Removes only the trailing monetary/balance/CR/DR tokens from a visual PDF row."""
+        idx = len(tokens) - 1
+        seen_amounts = 0
+        while idx >= 0:
+            t = tokens[idx]
+            t_up = t.upper()
+            if t_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)", "INR", "RS", "RS.", "₹"):
+                idx -= 1
+                continue
+            stripped = t.replace(",", "").replace("₹", "").strip()
+            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
+            stripped = re.sub(
+                r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$",
+                "",
+                stripped,
+            ).strip("()")
+            if re.match(r"^[+-]?\d+\.\d{2}$", stripped):
+                seen_amounts += 1
+                idx -= 1
+                if seen_amounts >= 3:
+                    break
+                continue
+            if seen_amounts > 0:
+                break
+            break
+        return tokens[: idx + 1]
+
     def finalize_visual_pdf_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
         """Shared visual-line PDF transaction builder for HDFC/ICICI/Axis/Kotak adapters."""
         combined = " ".join(tx_dict["lines"]).strip()
         tokens = combined.split()
         if len(tokens) < 3:
+            return None
+
+        upper_c = combined.upper()
+        if re.search(
+            r"\b(OPENING\s+BALANCE|CLOSING\s+BALANCE|BROUGHT\s+FORWARD|CARRIED\s+FORWARD|STATEMENT\s+PERIOD|STATEMENT\s+SUMMARY)\b",
+            upper_c,
+        ) and not re.search(r"\b(UPI|NEFT|IMPS|RTGS|ATM|POS|NACH|ACH)\b", upper_c):
             return None
 
         amt_candidates, trailing_dir = self.extract_trailing_pdf_amounts_and_dir(tokens)
@@ -673,7 +758,6 @@ class BaseBankAdapter(ABC):
         bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
         amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
-        upper_c = combined.upper()
         dir_ambig = False
         dir_conf = 1.0
         dir_reason = "EXPLICIT"
@@ -699,14 +783,10 @@ class BaseBankAdapter(ABC):
             dir_reason = "AMBIGUOUS_VISUAL_LINE"
             dir_ambig = True
 
-        ref_no = None
-        m_ref = re.search(r"\b(\d{12})\b", combined) or re.search(
-            r"(UPI/\d+|NEFT[A-Z0-9]+|IMPS/\d+)", combined
-        )
-        if m_ref:
-            ref_no = m_ref.group(1)
+        ref_no = extract_transaction_reference(combined)
 
-        clean_narration = " ".join([t for t in tokens[1:] if not re.match(r"^-?[\d,.]+$", t)])
+        body_tokens = self._strip_trailing_amount_tokens(tokens[1:])
+        clean_narration = " ".join(body_tokens).strip() or " ".join(tokens[1:]).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

@@ -353,7 +353,7 @@ function cleanMerchantSegment(raw: string): string {
     .trim();
 
   // Check if merchant segment contains a VPA handle e.g. swiggy@icici
-  const vpaMatch = s.match(/([a-zA-Z0-9._-]+)@[a-zA-Z0-9]+/);
+  const vpaMatch = s.match(/([a-zA-Z0-9._+-]+)@[a-zA-Z0-9.-]+/);
   if (vpaMatch) {
     const handle = vpaMatch[1].toLowerCase().replace(/[^a-z0-9]/g, "");
     for (const [k, brand] of Object.entries(KNOWN_VPA_MERCHANTS)) {
@@ -367,8 +367,8 @@ function cleanMerchantSegment(raw: string): string {
     }
   }
 
-  // Handle UPI/P2M/123456789012/SWIGGY/... or UPI-SWIGGY-...
-  const upiSlash = s.match(/UPI\/(?:P2M|P2P|DR|CR)\/\d{6,16}\/([^/\s]+)/i);
+  // Handle UPI/P2M/123456789012/SWIGGY/... or UPI/123456789012/SWIGGY or UPI-SWIGGY-...
+  const upiSlash = s.match(/UPI\/(?:(?:P2M|P2P|P2A|DR|CR)\/)?\d{6,16}\/([^/\s]+)/i);
   if (upiSlash && upiSlash[1]) {
     s = upiSlash[1];
   } else {
@@ -527,7 +527,7 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
 
     // Also inspect VPA handles anywhere in the SMS if merchant wasn't clean
     if (!title) {
-      const vpaFallback = clean.match(/([a-zA-Z0-9._-]+@[a-zA-Z0-9]+)/);
+      const vpaFallback = clean.match(/([a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+)/);
       if (vpaFallback) {
         title = cleanMerchantSegment(vpaFallback[1]);
       }
@@ -553,9 +553,9 @@ export function parseExpenseMessage(text: string, knownAccounts: AccountSummary[
     );
     working = working.replace(amtStripRe, " ");
 
-    // Strip account indicator phrases & dates
+    // Strip account indicator phrases & dates (non-greedy across prepositions so "to Ramesh via HDFC bank" keeps "Ramesh")
     working = working
-      .replace(/\b(?:on|via|using|with|from|to|in)\s+(?:my\s+)?[a-zA-Z0-9\s]+(?:bank|account|card|a\/c|cash)\b/gi, " ")
+      .replace(/\b(?:on|via|using|with|from|to|in)\s+(?:my\s+)?(?:(?!\b(?:on|via|using|with|from|to|in|for|at)\b)[a-zA-Z0-9]){1,18}(?:\s+(?:(?!\b(?:on|via|using|with|from|to|in|for|at)\b)[a-zA-Z0-9]){1,18}){0,2}\s+(?:bank|account|card|a\/c|cash)\b/gi, " ")
       .replace(/\bending(?:\s+with)?\s+[xX*]?\d{4}\b/gi, " ")
       .replace(/\b(?:xx+|\*+|a\/c\s*no\.?)\s*\d{4,}\b/gi, " ")
       .replace(/\b\d{1,2}[/-](?:[a-zA-Z]{3,9}|\d{1,2})[/-]\d{2,4}\b/g, " ");

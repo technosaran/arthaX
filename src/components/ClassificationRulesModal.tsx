@@ -24,18 +24,31 @@ interface ClassificationRulesModalProps {
 }
 
 const CATEGORY_SUGGESTIONS = [
-  "Food & Dining",
+  "Housing & Rent",
   "Groceries & Essentials",
-  "Transport & Fuel",
-  "Shopping & Lifestyle",
+  "Food & Dining",
   "Utilities & Bills",
+  "Transport & Fuel",
+  "Vehicle & Servicing",
+  "Shopping & Lifestyle",
+  "Electronics & Gadgets",
   "Health & Medical",
+  "Fitness & Sports",
+  "Entertainment & OTT",
+  "Travel & Vacations",
+  "Subscriptions & SaaS",
+  "Debt & Loan EMI",
+  "Insurance & Protection",
+  "Education & Learning",
+  "Personal Care & Grooming",
+  "Home & Maintenance",
   "Family & Child Care",
+  "Gifts & Celebrations",
   "Investments & Wealth",
-  "Loans & EMIs",
+  "Taxes & Professional Fees",
   "Salary",
   "Transfers",
-  "Other",
+  "Other & Contingency",
 ];
 
 export default function ClassificationRulesModal({

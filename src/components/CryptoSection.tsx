@@ -19,7 +19,6 @@ import {
   History,
   DollarSign,
   Zap,
-  Download,
   Flame,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -32,7 +31,6 @@ import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
-import { downloadCsvFile } from "@/utils/csvExport";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   CalculatedCryptoAsset,
@@ -249,43 +247,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     }
   }, [user, fetchHoldings, fetchMarket, fetchTrades, fetchLiveFxRate]);
 
-  const handleExportCryptoCsv = useCallback(() => {
-    if (activeView === "trades" || activeView === "exited") {
-      if (tradesData.trades.length === 0) return;
-      downloadCsvFile(
-        `arthax-crypto-trades-${new Date().toISOString().split("T")[0]}.csv`,
-        ["Trade ID", "Symbol", "Side", "Price (USD)", "Quantity", "Total (USD)", "Fee", "Fee Asset", "Executed At"],
-        tradesData.trades.map((t) => [
-          t.tradeId,
-          t.symbol,
-          t.side,
-          t.price,
-          t.qty,
-          t.quoteQty,
-          t.commission,
-          t.commissionAsset,
-          t.executedAt,
-        ])
-      );
-      return;
-    }
-    if (portfolio.assets.length === 0) return;
-    downloadCsvFile(
-      `arthax-crypto-holdings-${new Date().toISOString().split("T")[0]}.csv`,
-      ["Asset", "Name", "Quantity", "Locked", "Price (USD)", "Total Value (USD)", "24h Change (%)", "Allocation (%)"],
-      portfolio.assets.map((a) => [
-        a.asset,
-        a.name,
-        a.totalQuantity,
-        a.locked,
-        a.currentPriceUsd,
-        a.totalValueUsd,
-        a.change24h,
-        a.allocationPercent,
-      ])
-    );
-  }, [activeView, portfolio.assets, tradesData.trades]);
-
   // Sync Binance portfolio
   const handleSyncBinance = async () => {
     if (syncing) return;
@@ -386,16 +347,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
         icon={<Bitcoin size={28} className="text-amber-400" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleExportCryptoCsv}
-              disabled={portfolio.assets.length === 0 && tradesData.trades.length === 0}
-              className="gap-1.5"
-            >
-              <Download size={14} />
-              <span>Export CSV</span>
-            </Button>
             {portfolio.isBinanceConnected && (
               <Button
                 variant="secondary"

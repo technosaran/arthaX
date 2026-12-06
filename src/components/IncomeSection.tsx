@@ -17,8 +17,6 @@ import {
   Search,
   AlertCircle,
   CalendarClock,
-  Download,
-  FileSpreadsheet,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -29,8 +27,6 @@ import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import RecurringRulesModal from "@/components/RecurringRulesModal";
-import { downloadCsvFile } from "@/utils/csvExport";
-import { exportIncomePDF } from "@/utils/pdfExport";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -648,23 +644,6 @@ export default function IncomeSection() {
     return months;
   }, [incomes]);
 
-  const handleExportIncomeCsv = () => {
-    downloadCsvFile(
-      `arthax_income_${isAllTime ? "all" : selectedMonthYear}.csv`,
-      ["Date", "Title", "Category", "Frequency", "Amount (INR)", "Account", "Notes", "Tags"],
-      displayedIncomes.map((i) => [
-        i.received_date,
-        i.title,
-        i.category,
-        i.frequency,
-        i.amount,
-        accounts.find((a) => a.id === i.account_id)?.name || "Cash / Unlinked",
-        i.notes || "",
-        (i.tags || []).join("; "),
-      ])
-    );
-  };
-
   return (
     <div
       className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
@@ -735,26 +714,6 @@ export default function IncomeSection() {
               onClick={() => setIsRecurringOpen(true)}
             >
               Recurring
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<Download size={13} />}
-              onClick={handleExportIncomeCsv}
-              title="Export filtered income as CSV"
-            >
-              CSV
-            </Button>
-
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<FileSpreadsheet size={13} />}
-              onClick={() => void exportIncomePDF(displayedIncomes, accounts)}
-              title="Export filtered income as PDF"
-            >
-              PDF
             </Button>
 
             <Button
@@ -1311,6 +1270,10 @@ export default function IncomeSection() {
         onClose={() => setIsRecurringOpen(false)}
         accounts={accounts}
         defaultType="income"
+        onRulesChanged={() => {
+          void fetchIncome(true);
+          void fetchAccounts(true);
+        }}
       />
     </div>
   );

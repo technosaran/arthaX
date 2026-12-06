@@ -14,6 +14,7 @@ import {
 } from "@/utils/binance";
 import { decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
@@ -220,6 +221,7 @@ export async function POST(req: NextRequest) {
       req
     );
   } catch (err) {
+    logger.error("Binance portfolio sync failed", "BinanceSync", err, { userId });
     return apiError(
       safeServerErrorMessage(err, "Internal error syncing Binance portfolio"),
       "SERVER_ERROR",

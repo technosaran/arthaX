@@ -5,6 +5,8 @@ import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { normalizeCategoryName } from "@/utils/budgetUtils";
+import { checkAndSetIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 
 const RECURRING_FREQUENCIES = [
@@ -47,7 +49,64 @@ const UpdateRecurringSchema = z.object({
   next_run_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   is_active: z.boolean().optional(),
   notes: z.string().max(500).optional().nullable(),
+  run_now: z.boolean().optional(),
 });
+
+async function executeDueOccurrencesForRule(params: {
+  ruleId: string;
+  userId: string;
+  initialNextRunDate: string;
+  todayStr: string;
+}): Promise<{ executedCount: number; nextRunDate: string }> {
+  const { ruleId, userId, initialNextRunDate, todayStr } = params;
+  if (typeof supabaseAdmin.rpc !== "function") {
+    return { executedCount: 0, nextRunDate: initialNextRunDate };
+  }
+
+  let currentScheduled = initialNextRunDate;
+  let executedCount = 0;
+  const maxInteractiveCatchup = 12;
+
+  while (currentScheduled <= todayStr && executedCount < maxInteractiveCatchup) {
+    const idempotencyKey = `recurring_rule_exec:${ruleId}:${currentScheduled}`;
+    const claimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7).catch(() => true);
+    if (!claimed) break;
+
+    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
+      p_recurring_rule_id: ruleId,
+      p_user_id: userId,
+      p_scheduled_date: currentScheduled,
+      p_tags: ["recurring", "automated"],
+    });
+
+    if (rpcErr || !rpcRes || typeof rpcRes !== "object") {
+      break;
+    }
+
+    const resObj = rpcRes as {
+      executed?: boolean;
+      already_executed?: boolean;
+      next_run_date?: string;
+    };
+
+    if (resObj.executed) {
+      executedCount += 1;
+    }
+
+    if (
+      typeof resObj.next_run_date === "string" &&
+      resObj.next_run_date > currentScheduled
+    ) {
+      currentScheduled = resObj.next_run_date;
+      if (resObj.executed || resObj.already_executed) {
+        continue;
+      }
+    }
+    break;
+  }
+
+  return { executedCount, nextRunDate: currentScheduled };
+}
 
 async function verifyUserAccountIds(userId: string, accountIds: Array<string | null | undefined>): Promise<boolean> {
   const uniqueIds = Array.from(new Set(accountIds.filter((v): v is string => Boolean(v))));
@@ -126,6 +185,12 @@ export const POST = createApiRoute({
     const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
     const startDate = body.start_date || todayStr;
     const nextRunDate = body.next_run_date || startDate;
+    const normalizedCategory =
+      body.transaction_type === "transfer"
+        ? "Transfers"
+        : body.transaction_type === "expense"
+          ? normalizeCategoryName(body.category)
+          : body.category;
 
     const { data, error } = await supabaseAdmin
       .from("recurring_rules")
@@ -134,7 +199,7 @@ export const POST = createApiRoute({
         title: body.title,
         amount: body.amount,
         transaction_type: body.transaction_type,
-        category: body.transaction_type === "transfer" ? "Transfers" : body.category,
+        category: normalizedCategory,
         from_account_id: body.from_account_id || null,
         to_account_id: body.to_account_id || null,
         frequency: body.frequency,
@@ -151,8 +216,35 @@ export const POST = createApiRoute({
       return apiError("Failed to create recurring rule.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    await invalidateUserCaches(userId, ["PORTFOLIO", "ANALYTICS"]);
-    return apiSuccess({ rule: data }, undefined, 201, req);
+    let finalRule = data;
+    let executedCount = 0;
+    if (data && data.is_active !== false && nextRunDate <= todayStr) {
+      try {
+        const execRes = await executeDueOccurrencesForRule({
+          ruleId: data.id,
+          userId: userId!,
+          initialNextRunDate: nextRunDate,
+          todayStr,
+        });
+        executedCount = execRes.executedCount;
+        if (executedCount > 0) {
+          finalRule = { ...data, next_run_date: execRes.nextRunDate, last_run_date: todayStr };
+        }
+      } catch (execErr) {
+        logger.warn("Immediate execution of due recurring rule skipped", "RecurringAPI", {
+          ruleId: data.id,
+          error: execErr instanceof Error ? execErr.message : String(execErr),
+        });
+      }
+    }
+
+    await invalidateUserCaches(
+      userId,
+      executedCount > 0
+        ? ["ACCOUNTS", "EXPENSES", "INCOME", "LEDGER", "BUDGETS", "PORTFOLIO", "ANALYTICS"]
+        : ["PORTFOLIO", "ANALYTICS"]
+    );
+    return apiSuccess({ rule: finalRule, executedCount }, undefined, 201, req);
   },
 });
 
@@ -198,7 +290,10 @@ export const PATCH = createApiRoute({
     if (body.title !== undefined) patchPayload.title = body.title;
     if (body.amount !== undefined) patchPayload.amount = body.amount;
     if (body.transaction_type !== undefined) patchPayload.transaction_type = body.transaction_type;
-    if (body.category !== undefined) patchPayload.category = body.category;
+    if (body.category !== undefined) {
+      patchPayload.category =
+        nextType === "expense" ? normalizeCategoryName(body.category) : body.category;
+    }
     if (body.from_account_id !== undefined) patchPayload.from_account_id = body.from_account_id;
     if (body.to_account_id !== undefined) patchPayload.to_account_id = body.to_account_id;
     if (body.frequency !== undefined) patchPayload.frequency = body.frequency;
@@ -206,25 +301,52 @@ export const PATCH = createApiRoute({
     if (body.is_active !== undefined) patchPayload.is_active = body.is_active;
     if (body.notes !== undefined) patchPayload.notes = body.notes;
 
-    if (Object.keys(patchPayload).length === 0) {
-      return apiSuccess({ rule: existing }, undefined, 200, req);
+    let updatedRule = existing;
+    if (Object.keys(patchPayload).length > 0) {
+      const { data: updated, error: updateErr } = await supabaseAdmin
+        .from("recurring_rules")
+        .update(patchPayload)
+        .eq("id", body.id)
+        .eq("user_id", userId!)
+        .select()
+        .single();
+
+      if (updateErr) {
+        logger.error("Failed to update recurring rule", "RecurringAPI", { error: updateErr.message });
+        return apiError("Failed to update recurring rule.", "DATABASE_ERROR", 500, undefined, req);
+      }
+      updatedRule = updated;
     }
 
-    const { data: updated, error: updateErr } = await supabaseAdmin
-      .from("recurring_rules")
-      .update(patchPayload)
-      .eq("id", body.id)
-      .eq("user_id", userId!)
-      .select()
-      .single();
-
-    if (updateErr) {
-      logger.error("Failed to update recurring rule", "RecurringAPI", { error: updateErr.message });
-      return apiError("Failed to update recurring rule.", "DATABASE_ERROR", 500, undefined, req);
+    let executedCount = 0;
+    const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
+    if (body.run_now && updatedRule.is_active && updatedRule.next_run_date <= todayStr) {
+      try {
+        const execRes = await executeDueOccurrencesForRule({
+          ruleId: updatedRule.id,
+          userId: userId!,
+          initialNextRunDate: updatedRule.next_run_date,
+          todayStr,
+        });
+        executedCount = execRes.executedCount;
+        if (executedCount > 0) {
+          updatedRule = { ...updatedRule, next_run_date: execRes.nextRunDate, last_run_date: todayStr };
+        }
+      } catch (execErr) {
+        logger.warn("Manual run_now for recurring rule failed", "RecurringAPI", {
+          ruleId: updatedRule.id,
+          error: execErr instanceof Error ? execErr.message : String(execErr),
+        });
+      }
     }
 
-    await invalidateUserCaches(userId, ["PORTFOLIO", "ANALYTICS"]);
-    return apiSuccess({ rule: updated }, undefined, 200, req);
+    await invalidateUserCaches(
+      userId,
+      executedCount > 0
+        ? ["ACCOUNTS", "EXPENSES", "INCOME", "LEDGER", "BUDGETS", "PORTFOLIO", "ANALYTICS"]
+        : ["PORTFOLIO", "ANALYTICS"]
+    );
+    return apiSuccess({ rule: updatedRule, executedCount }, undefined, 200, req);
   },
 });
 
