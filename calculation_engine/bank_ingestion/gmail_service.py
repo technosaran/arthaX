@@ -23,6 +23,7 @@ from .generic_csv_adapter import GenericCsvBankAdapter
 from .models import StatementParseResult
 from .pdf_decryptor import compute_file_hash, prioritize_passwords_by_hint
 from ..intelligence import classifier, match_internal_transfers, TransactionClassificationInput
+from ..investment_ingestion import investment_parser_registry
 
 
 logger = logging.getLogger("arthax.gmail_ingestion")
@@ -336,6 +337,44 @@ DEFAULT_GMAIL_STATEMENT_QUERY = (
     "has:attachment (filename:pdf OR filename:csv)"
 )
 
+DEFAULT_GMAIL_CAS_QUERY = (
+    "(from:camsonline.com OR from:kfintech.com OR from:nsdl.co.in OR from:cdslstatement.com "
+    "OR from:mfcentral.com OR subject:\"Consolidated Account Statement\" OR subject:\"e-CAS\") "
+    "has:attachment (filename:pdf OR filename:csv)"
+)
+
+
+def pan_matches_masked(saved_pan: Optional[str], cas_pan_masked: Optional[str]) -> bool:
+    """
+    Verifies whether a parsed CAS masked PAN (e.g. 'AB***1234F' or 'ABCDE****F')
+    is compatible with the user's saved 10-character PAN. Returns True if either is absent.
+    """
+    if not saved_pan or not cas_pan_masked:
+        return True
+    s = re.sub(r"[^A-Za-z0-9]", "", saved_pan).upper()
+    m = re.sub(r"[^A-Za-z0-9*X]", "", cas_pan_masked).upper()
+    if len(s) != 10 or len(m) != 10:
+        return True
+    for ch_s, ch_m in zip(s, m):
+        if ch_m in ("*", "X"):
+            continue
+        if ch_s != ch_m:
+            return False
+    return True
+
+
+def is_investment_cas_email(sender: str, subject: str, filename: str) -> bool:
+    s = (sender or "").lower()
+    sub = (subject or "").lower()
+    fn = (filename or "").lower()
+    if any(k in s for k in ("camsonline.com", "kfintech.com", "nsdl.co.in", "cdslstatement.com", "mfcentral.com")):
+        return True
+    if any(k in sub for k in ("consolidated account statement", "e-cas", "ecas")):
+        return True
+    if any(k in fn for k in ("e-cas", "ecas", "nsdl_cas", "cdsl_cas", "cams_cas", "cas_statement")):
+        return True
+    return False
+
 GMAIL_API_BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
 
 
@@ -345,6 +384,12 @@ class GmailStatementIngestor:
 
     def build_query(self, custom_query: Optional[str] = None, after_date: Optional[str] = None) -> str:
         q = custom_query or DEFAULT_GMAIL_STATEMENT_QUERY
+        if after_date:
+            q += f" after:{after_date}"
+        return q
+
+    def build_cas_query(self, after_date: Optional[str] = None) -> str:
+        q = DEFAULT_GMAIL_CAS_QUERY
         if after_date:
             q += f" after:{after_date}"
         return q
@@ -629,18 +674,42 @@ class GmailStatementIngestor:
         custom_query: Optional[str] = None,
         family_members: Optional[List[Dict[str, Any]]] = None,
         user_rules: Optional[List[Dict[str, Any]]] = None,
+        include_cas: bool = False,
+        cas_after_date: Optional[str] = None,
+        saved_pan: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
         Gmail search (paginated) -> message detail -> attachment extract -> download -> parse -> classify -> transfer match.
+        When include_cas=True, also discovers and parses CAMS/KFintech/NSDL/CDSL CAS PDFs with PAN-mismatch guard.
         Never marks sync successful if individual statements failed.
         """
         messages = self.search_all_messages(
             max_total_messages=max_messages,
             query=self.build_query(custom_query, after_date),
         )
+        cas_messages: List[Dict[str, Any]] = []
+        if include_cas and not custom_query:
+            cas_messages = self.search_all_messages(
+                max_total_messages=max_messages,
+                query=self.build_cas_query(cas_after_date or after_date),
+            )
 
-        if not messages:
+        # Merge messages deduplicated by id, tagging CAS discovery
+        seen_msg_ids = set()
+        combined_messages: List[Tuple[Dict[str, Any], bool]] = []
+        for m in messages:
+            mid = m.get("id")
+            if mid and mid not in seen_msg_ids:
+                seen_msg_ids.add(mid)
+                combined_messages.append((m, False))
+        for m in cas_messages:
+            mid = m.get("id")
+            if mid and mid not in seen_msg_ids:
+                seen_msg_ids.add(mid)
+                combined_messages.append((m, True))
+
+        if not combined_messages:
             return {
                 "success": True,
                 "status": "COMPLETED",
@@ -652,17 +721,21 @@ class GmailStatementIngestor:
                 "total_transactions_extracted": 0,
                 "transfers_matched": 0,
                 "statements": [],
+                "investment_statements": [],
+                "skipped_pan_mismatch": [],
                 "checkpoint": self.compute_sync_checkpoint(None, 0, status="COMPLETED"),
             }
 
         parsed_statements: List[Dict[str, Any]] = []
+        investment_statements: List[Dict[str, Any]] = []
+        skipped_pan_mismatch: List[Dict[str, Any]] = []
         failed_statements: List[Dict[str, Any]] = []
         total_transactions = 0
         all_transactions_for_matching: List[Dict[str, Any]] = []
         tx_by_id: Dict[str, Dict[str, Any]] = {}
 
         # Fetch full MIME details concurrently (bounded at 4 workers) for fast sync turnaround
-        msg_ids = [m["id"] for m in messages if m.get("id")]
+        msg_ids = [m["id"] for m, _ in combined_messages if m.get("id")]
         fetched_details: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str]]] = {}
 
         def _fetch_one(mid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
@@ -680,7 +753,7 @@ class GmailStatementIngestor:
             mid, detail, err_str = _fetch_one(msg_ids[0])
             fetched_details[mid] = (detail, err_str)
 
-        for msg_summary in messages:
+        for msg_summary, from_cas_query in combined_messages:
             msg_id = msg_summary.get("id")
             if not msg_id:
                 continue
@@ -703,9 +776,9 @@ class GmailStatementIngestor:
             subject = header_map.get("subject", "")
             email_date = header_map.get("date", "")
 
-            # Skip non-bank broker and depository statement emails (handled by dedicated broker integrations)
             sender_lower = sender.lower()
-            if any(b in sender_lower for b in ("zerodha", "reportsmailer", "cdslstatement", "nsdl.co")):
+            is_cas_msg = from_cas_query or is_investment_cas_email(sender, subject, "")
+            if not is_cas_msg and any(b in sender_lower for b in ("zerodha", "reportsmailer", "cdslstatement", "nsdl.co")):
                 logger.info(f"Skipping non-bank broker/depository message {msg_id} from {sender}")
                 continue
 
@@ -735,9 +808,9 @@ class GmailStatementIngestor:
                 if not att_id and not inline_bytes:
                     continue
 
-                # Skip non-bank broker reports (e.g. securities holdings, funds ledgers, margin statements)
                 fn_lower = fn.lower()
-                if any(nb in fn_lower for nb in ("-funds.pdf", "-securities.pdf", "margin-statement", "cas_statement")):
+                att_is_cas = is_cas_msg or is_investment_cas_email(sender, subject, fn)
+                if not att_is_cas and any(nb in fn_lower for nb in ("-funds.pdf", "-securities.pdf", "margin-statement", "cas_statement")):
                     logger.info(f"Skipping non-bank broker attachment {fn} from msg {msg_id}")
                     continue
 
@@ -756,11 +829,69 @@ class GmailStatementIngestor:
                         continue
 
                     file_hash = compute_file_hash(content_bytes)
+                    prioritized_passwords = prioritize_passwords_by_hint(password_candidates, password_hints)
+
+                    if att_is_cas:
+                        cas_hint = "NSDL" if "nsdl" in f"{sender_lower} {fn_lower}" else ("CDSL" if "cdsl" in f"{sender_lower} {fn_lower}" else "CAMS")
+                        cas_res = investment_parser_registry.parse_statement(
+                            content=content_bytes,
+                            filename=fn,
+                            passwords=prioritized_passwords,
+                            source_hint=cas_hint,
+                        )
+                        if cas_res.parsing_success:
+                            if saved_pan and not pan_matches_masked(saved_pan, cas_res.pan_masked):
+                                skipped_pan_mismatch.append({
+                                    "status": "SKIPPED_PAN_MISMATCH",
+                                    "file_name": fn,
+                                    "file_hash": file_hash,
+                                    "message_id": msg_id,
+                                    "pan_masked": cas_res.pan_masked,
+                                })
+                                continue
+                            cas_dict = cas_res.model_dump(mode="json")
+                            cas_dict["message_id"] = msg_id
+                            cas_dict["attachment_id"] = att_id or "inline"
+                            cas_dict["email_date"] = email_date
+                            investment_statements.append(cas_dict)
+                            continue
+                        elif cas_res.error_code in ("PASSWORD_REQUIRED", "PASSWORD_INCORRECT"):
+                            failed_statements.append({
+                                "success": False,
+                                "is_cas": True,
+                                "bank_name": f"{cas_hint} e-CAS",
+                                "detected_bank": f"{cas_hint} e-CAS",
+                                "file_name": fn,
+                                "file_hash": file_hash,
+                                "message_id": msg_id,
+                                "attachment_id": att_id or "inline",
+                                "error_code": cas_res.error_code,
+                                "errors": cas_res.errors,
+                                "email_metadata": email_meta,
+                                "password_hints": password_hints,
+                            })
+                            continue
+                        else:
+                            # If attachment wasn't actually CAS (e.g. from CAMS misc email), fall through only if non-CAS
+                            if from_cas_query and not is_investment_cas_email(sender, subject, fn):
+                                pass
+                            else:
+                                failed_statements.append({
+                                    "success": False,
+                                    "is_cas": True,
+                                    "file_name": fn,
+                                    "file_hash": file_hash,
+                                    "message_id": msg_id,
+                                    "attachment_id": att_id or "inline",
+                                    "error_code": cas_res.error_code,
+                                    "errors": cas_res.errors,
+                                    "email_metadata": email_meta,
+                                })
+                                continue
+
                     detected_bank = detect_bank_from_metadata(
                         sender, subject, fn, body=email_body, snippet=snippet
                     )
-
-                    prioritized_passwords = prioritize_passwords_by_hint(password_candidates, password_hints)
 
                     parse_res = parser_registry.parse_statement(
                         content=content_bytes,
@@ -859,7 +990,12 @@ class GmailStatementIngestor:
                     tx_by_id[tid]["category"] = "Transfer"
 
         has_failures = len(failed_statements) > 0
-        overall_status = "FAILED" if (has_failures and len(failed_statements) == len(parsed_statements)) else ("PARTIAL_FAILURE" if has_failures else "COMPLETED")
+        total_attempted_items = len(parsed_statements) + len(investment_statements) + sum(1 for f in failed_statements if f.get("is_cas"))
+        overall_status = (
+            "FAILED"
+            if (has_failures and total_attempted_items > 0 and len(failed_statements) >= total_attempted_items)
+            else ("PARTIAL_FAILURE" if has_failures else "COMPLETED")
+        )
         overall_success = not has_failures
 
         return {
@@ -868,14 +1004,16 @@ class GmailStatementIngestor:
             "has_failures": has_failures,
             "failed_count": len(failed_statements),
             "failed_statements": failed_statements,
-            "messages_scanned": len(messages),
+            "messages_scanned": len(combined_messages),
             "statements_processed": len(parsed_statements),
             "total_transactions_extracted": total_transactions,
             "transfers_matched": len(transfer_matches),
             "statements": parsed_statements,
+            "investment_statements": investment_statements,
+            "skipped_pan_mismatch": skipped_pan_mismatch,
             "checkpoint": self.compute_sync_checkpoint(
                 None,
-                len(parsed_statements),
+                len(parsed_statements) + len(investment_statements),
                 status=overall_status,
             ),
         }

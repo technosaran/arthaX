@@ -682,6 +682,7 @@ class TaxEngine(BaseCalculator):
         self,
         buy_lots: List[Dict[str, Any]],
         sell_orders: List[Dict[str, Any]],
+        split_events: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Executes strict First-In, First-Out (FIFO) matching between purchase lots and sell orders.
@@ -761,7 +762,7 @@ class TaxEngine(BaseCalculator):
                 "explicit_asset_class": lot_ac,
             })
 
-        parsed_sells: List[Tuple[date, int, Dict[str, Any]]] = []
+        parsed_sells: List[Tuple[date, int, str, Dict[str, Any]]] = []
         for idx, s in enumerate(sell_orders):
             sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
             sell_qty = to_decimal(s.get("quantity", 0))
@@ -788,11 +789,31 @@ class TaxEngine(BaseCalculator):
                     "reason": "MISSING_SELL_DATE_REVIEW_REQUIRED",
                 })
                 continue
-            parsed_sells.append((s_date, idx, s))
+            parsed_sells.append((s_date, idx, "SELL", s))
 
-        parsed_sells.sort(key=lambda item: (item[0], item[1]))
+        seen_splits = set()
+        for idx, sp in enumerate(split_events or []):
+            sym = str(sp.get("symbol") or sp.get("symbol_or_name") or "").strip().upper()
+            ratio = to_decimal(sp.get("split_ratio") or 1)
+            sp_date = parse_iso_date(sp.get("split_date") or sp.get("transaction_date") or sp.get("date") or sp.get("created_at"))
+            if sym and ratio > Decimal("0") and sp_date is not None:
+                split_key = (sym, sp_date.isoformat(), str(ratio))
+                if split_key in seen_splits:
+                    continue
+                seen_splits.add(split_key)
+                parsed_sells.append((sp_date, idx, "SPLIT", sp))
 
-        for s_date, _idx, s in parsed_sells:
+        parsed_sells.sort(key=lambda item: (item[0], 0 if item[2] == "SPLIT" else 1, item[1]))
+
+        for s_date, _idx, ev_kind, s in parsed_sells:
+            if ev_kind == "SPLIT":
+                sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
+                ratio = to_decimal(s.get("split_ratio") or 1)
+                for lot in inventory[sym]:
+                    if lot["buy_date"] <= s_date:
+                        lot["remaining_qty"] = lot["remaining_qty"] * ratio
+                        lot["buy_price"] = lot["buy_price"] / ratio
+                continue
             sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
             sell_qty = to_decimal(s.get("quantity", 0))
             sell_price = to_decimal(s.get("price", 0))
@@ -902,13 +923,15 @@ class TaxEngine(BaseCalculator):
         buy_lots = inputs.get("buy_lots", [])
         sell_orders = inputs.get("sell_orders", [])
 
+        split_events: List[Dict[str, Any]] = []
         if not realized_trades and not (buy_lots or sell_orders) and inputs.get("transactions"):
             txs = inputs.get("transactions", [])
-            buy_lots = [t for t in txs if str(t.get("type", "")).upper() in ("BUY", "SIP", "PURCHASE", "SWITCH_IN")]
+            buy_lots = [t for t in txs if str(t.get("type", "")).upper() in ("BUY", "SIP", "PURCHASE", "SWITCH_IN", "BONUS")]
             sell_orders = [t for t in txs if str(t.get("type", "")).upper() in ("SELL", "REDEEM", "SWP", "MATURITY_REDEMPTION", "SWITCH_OUT")]
+            split_events = [t for t in txs if str(t.get("type", "")).upper() == "SPLIT"]
 
         if not realized_trades and sell_orders:
-            realized_trades = self.match_lots_fifo(buy_lots, sell_orders)
+            realized_trades = self.match_lots_fifo(buy_lots, sell_orders, split_events=split_events)
 
         if filter_by_fy and realized_trades:
             filtered = []

@@ -273,12 +273,18 @@ export const POST = createApiRoute({
       }
     }
 
-    const { data: existing } = await supabaseAdmin
+    const { data: existing, error: fetchErr } = await supabaseAdmin
       .from("bond_holdings")
       .select("*")
       .eq("user_id", userId!)
       .eq("isin", isin)
+      .eq("demat_account", "DEFAULT")
       .maybeSingle();
+
+    if (fetchErr) {
+      logger.error("Failed checking existing bond holding", "BondHoldingsAPI", fetchErr, { userId });
+      return apiError(safeServerErrorMessage(fetchErr, "Failed to look up bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     let holdingId: string;
     let finalQty = quantity;
@@ -335,6 +341,8 @@ export const POST = createApiRoute({
         .insert({
           user_id: userId!,
           isin,
+          demat_account: "DEFAULT",
+          source: "manual",
           name,
           issuer_name,
           bond_type,

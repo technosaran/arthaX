@@ -21,7 +21,9 @@ import {
   Plus,
   Pencil,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -153,6 +155,8 @@ export default function StocksSection() {
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<"all" | "profit" | "loss" | "gainers">("all");
+  const [showExited, setShowExited] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [selectedSector, setSelectedSector] = useState<string>("all");
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "day_desc" | "symbol_asc">(
     "value_desc"
@@ -497,8 +501,10 @@ export default function StocksSection() {
       totalDayChange += dayTotalChange;
       totalPrevValue += qty * prevClose;
 
-      if (pnl >= 0) profitableCount++;
-      else lossCount++;
+      if (qty > 0) {
+        if (pnl >= 0) profitableCount++;
+        else lossCount++;
+      }
 
       enriched.push({
         ...h,
@@ -536,6 +542,10 @@ export default function StocksSection() {
   // Filtered & Sorted Holdings
   const displayedHoldings = useMemo(() => {
     let list = [...portfolioStats.enrichedHoldings];
+
+    if (!showExited) {
+      list = list.filter((item) => item.qty > 0);
+    }
 
     // Search query filter
     if (searchQuery.trim()) {
@@ -581,7 +591,7 @@ export default function StocksSection() {
     });
 
     return list;
-  }, [portfolioStats.enrichedHoldings, searchQuery, filterType, selectedSector, sortBy]);
+  }, [portfolioStats.enrichedHoldings, searchQuery, filterType, selectedSector, sortBy, showExited]);
 
   // Sector breakdown segments for InteractiveDonutChart
   const sectorSegments: DonutSegment[] = useMemo(() => {
@@ -653,6 +663,15 @@ export default function StocksSection() {
         description="Indian markets (NSE & BSE) portfolio with real-time price updates auto-synced from Zerodha Kite"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Upload size={13} />}
+              onClick={() => setUploadModalOpen(true)}
+              title="Import NSDL/CDSL e-CAS PDF or Zerodha/Groww CSV"
+            >
+              Import CAS / CSV
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -911,6 +930,18 @@ export default function StocksSection() {
                   ))}
                 </Select>
               </div>
+
+              <button
+                type="button"
+                onClick={() => setShowExited((prev) => !prev)}
+                className={`px-2.5 py-1.5 text-xs rounded-xl border transition-colors cursor-pointer ${
+                  showExited
+                    ? "border-amber-500 bg-amber-500/10 text-amber-400 font-semibold"
+                    : "border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                }`}
+              >
+                {showExited ? "Showing Exited" : "Show Exited"}
+              </button>
 
               {/* Sort Dropdown */}
               <div className="w-40 sm:w-44">
@@ -1657,6 +1688,13 @@ export default function StocksSection() {
           </p>
         )}
       </Modal>
+
+      <InvestmentStatementUploadModal
+        isOpen={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onImported={fetchData}
+        contextLabel="Stocks & Demat Holdings"
+      />
 
     </div>
   );

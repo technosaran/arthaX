@@ -19,7 +19,9 @@ import {
   Pencil,
   Trash2,
   TrendingUp,
+  Upload,
 } from "lucide-react";
+import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -163,6 +165,8 @@ export default function MutualFundsSection() {
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
   const [searchQuery, setSearchQuery] = useState("");
   const [filterType, setFilterType] = useState<"all" | "profit" | "loss" | "sip_active" | "elss">("all");
+  const [showExited, setShowExited] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const selectedCategory = "all";
   const selectedAMC = "all";
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "returns_desc" | "name_asc">(
@@ -641,6 +645,7 @@ export default function MutualFundsSection() {
   const filteredHoldings = useMemo(() => {
     return holdings
       .filter((h) => {
+        if (!showExited && (Number(h.units) || 0) <= 0) return false;
         // Search text
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
@@ -692,7 +697,7 @@ export default function MutualFundsSection() {
         if (sortBy === "name_asc") return a.scheme_name.localeCompare(b.scheme_name);
         return 0;
       });
-  }, [holdings, quotes, searchQuery, filterType, selectedCategory, selectedAMC, sortBy]);
+  }, [holdings, quotes, searchQuery, filterType, selectedCategory, selectedAMC, sortBy, showExited]);
 
   const resolvedCategoryColors = useMemo(() => {
     const allCats = [
@@ -760,6 +765,15 @@ export default function MutualFundsSection() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            icon={<Upload size={13} />}
+            onClick={() => setUploadModalOpen(true)}
+            title="Import CAMS/KFintech CAS PDF, NSDL/CDSL e-CAS, or Groww CSV"
+          >
+            Import CAS / CSV
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -1024,6 +1038,17 @@ export default function MutualFundsSection() {
                 }`}
               >
                 ELSS (80C)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExited((prev) => !prev)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
+                  showExited
+                    ? "border-amber-500 bg-amber-500/10 text-amber-400"
+                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
+                }`}
+              >
+                {showExited ? "Showing Exited" : "Show Exited"}
               </button>
 
               {/* Sort Dropdown */}
@@ -1846,6 +1871,13 @@ export default function MutualFundsSection() {
           </div>
         </form>
       </Modal>
+
+      <InvestmentStatementUploadModal
+        isOpen={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onImported={fetchData}
+        contextLabel="Mutual Funds (CAMS / KFintech / Demat CAS)"
+      />
 
     </div>
   );

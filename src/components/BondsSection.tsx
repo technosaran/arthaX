@@ -24,7 +24,9 @@ import {
   Plus,
   Pencil,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -182,6 +184,8 @@ export default function BondsSection() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedType, setSelectedType] = useState<string>("all");
   const [selectedRating, setSelectedRating] = useState<string>("all");
+  const [showExited, setShowExited] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [sortBy, setSortBy] = useState<"value_desc" | "coupon_desc" | "next_payout_asc" | "maturity_asc" | "name_asc">("value_desc");
   const [currentTimestamp] = useState(() => Date.now());
 
@@ -701,6 +705,7 @@ export default function BondsSection() {
   const filteredHoldings = useMemo(() => {
     return holdings
       .filter((b) => {
+        if (!showExited && (Number(b.quantity) || 0) <= 0) return false;
         if (selectedType !== "all" && b.bond_type !== selectedType) return false;
         if (selectedRating !== "all") {
           const r = (b.credit_rating || "").toUpperCase();
@@ -740,7 +745,7 @@ export default function BondsSection() {
         }
         return 0;
       });
-  }, [holdings, selectedType, selectedRating, searchQuery, sortBy]);
+  }, [holdings, selectedType, selectedRating, searchQuery, sortBy, showExited]);
 
   return (
     <div
@@ -758,6 +763,16 @@ export default function BondsSection() {
         description="Automated portfolio for Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account"
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setUploadModalOpen(true)}
+              leftIcon={<Upload size={13} />}
+              className="text-xs font-semibold"
+            >
+              Import CAS / CSV
+            </Button>
+
             <Button
               variant="outline"
               size="sm"
@@ -1011,6 +1026,18 @@ export default function BondsSection() {
                 <option value="SGB">SGBs</option>
                 <option value="TAX_FREE">Tax-Free Bonds</option>
               </select>
+
+              <button
+                type="button"
+                onClick={() => setShowExited((prev) => !prev)}
+                className={`text-xs px-2.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                  showExited
+                    ? "border-amber-500 bg-amber-500/10 text-amber-400 font-semibold"
+                    : "border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-muted)]"
+                }`}
+              >
+                {showExited ? "Showing Exited" : "Show Exited"}
+              </button>
 
               {/* Rating Filter */}
               <select
@@ -1927,6 +1954,13 @@ export default function BondsSection() {
           </div>
         </form>
       </Modal>
+
+      <InvestmentStatementUploadModal
+        isOpen={uploadModalOpen}
+        onClose={() => setUploadModalOpen(false)}
+        onImported={fetchData}
+        contextLabel="Bonds, NCDs, SGBs & G-Secs"
+      />
     </div>
   );
 }

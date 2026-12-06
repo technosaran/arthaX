@@ -98,13 +98,14 @@ export const POST = createApiRoute({
 
     const cleanSymbol = symbol.trim().toUpperCase().replace(/\.(NS|BO)$/, "");
 
-    // Check if user already holds this stock on this exchange
+    // Check if user already holds this stock on this exchange in the default manual demat
     const { data: existingHolding, error: fetchErr } = await supabaseAdmin
       .from("stock_holdings")
       .select("*")
       .eq("user_id", userId!)
       .eq("symbol", cleanSymbol)
       .eq("exchange", exchange)
+      .eq("demat_account", "DEFAULT")
       .maybeSingle();
 
     if (fetchErr) {
@@ -167,6 +168,8 @@ export const POST = createApiRoute({
           user_id: userId!,
           symbol: cleanSymbol,
           exchange,
+          demat_account: "DEFAULT",
+          source: "manual",
           company_name,
           sector: sector || "Other",
           quantity: finalQty,

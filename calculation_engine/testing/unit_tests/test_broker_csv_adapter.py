@@ -1,0 +1,131 @@
+"""
+Unit tests for Broker CSV adapters (Zerodha Console, Groww, Generic Investment CSV)
+and FastAPI endpoint /api/py/investments/parse-statement.
+"""
+
+import base64
+import os
+from datetime import date
+from decimal import Decimal
+import pymupdf
+from fastapi.testclient import TestClient
+
+from calculation_engine.investment_ingestion import (
+    AssetClass,
+    StatementSource,
+    investment_parser_registry,
+)
+
+
+ZERODHA_HOLDINGS_CSV = """Instrument,Qty.,Avg. cost,LTP,Cur. val,P&L,Net chg.,Day chg.
+RELIANCE,10,2450.00,2900.00,29000.00,4500.00,18.37%,0.50%
+INFY,5,1500.00,1800.00,9000.00,1500.00,20.00%,-0.20%
+"""
+
+ZERODHA_TRADEBOOK_CSV = """symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,order_id,order_execution_time
+RELIANCE,INE002A01018,2026-11-10,NSE,EQ,EQ,buy,false,5,2800.00,1001,2001,2026-11-10T10:15:00
+RELIANCE,INE002A01018,2026-11-18,NSE,EQ,EQ,sell,false,2,2920.00,1002,2002,2026-11-18T14:20:00
+"""
+
+GROWW_MF_CSV = """Scheme Name,Folio Number,ISIN,Order Type,Units,NAV,Amount,Execution Date
+Parag Parikh Flexi Cap Fund Direct Growth,123456/78,INF879O01027,SIP,58.1395,86.00,5000.00,2026-11-05
+"""
+
+GENERIC_INVESTMENT_CSV = """asset_class,symbol,name,isin,demat_account,date,type,quantity,price,amount,charges
+BOND,,PFC 7.50% 2033,INE134E08KJ9,INDIABONDS,2026-11-12,BUY,5,10000.00,50000.00,0.00
+"""
+
+
+def test_zerodha_holdings_and_tradebook_csv():
+    res_hold = investment_parser_registry.parse_statement(
+        ZERODHA_HOLDINGS_CSV.encode("utf-8"),
+        "holdings.csv",
+    )
+    assert res_hold.parsing_success is True
+    assert res_hold.source_type == StatementSource.ZERODHA_CSV
+    assert len(res_hold.holdings) == 2
+    assert res_hold.holdings[0].symbol == "RELIANCE"
+    assert res_hold.holdings[0].demat_account == "ZERODHA"
+    assert res_hold.holdings[0].quantity == Decimal("10")
+    assert res_hold.holdings[0].avg_cost == Decimal("2450.00")
+
+    res_tb = investment_parser_registry.parse_statement(
+        ZERODHA_TRADEBOOK_CSV.encode("utf-8"),
+        "tradebook-EQ.csv",
+    )
+    assert res_tb.parsing_success is True
+    assert res_tb.source_type == StatementSource.ZERODHA_CSV
+    assert len(res_tb.transactions) == 2
+    assert res_tb.transactions[0].tx_type == "BUY"
+    assert res_tb.transactions[0].isin == "INE002A01018"
+    assert res_tb.transactions[1].tx_type == "SELL"
+    assert res_tb.transactions[0].dedup_hash is not None
+
+
+def test_groww_and_generic_investment_csv():
+    res_groww = investment_parser_registry.parse_statement(
+        GROWW_MF_CSV.encode("utf-8"),
+        "groww_mf_orders.csv",
+    )
+    assert res_groww.parsing_success is True
+    assert res_groww.source_type == StatementSource.GROWW_CSV
+    assert len(res_groww.transactions) == 1
+    assert res_groww.transactions[0].asset_class == AssetClass.MUTUAL_FUND
+    assert res_groww.transactions[0].tx_type == "SIP"
+    assert res_groww.transactions[0].isin == "INF879O01027"
+
+    res_gen = investment_parser_registry.parse_statement(
+        GENERIC_INVESTMENT_CSV.encode("utf-8"),
+        "bonds_export.csv",
+    )
+    assert res_gen.parsing_success is True
+    assert res_gen.source_type == StatementSource.GENERIC_INVESTMENT_CSV
+    assert len(res_gen.transactions) == 1
+    assert res_gen.transactions[0].asset_class == AssetClass.BOND
+    assert res_gen.transactions[0].isin == "INE134E08KJ9"
+
+
+def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
+    from calculation_engine.api.auth import create_service_delegation_token
+    from api.index import app
+
+    test_key = "test-internal-key-123456"
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
+    delegation_token = create_service_delegation_token("user-test-123", test_key)
+
+    client = TestClient(app)
+    headers = {
+        "X-Internal-Service-Key": test_key,
+        "X-Service-Delegation-Token": delegation_token,
+        "X-User-Id": "user-test-123",
+    }
+
+    payload = {
+        "filename": "tradebook.csv",
+        "content_base64": base64.b64encode(ZERODHA_TRADEBOOK_CSV.encode("utf-8")).decode("ascii"),
+    }
+    resp = client.post("/api/py/investments/parse-statement", json=payload, headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["parsing_success"] is True
+    assert body["source_type"] == "ZERODHA_CSV"
+    assert len(body["transactions"]) == 2
+
+    # Encrypted PDF without passwords returns 422 with PASSWORD_REQUIRED
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((40, 40), "NSDL Consolidated Account Statement")
+    enc_bytes = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="ABCDE1234F", owner_pw="owner")
+    doc.close()
+
+    resp_locked = client.post(
+        "/api/py/investments/parse-statement",
+        json={
+            "filename": "NSDL_CAS.pdf",
+            "content_base64": base64.b64encode(enc_bytes).decode("ascii"),
+        },
+        headers=headers,
+    )
+    assert resp_locked.status_code == 422
+    detail = resp_locked.json()["detail"]
+    assert detail["error_code"] == "PASSWORD_REQUIRED"

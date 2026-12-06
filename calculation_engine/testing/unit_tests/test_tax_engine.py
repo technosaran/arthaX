@@ -594,3 +594,21 @@ def test_indian_ay_rollover_uses_ist_timezone_and_explicit_2026_rules():
 
     assert TAX_RULES_BY_AY["2027-2028"]["new_regime"] is BUDGET_2026_NEW_REGIME
     assert BUDGET_2026_NEW_REGIME is not BUDGET_2025_NEW_REGIME
+
+
+def test_fifo_handles_bonus_split_and_dividend_corporate_actions():
+    engine = TaxEngine()
+    res = engine.execute({
+        "assessment_year": "2027-2028",
+        "transactions": [
+            {"symbol": "RELIANCE", "asset_class": "equity", "type": "BUY", "quantity": 10, "price": 2000, "transaction_date": "2024-01-10"},
+            {"symbol": "RELIANCE", "asset_class": "equity", "type": "SPLIT", "quantity": 10, "price": 0, "split_ratio": 2, "transaction_date": "2024-06-01"},
+            {"symbol": "RELIANCE", "asset_class": "equity", "type": "BONUS", "quantity": 10, "price": 0, "transaction_date": "2025-01-10"},
+            {"symbol": "RELIANCE", "asset_class": "equity", "type": "DIVIDEND", "quantity": 0, "price": 0, "amount": 150, "transaction_date": "2026-05-01"},
+            {"symbol": "RELIANCE", "asset_class": "equity", "type": "SELL", "quantity": 25, "price": 1500, "transaction_date": "2026-08-01"},
+        ],
+    })
+    data = res["data"]
+    assert data["verifiedTaxReady"] is True
+    assert data["realized"]["equityLtcgGain"] == 17500.0
+

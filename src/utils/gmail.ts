@@ -11,6 +11,7 @@ import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswo
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
+import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
 import crypto from "crypto";
 
 export interface GoogleTokenRefreshResult {
@@ -158,6 +159,31 @@ export async function fetchUserPasswordCandidates(userId: string): Promise<strin
   return combined.slice(0, 20);
 }
 
+async function fetchUserSavedPan(userId: string): Promise<string | undefined> {
+  try {
+    const { data: hints } = await supabaseAdmin
+      .from("statement_password_hints")
+      .select("encrypted_secret")
+      .eq("user_id", userId);
+    if (!hints) return undefined;
+    for (const h of hints) {
+      if (!h.encrypted_secret) continue;
+      const decrypted = decryptSensitiveData(h.encrypted_secret, "statement-passwords");
+      if (decrypted && decrypted.trim().startsWith("{")) {
+        try {
+          const parsed = JSON.parse(decrypted.trim()) as BankingIdentityDetails;
+          if (parsed.pan && /^[A-Z]{5}\d{4}[A-Z]$/i.test(parsed.pan.trim())) {
+            return parsed.pan.trim().toUpperCase();
+          }
+        } catch {}
+      }
+    }
+  } catch {
+    // Non-blocking PAN lookup
+  }
+  return undefined;
+}
+
 export interface GmailSyncOptions {
   maxMessages?: number;
   afterDate?: string;
@@ -172,6 +198,9 @@ export interface GmailSyncOptions {
 export interface GmailSyncResult {
   success: boolean;
   statementsCount: number;
+  casStatementsCount?: number;
+  investmentTransactionsImported?: number;
+  skippedPanMismatchCount?: number;
   messagesScanned?: number;
   skippedNonFinancial?: number;
   transactionsImported: number;
@@ -452,6 +481,23 @@ export async function syncUserGmailStatements(
       .replace(/-/g, "/");
   }
 
+  // CAS checkpoint: 365-day one-time backfill when last_cas_sync_at is null, else 1-day overlap
+  const lastCasSyncMs = integration.last_cas_sync_at ? Date.parse(integration.last_cas_sync_at) : NaN;
+  const casCheckpointDate =
+    Number.isFinite(lastCasSyncMs) && lastCasSyncMs > 86400000
+      ? new Date(lastCasSyncMs - 86400000)
+      : new Date(Date.now() - 365 * 86400000);
+  const casAfterDateStr = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  })
+    .format(casCheckpointDate)
+    .replace(/-/g, "/");
+
+  const savedPan = await fetchUserSavedPan(userId);
+
   const markJobFailed = async (errMsg: string) => {
     if (!jobRecord) return;
     try {
@@ -496,6 +542,9 @@ export async function syncUserGmailStatements(
           custom_query: options?.customQuery,
           family_members: classificationContext.familyMembers,
           user_rules: classificationContext.userRules,
+          include_cas: !options?.customQuery,
+          cas_after_date: casAfterDateStr,
+          saved_pan: savedPan,
         }),
       });
 
@@ -582,6 +631,9 @@ export async function syncUserGmailStatements(
               custom_query: options?.customQuery,
               family_members: classificationContext.familyMembers,
               user_rules: classificationContext.userRules,
+              include_cas: !options?.customQuery,
+              cas_after_date: casAfterDateStr,
+              saved_pan: savedPan,
             }),
           });
           if (retryRes.ok) {
@@ -609,6 +661,39 @@ export async function syncUserGmailStatements(
     }
 
     const statements: any[] = pyData?.statements || [];
+    const pyInvestmentStatements: any[] = pyData?.investment_statements || [];
+    const pyFailedStatements: any[] = pyData?.failed_statements || [];
+    const pySkippedPanMismatch: any[] = pyData?.skipped_pan_mismatch || [];
+
+    let casStatementsCount = 0;
+    let investmentTransactionsImported = 0;
+    const casFailedStatements: any[] = pyFailedStatements.filter((f: any) => Boolean(f?.is_cas));
+
+    for (const casStmt of pyInvestmentStatements) {
+      try {
+        const ingestRes = await enrichAndIngestInvestmentStatement(userId, casStmt);
+        if (ingestRes.success) {
+          casStatementsCount++;
+          investmentTransactionsImported += ingestRes.transactionsImported;
+        } else {
+          casFailedStatements.push({
+            success: false,
+            is_cas: true,
+            file_name: casStmt?.file_name || "CAS.pdf",
+            errors: [ingestRes.error || "Failed to persist CAS statement"],
+            email_metadata: { date: casStmt?.email_date },
+          });
+        }
+      } catch (casErr) {
+        casFailedStatements.push({
+          success: false,
+          is_cas: true,
+          file_name: casStmt?.file_name || "CAS.pdf",
+          errors: [casErr instanceof Error ? casErr.message : String(casErr)],
+          email_metadata: { date: casStmt?.email_date },
+        });
+      }
+    }
 
     const isStatementFatalFailure = (s: any): boolean => {
       if (s?.success) return false;
@@ -1444,12 +1529,21 @@ export async function syncUserGmailStatements(
     const failedStatements = [
       ...statements.filter((s: any) => isStatementFatalFailure(s)),
       ...persistenceFailedStatements,
+      ...casFailedStatements,
     ];
     const actionableFailedStatements = failedStatements.filter((f: any) => !isNonFinancialFailure(f));
     const financialStatements = statements.filter((s: any) => !isNonFinancialFailure(s));
+    const totalActionableSources = financialStatements.length + casStatementsCount + casFailedStatements.length;
     const hasFailures = actionableFailedStatements.length > 0;
+    const allSourcesFailed =
+      hasFailures &&
+      totalActionableSources > 0 &&
+      actionableFailedStatements.length >= totalActionableSources &&
+      totalImported === 0 &&
+      investmentTransactionsImported === 0 &&
+      accountsCreated.length === 0;
     const finalJobStatus: "COMPLETED" | "PARTIAL" | "FAILED" = hasFailures
-      ? (actionableFailedStatements.length === financialStatements.length && totalImported === 0 && accountsCreated.length === 0 ? "FAILED" : "PARTIAL")
+      ? (allSourcesFailed ? "FAILED" : "PARTIAL")
       : "COMPLETED";
 
     let failureSummary: string | null = null;
@@ -1587,6 +1681,9 @@ export async function syncUserGmailStatements(
       getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
       getUserCacheKey(userId, CACHE_KEYS.INCOME),
       getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
+      getUserCacheKey(userId, CACHE_KEYS.STOCKS),
+      getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS),
+      getUserCacheKey(userId, CACHE_KEYS.BONDS),
       getUserCacheKey(userId, CACHE_KEYS.LEDGER),
       getUserCacheKey(userId, CACHE_KEYS.TRANSFERS),
       getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
@@ -1608,6 +1705,10 @@ export async function syncUserGmailStatements(
           error_message: failureSummary,
           stats: {
             statementsCount: statements.length,
+            casStatementsCount,
+            investmentTransactionsImported,
+            skippedPanMismatchCount: pySkippedPanMismatch.length,
+            skipped_pan_mismatch: pySkippedPanMismatch,
             failedCount: actionableFailedStatements.length,
             transactionsExtracted: totalExtracted,
             transactionsImported: totalImported,
@@ -1620,12 +1721,18 @@ export async function syncUserGmailStatements(
         .eq("user_id", userId);
     }
 
+    const nextCasSyncTimestamp =
+      casFailedStatements.length === 0
+        ? new Date().toISOString()
+        : (integration.last_cas_sync_at || null);
+
     // Update integration last sync timestamp with durable checkpoint
     await supabaseAdmin
       .from("gmail_integrations")
       .update({
         last_sync_at: nextSyncTimestamp,
-        sync_status: hasFailures && actionableFailedStatements.length === financialStatements.length ? "FAILED" : "ACTIVE",
+        ...(nextCasSyncTimestamp ? { last_cas_sync_at: nextCasSyncTimestamp } : {}),
+        sync_status: allSourcesFailed ? "FAILED" : "ACTIVE",
         error_details: failureSummary,
       })
       .eq("id", integration.id)
@@ -1634,6 +1741,9 @@ export async function syncUserGmailStatements(
     return {
       success: !hasFailures,
       statementsCount: statements.length,
+      casStatementsCount,
+      investmentTransactionsImported,
+      skippedPanMismatchCount: pySkippedPanMismatch.length,
       messagesScanned: typeof pyData?.messages_scanned === "number" ? pyData.messages_scanned : statements.length,
       skippedNonFinancial: failedStatements.filter(isNonFinancialFailure).length,
       transactionsImported: totalImported,

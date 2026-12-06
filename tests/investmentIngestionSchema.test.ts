@@ -1,0 +1,351 @@
+import { describe, it, expect } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import fs from "fs";
+import path from "path";
+
+async function setupInvestmentDb() {
+  const db = new PGlite();
+
+  await db.exec(`
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role; END IF;
+    END $$;
+
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+      SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+    $$;
+    CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$
+      SELECT coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), '');
+    $$;
+    CREATE OR REPLACE FUNCTION public.fn_get_caller_role()
+    RETURNS text LANGUAGE sql STABLE AS $$
+      SELECT coalesce(
+        nullif(current_setting('request.jwt.claim.role', true), ''),
+        nullif(auth.role(), ''),
+        nullif(current_setting('role', true), ''),
+        ''
+      );
+    $$;
+
+    CREATE TABLE IF NOT EXISTS public.accounts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id text NOT NULL,
+      name text NOT NULL,
+      type text NOT NULL DEFAULT 'Savings Account',
+      balance numeric(15, 2) NOT NULL DEFAULT 0.00
+    );
+
+    CREATE TABLE IF NOT EXISTS public.gmail_integrations (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id text NOT NULL,
+      email_address text,
+      sync_status text DEFAULT 'ACTIVE',
+      last_sync_at timestamptz
+    );
+  `);
+
+  const runSqlFile = async (rel: string) => {
+    const sql = fs.readFileSync(path.resolve(process.cwd(), rel), "utf8");
+    await db.exec(sql);
+  };
+
+  await runSqlFile("supabase/migrations/20261114000002_create_stocks_tracker.sql");
+  await runSqlFile("supabase/migrations/20261114000004_create_mutual_funds_tracker.sql");
+  await runSqlFile("supabase/migrations/20261130000006_mutual_fund_tax_metadata.sql");
+
+  // Base bond tables (from supabase_schema.sql)
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS public.bond_holdings (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id text NOT NULL DEFAULT coalesce(auth.uid()::text, 'default_user'),
+      isin text NOT NULL,
+      name text NOT NULL,
+      issuer_name text NOT NULL,
+      bond_type text NOT NULL DEFAULT 'CORPORATE',
+      platform text NOT NULL DEFAULT 'INDIABONDS',
+      demat_account_id uuid REFERENCES public.accounts(id) ON DELETE SET NULL,
+      demat_broker text NOT NULL DEFAULT 'ZERODHA',
+      face_value numeric(15, 2) NOT NULL DEFAULT 1000.00,
+      quantity numeric(14, 4) NOT NULL DEFAULT 1 CHECK (quantity >= 0),
+      avg_buy_price numeric(15, 2) NOT NULL DEFAULT 1000.00,
+      invested_amount numeric(15, 2) NOT NULL DEFAULT 0,
+      current_price numeric(15, 2) NULL,
+      coupon_rate numeric(6, 3) NOT NULL DEFAULT 0,
+      ytm numeric(6, 3) NULL,
+      coupon_frequency text NOT NULL DEFAULT 'ANNUAL',
+      next_coupon_date date NULL,
+      maturity_date date NOT NULL DEFAULT '2099-12-31',
+      issue_date date NULL,
+      credit_rating text NULL DEFAULT 'CRISIL AAA',
+      rating_agency text NULL DEFAULT 'CRISIL',
+      seniority text NOT NULL DEFAULT 'SENIOR_SECURED',
+      tax_status text NOT NULL DEFAULT 'TAXABLE',
+      order_reference text NULL,
+      notes text NULL,
+      created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now()),
+      updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now()),
+      CONSTRAINT uq_user_bond_isin UNIQUE (user_id, isin)
+    );
+    CREATE TABLE IF NOT EXISTS public.bond_transactions (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id text NOT NULL DEFAULT coalesce(auth.uid()::text, 'default_user'),
+      holding_id uuid REFERENCES public.bond_holdings(id) ON DELETE CASCADE,
+      isin text NOT NULL,
+      type text NOT NULL CHECK (type IN ('BUY', 'SELL', 'COUPON_PAYOUT', 'MATURITY_REDEMPTION')),
+      quantity numeric(14, 4) NOT NULL DEFAULT 1 CHECK (quantity > 0),
+      price numeric(15, 2) NOT NULL DEFAULT 0,
+      amount numeric(15, 2) NOT NULL DEFAULT 0,
+      platform text NOT NULL DEFAULT 'INDIABONDS',
+      demat_account_id uuid REFERENCES public.accounts(id) ON DELETE SET NULL,
+      transaction_date date NOT NULL DEFAULT current_date,
+      notes text NULL,
+      created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())
+    );
+  `);
+
+  await runSqlFile("supabase/migrations/20261130000008_harden_mf_provenance_and_catchup_status.sql");
+  await runSqlFile("supabase/migrations/20261206120000_investment_ingestion_reconciliation.sql");
+
+  return db;
+}
+
+describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
+  it("supports multi-demat isolation, dedup_hash idempotency, corporate actions, RTA provenance, and zerodha_api freshness guard", async () => {
+    const db = await setupInvestmentDb();
+    const userId = "11111111-1111-4111-8111-111111111111";
+
+    await db.exec(`SET request.jwt.claim.role = 'service_role';`);
+
+    // Seed an active Zerodha API holding synced on 2026-12-05
+    await db.query(
+      `INSERT INTO public.stock_holdings (user_id, symbol, exchange, company_name, isin, demat_account, source, quantity, avg_buy_price, last_synced_at)
+       VALUES ($1, 'RELIANCE', 'NSE', 'Reliance Industries Ltd', 'INE002A01018', 'ZERODHA', 'zerodha_api', 15, 2500, '2026-12-05T10:00:00Z')`,
+      [userId]
+    );
+
+    const payloadHoldings = JSON.stringify([
+      // Older CAS snapshot for ZERODHA demat should NOT clobber live qty=15
+      {
+        asset_class: "STOCK",
+        isin: "INE002A01018",
+        symbol: "RELIANCE",
+        exchange: "NSE",
+        name: "Reliance Industries Ltd",
+        demat_account: "ZERODHA",
+        quantity: 10,
+        avg_cost: 2400,
+      },
+      // Second demat (GROWW) for the SAME ISIN must coexist separately
+      {
+        asset_class: "STOCK",
+        isin: "INE002A01018",
+        symbol: "RELIANCE",
+        exchange: "NSE",
+        name: "Reliance Industries Ltd",
+        demat_account: "12088700-99887766",
+        quantity: 4,
+        avg_cost: 2600,
+      },
+      // Mutual fund from official CAS with AMFI enrichment
+      {
+        asset_class: "MUTUAL_FUND",
+        isin: "INF879O01027",
+        scheme_code: "122639",
+        name: "Parag Parikh Flexi Cap Fund Direct Growth",
+        fund_house: "PPFAS Mutual Fund",
+        category: "Flexi Cap",
+        plan_type: "Direct",
+        dividend_option: "Growth",
+        folio_number: "123456/78",
+        quantity: 100,
+        avg_cost: 80,
+        invested_amount: 8000,
+        current_price: 86.5,
+        rta_verified: true,
+        classification_source: "RTA_VERIFIED",
+        provenance_record: { isin: "INF879O01027", amfi_code: "122639" },
+      },
+      // Bond holding
+      {
+        asset_class: "BOND",
+        isin: "INE134E08KJ9",
+        name: "PFC 7.50% 2033",
+        issuer_name: "Power Finance Corp",
+        bond_type: "CORPORATE",
+        demat_account: "12088700-99887766",
+        quantity: 5,
+        avg_cost: 10000,
+        invested_amount: 50000,
+        coupon_rate: 7.5,
+        maturity_date: "2033-04-15",
+      },
+    ]);
+
+    const payloadTxs = JSON.stringify([
+      {
+        asset_class: "STOCK",
+        isin: "INE002A01018",
+        symbol_or_scheme: "RELIANCE",
+        demat_account: "ZERODHA",
+        tx_date: "2026-11-10",
+        tx_type: "BUY",
+        units: 10,
+        price_or_nav: 2400,
+        amount: 24000,
+        charges: 20,
+        dedup_hash: "hash_stock_buy_1",
+      },
+      {
+        asset_class: "STOCK",
+        isin: "INE002A01018",
+        symbol_or_scheme: "RELIANCE",
+        demat_account: "ZERODHA",
+        tx_date: "2026-11-20",
+        tx_type: "DIVIDEND",
+        units: 0,
+        price_or_nav: 0,
+        amount: 150,
+        charges: 0,
+        dedup_hash: "hash_stock_div_1",
+      },
+      {
+        asset_class: "STOCK",
+        isin: "INE002A01018",
+        symbol_or_scheme: "RELIANCE",
+        demat_account: "ZERODHA",
+        tx_date: "2026-11-25",
+        tx_type: "SPLIT",
+        units: 10,
+        price_or_nav: 0,
+        amount: 0,
+        split_ratio: 2,
+        dedup_hash: "hash_stock_split_1",
+      },
+      {
+        asset_class: "MUTUAL_FUND",
+        isin: "INF879O01027",
+        symbol_or_scheme: "122639",
+        folio_number: "123456/78",
+        tx_date: "2026-11-05",
+        tx_type: "SIP",
+        units: 50,
+        price_or_nav: 80,
+        amount: 4000,
+        charges: 0.2,
+        dedup_hash: "hash_mf_sip_1",
+      },
+      {
+        asset_class: "BOND",
+        isin: "INE134E08KJ9",
+        symbol_or_scheme: "PFC 7.50% 2033",
+        demat_account: "12088700-99887766",
+        tx_date: "2026-11-12",
+        tx_type: "COUPON_PAYOUT",
+        units: 0,
+        price_or_nav: 0,
+        amount: 3750,
+        dedup_hash: "hash_bond_cpn_1",
+      },
+    ]);
+
+    const res1 = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'cas_nov.pdf', 'file_hash_1', '2026-11-30', '2026-11-01', '2026-11-30', $2::jsonb, $3::jsonb, '{}'::jsonb)`,
+      [userId, payloadHoldings, payloadTxs]
+    );
+    const out1 = res1.rows[0].fn_ingest_investment_statement_atomic;
+    expect(out1.success).toBe(true);
+    expect(out1.transactions_imported).toBe(5);
+
+    // Verify ZERODHA live quantity=15 was NOT overwritten by older CAS qty=10
+    const stockRows = await db.query<{ demat_account: string; quantity: string; source: string }>(
+      `SELECT demat_account, quantity::text, source FROM public.stock_holdings WHERE user_id = $1 ORDER BY demat_account`,
+      [userId]
+    );
+    expect(stockRows.rows).toHaveLength(2);
+    const zerodhaRow = stockRows.rows.find((r) => r.demat_account === "ZERODHA");
+    const growwRow = stockRows.rows.find((r) => r.demat_account === "12088700-99887766");
+    expect(Number(zerodhaRow?.quantity)).toBe(15);
+    expect(zerodhaRow?.source).toBe("zerodha_api");
+    expect(Number(growwRow?.quantity)).toBe(4);
+
+    // Verify MF provenance stamped RTA_VERIFIED with source_reference & classification_date
+    const mfRows = await db.query<{
+      classification_source: string;
+      verified_by: string;
+      source_reference: string | null;
+      classification_date: string | null;
+    }>(
+      `SELECT classification_source, verified_by, source_reference, classification_date::text FROM public.mutual_fund_holdings WHERE user_id = $1`,
+      [userId]
+    );
+    expect(mfRows.rows[0].classification_source).toBe("RTA_VERIFIED");
+    expect(mfRows.rows[0].verified_by).toBe("CAS_INGESTION");
+    expect(mfRows.rows[0].source_reference).toBe("122639");
+    expect(mfRows.rows[0].classification_date).toBe("2026-11-30");
+
+    // Replaying different file_hash with same transaction dedup_hashes must skip all 5 duplicates
+    const res2 = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'cas_dec.pdf', 'file_hash_2', '2026-12-01', '2026-11-01', '2026-12-01', $2::jsonb, $3::jsonb, '{}'::jsonb)`,
+      [userId, payloadHoldings, payloadTxs]
+    );
+    const out2 = res2.rows[0].fn_ingest_investment_statement_atomic;
+    expect(out2.transactions_imported).toBe(0);
+    expect(out2.duplicates_skipped).toBe(5);
+
+    // Exited 0-qty bond holding must reset invested_amount to 0 (no phantom -100% loss)
+    await db.query(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'cas_exit.pdf', 'file_hash_3', '2026-12-02', '2026-12-01', '2026-12-02', $2::jsonb, '[]'::jsonb, '{}'::jsonb)`,
+      [
+        userId,
+        JSON.stringify([
+          {
+            asset_class: "BOND",
+            isin: "INE134E08KJ9",
+            name: "PFC 7.50% 2033",
+            demat_account: "12088700-99887766",
+            quantity: 0,
+            avg_cost: 0,
+            invested_amount: 0,
+          },
+        ]),
+      ]
+    );
+    const bondAfterExit = await db.query<{ quantity: string; invested_amount: string }>(
+      `SELECT quantity::text, invested_amount::text FROM public.bond_holdings WHERE user_id = $1 AND isin = 'INE134E08KJ9'`,
+      [userId]
+    );
+    expect(Number(bondAfterExit.rows[0].quantity)).toBe(0);
+    expect(Number(bondAfterExit.rows[0].invested_amount)).toBe(0);
+
+    // Transaction-only upload (tradebook.csv) reconstructs holding & links holding_id
+    await db.query(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'ZERODHA_CSV', 'tradebook.csv', 'file_hash_4', NULL, NULL, NULL, '[]'::jsonb, $2::jsonb, '{}'::jsonb)`,
+      [
+        userId,
+        JSON.stringify([
+          {
+            asset_class: "STOCK",
+            isin: "INE009A01021",
+            symbol_or_scheme: "INFY",
+            demat_account: "GROWW",
+            tx_date: "2026-11-10",
+            tx_type: "BUY",
+            units: 8,
+            price_or_nav: 1800,
+            amount: 14400,
+            dedup_hash: "hash_tb_infy_1",
+          },
+        ]),
+      ]
+    );
+    const infyHolding = await db.query<{ quantity: string; avg_buy_price: string }>(
+      `SELECT quantity::text, avg_buy_price::text FROM public.stock_holdings WHERE user_id = $1 AND isin = 'INE009A01021'`,
+      [userId]
+    );
+    expect(Number(infyHolding.rows[0].quantity)).toBe(8);
+    expect(Number(infyHolding.rows[0].avg_buy_price)).toBe(1800);
+  }, 20000);
+});

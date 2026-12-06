@@ -315,9 +315,10 @@ interface FifoProcessorConfig<T> {
   qtyPrecision?: number;
   epsilon?: number;
   getKey: (row: T) => string;
-  getSide: (row: T) => "BUY" | "SELL" | "SKIP";
+  getSide: (row: T) => "BUY" | "BONUS" | "SPLIT" | "SELL" | "SKIP";
   getQty: (row: T) => number;
   getPrice: (row: T) => number;
+  getSplitRatio?: (row: T) => number;
   getRawDate: (row: T) => string | null | undefined;
   requirePositivePrice?: boolean;
   onRealized: (key: string, gain: number, holdingDays: number, buyDateStr?: string, sellDateStr?: string) => void;
@@ -342,9 +343,10 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
   const validRows: Array<{
     idx: number;
     key: string;
-    side: "BUY" | "SELL";
+    side: "BUY" | "BONUS" | "SPLIT" | "SELL";
     qty: number;
     price: number;
+    splitRatio: number;
     txDateStr: string;
   }> = [];
 
@@ -354,31 +356,58 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
     const side = cfg.getSide(row);
     const qty = cfg.getQty(row);
     const price = cfg.getPrice(row);
-    if (!key || side === "SKIP" || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || (requirePrice && price <= 0)) {
-      continue;
+    const splitRatio = cfg.getSplitRatio ? cfg.getSplitRatio(row) : 1;
+    if (!key || side === "SKIP") continue;
+    if (side === "SPLIT") {
+      if (!Number.isFinite(splitRatio) || splitRatio <= 0) continue;
+    } else if (side === "BONUS") {
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+    } else {
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || (requirePrice && price <= 0)) {
+        continue;
+      }
     }
 
     const txDateStr = parseStrictIsoDateOnly(cfg.getRawDate(row));
     if (!txDateStr) {
-      cfg.onMissingDate?.(key, side, qty);
+      cfg.onMissingDate?.(key, side === "SELL" ? "SELL" : "BUY", qty);
       continue;
     }
     if (txDateStr > cfg.fyEnd) continue;
-    validRows.push({ idx, key, side, qty, price, txDateStr });
+    validRows.push({ idx, key, side, qty, price: side === "BONUS" ? 0 : price, splitRatio, txDateStr });
   }
+
+  const sideOrder: Record<"BUY" | "BONUS" | "SPLIT" | "SELL", number> = {
+    BUY: 0,
+    BONUS: 1,
+    SPLIT: 2,
+    SELL: 3,
+  };
 
   validRows.sort((a, b) => {
     if (a.txDateStr !== b.txDateStr) return a.txDateStr < b.txDateStr ? -1 : 1;
-    if (a.side !== b.side) return a.side === "BUY" ? -1 : 1;
+    if (a.side !== b.side) return sideOrder[a.side] - sideOrder[b.side];
     return a.idx - b.idx;
   });
 
+  const seenSplits = new Set<string>();
   for (const row of validRows) {
-    const { key, side, qty, price, txDateStr } = row;
-    if (side === "BUY") {
+    const { key, side, qty, price, splitRatio, txDateStr } = row;
+    if (side === "BUY" || side === "BONUS") {
       const lots = inventory.get(key) || [];
       lots.push({ quantity: qty, price, timestampMs: Date.parse(`${txDateStr}T00:00:00Z`), dateStr: txDateStr });
       inventory.set(key, lots);
+      continue;
+    }
+    if (side === "SPLIT") {
+      const splitKey = `${key}|${txDateStr}|${splitRatio}`;
+      if (seenSplits.has(splitKey)) continue;
+      seenSplits.add(splitKey);
+      const lots = inventory.get(key) || [];
+      for (const lot of lots) {
+        lot.quantity = +(lot.quantity * splitRatio).toFixed(qtyPrecision);
+        lot.price = +(lot.price / splitRatio).toFixed(6);
+      }
       continue;
     }
 
@@ -569,7 +598,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("stock_transactions")
-      .select("symbol, type, quantity, price, transaction_date, created_at")
+      .select("symbol, type, quantity, price, split_ratio, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
@@ -679,10 +708,15 @@ async function computeTaxAnalysis(
     getKey: (tx) => (tx.symbol || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
-      return t === "BUY" ? "BUY" : t === "SELL" ? "SELL" : "SKIP";
+      if (t === "BUY") return "BUY";
+      if (t === "BONUS") return "BONUS";
+      if (t === "SPLIT") return "SPLIT";
+      if (t === "SELL") return "SELL";
+      return "SKIP";
     },
     getQty: (tx) => Number(tx.quantity || 0),
     getPrice: (tx) => Number(tx.price || 0),
+    getSplitRatio: (tx) => Number(tx.split_ratio || 1),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
     onRealized: (_sym, gain, days) => {
       if (days >= rules.equity.ltcgThresholdDays) equityLtcgGain = addMoney(equityLtcgGain, gain);
@@ -699,8 +733,9 @@ async function computeTaxAnalysis(
     getKey: (tx) => (tx.scheme_code || tx.scheme_name || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
-      if (t === "BUY" || t === "SIP" || t === "PURCHASE") return "BUY";
-      if (t === "SELL" || t === "REDEEM" || t === "SWP") return "SELL";
+      if (t === "BUY" || t === "SIP" || t === "PURCHASE" || t === "SWITCH_IN") return "BUY";
+      if (t === "BONUS") return "BONUS";
+      if (t === "SELL" || t === "REDEEM" || t === "SWP" || t === "SWITCH_OUT") return "SELL";
       return "SKIP";
     },
     getQty: (tx) => Number(tx.units || 0),

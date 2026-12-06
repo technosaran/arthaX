@@ -26,6 +26,7 @@ from ..modules.reconciliation_engine import ReconciliationEngine
 from ..modules.tax_engine import TaxEngine
 from ..bank_ingestion import parser_registry
 from ..bank_ingestion.gmail_service import GmailStatementIngestor
+from ..investment_ingestion import investment_parser_registry
 from ..intelligence import classifier, match_internal_transfers, TransactionClassificationInput
 from ..audit.calculation_logger import (
     get_validation_metrics,
@@ -143,6 +144,13 @@ class StatementParseRequest(CalculationBaseRequest):
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
 
 
+class InvestmentStatementParseRequest(CalculationBaseRequest):
+    filename: str = Field(max_length=255)
+    content_base64: str = Field(..., max_length=14 * 1024 * 1024)
+    passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
+    source_hint: Optional[str] = None
+
+
 class GmailSyncRequest(CalculationBaseRequest):
     access_token: str
     password_candidates: Optional[List[str]] = Field(default_factory=list)
@@ -151,6 +159,9 @@ class GmailSyncRequest(CalculationBaseRequest):
     custom_query: Optional[str] = None
     family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    include_cas: bool = True
+    cas_after_date: Optional[str] = None
+    saved_pan: Optional[str] = None
 
 
 class TransactionClassifyBatchRequest(CalculationBaseRequest):
@@ -554,6 +565,52 @@ def classify_batch_transactions(
     }
 
 
+@router.post("/investments/parse-statement")
+def parse_investment_statement(
+    payload: InvestmentStatementParseRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    """
+    Parses investment statements (CAMS/KFintech CAS PDF, NSDL/CDSL e-CAS PDF,
+    or Zerodha/Groww/Generic Broker CSV) into normalized holdings & transactions.
+    """
+    resolve_user_id(payload.user_id, x_user_id, auth)
+    import base64
+    from fastapi import HTTPException
+    try:
+        content_bytes = base64.b64decode(payload.content_base64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid base64 payload")
+
+    from ..bank_ingestion.pdf_decryptor import MAX_PDF_SIZE_BYTES
+    if len(content_bytes) > MAX_PDF_SIZE_BYTES:
+        raise HTTPException(status_code=413, detail="Statement file exceeds the 10 MiB size limit")
+
+    parse_result = investment_parser_registry.parse_statement(
+        content=content_bytes,
+        filename=payload.filename,
+        passwords=payload.passwords,
+        source_hint=payload.source_hint,
+    )
+
+    if not parse_result.parsing_success:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Investment statement parsing failed",
+                "error_code": parse_result.error_code or "PARSE_FAILED",
+                "errors": parse_result.errors,
+                "source_type": parse_result.source_type.value,
+                "detected_source": parse_result.detected_source,
+                "file_hash": parse_result.file_hash,
+                "parsing_success": False,
+            },
+        )
+
+    return parse_result.model_dump(mode="json")
+
+
 @router.post("/statements/gmail/sync")
 def sync_gmail_statements(
     payload: GmailSyncRequest,
@@ -575,6 +632,9 @@ def sync_gmail_statements(
             custom_query=payload.custom_query,
             family_members=payload.family_members or None,
             user_rules=payload.user_rules or None,
+            include_cas=payload.include_cas,
+            cas_after_date=payload.cas_after_date,
+            saved_pan=payload.saved_pan,
         )
         return res
     except ValueError as ve:

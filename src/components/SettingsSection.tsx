@@ -2645,7 +2645,7 @@ export default function SettingsSection({ initialTab }: SettingsSectionProps = {
                     </div>
 
                     <p className="text-xs opacity-70 leading-relaxed">
-                      ArthaX automatically compiles standard decryption passwords on-the-fly in memory when parsing PDF e-statements from supported banks. Statements unlock and ingest seamlessly without prompting you.
+                      ArthaX automatically compiles standard decryption passwords on-the-fly in memory when parsing PDF e-statements from supported banks and monthly investment CAS statements (NSDL/CDSL e-CAS, CAMS, KFintech). Saving your PAN below unlocks e-CAS PDFs automatically and filters out mismatched family PANs during Gmail sync.
                     </p>
 
                     {/* Supported Bank Badges */}

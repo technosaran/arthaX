@@ -666,13 +666,17 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     let mfSynced = 0;
     const syncErrors: string[] = [];
 
-    // Fetch existing user bond holdings to preserve custom user-entered properties (e.g. platform, coupon rate)
+    // Fetch existing Zerodha bond holdings to preserve custom user-entered properties (e.g. platform, coupon rate)
     const { data: existingBonds } = await supabaseAdmin
       .from("bond_holdings")
-      .select("id, isin, platform, name, issuer_name, coupon_rate, coupon_frequency, maturity_date, face_value, bond_type, credit_rating")
+      .select("id, isin, demat_account, platform, name, issuer_name, coupon_rate, coupon_frequency, maturity_date, face_value, bond_type, credit_rating")
       .eq("user_id", userId);
 
-    const existingBondMap = new Map((existingBonds || []).map((b) => [b.isin.toUpperCase(), b]));
+    const existingBondMap = new Map(
+      (existingBonds || [])
+        .filter((b: any) => !b.demat_account || b.demat_account === "ZERODHA")
+        .map((b: any) => [b.isin.toUpperCase(), b])
+    );
 
     // --- Section 1: Stocks & Bonds Demat Holdings Sync ---
     if (holdingsRes.status === "fulfilled" && Array.isArray(holdingsRes.value)) {
@@ -722,6 +726,9 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             platform: existingBond?.platform || "ZERODHA",
             demat_account_id: zerodhaAccountId,
             demat_broker: "ZERODHA",
+            demat_account: "ZERODHA",
+            source: "zerodha_api",
+            last_synced_at: nowIso,
             face_value: faceValue,
             quantity: totalQty,
             avg_buy_price: Math.round(avgBuyPrice * 100) / 100,
@@ -741,6 +748,10 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             user_id: userId,
             symbol,
             exchange,
+            isin: isin || null,
+            demat_account: "ZERODHA",
+            source: "zerodha_api",
+            last_synced_at: nowIso,
             company_name: h.tradingsymbol || symbol,
             sector: "Other",
             quantity: totalQty,
@@ -756,10 +767,10 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
 
       const [bondsUpsertRes, stocksUpsertRes] = await Promise.all([
         bondsToUpsert.length > 0
-          ? supabaseAdmin.from("bond_holdings").upsert(bondsToUpsert, { onConflict: "user_id,isin" })
+          ? supabaseAdmin.from("bond_holdings").upsert(bondsToUpsert, { onConflict: "user_id,isin,demat_account" })
           : Promise.resolve({ error: null }),
         stocksToUpsert.length > 0
-          ? supabaseAdmin.from("stock_holdings").upsert(stocksToUpsert, { onConflict: "user_id,symbol,exchange" })
+          ? supabaseAdmin.from("stock_holdings").upsert(stocksToUpsert, { onConflict: "user_id,symbol,exchange,demat_account" })
           : Promise.resolve({ error: null }),
       ]);
       if (bondsUpsertRes?.error) syncErrors.push(`bond_holdings upsert: ${bondsUpsertRes.error.message}`);
@@ -770,12 +781,17 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         try {
           const { data: oldHoldings } = await supabaseAdmin
             .from("stock_holdings")
-            .select("id, symbol, exchange, notes")
+            .select("id, symbol, exchange, source, demat_account, notes")
             .eq("user_id", userId)
-            .ilike("notes", "%Synced from Zerodha Kite%");
+            .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Kite%");
 
           const deleteIds = (oldHoldings || [])
-            .filter((o) => !activeSymbols.has(`${o.symbol.toUpperCase()}:${o.exchange.toUpperCase()}`))
+            .filter((o: any) => {
+              const isZerodhaOwned =
+                o.source === "zerodha_api" ||
+                (!o.source && (!o.demat_account || o.demat_account === "ZERODHA"));
+              return isZerodhaOwned && !activeSymbols.has(`${o.symbol.toUpperCase()}:${o.exchange.toUpperCase()}`);
+            })
             .map((d) => d.id);
           if (deleteIds.length > 0) {
             await supabaseAdmin
@@ -849,6 +865,9 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         const schemeCode = mf.tradingsymbol || mf.folio || "MF_SCHEME";
         const folioNumber = mf.folio || "COIN_DEMAT";
         const avgNav = mf.average_price || 0;
+        const mfIsin = typeof mf.tradingsymbol === "string" && mf.tradingsymbol.toUpperCase().startsWith("INF")
+          ? mf.tradingsymbol.toUpperCase()
+          : null;
         activeFunds.add(`${schemeCode}:${folioNumber}`);
 
         mfRowsToUpsert.push({
@@ -860,6 +879,9 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           plan_type: "Direct",
           dividend_option: "Growth",
           folio_number: folioNumber,
+          isin: mfIsin,
+          source: "zerodha_api",
+          last_synced_at: nowIso,
           units,
           avg_nav: avgNav,
           invested_amount: units * avgNav,
@@ -883,12 +905,12 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           try {
             const { data: oldMfs } = await supabaseAdmin
               .from("mutual_fund_holdings")
-              .select("id, scheme_code, folio_number, notes")
+              .select("id, scheme_code, folio_number, source, notes")
               .eq("user_id", userId)
-              .ilike("notes", "%Synced from Zerodha Coin DEMAT%");
+              .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Coin DEMAT%");
 
             const deleteMfIds = (oldMfs || [])
-              .filter((o) => !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
+              .filter((o: any) => (!o.source || o.source === "zerodha_api") && !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
               .map((d) => d.id);
             if (deleteMfIds.length > 0) {
               await supabaseAdmin
