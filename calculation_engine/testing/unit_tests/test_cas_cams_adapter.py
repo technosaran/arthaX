@@ -103,3 +103,26 @@ def test_cams_cas_same_day_duplicate_sips_preserve_distinct_occurrence_hashes():
     assert len(sip_hashes) == 2
     assert sip_hashes[0] is not None
     assert sip_hashes[0] != sip_hashes[1]
+
+
+def test_cams_cas_rejects_malformed_unit_balance_without_coercing_to_zero():
+    from calculation_engine.investment_ingestion import IngestionStatus
+
+    corrupted_cas = """Consolidated Account Statement
+01-Nov-2026 To 30-Nov-2026
+PAN: ABCDE1234F
+CAMS + KFintech
+PPFAS Mutual Fund
+Folio No: 12345678 / 90
+Parag Parikh Flexi Cap Fund - Direct Plan - Growth - ISIN: INF879O01027
+05-Nov-2026  Systematic Investment             4,000.00    BAD_UNITS  80.0000    50.0000
+10-Nov-2026  Systematic Investment             4,000.00    50.0000    80.0000    100.0000
+Closing Unit Balance: 100.0000  Total Cost Value: 8,000.00  Market Value on 30-Nov-2026: INR 8,650.00  NAV on 30-Nov-2026: INR 86.5000
+"""
+    res = investment_parser_registry.parse_statement(_make_pdf(corrupted_cas), "corrupted_cas.pdf")
+    assert res.parsing_success is True
+    assert res.status == IngestionStatus.PARTIAL_SUCCESS
+    assert res.rejected_count >= 1
+    assert any(r.get("raw_value") == "BAD_UNITS" and r.get("field") == "units" for r in res.rejected_rows)
+    assert len(res.transactions) == 1
+

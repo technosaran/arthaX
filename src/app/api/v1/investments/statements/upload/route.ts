@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
-import { fetchUserPasswordCandidates } from "@/utils/gmail";
+import * as gmailUtils from "@/utils/gmail";
 import {
   ensurePythonServiceOnline,
   getCalculationEngineUnreachableMessage,
@@ -9,7 +9,11 @@ import {
   getPythonServiceUrl,
 } from "@/utils/pythonService";
 import { createServiceDelegationToken } from "@/utils/crypto";
-import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
+import {
+  OFFICIAL_CAS_SOURCES,
+  enrichAndIngestInvestmentStatement,
+  evaluatePanMatch,
+} from "@/utils/investmentIngestor";
 import { logger } from "@/utils/logger";
 
 export const POST = createApiRoute({
@@ -50,7 +54,14 @@ export const POST = createApiRoute({
         return apiError("Only PDF (CAS) and CSV (Broker Export) files are supported.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const storedPasswords = await fetchUserPasswordCandidates(userId!);
+      const storedPasswords = await gmailUtils.fetchUserPasswordCandidates(userId!);
+      let savedPan: string | undefined;
+      if ("fetchUserSavedPan" in gmailUtils) {
+        const fn = (gmailUtils as Record<string, unknown>).fetchUserSavedPan;
+        if (typeof fn === "function") {
+          savedPan = await (fn as (uid: string) => Promise<string | undefined>)(userId!);
+        }
+      }
       const candidatePasswords = password
         ? [password, ...storedPasswords.filter((p) => p !== password)]
         : storedPasswords;
@@ -127,7 +138,74 @@ export const POST = createApiRoute({
       }
 
       const parsedResult = await pyRes.json();
+      const sourceUpper = String(parsedResult?.source_type || "UNKNOWN").toUpperCase();
+      const isCasSource = OFFICIAL_CAS_SOURCES.has(sourceUpper);
+      if (isCasSource) {
+        const panOutcome = evaluatePanMatch(savedPan, parsedResult?.pan_masked);
+        if (panOutcome === "MISMATCH") {
+          return NextResponse.json(
+            {
+              success: false,
+              code: "PAN_MISMATCH",
+              error:
+                "CAS PAN does not match your saved profile PAN. Statement rejected to prevent cross-account mixup.",
+              panMasked: parsedResult?.pan_masked || null,
+            },
+            { status: 422 }
+          );
+        }
+        parsedResult.pan_verification_status = panOutcome;
+        parsedResult.identity_verification_status = panOutcome;
+        if (panOutcome === "UNVERIFIED") {
+          parsedResult.require_approval_for_unverified = true;
+        }
+      } else {
+        parsedResult.identity_verification_status =
+          parsedResult.identity_verification_status || parsedResult.pan_verification_status || "UNVERIFIED";
+      }
+
       const ingested = await enrichAndIngestInvestmentStatement(userId!, parsedResult);
+
+      if (ingested.blocked) {
+        return NextResponse.json(
+          {
+            ...ingested,
+            success: false,
+            code: "INGESTION_BLOCKED",
+            error: ingested.error || "Statement failed critical parsing or identity checks and was blocked from import.",
+          },
+          { status: 422 }
+        );
+      }
+
+      if (ingested.conflict) {
+        return NextResponse.json(
+          {
+            ...ingested,
+            success: false,
+            code: "HOLDING_RECONCILIATION_CONFLICT",
+            error:
+              ingested.error ||
+              "Multiple matching holdings exist for one or more instruments. Statement has been quarantined to prevent ambiguous overwrite.",
+            panMasked: parsedResult.pan_masked || null,
+            statementDate: parsedResult.statement_date || null,
+          },
+          { status: 409 }
+        );
+      }
+
+      if (ingested.quarantined) {
+        return apiSuccess(
+          {
+            ...ingested,
+            panMasked: parsedResult.pan_masked || null,
+            statementDate: parsedResult.statement_date || null,
+          },
+          undefined,
+          202,
+          req
+        );
+      }
 
       if (!ingested.success) {
         return apiError(

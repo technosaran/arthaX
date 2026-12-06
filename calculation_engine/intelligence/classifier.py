@@ -389,7 +389,7 @@ class TransactionClassifier:
 
     def classify(self, tx: TransactionClassificationInput) -> ClassificationResult:
         res = self._classify_waterfall(tx)
-        if res.counterparty_type == "UNKNOWN":
+        if res.counterparty_type == "UNKNOWN" and "AMBIGUOUS" not in res.reason:
             upper = self._normalize_narration(tx.original_narration).upper()
             res.counterparty_type = self._infer_counterparty_type(res, tx, upper, res.counterparty_identifier)
         if res.confidence >= Decimal("0.9000"):
@@ -692,30 +692,52 @@ class TransactionClassifier:
                 or _BUSINESS_GUARD_RE.search(narration)
             )
             is_p2m = bool((upi_meta and upi_meta.get("mode") == "P2M") or looks_merchant)
-            is_p2p = bool(not is_p2m and upi_meta and (upi_meta.get("mode") == "P2P" or vpa))
+            # Only classify as P2P_TRANSFER / INDIVIDUAL when explicit P2P/P2A protocol evidence exists.
+            # Arbitrary unknown VPAs without P2P or merchant evidence must stay UNKNOWN + needs_review=True.
+            is_p2p = bool(not is_p2m and upi_meta and upi_meta.get("mode") == "P2P")
+            if is_p2m:
+                resolved_cp_type = "MERCHANT"
+                resolved_conf = Decimal("0.7500")
+            elif is_p2p:
+                resolved_cp_type = "INDIVIDUAL"
+                resolved_conf = Decimal("0.7500")
+            else:
+                resolved_cp_type = "UNKNOWN"
+                resolved_conf = Decimal("0.6000")
+
             if direction == "CREDIT":
                 return ClassificationResult(
                     category="Other Inflow",
                     transaction_type="P2P_CREDIT" if is_p2p else "OTHER_CREDIT",
-                    confidence=Decimal("0.7500") if (is_p2p or is_p2m) else Decimal("0.7000"),
-                    reason="UPI:COUNTERPARTY_CREDIT" if upi_meta else "BANK:COUNTERPARTY_CREDIT",
-                    merchant_name=display_cp,
+                    confidence=resolved_conf,
+                    reason=(
+                        "UPI:COUNTERPARTY_CREDIT"
+                        if (upi_meta and (is_p2m or is_p2p))
+                        else ("UPI:AMBIGUOUS_COUNTERPARTY_CREDIT" if upi_meta else "BANK:COUNTERPARTY_CREDIT")
+                    ),
+                    merchant_name=display_cp if is_p2m or is_p2p else None,
                     counterparty_name=display_cp,
                     counterparty_identifier=vpa,
-                    counterparty_type="MERCHANT" if is_p2m else ("INDIVIDUAL" if is_p2p else "UNKNOWN"),
+                    counterparty_type=resolved_cp_type,
                     channel=channel_resolved,
+                    needs_review=not (is_p2m or is_p2p),
                     normalized_narration=narration,
                 )
             return ClassificationResult(
                 category="Person-to-Person" if is_p2p else "Other Expense",
-                transaction_type="P2P_TRANSFER" if is_p2p else "MERCHANT_EXPENSE",
-                confidence=Decimal("0.7500" if (is_p2p or is_p2m) else "0.7000"),
-                reason="UPI:COUNTERPARTY_DEBIT" if upi_meta else "BANK:COUNTERPARTY_DEBIT",
-                merchant_name=display_cp,
+                transaction_type="P2P_TRANSFER" if is_p2p else ("MERCHANT_EXPENSE" if is_p2m else "UNKNOWN"),
+                confidence=resolved_conf,
+                reason=(
+                    "UPI:COUNTERPARTY_DEBIT"
+                    if (upi_meta and (is_p2m or is_p2p))
+                    else ("UPI:AMBIGUOUS_COUNTERPARTY_DEBIT" if upi_meta else "BANK:COUNTERPARTY_DEBIT")
+                ),
+                merchant_name=display_cp if is_p2m or is_p2p else None,
                 counterparty_name=display_cp,
                 counterparty_identifier=vpa,
-                counterparty_type="MERCHANT" if is_p2m else ("INDIVIDUAL" if is_p2p else "UNKNOWN"),
+                counterparty_type=resolved_cp_type,
                 channel=channel_resolved,
+                needs_review=not (is_p2m or is_p2p),
                 normalized_narration=narration,
             )
 

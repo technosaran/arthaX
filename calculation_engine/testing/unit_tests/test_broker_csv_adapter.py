@@ -131,8 +131,15 @@ def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
     assert detail["error_code"] == "PASSWORD_REQUIRED"
 
 
-def test_broker_csv_rejects_malformed_dates_and_bad_isin_as_partial_success():
-    from calculation_engine.investment_ingestion import IngestionStatus, validate_isin
+def test_broker_csv_rejects_malformed_dates_and_bad_isin_with_review_precedence():
+    from calculation_engine.investment_ingestion import (
+        CompletenessStatus,
+        ImportStatus,
+        IngestionStatus,
+        ParsingStatus,
+        ReconciliationStatus,
+        validate_isin,
+    )
 
     bad_csv = """Scheme Name,Folio Number,ISIN,Order Type,Units,NAV,Amount,Execution Date
 Parag Parikh Flexi Cap Fund Direct Growth,123/45,INF879O01027,SIP,50.0,100.0,5000.0,2026-11-05
@@ -141,10 +148,63 @@ Malformed ISIN Fund,123/47,BAD_ISIN,BUY,10.0,100.0,1000.0,2026-11-06
 """
     res = investment_parser_registry.parse_statement(bad_csv.encode("utf-8"), "groww_partial.csv")
     assert res.parsing_success is True
-    assert res.status == IngestionStatus.PARTIAL_SUCCESS
+    # REVIEW_REQUIRED takes precedence over PARTIAL_SUCCESS when review_reasons exist (e.g. INVALID_ISIN)
+    assert res.status == IngestionStatus.REVIEW_REQUIRED
+    assert res.parsing_status == ParsingStatus.PARTIAL_SUCCESS
+    assert res.completeness_status == CompletenessStatus.PARTIAL
+    assert res.import_status == ImportStatus.QUARANTINED
     assert res.rejected_count == 2
     assert len(res.holdings) == 0  # Malformed date row must NEVER silently become a holding
     assert len(res.transactions) == 1
     assert validate_isin("INF879O01027") == (True, True, "INF879O01027")
     assert validate_isin("INE134E08KJ9") == (True, False, "INE134E08KJ9")
     assert validate_isin("BAD_ISIN") == (False, False, "BAD_ISIN")
+
+    partial_only_csv = """Scheme Name,Folio Number,ISIN,Order Type,Units,NAV,Amount,Execution Date
+Parag Parikh Flexi Cap Fund Direct Growth,123/45,INF879O01027,SIP,50.0,100.0,5000.0,2026-11-05
+Broken Date Fund,123/46,INF879O01027,SIP,20.0,100.0,2000.0,NOT_A_DATE
+"""
+    res_partial = investment_parser_registry.parse_statement(partial_only_csv.encode("utf-8"), "groww_date_only.csv")
+    assert res_partial.parsing_success is True
+    assert res_partial.status == IngestionStatus.PARTIAL_SUCCESS
+    assert res_partial.parsing_status == ParsingStatus.PARTIAL_SUCCESS
+    assert res_partial.import_status == ImportStatus.IMPORTED
+    assert res_partial.reconciliation_status == ReconciliationStatus.PARTIAL_SNAPSHOT
+    assert res_partial.rejected_count == 1
+    assert len(res_partial.transactions) == 1
+
+
+def test_strict_indian_decimal_parser_and_csv_malformed_number_rejection():
+    from decimal import Decimal
+    from calculation_engine.investment_ingestion import (
+        DecimalParseStatus,
+        IngestionStatus,
+        parse_indian_decimal_strict,
+    )
+
+    assert parse_indian_decimal_strict("₹ 1,23,456.78").status == DecimalParseStatus.VALID
+    assert parse_indian_decimal_strict("₹ 1,23,456.78").value == Decimal("123456.78")
+    assert parse_indian_decimal_strict("(1,250.50)", allow_negative=True).value == Decimal("-1250.50")
+    assert parse_indian_decimal_strict("500.25-", allow_negative=True).value == Decimal("-500.25")
+    assert parse_indian_decimal_strict("-50", allow_negative=False).status == DecimalParseStatus.INVALID
+    assert parse_indian_decimal_strict("").status == DecimalParseStatus.MISSING
+    assert parse_indian_decimal_strict("N/A").status == DecimalParseStatus.MISSING
+    assert parse_indian_decimal_strict("abc").status == DecimalParseStatus.INVALID
+    assert parse_indian_decimal_strict("12.3.4").status == DecimalParseStatus.INVALID
+    assert parse_indian_decimal_strict("=SUM(A1)").status == DecimalParseStatus.UNSUPPORTED_FORMAT
+    assert parse_indian_decimal_strict("1e6").status == DecimalParseStatus.UNSUPPORTED_FORMAT
+    assert parse_indian_decimal_strict("$100.00").status == DecimalParseStatus.UNSUPPORTED_FORMAT
+
+    bad_num_csv = """symbol,isin,quantity,price,amount,date,type
+RELIANCE,INE002A01018,10,2500.00,25000.00,2026-11-01,BUY
+TCS,INE467B01029,bad_qty,3500.00,35000.00,2026-11-02,BUY
+INFY,INE009A01021,5,1e4,50000.00,2026-11-03,BUY
+"""
+    res = investment_parser_registry.parse_statement(bad_num_csv.encode("utf-8"), "generic_holdings.csv")
+    assert res.parsing_success is True
+    assert res.status == IngestionStatus.PARTIAL_SUCCESS
+    assert res.rejected_count == 2
+    assert len(res.transactions) == 1
+    assert any(r.get("raw_value") == "bad_qty" and r.get("parse_status") == "INVALID" and r.get("row") == 3 for r in res.rejected_rows)
+    assert any(r.get("raw_value") == "1e4" and r.get("parse_status") == "UNSUPPORTED_FORMAT" and r.get("row") == 4 for r in res.rejected_rows)
+

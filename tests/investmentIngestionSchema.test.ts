@@ -109,6 +109,7 @@ async function setupInvestmentDb() {
   await runSqlFile("supabase/migrations/20261130000008_harden_mf_provenance_and_catchup_status.sql");
   await runSqlFile("supabase/migrations/20261206120000_investment_ingestion_reconciliation.sql");
   await runSqlFile("supabase/migrations/20261206130000_harden_investment_constraints_and_rpc.sql");
+  await runSqlFile("supabase/migrations/20261206140000_investment_quarantine_approval_and_conflict_guard.sql");
 
   return db;
 }
@@ -390,4 +391,105 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
       )
     ).rejects.toThrow(/Unauthorized caller/i);
   }, 20000);
+
+  it("enforces SQL quarantine for REVIEW_REQUIRED/UNVERIFIED, blocks FAILED/MISMATCH, detects duplicate conflicts without LIMIT 1 overwrite, and requires authenticated ownership approval", async () => {
+    const db = await setupInvestmentDb();
+    const ownerId = "22222222-2222-4222-8222-222222222222";
+    const otherUserId = "33333333-3333-4333-8333-333333333333";
+
+    await db.exec(`SET request.jwt.claim.role = 'service_role';`);
+
+    // 1. FAILED & MISMATCH statements must be blocked with zero writes
+    const failedRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'bad.pdf', 'hash_failed_1', '2026-12-01', NULL, NULL, $2::jsonb, '[]'::jsonb, '{"parse_status":"FAILED","parsing_status":"FAILED"}'::jsonb)`,
+      [
+        ownerId,
+        JSON.stringify([
+          { asset_class: "STOCK", isin: "INE002A01018", symbol: "RELIANCE", demat_account: "ZERODHA", quantity: 10, avg_cost: 2500 },
+        ]),
+      ]
+    );
+    expect(failedRes.rows[0].fn_ingest_investment_statement_atomic.blocked).toBe(true);
+    expect(failedRes.rows[0].fn_ingest_investment_statement_atomic.success).toBe(false);
+    const stocksAfterFailed = await db.query<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.stock_holdings WHERE user_id = $1`, [ownerId]);
+    expect(stocksAfterFailed.rows[0].cnt).toBe(0);
+
+    // 2. REVIEW_REQUIRED / UNVERIFIED statement must be QUARANTINED (zero writes until explicit approval)
+    const quarRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'CAMS_CAS', 'unverified.pdf', 'hash_quar_1', '2026-12-01', NULL, NULL, $2::jsonb, $3::jsonb, '{"parse_status":"REVIEW_REQUIRED","identity_verification_status":"UNVERIFIED","require_approval_for_unverified":true}'::jsonb)`,
+      [
+        ownerId,
+        JSON.stringify([
+          { asset_class: "MUTUAL_FUND", isin: "INF879O01027", name: "PPFAS Flexi Cap", folio_number: "FOLIO-1", quantity: 50, avg_cost: 80, invested_amount: 4000, current_price: 85, current_value: 4250 },
+          { asset_class: "MUTUAL_FUND", isin: "INF879O01027", name: "PPFAS Flexi Cap", folio_number: "FOLIO-2", quantity: 25, avg_cost: 82, invested_amount: 2050, current_price: 85, current_value: 2125 },
+        ]),
+        JSON.stringify([
+          { asset_class: "MUTUAL_FUND", isin: "INF879O01027", symbol_or_scheme: "122639", folio_number: "FOLIO-1", tx_date: "2026-12-01", tx_type: "BUY", units: 50, price_or_nav: 80, amount: 4000, dedup_hash: "quar_tx_1" },
+        ]),
+      ]
+    );
+    const qOut = quarRes.rows[0].fn_ingest_investment_statement_atomic;
+    expect(qOut.quarantined).toBe(true);
+    expect(qOut.import_status).toBe("QUARANTINED");
+    expect(qOut.holdings_added).toBe(0);
+    const mfBeforeApprove = await db.query<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.mutual_fund_holdings WHERE user_id = $1`, [ownerId]);
+    expect(mfBeforeApprove.rows[0].cnt).toBe(0);
+
+    // 3. Cross-user approval attempt MUST fail with ownership/authorization error (SQLSTATE 42501 / unauthorized)
+    await expect(
+      db.query(`SELECT public.fn_approve_quarantined_investment_statement($1::uuid, $2, 'hijack')`, [qOut.statement_id, otherUserId])
+    ).rejects.toThrow(/unauthorized|ownership|42501/i);
+
+    // 4. Owner approval imports quarantined holdings atomically (keeping FOLIO-1 & FOLIO-2 separate!) & second approval is idempotent
+    const app1 = await db.query<{ fn_approve_quarantined_investment_statement: any }>(
+      `SELECT public.fn_approve_quarantined_investment_statement($1::uuid, $2, 'Verified my PAN CAS')`,
+      [qOut.statement_id, ownerId]
+    );
+    const a1Out = app1.rows[0].fn_approve_quarantined_investment_statement;
+    expect(a1Out.success).toBe(true);
+    expect(a1Out.import_status).toBe("APPROVED_IMPORTED");
+    expect(a1Out.holdings_added).toBe(2);
+    expect(a1Out.transactions_imported).toBe(1);
+
+    const mfAfterApprove = await db.query<{ folio_number: string }>(
+      `SELECT folio_number FROM public.mutual_fund_holdings WHERE user_id = $1 ORDER BY folio_number`,
+      [ownerId]
+    );
+    expect(mfAfterApprove.rows.map((r) => r.folio_number)).toEqual(["FOLIO-1", "FOLIO-2"]);
+
+    await expect(
+      db.query(
+        `SELECT public.fn_approve_quarantined_investment_statement($1::uuid, $2, 'repeat')`,
+        [qOut.statement_id, ownerId]
+      )
+    ).rejects.toThrow(/not in QUARANTINED state.*APPROVED_IMPORTED/i);
+
+    // 5. Legacy duplicate holding conflict check: seed 2 ambiguous stock rows (without unique demat difference) and ensure RPC quarantines with CONFLICT instead of LIMIT 1 overwrite
+    await db.exec(`DROP INDEX IF EXISTS public.uq_stock_holdings_user_isin_demat;`);
+    await db.query(
+      `INSERT INTO public.stock_holdings (user_id, symbol, exchange, company_name, isin, demat_account, quantity, avg_buy_price)
+       VALUES ($1, 'INFY', 'NSE', 'Infosys Ltd', 'INE009A01021', 'ZERODHA', 10, 1500), ($1, 'INFY', 'BSE', 'Infosys Ltd', 'INE009A01021', 'ZERODHA', 20, 1550)`,
+      [ownerId]
+    );
+    const conflictRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'conflict.pdf', 'hash_conflict_1', '2026-12-05', NULL, NULL, $2::jsonb, '[]'::jsonb, '{}'::jsonb)`,
+      [
+        ownerId,
+        JSON.stringify([
+          { asset_class: "STOCK", isin: "INE009A01021", symbol: "INFY", demat_account: "ZERODHA", quantity: 99, avg_cost: 999 },
+        ]),
+      ]
+    );
+    const cOut = conflictRes.rows[0].fn_ingest_investment_statement_atomic;
+    expect(cOut.conflict).toBe(true);
+    expect(cOut.quarantined).toBe(true);
+    expect(cOut.reconciliation_status).toBe("CONFLICT");
+    expect(Array.isArray(cOut.conflicts)).toBe(true);
+    expect(cOut.conflicts.length).toBeGreaterThanOrEqual(1);
+    const infyUnchanged = await db.query<{ quantity: string }>(
+      `SELECT quantity::text FROM public.stock_holdings WHERE user_id = $1 AND isin = 'INE009A01021' ORDER BY quantity`,
+      [ownerId]
+    );
+    expect(infyUnchanged.rows.map((r) => Number(r.quantity))).toEqual([10, 20]);
+  }, 25000);
 });

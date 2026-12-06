@@ -182,3 +182,8 @@ Closing Unit Balance: 50.0000  Total Cost Value: 5,000.00  Market Value on 30-No
     assert len(res["review_required_cas"]) == 1
     assert res["review_required_cas"][0]["error_code"] == "PAN_UNVERIFIED_REVIEW_REQUIRED"
     assert res["review_required_cas"][0]["status"] == "REVIEW_REQUIRED"
+    payload = res["review_required_cas"][0]["statement_payload"]
+    assert payload["identity_verification_status"] == "UNVERIFIED"
+    assert payload["require_approval_for_unverified"] is True
+    assert len(payload["holdings"]) == 1
+

@@ -513,3 +513,30 @@ def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
     )
     assert low_conf.needs_review is True
     assert low_conf.confidence_tier == "LOW"
+
+    # Unknown VPA without P2P mode or merchant cues must stay UNKNOWN + needs_review=True (never blindly guess INDIVIDUAL)
+    unknown_vpa_debit = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("450.00"),
+            direction="DEBIT",
+            original_narration="UPI/DR/631982739999/XYZ9182/xyz9182@okicici/NOTE",
+            transaction_date=date(2026, 11, 22),
+        )
+    )
+    assert unknown_vpa_debit.counterparty_type == "UNKNOWN"
+    assert unknown_vpa_debit.transaction_type == "UNKNOWN"
+    assert unknown_vpa_debit.needs_review is True
+    assert unknown_vpa_debit.confidence_tier == "LOW"
+
+    unknown_vpa_credit = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("900.00"),
+            direction="CREDIT",
+            original_narration="UPI/CR/631982739888/ALPHABETA/alphabeta@ybl/REF",
+            transaction_date=date(2026, 11, 22),
+        )
+    )
+    assert unknown_vpa_credit.counterparty_type == "UNKNOWN"
+    assert unknown_vpa_credit.transaction_type == "OTHER_CREDIT"
+    assert unknown_vpa_credit.needs_review is True
+

@@ -1,0 +1,283 @@
+{
+  "lump_sum_leap_year_2024": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "TCS",
+          "quantity": 100,
+          "avg_price": 1000,
+          "avg_buy_price": 1000,
+          "invested_amount": 100000,
+          "current_price": 1210,
+          "current_value": 121000,
+          "purchase_date": "2024-01-01"
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "TCS",
+          "type": "BUY",
+          "quantity": 100,
+          "price": 1000,
+          "amount": 100000,
+          "transaction_date": "2024-01-01"
+        }
+      ]
+    },
+    "expected": {
+      "total_invested": "100000.00",
+      "current_valuation": "121000.00",
+      "unrealized_pnl": "21000.00",
+      "realized_pnl": "0.00",
+      "dividends_interest": "0.00",
+      "total_charges": "0.00",
+      "total_withdrawals": "0.00",
+      "portfolio_holding_years": 2.0,
+      "cagr_applicable": true,
+      "cagr_percent": 10.0,
+      "xirr_status": "CONVERGED",
+      "xirr_percent_approx": 9.99
+    }
+  },
+  "same_day_sip_partial_redemption_dividend_charges": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "PPFAS",
+          "isin": "INF879O01027",
+          "quantity": 100,
+          "avg_price": 110,
+          "avg_buy_price": 110,
+          "invested_amount": 11000,
+          "current_price": 140,
+          "current_value": 14000,
+          "purchase_date": "2025-01-01"
+        }
+      ],
+      "transactions": [
+        {
+          "isin": "INF879O01027",
+          "type": "BUY",
+          "quantity": 60,
+          "price": 100,
+          "amount": 6000,
+          "charges": 5,
+          "transaction_date": "2025-01-01"
+        },
+        {
+          "isin": "INF879O01027",
+          "type": "SIP",
+          "quantity": 40,
+          "price": 100,
+          "amount": 4000,
+          "charges": 5,
+          "transaction_date": "2025-01-01"
+        },
+        {
+          "isin": "INF879O01027",
+          "type": "BUY",
+          "quantity": 50,
+          "price": 120,
+          "amount": 6000,
+          "charges": 10,
+          "transaction_date": "2025-06-01"
+        },
+        {
+          "isin": "INF879O01027",
+          "type": "SELL",
+          "quantity": 50,
+          "price": 130,
+          "amount": 6500,
+          "charges": 15,
+          "transaction_date": "2025-09-01"
+        },
+        {
+          "isin": "INF879O01027",
+          "type": "DIVIDEND",
+          "quantity": 0,
+          "price": 0,
+          "amount": 500,
+          "transaction_date": "2025-11-01"
+        }
+      ]
+    },
+    "expected": {
+      "total_invested": "11000.00",
+      "current_valuation": "14000.00",
+      "unrealized_pnl": "3000.00",
+      "realized_pnl": "1480.83",
+      "dividends_interest": "500.00",
+      "total_charges": "35.00",
+      "total_withdrawals": "6500.00",
+      "cagr_applicable": false,
+      "cagr_percent": null,
+      "cagr_inapplicable_reason": "IRREGULAR_CASHFLOWS_USE_XIRR",
+      "xirr_status": "CONVERGED"
+    }
+  },
+  "split_bonus_and_exited_zero_holding": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-10",
+      "holdings": [
+        {
+          "symbol": "INFY",
+          "quantity": 30,
+          "avg_price": 500,
+          "avg_buy_price": 500,
+          "invested_amount": 15000,
+          "current_price": 700,
+          "current_value": 21000,
+          "purchase_date": "2024-01-10"
+        },
+        {
+          "symbol": "EXITED",
+          "quantity": 0,
+          "avg_price": 500,
+          "avg_buy_price": 500,
+          "invested_amount": 50000,
+          "current_price": 600,
+          "current_value": 0
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "INFY",
+          "type": "BUY",
+          "quantity": 20,
+          "price": 1000,
+          "amount": 20000,
+          "transaction_date": "2024-01-10"
+        },
+        {
+          "symbol": "INFY",
+          "type": "SPLIT",
+          "quantity": 0,
+          "split_ratio": 2,
+          "transaction_date": "2024-07-01"
+        },
+        {
+          "symbol": "INFY",
+          "type": "BONUS",
+          "quantity": 20,
+          "transaction_date": "2025-01-10"
+        },
+        {
+          "symbol": "INFY",
+          "type": "SELL",
+          "quantity": 30,
+          "price": 700,
+          "amount": 21000,
+          "transaction_date": "2025-06-10"
+        }
+      ]
+    },
+    "expected": {
+      "total_invested": "15000.00",
+      "current_valuation": "21000.00",
+      "unrealized_pnl": "6000.00",
+      "realized_pnl": "6000.00",
+      "total_withdrawals": "21000.00",
+      "xirr_status": "CONVERGED"
+    }
+  },
+  "extreme_return_over_1000_pct": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "ROCKET",
+          "quantity": 10,
+          "avg_price": 100,
+          "avg_buy_price": 100,
+          "invested_amount": 1000,
+          "current_price": 1500,
+          "current_value": 15000,
+          "purchase_date": "2025-01-01"
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "ROCKET",
+          "type": "BUY",
+          "quantity": 10,
+          "price": 100,
+          "amount": 1000,
+          "transaction_date": "2025-01-01"
+        }
+      ]
+    },
+    "expected": {
+      "xirr_status": "CONVERGED",
+      "xirr_percent_approx": 1400.0
+    }
+  },
+  "severe_loss_minus_95_pct": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "CRASH",
+          "quantity": 100,
+          "avg_price": 100,
+          "avg_buy_price": 100,
+          "invested_amount": 10000,
+          "current_price": 5,
+          "current_value": 500,
+          "purchase_date": "2025-01-01"
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "CRASH",
+          "type": "BUY",
+          "quantity": 100,
+          "price": 100,
+          "amount": 10000,
+          "transaction_date": "2025-01-01"
+        }
+      ]
+    },
+    "expected": {
+      "xirr_status": "CONVERGED",
+      "xirr_percent_approx": -95.0
+    }
+  },
+  "invalid_no_sign_change": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "ZEROED",
+          "quantity": 0,
+          "avg_price": 100,
+          "avg_buy_price": 100,
+          "invested_amount": 0,
+          "current_price": 0,
+          "current_value": 0
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "ZEROED",
+          "type": "BUY",
+          "quantity": 10,
+          "price": 100,
+          "amount": 1000,
+          "transaction_date": "2025-01-01"
+        }
+      ]
+    },
+    "expected": {
+      "xirr_status": "INVALID_CASHFLOWS",
+      "xirr_percent": null
+    }
+  }
+}

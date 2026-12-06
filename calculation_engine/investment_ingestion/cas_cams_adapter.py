@@ -13,13 +13,13 @@ from .base_adapter import (
     assign_occurrence_dedup_hashes,
     extract_masked_pan_from_text,
     parse_cas_date,
-    parse_indian_decimal,
-    resolve_ingestion_status,
+    parse_indian_decimal_strict,
+    resolve_lifecycle_statuses,
     validate_isin,
 )
 from .models import (
     AssetClass,
-    IngestionStatus,
+    DecimalParseStatus,
     InvestmentStatementParseResult,
     PanVerificationStatus,
     ParsedInvestmentHolding,
@@ -210,7 +210,8 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             market_value = None
             current_nav = None
 
-        for raw_line in text.splitlines():
+        has_missing_summary = False
+        for line_no, raw_line in enumerate(text.splitlines(), start=1):
             line = raw_line.strip()
             if not line:
                 continue
@@ -245,16 +246,36 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             # Closing summary line(s)
             m_cu = CLOSING_UNITS_REGEX.search(line)
             if m_cu:
-                closing_units = parse_indian_decimal(m_cu.group(1))
+                r_cu = parse_indian_decimal_strict(m_cu.group(1), allow_negative=False)
+                if r_cu.status == DecimalParseStatus.VALID:
+                    closing_units = r_cu.value
+                else:
+                    rejected_rows.append({"line_number": line_no, "field": "closing_units", "raw_value": r_cu.raw_value, "parse_status": r_cu.status.value, "reason": r_cu.error or "INVALID_CLOSING_UNITS"})
+                    review_reasons.append("INVALID_CLOSING_SUMMARY")
             m_cv = COST_VALUE_REGEX.search(line)
             if m_cv:
-                cost_value = parse_indian_decimal(m_cv.group(1))
+                r_cv = parse_indian_decimal_strict(m_cv.group(1), allow_negative=False)
+                if r_cv.status == DecimalParseStatus.VALID:
+                    cost_value = r_cv.value
+                else:
+                    rejected_rows.append({"line_number": line_no, "field": "cost_value", "raw_value": r_cv.raw_value, "parse_status": r_cv.status.value, "reason": r_cv.error or "INVALID_COST_VALUE"})
+                    review_reasons.append("INVALID_CLOSING_SUMMARY")
             m_mv = MARKET_VALUE_REGEX.search(line)
             if m_mv:
-                market_value = parse_indian_decimal(m_mv.group(1))
+                r_mv = parse_indian_decimal_strict(m_mv.group(1), allow_negative=False)
+                if r_mv.status == DecimalParseStatus.VALID:
+                    market_value = r_mv.value
+                else:
+                    rejected_rows.append({"line_number": line_no, "field": "market_value", "raw_value": r_mv.raw_value, "parse_status": r_mv.status.value, "reason": r_mv.error or "INVALID_MARKET_VALUE"})
+                    review_reasons.append("INVALID_CLOSING_SUMMARY")
             m_nv = NAV_VALUE_REGEX.search(line)
             if m_nv:
-                current_nav = parse_indian_decimal(m_nv.group(1))
+                r_nv = parse_indian_decimal_strict(m_nv.group(1), allow_negative=False)
+                if r_nv.status == DecimalParseStatus.VALID:
+                    current_nav = r_nv.value
+                else:
+                    rejected_rows.append({"line_number": line_no, "field": "nav", "raw_value": r_nv.raw_value, "parse_status": r_nv.status.value, "reason": r_nv.error or "INVALID_NAV"})
+                    review_reasons.append("INVALID_CLOSING_SUMMARY")
             if m_cu or m_cv or m_mv or m_nv:
                 continue
 
@@ -262,15 +283,41 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             if m_tx and (current_scheme or current_isin):
                 tx_dt = parse_cas_date(m_tx.group(1))
                 if not tx_dt:
-                    rejected_rows.append({"line": line[:160], "reason": "INVALID_TX_DATE"})
+                    rejected_rows.append({"line_number": line_no, "line": line[:160], "reason": "INVALID_TX_DATE"})
                     continue
                 rest = m_tx.group(2).strip()
                 nums = list(NUM_TOKEN_REGEX.finditer(rest))
                 if not nums:
-                    rejected_rows.append({"line": line[:160], "reason": "MISSING_NUMERIC_FIELDS"})
+                    rejected_rows.append({"line_number": line_no, "line": line[:160], "reason": "MISSING_NUMERIC_FIELDS"})
                     continue
                 desc = rest[: nums[0].start()].strip()
-                parsed_nums = [parse_indian_decimal(m.group(0)) for m in nums]
+                numeric_tail = rest[nums[0].start():].strip()
+                tail_tokens = [
+                    tok for tok in numeric_tail.split()
+                    if tok.upper() not in ("(CR)", "(DR)", "CR", "DR", "INR", "RS.", "RS")
+                ]
+                col_names = ("amount", "units", "nav", "balance_units")
+                parsed_nums: List[Decimal] = []
+                bad_num_res = None
+                bad_field = "numeric_value"
+                for col_idx, raw_tok in enumerate(tail_tokens):
+                    pr = parse_indian_decimal_strict(raw_tok, allow_negative=True)
+                    if pr.status != DecimalParseStatus.VALID or pr.value is None:
+                        bad_num_res = pr
+                        bad_field = col_names[col_idx] if col_idx < len(col_names) else f"col_{col_idx}"
+                        break
+                    parsed_nums.append(pr.value)
+                if bad_num_res is not None or not parsed_nums:
+                    rejected_rows.append({
+                        "line_number": line_no,
+                        "field": bad_field,
+                        "line": line[:160],
+                        "raw_value": bad_num_res.raw_value if bad_num_res else numeric_tail[:60],
+                        "parse_status": bad_num_res.status.value if bad_num_res else DecimalParseStatus.MISSING.value,
+                        "reason": (bad_num_res.error if bad_num_res else None) or "INVALID_NUMERIC_VALUE",
+                    })
+                    continue
+
                 tx_type = _classify_mf_tx(desc, parsed_nums[0], parsed_nums[1] if len(parsed_nums) > 1 else Decimal("0"))
 
                 if tx_type in ("STAMP_DUTY", "STT"):
@@ -304,19 +351,31 @@ class CamsCasAdapter(BaseInvestmentAdapter):
         assign_occurrence_dedup_hashes(transactions)
 
         success = len(holdings) > 0 or len(transactions) > 0
-        if not period_start or not period_end:
+        has_missing_period = not period_start or not period_end
+        if has_missing_period:
             warnings.append("Statement period start/end dates were not detected.")
             review_reasons.append("MISSING_STATEMENT_PERIOD")
+        if "MISSING_CLOSING_SUMMARY" in review_reasons:
+            has_missing_summary = True
         if not pan_masked:
             warnings.append("Investor PAN was not detected in CAS header.")
-        status = resolve_ingestion_status(
+        is_partial = len(rejected_rows) > 0 or (len(holdings) == 0 and len(transactions) > 0)
+        lifecycle = resolve_lifecycle_statuses(
             parsing_success=success,
             rejected_count=len(rejected_rows),
             review_reasons=review_reasons if review_reasons else None,
+            is_partial_snapshot=is_partial,
+            has_missing_period=has_missing_period,
+            has_missing_summary=has_missing_summary,
         )
         return InvestmentStatementParseResult(
             parsing_success=success,
-            status=status,
+            status=lifecycle["status"],
+            parsing_status=lifecycle["parsing_status"],
+            completeness_status=lifecycle["completeness_status"],
+            import_status=lifecycle["import_status"],
+            reconciliation_status=lifecycle["reconciliation_status"],
+            status_reasons=lifecycle["status_reasons"],
             source_type=source_type,
             file_name=filename,
             file_hash=file_hash,
@@ -330,7 +389,7 @@ class CamsCasAdapter(BaseInvestmentAdapter):
             warnings=warnings,
             rejected_count=len(rejected_rows),
             rejected_rows=rejected_rows[:50],
-            is_partial_snapshot=(status == IngestionStatus.PARTIAL_SUCCESS or (len(holdings) == 0 and len(transactions) > 0)),
+            is_partial_snapshot=is_partial,
             detected_source=source_type.value,
             errors=[] if success else ["No mutual fund folios or transactions found in CAS document."],
         )

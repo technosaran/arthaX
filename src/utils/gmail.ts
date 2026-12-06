@@ -159,7 +159,7 @@ export async function fetchUserPasswordCandidates(userId: string): Promise<strin
   return combined.slice(0, 20);
 }
 
-async function fetchUserSavedPan(userId: string): Promise<string | undefined> {
+export async function fetchUserSavedPan(userId: string): Promise<string | undefined> {
   try {
     const { data: hints } = await supabaseAdmin
       .from("statement_password_hints")
@@ -670,13 +670,47 @@ export async function syncUserGmailStatements(
     let investmentTransactionsImported = 0;
     const casFailedStatements: any[] = [
       ...pyFailedStatements.filter((f: any) => Boolean(f?.is_cas)),
-      ...pyReviewRequiredCas,
     ];
+
+    for (const revCas of pyReviewRequiredCas) {
+      if (revCas?.statement_payload && typeof revCas.statement_payload === "object") {
+        try {
+          const quarantineRes = await enrichAndIngestInvestmentStatement(userId, revCas.statement_payload);
+          casFailedStatements.push({
+            ...revCas,
+            quarantined: Boolean(quarantineRes.quarantined),
+            statement_id: quarantineRes.statementId,
+            import_status: quarantineRes.importStatus || "QUARANTINED",
+          });
+        } catch {
+          casFailedStatements.push(revCas);
+        }
+      } else {
+        casFailedStatements.push(revCas);
+      }
+    }
 
     for (const casStmt of pyInvestmentStatements) {
       try {
         const ingestRes = await enrichAndIngestInvestmentStatement(userId, casStmt);
-        if (ingestRes.success) {
+        if (ingestRes.quarantined) {
+          casFailedStatements.push({
+            success: false,
+            is_cas: true,
+            quarantined: true,
+            statement_id: ingestRes.statementId,
+            import_status: ingestRes.importStatus || "QUARANTINED",
+            reconciliation_status: ingestRes.reconciliationStatus,
+            conflicts: ingestRes.conflicts,
+            file_name: casStmt?.file_name || "CAS.pdf",
+            errors: [
+              ingestRes.conflict
+                ? "Holdings reconciliation conflict detected; statement quarantined for review."
+                : "Statement quarantined for manual review before holdings import.",
+            ],
+            email_metadata: { date: casStmt?.email_date },
+          });
+        } else if (ingestRes.success) {
           casStatementsCount++;
           investmentTransactionsImported += ingestRes.transactionsImported;
         } else {

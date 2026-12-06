@@ -1024,6 +1024,26 @@ function solveXirrWithDiagnostics(flowsInput: Array<{ dayOffset: number; amount:
   };
 }
 
+function exactCalendarYearsTS(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
+  let cur = new Date(startMs);
+  const end = new Date(endMs);
+  let total = 0;
+  while (cur.getUTCFullYear() < end.getUTCFullYear()) {
+    const year = cur.getUTCFullYear();
+    const yearEnd = new Date(Date.UTC(year + 1, 0, 1));
+    const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const yearDays = isLeap ? 366 : 365;
+    total += (yearEnd.getTime() - cur.getTime()) / (86_400_000 * yearDays);
+    cur = yearEnd;
+  }
+  const endYear = end.getUTCFullYear();
+  const isEndLeap = endYear % 4 === 0 && (endYear % 100 !== 0 || endYear % 400 === 0);
+  const endYearDays = isEndLeap ? 366 : 365;
+  total += (end.getTime() - cur.getTime()) / (86_400_000 * endYearDays);
+  return total;
+}
+
 /**
  * Computes portfolio return attribution, XIRR, CAGR, and HHI concentration risk
  * matching Python `PortfolioEngine.calculate()`.
@@ -1032,19 +1052,21 @@ export function executePortfolioMetricsTS(inputs: {
   holdings?: Array<Record<string, unknown>>;
   transactions?: Array<Record<string, unknown>>;
   currency?: string;
+  valuation_date?: string;
+  current_valuation?: number;
 }) {
   const holdings = inputs.holdings || [];
   const transactions = inputs.transactions || [];
   const currency = inputs.currency || "INR";
 
   let totalInvested = 0;
-  let finalValuation = 0;
+  let computedValuation = 0;
   let unpricedCount = 0;
   let earliestMs = Infinity;
 
   const holdingSummaries = holdings.map((h) => {
     const qty = Number(h.quantity ?? h.units ?? 0);
-    const avgCost = Number(h.avg_buy_price ?? h.avg_nav ?? 0);
+    const avgCost = Number(h.avg_buy_price ?? h.avg_price ?? h.avg_nav ?? 0);
     const curPriceRaw = Number(h.current_price ?? h.current_nav ?? 0);
     if (qty > 0 && curPriceRaw <= 0) unpricedCount += 1;
     const unitPrice = curPriceRaw > 0 ? curPriceRaw : avgCost;
@@ -1064,11 +1086,11 @@ export function executePortfolioMetricsTS(inputs: {
     const pnl = subMoney(currentVal, invested);
 
     totalInvested = addMoney(totalInvested, invested);
-    finalValuation = addMoney(finalValuation, currentVal);
+    computedValuation = addMoney(computedValuation, currentVal);
 
     const buyStr = String(h.purchase_date || h.created_at || "").slice(0, 10);
     if (buyStr) {
-      const ms = Date.parse(buyStr);
+      const ms = Date.parse(`${buyStr}T00:00:00Z`);
       if (Number.isFinite(ms)) earliestMs = Math.min(earliestMs, ms);
     }
 
@@ -1081,35 +1103,140 @@ export function executePortfolioMetricsTS(inputs: {
     };
   });
 
+  const finalValuation =
+    inputs.current_valuation !== undefined && inputs.current_valuation !== null && Number.isFinite(Number(inputs.current_valuation))
+      ? roundMoney(Number(inputs.current_valuation))
+      : computedValuation;
+
+  const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN"]);
+  const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT"]);
+  const INCOME_TYPES = new Set(["DIVIDEND", "COUPON_PAYOUT", "INTEREST"]);
+
   const datedFlows: Array<{ ms: number; amount: number }> = [];
-  for (const tx of transactions) {
-    const tType = String(tx.type || "").toUpperCase();
-    const amt = Number(tx.amount || 0);
-    const dStr = String(tx.transaction_date || tx.date || "").slice(0, 10);
-    const ms = Date.parse(dStr);
-    if (!Number.isFinite(ms) || amt <= 0) continue;
+  const fifoEvents: Array<{
+    ms: number;
+    order: number;
+    idx: number;
+    tType: string;
+    instrKey: string;
+    amt: number;
+    qty: number;
+    charges: number;
+    splitRatio: number;
+  }> = [];
+
+  let dividendsInterest = 0;
+  let totalCharges = 0;
+  let totalWithdrawals = 0;
+
+  transactions.forEach((tx, idx) => {
+    const tType = String(tx.type || tx.tx_type || "").toUpperCase();
+    const qty = Number(tx.quantity ?? tx.units ?? 0);
+    const unitPx = Number(tx.price ?? tx.price_or_nav ?? tx.nav ?? 0);
+    const charges = roundMoney(Number(tx.charges || 0) + Number(tx.taxes || 0));
+    totalCharges = addMoney(totalCharges, charges);
+
+    let amt = Number(tx.amount ?? tx.total_amount ?? 0);
+    if (amt <= 0 && qty > 0 && unitPx > 0) {
+      amt = mulMoney(qty, unitPx);
+    }
+    const dStr = String(tx.transaction_date || tx.tx_date || tx.date || "").slice(0, 10);
+    const ms = /^\d{4}-\d{2}-\d{2}$/.test(dStr) ? Date.parse(`${dStr}T00:00:00Z`) : Date.parse(dStr);
+    if (!Number.isFinite(ms)) return;
+
+    const instrKey = String(tx.isin || tx.symbol_or_scheme || tx.symbol || tx.name || "DEFAULT")
+      .trim()
+      .toUpperCase();
+
+    if (amt <= 0) {
+      if (tType === "BONUS" || tType === "SPLIT") {
+        fifoEvents.push({
+          ms,
+          order: 0,
+          idx,
+          tType,
+          instrKey,
+          amt: 0,
+          qty,
+          charges,
+          splitRatio: Number(tx.split_ratio ?? tx.ratio ?? 0),
+        });
+      }
+      return;
+    }
+
     earliestMs = Math.min(earliestMs, ms);
-    if (tType === "BUY" || tType === "SIP" || tType === "INVESTMENT" || tType === "SWITCH_IN") {
+    if (BUY_TYPES.has(tType)) {
       datedFlows.push({ ms, amount: -amt });
-    } else if (
-      tType === "SELL" ||
-      tType === "SWITCH_OUT" ||
-      tType === "REDEEM" ||
-      tType === "SWP" ||
-      tType === "MATURITY_REDEMPTION" ||
-      tType === "DIVIDEND" ||
-      tType === "COUPON_PAYOUT" ||
-      tType === "INTEREST"
-    ) {
+      fifoEvents.push({ ms, order: 0, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+    } else if (SELL_TYPES.has(tType)) {
       datedFlows.push({ ms, amount: amt });
+      totalWithdrawals = addMoney(totalWithdrawals, amt);
+      fifoEvents.push({ ms, order: 1, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+    } else if (INCOME_TYPES.has(tType)) {
+      datedFlows.push({ ms, amount: amt });
+      dividendsInterest = addMoney(dividendsInterest, amt);
+    }
+  });
+
+  const fifoLots = new Map<string, Array<{ units: number; unitCost: number }>>();
+  let realizedPnl = 0;
+  let realizedPnlIncomplete = false;
+  fifoEvents.sort((a, b) => a.ms - b.ms || a.order - b.order || a.idx - b.idx);
+  for (const ev of fifoEvents) {
+    const lots = fifoLots.get(ev.instrKey) || [];
+    if (!fifoLots.has(ev.instrKey)) fifoLots.set(ev.instrKey, lots);
+
+    if (ev.tType === "BONUS" && ev.qty > 0) {
+      lots.push({ units: ev.qty, unitCost: 0 });
+      continue;
+    }
+    if (ev.tType === "SPLIT") {
+      if (ev.splitRatio > 0) {
+        for (const lot of lots) {
+          lot.units *= ev.splitRatio;
+          lot.unitCost /= ev.splitRatio;
+        }
+      }
+      continue;
+    }
+    if (BUY_TYPES.has(ev.tType)) {
+      if (ev.qty > 0) {
+        lots.push({ units: ev.qty, unitCost: (ev.amt + ev.charges) / ev.qty });
+      }
+    } else if (SELL_TYPES.has(ev.tType)) {
+      if (ev.qty <= 0) {
+        realizedPnlIncomplete = true;
+        continue;
+      }
+      const proceedsPerUnit = ev.amt / ev.qty;
+      const chargesPerUnit = ev.charges / ev.qty;
+      let remaining = ev.qty;
+      while (remaining > 1e-6 && lots.length > 0) {
+        const lot = lots[0];
+        const take = Math.min(remaining, lot.units);
+        realizedPnl += (proceedsPerUnit - lot.unitCost - chargesPerUnit) * take;
+        lot.units -= take;
+        remaining -= take;
+        if (lot.units <= 1e-6) lots.shift();
+      }
+      if (remaining > 1e-4) {
+        realizedPnlIncomplete = true;
+      }
     }
   }
+  realizedPnl = roundMoney(realizedPnl);
 
   const distinctTxDates = new Set(datedFlows.map((f) => Math.floor(f.ms / 86_400_000)));
   const hasInflowWithdrawals = datedFlows.some((f) => f.amount > 0);
   const hasIrregularCashflows = distinctTxDates.size > 1 || hasInflowWithdrawals;
 
-  const nowMs = Date.now();
+  const rawEvalStr = String(inputs.valuation_date || "").slice(0, 10);
+  const evalDateStr = /^\d{4}-\d{2}-\d{2}$/.test(rawEvalStr)
+    ? rawEvalStr
+    : getLocalDateString(new Date(), "Asia/Kolkata");
+  const nowMs = Date.parse(`${evalDateStr}T00:00:00Z`);
+
   if (datedFlows.length === 0 && Number.isFinite(earliestMs) && totalInvested > 0) {
     datedFlows.push({ ms: earliestMs, amount: -totalInvested });
   }
@@ -1121,27 +1248,32 @@ export function executePortfolioMetricsTS(inputs: {
   const d0Ms = datedFlows[0]?.ms ?? nowMs;
   const xirrDiag = solveXirrWithDiagnostics(
     datedFlows.map((f) => ({
-      dayOffset: (f.ms - d0Ms) / 86_400_000,
+      dayOffset: Math.round((f.ms - d0Ms) / 86_400_000),
       amount: f.amount,
     }))
   );
 
-  const portfolioYears =
-    Number.isFinite(earliestMs) && nowMs > earliestMs
-      ? +((nowMs - earliestMs) / (365.25 * 86_400_000)).toFixed(2)
-      : 0;
+  const exactYearsRaw =
+    Number.isFinite(earliestMs) && nowMs > earliestMs ? exactCalendarYearsTS(earliestMs, nowMs) : 0;
+  const portfolioYears = roundMoney(exactYearsRaw);
   const cagrApplicable = !hasIrregularCashflows;
   const cagrInapplicableReason = hasIrregularCashflows ? "IRREGULAR_CASHFLOWS_USE_XIRR" : null;
   const cagrPercent =
-    cagrApplicable && totalInvested > 0 && finalValuation > 0 && (nowMs - earliestMs) / 86_400_000 >= 30
-      ? +((Math.pow(finalValuation / totalInvested, 1 / portfolioYears) - 1) * 100).toFixed(2)
+    cagrApplicable &&
+    totalInvested > 0 &&
+    finalValuation > 0 &&
+    exactYearsRaw > 0 &&
+    (nowMs - earliestMs) / 86_400_000 >= 30
+      ? +((Math.pow(finalValuation / totalInvested, 1 / exactYearsRaw) - 1) * 100).toFixed(2)
       : null;
 
   let hhiScore = 0;
   let effectiveBets = 0;
   let concentrationTier = "WELL_DIVERSIFIED";
-  if (finalValuation > 0 && holdingSummaries.length > 0) {
-    const weights = holdingSummaries.map((h) => (Number(h.current_value) / finalValuation) * 100);
+  const denomVal =
+    holdingSummaries.reduce((acc, h) => addMoney(acc, Number(h.current_value)), 0) || finalValuation;
+  if (denomVal > 0 && holdingSummaries.length > 0) {
+    const weights = holdingSummaries.map((h) => (Number(h.current_value) / denomVal) * 100);
     hhiScore = roundMoney(weights.reduce((acc, w) => acc + w * w, 0));
     const sumSqDec = weights.reduce((acc, w) => acc + (w / 100) ** 2, 0);
     effectiveBets = sumSqDec > 0 ? roundMoney(1 / sumSqDec) : weights.length;
@@ -1159,6 +1291,12 @@ export function executePortfolioMetricsTS(inputs: {
     total_invested: totalInvested.toFixed(2),
     current_valuation: finalValuation.toFixed(2),
     total_pnl: totalPnl.toFixed(2),
+    unrealized_pnl: totalPnl.toFixed(2),
+    realized_pnl: realizedPnl.toFixed(2),
+    realized_pnl_incomplete: realizedPnlIncomplete,
+    dividends_interest: dividendsInterest.toFixed(2),
+    total_charges: totalCharges.toFixed(2),
+    total_withdrawals: totalWithdrawals.toFixed(2),
     absolute_return_percent: totalInvested > 0 ? percentMoney(totalPnl, totalInvested) : 0,
     portfolio_holding_years: portfolioYears,
     cagr_percent: cagrPercent,

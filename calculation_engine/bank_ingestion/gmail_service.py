@@ -864,6 +864,13 @@ class GmailStatementIngestor:
                                 })
                                 continue
                             if pan_outcome == "UNVERIFIED":
+                                cas_quarantine_dict = cas_res.model_dump(mode="json")
+                                cas_quarantine_dict["pan_verification_status"] = "UNVERIFIED"
+                                cas_quarantine_dict["identity_verification_status"] = "UNVERIFIED"
+                                cas_quarantine_dict["message_id"] = msg_id
+                                cas_quarantine_dict["attachment_id"] = att_id or "inline"
+                                cas_quarantine_dict["email_date"] = email_date
+                                cas_quarantine_dict["require_approval_for_unverified"] = True
                                 review_required_cas.append({
                                     "success": False,
                                     "is_cas": True,
@@ -877,10 +884,12 @@ class GmailStatementIngestor:
                                     "error_code": "PAN_UNVERIFIED_REVIEW_REQUIRED",
                                     "errors": ["CAS PAN could not be verified against saved profile PAN; manual review required before automatic import."],
                                     "email_metadata": email_meta,
+                                    "statement_payload": cas_quarantine_dict,
                                 })
                                 continue
                             cas_dict = cas_res.model_dump(mode="json")
                             cas_dict["pan_verification_status"] = pan_outcome
+                            cas_dict["identity_verification_status"] = pan_outcome
                             cas_dict["message_id"] = msg_id
                             cas_dict["attachment_id"] = att_id or "inline"
                             cas_dict["email_date"] = email_date

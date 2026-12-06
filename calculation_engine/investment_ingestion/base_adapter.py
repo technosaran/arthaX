@@ -9,9 +9,15 @@ from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Tuple
 
 from .models import (
+    CompletenessStatus,
+    DecimalParseResult,
+    DecimalParseStatus,
+    ImportStatus,
     IngestionStatus,
     InvestmentStatementParseResult,
     ParsedInvestmentTransaction,
+    ParsingStatus,
+    ReconciliationStatus,
     compute_investment_tx_dedup_hash,
 )
 
@@ -50,36 +56,273 @@ def resolve_ingestion_status(
     rejected_count: int = 0,
     review_reasons: Optional[List[str]] = None,
 ) -> IngestionStatus:
-    """Computes explicit ingestion lifecycle status without silently masking failures."""
+    """
+    Computes explicit ingestion lifecycle status without silently masking review gates:
+    FAILED > REVIEW_REQUIRED > PARTIAL_SUCCESS > SUCCESS.
+    """
     if not parsing_success:
         return IngestionStatus.FAILED
-    if rejected_count > 0:
-        return IngestionStatus.PARTIAL_SUCCESS
     if review_reasons:
         return IngestionStatus.REVIEW_REQUIRED
+    if rejected_count > 0:
+        return IngestionStatus.PARTIAL_SUCCESS
     return IngestionStatus.SUCCESS
 
 
-def parse_indian_decimal(raw: Optional[str], default: str = "0") -> Decimal:
-    if raw is None:
-        return Decimal(default)
-    cleaned = str(raw).strip()
-    if not cleaned or cleaned in ("-", "--", "N/A", "NA", "NIL", "nil"):
-        return Decimal(default)
-    # Handle parenthesized negative numbers like (1,234.56)
+def resolve_lifecycle_statuses(
+    *,
+    parsing_success: bool,
+    rejected_count: int = 0,
+    review_reasons: Optional[List[str]] = None,
+    is_partial_snapshot: bool = False,
+    has_missing_period: bool = False,
+    has_missing_summary: bool = False,
+) -> Dict[str, object]:
+    """Computes separated parsing, completeness, import, and reconciliation statuses."""
+    reasons = list(dict.fromkeys(review_reasons or []))
+    overall = resolve_ingestion_status(
+        parsing_success=parsing_success,
+        rejected_count=rejected_count,
+        review_reasons=reasons,
+    )
+
+    if not parsing_success:
+        parsing_status = ParsingStatus.FAILED
+    elif rejected_count > 0:
+        parsing_status = ParsingStatus.PARTIAL_SUCCESS
+    else:
+        parsing_status = ParsingStatus.SUCCESS
+
+    if not parsing_success or has_missing_summary:
+        completeness_status = CompletenessStatus.INCOMPLETE
+    elif is_partial_snapshot or rejected_count > 0 or has_missing_period:
+        completeness_status = CompletenessStatus.PARTIAL
+    else:
+        completeness_status = CompletenessStatus.COMPLETE
+
+    if overall == IngestionStatus.FAILED:
+        import_status = ImportStatus.BLOCKED
+        reconciliation_status = ReconciliationStatus.PENDING_REVIEW
+    elif overall == IngestionStatus.REVIEW_REQUIRED:
+        import_status = ImportStatus.QUARANTINED
+        reconciliation_status = ReconciliationStatus.PENDING_REVIEW
+    elif is_partial_snapshot or overall == IngestionStatus.PARTIAL_SUCCESS:
+        import_status = ImportStatus.IMPORTED
+        reconciliation_status = ReconciliationStatus.PARTIAL_SNAPSHOT
+    else:
+        import_status = ImportStatus.IMPORTED
+        reconciliation_status = ReconciliationStatus.RECONCILED
+
+    return {
+        "status": overall,
+        "parsing_status": parsing_status,
+        "completeness_status": completeness_status,
+        "import_status": import_status,
+        "reconciliation_status": reconciliation_status,
+        "status_reasons": reasons,
+    }
+
+
+_STRICT_NUM_BODY_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+_MISSING_NUM_TOKENS = {"", "-", "--", "N/A", "NA", "NIL", "NULL", "NONE"}
+_FORMULA_TRIGGER_PREFIXES = ("=", "@", "\t", "\r")
+_DEFAULT_MAX_DECIMAL_BOUND = Decimal("1000000000000")
+
+
+def parse_indian_decimal_strict(
+    raw: Optional[str],
+    *,
+    allow_negative: bool = True,
+    min_value: Optional[Decimal] = None,
+    max_value: Optional[Decimal] = _DEFAULT_MAX_DECIMAL_BOUND,
+    max_decimals: int = 6,
+) -> DecimalParseResult:
+    """
+    Strictly parses Indian/standard formatted numeric strings without silently
+    coercing malformed inputs into zero.
+    Distinguishes VALID, MISSING, INVALID, and UNSUPPORTED_FORMAT while preserving raw_value.
+    """
+    raw_str = None if raw is None else str(raw)
+    if raw_str is None:
+        return DecimalParseResult(status=DecimalParseStatus.MISSING, raw_value=None)
+
+    stripped = raw_str.strip()
+    if stripped.upper() in _MISSING_NUM_TOKENS:
+        return DecimalParseResult(status=DecimalParseStatus.MISSING, raw_value=raw_str)
+
+    # Reject spreadsheet formula injection or leading control characters immediately
+    if stripped.startswith(_FORMULA_TRIGGER_PREFIXES):
+        return DecimalParseResult(
+            status=DecimalParseStatus.UNSUPPORTED_FORMAT,
+            raw_value=raw_str,
+            error="Spreadsheet formula prefix detected in numeric field.",
+        )
+
+    # Reject scientific notation (e.g. 1e5), unknown non-INR currencies, or explicit NaN/Inf tokens
+    if re.search(r"[$€£¥]", stripped) or stripped.lower() in ("nan", "inf", "-inf", "+inf", "infinity", "-infinity"):
+        return DecimalParseResult(
+            status=DecimalParseStatus.UNSUPPORTED_FORMAT,
+            raw_value=raw_str,
+            error=f"Unsupported numeric or non-INR format: '{stripped[:32]}'.",
+        )
+    if re.search(r"\d[eE][+-]?\d", stripped):
+        return DecimalParseResult(
+            status=DecimalParseStatus.UNSUPPORTED_FORMAT,
+            raw_value=raw_str,
+            error=f"Scientific notation is unsupported in statement fields: '{stripped[:32]}'.",
+        )
+
     neg = False
-    if cleaned.startswith("(") and cleaned.endswith(")"):
+    work = stripped
+    if work.startswith("(") and work.endswith(")"):
         neg = True
-        cleaned = cleaned[1:-1].strip()
-    cleaned = cleaned.replace(",", "").replace("₹", "").replace("Rs.", "").replace("Rs", "").strip()
-    if cleaned.endswith("-"):
+        work = work[1:-1].strip()
+
+    # Strip supported INR currency markers cleanly at start
+    work = re.sub(r"^(?:INR|Rs\.?|₹)\s*", "", work, flags=re.IGNORECASE).strip()
+
+    if work.endswith("-"):
+        if neg:
+            return DecimalParseResult(
+                status=DecimalParseStatus.INVALID,
+                raw_value=raw_str,
+                error=f"Conflicting negative sign markers: '{stripped[:32]}'.",
+            )
         neg = True
-        cleaned = cleaned[:-1].strip()
+        work = work[:-1].strip()
+
+    if work.startswith("-"):
+        if neg:
+            return DecimalParseResult(
+                status=DecimalParseStatus.INVALID,
+                raw_value=raw_str,
+                error=f"Duplicate negative sign markers: '{stripped[:32]}'.",
+            )
+        neg = True
+        work = work[1:].strip()
+    elif work.startswith("+"):
+        if neg:
+            return DecimalParseResult(
+                status=DecimalParseStatus.INVALID,
+                raw_value=raw_str,
+                error=f"Conflicting sign markers: '{stripped[:32]}'.",
+            )
+        work = work[1:].strip()
+
+    # Reject non-numeric spreadsheet formulas starting with '+'/'-' like '+SUM(A1)'
+    if not work:
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error="Empty numeric value after sign/currency stripping.",
+        )
+
+    # Validate comma grouping patterns (either standard 3-digit or Indian 2,3-digit grouping, or ungrouped)
+    if "," in work:
+        int_part, _, frac_part = work.partition(".")
+        if "," in frac_part:
+            return DecimalParseResult(
+                status=DecimalParseStatus.INVALID,
+                raw_value=raw_str,
+                error=f"Commas are not allowed in fractional part: '{stripped[:32]}'.",
+            )
+        if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3})", int_part):
+            return DecimalParseResult(
+                status=DecimalParseStatus.INVALID,
+                raw_value=raw_str,
+                error=f"Malformed comma grouping in number: '{stripped[:32]}'.",
+            )
+        work_no_commas = work.replace(",", "")
+    else:
+        work_no_commas = work
+
+    if not _STRICT_NUM_BODY_RE.fullmatch(work_no_commas):
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Malformed numeric literal: '{stripped[:32]}'.",
+        )
+
     try:
-        val = Decimal(cleaned)
-        return -val if neg else val
+        val = Decimal(work_no_commas)
     except (InvalidOperation, ValueError):
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Failed Decimal conversion for '{stripped[:32]}'.",
+        )
+
+    if not val.is_finite():
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error="Non-finite numeric value is not permitted.",
+        )
+
+    if neg and val != Decimal("0"):
+        val = -val
+
+    if not allow_negative and val < Decimal("0"):
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Negative value '{stripped[:32]}' is not allowed for this field.",
+        )
+
+    exponent = val.as_tuple().exponent
+    if isinstance(exponent, int) and (-exponent) > max_decimals:
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Decimal precision {-exponent} exceeds maximum {max_decimals} places.",
+        )
+
+    if min_value is not None and val < min_value:
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Value {val} is below minimum allowed {min_value}.",
+        )
+    if max_value is not None and val > max_value:
+        return DecimalParseResult(
+            status=DecimalParseStatus.INVALID,
+            raw_value=raw_str,
+            error=f"Value {val} exceeds maximum allowed {max_value}.",
+        )
+
+    return DecimalParseResult(status=DecimalParseStatus.VALID, value=val, raw_value=raw_str)
+
+
+def parse_indian_decimal(raw: Optional[str], default: Optional[str] = "0") -> Decimal:
+    """
+    Compatibility wrapper backed by parse_indian_decimal_strict().
+    - Returns Decimal(default) strictly for MISSING inputs when default is provided.
+    - Raises ValueError on INVALID or UNSUPPORTED_FORMAT so malformed numbers never silently become zero.
+    """
+    res = parse_indian_decimal_strict(raw, allow_negative=True)
+    if res.status == DecimalParseStatus.VALID and res.value is not None:
+        return res.value
+    if res.status == DecimalParseStatus.MISSING and default is not None:
         return Decimal(default)
+    raise ValueError(res.error or f"Invalid numeric input: {raw!r}")
+
+
+def sanitize_csv_text_cell(val: Optional[str]) -> Tuple[str, bool]:
+    """
+    Sanitizes CSV text cells against spreadsheet formula injection on re-export
+    without mutating legitimate numeric signs.
+    Returns (sanitized_text, was_formula_disarmed).
+    """
+    if val is None:
+        return "", False
+    s = str(val).strip()
+    if not s:
+        return "", False
+    if s.startswith(_FORMULA_TRIGGER_PREFIXES):
+        return s.lstrip("=@\t\r").strip(), True
+    if s.startswith(("+", "-")) and parse_indian_decimal_strict(s).status != DecimalParseStatus.VALID:
+        return s.lstrip("+-").strip(), True
+    return s, False
 
 
 def parse_cas_date(raw: Optional[str]) -> Optional[date]:

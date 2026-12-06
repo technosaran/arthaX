@@ -17,8 +17,14 @@ interface InvestmentStatementUploadModalProps {
 }
 
 interface UploadResultSummary {
+  statementId?: string | null;
   sourceType: string;
   status: string;
+  importStatus?: string;
+  reconciliationStatus?: string;
+  quarantined?: boolean;
+  conflict?: boolean;
+  conflicts?: Array<Record<string, unknown>>;
   holdingsAdded: number;
   holdingsUpdated: number;
   transactionsImported: number;
@@ -90,14 +96,41 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
           setErrorMsg(json.code === "PASSWORD_INCORRECT" ? "Incorrect password. Please check and retry." : null);
           return;
         }
+        if (res.status === 409 && json.conflict) {
+          setSummary({
+            statementId: json.statementId || null,
+            sourceType: json.sourceType || "CAS",
+            status: String(json.status || "REVIEW_REQUIRED"),
+            importStatus: String(json.importStatus || "QUARANTINED"),
+            reconciliationStatus: String(json.reconciliationStatus || "CONFLICT"),
+            quarantined: true,
+            conflict: true,
+            conflicts: Array.isArray(json.conflicts) ? json.conflicts : [],
+            holdingsAdded: 0,
+            holdingsUpdated: 0,
+            transactionsImported: 0,
+            duplicatesSkipped: 0,
+            rejectedCount: Number(json.rejectedCount || 0),
+            warnings: Array.isArray(json.warnings) ? json.warnings.map(String) : [],
+            alreadyIngested: false,
+            panMasked: json.panMasked || null,
+          });
+        }
         setErrorMsg(json.error || "Failed to parse statement.");
         return;
       }
 
       const payload = json.data || json;
+      const isQuarantined = Boolean(payload.quarantined || payload.importStatus === "QUARANTINED");
       setSummary({
+        statementId: payload.statementId || null,
         sourceType: payload.sourceType || "CAS",
         status: String(payload.status || "SUCCESS"),
+        importStatus: String(payload.importStatus || (isQuarantined ? "QUARANTINED" : "IMPORTED")),
+        reconciliationStatus: String(payload.reconciliationStatus || "RECONCILED"),
+        quarantined: isQuarantined,
+        conflict: Boolean(payload.conflict),
+        conflicts: Array.isArray(payload.conflicts) ? payload.conflicts : [],
         holdingsAdded: Number(payload.holdingsAdded || 0),
         holdingsUpdated: Number(payload.holdingsUpdated || 0),
         transactionsImported: Number(payload.transactionsImported || 0),
@@ -108,13 +141,21 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
         panMasked: payload.panMasked || null,
       });
 
-      await invalidateAllFinancialCache(user?.id);
-      await onImported();
-      showToast(
-        "Statement Imported",
-        `Imported ${payload.transactionsImported || 0} transaction(s) and updated ${(payload.holdingsAdded || 0) + (payload.holdingsUpdated || 0)} holding(s).`,
-        "success"
-      );
+      if (isQuarantined) {
+        showToast(
+          "Statement Quarantined for Review",
+          "Holdings were NOT imported yet. Review details and click 'Approve & Import' to confirm.",
+          "warning"
+        );
+      } else {
+        await invalidateAllFinancialCache(user?.id);
+        await onImported();
+        showToast(
+          "Statement Imported",
+          `Imported ${payload.transactionsImported || 0} transaction(s) and updated ${(payload.holdingsAdded || 0) + (payload.holdingsUpdated || 0)} holding(s).`,
+          "success"
+        );
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Upload failed.");
     } finally {
@@ -205,22 +246,76 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
           >
             <div
               className={`flex items-center gap-2 font-semibold ${
-                summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED"
+                summary.quarantined || summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED"
                   ? "text-amber-300"
                   : "text-emerald-300"
               }`}
             >
-              {summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED" ? (
+              {summary.quarantined || summary.status === "PARTIAL_SUCCESS" || summary.status === "REVIEW_REQUIRED" ? (
                 <AlertTriangle size={15} />
               ) : (
                 <CheckCircle2 size={15} />
               )}
               <span>
-                {summary.alreadyIngested
-                  ? "Statement already imported (no duplicates added)"
-                  : `Imported (${summary.sourceType} — ${summary.status})`}
+                {summary.quarantined
+                  ? summary.conflict
+                    ? `Quarantined — Holdings Reconciliation Conflict (${summary.sourceType})`
+                    : `Quarantined Pending Review (${summary.sourceType} — ${summary.status})`
+                  : summary.alreadyIngested
+                    ? "Statement already imported (no duplicates added)"
+                    : `Imported (${summary.sourceType} — ${summary.status})`}
               </span>
             </div>
+            {summary.quarantined && summary.statementId && !summary.conflict && (
+              <div className="pt-1.5">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={async () => {
+                    if (!summary.statementId) return;
+                    setUploading(true);
+                    setErrorMsg(null);
+                    try {
+                      const approveRes = await fetch(
+                        `/api/v1/investments/statements/${summary.statementId}/approve`,
+                        {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ approvalNote: "Approved manually in upload modal" }),
+                        }
+                      );
+                      const approveJson = await approveRes.json();
+                      if (!approveRes.ok) {
+                        setErrorMsg(approveJson?.error?.message || approveJson?.error || "Approval failed.");
+                        return;
+                      }
+                      const ap = approveJson.data || approveJson;
+                      setSummary({
+                        ...summary,
+                        quarantined: false,
+                        importStatus: ap.importStatus || "APPROVED_IMPORTED",
+                        reconciliationStatus: ap.reconciliationStatus || "RECONCILED",
+                        holdingsAdded: Number(ap.holdingsAdded || 0),
+                        holdingsUpdated: Number(ap.holdingsUpdated || 0),
+                        transactionsImported: Number(ap.transactionsImported || 0),
+                        duplicatesSkipped: Number(ap.duplicatesSkipped || 0),
+                      });
+                      await invalidateAllFinancialCache(user?.id);
+                      await onImported();
+                      showToast("Quarantined Statement Approved", "Statement data imported atomically.", "success");
+                    } catch (approveErr) {
+                      setErrorMsg(approveErr instanceof Error ? approveErr.message : "Approval failed.");
+                    } finally {
+                      setUploading(false);
+                    }
+                  }}
+                >
+                  Approve & Import Quarantined Statement
+                </Button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-1 text-[11px] text-[var(--app-fg)]">
               <span>Holdings added: <strong>{summary.holdingsAdded}</strong></span>
               <span>Holdings updated: <strong>{summary.holdingsUpdated}</strong></span>

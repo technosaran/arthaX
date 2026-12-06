@@ -41,6 +41,47 @@ class PanVerificationStatus(str, Enum):
     UNVERIFIED = "UNVERIFIED"
 
 
+class ParsingStatus(str, Enum):
+    SUCCESS = "SUCCESS"
+    PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
+    FAILED = "FAILED"
+
+
+class CompletenessStatus(str, Enum):
+    COMPLETE = "COMPLETE"
+    PARTIAL = "PARTIAL"
+    INCOMPLETE = "INCOMPLETE"
+
+
+class ImportStatus(str, Enum):
+    IMPORTED = "IMPORTED"
+    QUARANTINED = "QUARANTINED"
+    APPROVED_IMPORTED = "APPROVED_IMPORTED"
+    BLOCKED = "BLOCKED"
+    SKIPPED_DUPLICATE = "SKIPPED_DUPLICATE"
+
+
+class ReconciliationStatus(str, Enum):
+    RECONCILED = "RECONCILED"
+    PARTIAL_SNAPSHOT = "PARTIAL_SNAPSHOT"
+    CONFLICT = "CONFLICT"
+    PENDING_REVIEW = "PENDING_REVIEW"
+
+
+class DecimalParseStatus(str, Enum):
+    VALID = "VALID"
+    MISSING = "MISSING"
+    INVALID = "INVALID"
+    UNSUPPORTED_FORMAT = "UNSUPPORTED_FORMAT"
+
+
+class DecimalParseResult(BaseModel):
+    status: DecimalParseStatus
+    value: Optional[Decimal] = None
+    raw_value: Optional[str] = None
+    error: Optional[str] = None
+
+
 def compute_investment_tx_dedup_hash(
     *,
     asset_class: str,
@@ -120,6 +161,10 @@ class ParsedInvestmentTransaction(BaseModel):
 class InvestmentStatementParseResult(BaseModel):
     parsing_success: bool
     status: IngestionStatus = IngestionStatus.FAILED
+    parsing_status: ParsingStatus = ParsingStatus.FAILED
+    completeness_status: CompletenessStatus = CompletenessStatus.INCOMPLETE
+    import_status: ImportStatus = ImportStatus.BLOCKED
+    reconciliation_status: ReconciliationStatus = ReconciliationStatus.PENDING_REVIEW
     source_type: StatementSource = StatementSource.UNKNOWN
     file_name: str
     file_hash: str
@@ -132,6 +177,8 @@ class InvestmentStatementParseResult(BaseModel):
     transactions: List[ParsedInvestmentTransaction] = Field(default_factory=list)
     errors: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
+    status_reasons: List[str] = Field(default_factory=list)
+    conflicts: List[Dict[str, Any]] = Field(default_factory=list)
     rejected_count: int = 0
     rejected_rows: List[Dict[str, Any]] = Field(default_factory=list)
     is_partial_snapshot: bool = False

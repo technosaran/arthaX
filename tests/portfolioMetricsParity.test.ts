@@ -1,8 +1,55 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect } from "vitest";
 import { executePortfolioMetricsTS } from "@/lib/engine/embeddedEngine";
 import { validateIndianIsin } from "@/utils/investmentIngestor";
 
+interface GoldenCase {
+  inputs: {
+    currency?: string;
+    valuation_date?: string;
+    holdings?: Array<Record<string, unknown>>;
+    transactions?: Array<Record<string, unknown>>;
+  };
+  expected: Record<string, unknown>;
+}
+
 describe("Financial Engine & ISIN Verification Parity", () => {
+  it("matches every shared Python/TS golden financial fixture identically", () => {
+    const fixturePath = path.resolve(process.cwd(), "tests/fixtures/golden_financial_fixtures.json");
+    const fixtures = JSON.parse(fs.readFileSync(fixturePath, "utf8")) as Record<string, GoldenCase>;
+
+    for (const [name, caseData] of Object.entries(fixtures)) {
+      const res = executePortfolioMetricsTS(caseData.inputs) as Record<string, unknown>;
+      const exp = caseData.expected;
+
+      for (const key of [
+        "total_invested",
+        "current_valuation",
+        "unrealized_pnl",
+        "realized_pnl",
+        "dividends_interest",
+        "total_charges",
+        "total_withdrawals",
+        "portfolio_holding_years",
+        "cagr_applicable",
+        "cagr_percent",
+        "cagr_inapplicable_reason",
+        "xirr_status",
+        "xirr_percent",
+      ]) {
+        if (key in exp) {
+          expect(res[key], `${name}.${key}`).toEqual(exp[key]);
+        }
+      }
+
+      if (typeof exp.xirr_percent_approx === "number") {
+        expect(res.xirr_percent, `${name}.xirr_percent`).not.toBeNull();
+        expect(Math.abs(Number(res.xirr_percent) - exp.xirr_percent_approx)).toBeLessThanOrEqual(0.15);
+      }
+    }
+  });
+
   it("computes high-rate XIRR, aggregates same-day flows, and suppresses CAGR for irregular SIPs", () => {
     const res = executePortfolioMetricsTS({
       holdings: [

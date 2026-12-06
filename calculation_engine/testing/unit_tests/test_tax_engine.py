@@ -612,3 +612,34 @@ def test_fifo_handles_bonus_split_and_dividend_corporate_actions():
     assert data["verifiedTaxReady"] is True
     assert data["realized"]["equityLtcgGain"] == 17500.0
 
+
+def test_section_50aa_debt_mf_and_surcharge_marginal_relief():
+    engine = TaxEngine()
+    # Post-April 1, 2023 debt MF (>35% fixed income / specified MF under Sec 50AA) -> always taxed at slab rate regardless of holding days
+    res_debt = engine.execute({
+        "assessment_year": "2026-2027",
+        "realized_trades": [
+            {
+                "symbol": "HDFC CORPORATE BOND FUND",
+                "asset_class": "debt_mf",
+                "isin": "INF179K01XQ0",
+                "classification_source": "RTA_VERIFIED",
+                "source_reference": "119062",
+                "classification_date": "2026-01-15",
+                "buy_date": "2023-05-01",
+                "sell_date": "2026-01-15",
+                "buy_amount": 100000,
+                "sell_amount": 130000,
+            }
+        ],
+    })
+    assert res_debt["data"]["realized"]["debtGain"] == 30000.0
+    assert res_debt["data"]["realized"]["nonEquityLtcgGain"] == 0.0
+
+    # Finance Act 2024 equity split rate transition (pre vs post 2024-07-23) & surcharge marginal relief above ₹50L
+    res_high = engine.compare_regimes(gross_income=Decimal("5175000.00"), assessment_year="2026-2027")
+    new_r = res_high["newRegime"]
+    assert new_r["taxableIncome"] == 5100000.00
+    assert new_r["surchargeMarginalRelief"] > 0.0
+
+

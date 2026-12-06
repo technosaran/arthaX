@@ -4,16 +4,61 @@ import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadat
 import { POPULAR_BONDS } from "@/utils/bondDirectory";
 import { logger } from "@/utils/logger";
 
+const AMFI_GENERIC_TOKENS = new Set([
+  "direct",
+  "regular",
+  "plan",
+  "growth",
+  "idcw",
+  "dividend",
+  "bonus",
+  "option",
+  "reinvestment",
+  "payout",
+  "fund",
+  "scheme",
+  "mutual",
+  "erstwhile",
+  "the",
+  "and",
+  "of",
+  "mf",
+]);
+
+function normalizeSchemeTokens(name: string): Set<string> {
+  return new Set(
+    (name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !AMFI_GENERIC_TOKENS.has(t))
+  );
+}
+
+function computeTokenOverlap(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let intersection = 0;
+  for (const tok of a) {
+    if (b.has(tok)) intersection += 1;
+  }
+  const union = a.size + b.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+interface AmfiResolutionResult {
+  schemeCode: string;
+  schemeCategory?: string;
+  fundHouse?: string;
+  isinMatched: boolean;
+  ambiguous?: boolean;
+  ambiguityReason?: string;
+  matchMethod: "ISIN_EXACT" | "FUZZY_NAME_ONLY";
+}
+
 const amfiLookupCache = new Map<
   string,
   {
-    value: {
-      schemeCode: string;
-      schemeCategory?: string;
-      fundHouse?: string;
-      isinMatched: boolean;
-      matchMethod: "ISIN_EXACT" | "FUZZY_NAME_ONLY";
-    } | null;
+    value: AmfiResolutionResult | null;
     expiry: number;
   }
 >();
@@ -24,16 +69,7 @@ export function clearAmfiLookupCache(): void {
   amfiLookupCache.clear();
 }
 
-function setAmfiCache(
-  key: string,
-  value: {
-    schemeCode: string;
-    schemeCategory?: string;
-    fundHouse?: string;
-    isinMatched: boolean;
-    matchMethod: "ISIN_EXACT" | "FUZZY_NAME_ONLY";
-  } | null
-): void {
+function setAmfiCache(key: string, value: AmfiResolutionResult | null): void {
   if (amfiLookupCache.size >= AMFI_CACHE_MAX_SIZE) {
     const oldest = amfiLookupCache.keys().next().value;
     if (oldest) amfiLookupCache.delete(oldest);
@@ -41,7 +77,28 @@ function setAmfiCache(
   amfiLookupCache.set(key, { value, expiry: Date.now() + AMFI_CACHE_TTL_MS });
 }
 
-const OFFICIAL_CAS_SOURCES = new Set(["CAMS_CAS", "KFINTECH_CAS", "NSDL_CAS", "CDSL_CAS"]);
+export const OFFICIAL_CAS_SOURCES = new Set(["CAMS_CAS", "KFINTECH_CAS", "NSDL_CAS", "CDSL_CAS"]);
+
+export function evaluatePanMatch(
+  savedPan?: string | null,
+  casPanMasked?: string | null
+): "MATCHED" | "MISMATCH" | "UNVERIFIED" {
+  if (!savedPan || !casPanMasked) return "UNVERIFIED";
+  const s = savedPan.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  const m = casPanMasked.replace(/[^A-Za-z0-9*X]/g, "").toUpperCase();
+  if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(s) || m.length !== 10) {
+    return "UNVERIFIED";
+  }
+  let visibleChars = 0;
+  for (let i = 0; i < 10; i++) {
+    const chM = m[i];
+    if (chM === "*" || chM === "X") continue;
+    visibleChars += 1;
+    if (s[i] !== chM) return "MISMATCH";
+  }
+  if (visibleChars < 4) return "UNVERIFIED";
+  return "MATCHED";
+}
 
 export function validateIndianIsin(isin?: string | null): { formatValid: boolean; checkDigitValid: boolean; normalized: string | null } {
   if (!isin) return { formatValid: false, checkDigitValid: false, normalized: null };
@@ -72,13 +129,7 @@ export function validateIndianIsin(isin?: string | null): { formatValid: boolean
 async function resolveFreeAmfiScheme(
   schemeName: string,
   isin?: string | null
-): Promise<{
-  schemeCode: string;
-  schemeCategory?: string;
-  fundHouse?: string;
-  isinMatched: boolean;
-  matchMethod: "ISIN_EXACT" | "FUZZY_NAME_ONLY";
-} | null> {
+): Promise<AmfiResolutionResult | null> {
   const isinCheck = validateIndianIsin(isin);
   const normIsin = isinCheck.formatValid ? isinCheck.normalized : null;
 
@@ -89,7 +140,7 @@ async function resolveFreeAmfiScheme(
     .trim();
   if (!cleanQuery || cleanQuery.length < 4) return null;
 
-  const cacheKey = `${normIsin || "NO_ISIN"}:${cleanQuery.toLowerCase()}`;
+  const cacheKey = `${normIsin || "NO_ISIN"}:${schemeName.trim().toLowerCase()}`;
   const cachedEntry = amfiLookupCache.get(cacheKey);
   if (cachedEntry && cachedEntry.expiry > Date.now()) {
     return cachedEntry.value;
@@ -115,32 +166,70 @@ async function resolveFreeAmfiScheme(
       return null;
     }
 
-    const wantDirect = /direct/i.test(schemeName);
-    const wantRegular = /regular/i.test(schemeName);
-    const wantGrowth = !/(idcw|dividend|bonus)/i.test(schemeName);
+    const inputTokens = normalizeSchemeTokens(schemeName);
+    const wantDirect = /\bdirect\b/i.test(schemeName);
+    const wantRegular = /\bregular\b/i.test(schemeName);
+    const wantGrowth = /\bgrowth\b/i.test(schemeName) || !/(idcw|dividend|bonus)/i.test(schemeName);
 
-    const prioritizedCandidates = [...candidates]
-      .sort((a, b) => {
-        const score = (item: { schemeName: string }) => {
-          const s = (item.schemeName || "").toLowerCase();
-          let pts = 0;
-          if (wantDirect && s.includes("direct")) pts += 4;
-          if (wantRegular && (s.includes("regular") || !s.includes("direct"))) pts += 4;
-          if (wantGrowth && s.includes("growth")) pts += 2;
-          if (!wantGrowth && !s.includes("growth")) pts += 2;
-          return pts;
+    const scoredCandidates = candidates
+      .map((item) => {
+        const rawCandName = item.schemeName || "";
+        const s = rawCandName.toLowerCase();
+        const candTokens = normalizeSchemeTokens(rawCandName);
+        const tokenOverlap = computeTokenOverlap(inputTokens, candTokens);
+        const isDirectCand = /\bdirect\b/i.test(s);
+        const isIdcwCand = /(idcw|dividend|bonus)/i.test(s);
+        const isGrowthCand = /\bgrowth\b/i.test(s) && !isIdcwCand;
+
+        let planOptionScore = 0;
+        if (wantDirect && isDirectCand) planOptionScore += 4;
+        else if (wantDirect && !isDirectCand) planOptionScore -= 6;
+        if (wantRegular && (!isDirectCand || /\bregular\b/i.test(s))) planOptionScore += 4;
+        else if (wantRegular && isDirectCand) planOptionScore -= 6;
+
+        if (wantGrowth && isGrowthCand) planOptionScore += 2;
+        else if (wantGrowth && isIdcwCand) planOptionScore -= 4;
+        if (!wantGrowth && isIdcwCand) planOptionScore += 2;
+
+        return {
+          item,
+          tokenOverlap,
+          totalScore: tokenOverlap * 10 + planOptionScore,
         };
-        return score(b) - score(a);
       })
-      .slice(0, normIsin ? 5 : 1);
+      .sort((a, b) => b.totalScore - a.totalScore);
 
-    let fallbackMatch: {
-      schemeCode: string;
-      schemeCategory?: string;
-      fundHouse?: string;
-      isinMatched: boolean;
-      matchMethod: "ISIN_EXACT" | "FUZZY_NAME_ONLY";
-    } | null = null;
+    // Without a valid ISIN, guard against ambiguous multi-candidate fuzzy matches or low token overlap.
+    if (!normIsin) {
+      const top = scoredCandidates[0];
+      const second = scoredCandidates[1];
+      if (!top || top.tokenOverlap < 0.6) {
+        const ambiguousResult: AmfiResolutionResult = {
+          schemeCode: "",
+          isinMatched: false,
+          ambiguous: true,
+          ambiguityReason: "NO_ISIN_LOW_NAME_OVERLAP",
+          matchMethod: "FUZZY_NAME_ONLY",
+        };
+        setAmfiCache(cacheKey, ambiguousResult);
+        return ambiguousResult;
+      }
+      if (second && Math.abs(top.totalScore - second.totalScore) < 0.5 && String(top.item.schemeCode) !== String(second.item.schemeCode)) {
+        const ambiguousResult: AmfiResolutionResult = {
+          schemeCode: "",
+          isinMatched: false,
+          ambiguous: true,
+          ambiguityReason: "NO_ISIN_AMBIGUOUS_MULTI_CANDIDATE",
+          matchMethod: "FUZZY_NAME_ONLY",
+        };
+        setAmfiCache(cacheKey, ambiguousResult);
+        return ambiguousResult;
+      }
+    }
+
+    const prioritizedCandidates = scoredCandidates.slice(0, normIsin ? 5 : 1).map((c) => c.item);
+
+    let fallbackMatch: AmfiResolutionResult | null = null;
 
     for (const candidate of prioritizedCandidates) {
       const schemeCode = String(candidate.schemeCode);
@@ -180,21 +269,33 @@ async function resolveFreeAmfiScheme(
         isinCheck.checkDigitValid &&
         (candidateIsinGrowth === normIsin || candidateIsinDiv === normIsin);
 
-      const candidateResolved = {
+      const candidateResolved: AmfiResolutionResult = {
         schemeCode,
         schemeCategory,
         fundHouse,
         isinMatched: isinExact,
-        matchMethod: isinExact ? ("ISIN_EXACT" as const) : ("FUZZY_NAME_ONLY" as const),
+        matchMethod: isinExact ? "ISIN_EXACT" : "FUZZY_NAME_ONLY",
       };
 
       if (isinExact) {
         setAmfiCache(cacheKey, candidateResolved);
         return candidateResolved;
       }
-      if (!fallbackMatch) {
+      if (!fallbackMatch && !normIsin) {
         fallbackMatch = candidateResolved;
       }
+    }
+
+    if (normIsin && !fallbackMatch) {
+      const unresolvedIsinResult: AmfiResolutionResult = {
+        schemeCode: "",
+        isinMatched: false,
+        ambiguous: true,
+        ambiguityReason: "AMFI_ISIN_UNVERIFIED_FUZZY_MATCH_ONLY",
+        matchMethod: "FUZZY_NAME_ONLY",
+      };
+      setAmfiCache(cacheKey, unresolvedIsinResult);
+      return unresolvedIsinResult;
     }
 
     if (fallbackMatch) {
@@ -210,6 +311,11 @@ async function resolveFreeAmfiScheme(
 export interface ParsedInvestmentStatementPayload {
   source_type: string;
   status?: string;
+  parsing_status?: string;
+  completeness_status?: string;
+  import_status?: string;
+  reconciliation_status?: string;
+  status_reasons?: string[];
   file_name: string;
   file_hash: string;
   statement_date?: string | null;
@@ -217,10 +323,13 @@ export interface ParsedInvestmentStatementPayload {
   period_end?: string | null;
   pan_masked?: string | null;
   pan_verification_status?: string;
+  identity_verification_status?: string;
+  require_approval_for_unverified?: boolean;
   is_partial_snapshot?: boolean;
   rejected_count?: number;
   rejected_rows?: Array<Record<string, unknown>>;
   warnings?: string[];
+  errors?: string[];
   holdings?: Array<Record<string, unknown>>;
   transactions?: Array<Record<string, unknown>>;
   raw_metadata?: Record<string, unknown>;
@@ -229,6 +338,16 @@ export interface ParsedInvestmentStatementPayload {
 export interface IngestedInvestmentResult {
   success: boolean;
   status: string;
+  parsingStatus?: string;
+  completenessStatus?: string;
+  identityVerificationStatus?: string;
+  importStatus?: string;
+  reconciliationStatus?: string;
+  quarantined?: boolean;
+  blocked?: boolean;
+  conflict?: boolean;
+  conflicts?: Array<Record<string, unknown>>;
+  statusReasons?: string[];
   alreadyIngested: boolean;
   statementId: string | null;
   sourceType: string;
@@ -237,6 +356,7 @@ export interface IngestedInvestmentResult {
   transactionsImported: number;
   duplicatesSkipped: number;
   rejectedCount: number;
+  rejectedRows?: Array<Record<string, unknown>>;
   warnings: string[];
   error?: string;
 }
@@ -267,7 +387,11 @@ export async function enrichAndIngestInvestmentStatement(
       copy.asset_class_inferred = inferred.assetClass;
 
       const amfi = await resolveFreeAmfiScheme(name, isin);
-      if (amfi) {
+      if (amfi && amfi.ambiguous) {
+        copy.rta_verified = false;
+        copy.classification_source = "USER_DECLARED";
+        copy.verification_reason = amfi.ambiguityReason || "AMBIGUOUS_SCHEME_NAME_MANUAL_REVIEW";
+      } else if (amfi && amfi.schemeCode) {
         copy.scheme_code = amfi.schemeCode;
         if (isin) resolvedSchemeByIsin.set(isin, amfi.schemeCode);
         if (amfi.fundHouse) copy.fund_house = amfi.fundHouse;
@@ -278,11 +402,13 @@ export async function enrichAndIngestInvestmentStatement(
         // Only grant RTA_VERIFIED provenance when an official CAS matches an exact AMFI ISIN record.
         // Never stamp verified provenance solely from a fuzzy scheme-name search.
         if (isOfficialCas && amfi.isinMatched) {
+          const verifiedAt = new Date().toISOString();
           copy.rta_verified = true;
           copy.classification_source = "RTA_VERIFIED";
           copy.source_reference = amfi.schemeCode;
           copy.classification_date = classificationDate;
           copy.classification_version = "CAS_AMFI_V1";
+          copy.verified_at = verifiedAt;
           copy.provenance_record = {
             source_type: sourceType,
             file_hash: parsed.file_hash,
@@ -290,6 +416,7 @@ export async function enrichAndIngestInvestmentStatement(
             amfi_scheme_code: amfi.schemeCode,
             amfi_scheme_category: amfi.schemeCategory || null,
             match_method: amfi.matchMethod,
+            verified_at: verifiedAt,
           };
         } else {
           copy.rta_verified = false;
@@ -343,6 +470,15 @@ export async function enrichAndIngestInvestmentStatement(
     return copy;
   });
 
+  const identityVerificationStatus =
+    parsed.identity_verification_status || parsed.pan_verification_status || "UNVERIFIED";
+  const parsingStatus = parsed.parsing_status || parsed.status || "SUCCESS";
+  const completenessStatus =
+    parsed.completeness_status ||
+    (parsed.is_partial_snapshot ? "PARTIAL" : Number(parsed.rejected_count || 0) > 0 ? "INCOMPLETE" : "COMPLETE");
+  const statusReasons = Array.isArray(parsed.status_reasons) ? parsed.status_reasons : [];
+  const rejectedRows = Array.isArray(parsed.rejected_rows) ? parsed.rejected_rows : [];
+
   const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc("fn_ingest_investment_statement_atomic", {
     p_user_id: userId,
     p_source_type: sourceType,
@@ -356,8 +492,15 @@ export async function enrichAndIngestInvestmentStatement(
     p_raw_metadata: {
       ...(parsed.raw_metadata || {}),
       pan_masked: parsed.pan_masked || null,
-      pan_verification_status: parsed.pan_verification_status || "UNVERIFIED",
+      pan_verification_status: identityVerificationStatus,
+      identity_verification_status: identityVerificationStatus,
       parse_status: parsed.status || "SUCCESS",
+      parsing_status: parsingStatus,
+      completeness_status: completenessStatus,
+      require_approval_for_unverified: Boolean(parsed.require_approval_for_unverified),
+      status_reasons: statusReasons,
+      rejected_rows: rejectedRows,
+      errors: Array.isArray(parsed.errors) ? parsed.errors : [],
       is_partial_snapshot: Boolean(parsed.is_partial_snapshot),
       rejected_count: Number(parsed.rejected_count || 0),
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
@@ -369,6 +512,11 @@ export async function enrichAndIngestInvestmentStatement(
     return {
       success: false,
       status: "FAILED",
+      parsingStatus,
+      completenessStatus,
+      identityVerificationStatus,
+      importStatus: "FAILED",
+      reconciliationStatus: "NONE",
       alreadyIngested: false,
       statementId: null,
       sourceType,
@@ -377,17 +525,43 @@ export async function enrichAndIngestInvestmentStatement(
       transactionsImported: 0,
       duplicatesSkipped: 0,
       rejectedCount: Number(parsed.rejected_count || 0),
+      rejectedRows,
       warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+      statusReasons,
       error: rpcErr.message,
     };
   }
 
-  await invalidateUserCaches(userId, ["STOCKS", "MUTUAL_FUNDS", "BONDS", "PORTFOLIO", "ANALYTICS"]);
-
   const out = (rpcData || {}) as Record<string, unknown>;
+  const quarantined = Boolean(out.quarantined);
+  const blocked = Boolean(out.blocked);
+  const conflict = Boolean(out.conflict);
+  const conflicts = Array.isArray(out.conflicts) ? (out.conflicts as Array<Record<string, unknown>>) : [];
+  const importStatus = String(
+    out.import_status || (blocked ? "FAILED" : quarantined ? "QUARANTINED" : "IMPORTED")
+  );
+  const reconciliationStatus = String(
+    out.reconciliation_status || (conflict ? "CONFLICT" : quarantined ? "PENDING" : "RECONCILED")
+  );
+
+  if (!blocked && !quarantined && (Number(out.holdings_added || 0) > 0 || Number(out.holdings_updated || 0) > 0 || Number(out.transactions_imported || 0) > 0)) {
+    await invalidateUserCaches(userId, ["STOCKS", "MUTUAL_FUNDS", "BONDS", "PORTFOLIO", "ANALYTICS"]);
+  }
+
+  const effectiveSuccess = blocked ? false : Boolean(out.success ?? true);
   return {
-    success: Boolean(out.success ?? true),
-    status: String(parsed.status || "SUCCESS"),
+    success: effectiveSuccess,
+    status: String(out.parse_status || parsed.status || "SUCCESS"),
+    parsingStatus,
+    completenessStatus,
+    identityVerificationStatus,
+    importStatus,
+    reconciliationStatus,
+    quarantined,
+    blocked,
+    conflict,
+    conflicts,
+    statusReasons,
     alreadyIngested: Boolean(out.already_ingested),
     statementId: (out.statement_id as string | null) ?? null,
     sourceType,
@@ -396,6 +570,8 @@ export async function enrichAndIngestInvestmentStatement(
     transactionsImported: Number(out.transactions_imported || 0),
     duplicatesSkipped: Number(out.duplicates_skipped || 0),
     rejectedCount: Number(parsed.rejected_count || 0),
+    rejectedRows,
     warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+    error: typeof out.error === "string" ? out.error : undefined,
   };
 }

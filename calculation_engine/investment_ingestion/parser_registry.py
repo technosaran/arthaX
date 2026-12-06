@@ -14,7 +14,15 @@ from ..bank_ingestion.pdf_decryptor import (
     UnsupportedEncryptionError,
 )
 from .base_adapter import BaseInvestmentAdapter
-from .models import IngestionStatus, InvestmentStatementParseResult, StatementSource
+from .models import (
+    CompletenessStatus,
+    ImportStatus,
+    IngestionStatus,
+    InvestmentStatementParseResult,
+    ParsingStatus,
+    ReconciliationStatus,
+    StatementSource,
+)
 
 
 def get_cas_password_format_hint(filename: Optional[str] = None, source_hint: Optional[str] = None) -> str:
@@ -62,6 +70,11 @@ class InvestmentParserRegistry:
                 hint = get_cas_password_format_hint(filename, source_hint)
                 return InvestmentStatementParseResult(
                     parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
@@ -73,6 +86,11 @@ class InvestmentParserRegistry:
                 hint = get_cas_password_format_hint(filename, source_hint)
                 return InvestmentStatementParseResult(
                     parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
@@ -83,6 +101,11 @@ class InvestmentParserRegistry:
             except (CorruptedPdfError, UnsupportedEncryptionError) as e:
                 return InvestmentStatementParseResult(
                     parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
@@ -99,6 +122,11 @@ class InvestmentParserRegistry:
             if not text.strip():
                 return InvestmentStatementParseResult(
                     parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
@@ -118,6 +146,11 @@ class InvestmentParserRegistry:
             except Exception as exc:
                 return InvestmentStatementParseResult(
                     parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
@@ -128,6 +161,11 @@ class InvestmentParserRegistry:
 
         return InvestmentStatementParseResult(
             parsing_success=False,
+            status=IngestionStatus.FAILED,
+            parsing_status=ParsingStatus.FAILED,
+            completeness_status=CompletenessStatus.INCOMPLETE,
+            import_status=ImportStatus.BLOCKED,
+            reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
             source_type=StatementSource.UNKNOWN,
             file_name=filename,
             file_hash=file_hash,
