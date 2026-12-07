@@ -102,12 +102,25 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
   const maxTotal = Math.max(maxPerRule, Math.min(5000, options?.maxTotalExecutions ?? 2000));
   const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
   const timestamp = new Date().toISOString();
+  const startTime = Date.now();
+  const RECURRING_TIME_BUDGET_MS = 48_000;
 
-  const { data: dueRules, error: queryError } = await supabaseAdmin
+  let rulesQuery = supabaseAdmin
     .from("recurring_rules")
     .select("*")
     .eq("is_active", true)
-    .lte("next_run_date", todayStr);
+    .lte("next_run_date", todayStr) as unknown as {
+    order?: (col: string, opts?: { ascending?: boolean }) => typeof rulesQuery;
+    limit?: (n: number) => typeof rulesQuery;
+    then: Promise<{ data: Array<Record<string, any>> | null; error: { message: string } | null }>["then"];
+  };
+  if (typeof rulesQuery?.order === "function") {
+    rulesQuery = rulesQuery.order("next_run_date", { ascending: true });
+  }
+  if (typeof rulesQuery?.limit === "function") {
+    rulesQuery = rulesQuery.limit(250);
+  }
+  const { data: dueRules, error: queryError } = await rulesQuery;
 
   if (queryError) {
     logger.error("Failed to fetch recurring rules", "RecurringJobs", queryError);
@@ -140,12 +153,18 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
   };
 
   for (const rule of dueRules) {
+    if (Date.now() - startTime > RECURRING_TIME_BUDGET_MS || processedCount >= maxTotal) {
+      if (rule.id && !catchupPendingRules.includes(rule.id)) {
+        catchupPendingRules.push(rule.id);
+      }
+      continue;
+    }
     let currentScheduled: string = rule.next_run_date || todayStr;
     let ruleExecCount = 0;
 
-    while (ruleExecCount < maxPerRule && processedCount < maxTotal) {
+    while (ruleExecCount < maxPerRule && processedCount < maxTotal && Date.now() - startTime <= RECURRING_TIME_BUDGET_MS) {
       const idempotencyKey = `recurring_rule_exec:${rule.id}:${currentScheduled}`;
-      const lockClaimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7);
+      const lockClaimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7, { failClosed: true });
       if (!lockClaimed) {
         skippedIdempotent += 1;
         break;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { redis, isRedisConfigured } from "@/utils/redis";
+import { getCachedData, setCachedData } from "@/utils/redis";
+import { coalesceInFlight } from "@/utils/coalesce";
 import { extractRequestId } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
@@ -42,88 +43,81 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
     return cached.data;
   }
 
-  // 2. Check Redis cache if configured
-  if (isRedisConfigured && redis) {
+  // 2. Check Redis cache if configured (bounded 1s timeout via getCachedData)
+  const redisData = await getCachedData<MutualFundNavQuote>(`arthax:mf_nav:${cleanCode}`);
+  if (redisData && typeof redisData === "object" && redisData.currentNav) {
+    setNavMemoryCache(cleanCode, redisData);
+    return redisData;
+  }
+
+  // 3. Coalesced Fetch from MFAPI
+  return coalesceInFlight(`mf_nav:${cleanCode}`, async () => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 4000);
+
     try {
-      const redisKey = `arthax:mf_nav:${cleanCode}`;
-      const redisData = await redis.get<MutualFundNavQuote>(redisKey);
-      if (redisData && typeof redisData === "object" && redisData.currentNav) {
-        setNavMemoryCache(cleanCode, redisData);
-        return redisData;
+      const res = await fetch(`https://api.mfapi.in/mf/${cleanCode}`, {
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeout);
+
+      if (!res.ok) {
+        console.warn(`[MF NAV] Provider returned HTTP ${res.status} for scheme ${cleanCode}`);
+        return null;
       }
-    } catch (e) {
-      console.warn("[MF NAV] Redis read warning:", e);
-    }
-  }
 
-  // 3. Fetch from MFAPI
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4000);
+      const json = await res.json();
+      const meta = json?.meta;
+      const dataList = json?.data;
 
-  try {
-    const res = await fetch(`https://api.mfapi.in/mf/${cleanCode}`, {
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
+      if (!dataList || !Array.isArray(dataList) || dataList.length === 0) {
+        console.warn(`[MF NAV] No NAV records found for scheme ${cleanCode}`);
+        return null;
+      }
 
-    clearTimeout(timeout);
+      const latest = dataList[0];
+      const prev = dataList[1] || latest;
 
-    if (!res.ok) {
-      console.warn(`[MF NAV] Provider returned HTTP ${res.status} for scheme ${cleanCode}`);
+      const currentNav = parseFloat(latest.nav) || 0;
+      const previousNav = parseFloat(prev.nav) || currentNav;
+
+      const change = +(currentNav - previousNav).toFixed(4);
+      const changePercent = previousNav > 0 ? +(((currentNav - previousNav) / previousNav) * 100).toFixed(2) : 0;
+
+      const schemeName = meta?.scheme_name || `Scheme ${cleanCode}`;
+      const { category, assetClass } = inferCategoryAndAsset(schemeName, meta?.scheme_category);
+      const fundHouse = meta?.fund_house || inferFundHouse(schemeName);
+
+      const quote: MutualFundNavQuote = {
+        schemeCode: cleanCode,
+        schemeName,
+        fundHouse,
+        category,
+        assetClass,
+        currentNav,
+        previousNav,
+        change,
+        changePercent,
+        navDate: latest.date || new Date().toISOString().split("T")[0],
+        lastUpdated: new Date().toISOString(),
+        isin: meta?.isin_growth || null,
+      };
+
+      // Store in memory (bounded)
+      setNavMemoryCache(cleanCode, quote);
+
+      // Store in Redis (1 hour TTL)
+      void setCachedData(`arthax:mf_nav:${cleanCode}`, quote, 3600);
+
+      return quote;
+    } catch (err) {
+      clearTimeout(timeout);
+      console.error(`[MF NAV] Failed to fetch NAV for ${cleanCode}:`, err);
       return null;
     }
-
-    const json = await res.json();
-    const meta = json?.meta;
-    const dataList = json?.data;
-
-    if (!dataList || !Array.isArray(dataList) || dataList.length === 0) {
-      console.warn(`[MF NAV] No NAV records found for scheme ${cleanCode}`);
-      return null;
-    }
-
-    const latest = dataList[0];
-    const prev = dataList[1] || latest;
-
-    const currentNav = parseFloat(latest.nav) || 0;
-    const previousNav = parseFloat(prev.nav) || currentNav;
-
-    const change = +(currentNav - previousNav).toFixed(4);
-    const changePercent = previousNav > 0 ? +(((currentNav - previousNav) / previousNav) * 100).toFixed(2) : 0;
-
-    const schemeName = meta?.scheme_name || `Scheme ${cleanCode}`;
-    const { category, assetClass } = inferCategoryAndAsset(schemeName, meta?.scheme_category);
-    const fundHouse = meta?.fund_house || inferFundHouse(schemeName);
-
-    const quote: MutualFundNavQuote = {
-      schemeCode: cleanCode,
-      schemeName,
-      fundHouse,
-      category,
-      assetClass,
-      currentNav,
-      previousNav,
-      change,
-      changePercent,
-      navDate: latest.date || new Date().toISOString().split("T")[0],
-      lastUpdated: new Date().toISOString(),
-      isin: meta?.isin_growth || null,
-    };
-
-    // Store in memory (bounded)
-    setNavMemoryCache(cleanCode, quote);
-
-    // Store in Redis (1 hour TTL)
-    if (isRedisConfigured && redis) {
-      redis.set(`arthax:mf_nav:${cleanCode}`, quote, { ex: 3600 }).catch(() => {});
-    }
-
-    return quote;
-  } catch (err) {
-    clearTimeout(timeout);
-    console.error(`[MF NAV] Failed to fetch NAV for ${cleanCode}:`, err);
-    return null;
-  }
+  });
 }
 
 export async function GET(req: NextRequest) {
@@ -167,11 +161,14 @@ export async function GET(req: NextRequest) {
 
   // Batch scheme quotes
   if (codesParam) {
-    const codes = codesParam
-      .split(",")
-      .map((c) => c.trim())
-      .filter((c) => /^\d+$/.test(c))
-      .slice(0, 30); // Max 30 funds per batch
+    const codes = Array.from(
+      new Set(
+        codesParam
+          .split(",")
+          .map((c) => c.trim())
+          .filter((c) => /^\d+$/.test(c))
+      )
+    ).slice(0, 30); // Max 30 unique funds per batch
 
     const results = await Promise.all(codes.map((c) => fetchSchemeNav(c)));
     const quotes: Record<string, MutualFundNavQuote> = {};

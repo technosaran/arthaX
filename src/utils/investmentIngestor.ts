@@ -229,62 +229,62 @@ async function resolveFreeAmfiScheme(
 
     const prioritizedCandidates = scoredCandidates.slice(0, normIsin ? 5 : 1).map((c) => c.item);
 
-    let fallbackMatch: AmfiResolutionResult | null = null;
+    const candidateOutcomes = await Promise.all(
+      prioritizedCandidates.map(async (candidate): Promise<AmfiResolutionResult> => {
+        const schemeCode = String(candidate.schemeCode);
+        let schemeCategory: string | undefined;
+        let fundHouse: string | undefined;
+        let candidateIsinGrowth: string | null = null;
+        let candidateIsinDiv: string | null = null;
 
-    for (const candidate of prioritizedCandidates) {
-      const schemeCode = String(candidate.schemeCode);
-      let schemeCategory: string | undefined;
-      let fundHouse: string | undefined;
-      let candidateIsinGrowth: string | null = null;
-      let candidateIsinDiv: string | null = null;
-
-      try {
-        const metaController = new AbortController();
-        const metaTimer = setTimeout(() => metaController.abort(), 2500);
-        const metaRes = await fetch(`https://api.mfapi.in/mf/${encodeURIComponent(schemeCode)}`, {
-          signal: metaController.signal,
-        }).finally(() => clearTimeout(metaTimer));
-        if (metaRes.ok) {
-          const metaJson = (await metaRes.json()) as {
-            meta?: {
-              scheme_category?: string;
-              fund_house?: string;
-              isin_growth?: string | null;
-              isin_div_reinvestment?: string | null;
+        try {
+          const metaController = new AbortController();
+          const metaTimer = setTimeout(() => metaController.abort(), 2500);
+          const metaRes = await fetch(`https://api.mfapi.in/mf/${encodeURIComponent(schemeCode)}`, {
+            signal: metaController.signal,
+          }).finally(() => clearTimeout(metaTimer));
+          if (metaRes.ok) {
+            const metaJson = (await metaRes.json()) as {
+              meta?: {
+                scheme_category?: string;
+                fund_house?: string;
+                isin_growth?: string | null;
+                isin_div_reinvestment?: string | null;
+              };
             };
-          };
-          schemeCategory = metaJson?.meta?.scheme_category;
-          fundHouse = metaJson?.meta?.fund_house;
-          candidateIsinGrowth = metaJson?.meta?.isin_growth ? String(metaJson.meta.isin_growth).trim().toUpperCase() : null;
-          candidateIsinDiv = metaJson?.meta?.isin_div_reinvestment
-            ? String(metaJson.meta.isin_div_reinvestment).trim().toUpperCase()
-            : null;
+            schemeCategory = metaJson?.meta?.scheme_category;
+            fundHouse = metaJson?.meta?.fund_house;
+            candidateIsinGrowth = metaJson?.meta?.isin_growth ? String(metaJson.meta.isin_growth).trim().toUpperCase() : null;
+            candidateIsinDiv = metaJson?.meta?.isin_div_reinvestment
+              ? String(metaJson.meta.isin_div_reinvestment).trim().toUpperCase()
+              : null;
+          }
+        } catch {
+          // Non-blocking metadata fetch
         }
-      } catch {
-        // Non-blocking metadata fetch
-      }
 
-      const isinExact =
-        Boolean(normIsin) &&
-        isinCheck.checkDigitValid &&
-        (candidateIsinGrowth === normIsin || candidateIsinDiv === normIsin);
+        const isinExact =
+          Boolean(normIsin) &&
+          isinCheck.checkDigitValid &&
+          (candidateIsinGrowth === normIsin || candidateIsinDiv === normIsin);
 
-      const candidateResolved: AmfiResolutionResult = {
-        schemeCode,
-        schemeCategory,
-        fundHouse,
-        isinMatched: isinExact,
-        matchMethod: isinExact ? "ISIN_EXACT" : "FUZZY_NAME_ONLY",
-      };
+        return {
+          schemeCode,
+          schemeCategory,
+          fundHouse,
+          isinMatched: isinExact,
+          matchMethod: isinExact ? "ISIN_EXACT" : "FUZZY_NAME_ONLY",
+        };
+      })
+    );
 
-      if (isinExact) {
-        setAmfiCache(cacheKey, candidateResolved);
-        return candidateResolved;
-      }
-      if (!fallbackMatch && !normIsin) {
-        fallbackMatch = candidateResolved;
-      }
+    const exactHit = candidateOutcomes.find((c) => c.isinMatched);
+    if (exactHit) {
+      setAmfiCache(cacheKey, exactHit);
+      return exactHit;
     }
+
+    const fallbackMatch: AmfiResolutionResult | null = !normIsin ? candidateOutcomes[0] ?? null : null;
 
     if (normIsin && !fallbackMatch) {
       const unresolvedIsinResult: AmfiResolutionResult = {

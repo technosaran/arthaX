@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { constantTimeCompare } from "./crypto";
-import { getCachedData, setCachedData } from "./redis";
+import { setCachedData } from "./redis";
+import { safeGetCachedDataStrict } from "./coalesce";
 
 const MCP_TOKEN_PREFIX = "ax_mcp_";
 const DEFAULT_MCP_TOKEN_TTL_SECONDS = 365 * 24 * 60 * 60;
@@ -158,12 +159,20 @@ export async function verifyPersonalMcpTokenAsync(token: string): Promise<Person
   if (!payload) return null;
 
   try {
-    const revokedBefore = await getCachedData<number>(`arthax:mcp:revoked_before:${payload.sub}`);
-    if (typeof revokedBefore === "number" && Number.isFinite(revokedBefore) && payload.iat <= revokedBefore) {
-      return null;
+    const revRes = await safeGetCachedDataStrict<number>(`arthax:mcp:revoked_before:${payload.sub}`);
+    if (revRes.status === "unavailable") {
+      // Fail closed in production when Redis is configured so revoked tokens aren't accepted during Redis timeouts
+      if (revRes.configured && process.env.NODE_ENV === "production") {
+        return null;
+      }
+    } else if (revRes.status === "hit") {
+      const revokedBefore = revRes.data;
+      if (typeof revokedBefore === "number" && Number.isFinite(revokedBefore) && payload.iat <= revokedBefore) {
+        return null;
+      }
     }
   } catch {
-    // If Redis is unconfigured in unit tests, fall back to stateless signature + exp verification
+    // Graceful pass if helper unavailable
   }
 
   return payload;

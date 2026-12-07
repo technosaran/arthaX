@@ -1,4 +1,7 @@
 import crypto from "crypto";
+import { coalesceInFlight } from "@/utils/coalesce";
+
+const tickersMemoryCache = new Map<string, { expiresAt: number; data: Record<string, BinanceTicker> }>();
 
 export interface BinanceBalance {
   asset: string;
@@ -291,6 +294,7 @@ export async function fetchBinanceSpotAccount(
         "User-Agent": "arthaX-Portfolio/1.0",
       },
       next: { revalidate: 0 },
+      signal: AbortSignal.timeout(8_000),
     });
 
     if (!res.ok) {
@@ -321,36 +325,45 @@ export async function fetchBinanceSpotAccount(
 export async function fetchBinance24hrTickers(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: Record<string, BinanceTicker>; error?: string }> {
-  try {
-    const url = `${baseUrl}/api/v3/ticker/24hr`;
-    const res = await fetch(url, {
-      method: "GET",
-      headers: {
-        "User-Agent": "arthaX-Portfolio/1.0",
-      },
-      next: { revalidate: 15 }, // cache for 15s to respect rate limits
-    });
-
-    if (!res.ok) {
-      return { success: false, error: `Binance Ticker HTTP ${res.status}` };
-    }
-
-    const list = (await res.json()) as BinanceTicker[];
-    const map: Record<string, BinanceTicker> = {};
-
-    for (const t of list) {
-      if (t.symbol) {
-        map[t.symbol] = t;
-      }
-    }
-
-    return { success: true, data: map };
-  } catch (err) {
-    return {
-      success: false,
-      error: err instanceof Error ? err.message : "Failed to fetch Binance tickers",
-    };
+  const cached = tickersMemoryCache.get(baseUrl);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { success: true, data: cached.data };
   }
+
+  return coalesceInFlight(`binance:tickers:${baseUrl}`, async () => {
+    try {
+      const url = `${baseUrl}/api/v3/ticker/24hr`;
+      const res = await fetch(url, {
+        method: "GET",
+        headers: {
+          "User-Agent": "arthaX-Portfolio/1.0",
+        },
+        next: { revalidate: 15 },
+        signal: AbortSignal.timeout(8_000),
+      });
+
+      if (!res.ok) {
+        return { success: false, error: `Binance Ticker HTTP ${res.status}` };
+      }
+
+      const list = (await res.json()) as BinanceTicker[];
+      const map: Record<string, BinanceTicker> = {};
+
+      for (const t of list) {
+        if (t.symbol) {
+          map[t.symbol] = t;
+        }
+      }
+
+      tickersMemoryCache.set(baseUrl, { expiresAt: Date.now() + 10_000, data: map });
+      return { success: true, data: map };
+    } catch (err) {
+      return {
+        success: false,
+        error: err instanceof Error ? err.message : "Failed to fetch Binance tickers",
+      };
+    }
+  });
 }
 
 /**
@@ -375,6 +388,7 @@ export async function fetchBinanceMyTrades(
         "X-MBX-APIKEY": apiKey,
         "User-Agent": "arthaX-Portfolio/1.0",
       },
+      signal: AbortSignal.timeout(8_000),
     });
 
     if (!res.ok) {

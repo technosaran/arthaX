@@ -49,6 +49,7 @@ export async function refreshGoogleAccessToken(
         refresh_token: refreshToken,
         grant_type: "refresh_token",
       }),
+      signal: AbortSignal.timeout(8_000),
     });
 
     if (!res.ok) {
@@ -546,6 +547,7 @@ export async function syncUserGmailStatements(
           cas_after_date: casAfterDateStr,
           saved_pan: savedPan,
         }),
+        signal: AbortSignal.timeout(45_000),
       });
 
       if (pyRes.ok) {

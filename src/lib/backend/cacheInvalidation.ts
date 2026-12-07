@@ -1,4 +1,5 @@
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { bumpUserCacheVersion } from "@/utils/coalesce";
 import { getCurrentMonthYear, computePrevMonth } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
 
@@ -16,6 +17,7 @@ export type CacheTarget =
   | "BUDGETS"
   | "TRANSFERS"
   | "ANALYTICS"
+  | "TAX"
   | "FAMILY_MEMBERS";
 
 /**
@@ -35,6 +37,7 @@ export async function invalidateUserCaches(
     switch (target) {
       case "PORTFOLIO":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO));
+        void bumpUserCacheVersion(userId, "tax");
         break;
       case "STOCKS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.STOCKS));
@@ -78,11 +81,17 @@ export async function invalidateUserCaches(
         if (options?.monthPrefix) {
           keysToPurge.push(getUserCacheKey(userId, `analytics:${options.monthPrefix}`));
         }
-        // Purge current and previous month analytics cache in IST (Asia/Kolkata)
+        // Purge current and previous month analytics cache in IST (Asia/Kolkata) + bump version token for all months
         const curMonth = getCurrentMonthYear();
         const prevMonth = computePrevMonth(curMonth, "2020-01");
         keysToPurge.push(getUserCacheKey(userId, `analytics:${curMonth}`));
         keysToPurge.push(getUserCacheKey(userId, `analytics:${prevMonth}`));
+        void bumpUserCacheVersion(userId, "analytics");
+        void bumpUserCacheVersion(userId, "tax");
+        break;
+      }
+      case "TAX": {
+        void bumpUserCacheVersion(userId, "tax");
         break;
       }
     }

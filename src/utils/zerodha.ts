@@ -188,6 +188,7 @@ export async function exchangeRequestToken(
         "Content-Type": "application/x-www-form-urlencoded",
       },
       body: params.toString(),
+      signal: AbortSignal.timeout(12_000),
     });
 
     const json = await response.json();
@@ -234,6 +235,7 @@ export async function fetchKiteHoldings(apiKey: string, accessToken: string) {
       "X-Kite-Version": "3",
       Authorization: `token ${apiKey}:${accessToken}`,
     },
+    signal: AbortSignal.timeout(12_000),
   });
 
   const json = await res.json();
@@ -253,6 +255,7 @@ export async function fetchKitePositions(apiKey: string, accessToken: string) {
       "X-Kite-Version": "3",
       Authorization: `token ${apiKey}:${accessToken}`,
     },
+    signal: AbortSignal.timeout(12_000),
   });
 
   const json = await res.json();
@@ -272,6 +275,7 @@ export async function fetchKiteMfHoldings(apiKey: string, accessToken: string) {
       "X-Kite-Version": "3",
       Authorization: `token ${apiKey}:${accessToken}`,
     },
+    signal: AbortSignal.timeout(12_000),
   });
 
   const json = await res.json();
@@ -315,6 +319,7 @@ export async function fetchKiteMargins(apiKey: string, accessToken: string): Pro
         "X-Kite-Version": "3",
         Authorization: `token ${apiKey}:${accessToken}`,
       },
+      signal: AbortSignal.timeout(12_000),
     });
 
     const json = await res.json();

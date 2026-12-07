@@ -59,19 +59,41 @@ export async function rateLimit(
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
   const shouldFailClosed = Boolean(options?.failClosed && (!isTest || options?.enforceInTest));
 
-  // 1. Upstash Redis distributed fixed-window counter
+  // 1. Upstash Redis atomic fixed-window counter (Lua EVAL with pipeline fallback)
   if (isRedisConfigured && redis) {
     try {
       const key = `arthax:ratelimit:${identifier}`;
-      const pipeline = redis.pipeline();
-      pipeline.incr(key);
-      pipeline.ttl(key);
-      const [rawCount, rawTtl] = (await pipeline.exec()) as [number, number];
-      const current = Number(rawCount) || 1;
-      const ttl = Number(rawTtl);
+      let current = 1;
+      let ttl = windowSeconds;
 
-      if (current === 1 || ttl < 0) {
-        await redis.expire(key, windowSeconds);
+      const redisAny = redis as unknown as {
+        eval?: (script: string, keys: string[], args: (string | number)[]) => Promise<unknown>;
+      };
+
+      if (typeof redisAny.eval === "function") {
+        const script = `
+          local c = redis.call('INCR', KEYS[1])
+          local t = redis.call('TTL', KEYS[1])
+          if c == 1 or t < 0 then
+            redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+            t = tonumber(ARGV[1])
+          end
+          return {c, t}
+        `;
+        const res = (await redisAny.eval(script, [key], [windowSeconds])) as [number, number];
+        current = Number(res?.[0]) || 1;
+        ttl = Number(res?.[1]);
+      } else {
+        const pipeline = redis.pipeline();
+        pipeline.incr(key);
+        pipeline.ttl(key);
+        const [rawCount, rawTtl] = (await pipeline.exec()) as [number, number];
+        current = Number(rawCount) || 1;
+        ttl = Number(rawTtl);
+
+        if (current === 1 || ttl < 0) {
+          await redis.expire(key, windowSeconds);
+        }
       }
 
       const effectiveReset = ttl > 0 ? Math.ceil(now / 1000) + ttl : resetUnix;
@@ -139,9 +161,12 @@ export async function rateLimit(
 export async function checkAndSetIdempotency(
   key: string,
   ttlSeconds: number = 86400,
-  options?: { failClosed?: boolean }
+  options?: { failClosed?: boolean; enforceInTest?: boolean }
 ): Promise<boolean> {
   if (!key) return true;
+
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const shouldFailClosed = Boolean(options?.failClosed && (!isTest || options?.enforceInTest));
 
   if (isRedisConfigured && redis) {
     try {
@@ -151,9 +176,9 @@ export async function checkAndSetIdempotency(
       return Boolean(setSuccess);
     } catch (err) {
       console.warn(`[Idempotency] Redis check failed for ${key}:`, err);
-      if (options?.failClosed) return false;
+      if (shouldFailClosed) return false;
     }
-  } else if (options?.failClosed) {
+  } else if (shouldFailClosed) {
     return false;
   }
 

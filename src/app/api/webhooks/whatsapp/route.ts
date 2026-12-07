@@ -8,9 +8,12 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { constantTimeCompare } from "@/utils/crypto";
-import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
+import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
+
+export const maxDuration = 60;
+const MAX_WA_BATCH_MESSAGES = 20;
 
 /**
  * Webhook Verification Handler (GET)
@@ -72,8 +75,10 @@ export async function POST(req: NextRequest) {
       req.headers.get("x-real-ip") ||
       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
       "anonymous";
-    const rl = await rateLimit(`wa_webhook:${clientIp}`, 60, 60);
-    if (!rl.success) {
+    // High-ceiling gateway guard by IP (Meta delivers multi-tenant bursts from shared egress IPs);
+    // stricter per-sender rate limits execute inside message processing below.
+    const gatewayRl = await rateLimit(`wa_gateway:${clientIp}`, 600, 60);
+    if (!gatewayRl.success) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
 
@@ -102,59 +107,102 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
     }
 
-    // 1. Support direct testing or official Meta Cloud API payload
-    let messageText = "";
-    let senderPhone = "";
-    let phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
-    let explicitUserId = "";
-    let messageId: string | null = null;
+    // 1. Support direct testing or official Meta Cloud API batched payloads
+    type InboundWaMessage = {
+      messageText: string;
+      senderPhone: string;
+      phoneNumberId: string;
+      explicitUserId: string;
+      messageId: string | null;
+      nonTextReply?: boolean;
+    };
+
+    const inboundQueue: InboundWaMessage[] = [];
+    const defaultPhoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID || "";
 
     if (typeof body.text === "string") {
-      messageText = body.text;
-      senderPhone = typeof body.phone === "string" ? body.phone : "test_user";
-      // Prevent cross-user privilege escalation: explicit user_id is strictly accepted in automated unit tests only
-      if (isTest) {
-        explicitUserId = typeof body.user_id === "string" ? body.user_id : "";
-      }
-      messageId = typeof body.message_id === "string" ? body.message_id : `direct_${Date.now()}`;
-    } else if (Array.isArray(body.entry) && body.entry[0]) {
-      const entryObj = body.entry[0] as { changes?: Array<{ value?: { metadata?: { phone_number_id?: string }; messages?: Array<{ id?: string; from?: string; type?: string; text?: { body?: string } }> } }> };
-      const changeVal = entryObj.changes?.[0]?.value;
-      if (changeVal) {
-        phoneNumberId = changeVal.metadata?.phone_number_id || phoneNumberId;
-        const messageObj = changeVal.messages?.[0];
-
-        if (!messageObj) {
-          return NextResponse.json({ status: "acknowledged_status_update" });
-        }
-
-        senderPhone = messageObj.from || "";
-        messageId = messageObj.id || null;
-
-        if (messageObj.type === "text" && messageObj.text?.body) {
-          messageText = messageObj.text.body;
-        } else {
-          if (senderPhone) {
-            await sendWhatsAppTextMessage({
-              phoneNumberId,
-              to: senderPhone,
-              message:
-                "Please send text messages or copy-paste transaction SMS to log expenses.\n\n" +
-                "*Examples:*\n" +
-                "• *Dinner 500 HDFC*\n" +
-                "• *Petrol 1200 Cash*\n" +
-                "• *Groceries 450 SBI*\n" +
-                "• *Uber 320*",
-            });
+      inboundQueue.push({
+        messageText: body.text,
+        senderPhone: typeof body.phone === "string" ? body.phone : "test_user",
+        phoneNumberId: defaultPhoneNumberId,
+        // Prevent cross-user privilege escalation: explicit user_id is strictly accepted in automated unit tests only
+        explicitUserId: isTest && typeof body.user_id === "string" ? body.user_id : "",
+        messageId: typeof body.message_id === "string" ? body.message_id : `direct_${Date.now()}`,
+      });
+    } else if (Array.isArray(body.entry)) {
+      for (const rawEntry of body.entry) {
+        const entryObj = rawEntry as {
+          changes?: Array<{
+            value?: {
+              metadata?: { phone_number_id?: string };
+              messages?: Array<{ id?: string; from?: string; type?: string; text?: { body?: string } }>;
+            };
+          }>;
+        };
+        for (const change of entryObj.changes || []) {
+          const changeVal = change?.value;
+          if (!changeVal) continue;
+          const metaPhoneId = changeVal.metadata?.phone_number_id || defaultPhoneNumberId;
+          for (const msgObj of changeVal.messages || []) {
+            if (inboundQueue.length >= MAX_WA_BATCH_MESSAGES) break;
+            if (msgObj.type === "text" && msgObj.text?.body) {
+              inboundQueue.push({
+                messageText: msgObj.text.body,
+                senderPhone: msgObj.from || "",
+                phoneNumberId: metaPhoneId,
+                explicitUserId: "",
+                messageId: msgObj.id || null,
+              });
+            } else {
+              inboundQueue.push({
+                messageText: "",
+                senderPhone: msgObj.from || "",
+                phoneNumberId: metaPhoneId,
+                explicitUserId: "",
+                messageId: msgObj.id || null,
+                nonTextReply: true,
+              });
+            }
           }
-          return NextResponse.json({ status: "ignored_non_text_message" });
+          if (inboundQueue.length >= MAX_WA_BATCH_MESSAGES) break;
         }
+        if (inboundQueue.length >= MAX_WA_BATCH_MESSAGES) break;
+      }
+
+      if (inboundQueue.length === 0) {
+        return NextResponse.json({ status: "acknowledged_status_update" });
       }
     }
 
-    if (!messageText.trim()) {
-      return NextResponse.json({ error: "Empty or unrecognized message" }, { status: 400 });
-    }
+    const handleSingleMessage = async (item: InboundWaMessage): Promise<NextResponse> => {
+      const { messageText, senderPhone, phoneNumberId, explicitUserId, messageId, nonTextReply } = item;
+      if (nonTextReply) {
+        if (senderPhone) {
+          await sendWhatsAppTextMessage({
+            phoneNumberId,
+            to: senderPhone,
+            message:
+              "Please send text messages or copy-paste transaction SMS to log expenses.\n\n" +
+              "*Examples:*\n" +
+              "• *Dinner 500 HDFC*\n" +
+              "• *Petrol 1200 Cash*\n" +
+              "• *Groceries 450 SBI*\n" +
+              "• *Uber 320*",
+          });
+        }
+        return NextResponse.json({ status: "ignored_non_text_message" });
+      }
+
+      if (!messageText.trim()) {
+        return NextResponse.json({ error: "Empty or unrecognized message" }, { status: 400 });
+      }
+
+      if (senderPhone) {
+        const senderRl = await rateLimit(`wa_sender:${senderPhone}`, 30, 60);
+        if (!senderRl.success) {
+          return NextResponse.json({ error: "Sender rate limit exceeded" }, { status: 429 });
+        }
+      }
 
     // -------------------------------------------------------------
     // 2. Resolve User ID strictly (Eliminated unsafe unauthenticated fallback)
@@ -217,8 +265,9 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     // 3. Idempotency Check: Prevent duplicate logging on webhook retries
     // -------------------------------------------------------------
-    if (messageId) {
-      const isFresh = await checkAndSetIdempotency(`wa_msg:${messageId}`, 600);
+    const claimedKey = messageId ? `wa_msg:${messageId}` : null;
+    if (messageId && claimedKey) {
+      const isFresh = await checkAndSetIdempotency(claimedKey, 600, { failClosed: true });
       if (!isFresh) {
         return NextResponse.json({
           status: "already_processed",
@@ -227,19 +276,35 @@ export async function POST(req: NextRequest) {
       }
 
       const escapedMsgId = messageId.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-      const { data: existingExpense } = await supabaseAdmin
-        .from("expenses")
-        .select("id, title, amount")
-        .ilike("notes", `%${escapedMsgId}%`)
-        .eq("user_id", userId)
-        .limit(1)
-        .maybeSingle();
+      const [expDup, incDup, trfDup] = await Promise.all([
+        supabaseAdmin
+          .from("expenses")
+          .select("id")
+          .ilike("notes", `%${escapedMsgId}%`)
+          .eq("user_id", userId)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("income")
+          .select("id")
+          .ilike("notes", `%${escapedMsgId}%`)
+          .eq("user_id", userId)
+          .limit(1)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("transfers")
+          .select("id")
+          .ilike("notes", `%${escapedMsgId}%`)
+          .eq("user_id", userId)
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
-      if (existingExpense) {
+      if (expDup?.data || incDup?.data || trfDup?.data) {
         return NextResponse.json({
           status: "already_processed",
           duplicate: true,
-          expense_id: existingExpense.id,
+          ...(expDup?.data?.id ? { expense_id: expDup.data.id } : {}),
         });
       }
     }
@@ -304,6 +369,7 @@ export async function POST(req: NextRequest) {
 
       if (tErr) {
         console.error("[WhatsApp Webhook] Atomic transfer failed:", tErr);
+        if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
         return NextResponse.json({ error: "Failed to record transfer" }, { status: 500 });
       }
 
@@ -348,6 +414,7 @@ export async function POST(req: NextRequest) {
 
       if (incErr) {
         console.error("[WhatsApp Webhook] Atomic income creation failed:", incErr);
+        if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
         return NextResponse.json({ error: "Failed to record income" }, { status: 500 });
       }
 
@@ -440,6 +507,7 @@ export async function POST(req: NextRequest) {
 
     if (rpcErr) {
       console.error("[WhatsApp Webhook] Atomic expense creation failed:", rpcErr);
+      if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
       return NextResponse.json({ error: "Failed to record expense" }, { status: 500 });
     }
 
@@ -491,6 +559,27 @@ export async function POST(req: NextRequest) {
         confirmation_sent: senderPhone !== "test_user",
         reply_preview: replyMsg,
       },
+    });
+    }; // end handleSingleMessage
+
+    if (inboundQueue.length === 0) {
+      return NextResponse.json({ error: "Empty or unrecognized message" }, { status: 400 });
+    }
+    if (inboundQueue.length === 1) {
+      return await handleSingleMessage(inboundQueue[0]);
+    }
+
+    const batchResponses = await Promise.all(
+      inboundQueue.map(async (item) => {
+        const resp = await handleSingleMessage(item);
+        const payload = await resp.json().catch(() => ({}));
+        return { status: resp.status, messageId: item.messageId, ...payload };
+      })
+    );
+    return NextResponse.json({
+      status: "batch_processed",
+      count: batchResponses.length,
+      results: batchResponses,
     });
   } catch (err: unknown) {
     console.error("[WhatsApp Webhook] Error:", err);

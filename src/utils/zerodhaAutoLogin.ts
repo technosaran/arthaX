@@ -203,6 +203,7 @@ export async function performZerodhaAutoLogin(
         "User-Agent": userAgent,
       },
       body: loginBody.toString(),
+      signal: AbortSignal.timeout(10_000),
     });
 
     cookies = mergeCookies(cookies, extractSetCookies(loginRes));
@@ -246,6 +247,7 @@ export async function performZerodhaAutoLogin(
         Cookie: cookies,
       },
       body: twofaBody.toString(),
+      signal: AbortSignal.timeout(10_000),
     });
 
     cookies = mergeCookies(cookies, extractSetCookies(twofaRes));
@@ -284,6 +286,7 @@ export async function performZerodhaAutoLogin(
           ...(isZerodhaHost ? { Cookie: cookies } : {}),
         },
         redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
       });
 
       cookies = mergeCookies(cookies, extractSetCookies(connectRes));

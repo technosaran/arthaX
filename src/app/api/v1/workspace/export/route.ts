@@ -15,6 +15,8 @@ function sanitizeCsvField(val: unknown): string {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
+export const maxDuration = 60;
+
 const ALLOWED_EXPORT_FORMATS = new Set(["json", "csv"]);
 const ALLOWED_EXPORT_ENTITIES = new Set([
   "all",
@@ -41,14 +43,15 @@ export const GET = createApiRoute({
     const safeFilenameEntity = entity.replace(/[^a-z0-9_-]/g, "_");
 
     try {
-      // 1. Fetch user data scoped strictly to authenticated userId
+      // 1. Fetch user data scoped strictly to authenticated userId with safe memory ceiling
+      const EXPORT_ROW_CAP = 25000;
       const [accountsRes, expensesRes, incomeRes, transfersRes, statementsRes, canonicalRes, auditRes] = await Promise.all([
         supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
-        supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }),
-        supabaseAdmin.from("income").select("*").eq("user_id", userId!).order("received_date", { ascending: false }),
-        supabaseAdmin.from("transfers").select("*").eq("user_id", userId!).order("transfer_date", { ascending: false }),
-        supabaseAdmin.from("bank_statements").select("*").eq("user_id", userId!).order("period_end", { ascending: false }),
-        supabaseAdmin.from("canonical_transactions").select("*").eq("user_id", userId!).order("transaction_date", { ascending: false }),
+        supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }).limit(EXPORT_ROW_CAP),
+        supabaseAdmin.from("income").select("*").eq("user_id", userId!).order("received_date", { ascending: false }).limit(EXPORT_ROW_CAP),
+        supabaseAdmin.from("transfers").select("*").eq("user_id", userId!).order("transfer_date", { ascending: false }).limit(EXPORT_ROW_CAP),
+        supabaseAdmin.from("bank_statements").select("*").eq("user_id", userId!).order("period_end", { ascending: false }).limit(1000),
+        supabaseAdmin.from("canonical_transactions").select("*").eq("user_id", userId!).order("transaction_date", { ascending: false }).limit(EXPORT_ROW_CAP),
         supabaseAdmin.from("financial_audit_logs").select("*").eq("user_id", userId!).order("created_at", { ascending: false }).limit(200),
       ]);
 

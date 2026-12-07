@@ -47,9 +47,24 @@ export const GET = createApiRoute({
     const rawSearch = query.get("search");
     const search = rawSearch ? rawSearch.replace(/[,()%"']/g, " ").trim() : null;
     const limit = parseIntParam(query.get("limit"), 50, 1, 100);
+    const rawCursor = query.get("cursor")?.trim() || null;
+    let cursorDate: string | null = null;
+    let cursorId: string | null = null;
+    if (rawCursor) {
+      const [cDate, cId] = rawCursor.split("|");
+      if (!cDate || !/^\d{4}-\d{2}-\d{2}$/.test(cDate)) {
+        return apiError("Invalid cursor format. Expected YYYY-MM-DD|uuid.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      if (cId && !isValidUuid(cId)) {
+        return apiError("Invalid cursor UUID.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      cursorDate = cDate;
+      cursorId = cId || null;
+    }
+
     const maxPage = type === "all" ? Math.max(1, Math.floor(1000 / limit)) : 10000;
-    const page = parseIntParam(query.get("page"), 1, 1, maxPage);
-    const offset = (page - 1) * limit;
+    const page = cursorDate ? 1 : parseIntParam(query.get("page"), 1, 1, maxPage);
+    const offset = cursorDate ? 0 : (page - 1) * limit;
 
     type SupabaseListResult = { data: Record<string, unknown>[] | null; count: number | null; error: { message: string } | null };
     let expensesPromise: Promise<SupabaseListResult> = Promise.resolve({ data: [], count: 0, error: null });
@@ -58,40 +73,52 @@ export const GET = createApiRoute({
     if (type === "all" || type === "expense") {
       let expQuery = supabaseAdmin
         .from("expenses")
-        .select("*, account:accounts(name, type, last_four, classification)", { count: "exact" })
+        .select("*, account:accounts(name, type, last_four, classification)", cursorDate ? undefined : { count: "exact" })
         .eq("user_id", userId!)
-        .order("expense_date", { ascending: false });
+        .order("expense_date", { ascending: false })
+        .order("id", { ascending: false });
 
       if (month) {
         const { start, nextMonthStart } = getMonthBounds(month);
         expQuery = expQuery.gte("expense_date", start).lt("expense_date", nextMonthStart);
       }
+      if (cursorDate) {
+        expQuery = cursorId
+          ? expQuery.or(`expense_date.lt.${cursorDate},and(expense_date.eq.${cursorDate},id.lt.${cursorId})`)
+          : expQuery.lt("expense_date", cursorDate);
+      }
       if (accountId) expQuery = expQuery.eq("account_id", accountId);
       if (category) expQuery = expQuery.eq("category", category);
       if (search) expQuery = expQuery.ilike("title", `%${search}%`);
 
-      const queryStart = type === "all" ? 0 : offset;
-      const queryEnd = offset + limit - 1;
+      const queryStart = cursorDate || type === "all" ? 0 : offset;
+      const queryEnd = cursorDate ? limit : offset + limit - 1;
       expensesPromise = expQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
     }
 
     if (type === "all" || type === "income") {
       let incQuery = supabaseAdmin
         .from("income")
-        .select("*, account:accounts(name, type, last_four, classification)", { count: "exact" })
+        .select("*, account:accounts(name, type, last_four, classification)", cursorDate ? undefined : { count: "exact" })
         .eq("user_id", userId!)
-        .order("received_date", { ascending: false });
+        .order("received_date", { ascending: false })
+        .order("id", { ascending: false });
 
       if (month) {
         const { start, nextMonthStart } = getMonthBounds(month);
         incQuery = incQuery.gte("received_date", start).lt("received_date", nextMonthStart);
       }
+      if (cursorDate) {
+        incQuery = cursorId
+          ? incQuery.or(`received_date.lt.${cursorDate},and(received_date.eq.${cursorDate},id.lt.${cursorId})`)
+          : incQuery.lt("received_date", cursorDate);
+      }
       if (accountId) incQuery = incQuery.eq("account_id", accountId);
       if (category) incQuery = incQuery.eq("category", category);
       if (search) incQuery = incQuery.ilike("title", `%${search}%`);
 
-      const queryStart = type === "all" ? 0 : offset;
-      const queryEnd = offset + limit - 1;
+      const queryStart = cursorDate || type === "all" ? 0 : offset;
+      const queryEnd = cursorDate ? limit : offset + limit - 1;
       incomePromise = incQuery.range(queryStart, queryEnd) as unknown as Promise<SupabaseListResult>;
     }
 
@@ -125,14 +152,26 @@ export const GET = createApiRoute({
       return String((b as { id?: unknown }).id || "").localeCompare(String((a as { id?: unknown }).id || ""));
     });
 
-    const paginatedItems = type === "all" ? unifiedList.slice(offset, offset + limit) : unifiedList;
+    const paginatedItems = cursorDate
+      ? unifiedList.slice(0, limit)
+      : type === "all"
+      ? unifiedList.slice(offset, offset + limit)
+      : unifiedList;
+
+    const lastItem = paginatedItems[paginatedItems.length - 1] as { date?: unknown; id?: unknown } | undefined;
+    const hasMore = cursorDate
+      ? unifiedList.length > limit
+      : (expRes.count || 0) + (incRes.count || 0) > offset + paginatedItems.length;
+    const nextCursor =
+      hasMore && lastItem?.date && lastItem?.id ? `${String(lastItem.date).slice(0, 10)}|${String(lastItem.id)}` : null;
 
     return apiSuccess(
       paginatedItems,
       {
         page,
         limit,
-        total: (expRes.count || 0) + (incRes.count || 0),
+        ...(cursorDate ? {} : { total: (expRes.count || 0) + (incRes.count || 0) }),
+        ...(nextCursor ? { nextCursor } : {}),
       },
       200,
       req

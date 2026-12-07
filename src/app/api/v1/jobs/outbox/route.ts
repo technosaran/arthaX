@@ -4,7 +4,7 @@ import { constantTimeCompare } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { processOutboxBatch } from "@/utils/outboxWorker";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 async function handleOutboxCron(req: NextRequest) {
@@ -25,7 +25,13 @@ async function handleOutboxCron(req: NextRequest) {
   }
 
   try {
-    const summary = await processOutboxBatch();
+    const { searchParams } = req.nextUrl;
+    const rawBatch = Number(searchParams.get("batchSize"));
+    const rawMaxPerUser = Number(searchParams.get("maxPerUser"));
+    const summary = await processOutboxBatch({
+      ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: rawBatch } : {}),
+      ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: rawMaxPerUser } : {}),
+    });
     const statusCode = summary.status === "failed" ? 500 : 200;
     return NextResponse.json(summary, { status: statusCode });
   } catch (err: unknown) {

@@ -1,4 +1,22 @@
 import * as redisModule from "@/utils/redis";
+import { coalesceInFlight } from "@/utils/coalesce";
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    promise.catch(() => {});
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } catch {
+    return fallback;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 function getConfiguredRedis() {
   try {
@@ -260,7 +278,7 @@ export async function fetchStockQuote(
 
   const suffix = exchange === "BSE" ? ".BO" : ".NS";
   const ticker = `${cleanSymbol}${suffix}`;
-  const meta = await fetchYahooChartMeta(ticker, options);
+  const meta = await coalesceInFlight(`stock_meta:${ticker}`, () => fetchYahooChartMeta(ticker, options));
 
   if (!meta || typeof meta.regularMarketPrice !== "number") {
     return null;
@@ -340,16 +358,24 @@ export async function fetchBatchStockQuotes(
     if (memMisses.length > 0 && redis) {
       try {
         const cacheKeys = memMisses.map((m) => `arthax:stock_quote:${m.key}`);
-        const redisResults = await redis.mget<(StockQuote | null)[]>(...cacheKeys);
-        memMisses.forEach((item, idx) => {
-          const cached = redisResults?.[idx];
-          if (cached) {
-            quotesMap[item.key] = cached;
-            setQuoteMemoryCache(cacheKeys[idx], cached, now);
-          } else {
-            symbolsToFetch.push(item);
-          }
-        });
+        const redisResults = await withTimeout(
+          redis.mget<(StockQuote | null)[]>(...cacheKeys),
+          1000,
+          null as (StockQuote | null)[] | null
+        );
+        if (redisResults) {
+          memMisses.forEach((item, idx) => {
+            const cached = redisResults[idx];
+            if (cached) {
+              quotesMap[item.key] = cached;
+              setQuoteMemoryCache(cacheKeys[idx], cached, now);
+            } else {
+              symbolsToFetch.push(item);
+            }
+          });
+        } else {
+          symbolsToFetch.push(...memMisses);
+        }
       } catch {
         symbolsToFetch.push(...memMisses);
       }
@@ -494,7 +520,7 @@ export async function fetchLiveBullionRates(options?: {
   const redis = getConfiguredRedis();
   if (!forceRefresh && redis) {
     try {
-      const cached = await redis.get<BullionRates>(BULLION_REDIS_KEY);
+      const cached = await withTimeout(redis.get<BullionRates>(BULLION_REDIS_KEY), 1000, null);
       if (cached) {
         bullionMemoryCache = { data: cached, expiry: now + BULLION_CACHE_TTL_MS };
         if (cached.usdinr > 0) {
@@ -514,35 +540,36 @@ export async function fetchLiveBullionRates(options?: {
     }
   }
 
-  try {
-    const [goldComex, silverComex, inrForex, goldBees, silverBees] = await Promise.all([
-      fetchYahooChartMeta("GC=F", options),
-      fetchYahooChartMeta("SI=F", options),
-      fetchYahooChartMeta("INR=X", options),
-      fetchYahooChartMeta("GOLDBEES.NS", options),
-      fetchYahooChartMeta("SILVERBEES.NS", options),
-    ]);
+  return coalesceInFlight(forceRefresh ? "bullion:rates:force" : "bullion:rates", async () => {
+    try {
+      const [goldComex, silverComex, inrForex, goldBees, silverBees] = await Promise.all([
+        fetchYahooChartMeta("GC=F", options),
+        fetchYahooChartMeta("SI=F", options),
+        fetchYahooChartMeta("INR=X", options),
+        fetchYahooChartMeta("GOLDBEES.NS", options),
+        fetchYahooChartMeta("SILVERBEES.NS", options),
+      ]);
 
-    const hasLiveGold = Boolean(goldComex?.regularMarketPrice || goldBees?.regularMarketPrice);
-    const hasLiveSilver = Boolean(silverComex?.regularMarketPrice || silverBees?.regularMarketPrice);
+      const hasLiveGold = Boolean(goldComex?.regularMarketPrice || goldBees?.regularMarketPrice);
+      const hasLiveSilver = Boolean(silverComex?.regularMarketPrice || silverBees?.regularMarketPrice);
 
-    if (!hasLiveGold && !hasLiveSilver) {
-      if (bullionMemoryCache) {
-        return {
-          rates: { ...bullionMemoryCache.data, isStale: true },
-          cached: true,
-          source: "stale_fallback",
-          isFallback: true,
-        };
-      }
-      if (options?.allowEmergencyFallback) {
-        return {
-          rates: buildEmergencyFallbackBullionRates(),
-          cached: false,
-          source: "default_fallback",
-          isFallback: true,
-        };
-      }
+      if (!hasLiveGold && !hasLiveSilver) {
+        if (bullionMemoryCache) {
+          return {
+            rates: { ...bullionMemoryCache.data, isStale: true },
+            cached: true,
+            source: "stale_fallback",
+            isFallback: true,
+          };
+        }
+        if (options?.allowEmergencyFallback) {
+          return {
+            rates: buildEmergencyFallbackBullionRates(),
+            cached: false,
+            source: "default_fallback",
+            isFallback: true,
+          };
+        }
       return {
         rates: null,
         cached: false,
@@ -651,13 +678,14 @@ export async function fetchLiveBullionRates(options?: {
         isFallback: true,
       };
     }
-    return {
-      rates: null,
-      cached: false,
-      source: "unavailable",
-      isFallback: true,
-    };
-  }
+      return {
+        rates: null,
+        cached: false,
+        source: "unavailable",
+        isFallback: true,
+      };
+    }
+  });
 }
 
 /**

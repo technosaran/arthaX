@@ -16,6 +16,8 @@ import { createServiceDelegationToken } from "@/utils/crypto";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import crypto from "crypto";
 
+export const maxDuration = 60;
+
 function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   if (err.code === "PGRST202" || err.code === "42883") return true;

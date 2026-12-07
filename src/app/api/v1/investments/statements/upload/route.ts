@@ -16,6 +16,8 @@ import {
 } from "@/utils/investmentIngestor";
 import { logger } from "@/utils/logger";
 
+export const maxDuration = 60;
+
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },

@@ -178,41 +178,48 @@ export const POST = createApiRoute({
           if (fetchExpErr) {
             propagationError = fetchExpErr.message;
           } else if (Array.isArray(existingExps) && existingExps.length > 0) {
-            const updates = await Promise.all(
-              (existingExps as Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }>).map((exp) => {
-                const canon = exp.canonical_transaction_id ? rowById.get(exp.canonical_transaction_id) : undefined;
-                const famMatch = canon
-                  ? matchFamilyMemberForTransfer({
-                      members: familyMembers,
-                      narration: canon.original_narration,
-                      vpa: canon.counterparty_identifier,
-                      counterpartyName: canon.counterparty_name,
-                    })
-                  : null;
-                const nextTags = Array.from(
-                  new Set([
-                    ...(Array.isArray(exp.tags) ? exp.tags.filter((t) => !t.startsWith("family_member:")) : ["statement_import", "verified"]),
-                    "family",
-                    "family_support",
-                    ...(famMatch ? [buildFamilyMemberTag(famMatch.member.id)] : []),
-                  ])
-                );
-                const updatePayload: Record<string, unknown> = {
-                  category: assigned_category,
-                  tags: nextTags,
-                };
-                if (famMatch) {
-                  updatePayload.title = `Money sent to ${famMatch.member.name}`;
-                }
-                return supabaseAdmin
-                  .from("expenses")
-                  .update(updatePayload)
-                  .eq("id", exp.id)
-                  .eq("user_id", userId!);
-              })
-            );
-            const firstErr = updates.find((u) => Boolean(u.error))?.error;
-            if (firstErr) propagationError = firstErr.message;
+            const rows = existingExps as Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }>;
+            const CHUNK = 20;
+            for (let i = 0; i < rows.length; i += CHUNK) {
+              const updates = await Promise.all(
+                rows.slice(i, i + CHUNK).map((exp) => {
+                  const canon = exp.canonical_transaction_id ? rowById.get(exp.canonical_transaction_id) : undefined;
+                  const famMatch = canon
+                    ? matchFamilyMemberForTransfer({
+                        members: familyMembers,
+                        narration: canon.original_narration,
+                        vpa: canon.counterparty_identifier,
+                        counterpartyName: canon.counterparty_name,
+                      })
+                    : null;
+                  const nextTags = Array.from(
+                    new Set([
+                      ...(Array.isArray(exp.tags) ? exp.tags.filter((t) => !t.startsWith("family_member:")) : ["statement_import", "verified"]),
+                      "family",
+                      "family_support",
+                      ...(famMatch ? [buildFamilyMemberTag(famMatch.member.id)] : []),
+                    ])
+                  );
+                  const updatePayload: Record<string, unknown> = {
+                    category: assigned_category,
+                    tags: nextTags,
+                  };
+                  if (famMatch) {
+                    updatePayload.title = `Money sent to ${famMatch.member.name}`;
+                  }
+                  return supabaseAdmin
+                    .from("expenses")
+                    .update(updatePayload)
+                    .eq("id", exp.id)
+                    .eq("user_id", userId!);
+                })
+              );
+              const firstErr = updates.find((u) => Boolean(u.error))?.error;
+              if (firstErr) {
+                propagationError = firstErr.message;
+                break;
+              }
+            }
           } else {
             const { error: bulkExpErr } = await supabaseAdmin
               .from("expenses")
@@ -235,23 +242,30 @@ export const POST = createApiRoute({
           if (fetchExpErr) {
             propagationError = fetchExpErr.message;
           } else if (Array.isArray(existingExps) && existingExps.length > 0) {
-            const updates = await Promise.all(
-              (existingExps as Array<{ id: string; tags?: string[] | null }>).map((exp) => {
-                const cleanedTags = Array.isArray(exp.tags)
-                  ? exp.tags.filter((t) => t !== "family" && t !== "family_support" && !t.startsWith("family_member:"))
-                  : [];
-                return supabaseAdmin
-                  .from("expenses")
-                  .update({
-                    category: assigned_category,
-                    tags: cleanedTags,
-                  })
-                  .eq("id", exp.id)
-                  .eq("user_id", userId!);
-              })
-            );
-            const firstErr = updates.find((u) => Boolean(u.error))?.error;
-            if (firstErr) propagationError = firstErr.message;
+            const rows = existingExps as Array<{ id: string; tags?: string[] | null }>;
+            const CHUNK = 20;
+            for (let i = 0; i < rows.length; i += CHUNK) {
+              const updates = await Promise.all(
+                rows.slice(i, i + CHUNK).map((exp) => {
+                  const cleanedTags = Array.isArray(exp.tags)
+                    ? exp.tags.filter((t) => t !== "family" && t !== "family_support" && !t.startsWith("family_member:"))
+                    : [];
+                  return supabaseAdmin
+                    .from("expenses")
+                    .update({
+                      category: assigned_category,
+                      tags: cleanedTags,
+                    })
+                    .eq("id", exp.id)
+                    .eq("user_id", userId!);
+                })
+              );
+              const firstErr = updates.find((u) => Boolean(u.error))?.error;
+              if (firstErr) {
+                propagationError = firstErr.message;
+                break;
+              }
+            }
           } else {
             const { error: bulkExpErr } = await supabaseAdmin
               .from("expenses")

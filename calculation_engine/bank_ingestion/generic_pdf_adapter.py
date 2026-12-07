@@ -96,8 +96,9 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             # Check if document appears to be a scanned bitmap PDF with no text layer
             if len(full_text.strip()) < 30 and doc.page_count > 0:
                 ocr_text = ""
+                max_ocr_pages = min(doc.page_count, 20)
                 try:
-                    for i in range(doc.page_count):
+                    for i in range(max_ocr_pages):
                         tp = doc[i].get_textpage_ocr(language="eng")
                         ocr_text += doc[i].get_text(textpage=tp) + "\n"
                     if len(ocr_text.strip()) > 30:

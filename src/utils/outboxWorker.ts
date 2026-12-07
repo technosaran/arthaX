@@ -117,10 +117,12 @@ export async function processOutboxBatch(
     };
   }
 
-  const batchSize = Math.max(1, Math.min(50, options.batchSize ?? 10));
+  const batchSize = Math.max(1, Math.min(50, options.batchSize ?? 25));
   const leaseSeconds = Math.max(30, Math.min(600, options.leaseSeconds ?? 120));
   const maxPerUser = Math.max(1, Math.min(10, options.maxPerUser ?? 2));
   const staleThresholdSeconds = Math.max(60, options.staleThresholdSeconds ?? 300);
+  const startTime = Date.now();
+  const MAX_BATCH_MS = 240_000;
   const errors: string[] = [];
 
   let recovered = 0;
@@ -187,7 +189,7 @@ export async function processOutboxBatch(
   }
 
   const userQueues = Array.from(jobsByUser.values());
-  const OUTBOX_CONCURRENCY = 4;
+  const OUTBOX_CONCURRENCY = 6;
 
   const processSingleJob = async (job: OutboxJobRecord) => {
     try {
@@ -216,10 +218,15 @@ export async function processOutboxBatch(
   };
 
   for (let i = 0; i < userQueues.length; i += OUTBOX_CONCURRENCY) {
+    if (Date.now() - startTime > MAX_BATCH_MS) {
+      logger.warn("[OutboxWorker] Reached wave time budget; remaining claimed jobs will recover on next tick");
+      break;
+    }
     const wave = userQueues.slice(i, i + OUTBOX_CONCURRENCY);
     await Promise.all(
       wave.map(async (userJobs) => {
         for (const job of userJobs) {
+          if (Date.now() - startTime > MAX_BATCH_MS) break;
           await processSingleJob(job);
         }
       })

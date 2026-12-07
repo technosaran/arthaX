@@ -52,8 +52,10 @@ import {
   parseAddToFamilyIntent,
   resolveFamilyExpenseAttribution,
 } from "@/utils/familyMatcher";
-import { rateLimit, checkAndSetIdempotency } from "@/utils/rateLimit";
+import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
+
+export const maxDuration = 60;
 
 interface TelegramUpdate {
   update_id: number;
@@ -146,6 +148,7 @@ export async function GET() {
  * Visual Charts, Stocks, Net Worth, Mutual Funds, Bullion, Undo, Status, and Gemini AI (Voice, Photos, Text).
  */
 export async function POST(req: NextRequest) {
+  let claimedUpdateKey: string | null = null;
   try {
     // -------------------------------------------------------------
     // 1. Authenticate Request via Secret Token
@@ -190,19 +193,25 @@ export async function POST(req: NextRequest) {
 
     // Deduplicate updates to prevent double processing
     if (update.update_id) {
-      const isFresh = await checkAndSetIdempotency(`tg_update:${update.update_id}`, 600);
+      const updateKey = `tg_update:${update.update_id}`;
+      const isFresh = await checkAndSetIdempotency(updateKey, 600, { failClosed: true });
       if (!isFresh) {
         return NextResponse.json({ status: "duplicate_update_ignored" });
       }
+      claimedUpdateKey = updateKey;
     }
 
     // Rate limiting per chat: 45 messages per minute
     const rl = await rateLimit(`tg_chat:${chatIdStr}`, 45, 60);
     if (!rl.success) {
-      await sendTelegramMessage({
-        chatId,
-        text: "⚠️ <i>You are sending messages too quickly. Please pause for a moment.</i>",
-      });
+      // Throttle outbound warning replies so burst traffic does not trigger outbound Telegram API floods
+      const shouldNotify = await checkAndSetIdempotency(`tg_rl_notice:${chatIdStr}`, 30);
+      if (shouldNotify) {
+        await sendTelegramMessage({
+          chatId,
+          text: "⚠️ <i>You are sending messages too quickly. Please pause for a moment.</i>",
+        });
+      }
       return NextResponse.json({ status: "rate_limited" }, { status: 429 });
     }
 
@@ -1990,6 +1999,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, message: "Unrecognized message" });
   } catch (err: unknown) {
+    if (claimedUpdateKey) {
+      await releaseIdempotency(claimedUpdateKey).catch(() => {});
+    }
     const message = err instanceof Error ? err.message : "Internal server error";
     console.error("[Telegram Webhook] Error:", err);
     return NextResponse.json({ error: message }, { status: 500 });

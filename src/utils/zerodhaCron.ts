@@ -43,7 +43,7 @@ export async function runZerodhaCronSync(options?: {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 
   if (!isTest && !options?.skipLock) {
-    const lockAcquired = await checkAndSetIdempotency("zerodha_cron_lock", 300);
+    const lockAcquired = await checkAndSetIdempotency("zerodha_cron_lock", 300, { failClosed: true });
     if (!lockAcquired) {
       logger.info(
         "[Zerodha Cron] Sync already in progress or recently executed. Skipping redundant run.",

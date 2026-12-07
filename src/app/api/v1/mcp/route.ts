@@ -14,6 +14,7 @@ import { getCorsHeaders, resolveMcpUser } from "@/lib/backend/mcpRouteAuth";
 
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
 const MAX_MCP_BATCH_SIZE = 20;
+export const maxDuration = 60;
 
 export async function OPTIONS(): Promise<NextResponse>;
 export async function OPTIONS(req: NextRequest): Promise<NextResponse>;
@@ -33,7 +34,7 @@ export async function GET(req?: NextRequest): Promise<NextResponse> {
       req.headers.get("x-real-ip") ||
       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
       "anonymous";
-    const ipRl = await rateLimit(`mcp_get_ip:${clientIp}`, 120, 60);
+    const ipRl = await rateLimit(`mcp_get_ip:${clientIp}`, 120, 60, { failClosed: true });
     if (!ipRl.success) {
       return NextResponse.json(
         {

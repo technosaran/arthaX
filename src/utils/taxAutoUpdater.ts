@@ -1,4 +1,5 @@
 import { getCachedData, setCachedData } from "@/utils/redis";
+import { coalesceInFlight } from "@/utils/coalesce";
 import { logger } from "@/utils/logger";
 import {
   TaxRuleOverride,
@@ -209,62 +210,69 @@ export async function checkAndAutoUpdateTaxRules(options?: {
     if (cached) return cached;
   }
 
-  let candidate: { override: TaxRuleOverride; citations: string[]; source: "feed" | "gemini_search" } | null =
-    null;
+  return coalesceInFlight(`tax_auto_update:${ay}:${options?.force ? "force" : "normal"}`, async () => {
+    if (!options?.force) {
+      const rechecked = await getCachedAutoTaxRecord(ay);
+      if (rechecked) return rechecked;
+    }
 
-  if (process.env.TAX_RULES_FEED_URL) {
-    const feedRes = await fetchFromFeedUrl(process.env.TAX_RULES_FEED_URL, ay);
-    if (feedRes) candidate = { ...feedRes, source: "feed" };
-  }
+    let candidate: { override: TaxRuleOverride; citations: string[]; source: "feed" | "gemini_search" } | null =
+      null;
 
-  if (!candidate && process.env.GEMINI_API_KEY) {
-    const geminiRes = await fetchFromGeminiGroundedSearch(ay, financialYear);
-    if (geminiRes) candidate = { ...geminiRes, source: "gemini_search" };
-  }
+    if (process.env.TAX_RULES_FEED_URL) {
+      const feedRes = await fetchFromFeedUrl(process.env.TAX_RULES_FEED_URL, ay);
+      if (feedRes) candidate = { ...feedRes, source: "feed" };
+    }
 
-  const nowIso = new Date().toISOString();
-  let record: AutoTaxUpdateRecord;
+    if (!candidate && process.env.GEMINI_API_KEY) {
+      const geminiRes = await fetchFromGeminiGroundedSearch(ay, financialYear);
+      if (geminiRes) candidate = { ...geminiRes, source: "gemini_search" };
+    }
 
-  if (candidate) {
-    const mergedPreset = resolveTaxYearPreset(ay, candidate.override);
-    const updated = rulesDifferMaterially(baselinePreset.rules, mergedPreset.rules);
-    record = {
-      assessmentYear: ay,
-      financialYear,
-      source: candidate.source,
-      checkedAt: nowIso,
-      updated,
-      rulesVersion: mergedPreset.rulesVersion,
-      statuteReference: mergedPreset.statuteReference,
-      citations: candidate.citations,
-      override: updated ? candidate.override : null,
-    };
-  } else {
-    record = {
-      assessmentYear: ay,
-      financialYear,
-      source: "builtin",
-      checkedAt: nowIso,
-      updated: false,
-      rulesVersion: baselinePreset.rulesVersion,
-      statuteReference: baselinePreset.statuteReference,
-      citations: [],
-      override: null,
-    };
-  }
+    const nowIso = new Date().toISOString();
+    let record: AutoTaxUpdateRecord;
 
-  autoMemoryCache.set(ay, {
-    expiresAt: Date.now() + AUTO_CHECK_TTL_SECONDS * 1000,
-    record,
-  });
-  await setCachedData(getAutoCacheKey(ay), record, AUTO_CHECK_TTL_SECONDS);
+    if (candidate) {
+      const mergedPreset = resolveTaxYearPreset(ay, candidate.override);
+      const updated = rulesDifferMaterially(baselinePreset.rules, mergedPreset.rules);
+      record = {
+        assessmentYear: ay,
+        financialYear,
+        source: candidate.source,
+        checkedAt: nowIso,
+        updated,
+        rulesVersion: mergedPreset.rulesVersion,
+        statuteReference: mergedPreset.statuteReference,
+        citations: candidate.citations,
+        override: updated ? candidate.override : null,
+      };
+    } else {
+      record = {
+        assessmentYear: ay,
+        financialYear,
+        source: "builtin",
+        checkedAt: nowIso,
+        updated: false,
+        rulesVersion: baselinePreset.rulesVersion,
+        statuteReference: baselinePreset.statuteReference,
+        citations: [],
+        override: null,
+      };
+    }
 
-  if (record.updated) {
-    logger.info(`Auto-updated Indian tax rules for AY ${ay}`, "TaxAutoUpdater", {
-      source: record.source,
-      rulesVersion: record.rulesVersion,
+    autoMemoryCache.set(ay, {
+      expiresAt: Date.now() + AUTO_CHECK_TTL_SECONDS * 1000,
+      record,
     });
-  }
+    await setCachedData(getAutoCacheKey(ay), record, AUTO_CHECK_TTL_SECONDS);
 
-  return record;
+    if (record.updated) {
+      logger.info(`Auto-updated Indian tax rules for AY ${ay}`, "TaxAutoUpdater", {
+        source: record.source,
+        rulesVersion: record.rulesVersion,
+      });
+    }
+
+    return record;
+  });
 }

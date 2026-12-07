@@ -1,0 +1,203 @@
+import * as redisModule from "@/utils/redis";
+
+const inFlightCoalesce = new Map<string, Promise<unknown>>();
+
+/**
+ * Coalesces concurrent misses for the same cache key within a serverless isolate
+ * so cold-start bursts execute at most one upstream fetch/compute operation.
+ */
+export function coalesceInFlight<T>(key: string, factory: () => Promise<T>): Promise<T> {
+  const existing = inFlightCoalesce.get(key) as Promise<T> | undefined;
+  if (existing) {
+    return existing;
+  }
+  const promise = Promise.resolve()
+    .then(factory)
+    .finally(() => {
+      if (inFlightCoalesce.get(key) === promise) {
+        inFlightCoalesce.delete(key);
+      }
+    });
+  inFlightCoalesce.set(key, promise);
+  return promise;
+}
+
+function getSafeRedisExports() {
+  try {
+    const mod = redisModule as unknown as {
+      redis?: {
+        get: <T>(k: string) => Promise<T | null>;
+        set: (k: string, v: unknown, opts?: { ex?: number }) => Promise<unknown>;
+        incr: (k: string) => Promise<number>;
+        expire: (k: string, s: number) => Promise<unknown>;
+      } | null;
+      isRedisConfigured?: boolean;
+      getCachedData?: <T>(k: string) => Promise<T | null>;
+      getCachedDataStrict?: <T>(
+        k: string
+      ) => Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>;
+      setCachedData?: <T>(k: string, v: T, ttl?: number) => Promise<void>;
+      getUserCacheKey?: (u: string | null | undefined, r: string) => string;
+    };
+
+    const getCachedData = (() => {
+      try {
+        return typeof mod.getCachedData === "function" ? mod.getCachedData : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const getCachedDataStrict = (() => {
+      try {
+        return typeof mod.getCachedDataStrict === "function" ? mod.getCachedDataStrict : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const setCachedData = (() => {
+      try {
+        return typeof mod.setCachedData === "function" ? mod.setCachedData : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const getUserCacheKey = (() => {
+      try {
+        return typeof mod.getUserCacheKey === "function" ? mod.getUserCacheKey : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const redisClient = (() => {
+      try {
+        const configured = Boolean(mod.isRedisConfigured);
+        return configured && mod.redis ? mod.redis : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    const configured = (() => {
+      try {
+        return Boolean(mod.isRedisConfigured);
+      } catch {
+        return false;
+      }
+    })();
+
+    return {
+      getCachedData,
+      getCachedDataStrict,
+      setCachedData,
+      getUserCacheKey,
+      redisClient,
+      configured,
+    };
+  } catch {
+    return {
+      getCachedData: null,
+      getCachedDataStrict: null,
+      setCachedData: null,
+      getUserCacheKey: null,
+      redisClient: null,
+      configured: false,
+    };
+  }
+}
+
+export async function safeGetCachedData<T>(key: string): Promise<T | null> {
+  const { getCachedData } = getSafeRedisExports();
+  if (!getCachedData || !key) return null;
+  try {
+    return await getCachedData<T>(key);
+  } catch {
+    return null;
+  }
+}
+
+export async function safeGetCachedDataStrict<T>(
+  key: string
+): Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable"; configured: boolean }> {
+  const { getCachedDataStrict, getCachedData, configured } = getSafeRedisExports();
+  if (getCachedDataStrict) {
+    try {
+      const res = await getCachedDataStrict<T>(key);
+      if (res.status === "hit") return res;
+      return { status: res.status, configured };
+    } catch {
+      return { status: "unavailable", configured };
+    }
+  }
+  if (getCachedData) {
+    try {
+      const data = await getCachedData<T>(key);
+      return data !== null && data !== undefined ? { status: "hit", data } : { status: "miss", configured };
+    } catch {
+      return { status: "unavailable", configured };
+    }
+  }
+  return { status: "unavailable", configured };
+}
+
+export async function safeSetCachedData<T>(key: string, value: T, ttlSeconds: number = 3600): Promise<void> {
+  const { setCachedData } = getSafeRedisExports();
+  if (!setCachedData || !key) return;
+  try {
+    await setCachedData(key, value, ttlSeconds);
+  } catch {
+    // Non-blocking cache write
+  }
+}
+
+export function safeBuildUserCacheKey(userId: string, suffix: string): string {
+  const { getUserCacheKey } = getSafeRedisExports();
+  if (getUserCacheKey) {
+    try {
+      return getUserCacheKey(userId, suffix);
+    } catch {}
+  }
+  return `arthax:cache:${userId}:${suffix}`;
+}
+
+export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {
+  if (!userId || !namespace) return 1;
+  const { getCachedData, redisClient } = getSafeRedisExports();
+  if (!redisClient || !getCachedData) return 1;
+  try {
+    const v = await getCachedData<number>(`arthax:ver:${userId}:${namespace}`);
+    return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export async function bumpUserCacheVersion(userId: string, namespace: string): Promise<void> {
+  if (!userId || !namespace) return;
+  const { redisClient } = getSafeRedisExports();
+  if (!redisClient || typeof redisClient.incr !== "function") return;
+  const verKey = `arthax:ver:${userId}:${namespace}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const op = (async () => {
+      const next = await redisClient.incr(verKey);
+      if (next <= 1 && typeof redisClient.expire === "function") {
+        await redisClient.expire(verKey, 86400 * 30);
+      }
+    })();
+    op.catch(() => {});
+    await Promise.race([
+      op,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => resolve(), 1000);
+      }),
+    ]);
+  } catch {
+    // Non-blocking cache bump
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

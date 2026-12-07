@@ -15,8 +15,11 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 const GMAIL_BATCH_CONCURRENCY = 3;
+const GMAIL_INLINE_MAX_USERS = 9;
+const CRON_TIME_BUDGET_MS = 240_000;
 
 async function handleAutomationCron(req: NextRequest) {
+  const cronStartTime = Date.now();
   const cronSecret = process.env.CRON_SECRET;
   const authHeader = req.headers.get("authorization") || "";
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
@@ -34,7 +37,7 @@ async function handleAutomationCron(req: NextRequest) {
   }
 
   const lockKey = "universal_automation_cron_lock";
-  const lockAcquired = await checkAndSetIdempotency(lockKey, 300);
+  const lockAcquired = await checkAndSetIdempotency(lockKey, 300, { failClosed: true });
   if (!lockAcquired) {
     return NextResponse.json(
       { status: "skipped", reason: "Automation cron already active in distributed lock window" },
@@ -48,13 +51,20 @@ async function handleAutomationCron(req: NextRequest) {
       "AutomationCron"
     );
 
-    // 1. Recover timed-out stuck RUNNING jobs (>15 minutes old) by marking them FAILED cleanly
+    // 1. Recover timed-out stuck RUNNING jobs (>15 minutes old) by marking them FAILED cleanly (bounded batch)
     const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-    const { data: staleJobs } = await supabaseAdmin
+    let staleQuery = supabaseAdmin
       .from("automation_jobs")
       .select("id")
       .eq("status", "RUNNING")
-      .lt("started_at", fifteenMinsAgo);
+      .lt("started_at", fifteenMinsAgo) as unknown as {
+      limit?: (n: number) => Promise<{ data: Array<{ id: string }> | null }>;
+      then: Promise<{ data: Array<{ id: string }> | null }>["then"];
+    };
+    if (typeof staleQuery?.limit === "function") {
+      staleQuery = staleQuery.limit(500) as unknown as typeof staleQuery;
+    }
+    const { data: staleJobs } = await staleQuery;
 
     if (staleJobs && staleJobs.length > 0) {
       const staleIds = staleJobs.map((j) => j.id);
@@ -67,6 +77,21 @@ async function handleAutomationCron(req: NextRequest) {
         })
         .in("id", staleIds);
       logger.info(`[Automation Cron] Closed ${staleJobs.length} timed-out automation job(s)`, "AutomationCron");
+    }
+
+    // 1b. Bounded maintenance pruning of expired idempotency keys & archived operational rows
+    if (!isTest && typeof supabaseAdmin.rpc === "function") {
+      try {
+        await supabaseAdmin.rpc("fn_prune_operational_tables", {
+          p_outbox_days: 30,
+          p_jobs_days: 60,
+          p_batch_limit: 1000,
+        });
+      } catch (pruneErr) {
+        logger.warn("Non-blocking operational table pruning skipped", "AutomationCron", {
+          error: pruneErr instanceof Error ? pruneErr.message : String(pruneErr),
+        });
+      }
     }
 
     // 2. Run independent sub-crons (Recurring rules, Zerodha holdings, Statutory Indian Tax check) concurrently
@@ -128,11 +153,22 @@ async function handleAutomationCron(req: NextRequest) {
       }
     }
 
-    // 3. Discover active Gmail integrations and sync in bounded concurrent batches
-    const { data: integrations, error: intErr } = await supabaseAdmin
+    // 3. Discover active Gmail integrations ordered oldest-synced first (avoiding tail starvation)
+    let gmailQuery = supabaseAdmin
       .from("gmail_integrations")
       .select("user_id, email_address, sync_status")
-      .neq("sync_status", "DISCONNECTED");
+      .neq("sync_status", "DISCONNECTED") as unknown as {
+      order?: (col: string, opts?: { ascending?: boolean }) => typeof gmailQuery;
+      limit?: (n: number) => typeof gmailQuery;
+      then: Promise<{ data: Array<{ user_id: string; email_address: string; sync_status: string }> | null; error: { message?: string } | null }>["then"];
+    };
+    if (typeof gmailQuery?.order === "function") {
+      gmailQuery = gmailQuery.order("last_sync_at", { ascending: true });
+    }
+    if (typeof gmailQuery?.limit === "function") {
+      gmailQuery = gmailQuery.limit(200);
+    }
+    const { data: integrations, error: intErr } = await gmailQuery;
 
     if (intErr) {
       logger.error("Failed to fetch Gmail integrations during automation cron", "AutomationCron", intErr);
@@ -148,9 +184,16 @@ async function handleAutomationCron(req: NextRequest) {
 
     const activeIntegrations = integrations || [];
     const results: Array<Record<string, unknown>> = [];
+    const inlineIntegrations = activeIntegrations.slice(0, GMAIL_INLINE_MAX_USERS);
+    const overflowIntegrations = [...activeIntegrations.slice(GMAIL_INLINE_MAX_USERS)];
+    let enqueuedTailCount = 0;
 
-    for (let i = 0; i < activeIntegrations.length; i += GMAIL_BATCH_CONCURRENCY) {
-      const batch = activeIntegrations.slice(i, i + GMAIL_BATCH_CONCURRENCY);
+    for (let i = 0; i < inlineIntegrations.length; i += GMAIL_BATCH_CONCURRENCY) {
+      if (Date.now() - cronStartTime > CRON_TIME_BUDGET_MS) {
+        overflowIntegrations.push(...inlineIntegrations.slice(i));
+        break;
+      }
+      const batch = inlineIntegrations.slice(i, i + GMAIL_BATCH_CONCURRENCY);
       const batchOutcomes = await Promise.allSettled(
         batch.map(async (integration) => {
           const syncRes = await syncUserGmailStatements(integration.user_id, {
@@ -186,6 +229,27 @@ async function handleAutomationCron(req: NextRequest) {
       });
     }
 
+    if (overflowIntegrations.length > 0 && typeof supabaseAdmin.rpc === "function") {
+      try {
+        const todayBucket = new Date().toISOString().slice(0, 10);
+        const jobsPayload = overflowIntegrations.map((integration) => ({
+          user_id: integration.user_id,
+          job_type: "GMAIL_SYNC",
+          priority: 5,
+          dedup_key: `cron:gmail_sync:${integration.user_id}:${todayBucket}`,
+          payload: { maxMessages: 15, lookbackDays: 14, email: integration.email_address },
+        }));
+        const { data: enqueueRes } = await supabaseAdmin.rpc("fn_enqueue_outbox_jobs", {
+          p_jobs: jobsPayload,
+        });
+        enqueuedTailCount = Number((enqueueRes as { enqueued?: number } | null)?.enqueued ?? overflowIntegrations.length);
+      } catch (enqErr) {
+        logger.warn("Failed to enqueue overflow Gmail sync jobs to outbox", "AutomationCron", {
+          error: enqErr instanceof Error ? enqErr.message : String(enqErr),
+        });
+      }
+    }
+
     const subJobOutcomes: boolean[] = results.map((r) => Boolean(r.success));
     if (recurringJobs !== null) {
       const recOk = recurringJobs.success !== false && !(Array.isArray(recurringJobs.errors) && recurringJobs.errors.length > 0);
@@ -219,6 +283,7 @@ async function handleAutomationCron(req: NextRequest) {
       status: overallStatus,
       timestamp: new Date().toISOString(),
       processedUsers: results.length,
+      ...(enqueuedTailCount > 0 ? { enqueuedOutboxUsers: enqueuedTailCount } : {}),
       results,
       ...(recurringJobs !== null ? { recurringJobs } : {}),
       ...(zerodhaSync !== null ? { zerodhaSync } : {}),

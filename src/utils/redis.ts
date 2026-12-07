@@ -22,22 +22,95 @@ if (typeof window === "undefined" && !isRedisConfigured && process.env.NODE_ENV 
 }
 
 /**
- * Get cached item from Upstash Redis with timeout fallback (max 1000ms)
+ * In-flight single-flight promise registry to coalesce concurrent cache misses per isolate.
  */
-export async function getCachedData<T>(key: string): Promise<T | null> {
-  if (!key || !redis) return null;
+const inFlightCoalesce = new Map<string, Promise<unknown>>();
+
+export function coalesceInFlight<T>(key: string, factory: () => Promise<T>): Promise<T> {
+  const existing = inFlightCoalesce.get(key) as Promise<T> | undefined;
+  if (existing) {
+    return existing;
+  }
+  const promise = Promise.resolve()
+    .then(factory)
+    .finally(() => {
+      if (inFlightCoalesce.get(key) === promise) {
+        inFlightCoalesce.delete(key);
+      }
+    });
+  inFlightCoalesce.set(key, promise);
+  return promise;
+}
+
+/**
+ * Get cached item from Upstash Redis distinguishing a clean miss vs Redis timeout/error.
+ */
+export async function getCachedDataStrict<T>(
+  key: string
+): Promise<{ status: "hit"; data: T } | { status: "miss" } | { status: "unavailable" }> {
+  if (!key || !redis) return { status: "unavailable" };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const fetchPromise = redis.get<T>(key);
     fetchPromise.catch(() => {});
     const timeoutPromise = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), 1000);
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, 1000);
     });
     const data = await Promise.race([fetchPromise, timeoutPromise]);
-    return data ?? null;
+    if (timedOut) {
+      return { status: "unavailable" };
+    }
+    return data !== null && data !== undefined ? { status: "hit", data } : { status: "miss" };
   } catch (err) {
     console.warn(`[Redis Cache] Failed to get ${key}:`, err);
-    return null;
+    return { status: "unavailable" };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Get cached item from Upstash Redis with timeout fallback (max 1000ms)
+ */
+export async function getCachedData<T>(key: string): Promise<T | null> {
+  const res = await getCachedDataStrict<T>(key);
+  return res.status === "hit" ? res.data : null;
+}
+
+/**
+ * Read or bump an O(1) per-user cache generation token so wildcard/historical views
+ * (like arbitrary analytics months or tax snapshots) invalidate cleanly without scanning keys.
+ */
+export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {
+  if (!userId || !namespace || !redis) return 1;
+  const v = await getCachedData<number>(`arthax:ver:${userId}:${namespace}`);
+  return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+}
+
+export async function bumpUserCacheVersion(userId: string, namespace: string): Promise<void> {
+  if (!userId || !namespace || !redis) return;
+  const verKey = `arthax:ver:${userId}:${namespace}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const op = (async () => {
+      const next = await redis.incr(verKey);
+      if (next <= 1) {
+        await redis.expire(verKey, 86400 * 30);
+      }
+    })();
+    op.catch(() => {});
+    await Promise.race([
+      op,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => resolve(), 1000);
+      }),
+    ]);
+  } catch {
+    // Non-blocking cache version bump
   } finally {
     if (timer) clearTimeout(timer);
   }

@@ -5,6 +5,15 @@ import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
 import {
+  coalesceInFlight,
+  getUserCacheVersion,
+  safeBuildUserCacheKey,
+  safeGetCachedData,
+  safeSetCachedData,
+} from "@/utils/coalesce";
+
+export const maxDuration = 60;
+import {
   computeBullionHoldingValuation,
   fetchBatchStockQuotes,
   fetchLiveBullionRates,
@@ -1355,7 +1364,28 @@ export const GET = createApiRoute({
         return apiError("Invalid tax slab rate. Expected a number between 0 and 0.45.", "VALIDATION_ERROR", 400, undefined, req);
       }
     }
-    return computeTaxAnalysis(userId!, query.get("ay"), parsedSlab);
+    const ay = normalizeAssessmentYear(query.get("ay") || getCurrentIndianAssessmentYear());
+    const ver = await getUserCacheVersion(userId!, "tax");
+    const cacheKey = safeBuildUserCacheKey(userId!, `tax:v${ver}:${ay}:${parsedSlab}`);
+    const bypassCache = query.get("refresh") === "true";
+
+    if (!bypassCache) {
+      const cached = await safeGetCachedData<TaxAnalysisPayload>(cacheKey);
+      if (
+        cached &&
+        typeof cached === "object" &&
+        typeof cached.assessmentYear === "string" &&
+        cached.realized &&
+        typeof cached.realized === "object" &&
+        Array.isArray(cached.harvestingOpportunities)
+      ) {
+        return cached;
+      }
+    }
+
+    const result = await coalesceInFlight(cacheKey, () => computeTaxAnalysis(userId!, ay, parsedSlab));
+    void safeSetCachedData(cacheKey, result, 300);
+    return result;
   },
 });
 

@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCachedData, setCachedData, getUserCacheKey } from "@/utils/redis";
+import { coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
 import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/utils/monthUtils";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
@@ -106,7 +107,9 @@ export const GET = createApiRoute({
     const targetMonth = monthCheck.value || getCurrentMonthYear();
     const bypassCache = query.get("refresh") === "true";
 
-    const cacheKey = getUserCacheKey(userId!, `analytics:${targetMonth}`);
+    const cacheVer = await getUserCacheVersion(userId!, "analytics");
+    const cacheKey = getUserCacheKey(userId!, `analytics:v${cacheVer}:${targetMonth}`);
+    const legacyCacheKey = getUserCacheKey(userId!, `analytics:${targetMonth}`);
 
     // 1. Check Redis Cache
     if (!bypassCache) {
@@ -119,7 +122,10 @@ export const GET = createApiRoute({
     }
 
     try {
-      const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
+      const { summary, isCurrentMonth, persistSnapshot } = await coalesceInFlight(
+        bypassCache ? `${cacheKey}:refresh` : cacheKey,
+        async () => {
+          const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
 
       const now = new Date();
       const istToday = getLocalDateString(now, "Asia/Kolkata");
@@ -182,11 +188,19 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         (async () => {
           try {
-            return await supabaseAdmin
+            let snapQuery: any = supabaseAdmin
               .from("net_worth_snapshots")
               .select("snapshot_date, net_worth, total_assets, total_liabilities")
               .eq("user_id", userId!)
-              .order("snapshot_date", { ascending: true });
+              .order("snapshot_date", { ascending: false });
+            if (typeof snapQuery?.limit === "function") {
+              snapQuery = snapQuery.limit(90);
+            }
+            const res = await snapQuery;
+            if (Array.isArray(res?.data)) {
+              return { ...res, data: [...res.data].reverse() };
+            }
+            return res;
           } catch {
             return { data: [], error: null };
           }
@@ -507,7 +521,7 @@ export const GET = createApiRoute({
           totalLiabilities: roundMoney(r.total_liabilities || 0),
         }));
 
-      const summary: AnalyticsSummary = {
+      const builtSummary: AnalyticsSummary = {
         portfolio: {
           totalAssets,
           totalLiabilities,
@@ -556,10 +570,15 @@ export const GET = createApiRoute({
         accounts: mappedAccounts,
       };
 
+          return { summary: builtSummary, isCurrentMonth, persistSnapshot };
+        }
+      );
+
       // Persist snapshot ONLY for current month queries (never overwrite historical months), and cache summary (10 min TTL)
       await Promise.allSettled([
         ...(isCurrentMonth ? [persistSnapshot()] : []),
         setCachedData(cacheKey, summary, 600),
+        ...(cacheVer === 1 ? [setCachedData(legacyCacheKey, summary, 600)] : []),
       ]);
 
       return apiSuccess(summary, { cached: false, month: targetMonth }, 200, req);
