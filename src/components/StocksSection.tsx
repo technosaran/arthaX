@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR } from "@/utils/money";
+import { formatINRFlex as formatINR, mulMoney, roundMoney, subMoney } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   TrendingUp,
   TrendingDown,
@@ -144,12 +145,34 @@ export default function StocksSection() {
   // UI state
   const [loading, setLoading] = useState(true);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefetchRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   const holdingsRef = useRef<StockHolding[]>(holdings);
 
   useEffect(() => {
     holdingsRef.current = holdings;
   }, [holdings]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
+    if (!user) {
+      setHoldings([]);
+      setTransactions([]);
+      setQuotes({});
+      setAccounts([]);
+      setLoading(false);
+    }
+  }, [user]);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
@@ -188,26 +211,48 @@ export default function StocksSection() {
     }).format(val);
   }, []);
 
-  // Fetch real Indian market quotes from /api/v1/stocks/quote
+  // Fetch real Indian market quotes from /api/v1/stocks/quote (deduplicated & chunked in batches of 50)
   const fetchQuotesForHoldings = useCallback(async (list: StockHolding[], force = false) => {
-    if (list.length === 0) return;
+    const activeHoldings = list.filter((h) => Number(h.quantity) > 0);
+    if (activeHoldings.length === 0) return;
+    const reqUserId = activeUserIdRef.current;
     try {
-      const symbolParams = list.map((h) => `${h.symbol}:${h.exchange}`).join(",");
-      const url = `/api/v1/stocks/quote?symbols=${encodeURIComponent(symbolParams)}${
-        force ? "&refresh=true" : ""
-      }`;
+      const uniquePairs = Array.from(
+        new Set(activeHoldings.map((h) => `${h.symbol.trim().toUpperCase()}:${h.exchange || "NSE"}`))
+      );
+      const chunks: string[][] = [];
+      for (let i = 0; i < uniquePairs.length; i += 50) {
+        chunks.push(uniquePairs.slice(i, i + 50));
+      }
 
-      const res = await fetch(url);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.quotes) {
-          setQuotes((prev) => ({ ...prev, ...data.quotes }));
+      const mergedQuotes: Record<string, StockQuote> = {};
+      let hadError = false;
+      for (const chunk of chunks) {
+        const symbolParams = chunk.join(",");
+        const url = `/api/v1/stocks/quote?symbols=${encodeURIComponent(symbolParams)}${
+          force ? "&refresh=true" : ""
+        }`;
+        const res = await fetch(url);
+        if (!res.ok) {
+          hadError = true;
+          continue;
         }
-        if (force) {
+        const data = await readJsonSafe<{ quotes?: Record<string, StockQuote> }>(res);
+        if (data?.quotes) {
+          Object.assign(mergedQuotes, data.quotes);
+        }
+      }
+
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (Object.keys(mergedQuotes).length > 0) {
+        setQuotes((prev) => ({ ...prev, ...mergedQuotes }));
+      }
+      if (force) {
+        if (hadError && Object.keys(mergedQuotes).length === 0) {
+          showToast("Quote Refresh Failed", "Could not fetch latest market prices from NSE/BSE.", "error");
+        } else {
           showToast("Quotes Updated", "Latest Indian stock market prices refreshed successfully.", "success");
         }
-      } else if (force) {
-        showToast("Quote Refresh Failed", `Could not fetch latest market prices (HTTP ${res.status}).`, "error");
       }
     } catch (err) {
       console.error("[Stocks] Error updating quotes:", err);
@@ -219,7 +264,12 @@ export default function StocksSection() {
 
   // Fetch initial data: holdings, transactions, accounts
   const fetchData = useCallback(async () => {
-    if (!user || inFlightRef.current) return;
+    if (!user) return;
+    const reqUserId = user.id;
+    if (inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
     try {
       if (holdingsRef.current.length === 0) {
@@ -233,48 +283,60 @@ export default function StocksSection() {
 
       const [holdingsRes, accountsRes] = await Promise.all([
         fetch("/api/v1/stocks/holdings", { headers }),
-        supabase.from("accounts").select("id, name, type, balance").order("name", { ascending: true }),
+        supabase.from("accounts").select("id, name, type, balance").eq("user_id", user.id).order("name", { ascending: true }),
       ]);
 
-      if (accountsRes.data) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (!accountsRes.error && accountsRes.data) {
         setAccounts(accountsRes.data);
       }
 
       if (!holdingsRes.ok) {
         throw new Error(`HTTP ${holdingsRes.status}`);
       }
-      const json = await holdingsRes.json();
-      const holdingsData: StockHolding[] = json.holdings || [];
+      const json = await readJsonSafe<{ holdings?: StockHolding[]; transactions?: StockTransaction[] }>(holdingsRes);
+      const holdingsData: StockHolding[] = json?.holdings || [];
       setHoldings(holdingsData);
-      setTransactions(json.transactions || []);
+      setTransactions(json?.transactions || []);
 
-      // Immediately fetch live quotes for all holdings
+      // Immediately fetch live quotes for all active holdings
       if (holdingsData.length > 0) {
-        fetchQuotesForHoldings(holdingsData, false);
+        void fetchQuotesForHoldings(holdingsData, false);
       }
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[Stocks] Error loading holdings:", err);
       showToast("Portfolio Load Failed", "Failed to load stock portfolio data. Please check connection.", "error");
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          void fetchData();
+        }
+      } else {
+        pendingRefetchRef.current = false;
+      }
     }
   }, [user, supabase, showToast, fetchQuotesForHoldings]);
 
   useEffect(() => {
-    fetchData();
+    if (!user) return;
+    void fetchData();
     // Silent background auto-sync from Zerodha only once when session is active
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
         const { data: { session } } = await supabase.auth.getSession();
         const synced = await autoSyncZerodhaIfConnected(session?.access_token);
-        if (synced) {
-          fetchData();
+        if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
+          void fetchData();
         }
       })();
     }
-  }, [fetchData, supabase]);
+  }, [user, fetchData, supabase]);
 
   // Sync holdings directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
@@ -348,6 +410,7 @@ export default function StocksSection() {
 
   const handleSaveStock = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingStock) return;
     const qty = Number(formQuantity);
     const avgPrice = Number(formAvgBuyPrice);
     if (!editingStock && !formSymbol.trim()) {
@@ -365,8 +428,11 @@ export default function StocksSection() {
 
     const parsedTarget = formTargetPrice.trim() ? Number(formTargetPrice) : null;
     const parsedStop = formStopLoss.trim() ? Number(formStopLoss) : null;
-    if ((parsedTarget !== null && parsedTarget <= 0) || (parsedStop !== null && parsedStop <= 0)) {
-      showToast("Invalid Alert Level", "Target price and stop loss must be positive numbers.", "warning");
+    if (
+      (parsedTarget !== null && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) ||
+      (parsedStop !== null && (!Number.isFinite(parsedStop) || parsedStop <= 0))
+    ) {
+      showToast("Invalid Alert Level", "Target price and stop loss must be valid positive numbers.", "warning");
       return;
     }
 
@@ -408,9 +474,9 @@ export default function StocksSection() {
         headers,
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to save stock holding");
+        throw new Error(extractApiErrorMessage(json, "Failed to save stock holding"));
       }
 
       showToast(
@@ -436,7 +502,7 @@ export default function StocksSection() {
   };
 
   const confirmDeleteStock = async () => {
-    if (!deleteConfirmHolding) return;
+    if (!deleteConfirmHolding || deletingStock) return;
     setDeletingStock(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -447,9 +513,9 @@ export default function StocksSection() {
         method: "DELETE",
         headers,
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to delete holding");
+        throw new Error(extractApiErrorMessage(json, "Failed to delete holding"));
       }
       showToast(
         "Holding Removed",
@@ -483,27 +549,27 @@ export default function StocksSection() {
 
       const qty = Number(h.quantity) || 0;
       const avgPrice = Number(h.avg_buy_price) || 0;
-      const invested = qty * avgPrice;
+      const invested = mulMoney(qty, avgPrice);
 
       // Current Price fallback to avgPrice if quote not loaded yet
       const ltp = quote && quote.currentPrice > 0 ? quote.currentPrice : avgPrice;
-      const currentValue = qty * ltp;
-      const pnl = currentValue - invested;
+      const currentValue = mulMoney(qty, ltp);
+      const pnl = subMoney(currentValue, invested);
       const pnlPercent = invested > 0 ? (pnl / invested) * 100 : 0;
 
       const dayChangePerShare = quote?.change || 0;
       const dayChangePercent = quote?.changePercent || 0;
-      const dayTotalChange = qty * dayChangePerShare;
+      const dayTotalChange = mulMoney(qty, dayChangePerShare);
       const prevClose = quote?.previousClose && quote.previousClose > 0 ? quote.previousClose : ltp;
 
-      totalInvested += invested;
-      totalCurrentValue += currentValue;
-      totalDayChange += dayTotalChange;
-      totalPrevValue += qty * prevClose;
+      totalInvested = roundMoney(totalInvested + invested);
+      totalCurrentValue = roundMoney(totalCurrentValue + currentValue);
+      totalDayChange = roundMoney(totalDayChange + dayTotalChange);
+      totalPrevValue = roundMoney(totalPrevValue + mulMoney(qty, prevClose));
 
       if (qty > 0) {
-        if (pnl >= 0) profitableCount++;
-        else lossCount++;
+        if (pnl > 0) profitableCount++;
+        else if (pnl < 0) lossCount++;
       }
 
       enriched.push({
@@ -593,11 +659,12 @@ export default function StocksSection() {
     return list;
   }, [portfolioStats.enrichedHoldings, searchQuery, filterType, selectedSector, sortBy, showExited]);
 
-  // Sector breakdown segments for InteractiveDonutChart
+  // Sector breakdown segments for InteractiveDonutChart (active holdings only)
   const sectorSegments: DonutSegment[] = useMemo(() => {
     const sectorTotals: Record<string, number> = {};
 
     for (const h of portfolioStats.enrichedHoldings) {
+      if (h.qty <= 0 || h.currentValue <= 0) continue;
       const sec = h.sector || "Other";
       sectorTotals[sec] = (sectorTotals[sec] || 0) + h.currentValue;
     }
@@ -617,10 +684,11 @@ export default function StocksSection() {
     return ensureDistinctSegmentColors(sorted);
   }, [portfolioStats.enrichedHoldings, portfolioStats.totalCurrentValue]);
 
-  // Stock weight allocation segments
+  // Stock weight allocation segments (active holdings only)
   const stockWeightSegments: DonutSegment[] = useMemo(() => {
     const totalVal = portfolioStats.totalCurrentValue;
     const top10 = [...portfolioStats.enrichedHoldings]
+      .filter((h) => h.qty > 0 && h.currentValue > 0)
       .sort((a, b) => b.currentValue - a.currentValue)
       .slice(0, 10)
       .map((h, i) => ({
@@ -666,6 +734,16 @@ export default function StocksSection() {
             <Button
               variant="outline"
               size="sm"
+              icon={<RefreshCw size={13} />}
+              disabled={holdings.filter((h) => Number(h.quantity) > 0).length === 0}
+              onClick={() => void fetchQuotesForHoldings(holdings, true)}
+              title="Refresh live NSE/BSE prices for active stocks"
+            >
+              Refresh Quotes
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               icon={<Upload size={13} />}
               onClick={() => setUploadModalOpen(true)}
               title="Import NSDL/CDSL e-CAS PDF or Zerodha/Groww CSV"
@@ -701,7 +779,7 @@ export default function StocksSection() {
         <StatCard
           label="Total Invested"
           value={loading ? <Skeleton className="h-8 w-32 rounded-lg" /> : formatINR(portfolioStats.totalInvested)}
-          subtitle={`${holdings.length} stocks across NSE & BSE`}
+          subtitle={`${holdings.filter((h) => Number(h.quantity) > 0).length} active stocks across NSE & BSE`}
           icon={<Layers className="text-sky-400" size={18} />}
         />
 
@@ -808,7 +886,7 @@ export default function StocksSection() {
           options={[
             {
               value: "holdings",
-              label: `Holdings (${holdings.length})`,
+              label: `Holdings (${holdings.filter((h) => Number(h.quantity) > 0).length})`,
               icon: <List size={14} />,
             },
             {
@@ -1001,19 +1079,31 @@ export default function StocksSection() {
             />
           ) : displayedHoldings.length === 0 ? (
             <div className="p-8 text-center rounded-2xl bg-[var(--app-card)] border border-[var(--app-border)]">
-              <p className="text-sm text-[var(--app-muted)]">No stocks matched your search filters.</p>
-              <Button
-                variant="ghost"
-                size="xs"
-                className="mt-3"
-                onClick={() => {
-                  setSearchQuery("");
-                  setFilterType("all");
-                  setSelectedSector("all");
-                }}
-              >
-                Reset Filters
-              </Button>
+              <p className="text-sm text-[var(--app-muted)]">
+                {!showExited && holdings.every((h) => Number(h.quantity) <= 0)
+                  ? "All stock positions have 0 active shares (exited)."
+                  : "No stocks matched your search filters."}
+              </p>
+              <div className="mt-3 flex items-center justify-center gap-2">
+                {!showExited && holdings.some((h) => Number(h.quantity) <= 0) && (
+                  <Button variant="outline" size="xs" onClick={() => setShowExited(true)}>
+                    Show Exited Holdings
+                  </Button>
+                )}
+                {(searchQuery || filterType !== "all" || selectedSector !== "all") && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setFilterType("all");
+                      setSelectedSector("all");
+                    }}
+                  >
+                    Reset Filters
+                  </Button>
+                )}
+              </div>
             </div>
           ) : displayMode === "table" ? (
             /* ZERODHA KITE TABULAR HOLDINGS VIEW */
@@ -1507,7 +1597,7 @@ export default function StocksSection() {
       {/* Add / Edit Stock Holding Modal */}
       <Modal
         isOpen={stockModalOpen}
-        onClose={() => setStockModalOpen(false)}
+        onClose={() => !savingStock && setStockModalOpen(false)}
         title={editingStock ? `Edit ${editingStock.symbol} (${editingStock.exchange})` : "Add Equity Stock Lot"}
         description={
           editingStock
@@ -1638,7 +1728,7 @@ export default function StocksSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" onClick={() => setStockModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" disabled={savingStock} onClick={() => setStockModalOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" disabled={savingStock}>

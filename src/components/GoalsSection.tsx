@@ -210,7 +210,11 @@ export default function GoalsSection() {
   const [goals, setGoals] = useState<GoalItem[]>(initialGoals);
   const [loading, setLoading] = useState<boolean>(initialGoals.length === 0);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefetchRef = useRef<boolean>(false);
+  const activeUserIdRef = useRef<string | undefined>(user?.id);
+  const isMountedRef = useRef<boolean>(true);
   const [submitting, setSubmitting] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -239,15 +243,40 @@ export default function GoalsSection() {
   const [formAssignedMembers, setFormAssignedMembers] = useState("");
 
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id;
+    pendingRefetchRef.current = false;
+    if (!user?.id) {
+      setGoals([]);
+      setLoading(false);
+      return;
+    }
+    const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey) || [];
+    setGoals(cached);
+    setLoading(cached.length === 0);
+  }, [user?.id, redisGoalsKey]);
+
   // 1. Fetch Goals from Supabase
   const fetchGoals = useCallback(
     async (skipCache: boolean = false) => {
-      if (!user || inFlightRef.current) return;
+      if (!user) return;
+      if (inFlightRef.current) {
+        pendingRefetchRef.current = true;
+        return;
+      }
+      const fetchUserId = user.id;
       inFlightRef.current = true;
       try {
         if (!skipCache) {
           const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey);
-          if (cached && cached.length > 0) {
+          if (cached && cached.length > 0 && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
             setGoals(cached);
             setLoading(false);
           }
@@ -257,10 +286,12 @@ export default function GoalsSection() {
         const { data, error } = await supabase
           .from("family_goals")
           .select("*")
-          .eq("user_id", user.id)
+          .eq("user_id", fetchUserId)
           .order("created_at", { ascending: false });
 
         if (error) throw error;
+
+        if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
         const normalized: GoalItem[] = (data || []).map((row) => ({
           ...row,
@@ -276,23 +307,48 @@ export default function GoalsSection() {
         saveToCache(redisGoalsKey, normalized);
       } catch (err: any) {
         console.error("[Goals] Fetch Error:", err);
-        showToast(err?.message || "Failed to load financial goals.", "error");
+        if (isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+          showToast("Load Failed", err?.message || "Failed to load financial goals.", "error");
+        }
       } finally {
-        setLoading(false);
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
         inFlightRef.current = false;
+        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+          pendingRefetchRef.current = false;
+          void fetchGoals(true);
+        }
       }
     },
     [user, redisGoalsKey, showToast]
   );
 
-  // 2. Initial Fetch & Realtime Subscription
+  // 2. Initial Fetch, App Event Listeners & Realtime Subscription
   useEffect(() => {
     fetchGoals();
     if (!user) return;
 
+    const handleWorkspaceWiped = () => {
+      setGoals([]);
+      setLoading(false);
+      setIsFormModalOpen(false);
+      setIsDepositModalOpen(false);
+      setDeleteConfirmationId(null);
+      fetchGoals(true);
+    };
+    const handleFinancialUpdated = () => {
+      fetchGoals(true);
+    };
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
+      window.addEventListener("arthax:financial_data_updated", handleFinancialUpdated);
+    }
+
     const supabase = createClient();
     const channel = supabase
-      .channel("public:family_goals:realtime")
+      .channel(`family_goals:${user.id}`)
       .on(
         "postgres_changes",
         {
@@ -309,6 +365,10 @@ export default function GoalsSection() {
 
     return () => {
       supabase.removeChannel(channel);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
+        window.removeEventListener("arthax:financial_data_updated", handleFinancialUpdated);
+      }
     };
   }, [user, fetchGoals]);
 
@@ -370,17 +430,22 @@ export default function GoalsSection() {
   // Submit Create or Edit Goal
   const handleSubmitGoal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitting) return;
 
     const targetVal = parseFloat(formTargetAmount);
-    const currentVal = parseFloat(formCurrentAmount) || 0;
+    const trimmedCurrent = formCurrentAmount.trim();
+    const currentVal = trimmedCurrent === "" ? 0 : parseFloat(trimmedCurrent);
 
     if (!formTitle.trim()) {
       showToast("Goal Title Required", "Please enter a descriptive title for your financial goal.", "warning");
       return;
     }
-    if (isNaN(targetVal) || targetVal <= 0) {
+    if (!Number.isFinite(targetVal) || targetVal <= 0) {
       showToast("Invalid Target Amount", "Please enter a valid target savings amount greater than ₹0.", "warning");
+      return;
+    }
+    if (!Number.isFinite(currentVal) || currentVal < 0) {
+      showToast("Invalid Saved Amount", "Initial saved amount must be ₹0 or greater.", "warning");
       return;
     }
 
@@ -389,12 +454,16 @@ export default function GoalsSection() {
 
     try {
       const computedStatus: "active" | "completed" | "paused" =
-        currentVal >= targetVal ? "completed" : formStatus;
+        currentVal >= targetVal ? "completed" : formStatus === "completed" ? "active" : formStatus;
 
-      const parsedMembers = formAssignedMembers
-        .split(",")
-        .map((m) => m.trim())
-        .filter(Boolean);
+      const parsedMembers = Array.from(
+        new Set(
+          formAssignedMembers
+            .split(",")
+            .map((m) => m.trim())
+            .filter(Boolean)
+        )
+      );
 
       const payload = {
         user_id: user.id,
@@ -439,11 +508,19 @@ export default function GoalsSection() {
   // Submit Deposit / Withdraw Amount
   const handleDepositSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !depositTargetGoal) return;
+    if (!user || !depositTargetGoal || submitting) return;
 
     const delta = parseFloat(depositAmount);
-    if (isNaN(delta) || delta <= 0) {
+    if (!Number.isFinite(delta) || delta <= 0) {
       showToast("Invalid Amount", "Please enter a valid contribution amount greater than ₹0.", "warning");
+      return;
+    }
+    if (depositType === "withdraw" && delta > depositTargetGoal.current_amount) {
+      showToast(
+        "Amount Exceeds Balance",
+        `Cannot withdraw ${formatINR(delta)} when saved balance is ${formatINR(depositTargetGoal.current_amount)}.`,
+        "warning"
+      );
       return;
     }
 
@@ -513,8 +590,13 @@ export default function GoalsSection() {
 
   // Quick Status Toggle (e.g. Pause / Resume)
   const handleToggleStatus = async (goal: GoalItem) => {
-    if (!user) return;
+    if (!user || togglingId || submitting) return;
+    if (goal.status === "completed") {
+      showToast("Goal Already Completed", "Completed goals cannot be paused. Edit or adjust balance first.", "info");
+      return;
+    }
     const nextStatus = goal.status === "paused" ? "active" : "paused";
+    setTogglingId(goal.id);
     const supabase = createClient();
     try {
       const { error } = await supabase
@@ -535,12 +617,14 @@ export default function GoalsSection() {
       await fetchGoals(true);
     } catch (err: any) {
       showToast("Status Update Failed", err.message || "Failed to update status", "error");
+    } finally {
+      setTogglingId(null);
     }
   };
 
   // Delete Goal
   const handleDeleteGoal = async (id: string) => {
-    if (!user) return;
+    if (!user || submitting) return;
     setSubmitting(true);
     const supabase = createClient();
     try {
@@ -626,7 +710,12 @@ export default function GoalsSection() {
   // Helper to compute deadline info with human-friendly units
   const getDeadlineInfo = (targetDateStr?: string | null, targetAmount: number = 0, currentAmount: number = 0) => {
     if (!targetDateStr) return null;
-    const target = new Date(targetDateStr);
+    const dateMatch = targetDateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const target = dateMatch
+      ? new Date(Number(dateMatch[1]), Number(dateMatch[2]) - 1, Number(dateMatch[3]))
+      : new Date(targetDateStr);
+    if (Number.isNaN(target.getTime())) return null;
+
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     target.setHours(0, 0, 0, 0);
@@ -639,7 +728,7 @@ export default function GoalsSection() {
     const requiredPerMonth = remaining > 0 ? Math.ceil(remaining / diffMonths) : 0;
 
     // Friendly display: "1.6 yrs left" or "20 mos left" or "35 days left"
-    let friendlyRemaining = `${diffDays} days left`;
+    let friendlyRemaining = diffDays === 0 ? "Due today" : `${diffDays} days left`;
     if (diffDays > 365) {
       const years = (diffDays / 365).toFixed(1);
       friendlyRemaining = `${years} yrs left (${diffDays}d)`;
@@ -700,7 +789,7 @@ export default function GoalsSection() {
             value={formatINR(stats.totalTarget)}
             icon={<Target size={18} />}
             iconColor="sky"
-            subtitle={`${stats.totalCount} active targets declared`}
+            subtitle={`${stats.totalCount} ${stats.totalCount === 1 ? "goal" : "goals"} tracked (${stats.completedCount} completed)`}
           />
           <StatCard
             label="Total Capital Saved"
@@ -941,9 +1030,9 @@ export default function GoalsSection() {
                   {Array.isArray(goal.assigned_members) && goal.assigned_members.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5 mb-3">
                       <Users size={11} className="text-[var(--app-muted)]" />
-                      {goal.assigned_members.map((m: unknown) => (
+                      {goal.assigned_members.map((m: unknown, mIdx: number) => (
                         <span
-                          key={String(m)}
+                          key={`${String(m)}-${mIdx}`}
                           className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-[var(--app-fg)]"
                         >
                           {String(m)}
@@ -1029,7 +1118,11 @@ export default function GoalsSection() {
                             {deadline.formattedDate}
                           </span>
                           <div>
-                            {deadline.isOverdue && !isCompleted ? (
+                            {isCompleted ? (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md inline-block bg-emerald-500/15 text-emerald-400 border border-emerald-500/25">
+                                Completed
+                              </span>
+                            ) : deadline.isOverdue ? (
                               <span className="text-[10px] font-medium text-rose-400 flex items-center gap-1">
                                 <AlertTriangle size={11} /> Overdue
                               </span>
@@ -1119,15 +1212,20 @@ export default function GoalsSection() {
 
                   {/* Unified Micro Icon Toolbar */}
                   <div className="flex items-center rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] p-0.5 shadow-xs">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleStatus(goal)}
-                      title={isPaused ? "Resume Goal tracking" : "Pause Goal tracking"}
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer active:scale-95"
-                    >
-                      {isPaused ? <Play size={14} className="text-emerald-400" /> : <Pause size={14} />}
-                    </button>
-                    <div className="w-[1px] h-3.5 bg-[var(--app-border)]" />
+                    {!isCompleted && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStatus(goal)}
+                          disabled={togglingId === goal.id || submitting}
+                          title={isPaused ? "Resume Goal tracking" : "Pause Goal tracking"}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                        >
+                          {isPaused ? <Play size={14} className="text-emerald-400" /> : <Pause size={14} />}
+                        </button>
+                        <div className="w-[1px] h-3.5 bg-[var(--app-border)]" />
+                      </>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditModal(goal)}
@@ -1178,7 +1276,9 @@ export default function GoalsSection() {
       {/* 5. Create / Edit Goal Modal */}
       <Modal
         isOpen={isFormModalOpen}
-        onClose={() => setIsFormModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setIsFormModalOpen(false);
+        }}
         title={editingGoal ? "Edit Financial Goal" : "Create Financial Goal"}
         description="Set your savings target, deadline, and category to track milestone progress."
         size="md"
@@ -1199,10 +1299,15 @@ export default function GoalsSection() {
               label="Category"
               value={formCategory}
               onChange={(e) => handleCategorySelect(e.target.value)}
-              options={GOAL_CATEGORIES.map((c) => ({
-                value: c.name,
-                label: c.name,
-              }))}
+              options={[
+                ...(formCategory && !GOAL_CATEGORIES.some((c) => c.name === formCategory)
+                  ? [{ value: formCategory, label: formCategory }]
+                  : []),
+                ...GOAL_CATEGORIES.map((c) => ({
+                  value: c.name,
+                  label: c.name,
+                })),
+              ]}
             />
           </div>
 
@@ -1301,7 +1406,9 @@ export default function GoalsSection() {
       {/* 6. Deposit / Withdraw Funds Modal */}
       <Modal
         isOpen={isDepositModalOpen}
-        onClose={() => setIsDepositModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setIsDepositModalOpen(false);
+        }}
         title={
           depositType === "add"
             ? `Add Funds to "${depositTargetGoal?.title}"`
@@ -1373,16 +1480,18 @@ export default function GoalsSection() {
               <div className="flex items-center justify-between text-[var(--app-muted)]">
                 <span>New Progress:</span>
                 <span className="font-mono font-semibold text-emerald-400">
-                  {Math.min(
-                    100,
-                    Math.round(
-                      ((depositType === "add"
-                        ? depositTargetGoal.current_amount + parseFloat(depositAmount)
-                        : Math.max(0, depositTargetGoal.current_amount - parseFloat(depositAmount))) /
-                        depositTargetGoal.target_amount) *
-                        100
-                    )
-                  )}
+                  {depositTargetGoal.target_amount > 0
+                    ? Math.min(
+                        100,
+                        Math.round(
+                          ((depositType === "add"
+                            ? depositTargetGoal.current_amount + parseFloat(depositAmount)
+                            : Math.max(0, depositTargetGoal.current_amount - parseFloat(depositAmount))) /
+                            depositTargetGoal.target_amount) *
+                            100
+                        )
+                      )
+                    : 0}
                   %
                 </span>
               </div>
@@ -1413,7 +1522,9 @@ export default function GoalsSection() {
       {/* 7. Delete Confirmation Modal */}
       <Modal
         isOpen={Boolean(deleteConfirmationId)}
-        onClose={() => setDeleteConfirmationId(null)}
+        onClose={() => {
+          if (!submitting) setDeleteConfirmationId(null);
+        }}
         title="Delete Financial Goal"
         description="Are you sure you want to permanently delete this goal? This action cannot be undone."
         size="sm"

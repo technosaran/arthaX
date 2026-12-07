@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Zap,
   TrendingUp,
@@ -17,6 +18,7 @@ import {
   Pencil,
   Trash2,
   CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -90,13 +92,38 @@ export default function FnoSection() {
   const [positions, setPositions] = useState<FnoPosition[]>([]);
   const [trades, setTrades] = useState<FnoTrade[]>([]);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showAllTrades, setShowAllTrades] = useState(false);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefetchRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   const positionsRef = useRef<FnoPosition[]>(positions);
+  const [deleteConfirmPos, setDeleteConfirmPos] = useState<FnoPosition | null>(null);
+  const [deletingPos, setDeletingPos] = useState(false);
 
   useEffect(() => {
     positionsRef.current = positions;
   }, [positions]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
+    if (!user) {
+      setPositions([]);
+      setTrades([]);
+      setErrorMsg(null);
+      setLoading(false);
+    }
+  }, [user]);
 
   // Filter & Search
   const [positionFilter, setPositionFilter] = useState<"all" | "open" | "closed">("open");
@@ -131,8 +158,14 @@ export default function FnoSection() {
 
   // Fetch Positions & Accounts
   const fetchData = useCallback(async () => {
-    if (!user || inFlightRef.current) return;
+    if (!user) return;
+    const reqUserId = user.id;
+    if (inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
+    setErrorMsg(null);
     try {
       if (positionsRef.current.length === 0) {
         setLoading(true);
@@ -144,39 +177,54 @@ export default function FnoSection() {
       }
 
       const posRes = await fetch("/api/v1/fno/positions", { headers });
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       if (!posRes.ok) {
-        throw new Error(`HTTP ${posRes.status}`);
+        const errJson = await readJsonSafe(posRes);
+        throw new Error(extractApiErrorMessage(errJson, `HTTP ${posRes.status}`));
       }
-      const json = await posRes.json();
-      setPositions(json.positions || []);
-      setTrades(json.trades || []);
+      const json = await readJsonSafe<{ positions?: FnoPosition[]; trades?: FnoTrade[] }>(posRes);
+      setPositions(json?.positions || []);
+      setTrades(json?.trades || []);
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[F&O] Error loading data:", err);
-      showToast("F&O Data Failed", "Could not load Futures & Options positions.", "error");
+      const msg = err instanceof Error ? err.message : "Could not load Futures & Options positions.";
+      setErrorMsg(msg);
+      showToast("F&O Data Failed", msg, "error");
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          void fetchData();
+        }
+      } else {
+        pendingRefetchRef.current = false;
+      }
     }
   }, [user, supabase, showToast]);
 
   useEffect(() => {
-    fetchData();
+    if (!user) return;
+    void fetchData();
     // Silent background auto-sync from Zerodha only once when session is active
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
         const { data: { session } } = await supabase.auth.getSession();
         const synced = await autoSyncZerodhaIfConnected(session?.access_token);
-        if (synced) {
-          fetchData();
+        if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
+          void fetchData();
         }
       })();
     }
-  }, [fetchData, supabase]);
+  }, [user, fetchData, supabase]);
 
   // Sync F&O positions directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
+    if (syncingZerodha) return;
     setSyncingZerodha(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -186,13 +234,9 @@ export default function FnoSection() {
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        const errorMsg =
-          json.error?.message ||
-          (typeof json.error === "string" ? json.error : null) ||
-          "Failed to sync Zerodha positions";
-        throw new Error(errorMsg);
+      const json = await readJsonSafe<{ success?: boolean; data?: { fnoSynced?: number } }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to sync Zerodha positions"));
       }
       const count = json.data?.fnoSynced ?? 0;
       showToast(
@@ -204,8 +248,9 @@ export default function FnoSection() {
       );
       await invalidateAllFinancialCache(user?.id);
       await fetchData();
-    } catch (err: any) {
-      showToast("F&O Sync Failed", err.message || "Failed to sync Zerodha F&O positions.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to sync Zerodha F&O positions.";
+      showToast("F&O Sync Failed", msg, "error");
     } finally {
       setSyncingZerodha(false);
     }
@@ -249,15 +294,73 @@ export default function FnoSection() {
 
   const openSquareOffModal = (p: FnoPosition) => {
     setSquareOffTarget(p);
-    setSquareOffExitPrice(String(p.ltp || p.avg_price || 0));
+    setSquareOffExitPrice(String(p.ltp ?? p.avg_price ?? 0));
     setSquareOffNotes("");
   };
 
   const handleSavePosition = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingPos) return;
     if (!fnoSymbol.trim() || !fnoExpiryDate) {
       showToast("Missing Contract Details", "Symbol and expiry date are required.", "warning");
       return;
+    }
+
+    const parsedTarget = fnoTargetPrice.trim() ? Number(fnoTargetPrice) : null;
+    const parsedStop = fnoStopLoss.trim() ? Number(fnoStopLoss) : null;
+    if (
+      (parsedTarget !== null && (!Number.isFinite(parsedTarget) || parsedTarget <= 0)) ||
+      (parsedStop !== null && (!Number.isFinite(parsedStop) || parsedStop <= 0))
+    ) {
+      showToast("Invalid Alert Level", "Target price and stop loss must be positive numbers.", "warning");
+      return;
+    }
+
+    let payload: Record<string, unknown>;
+    if (editingPos) {
+      payload = {
+        id: editingPos.id,
+        target_price: parsedTarget,
+        stop_loss: parsedStop,
+        strategy_name: fnoStrategyName.trim() || "Naked Position",
+        notes: fnoNotes.trim() || null,
+      };
+    } else {
+      const parsedStrike = fnoInstrumentType === "FUT" ? null : fnoStrikePrice.trim() ? Number(fnoStrikePrice) : null;
+      if (fnoInstrumentType !== "FUT" && (parsedStrike === null || !Number.isFinite(parsedStrike) || parsedStrike <= 0)) {
+        showToast("Strike Price Required", "Options contracts (CE/PE) require a positive strike price.", "warning");
+        return;
+      }
+      const parsedLotSize = Number(fnoLotSize);
+      const parsedLots = Number(fnoLots);
+      const parsedAvg = fnoAvgPrice.trim() ? Number(fnoAvgPrice) : 0;
+      if (!Number.isInteger(parsedLotSize) || parsedLotSize < 1) {
+        showToast("Invalid Lot Size", "Lot size must be a whole number of at least 1.", "warning");
+        return;
+      }
+      if (!Number.isFinite(parsedLots) || parsedLots <= 0) {
+        showToast("Invalid Lots", "Number of lots must be greater than 0.", "warning");
+        return;
+      }
+      if (!Number.isFinite(parsedAvg) || parsedAvg < 0) {
+        showToast("Invalid Entry Price", "Average entry price must be non-negative.", "warning");
+        return;
+      }
+      payload = {
+        symbol: fnoSymbol.trim().toUpperCase(),
+        instrument_type: fnoInstrumentType,
+        strike_price: parsedStrike,
+        expiry_date: fnoExpiryDate,
+        side: fnoSide,
+        product: fnoProduct,
+        lot_size: parsedLotSize,
+        lots: parsedLots,
+        avg_price: parsedAvg,
+        target_price: parsedTarget,
+        stop_loss: parsedStop,
+        strategy_name: fnoStrategyName.trim() || "Naked Position",
+        notes: fnoNotes.trim() || null,
+      };
     }
 
     setSavingPos(true);
@@ -266,38 +369,14 @@ export default function FnoSection() {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
-      const payload = editingPos
-        ? {
-            id: editingPos.id,
-            target_price: fnoTargetPrice.trim() ? Number(fnoTargetPrice) : null,
-            stop_loss: fnoStopLoss.trim() ? Number(fnoStopLoss) : null,
-            strategy_name: fnoStrategyName.trim() || "Naked Position",
-            notes: fnoNotes.trim() || null,
-          }
-        : {
-            symbol: fnoSymbol.trim().toUpperCase(),
-            instrument_type: fnoInstrumentType,
-            strike_price: fnoInstrumentType === "FUT" ? null : fnoStrikePrice.trim() ? Number(fnoStrikePrice) : null,
-            expiry_date: fnoExpiryDate,
-            side: fnoSide,
-            product: fnoProduct,
-            lot_size: Math.max(1, parseInt(fnoLotSize, 10) || 25),
-            lots: Math.max(1, Number(fnoLots) || 1),
-            avg_price: Math.max(0, Number(fnoAvgPrice) || 0),
-            target_price: fnoTargetPrice.trim() ? Number(fnoTargetPrice) : null,
-            stop_loss: fnoStopLoss.trim() ? Number(fnoStopLoss) : null,
-            strategy_name: fnoStrategyName.trim() || "Naked Position",
-            notes: fnoNotes.trim() || null,
-          };
-
       const res = await fetch("/api/v1/fno/positions", {
         method: editingPos ? "PUT" : "POST",
         headers,
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to save F&O position");
+        throw new Error(extractApiErrorMessage(json, "Failed to save F&O position"));
       }
 
       showToast(
@@ -317,7 +396,7 @@ export default function FnoSection() {
 
   const handleSquareOffSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!squareOffTarget) return;
+    if (!squareOffTarget || squaringOff) return;
     const exitPrice = Number(squareOffExitPrice);
     if (!Number.isFinite(exitPrice) || exitPrice < 0) {
       showToast("Invalid Exit Price", "Exit price must be non-negative.", "warning");
@@ -340,14 +419,14 @@ export default function FnoSection() {
           notes: squareOffNotes.trim() || null,
         }),
       });
-      const json = await res.json();
+      const json = await readJsonSafe<{ data?: { message?: string } }>(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to square off position");
+        throw new Error(extractApiErrorMessage(json, "Failed to square off position"));
       }
 
       showToast(
         "Position Squared Off",
-        json.data?.message || `${squareOffTarget.symbol} exited cleanly.`,
+        json?.data?.message || `${squareOffTarget.symbol} exited cleanly.`,
         "success"
       );
       setSquareOffTarget(null);
@@ -360,26 +439,30 @@ export default function FnoSection() {
     }
   };
 
-  const handleDeletePos = async (p: FnoPosition) => {
-    if (!window.confirm(`Delete ${p.symbol} ${p.instrument_type} (${p.expiry_date})?`)) return;
+  const confirmDeletePos = async () => {
+    if (!deleteConfirmPos || deletingPos) return;
+    setDeletingPos(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const headers: Record<string, string> = {};
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
-      const res = await fetch(`/api/v1/fno/positions?id=${encodeURIComponent(p.id)}`, {
+      const res = await fetch(`/api/v1/fno/positions?id=${encodeURIComponent(deleteConfirmPos.id)}`, {
         method: "DELETE",
         headers,
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to delete position");
+        throw new Error(extractApiErrorMessage(json, "Failed to delete position"));
       }
-      showToast("F&O Removed", `Deleted ${p.symbol} ${p.instrument_type}.`, "success");
+      showToast("F&O Removed", `Deleted ${deleteConfirmPos.symbol} ${deleteConfirmPos.instrument_type}.`, "success");
+      setDeleteConfirmPos(null);
       await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Delete Failed", err instanceof Error ? err.message : "Could not delete position", "error");
+    } finally {
+      setDeletingPos(false);
     }
   };
 
@@ -402,7 +485,7 @@ export default function FnoSection() {
     for (const pos of openPositions) {
       const qty = Number(pos.quantity);
       const avg = Number(pos.avg_price);
-      const ltp = Number(pos.ltp || pos.avg_price);
+      const ltp = Number(pos.ltp ?? pos.avg_price);
 
       // Unrealized P&L
       const pnl = pos.side === "BUY" ? (ltp - avg) * qty : (avg - ltp) * qty;
@@ -418,15 +501,15 @@ export default function FnoSection() {
 
       totalOpenLots += Number(pos.lots);
 
-      // Approximate Greeks based on instrument
+      // Approximate Greeks based on instrument (using exact contract quantity)
       const sign = pos.side === "BUY" ? 1 : -1;
       if (pos.instrument_type === "CE") {
         netDelta += sign * 0.5 * qty;
-        netTheta += sign * -12 * pos.lots * 25; // Theta decay burns buyers, pays sellers
+        netTheta += sign * -12 * qty; // Theta decay burns buyers, pays sellers
         netVega += sign * 8 * pos.lots;
       } else if (pos.instrument_type === "PE") {
         netDelta += sign * -0.5 * qty;
-        netTheta += sign * -12 * pos.lots * 25;
+        netTheta += sign * -12 * qty;
         netVega += sign * 8 * pos.lots;
       } else {
         // Futures Delta = 1.0
@@ -434,16 +517,27 @@ export default function FnoSection() {
       }
     }
 
-    // Closed positions Realized P&L
-    for (const pos of closedPositions) {
-      const qty = Number(pos.quantity);
-      const avg = Number(pos.avg_price);
-      const exit = Number(pos.exit_price || avg);
-      const pnl = pos.side === "BUY" ? (exit - avg) * qty : (avg - exit) * qty;
-      totalRealizedPnL += pnl;
+    // Closed positions Realized P&L (prefer net P&L from EXIT executions if logged, fallback to gross position P&L)
+    const exitTrades = trades.filter((t) => t.action === "EXIT");
+    const exitPnlSum = exitTrades.reduce((sum, t) => sum + (Number(t.pnl) || 0), 0);
+    if (exitTrades.length > 0 && exitTrades.length >= closedPositions.length) {
+      totalRealizedPnL = exitPnlSum;
+      for (const t of exitTrades) {
+        const pnl = Number(t.pnl) || 0;
+        if (pnl > 0) winningTrades++;
+        else if (pnl < 0) losingTrades++;
+      }
+    } else {
+      for (const pos of closedPositions) {
+        const qty = Number(pos.quantity);
+        const avg = Number(pos.avg_price);
+        const exit = Number(pos.exit_price ?? avg);
+        const pnl = pos.side === "BUY" ? (exit - avg) * qty : (avg - exit) * qty;
+        totalRealizedPnL += pnl;
 
-      if (pnl > 0) winningTrades++;
-      else if (pnl < 0) losingTrades++;
+        if (pnl > 0) winningTrades++;
+        else if (pnl < 0) losingTrades++;
+      }
     }
 
     const totalTradesCount = winningTrades + losingTrades;
@@ -464,7 +558,7 @@ export default function FnoSection() {
       winningTrades,
       losingTrades,
     };
-  }, [positions]);
+  }, [positions, trades]);
 
   // Filtered Positions
   const displayedPositions = useMemo(() => {
@@ -539,6 +633,19 @@ export default function FnoSection() {
           </div>
         }
       />
+
+      {/* Error Banner */}
+      {errorMsg && (
+        <div className="p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{errorMsg}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => void fetchData()}>
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* 2. TOP METRICS DASHBOARD CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
@@ -686,7 +793,13 @@ export default function FnoSection() {
           </div>
 
           {/* Positions Table (Zerodha Kite Style) */}
-          {displayedPositions.length === 0 ? (
+          {loading ? (
+            <div className="space-y-3">
+              <Skeleton className="h-16 w-full rounded-2xl" />
+              <Skeleton className="h-16 w-full rounded-2xl" />
+              <Skeleton className="h-16 w-full rounded-2xl" />
+            </div>
+          ) : displayedPositions.length === 0 ? (
             <div className="p-12 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)]">
               <EmptyState
                 icon={<Zap size={32} className="text-orange-400" />}
@@ -742,7 +855,7 @@ export default function FnoSection() {
                       const qty = Number(p.quantity);
                       const avg = Number(p.avg_price);
                       const currentPrice =
-                        p.status === "CLOSED" ? Number(p.exit_price || avg) : Number(p.ltp || avg);
+                        p.status === "CLOSED" ? Number(p.exit_price ?? avg) : Number(p.ltp ?? avg);
 
                       const pnl =
                         p.side === "BUY" ? (currentPrice - avg) * qty : (avg - currentPrice) * qty;
@@ -887,8 +1000,9 @@ export default function FnoSection() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeletePos(p)}
-                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                onClick={() => setDeleteConfirmPos(p)}
+                                aria-label={`Delete ${p.symbol} ${p.instrument_type}`}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                                 title="Delete contract"
                               >
                                 <Trash2 size={12} />
@@ -969,19 +1083,24 @@ export default function FnoSection() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)] font-mono">
-                    {trades.slice(0, 20).map((t) => {
+                    {(showAllTrades ? trades : trades.slice(0, 20)).map((t) => {
                       const totalFees =
                         Number(t.brokerage || 0) +
                         Number(t.exchange_charges || 0) +
                         Number(t.gst || 0) +
                         Number(t.stt || 0);
+                      const parsedTradeDate = new Date(t.trade_date || t.created_at);
+                      const formattedTradeDate = Number.isNaN(parsedTradeDate.getTime())
+                        ? t.trade_date || "—"
+                        : parsedTradeDate.toLocaleDateString("en-IN", {
+                            timeZone: "UTC",
+                            day: "2-digit",
+                            month: "short",
+                          });
                       return (
                         <tr key={t.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
                           <td className="py-2.5 px-4 text-[11px] text-[var(--app-muted)] whitespace-nowrap">
-                            {new Date(t.trade_date || t.created_at).toLocaleDateString("en-IN", {
-                              day: "2-digit",
-                              month: "short",
-                            })}
+                            {formattedTradeDate}
                           </td>
                           <td className="py-2.5 px-3 font-semibold text-[var(--app-fg)]">
                             {t.symbol} {t.strike_price || ""} {t.instrument_type}
@@ -1013,6 +1132,18 @@ export default function FnoSection() {
                   </tbody>
                 </table>
               </div>
+              {trades.length > 20 && (
+                <div className="p-3 border-t border-[var(--app-border)] text-center">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setShowAllTrades((prev) => !prev)}
+                  >
+                    {showAllTrades ? "Show Recent 20" : `Show All ${trades.length} Executions`}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1020,7 +1151,7 @@ export default function FnoSection() {
       {/* Add / Edit F&O Position Modal */}
       <Modal
         isOpen={isPosModalOpen}
-        onClose={() => setIsPosModalOpen(false)}
+        onClose={() => !savingPos && setIsPosModalOpen(false)}
         title={editingPos ? `Edit ${editingPos.symbol} ${editingPos.instrument_type}` : "Add F&O Contract"}
         description={
           editingPos
@@ -1161,7 +1292,7 @@ export default function FnoSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button type="button" variant="outline" size="sm" onClick={() => setIsPosModalOpen(false)}>
+            <Button type="button" variant="outline" size="sm" disabled={savingPos} onClick={() => setIsPosModalOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={savingPos}>
@@ -1174,7 +1305,7 @@ export default function FnoSection() {
       {/* Square Off F&O Position Modal */}
       <Modal
         isOpen={Boolean(squareOffTarget)}
-        onClose={() => setSquareOffTarget(null)}
+        onClose={() => !squaringOff && setSquareOffTarget(null)}
         title={squareOffTarget ? `Square Off ${squareOffTarget.symbol} ${squareOffTarget.instrument_type}` : "Square Off"}
         description="Closes this contract atomically, computes exit brokerage & STT, and books net realized P&L."
         size="md"
@@ -1196,7 +1327,7 @@ export default function FnoSection() {
             onChange={(e) => setSquareOffNotes(e.target.value)}
           />
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button type="button" variant="outline" size="sm" onClick={() => setSquareOffTarget(null)}>
+            <Button type="button" variant="outline" size="sm" disabled={squaringOff} onClick={() => setSquareOffTarget(null)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={squaringOff}>
@@ -1204,6 +1335,31 @@ export default function FnoSection() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(deleteConfirmPos)}
+        onClose={() => !deletingPos && setDeleteConfirmPos(null)}
+        title="Delete F&O Position"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Delete{" "}
+            <span className="font-semibold text-[var(--app-fg)]">
+              {deleteConfirmPos?.symbol} {deleteConfirmPos?.strike_price || ""} {deleteConfirmPos?.instrument_type}
+            </span>{" "}
+            ({deleteConfirmPos?.expiry_date}) from your F&amp;O ledger?
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button type="button" variant="ghost" size="sm" disabled={deletingPos} onClick={() => setDeleteConfirmPos(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="danger" size="sm" loading={deletingPos} onClick={() => void confirmDeletePos()}>
+              Delete Contract
+            </Button>
+          </div>
+        </div>
       </Modal>
 
     </div>

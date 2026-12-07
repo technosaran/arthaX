@@ -102,7 +102,7 @@ export const StatCard: React.FC<StatCardProps> = ({
           </div>
         )}
 
-        {subtitle && !trend && (
+        {subtitle && (
           <div className="mt-2 text-xs text-[var(--app-muted)] font-medium">
             {subtitle}
           </div>

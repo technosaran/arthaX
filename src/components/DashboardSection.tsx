@@ -166,6 +166,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       expenses?: ExpenseItem[];
       incomes?: IncomeItem[];
       transfers?: TransferItem[];
+      totalCryptoUsd?: number;
+      livePortfolioAssets?: number | null;
+      investmentsBreakdown?: {
+        stocks: number;
+        mutualFunds: number;
+        bonds: number;
+        bullion: number;
+        cryptoInr: number;
+        total: number;
+      };
     }>(redisPortfolioKey);
   }, [redisPortfolioKey]);
 
@@ -178,7 +188,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     }
     return "INR";
   });
-  const [totalCryptoUsd, setTotalCryptoUsd] = useState<number>(0);
+  const [totalCryptoUsd, setTotalCryptoUsd] = useState<number>(initialCache?.totalCryptoUsd || 0);
   const [cryptoHoldings, setCryptoHoldings] = useState<{ asset: string; total_value_usd: number }[]>([]);
   const [investmentsBreakdown, setInvestmentsBreakdown] = useState<{
     stocks: number;
@@ -187,7 +197,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     bullion: number;
     cryptoInr: number;
     total: number;
-  }>({ stocks: 0, mutualFunds: 0, bonds: 0, bullion: 0, cryptoInr: 0, total: 0 });
+  }>(
+    initialCache?.investmentsBreakdown || {
+      stocks: 0,
+      mutualFunds: 0,
+      bonds: 0,
+      bullion: 0,
+      cryptoInr: 0,
+      total: 0,
+    }
+  );
   const [accounts, setAccounts] = useState<AccountItem[]>(initialCache?.accounts || []);
   const [expenses, setExpenses] = useState<ExpenseItem[]>(initialCache?.expenses || []);
   const [incomes, setIncomes] = useState<IncomeItem[]>(initialCache?.incomes || []);
@@ -203,7 +222,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     projectedMonthEndExpense: number;
     inflowsCount?: number;
   } | null>(null);
-  const [livePortfolioAssets, setLivePortfolioAssets] = useState<number | null>(null);
+  const [livePortfolioAssets, setLivePortfolioAssets] = useState<number | null>(
+    initialCache?.livePortfolioAssets ?? null
+  );
   const [goalsSummary, setGoalsSummary] = useState<GoalSummaryItem[]>([]);
   const [recurringUpcoming, setRecurringUpcoming] = useState<RecurringSummaryItem[]>([]);
   const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
@@ -214,6 +235,36 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const pendingForceRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const investmentsBreakdownRef = useRef(investmentsBreakdown);
+  const totalCryptoUsdRef = useRef(totalCryptoUsd);
+
+  useEffect(() => {
+    investmentsBreakdownRef.current = investmentsBreakdown;
+    totalCryptoUsdRef.current = totalCryptoUsd;
+  }, [investmentsBreakdown, totalCryptoUsd]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setAccounts([]);
+      setExpenses([]);
+      setIncomes([]);
+      setTransfers([]);
+      setLivePortfolioAssets(null);
+      setInvestmentsBreakdown({ stocks: 0, mutualFunds: 0, bonds: 0, bullion: 0, cryptoInr: 0, total: 0 });
+      setTotalCryptoUsd(0);
+      setNetWorth(0);
+    }
+  }, [user]);
 
   const displayName = profile?.name || name;
 
@@ -236,6 +287,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
       if (forceRefresh) pendingForceRef.current = true;
@@ -328,6 +380,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       if (queryErrors.length > 0) {
         throw new Error(queryErrors[0]?.message || "Unable to sync latest ledger telemetry.");
       }
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       // 1. Resolve user display name
       const rawProfileName = profile?.name?.trim();
@@ -342,51 +395,63 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setName((prev) => (prev === resolvedName ? prev : resolvedName));
 
       // Resolve Crypto Holdings USD Valuation
-      let cryptoUsdTotal = 0;
-      let cryptoList: { asset: string; total_value_usd: number }[] = [];
-      if (cryptoRes?.data && cryptoRes.data.length > 0) {
-        cryptoList = cryptoRes.data.map((c: any) => ({
-          asset: c.asset,
-          total_value_usd: Number(c.total_value_usd) || 0,
-        }));
-        cryptoUsdTotal = cryptoList.reduce((acc, curr) => acc + curr.total_value_usd, 0);
+      let cryptoUsdTotal = totalCryptoUsdRef.current;
+      if (!cryptoRes.error) {
+        let cryptoList: { asset: string; total_value_usd: number }[] = [];
+        cryptoUsdTotal = 0;
+        if (cryptoRes?.data && cryptoRes.data.length > 0) {
+          cryptoList = cryptoRes.data.map((c: any) => ({
+            asset: c.asset,
+            total_value_usd: Number(c.total_value_usd) || 0,
+          }));
+          cryptoUsdTotal = cryptoList.reduce((acc, curr) => acc + curr.total_value_usd, 0);
+        }
+        setCryptoHoldings(cryptoList);
+        setTotalCryptoUsd(cryptoUsdTotal);
       }
-      setCryptoHoldings(cryptoList);
-      setTotalCryptoUsd(cryptoUsdTotal);
 
-      // Investment Valuations
-      const stocksTotal = (stocksRes?.data || []).reduce(
-        (sum: number, s: any) => sum + (Number(s.quantity) || 0) * (Number(s.avg_buy_price) || 0),
-        0
-      );
-      const mfTotal = (mfRes?.data || []).reduce((sum: number, m: any) => {
-        const inv = Number(m.invested_amount) || 0;
-        if (inv > 0) return sum + inv;
-        const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
-        return sum + (Number(m.units) || 0) * nav;
-      }, 0);
-      const bondsTotal = (bondsRes?.data || []).reduce((sum: number, b: any) => {
-        const inv = Number(b.invested_amount) || 0;
-        if (inv > 0) return sum + inv;
-        const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
-        return sum + (Number(b.quantity) || 0) * p;
-      }, 0);
-      const bullionTotal = (bullionRes?.data || []).reduce(
-        (sum: number, bul: any) => sum + (Number(bul.total_buy_price) || 0),
-        0
-      );
+      const prevBreakdown = investmentsBreakdownRef.current;
+      // Investment Valuations (preserve prior slice on transient query errors)
+      const stocksTotal = !stocksRes.error
+        ? (stocksRes?.data || []).reduce(
+            (sum: number, s: any) => sum + (Number(s.quantity) || 0) * (Number(s.avg_buy_price) || 0),
+            0
+          )
+        : prevBreakdown.stocks;
+      const mfTotal = !mfRes.error
+        ? (mfRes?.data || []).reduce((sum: number, m: any) => {
+            const inv = Number(m.invested_amount) || 0;
+            if (inv > 0) return sum + inv;
+            const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
+            return sum + (Number(m.units) || 0) * nav;
+          }, 0)
+        : prevBreakdown.mutualFunds;
+      const bondsTotal = !bondsRes.error
+        ? (bondsRes?.data || []).reduce((sum: number, b: any) => {
+            const inv = Number(b.invested_amount) || 0;
+            if (inv > 0) return sum + inv;
+            const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
+            return sum + (Number(b.quantity) || 0) * p;
+          }, 0)
+        : prevBreakdown.bonds;
+      const bullionTotal = !bullionRes.error
+        ? (bullionRes?.data || []).reduce(
+            (sum: number, bul: any) => sum + (Number(bul.total_buy_price) || 0),
+            0
+          )
+        : prevBreakdown.bullion;
       // Strict Currency Separation: INR investments are strictly INR (Stocks, MFs, Bonds, Bullion).
       // Crypto holdings are denominated in USD and kept independent for the USD currency view.
       const totalInvestments = stocksTotal + mfTotal + bondsTotal + bullionTotal;
-
-      setInvestmentsBreakdown({
+      const nextBreakdown = {
         stocks: stocksTotal,
         mutualFunds: mfTotal,
         bonds: bondsTotal,
         bullion: bullionTotal,
         cryptoInr: 0,
         total: totalInvestments,
-      });
+      };
+      setInvestmentsBreakdown(nextBreakdown);
 
       // 2. Resolve accounts and accurate net worth (Total Assets - Total Liabilities)
       let mapped: AccountItem[] = [];
@@ -423,28 +488,40 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setAccounts(mapped);
       setNetWorth(total);
 
-      const cleanMonthlyExpenses = ((expensesRes.data as ExpenseItem[]) || []).filter((e) => !isFamilyTransfer(e));
+      const cleanMonthlyExpenses = ((expensesRes.data as ExpenseItem[]) || []).filter((e) => {
+        if (isFamilyTransfer(e)) return false;
+        const txType = String((e as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
+        if ((e as { transfer_id?: string | null }).transfer_id) return false;
+        return true;
+      });
       if (expensesRes.data) setExpenses(cleanMonthlyExpenses);
       if (incomeRes.data) setIncomes(incomeRes.data as IncomeItem[]);
       if (transfersRes.data) setTransfers(transfersRes.data as TransferItem[]);
 
       // Hydrate live analytics telemetry (live stocks/bullion pricing, snapshot history, budget pace)
       const analyticsPayload = analyticsRes?.data;
+      let resolvedBreakdown = nextBreakdown;
+      let resolvedLiveAssets: number | null = null;
       if (analyticsPayload) {
         if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
-          setLivePortfolioAssets(analyticsPayload.portfolio.totalAssets);
+          resolvedLiveAssets = analyticsPayload.portfolio.totalAssets;
+          setLivePortfolioAssets(resolvedLiveAssets);
           setNetWorth(analyticsPayload.portfolio.netWorth);
+        } else {
+          setLivePortfolioAssets(null);
         }
         if (analyticsPayload.portfolio?.breakdown) {
           const bd = analyticsPayload.portfolio.breakdown;
-          setInvestmentsBreakdown({
+          resolvedBreakdown = {
             stocks: Number(bd.stocks || 0),
             mutualFunds: Number(bd.mutualFunds || 0),
             bonds: Number(bd.bonds || 0),
             bullion: Number(bd.bullion || 0),
             cryptoInr: 0,
             total: Number(bd.totalInvestments || 0),
-          });
+          };
+          setInvestmentsBreakdown(resolvedBreakdown);
         }
         if (Array.isArray(analyticsPayload.netWorthHistory)) {
           setNetWorthHistory(analyticsPayload.netWorthHistory);
@@ -462,6 +539,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             projectedMonthEndExpense: Number(analyticsPayload.velocity.projectedMonthEndExpense || 0),
           });
         }
+      } else {
+        setLivePortfolioAssets(null);
       }
 
       if (!goalsRes.error && Array.isArray(goalsRes.data)) {
@@ -488,6 +567,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         analyticsPayload?.monthlyCashFlow?.totalExpense ??
         cleanMonthlyExpenses.reduce((acc, e) => acc + Math.max(0, Number(e.amount || 0)), 0);
 
+      if (cleanMonthlyExpenses.length < 4) {
+        setAnomalyCount(0);
+      }
+
       void Promise.all([
         fetch("/api/v1/calculations/forecast/runway", {
           method: "POST",
@@ -499,6 +582,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         })
           .then((r) => (r.ok ? r.json() : null))
           .then((j) => {
+            if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
             if (j && (j.runway_months !== undefined || j.result?.runway_months !== undefined)) {
               const rData = j.result || j;
               setRunwaySummary({
@@ -525,6 +609,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             })
               .then((r) => (r.ok ? r.json() : null))
               .then((j) => {
+                if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
                 const count = Number(j?.anomalies_found ?? j?.result?.anomalies_found ?? 0);
                 setAnomalyCount(Number.isFinite(count) ? count : 0);
               })
@@ -542,24 +627,33 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           expenses: cleanMonthlyExpenses,
           incomes: (incomeRes.data as IncomeItem[]) || [],
           transfers: (transfersRes.data as TransferItem[]) || [],
+          totalCryptoUsd: cryptoUsdTotal,
+          livePortfolioAssets: resolvedLiveAssets,
+          investmentsBreakdown: resolvedBreakdown,
         },
         120
       );
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       const msg = err instanceof Error ? err.message : "Failed to load dashboard telemetry.";
       setLoadError(msg);
       showToast("Dashboard Sync Issue", msg, "error");
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
-      if (pendingRefetchRef.current) {
-        const shouldForce = pendingForceRef.current;
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          const shouldForce = pendingForceRef.current;
+          pendingRefetchRef.current = false;
+          pendingForceRef.current = false;
+          fetchDashboardData(shouldForce);
+        }
+      } else {
         pendingRefetchRef.current = false;
         pendingForceRef.current = false;
-        fetchDashboardData(shouldForce);
       }
     }
-  }, [user, redisPortfolioKey, profile?.name]);
+  }, [user, redisPortfolioKey, profile?.name, showToast]);
 
   useEffect(() => {
     const updateTimeGreeting = () => {
@@ -1006,6 +1100,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 >
                   <button
                     type="button"
+                    aria-pressed={currencyView === "INR"}
                     onClick={() => {
                       setCurrencyView("INR");
                       if (typeof window !== "undefined") {
@@ -1022,6 +1117,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   </button>
                   <button
                     type="button"
+                    aria-pressed={currencyView === "USD"}
                     onClick={() => {
                       setCurrencyView("USD");
                       if (typeof window !== "undefined") {
@@ -1318,15 +1414,21 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   </div>
                   <Badge
                     variant={
-                      runwaySummary?.status === "critical"
+                      !runwaySummary
+                        ? "neutral"
+                        : runwaySummary.status === "critical"
                         ? "danger"
-                        : runwaySummary?.status === "caution"
+                        : runwaySummary.status === "caution"
                         ? "warning"
                         : "success"
                     }
                     size="xs"
                   >
-                    {runwaySummary?.status === "infinite" ? "SURPLUS" : (runwaySummary?.status || "ACTIVE").toUpperCase()}
+                    {!runwaySummary
+                      ? "UNAVAILABLE"
+                      : runwaySummary.status === "infinite"
+                      ? "SURPLUS"
+                      : runwaySummary.status.toUpperCase()}
                   </Badge>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)]">
@@ -1563,7 +1665,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 {accounts.slice(0, 4).map((acc) => (
                   <div
                     key={acc.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onNavigate?.("accounts")}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onNavigate?.("accounts");
+                      }
+                    }}
                     className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] transition-all cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)]"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -1695,10 +1805,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                             </span>
                           )}
                           <span>
-                            {new Date(act.date).toLocaleDateString("en-IN", {
-                              day: "numeric",
-                              month: "short",
-                            })}
+                            {act.date
+                              ? new Date(act.date).toLocaleDateString("en-IN", {
+                                  timeZone: "UTC",
+                                  day: "numeric",
+                                  month: "short",
+                                })
+                              : "—"}
                           </span>
                           {act.accountName && (
                             <>

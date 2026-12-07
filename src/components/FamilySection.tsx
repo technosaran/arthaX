@@ -166,7 +166,14 @@ export default function FamilySection() {
   const [submitting, setSubmitting] = useState(false);
   const [reconcilingUpi, setReconcilingUpi] = useState(false);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefetchRef = useRef<boolean>(false);
+  const activeUserIdRef = useRef<string | undefined>(user?.id);
+  const isMountedRef = useRef<boolean>(true);
   const hasAutoReconciledRef = useRef<boolean>(false);
+
+  // Confirmation modal states (replacing native window.confirm)
+  const [deleteMemberTarget, setDeleteMemberTarget] = useState<{ id: string; name: string } | null>(null);
+  const [deleteTransferTarget, setDeleteTransferTarget] = useState<FamilyExpenseItem | null>(null);
 
   // Add / Edit Member Modal
   const [memberModalOpen, setMemberModalOpen] = useState(false);
@@ -186,25 +193,61 @@ export default function FamilySection() {
 
   // Currency Formatter
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id;
+    pendingRefetchRef.current = false;
+    hasAutoReconciledRef.current = false;
+    if (!user?.id) {
+      setMembers([]);
+      setAccounts([]);
+      setFamilyExpenses([]);
+      setLoading(false);
+      return;
+    }
+    const cached = getFromLocalCache<FamilyMember[]>(membersKey) || [];
+    setMembers(cached);
+    setAccounts([]);
+    setFamilyExpenses([]);
+    setLoading(cached.length === 0);
+  }, [user?.id, membersKey]);
+
   // ==========================================
   // Fetch Family Members & Accounts
   // ==========================================
   const fetchAllData = useCallback(async () => {
-    if (!user || inFlightRef.current) return;
+    if (!user) return;
+    if (inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
+    const fetchUserId = user.id;
     inFlightRef.current = true;
     try {
       const supabase = createClient();
 
       const [mRes, aRes, expRes] = await Promise.all([
-        supabase.from("family_members").select("*").eq("user_id", user.id).order("created_at", { ascending: true }),
-        supabase.from("accounts").select("id, name, type, balance").eq("user_id", user.id).order("name", { ascending: true }),
+        supabase.from("family_members").select("*").eq("user_id", fetchUserId).order("created_at", { ascending: true }),
+        supabase.from("accounts").select("id, name, type, balance").eq("user_id", fetchUserId).order("name", { ascending: true }),
         supabase
           .from("expenses")
           .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
-          .eq("user_id", user.id)
+          .eq("user_id", fetchUserId)
           .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
           .order("expense_date", { ascending: false }),
       ]);
+
+      if (mRes.error) throw mRes.error;
+      if (aRes.error) throw aRes.error;
+      if (expRes.error) throw expRes.error;
+
+      if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
       if (mRes.data) {
         const mappedMembers: FamilyMember[] = mRes.data.map((item: any) => ({
@@ -243,13 +286,22 @@ export default function FamilySection() {
             }))
         );
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("[FamilySection] Failed to fetch data:", err);
+      if (isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+        showToast("Load Failed", err?.message || "Failed to load family tracking data.", "error");
+      }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
       inFlightRef.current = false;
+      if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+        pendingRefetchRef.current = false;
+        void fetchAllData();
+      }
     }
-  }, [user, membersKey]);
+  }, [user, membersKey, showToast]);
 
   useEffect(() => {
     fetchAllData();
@@ -257,9 +309,17 @@ export default function FamilySection() {
 
     const supabase = createClient();
     const channel = supabase
-      .channel("family_realtime_sync")
-      .on("postgres_changes", { event: "*", schema: "public", table: "family_members" }, () => fetchAllData())
-      .on("postgres_changes", { event: "*", schema: "public", table: "expenses" }, () => fetchAllData())
+      .channel(`family_realtime_sync:${user.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "family_members", filter: `user_id=eq.${user.id}` },
+        () => fetchAllData()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` },
+        () => fetchAllData()
+      )
       .subscribe();
 
     return () => {
@@ -267,17 +327,30 @@ export default function FamilySection() {
     };
   }, [user, fetchAllData]);
 
-  // Synchronize family data whenever financial data is updated in any tab
+  // Synchronize family data whenever financial data is updated or workspace wiped
   useEffect(() => {
     const handleDataUpdated = () => {
       fetchAllData();
     };
+    const handleWorkspaceWiped = () => {
+      setMembers([]);
+      setAccounts([]);
+      setFamilyExpenses([]);
+      setMemberModalOpen(false);
+      setTransferModalOpen(false);
+      setResetModalOpen(false);
+      setDeleteMemberTarget(null);
+      setDeleteTransferTarget(null);
+      fetchAllData();
+    };
     if (typeof window !== "undefined") {
       window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+      window.addEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
     }
     return () => {
       if (typeof window !== "undefined") {
         window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+        window.removeEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
       }
     };
   }, [fetchAllData]);
@@ -370,36 +443,38 @@ export default function FamilySection() {
     return { totalSent, count, avg };
   }, [filteredFamilyHistory]);
 
-  const formatHistoryDate = useCallback((dateStr: string) => {
-    if (!dateStr) return "-";
-    try {
-      const d = new Date(dateStr);
-      return d.toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
+  const parseLocalDateSafe = useCallback((dateStr: string): Date | null => {
+    if (!dateStr) return null;
+    const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const d = match
+      ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      : new Date(dateStr);
+    return Number.isNaN(d.getTime()) ? null : d;
   }, []);
 
+  const formatHistoryDate = useCallback((dateStr: string) => {
+    if (!dateStr) return "-";
+    const d = parseLocalDateSafe(dateStr);
+    if (!d) return dateStr;
+    return d.toLocaleDateString("en-IN", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  }, [parseLocalDateSafe]);
+
   const getRelativeDateTag = useCallback((dateStr: string) => {
-    if (!dateStr) return "";
-    try {
-      const target = new Date(dateStr);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      target.setHours(0, 0, 0, 0);
-      const diffDays = Math.round((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
-      if (diffDays === 0) return "Today";
-      if (diffDays === 1) return "Yesterday";
-      if (diffDays > 1 && diffDays <= 7) return `${diffDays}d ago`;
-      return "";
-    } catch {
-      return "";
-    }
-  }, []);
+    const target = parseLocalDateSafe(dateStr);
+    if (!target) return "";
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    target.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays === 0) return "Today";
+    if (diffDays === 1) return "Yesterday";
+    if (diffDays > 1 && diffDays <= 7) return `${diffDays}d ago`;
+    return "";
+  }, [parseLocalDateSafe]);
 
   const totalCurrentSpending = useMemo(() => {
     if (members.length > 0) {
@@ -482,8 +557,8 @@ export default function FamilySection() {
   }, [members, chartMode, getMemberSpendingForMonth]);
 
   const donutTotal = useMemo(() => {
-    return chartMode === "spending" ? totalCurrentSpending : totalMonthlyAllowance;
-  }, [chartMode, totalCurrentSpending, totalMonthlyAllowance]);
+    return donutSegments.reduce((sum, s) => sum + (Number(s.value) || 0), 0);
+  }, [donutSegments]);
 
   const lineChartData: LinePoint[] = useMemo(() => {
     const months: { key: string; label: string; fullLabel: string; value: number }[] = [];
@@ -587,6 +662,11 @@ export default function FamilySection() {
     const name = formData.get("name")?.toString().trim() || "";
     const relationship = formData.get("relationship")?.toString() || "Parent";
     const monthly_allowance = parseFloat(formData.get("monthly_allowance")?.toString() || "0") || 0;
+    if (!Number.isFinite(monthly_allowance) || monthly_allowance < 0) {
+      showToast("Invalid Allowance", "Monthly allowance must be ₹0 or greater.", "warning");
+      setSubmitting(false);
+      return;
+    }
     const avatar_color = formData.get("avatar_color")?.toString() || "#10B981";
     const phone = formData.get("phone")?.toString().trim() || null;
     const rawUpiInput = formData.get("upi_vpa")?.toString().trim() || "";
@@ -705,6 +785,7 @@ export default function FamilySection() {
       const wasEditing = Boolean(editingMember);
       setMemberModalOpen(false);
       setEditingMember(null);
+      await invalidateCacheKeys([membersKey]);
       await fetchAllData();
 
       if (sameNameExists && !hasUniqueIdentifier) {
@@ -724,30 +805,38 @@ export default function FamilySection() {
     }
   };
 
-  const handleDeleteMember = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to remove ${name} from your family tracker?`)) return;
-    if (!user) return;
+  const handleDeleteMember = (id: string, name: string) => {
+    setDeleteMemberTarget({ id, name });
+  };
 
+  const confirmDeleteMember = async () => {
+    if (!user || !deleteMemberTarget || submitting) return;
+    const { id, name } = deleteMemberTarget;
+    setSubmitting(true);
     try {
       const supabase = createClient();
       const { error } = await supabase.from("family_members").delete().eq("id", id).eq("user_id", user.id);
       if (error) throw error;
       showToast("Member Removed", `${name} has been removed from family tracking.`, "info");
+      setDeleteMemberTarget(null);
+      await invalidateCacheKeys([membersKey]);
       await fetchAllData();
     } catch (err) {
       console.error(err);
       showToast("Removal Failed", `Could not remove ${name}. Please try again.`, "error");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   // Log Money Sent / Transfer Operation
   const handleLogTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !transferMember) return;
+    if (!user || !transferMember || submitting) return;
     setSubmitting(true);
 
-    const val = parseFloat(transferAmountInput) || 0;
-    if (val <= 0) {
+    const val = parseFloat(transferAmountInput);
+    if (!Number.isFinite(val) || val <= 0) {
       showToast("Invalid Transfer Amount", "Please enter a transfer amount greater than ₹0.", "warning");
       setSubmitting(false);
       return;
@@ -768,16 +857,7 @@ export default function FamilySection() {
         ? Number((currentMonthExpSum + val).toFixed(2))
         : Number(currentMonthExpSum.toFixed(2));
 
-      // 1. Update family member's current spending counter for the active month
-      const { error: memberError } = await supabase
-        .from("family_members")
-        .update({ current_spending: newSpending })
-        .eq("id", transferMember.id)
-        .eq("user_id", user.id);
-
-      if (memberError) throw memberError;
-
-      // 2. Atomically record as a family support transfer with deterministic member UUID tag
+      // 1. Atomically record as a family support transfer with deterministic member UUID tag FIRST
       const { error: expError } = await supabase.rpc("fn_record_expense_atomic", {
         p_user_id: user.id,
         p_title: `Money sent to ${transferMember.name}`,
@@ -790,6 +870,17 @@ export default function FamilySection() {
       });
 
       if (expError) throw expError;
+
+      // 2. Sync family member's cached spending counter for the active month
+      const { error: memberError } = await supabase
+        .from("family_members")
+        .update({ current_spending: newSpending })
+        .eq("id", transferMember.id)
+        .eq("user_id", user.id);
+
+      if (memberError) {
+        console.warn("[FamilySection] Failed to update member spending cache after transfer:", memberError);
+      }
 
       showToast("Transfer Logged", `Recorded ${formatINR(val)} sent to ${transferMember.name} and adjusted balances.`, "success");
 
@@ -812,7 +903,7 @@ export default function FamilySection() {
 
   // Reset Spending Cycle to ₹0
   const handleResetSpending = async () => {
-    if (!user || !resetMember) return;
+    if (!user || !resetMember || submitting) return;
     setSubmitting(true);
 
     try {
@@ -824,10 +915,11 @@ export default function FamilySection() {
         .eq("user_id", user.id);
 
       if (error) throw error;
-      showToast("Cycle Reset", `Monthly spending cycle reset to ₹0 for ${resetMember.name}.`, "success");
+      showToast("Cycle Reset", `Monthly spending counter reset to ₹0 for ${resetMember.name}.`, "success");
 
       setResetModalOpen(false);
       setResetMember(null);
+      await invalidateCacheKeys([membersKey]);
       await fetchAllData();
     } catch (err) {
       console.error(err);
@@ -838,10 +930,14 @@ export default function FamilySection() {
   };
 
   // Delete / Reverse Transfer Record from History
-  const handleDeleteTransfer = async (item: FamilyExpenseItem) => {
+  const handleDeleteTransfer = (item: FamilyExpenseItem) => {
+    setDeleteTransferTarget(item);
+  };
+
+  const confirmDeleteTransfer = async () => {
+    if (!user || !deleteTransferTarget || submitting) return;
+    const item = deleteTransferTarget;
     const itemAmount = item.amount;
-    if (!confirm(`Are you sure you want to reverse this transfer record${itemAmount ? ` of ${formatINR(itemAmount)}` : ""}? The debited amount will be refunded to your account balance.`)) return;
-    if (!user) return;
     setSubmitting(true);
 
     try {
@@ -852,19 +948,23 @@ export default function FamilySection() {
       });
       if (error) throw error;
 
-      if (itemAmount) {
+      if (itemAmount && item.expense_date?.startsWith(currentMonthYear)) {
         const matchedMember = members.find((m) => doesExpenseMatchMember(item, m, members));
         if (matchedMember) {
           const updatedSpending = Math.max(0, Number(matchedMember.current_spending || 0) - itemAmount);
-          await supabase
+          const { error: memberErr } = await supabase
             .from("family_members")
             .update({ current_spending: updatedSpending })
             .eq("id", matchedMember.id)
             .eq("user_id", user.id);
+          if (memberErr) {
+            console.warn("[FamilySection] Failed to decrement member spending after transfer reversal:", memberErr);
+          }
         }
       }
 
       showToast("Transfer Reversed", `${formatINR(itemAmount || 0)} refunded to your account balance.`, "success");
+      setDeleteTransferTarget(null);
       await invalidateAllFinancialCache(user.id);
       await invalidateCacheKeys([membersKey]);
       await fetchAllData();
@@ -1001,12 +1101,14 @@ export default function FamilySection() {
           subtitle={
             isAllTime
               ? "Projected 12-month commitment"
+              : totalMonthlyAllowance <= 0
+              ? "Set monthly targets per member"
               : totalPendingAllowance <= 0
               ? "All allowances fulfilled ✓"
               : `${pendingMembersCount} of ${members.length} member${pendingMembersCount !== 1 ? "s" : ""} awaiting support`
           }
           icon={isAllTime ? <Calendar size={16} /> : <Clock size={16} />}
-          iconColor={isAllTime ? "sky" : totalPendingAllowance <= 0 ? "emerald" : "amber"}
+          iconColor={isAllTime ? "sky" : totalMonthlyAllowance > 0 && totalPendingAllowance <= 0 ? "emerald" : "amber"}
         />
 
         <StatCard
@@ -1025,7 +1127,9 @@ export default function FamilySection() {
           title="Monthly Support Target"
           value={formatINR(totalMonthlyAllowance)}
           subtitle={
-            remainingBudget <= 0
+            totalMonthlyAllowance <= 0
+              ? "No monthly support targets configured"
+              : remainingBudget <= 0
               ? "Target Met ✓"
               : `${overallPercent}% funded • ${formatINR(remainingBudget)} to target`
           }
@@ -1034,9 +1138,9 @@ export default function FamilySection() {
           progress={{
             value: Math.min(100, overallPercent),
             color:
-              totalCurrentSpending > totalMonthlyAllowance
+              totalMonthlyAllowance > 0 && totalCurrentSpending > totalMonthlyAllowance
                 ? "bg-rose-500"
-                : totalCurrentSpending >= totalMonthlyAllowance * 0.8
+                : totalMonthlyAllowance > 0 && totalCurrentSpending >= totalMonthlyAllowance * 0.8
                 ? "bg-amber-400"
                 : "bg-emerald-400",
           }}
@@ -1437,11 +1541,6 @@ export default function FamilySection() {
                               </a>
                             )}
                           </div>
-                        )}
-                        {member.notes && (
-                          <p className="text-[11px] text-[var(--app-muted)] line-clamp-2 pt-0.5">
-                            {member.notes}
-                          </p>
                         )}
                       </div>
 
@@ -1879,7 +1978,9 @@ export default function FamilySection() {
       {/* MODAL 1: ADD / EDIT FAMILY MEMBER */}
       <Modal
         isOpen={memberModalOpen}
-        onClose={() => setMemberModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setMemberModalOpen(false);
+        }}
         title={editingMember ? "Edit Family Member" : "Add Family Member"}
         size="md"
       >
@@ -2028,7 +2129,9 @@ export default function FamilySection() {
       {/* MODAL 2: SEND MONEY / LOG TRANSFER */}
       <Modal
         isOpen={transferModalOpen && !!transferMember}
-        onClose={() => setTransferModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setTransferModalOpen(false);
+        }}
         title={`Send Money to ${transferMember?.name || ""}`}
         size="md"
       >
@@ -2103,7 +2206,9 @@ export default function FamilySection() {
       {/* MODAL 3: RESET SPENDING CYCLE */}
       <Modal
         isOpen={resetModalOpen && !!resetMember}
-        onClose={() => setResetModalOpen(false)}
+        onClose={() => {
+          if (!submitting) setResetModalOpen(false);
+        }}
         title="Reset Monthly Cycle"
         size="sm"
       >
@@ -2133,6 +2238,72 @@ export default function FamilySection() {
               Reset to ₹0
             </Button>
           </div>
+        </div>
+      </Modal>
+
+      {/* MODAL 4: REMOVE MEMBER CONFIRMATION */}
+      <Modal
+        isOpen={!!deleteMemberTarget}
+        onClose={() => {
+          if (!submitting) setDeleteMemberTarget(null);
+        }}
+        title="Remove Family Member"
+        description={`Are you sure you want to remove ${deleteMemberTarget?.name || "this member"} from your family tracker? Past expense records are preserved.`}
+        size="sm"
+      >
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border-subtle)]">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDeleteMemberTarget(null)}
+            disabled={submitting}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={submitting}
+            onClick={confirmDeleteMember}
+          >
+            Remove Member
+          </Button>
+        </div>
+      </Modal>
+
+      {/* MODAL 5: REVERSE TRANSFER CONFIRMATION */}
+      <Modal
+        isOpen={!!deleteTransferTarget}
+        onClose={() => {
+          if (!submitting) setDeleteTransferTarget(null);
+        }}
+        title="Reverse Family Transfer"
+        description={`Are you sure you want to reverse this transfer record${
+          deleteTransferTarget?.amount ? ` of ${formatINR(deleteTransferTarget.amount)}` : ""
+        }? The debited amount will be refunded to your account balance.`}
+        size="sm"
+      >
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border-subtle)]">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDeleteTransferTarget(null)}
+            disabled={submitting}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            size="sm"
+            loading={submitting}
+            onClick={confirmDeleteTransfer}
+          >
+            Reverse Transfer
+          </Button>
         </div>
       </Modal>
     </div>

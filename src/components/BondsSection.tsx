@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
+import { getLocalDateString } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   ShieldCheck,
   TrendingUp,
@@ -177,6 +179,28 @@ export default function BondsSection() {
   const [loading, setLoading] = useState(true);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [copiedIsin, setCopiedIsin] = useState<string | null>(null);
+  const [deleteConfirmBond, setDeleteConfirmBond] = useState<BondHolding | null>(null);
+  const [deletingBond, setDeletingBond] = useState(false);
+  const isMountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const autoSyncedUserRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      autoSyncedUserRef.current = null;
+      setHoldings([]);
+      setTransactions([]);
+      setLoading(false);
+    }
+  }, [user]);
 
   // Filters & Tabs
   const [activeTab, setActiveTab] = useState<"holdings" | "calendar" | "analytics" | "transactions">("holdings");
@@ -192,8 +216,8 @@ export default function BondsSection() {
   // Optional Record Coupon Modal
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
   const [selectedHoldingForCoupon, setSelectedHoldingForCoupon] = useState<BondHolding | null>(null);
-  const [couponPayoutAmount, setCouponPayoutAmount] = useState<number>(0);
-  const [couponPayoutDate, setCouponPayoutDate] = useState<string>(new Date().toISOString().split("T")[0]);
+  const [couponPayoutAmount, setCouponPayoutAmount] = useState<string>("0");
+  const [couponPayoutDate, setCouponPayoutDate] = useState<string>(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [autoAdvanceCoupon, setAutoAdvanceCoupon] = useState(true);
   const [savingTransaction, setSavingTransaction] = useState(false);
 
@@ -239,8 +263,9 @@ export default function BondsSection() {
   }, []);
 
   // Fetch initial data
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (notifyOnSuccess = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     try {
       setLoading(true);
       const { data: { session } } = await supabase.auth.getSession();
@@ -250,16 +275,25 @@ export default function BondsSection() {
       }
 
       const res = await fetch("/api/v1/bonds/holdings", { headers });
-      if (res.ok) {
-        const json = await res.json();
-        setHoldings(json.holdings || []);
-        setTransactions(json.transactions || []);
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!res.ok) {
+        const errJson = await readJsonSafe(res);
+        throw new Error(extractApiErrorMessage(errJson, `Failed to load bond portfolio (HTTP ${res.status})`));
+      }
+      const json = await readJsonSafe<{ holdings?: BondHolding[]; transactions?: BondTransaction[] }>(res);
+      setHoldings(json?.holdings || []);
+      setTransactions(json?.transactions || []);
+      if (notifyOnSuccess) {
+        showToast("Bonds Refreshed", "Latest fixed-income holdings and valuations loaded.", "success");
       }
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[Bonds] Error fetching data:", err);
-      showToast("Error", "Failed to load bond portfolio", "error");
+      showToast("Error", err instanceof Error ? err.message : "Failed to load bond portfolio", "error");
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+      }
     }
   }, [user, supabase, showToast]);
 
@@ -274,14 +308,10 @@ export default function BondsSection() {
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
-      const json = await res.json();
+      const json = await readJsonSafe<{ success?: boolean; data?: { bondsSynced?: number } }>(res);
 
-      if (!res.ok || !json.success) {
-        const errorMsg =
-          json.error?.message ||
-          (typeof json.error === "string" ? json.error : null) ||
-          "Failed to sync Zerodha Demat holdings";
-        throw new Error(errorMsg);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to sync Zerodha Demat holdings"));
       }
 
       const count = json.data?.bondsSynced ?? 0;
@@ -304,26 +334,27 @@ export default function BondsSection() {
     } finally {
       setSyncingZerodha(false);
     }
-  }, [supabase, showToast, fetchData]);
-
-  const autoSyncedRef = useRef(false);
+  }, [user?.id, supabase, showToast, fetchData]);
 
   // Initial load + Background Auto-Sync from Zerodha (0ms manual work)
   useEffect(() => {
-    fetchData();
+    if (!user) return;
+    void fetchData();
+  }, [user, fetchData]);
 
-    if (autoSyncedRef.current) return;
-    autoSyncedRef.current = true;
+  useEffect(() => {
+    const uid = user?.id ?? null;
+    if (!uid || autoSyncedUserRef.current === uid) return;
+    autoSyncedUserRef.current = uid;
 
-    // Silent background auto-sync from Zerodha when active session exists
     (async () => {
       const { data: { session } } = await supabase.auth.getSession();
       const synced = await autoSyncZerodhaIfConnected(session?.access_token);
       if (synced) {
-        fetchData();
+        void fetchData();
       }
     })();
-  }, [fetchData, supabase]);
+  }, [user?.id, fetchData, supabase]);
 
   // Copy ISIN to clipboard
   const handleCopyIsin = (isin: string) => {
@@ -347,15 +378,25 @@ export default function BondsSection() {
     else if (bond.coupon_frequency === "SEMI_ANNUAL") multiplier = 1 / 2;
 
     const est = Math.round(((qty * faceVal * rate) / 100) * multiplier * 100) / 100;
-    setCouponPayoutAmount(est);
-    setCouponPayoutDate(bond.next_coupon_date || new Date().toISOString().split("T")[0]);
+    setCouponPayoutAmount(String(est > 0 ? est : ""));
+    setCouponPayoutDate(bond.next_coupon_date || getLocalDateString(new Date(), "Asia/Kolkata"));
     setIsCouponModalOpen(true);
   };
 
   // Submit Coupon Payout
   const handleSaveCouponPayout = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedHoldingForCoupon) return;
+    if (!selectedHoldingForCoupon || savingTransaction) return;
+    const qty = Number(selectedHoldingForCoupon.quantity) || 0;
+    const payoutAmt = Number(couponPayoutAmount);
+    if (qty <= 0) {
+      showToast("Exited Holding", "Cannot record a coupon payout for a bond with 0 units.", "warning");
+      return;
+    }
+    if (!Number.isFinite(payoutAmt) || payoutAmt <= 0) {
+      showToast("Invalid Payout Amount", "Interest received must be greater than ₹0.", "warning");
+      return;
+    }
     try {
       setSavingTransaction(true);
       const { data: { session } } = await supabase.auth.getSession();
@@ -370,9 +411,9 @@ export default function BondsSection() {
         body: JSON.stringify({
           holding_id: selectedHoldingForCoupon.id,
           type: "COUPON_PAYOUT",
-          quantity: Number(selectedHoldingForCoupon.quantity),
+          quantity: qty,
           price: 0,
-          amount: Number(couponPayoutAmount),
+          amount: payoutAmt,
           platform: selectedHoldingForCoupon.platform,
           demat_account_id: selectedHoldingForCoupon.demat_account_id,
           transaction_date: couponPayoutDate,
@@ -382,13 +423,13 @@ export default function BondsSection() {
       });
 
       if (res.ok) {
-        showToast("Interest Credited", `Recorded ₹${couponPayoutAmount} coupon payout!`, "success");
+        showToast("Interest Credited", `Recorded ${formatINR(payoutAmt)} coupon payout!`, "success");
         setIsCouponModalOpen(false);
         await invalidateAllFinancialCache(user?.id);
         await fetchData();
       } else {
-        const j = await res.json();
-        showToast("Error", j.error?.message || "Failed to record transaction", "error");
+        const j = await readJsonSafe(res);
+        showToast("Error", extractApiErrorMessage(j, "Failed to record transaction"), "error");
       }
     } catch {
       showToast("Error", "Failed to record coupon payout", "error");
@@ -446,9 +487,9 @@ export default function BondsSection() {
     setBondFaceValue(String(b.face_value ?? 1000));
     setBondQuantity(String(b.quantity ?? 0));
     setBondAvgPrice(String(b.avg_buy_price ?? 0));
-    setBondCurPrice(b.current_price ? String(b.current_price) : "");
+    setBondCurPrice(b.current_price !== null && b.current_price !== undefined ? String(b.current_price) : "");
     setBondCouponRate(String(b.coupon_rate ?? 0));
-    setBondYtm(b.ytm ? String(b.ytm) : "");
+    setBondYtm(b.ytm !== null && b.ytm !== undefined ? String(b.ytm) : "");
     setBondFrequency(b.coupon_frequency);
     setBondNextDate(b.next_coupon_date || "");
     setBondMaturityDate(b.maturity_date || "");
@@ -482,16 +523,30 @@ export default function BondsSection() {
 
   const handleSaveBond = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingBond) return;
     const qty = Number(bondQuantity);
     const avgPrice = Number(bondAvgPrice);
-    const faceVal = Number(bondFaceValue) || 1000;
-    const rate = Number(bondCouponRate) || 0;
-    if (!bondIsin.trim() || !bondName.trim() || !bondIssuer.trim() || !bondMaturityDate) {
-      showToast("Missing Required Fields", "ISIN, name, issuer, and maturity date are required.", "warning");
+    const faceVal = Number(bondFaceValue);
+    const rate = bondCouponRate.trim() ? Number(bondCouponRate) : 0;
+    const curPriceParsed = bondCurPrice.trim() ? Number(bondCurPrice) : null;
+    const ytmParsed = bondYtm.trim() ? Number(bondYtm) : null;
+    if (bondIsin.trim().length < 8 || bondName.trim().length < 2 || bondIssuer.trim().length < 2 || !bondMaturityDate) {
+      showToast("Invalid Bond Details", "Valid ISIN (min 8 chars), name, issuer, and maturity date are required.", "warning");
       return;
     }
     if (!Number.isFinite(qty) || (editingBond ? qty < 0 : qty <= 0)) {
       showToast("Invalid Quantity", editingBond ? "Quantity cannot be negative." : "Quantity must be positive.", "warning");
+      return;
+    }
+    if (!Number.isFinite(faceVal) || faceVal <= 0 || !Number.isFinite(avgPrice) || avgPrice < 0 || !Number.isFinite(rate) || rate < 0) {
+      showToast("Invalid Valuation Inputs", "Face value must be positive; purchase price and coupon rate must be non-negative.", "warning");
+      return;
+    }
+    if (
+      (curPriceParsed !== null && (!Number.isFinite(curPriceParsed) || curPriceParsed < 0)) ||
+      (ytmParsed !== null && (!Number.isFinite(ytmParsed) || ytmParsed < 0))
+    ) {
+      showToast("Invalid Market / YTM Price", "Market price and YTM must be valid non-negative numbers.", "warning");
       return;
     }
 
@@ -510,10 +565,10 @@ export default function BondsSection() {
         demat_broker: bondBroker.trim() || "ZERODHA",
         face_value: faceVal,
         quantity: qty,
-        avg_buy_price: Number.isFinite(avgPrice) ? avgPrice : faceVal,
-        current_price: bondCurPrice.trim() ? Number(bondCurPrice) : null,
+        avg_buy_price: avgPrice,
+        current_price: curPriceParsed,
         coupon_rate: rate,
-        ytm: bondYtm.trim() ? Number(bondYtm) : null,
+        ytm: ytmParsed,
         coupon_frequency: bondFrequency,
         next_coupon_date: bondNextDate.trim() || null,
         maturity_date: bondMaturityDate,
@@ -528,9 +583,9 @@ export default function BondsSection() {
         headers,
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to save bond holding");
+        throw new Error(extractApiErrorMessage(json, "Failed to save bond holding"));
       }
 
       showToast(editingBond ? "Bond Updated" : "Bond Added", `${bondName.trim()} saved.`, "success");
@@ -544,25 +599,29 @@ export default function BondsSection() {
     }
   };
 
-  const handleDeleteBond = async (b: BondHolding) => {
-    if (!window.confirm(`Delete ${b.name} (${b.isin}) from your bond portfolio?`)) return;
+  const confirmDeleteBond = async () => {
+    if (!deleteConfirmBond || deletingBond) return;
+    setDeletingBond(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const headers: Record<string, string> = {};
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
-      const res = await fetch(`/api/v1/bonds/holdings?id=${encodeURIComponent(b.id)}`, {
+      const res = await fetch(`/api/v1/bonds/holdings?id=${encodeURIComponent(deleteConfirmBond.id)}`, {
         method: "DELETE",
         headers,
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to delete bond");
+        throw new Error(extractApiErrorMessage(json, "Failed to delete bond"));
       }
-      showToast("Bond Removed", `Removed ${b.name}.`, "success");
+      showToast("Bond Removed", `Removed ${deleteConfirmBond.name}.`, "success");
+      setDeleteConfirmBond(null);
       await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       showToast("Delete Failed", err instanceof Error ? err.message : "Could not remove bond", "error");
+    } finally {
+      setDeletingBond(false);
     }
   };
 
@@ -585,8 +644,9 @@ export default function BondsSection() {
     for (const b of holdings) {
       const qty = Number(b.quantity) || 0;
       const face = Number(b.face_value) || 1000;
-      const buyPrice = Number(b.avg_buy_price) || face;
-      const curPrice = Number(b.current_price) > 0 ? Number(b.current_price) : buyPrice;
+      const buyPrice = Number(b.avg_buy_price) || 0;
+      const curPrice =
+        b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice;
       const rate = Number(b.coupon_rate) || 0;
       const ytm = Number(b.ytm) || rate;
 
@@ -606,21 +666,22 @@ export default function BondsSection() {
         weightedYtmDen += bondInvested;
       }
 
-      // Types
-      const t = b.bond_type || "CORPORATE";
-      typeDistribution[t] = (typeDistribution[t] || 0) + bondCurrent;
+      if (qty > 0 && bondCurrent > 0) {
+        // Types
+        const t = b.bond_type || "CORPORATE";
+        typeDistribution[t] = (typeDistribution[t] || 0) + bondCurrent;
 
-      // Ratings
-      const r = b.credit_rating || "CRISIL AAA";
-      ratingDistribution[r] = (ratingDistribution[r] || 0) + bondCurrent;
+        // Ratings
+        const r = b.credit_rating || "CRISIL AAA";
+        ratingDistribution[r] = (ratingDistribution[r] || 0) + bondCurrent;
+      }
 
-      // Upcoming coupons schedule
-      if (b.next_coupon_date) {
+      // Upcoming coupons schedule (active periodic coupon bonds only)
+      if (qty > 0 && b.next_coupon_date && b.coupon_frequency !== "CUMULATIVE_AT_MATURITY") {
         let mult = 1;
         if (b.coupon_frequency === "MONTHLY") mult = 1 / 12;
         else if (b.coupon_frequency === "QUARTERLY") mult = 1 / 4;
         else if (b.coupon_frequency === "SEMI_ANNUAL") mult = 1 / 2;
-        else if (b.coupon_frequency === "CUMULATIVE_AT_MATURITY") mult = 0;
 
         const payout = bondAnnual * mult;
         upcomingCoupons.push({
@@ -786,7 +847,7 @@ export default function BondsSection() {
             <Button
               variant="outline"
               size="sm"
-              onClick={fetchData}
+              onClick={() => void fetchData(true)}
               disabled={loading}
               leftIcon={<RotateCw size={13} className={loading ? "animate-spin" : ""} />}
               className="text-xs font-semibold"
@@ -1082,23 +1143,37 @@ export default function BondsSection() {
                   : "Try clearing your search query or adjusting your filters."
               }
               action={
-                <div className="flex flex-wrap items-center justify-center gap-2">
+                searchQuery || selectedType !== "all" || selectedRating !== "all" ? (
                   <Button
-                    variant="outline"
-                    onClick={openAddBondModal}
-                    leftIcon={<Plus size={14} />}
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setSelectedType("all");
+                      setSelectedRating("all");
+                    }}
                   >
-                    Add Bond Manually
+                    Reset Filters
                   </Button>
-                  <Button
-                    variant="primary"
-                    onClick={() => handleSyncZerodha(true)}
-                    disabled={syncingZerodha}
-                    leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                  >
-                    {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
-                  </Button>
-                </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={openAddBondModal}
+                      leftIcon={<Plus size={14} />}
+                    >
+                      Add Bond Manually
+                    </Button>
+                    <Button
+                      variant="primary"
+                      onClick={() => handleSyncZerodha(true)}
+                      disabled={syncingZerodha}
+                      leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                    >
+                      {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
+                    </Button>
+                  </div>
+                )
               }
             />
           ) : displayMode === "table" ? (
@@ -1202,7 +1277,18 @@ export default function BondsSection() {
                                   {formatDate(b.next_coupon_date)}
                                 </div>
                                 <div className="text-[10px] text-[var(--app-muted)]">
-                                  Est: {formatINR(((qty * Number(b.face_value) * Number(b.coupon_rate)) / 100) * (b.coupon_frequency === "MONTHLY" ? 1 / 12 : b.coupon_frequency === "SEMI_ANNUAL" ? 1 / 2 : b.coupon_frequency === "QUARTERLY" ? 1 / 4 : 1))}
+                                  {b.coupon_frequency === "CUMULATIVE_AT_MATURITY"
+                                    ? "Paid at Maturity"
+                                    : `Est: ${formatINR(
+                                        ((qty * Number(b.face_value) * Number(b.coupon_rate)) / 100) *
+                                          (b.coupon_frequency === "MONTHLY"
+                                            ? 1 / 12
+                                            : b.coupon_frequency === "SEMI_ANNUAL"
+                                            ? 1 / 2
+                                            : b.coupon_frequency === "QUARTERLY"
+                                            ? 1 / 4
+                                            : 1)
+                                      )}`}
                                 </div>
                               </div>
                             ) : (
@@ -1277,8 +1363,9 @@ export default function BondsSection() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteBond(b)}
-                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                onClick={() => setDeleteConfirmBond(b)}
+                                aria-label={`Delete ${b.name}`}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                                 title="Delete Bond"
                               >
                                 <Trash2 size={12} />
@@ -1392,8 +1479,9 @@ export default function BondsSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteBond(b)}
-                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10"
+                          onClick={() => setDeleteConfirmBond(b)}
+                          aria-label={`Delete ${b.name}`}
+                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                           title="Delete Bond"
                         >
                           <Trash2 size={12} />
@@ -1460,9 +1548,9 @@ export default function BondsSection() {
                           }`}
                         >
                           <span className="text-[10px] uppercase font-mono">
-                            {d.toLocaleString("en-IN", { month: "short" })}
+                            {d.toLocaleString("en-IN", { timeZone: "UTC", month: "short" })}
                           </span>
-                          <span className="text-base leading-none">{d.getDate()}</span>
+                          <span className="text-base leading-none">{d.getUTCDate()}</span>
                         </div>
 
                         <div className="space-y-0.5">
@@ -1573,12 +1661,16 @@ export default function BondsSection() {
 
               <div className="p-4 rounded-xl bg-[var(--app-card-elevated)] border border-[var(--app-border)]">
                 <span className="text-[10px] text-[var(--app-muted)] uppercase tracking-wider block">
-                  Demat Custody
+                  Custody Platforms
                 </span>
-                <span className="text-xl font-bold text-emerald-400 mt-1 block">
-                  CDSL Zerodha
+                <span className="text-xl font-bold text-emerald-400 mt-1 block truncate">
+                  {Array.from(new Set(holdings.filter((h) => Number(h.quantity) > 0).map((h) => h.platform))).join(", ") ||
+                    "Demat"}
                 </span>
-                <span className="text-[11px] text-[var(--app-muted)]">DP ID: 12081600</span>
+                <span className="text-[11px] text-[var(--app-muted)]">
+                  {Array.from(new Set(holdings.filter((h) => Number(h.quantity) > 0).map((h) => h.demat_broker || "Demat"))).join(" • ") ||
+                    "CDSL / NSDL Demat"}
+                </span>
               </div>
             </div>
           </div>
@@ -1665,7 +1757,7 @@ export default function BondsSection() {
       {/* 9. LIGHTWEIGHT MODAL: LOG COUPON INTEREST CREDITED */}
       <Modal
         isOpen={isCouponModalOpen}
-        onClose={() => setIsCouponModalOpen(false)}
+        onClose={() => !savingTransaction && setIsCouponModalOpen(false)}
         title="Record Interest Received"
         description="Log coupon payment credited to your bank account or Zerodha balance."
         size="md"
@@ -1688,8 +1780,9 @@ export default function BondsSection() {
                 label="Interest Received (₹) *"
                 type="number"
                 step="any"
+                min="0.01"
                 value={couponPayoutAmount}
-                onChange={(e) => setCouponPayoutAmount(Number(e.target.value))}
+                onChange={(e) => setCouponPayoutAmount(e.target.value)}
                 required
                 autoFocus
               />
@@ -1717,7 +1810,7 @@ export default function BondsSection() {
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-              <Button type="button" variant="outline" size="sm" onClick={() => setIsCouponModalOpen(false)}>
+              <Button type="button" variant="outline" size="sm" disabled={savingTransaction} onClick={() => setIsCouponModalOpen(false)}>
                 Cancel
               </Button>
               <Button type="submit" variant="primary" size="sm" disabled={savingTransaction}>
@@ -1731,7 +1824,7 @@ export default function BondsSection() {
       {/* 10. MODAL: ADD / EDIT BOND HOLDING */}
       <Modal
         isOpen={isBondModalOpen}
-        onClose={() => setIsBondModalOpen(false)}
+        onClose={() => !savingBond && setIsBondModalOpen(false)}
         title={editingBond ? `Edit Bond (${editingBond.isin})` : "Add Bond or Fixed-Income Security"}
         description={
           editingBond
@@ -1945,7 +2038,7 @@ export default function BondsSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button type="button" variant="outline" size="sm" onClick={() => setIsBondModalOpen(false)}>
+            <Button type="button" variant="outline" size="sm" disabled={savingBond} onClick={() => setIsBondModalOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={savingBond}>
@@ -1953,6 +2046,28 @@ export default function BondsSection() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(deleteConfirmBond)}
+        onClose={() => !deletingBond && setDeleteConfirmBond(null)}
+        title="Delete Bond Holding"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Delete <span className="font-semibold text-[var(--app-fg)]">{deleteConfirmBond?.name}</span> (
+            <span className="font-mono">{deleteConfirmBond?.isin}</span>) from your fixed-income portfolio?
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button type="button" variant="ghost" size="sm" disabled={deletingBond} onClick={() => setDeleteConfirmBond(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="danger" size="sm" loading={deletingBond} onClick={() => void confirmDeleteBond()}>
+              Delete Bond
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <InvestmentStatementUploadModal

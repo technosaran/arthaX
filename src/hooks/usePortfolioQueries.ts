@@ -29,6 +29,8 @@ export interface TaxAnalysisData {
     equityStcgTax: number;
     debtGain: number;
     debtTax: number;
+    nonEquityLtcgGain?: number;
+    nonEquityLtcgTax?: number;
     bullionLtcgGain: number;
     bullionLtcgTax: number;
     bullionStcgGain: number;

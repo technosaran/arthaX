@@ -26,11 +26,13 @@ import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   getCurrentMonthYear,
+  getLocalDateString,
   formatMonthDisplay,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -120,6 +122,7 @@ export default function LedgerSection() {
     return getFromLocalCache<{
       incomes: RawIncomeItem[];
       expenses: RawExpenseItem[];
+      transfers?: RawTransferItem[];
       accounts: AccountItem[];
     }>(redisLedgerKey);
   }, [redisLedgerKey]);
@@ -127,12 +130,32 @@ export default function LedgerSection() {
   // Raw Data State
   const [incomes, setIncomes] = useState<RawIncomeItem[]>(initialCache?.incomes || []);
   const [expenses, setExpenses] = useState<RawExpenseItem[]>(initialCache?.expenses || []);
-  const [transfers, setTransfers] = useState<RawTransferItem[]>([]);
+  const [transfers, setTransfers] = useState<RawTransferItem[]>(initialCache?.transfers || []);
   const [accounts, setAccounts] = useState<AccountItem[]>(initialCache?.accounts || []);
   const [loading, setLoading] = useState<boolean>(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setIncomes([]);
+      setExpenses([]);
+      setTransfers([]);
+      setAccounts([]);
+      setLoading(false);
+    }
+  }, [user]);
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -144,14 +167,15 @@ export default function LedgerSection() {
   const [selectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
 
-  // Compute earliest month that actually has ledger records
+  // Compute earliest month that actually has ledger records (including transfers)
   const earliestMonthYear = useMemo(() => {
     const dates = [
       ...incomes.map((i) => i.received_date),
       ...expenses.map((e) => e.expense_date),
+      ...transfers.map((t) => t.transfer_date),
     ];
     return getEarliestDataMonth(dates, currentMonthYear);
-  }, [incomes, expenses, currentMonthYear]);
+  }, [incomes, expenses, transfers, currentMonthYear]);
 
   // Clamp selectedMonthYear so it cannot be in the future or before earliest data
   useEffect(() => {
@@ -195,12 +219,13 @@ export default function LedgerSection() {
 
   // Format currency into Indian Numbering System
 
-  // Format Date cleanly
+  // Format Date cleanly without UTC-offset shift on YYYY-MM-DD strings
   const formatDateDisplay = (dateStr: string) => {
     try {
       const d = new Date(dateStr);
       if (isNaN(d.getTime())) return dateStr;
       return d.toLocaleDateString("en-IN", {
+        timeZone: "UTC",
         day: "2-digit",
         month: "short",
         year: "numeric",
@@ -210,13 +235,8 @@ export default function LedgerSection() {
     }
   };
 
-  const { todayStr, yesterdayStr } = useMemo(() => {
-    const now = new Date();
-    const today = now.toISOString().split("T")[0];
-    const y = new Date(now.getTime() - 86400000);
-    const yesterday = y.toISOString().split("T")[0];
-    return { todayStr: today, yesterdayStr: yesterday };
-  }, []);
+  const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
+  const yesterdayStr = getLocalDateString(new Date(Date.now() - 86400000), "Asia/Kolkata");
 
   // Get relative date tag
   const getRelativeDateTag = (dateStr: string) => {
@@ -225,27 +245,25 @@ export default function LedgerSection() {
     return null;
   };
 
-  // Invalidate Redis caches across all related keys
-  const invalidateAllCaches = async () => {
+  // Invalidate Redis caches across all related user-scoped keys
+  const invalidateAllCaches = async (affectedMonth?: string) => {
     if (user?.id) {
-      await invalidateAllFinancialCache(user.id);
+      await invalidateAllFinancialCache(user.id, {
+        monthPrefixes: affectedMonth ? [affectedMonth] : undefined,
+      });
     }
     await invalidateCacheKeys([
       redisLedgerKey,
       redisIncomeKey,
       redisExpensesKey,
       redisAccountsKey,
-      "arthax:cache:ledger",
-      "arthax:cache:income",
-      "arthax:cache:expenses",
-      "arthax:cache:accounts",
-      "ledger",
     ]);
   };
 
   // Fetch All Ledger Telemetry
   const fetchAllData = useCallback(async (skipCache = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
       return;
@@ -257,11 +275,13 @@ export default function LedgerSection() {
       const cached = getFromLocalCache<{
         incomes: RawIncomeItem[];
         expenses: RawExpenseItem[];
+        transfers?: RawTransferItem[];
         accounts: AccountItem[];
       }>(redisLedgerKey);
       if (cached) {
         if (Array.isArray(cached.incomes)) setIncomes(cached.incomes);
         if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
+        if (Array.isArray(cached.transfers)) setTransfers(cached.transfers);
         if (Array.isArray(cached.accounts)) setAccounts(cached.accounts);
         setLoading(false);
       }
@@ -277,7 +297,9 @@ export default function LedgerSection() {
         supabase.from("transfers").select("*").eq("user_id", user.id).order("transfer_date", { ascending: false }),
       ]);
 
-      if (accountsRes.error || incomeRes.error || expensesRes.error) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (accountsRes.error || incomeRes.error || expensesRes.error || transfersRes.error) {
         setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
       } else {
         const mappedAccounts: AccountItem[] = (accountsRes.data || []).map((a) => ({
@@ -346,19 +368,26 @@ export default function LedgerSection() {
           {
             incomes: mappedIncome,
             expenses: mappedExpenses,
+            transfers: mappedTransfers,
             accounts: mappedAccounts,
           },
           3600
         );
       }
     } catch {
-      setErrorMsg("Unable to load ledger entries. Please try again.");
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg("Unable to load ledger entries. Please try again.");
+      }
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
-      if (pendingRefetchRef.current) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          void fetchAllData(true);
+        }
+      } else {
         pendingRefetchRef.current = false;
-        fetchAllData(true);
       }
     }
   }, [user, redisLedgerKey]);
@@ -416,7 +445,7 @@ export default function LedgerSection() {
       .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
     const liabilities = accounts
       .filter((a) => a.classification === "liability")
-      .reduce((acc, curr) => acc + Math.abs(Number(curr.balance) || 0), 0);
+      .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
     return assets - liabilities;
   }, [accounts]);
 
@@ -482,19 +511,19 @@ export default function LedgerSection() {
     });
 
     const totalCredits = combined
-      .filter((e) => e.type === "CREDIT")
+      .filter((e) => e.type === "CREDIT" && Boolean(e.account_id))
       .reduce((sum, e) => sum + e.amount, 0);
     const totalDebits = combined
-      .filter((e) => e.type === "DEBIT")
+      .filter((e) => e.type === "DEBIT" && Boolean(e.account_id))
       .reduce((sum, e) => sum + e.amount, 0);
 
     const baselinePortfolio = totalPortfolioBalance - (totalCredits - totalDebits);
 
     let running = baselinePortfolio;
     combined.forEach((entry) => {
-      if (entry.type === "CREDIT") {
+      if (entry.type === "CREDIT" && entry.account_id) {
         running += entry.amount;
-      } else if (entry.type === "DEBIT") {
+      } else if (entry.type === "DEBIT" && entry.account_id) {
         running -= entry.amount;
       }
       entry.runningBalance = running;
@@ -507,7 +536,7 @@ export default function LedgerSection() {
   const ledgerEntries = useMemo(() => {
     let list = fullUnifiedLedger;
     if (!isAllTime) {
-      list = list.filter((e) => e.date.startsWith(selectedMonthYear));
+      list = list.filter((e) => Boolean(e.date && e.date.startsWith(selectedMonthYear)));
     }
     if (typeFilter === "FAMILY") {
       list = list.filter((e) => isFamilyTransfer(e));
@@ -551,7 +580,7 @@ export default function LedgerSection() {
 
     const sourceEntries = isAllTime
       ? fullUnifiedLedger
-      : fullUnifiedLedger.filter((e) => e.date.startsWith(selectedMonthYear));
+      : fullUnifiedLedger.filter((e) => Boolean(e.date && e.date.startsWith(selectedMonthYear)));
 
     sourceEntries.forEach((entry) => {
       if (entry.type === "CREDIT") {
@@ -583,67 +612,45 @@ export default function LedgerSection() {
     setIsDeleteModalOpen(true);
   };
 
-  // Atomic Delete & Reverse Transaction
+  // Atomic Delete & Reverse Transaction via backend API routes
   const confirmDeleteAndReverse = async () => {
-    if (!entryToDelete || !user) return;
+    if (!entryToDelete || !user || deleting) return;
 
     setDeleting(true);
-    const supabase = createClient();
+    const affectedMonth = entryToDelete.date?.slice(0, 7);
 
     try {
-      if (entryToDelete.sourceType === "expense") {
-        const { error: rpcError } = await supabase.rpc("fn_delete_expense_atomic", {
-          p_expense_id: entryToDelete.id,
-          p_user_id: user.id,
-        });
+      const endpoint =
+        entryToDelete.sourceType === "transfer"
+          ? `/api/v1/transfers?id=${encodeURIComponent(entryToDelete.id)}`
+          : `/api/v1/transactions?id=${encodeURIComponent(entryToDelete.id)}&type=${encodeURIComponent(
+              entryToDelete.sourceType
+            )}`;
 
-        if (rpcError) {
-          showToast("Deletion Failed", rpcError.message || "Could not delete ledger entry.", "error");
-        } else {
-          showToast("Transaction Reversed", `"${entryToDelete.title}" deleted and balance restored to account.`, "info");
-          setIsDeleteModalOpen(false);
-          if (selectedVoucher?.id === entryToDelete.id) {
-            setSelectedVoucher(null);
-          }
-          setEntryToDelete(null);
-          await invalidateAllCaches();
-          await fetchAllData(true);
-        }
-      } else if (entryToDelete.sourceType === "transfer") {
-        const res = await fetch(`/api/v1/transfers?id=${encodeURIComponent(entryToDelete.id)}`, {
-          method: "DELETE",
-        });
-        const json = await res.json().catch(() => ({}));
-        if (!res.ok || !json.success) {
-          showToast("Reversal Failed", json?.error?.message || "Could not reverse internal transfer.", "error");
-        } else {
-          showToast("Transfer Reversed", `"${entryToDelete.title}" reversed and both account balances restored.`, "info");
-          setIsDeleteModalOpen(false);
-          if (selectedVoucher?.id === entryToDelete.id) {
-            setSelectedVoucher(null);
-          }
-          setEntryToDelete(null);
-          await invalidateAllCaches();
-          await fetchAllData(true);
-        }
+      const res = await fetch(endpoint, { method: "DELETE" });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+
+      if (!res.ok || !json?.success) {
+        showToast(
+          entryToDelete.sourceType === "transfer" ? "Reversal Failed" : "Deletion Failed",
+          extractApiErrorMessage(json, "Could not delete ledger entry."),
+          "error"
+        );
       } else {
-        const { error: rpcError } = await supabase.rpc("fn_delete_income_atomic", {
-          p_income_id: entryToDelete.id,
-          p_user_id: user.id,
-        });
-
-        if (rpcError) {
-          showToast("Deletion Failed", rpcError.message || "Could not delete ledger entry.", "error");
-        } else {
-          showToast("Transaction Reversed", `"${entryToDelete.title}" deleted and credited balance reversed.`, "info");
-          setIsDeleteModalOpen(false);
-          if (selectedVoucher?.id === entryToDelete.id) {
-            setSelectedVoucher(null);
-          }
-          setEntryToDelete(null);
-          await invalidateAllCaches();
-          await fetchAllData(true);
+        showToast(
+          entryToDelete.sourceType === "transfer" ? "Transfer Reversed" : "Transaction Reversed",
+          entryToDelete.sourceType === "transfer"
+            ? `"${entryToDelete.title}" reversed and both account balances restored.`
+            : `"${entryToDelete.title}" deleted and balance reconciled.`,
+          "info"
+        );
+        setIsDeleteModalOpen(false);
+        if (selectedVoucher?.id === entryToDelete.id) {
+          setSelectedVoucher(null);
         }
+        setEntryToDelete(null);
+        await invalidateAllCaches(affectedMonth);
+        await fetchAllData(true);
       }
     } catch {
       showToast("Reversal Failed", "Failed to reverse transaction and restore balance.", "error");
@@ -726,14 +733,19 @@ export default function LedgerSection() {
 
       {errorMsg && (
         <div
-          className="mb-6 p-4 rounded-xl text-xs border flex items-center gap-3 text-rose-400"
+          className="mb-6 p-4 rounded-xl text-xs border flex items-center justify-between gap-3 text-rose-400"
           style={{
             borderColor: "var(--app-border)",
             backgroundColor: "var(--app-card)",
           }}
         >
-          <AlertCircle size={16} className="flex-shrink-0" />
-          <span>{errorMsg}</span>
+          <div className="flex items-center gap-3">
+            <AlertCircle size={16} className="flex-shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <Button size="xs" variant="ghost" onClick={() => void fetchAllData(true)}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -1193,6 +1205,7 @@ export default function LedgerSection() {
       <Modal
         isOpen={isDeleteModalOpen && !!entryToDelete}
         onClose={() => {
+          if (deleting) return;
           setIsDeleteModalOpen(false);
           setEntryToDelete(null);
         }}

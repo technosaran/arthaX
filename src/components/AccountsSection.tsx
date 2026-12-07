@@ -5,7 +5,6 @@ import { formatINRFlex as formatINR } from "@/utils/money";
 import {
   Plus,
   Loader2,
-  X,
   PieChart as PieChartIcon,
   ArrowRightLeft,
   AlertCircle,
@@ -19,12 +18,13 @@ import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import {
-  DEFAULT_CASH_ID,
   isCashAccount,
   isDematAccount,
   isZerodhaAccount,
   getProtectedAccountReason,
 } from "@/utils/accountGuards";
+import { getLocalDateString } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import AppleWalletCard from "@/components/AppleWalletCard";
 import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
@@ -98,12 +98,26 @@ export default function AccountsSection() {
     linksVerified: boolean;
   } | null>(null);
   const [confirmDeleting, setConfirmDeleting] = useState(false);
+  const [reverseConfirmTransfer, setReverseConfirmTransfer] = useState<AccountActivity | null>(null);
 
-  // Cash in hand editing state
-  const [isEditingCash, setIsEditingCash] = useState(false);
-  const [cashBalanceInput, setCashBalanceInput] = useState("");
-  const [savingCash, setSavingCash] = useState(false);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setAccounts([]);
+      setActivityHistory([]);
+    }
+  }, [user]);
 
   // Account Adjustment & Deposit Modal state
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
@@ -122,7 +136,7 @@ export default function AccountsSection() {
   const [transferFromId, setTransferFromId] = useState("");
   const [transferToId, setTransferToId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
-  const [transferDate, setTransferDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [transferDate, setTransferDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [transferNotes, setTransferNotes] = useState("");
   const [transferSubmitting, setTransferSubmitting] = useState(false);
 
@@ -141,6 +155,7 @@ export default function AccountsSection() {
 
   const fetchAccounts = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
       return;
@@ -180,9 +195,12 @@ export default function AccountsSection() {
       ]);
 
       if (accountsRes.error) {
-        setErrorMsg("Failed to load accounts.");
+        if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          setErrorMsg("Failed to load accounts.");
+        }
         return;
       }
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       const fetchedAccounts: Account[] = (accountsRes.data || []).map((acc) => ({
         id: acc.id,
@@ -200,23 +218,25 @@ export default function AccountsSection() {
         created_at: acc.created_at,
       }));
 
-      // Auto-provision permanent Cash in Hand account if missing
+      // Auto-provision permanent Cash in Hand account if missing (let PostgreSQL generate a unique UUID)
       const hasCash = fetchedAccounts.some(isCashAccount);
       if (!hasCash) {
         const { data: newCash, error: cashErr } = await supabase
           .from("accounts")
           .insert([
             {
-              id: DEFAULT_CASH_ID,
               user_id: user.id,
               name: "Cash in Hand",
               type: "Liquid Cash",
               classification: "asset",
               balance: 0,
+              last_four: "CASH",
             },
           ])
           .select()
           .single();
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
         if (!cashErr && newCash) {
           fetchedAccounts.unshift({
@@ -224,6 +244,7 @@ export default function AccountsSection() {
             name: newCash.name,
             type: newCash.type,
             balance: Number(newCash.balance) || 0,
+            last_four: newCash.last_four || "CASH",
             classification: "asset",
             created_at: newCash.created_at,
           });
@@ -232,6 +253,11 @@ export default function AccountsSection() {
 
       setAccounts(fetchedAccounts);
       saveToCache(redisKey, fetchedAccounts);
+
+      if (transfersRes.error) {
+        setErrorMsg("Accounts loaded, but internal transfer history failed to synchronize.");
+        return;
+      }
 
       // Build Account Transfers History (Account Section data only)
       const accountMap = new Map<string, string>();
@@ -275,14 +301,19 @@ export default function AccountsSection() {
       setActivityHistory(unifiedActivity);
       saveToCache(redisTransfersKey, unifiedActivity);
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.warn("Accounts fetch warning:", err);
       setErrorMsg("Failed to synchronize accounts.");
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
-      if (pendingRefetchRef.current) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          fetchAccounts(true);
+        }
+      } else {
         pendingRefetchRef.current = false;
-        fetchAccounts(true);
       }
     }
   }, [user, redisKey, redisTransfersKey]);
@@ -330,7 +361,7 @@ export default function AccountsSection() {
 
   const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitting) return;
 
     if (!name.trim()) {
       showToast("Account Name Required", "Please enter a descriptive name for your bank or account.", "warning");
@@ -338,44 +369,49 @@ export default function AccountsSection() {
     }
 
     const parsedInitialBalance = parseFloat(balance);
-    if (!balance || isNaN(parsedInitialBalance)) {
-      showToast("Initial Balance Required", "Please enter a valid starting balance.", "warning");
+    if (!balance || !Number.isFinite(parsedInitialBalance) || parsedInitialBalance < 0) {
+      showToast("Initial Balance Required", "Please enter a valid non-negative starting balance.", "warning");
       return;
     }
 
     setSubmitting(true);
     setErrorMsg(null);
 
-    const supabase = createClient();
-    const { error } = await supabase.from("accounts").insert([
-      {
-        user_id: user.id,
-        name: name.trim(),
-        type,
-        classification,
-        balance: parsedInitialBalance || 0,
-        last_four: lastFour.trim() || null,
-      },
-    ]);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.from("accounts").insert([
+        {
+          user_id: user.id,
+          name: name.trim(),
+          type,
+          classification,
+          balance: parsedInitialBalance,
+          last_four: lastFour.trim() ? lastFour.trim().slice(-4) : null,
+        },
+      ]);
 
-    if (error) {
-      setErrorMsg("Failed to add account. Please try again.");
-      showToast("Account Link Failed", error.message || "Please check your inputs.", "error");
-    } else {
-      const addedName = name.trim();
-      setName("");
-      setBalance("");
-      setLastFour("");
-      setClassification("asset");
-      setIsModalOpen(false);
-      showToast("Account Linked", `"${addedName}" has been successfully added to your portfolio.`, "success");
+      if (error) {
+        setErrorMsg("Failed to add account. Please try again.");
+        showToast("Account Link Failed", error.message || "Please check your inputs.", "error");
+      } else {
+        const addedName = name.trim();
+        setName("");
+        setBalance("");
+        setLastFour("");
+        setClassification("asset");
+        setIsModalOpen(false);
+        showToast("Account Linked", `"${addedName}" has been successfully added to your portfolio.`, "success");
 
-      if (user?.id) {
         await invalidateAllFinancialCache(user.id);
+        await fetchAccounts(true);
       }
-      await fetchAccounts(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to add account.";
+      setErrorMsg(msg);
+      showToast("Account Link Failed", msg, "error");
+    } finally {
+      setSubmitting(false);
     }
-    setSubmitting(false);
   };
 
   const handleExecuteTransfer = async (e: React.FormEvent) => {
@@ -463,7 +499,7 @@ export default function AccountsSection() {
 
   const handleSaveEditAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !editingAccount) return;
+    if (!user || !editingAccount || editSubmitting) return;
     const balNum = parseFloat(editBalance);
     if (!editName.trim() || !Number.isFinite(balNum)) {
       showToast("Invalid Inputs", "Please provide a valid account name and balance.", "warning");
@@ -484,9 +520,9 @@ export default function AccountsSection() {
           last_four: editLastFour.trim() ? editLastFour.trim().slice(-4) : null,
         }),
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        showToast("Update Failed", json?.error?.message || "Could not update account.", "error");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        showToast("Update Failed", extractApiErrorMessage(json, "Could not update account."), "error");
         return;
       }
 
@@ -494,13 +530,16 @@ export default function AccountsSection() {
       showToast("Account Updated", `"${editName.trim()}" changes saved.`, "success");
       await invalidateAllFinancialCache(user.id);
       await fetchAccounts(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not update account.";
+      showToast("Update Failed", msg, "error");
     } finally {
       setEditSubmitting(false);
     }
   };
 
   const handleReverseTransfer = async (trId: string) => {
-    if (!user) return;
+    if (!user || deletingTransferId) return;
     setDeletingTransferId(trId);
     try {
       const headers = await getAuthHeaders();
@@ -508,14 +547,18 @@ export default function AccountsSection() {
         method: "DELETE",
         headers,
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        showToast("Reversal Failed", json?.error?.message || "Could not reverse transfer.", "error");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        showToast("Reversal Failed", extractApiErrorMessage(json, "Could not reverse transfer."), "error");
         return;
       }
+      setReverseConfirmTransfer(null);
       showToast("Transfer Reversed", "Account balances have been atomically restored.", "info");
       await invalidateAllFinancialCache(user.id);
       await fetchAccounts(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not reverse transfer.";
+      showToast("Reversal Failed", msg, "error");
     } finally {
       setDeletingTransferId(null);
     }
@@ -688,42 +731,6 @@ export default function AccountsSection() {
     handleOpenAdjust(cashAcc, "adjust");
   };
 
-  const handleSaveCashBalance = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    const parsed = parseFloat(cashBalanceInput);
-    if (isNaN(parsed) || parsed < 0) {
-      showToast("Invalid Amount", "Please enter a valid positive number for cash in hand.", "warning");
-      return;
-    }
-
-    const targetCash = accounts.find((a) => isCashAccount(a));
-    if (!targetCash) {
-      showToast("Account Not Found", "Cash in Hand account could not be found.", "error");
-      return;
-    }
-
-    setSavingCash(true);
-    const supabase = createClient();
-    const { error } = await supabase
-      .from("accounts")
-      .update({ balance: parsed })
-      .eq("id", targetCash.id)
-      .eq("user_id", user.id);
-
-    if (error) {
-      showToast("Cash Update Failed", error.message || "Could not update cash balance.", "error");
-    } else {
-      showToast("Cash Balance Updated", `Cash in Hand updated to ${formatINR(parsed)}.`, "success");
-      setIsEditingCash(false);
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-      await fetchAccounts(true);
-    }
-    setSavingCash(false);
-  };
-
   const handleSyncZerodha = async () => {
     setSyncingZerodha(true);
     try {
@@ -795,10 +802,12 @@ export default function AccountsSection() {
     return "text-3xl sm:text-5xl xl:text-6xl";
   }, [formattedNetWorth]);
 
-  const typeMap = accounts.reduce((acc, curr) => {
-    acc[curr.type] = (acc[curr.type] || 0) + curr.balance;
-    return acc;
-  }, {} as Record<string, number>);
+  const typeMap = accounts
+    .filter((a) => a.classification !== "liability" && Number(a.balance) > 0)
+    .reduce((acc, curr) => {
+      acc[curr.type] = (acc[curr.type] || 0) + curr.balance;
+      return acc;
+    }, {} as Record<string, number>);
 
   const donutSegments: DonutSegment[] = ensureDistinctSegmentColors(
     Object.entries(typeMap).map(([catType, catBalance], index) => ({
@@ -860,9 +869,14 @@ export default function AccountsSection() {
       />
 
       {errorMsg && (
-        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center gap-2">
-          <AlertCircle size={15} />
-          <span>{errorMsg}</span>
+        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{errorMsg}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => void fetchAccounts(true)}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -1048,10 +1062,11 @@ export default function AccountsSection() {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void handleReverseTransfer(tr.id)}
-                        disabled={deletingTransferId === tr.id}
+                        onClick={() => setReverseConfirmTransfer(tr)}
+                        disabled={Boolean(deletingTransferId)}
+                        aria-label={`Reverse transfer ${tr.title}`}
                         title="Reverse transfer and restore balances"
-                        className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
                       >
                         {deletingTransferId === tr.id ? (
                           <Loader2 size={12} className="animate-spin" />
@@ -1177,52 +1192,48 @@ export default function AccountsSection() {
         formatINR={formatINR}
       />
 
-      {/* POPUP MODAL: Edit Cash in Hand Balance */}
+      {/* POPUP MODAL: Confirm Transfer Reversal */}
       <Modal
-        isOpen={isEditingCash}
-        onClose={() => setIsEditingCash(false)}
-        title="Update Cash in Hand"
+        isOpen={Boolean(reverseConfirmTransfer)}
+        onClose={() => !deletingTransferId && setReverseConfirmTransfer(null)}
+        title="Reverse Internal Transfer"
         size="sm"
       >
-        <form onSubmit={handleSaveCashBalance} className="space-y-2.5">
-          <Input
-            label="Cash Balance (₹ INR) *"
-            type="number"
-            step="0.01"
-            min="0"
-            placeholder="0.00"
-            value={cashBalanceInput}
-            onChange={(e) => setCashBalanceInput(e.target.value)}
-            required
-            autoFocus
-            leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
-          />
-
-          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Reverse <span className="font-semibold text-[var(--app-fg)]">{reverseConfirmTransfer?.title}</span> (
+            <span className="font-mono font-bold text-sky-400">
+              {reverseConfirmTransfer ? formatINR(reverseConfirmTransfer.amount) : ""}
+            </span>
+            )? Both account balances will be atomically restored.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setIsEditingCash(false)}
+              disabled={Boolean(deletingTransferId)}
+              onClick={() => setReverseConfirmTransfer(null)}
             >
               Cancel
             </Button>
             <Button
-              type="submit"
-              variant="primary"
+              type="button"
+              variant="danger"
               size="sm"
-              loading={savingCash}
+              loading={Boolean(deletingTransferId)}
+              onClick={() => reverseConfirmTransfer && void handleReverseTransfer(reverseConfirmTransfer.id)}
             >
-              Save Cash
+              Reverse Transfer
             </Button>
           </div>
-        </form>
+        </div>
       </Modal>
 
       {/* POPUP MODAL: Account-to-Account Internal Transfer */}
       <Modal
         isOpen={isTransferModalOpen}
-        onClose={() => setIsTransferModalOpen(false)}
+        onClose={() => !transferSubmitting && setIsTransferModalOpen(false)}
         title="Internal Account Transfer"
         size="md"
       >

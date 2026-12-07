@@ -159,11 +159,21 @@ export async function invalidateCacheKeys(keys: string | string[]): Promise<void
  * Atomically purges portfolio, accounts, expenses, income, ledger, budgets, and transfers
  * across all tiers so that modifying data in one section immediately updates all other views.
  */
-export async function invalidateAllFinancialCache(userId: string | undefined | null): Promise<void> {
+export async function invalidateAllFinancialCache(
+  userId: string | undefined | null,
+  options?: { monthPrefixes?: string[] }
+): Promise<void> {
   if (!userId || typeof userId !== "string" || !userId.trim()) return;
 
   const cleanId = userId.trim();
   const curMonth = getCurrentMonthYear();
+  const extraMonths = Array.from(
+    new Set(
+      (options?.monthPrefixes || []).filter(
+        (m): m is string => typeof m === "string" && /^\d{4}-\d{2}$/.test(m) && m !== curMonth
+      )
+    )
+  );
   const keys = [
     getUserCacheKey(cleanId, CACHE_KEYS.PORTFOLIO),
     getUserCacheKey(cleanId, CACHE_KEYS.ACCOUNTS),
@@ -177,7 +187,13 @@ export async function invalidateAllFinancialCache(userId: string | undefined | n
     getUserCacheKey(cleanId, CACHE_KEYS.BONDS),
     getUserCacheKey(cleanId, CACHE_KEYS.BULLION),
     getUserCacheKey(cleanId, CACHE_KEYS.BULLION_RATES),
+    getUserCacheKey(cleanId, CACHE_KEYS.GOALS),
+    getUserCacheKey(cleanId, CACHE_KEYS.FAMILY_MEMBERS),
+    getUserCacheKey(cleanId, CACHE_KEYS.FAMILY_RESPONSIBILITIES),
+    getUserCacheKey(cleanId, CACHE_KEYS.ZERODHA),
+    getUserCacheKey(cleanId, CACHE_KEYS.TELEGRAM),
     getUserCacheKey(cleanId, `analytics:${curMonth}`),
+    ...extraMonths.map((m) => getUserCacheKey(cleanId, `analytics:${m}`)),
     `arthax:cache:${cleanId}:crypto`,
   ];
 
@@ -198,7 +214,12 @@ export function clearLocalFinancialCache(): void {
       const keysToRemove: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const key = window.localStorage.key(i);
-        if (key && (key.startsWith("arthax_c_") || key.startsWith("arthax_cached_"))) {
+        if (
+          key &&
+          (key.startsWith("arthax_c_") ||
+            key.startsWith("arthax_cached_") ||
+            key.startsWith("arthax_tax_rule_overrides"))
+        ) {
           keysToRemove.push(key);
         }
       }

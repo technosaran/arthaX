@@ -202,6 +202,7 @@ function normalizeTab(raw: string | null): string {
 export default function HomeClient() {
   const { user, loading } = useAuth();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
   const [activeTab, setActiveTab] = useState(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
@@ -237,6 +238,7 @@ export default function HomeClient() {
   const handleTabChange = (rawTab: string) => {
     const tab = normalizeTab(rawTab);
     setActiveTab(tab);
+    setTabNavigationSeq((seq) => seq + 1);
     setVisitedTabs((prev) => {
       const next = { ...prev, [tab]: true };
       if (tab === "profile") {
@@ -450,13 +452,17 @@ export default function HomeClient() {
             <div className={`h-full w-full ${activeTab === "tax" || activeTab === "tax-harvesting" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
               <TaxSection
                 initialTab={activeTab === "tax" ? "overview" : "harvesting"}
+                navigationSeq={tabNavigationSeq}
                 onNavigate={handleTabChange}
               />
             </div>
           )}
           {(visitedTabs.settings || visitedTabs.profile) && (
             <div className={`h-full w-full ${activeTab === "settings" || activeTab === "profile" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
-              <SettingsSection initialTab={activeTab === "profile" ? "profile" : "statements"} />
+              <SettingsSection
+                initialTab={activeTab === "profile" ? "profile" : "statements"}
+                navigationSeq={tabNavigationSeq}
+              />
             </div>
           )}
         </main>

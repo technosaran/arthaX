@@ -80,6 +80,7 @@ export default function BudgetsSection() {
   const pendingRefetchRef = useRef<{ budgets: boolean; expenses: boolean }>({ budgets: false, expenses: false });
   const [submitting, setSubmitting] = useState(false);
   const [submittingCopy, setSubmittingCopy] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Month navigation
@@ -98,7 +99,7 @@ export default function BudgetsSection() {
   const [editingBudget, setEditingBudget] = useState<BudgetItem | null>(null);
   const [deleteConfirmationId, setDeleteConfirmationId] = useState<string | null>(null);
   const [isCopyModalOpen, setIsCopyModalOpen] = useState(false);
-  const [drillDownCategory, setDrillDownCategory] = useState<CategoryCardData | null>(null);
+  const [drillDownCategoryName, setDrillDownCategoryName] = useState<string | null>(null);
   const [drillDownSearch, setDrillDownSearch] = useState("");
 
   // Form Fields
@@ -106,8 +107,28 @@ export default function BudgetsSection() {
   const [isCustomCategory, setIsCustomCategory] = useState(false);
   const [customCategoryName, setCustomCategoryName] = useState("");
   const [formAmount, setFormAmount] = useState("");
+  const [formAmountTouched, setFormAmountTouched] = useState(false);
   const [formThreshold, setFormThreshold] = useState("80");
   const [formNotes, setFormNotes] = useState("");
+  const isMountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setBudgets([]);
+      setExpenses([]);
+      setErrorMsg(null);
+      setLoading(false);
+    }
+  }, [user]);
 
 
   // Earliest data month
@@ -144,6 +165,7 @@ export default function BudgetsSection() {
   // 1. Fetch Budgets
   const fetchBudgets = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.budgets) {
       pendingRefetchRef.current.budgets = true;
       return;
@@ -155,7 +177,6 @@ export default function BudgetsSection() {
         const cached = getFromLocalCache<BudgetItem[]>(redisBudgetsKey);
         if (cached && Array.isArray(cached) && cached.length > 0) {
           setBudgets(cached);
-          setLoading(false);
         }
       }
 
@@ -165,6 +186,8 @@ export default function BudgetsSection() {
         .select("*")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false });
+
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       if (error) {
         setErrorMsg("Unable to retrieve budget records.");
@@ -184,13 +207,19 @@ export default function BudgetsSection() {
         saveToCache(redisBudgetsKey, mapped, 3600);
       }
     } catch {
-      setErrorMsg("Unable to load budgets. Please try again.");
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg("Unable to load budgets. Please try again.");
+      }
     } finally {
-      setLoading(false);
       inFlightRef.current.budgets = false;
-      if (pendingRefetchRef.current.budgets) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current.budgets) {
+          pendingRefetchRef.current.budgets = false;
+          void fetchBudgets(true);
+        }
+      } else {
         pendingRefetchRef.current.budgets = false;
-        fetchBudgets(true);
       }
     }
   }, [user, redisBudgetsKey]);
@@ -198,6 +227,7 @@ export default function BudgetsSection() {
   // 2. Fetch Expenses
   const fetchExpenses = useCallback(async () => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.expenses) {
       pendingRefetchRef.current.expenses = true;
       return;
@@ -210,7 +240,11 @@ export default function BudgetsSection() {
         .select("id, title, amount, category, expense_date, notes, tags")
         .eq("user_id", user.id);
 
-      if (!error && data) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (error) {
+        setErrorMsg("Unable to load monthly expenses for budget utilization.");
+      } else if (data) {
         setExpenses(
           data.map((e) => ({
             id: e.id,
@@ -224,12 +258,16 @@ export default function BudgetsSection() {
         );
       }
     } catch {
-      // Non-blocking
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg("Unable to load monthly expenses for budget utilization.");
+      }
     } finally {
       inFlightRef.current.expenses = false;
-      if (pendingRefetchRef.current.expenses) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current.expenses) {
         pendingRefetchRef.current.expenses = false;
-        fetchExpenses();
+        void fetchExpenses();
+      } else {
+        pendingRefetchRef.current.expenses = false;
       }
     }
   }, [user]);
@@ -327,6 +365,15 @@ export default function BudgetsSection() {
   const allCategoryCards = useMemo(() => {
     return buildCategoryCards(currentMonthBudgets, currentMonthExpenses);
   }, [currentMonthBudgets, currentMonthExpenses]);
+
+  const drillDownCategory = useMemo(() => {
+    if (!drillDownCategoryName) return null;
+    return allCategoryCards.find((c) => c.category === drillDownCategoryName) || null;
+  }, [drillDownCategoryName, allCategoryCards]);
+
+  const setDrillDownCategory = useCallback((item: CategoryCardData | null) => {
+    setDrillDownCategoryName(item ? item.category : null);
+  }, []);
 
   // Counts for filter pills
   const filterCounts = useMemo(() => {
@@ -444,7 +491,7 @@ export default function BudgetsSection() {
     });
   }, [drillDownCategory, drillDownSearch]);
 
-  // 6-Month Budget Cap vs Actual Outflow Trend
+  // 6-Month Budget Cap vs Actual Outflow Trend (consistent family transfer filtering)
   const multiMonthTrend = useMemo(() => {
     const [baseY, baseM] = selectedMonthYear.split("-").map(Number);
     const pts: Array<LinePoint & { budgetCap: number }> = [];
@@ -453,12 +500,20 @@ export default function BudgetsSection() {
       const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
       const label = d.toLocaleString("default", { month: "short" });
       const fullLabel = d.toLocaleString("default", { month: "long", year: "numeric" });
+      const monthBudgets = budgets.filter((b) => b.month_year === ym);
+      const monthHasFamilyBudget = monthBudgets.some(
+        (b) => normalizeCategoryName(b.category) === "Family & Child Care"
+      );
       const spent = expenses
-        .filter((e) => e.expense_date && e.expense_date.startsWith(ym))
+        .filter((e) => {
+          if (!e.expense_date || !e.expense_date.startsWith(ym)) return false;
+          if (isFamilyTransfer(e)) {
+            return monthHasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
+          }
+          return true;
+        })
         .reduce((sum, e) => sum + e.amount, 0);
-      const budgetCap = budgets
-        .filter((b) => b.month_year === ym)
-        .reduce((sum, b) => sum + b.amount, 0);
+      const budgetCap = monthBudgets.reduce((sum, b) => sum + b.amount, 0);
       pts.push({ key: ym, label, fullLabel, value: spent, budgetCap });
     }
     return pts;
@@ -479,11 +534,13 @@ export default function BudgetsSection() {
         setCustomCategoryName(presetCategory);
       }
       setFormAmount(defaultAmt ? defaultAmt.toString() : "");
+      setFormAmountTouched(Boolean(defaultAmt));
     } else {
       setFormCategory(BUDGET_CATEGORIES[0].name);
       setIsCustomCategory(false);
       setCustomCategoryName("");
       setFormAmount(BUDGET_CATEGORIES[0].defaultAmount.toString());
+      setFormAmountTouched(false);
     }
     setFormThreshold("80");
     setFormNotes("");
@@ -503,6 +560,7 @@ export default function BudgetsSection() {
       setCustomCategoryName(budget.category);
     }
     setFormAmount(budget.amount.toString());
+    setFormAmountTouched(true);
     setFormThreshold((budget.alert_threshold || 80).toString());
     setFormNotes(budget.notes || "");
     setIsModalOpen(true);
@@ -511,12 +569,13 @@ export default function BudgetsSection() {
   // Submit Add / Edit Budget
   const handleSubmitBudget = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
-    const resolvedCategory = isCustomCategory ? customCategoryName.trim() : formCategory.trim();
+    if (!user || submitting) return;
+    const rawCategory = isCustomCategory ? customCategoryName.trim() : formCategory.trim();
+    const resolvedCategory = rawCategory ? normalizeCategoryName(rawCategory) : "";
     const parsedAmount = parseFloat(formAmount);
     const parsedThreshold = parseInt(formThreshold, 10) || 80;
 
-    if (!resolvedCategory || isNaN(parsedAmount) || parsedAmount <= 0) {
+    if (!resolvedCategory || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Input", "Please provide a valid category and budget limit amount.", "error");
       return;
     }
@@ -526,6 +585,19 @@ export default function BudgetsSection() {
       const supabase = createClient();
 
       if (editingBudget) {
+        const conflicting = currentMonthBudgets.find(
+          (b) =>
+            b.id !== editingBudget.id &&
+            normalizeCategoryName(b.category).toLowerCase() === resolvedCategory.toLowerCase()
+        );
+        if (conflicting) {
+          showToast(
+            "Duplicate Category",
+            `A budget for "${resolvedCategory}" already exists in ${formatMonthDisplay(selectedMonthYear)}. Edit that ceiling instead.`,
+            "warning"
+          );
+          return;
+        }
         const { error } = await supabase
           .from("budgets")
           .update({
@@ -541,7 +613,7 @@ export default function BudgetsSection() {
         showToast("Budget Updated", `Updated limit for ${resolvedCategory} to ${formatINR(parsedAmount)}`, "success");
       } else {
         const existing = currentMonthBudgets.find(
-          (b) => b.category.toLowerCase() === resolvedCategory.toLowerCase()
+          (b) => normalizeCategoryName(b.category).toLowerCase() === resolvedCategory.toLowerCase()
         );
 
         if (existing) {
@@ -574,7 +646,7 @@ export default function BudgetsSection() {
       }
 
       setIsModalOpen(false);
-      await invalidateAllFinancialCache(user?.id);
+      await invalidateAllFinancialCache(user?.id, { monthPrefixes: [selectedMonthYear] });
       await fetchBudgets(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error saving budget record.";
@@ -586,7 +658,8 @@ export default function BudgetsSection() {
 
   // Delete Budget
   const handleDeleteBudget = async (id: string, category: string) => {
-    if (!user) return;
+    if (!user || deleting) return;
+    setDeleting(true);
     try {
       const supabase = createClient();
       const { error } = await supabase
@@ -598,16 +671,18 @@ export default function BudgetsSection() {
 
       showToast("Budget Removed", `Removed budget target for ${category}`, "info");
       setDeleteConfirmationId(null);
-      await invalidateAllFinancialCache(user?.id);
+      await invalidateAllFinancialCache(user?.id, { monthPrefixes: [selectedMonthYear] });
       await fetchBudgets(true);
     } catch {
       showToast("Delete Failed", "Could not remove budget target.", "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
   // Rollover / Copy previous month budgets
   const handleConfirmCopyBudgets = async () => {
-    if (!user || rolloverPreview.toInsert.length === 0) return;
+    if (!user || rolloverPreview.toInsert.length === 0 || submittingCopy) return;
     setSubmittingCopy(true);
     try {
       const supabase = createClient();
@@ -620,7 +695,7 @@ export default function BudgetsSection() {
         "success"
       );
       setIsCopyModalOpen(false);
-      await invalidateAllFinancialCache(user?.id);
+      await invalidateAllFinancialCache(user?.id, { monthPrefixes: [selectedMonthYear] });
       await fetchBudgets(true);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Could not copy budgets.";
@@ -727,7 +802,14 @@ export default function BudgetsSection() {
             <AlertTriangle size={15} />
             <span>{errorMsg}</span>
           </div>
-          <Button size="xs" variant="ghost" onClick={() => fetchBudgets()}>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              void fetchBudgets(true);
+              void fetchExpenses();
+            }}
+          >
             Retry
           </Button>
         </div>
@@ -1762,7 +1844,7 @@ export default function BudgetsSection() {
       {/* MODAL 1: ADD / EDIT BUDGET */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => !submitting && setIsModalOpen(false)}
         title={editingBudget ? "Edit Category Budget" : "Set Category Budget"}
         description={`Period: ${monthDisplayTitle}`}
         size="md"
@@ -1780,7 +1862,7 @@ export default function BudgetsSection() {
                     setIsCustomCategory(false);
                     setFormCategory(e.target.value);
                     const found = BUDGET_CATEGORIES.find((c) => c.name === e.target.value);
-                    if (found && !formAmount) {
+                    if (found && (!formAmountTouched || !formAmount)) {
                       setFormAmount(found.defaultAmount.toString());
                     }
                   }
@@ -1814,7 +1896,10 @@ export default function BudgetsSection() {
                 min="1"
                 placeholder="e.g. 10000"
                 value={formAmount}
-                onChange={(e) => setFormAmount(e.target.value)}
+                onChange={(e) => {
+                  setFormAmount(e.target.value);
+                  setFormAmountTouched(true);
+                }}
                 required
                 leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
               />
@@ -1872,7 +1957,7 @@ export default function BudgetsSection() {
       {/* MODAL 2: COPY FROM PREVIOUS MONTH */}
       <Modal
         isOpen={isCopyModalOpen}
-        onClose={() => setIsCopyModalOpen(false)}
+        onClose={() => !submittingCopy && setIsCopyModalOpen(false)}
         title={`Copy Budgets from ${formatMonthDisplay(precedingMonth)}`}
         description={`Roll forward your active spending ceilings into ${monthDisplayTitle}.`}
         size="md"
@@ -2110,7 +2195,7 @@ export default function BudgetsSection() {
       {/* MODAL 4: DELETE CONFIRMATION */}
       <Modal
         isOpen={!!deleteConfirmationId}
-        onClose={() => setDeleteConfirmationId(null)}
+        onClose={() => !deleting && setDeleteConfirmationId(null)}
         title="Remove Budget Ceiling?"
         description="Are you sure you want to remove this category ceiling? Transaction records remain completely untouched."
         size="sm"
@@ -2119,6 +2204,7 @@ export default function BudgetsSection() {
           <Button
             size="sm"
             variant="ghost"
+            disabled={deleting}
             onClick={() => setDeleteConfirmationId(null)}
           >
             Cancel
@@ -2126,9 +2212,10 @@ export default function BudgetsSection() {
           <Button
             size="sm"
             variant="danger"
+            loading={deleting}
             onClick={() => {
               const b = budgets.find((item) => item.id === deleteConfirmationId);
-              if (b) handleDeleteBudget(b.id, b.category);
+              if (b) void handleDeleteBudget(b.id, b.category);
             }}
           >
             Delete Budget

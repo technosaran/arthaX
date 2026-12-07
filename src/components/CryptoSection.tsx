@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Bitcoin,
   RefreshCw,
@@ -27,6 +28,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
@@ -132,6 +134,23 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     isDemo: false,
   });
 
+  const isMountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setLoading(false);
+    }
+  }, [user]);
+
   const navigateToBinanceSettings = useCallback(() => {
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -172,26 +191,29 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
   // Fetch holdings from API
   const fetchHoldings = useCallback(async (isInitial = false) => {
+    const reqUserId = activeUserIdRef.current;
     try {
       if (isInitial) setLoading(true);
       setFetchError(null);
       const url = "/api/v1/crypto/holdings";
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-      const json = await res.json();
-      if (json.success && json.data) {
-        setPortfolio(json.data);
-      } else {
-        throw new Error(json.error || "Unable to load crypto portfolio");
+      const json = await readJsonSafe<{ success?: boolean; data?: typeof portfolio }>(res);
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!res.ok || !json?.success || !json.data) {
+        throw new Error(extractApiErrorMessage(json, `Unable to load crypto portfolio (HTTP ${res.status})`));
       }
+      setPortfolio(json.data);
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       const msg = err instanceof Error ? err.message : "Failed to load crypto holdings";
       setFetchError(msg);
       if (isInitial) {
         showToast("Crypto Load Error", msg, "error");
       }
     } finally {
-      if (isInitial) setLoading(false);
+      if (isInitial && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+      }
     }
   }, [showToast]);
 
@@ -201,8 +223,8 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       const url = "/api/v1/crypto/market";
       const res = await fetch(url);
       if (!res.ok) throw new Error(`Market HTTP error ${res.status}`);
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await readJsonSafe<{ success?: boolean; data?: typeof marketData }>(res);
+      if (isMountedRef.current && json?.success && json.data) {
         setMarketData(json.data);
       }
     } catch (err) {
@@ -211,27 +233,33 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, []);
 
   // Fetch Trades data
-  const fetchTrades = useCallback(async () => {
+  const fetchTrades = useCallback(async (notifyOnError = false) => {
+    const reqUserId = activeUserIdRef.current;
     try {
       const url = "/api/v1/crypto/trades";
       const res = await fetch(url);
-      if (!res.ok) throw new Error(`Trades HTTP error ${res.status}`);
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await readJsonSafe<{ success?: boolean; data?: typeof tradesData }>(res);
+      if (!res.ok || !json?.success || !json.data) {
+        throw new Error(extractApiErrorMessage(json, `Trades HTTP error ${res.status}`));
+      }
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setTradesData(json.data);
       }
     } catch (err) {
       console.warn("Failed to fetch trades data:", err);
+      if (notifyOnError && isMountedRef.current) {
+        showToast("Trade History Error", err instanceof Error ? err.message : "Failed to load executed trades.", "warning");
+      }
     }
-  }, []);
+  }, [showToast]);
 
   const fetchLiveFxRate = useCallback(async () => {
     try {
       const res = await fetch("/api/v1/bullion/rates");
       if (res.ok) {
-        const json = await res.json();
-        const rate = Number(json.rates?.usdinr);
-        if (Number.isFinite(rate) && rate > 0) setUsdInrRate(rate);
+        const json = await readJsonSafe<{ rates?: { usdinr?: number } }>(res);
+        const rate = Number(json?.rates?.usdinr);
+        if (isMountedRef.current && Number.isFinite(rate) && rate > 0) setUsdInrRate(rate);
       }
     } catch {
       // Non-fatal FX reference lookup
@@ -240,12 +268,24 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
   useEffect(() => {
     if (user) {
-      fetchHoldings(true);
-      fetchMarket();
-      fetchTrades();
-      fetchLiveFxRate();
+      void fetchHoldings(true);
+      void fetchMarket();
+      void fetchTrades();
+      void fetchLiveFxRate();
     }
   }, [user, fetchHoldings, fetchMarket, fetchTrades, fetchLiveFxRate]);
+
+  useEffect(() => {
+    if (!user) return;
+    const handleDataUpdated = () => {
+      void fetchHoldings(false);
+      void fetchTrades();
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => {
+      window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+    };
+  }, [user, fetchHoldings, fetchTrades]);
 
   // Sync Binance portfolio
   const handleSyncBinance = async () => {
@@ -255,12 +295,22 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       const res = await fetch("/api/v1/crypto/binance/sync", {
         method: "POST",
       });
-      const json = await res.json();
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: {
+          lastSyncedAt?: string;
+          totalPortfolioUsd: number;
+          netChange24hUsd: number;
+          netChange24hPercent: number;
+          assetsCount: number;
+          assets: CalculatedCryptoAsset[];
+        };
+      }>(res);
 
-      if (!res.ok || !json.success) {
+      if (!res.ok || !json?.success || !json.data) {
         showToast(
           "Binance Sync Failed",
-          json.error?.message || "Could not synchronize with Binance.",
+          extractApiErrorMessage(json, "Could not synchronize with Binance."),
           "error"
         );
         return;
@@ -269,13 +319,13 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       setPortfolio((prev) => ({
         ...prev,
         isBinanceConnected: true,
-        lastSyncedAt: json.data.lastSyncedAt || new Date().toISOString(),
+        lastSyncedAt: json.data!.lastSyncedAt || new Date().toISOString(),
         syncError: null,
-        totalPortfolioUsd: json.data.totalPortfolioUsd,
-        netChange24hUsd: json.data.netChange24hUsd,
-        netChange24hPercent: json.data.netChange24hPercent,
-        assetsCount: json.data.assetsCount,
-        assets: json.data.assets,
+        totalPortfolioUsd: json.data!.totalPortfolioUsd,
+        netChange24hUsd: json.data!.netChange24hUsd,
+        netChange24hPercent: json.data!.netChange24hPercent,
+        assetsCount: json.data!.assetsCount,
+        assets: json.data!.assets,
       }));
 
       showToast(
@@ -285,6 +335,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       );
 
       await invalidateAllFinancialCache(user?.id);
+      await Promise.all([fetchHoldings(false), fetchTrades(true)]);
     } catch (err) {
       showToast(
         "Sync Error",
@@ -953,7 +1004,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
             <StatCard
               label="Total Fees Paid"
-              value={`$${tradesData.stats.totalFeesUsd}`}
+              value={formatUSD(Number(tradesData.stats.totalFeesUsd) || 0)}
               icon={<ShieldCheck size={18} />}
               iconColor="rose"
               subtitle="Binance trading commissions"
@@ -961,86 +1012,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           </div>
 
           {/* Trade Executions Table */}
-          <div
-            className="rounded-2xl border p-5 sm:p-6 space-y-4"
-            style={{
-              backgroundColor: "var(--app-card)",
-              borderColor: "var(--app-border)",
-            }}
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border)]">
-              <div>
-                <h3 className="text-base font-bold text-[var(--app-fg)]">
-                  Executed Trade History
-                </h3>
-                <p className="text-xs text-[var(--app-muted)]">
-                  Execution log retrieved from Binance /api/v3/myTrades
-                </p>
-              </div>
-              <Badge variant="outline" className="text-xs font-mono">
-                {tradesData.trades.length} Records
-              </Badge>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] border-b border-[var(--app-border)]">
-                    <th className="pb-3 font-semibold">Trade ID</th>
-                    <th className="pb-3 font-semibold">Pair</th>
-                    <th className="pb-3 font-semibold">Side</th>
-                    <th className="pb-3 font-semibold text-right">Price ($)</th>
-                    <th className="pb-3 font-semibold text-right">Quantity</th>
-                    <th className="pb-3 font-semibold text-right">Total ($)</th>
-                    <th className="pb-3 font-semibold text-right">Fee</th>
-                    <th className="pb-3 font-semibold text-right">Date</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--app-border-subtle)] font-mono">
-                  {tradesData.trades.map((t) => (
-                    <tr key={t.tradeId} className="hover:bg-[var(--app-card-hover)] transition-colors">
-                      <td className="py-3 text-[var(--app-muted)]">#{t.tradeId}</td>
-                      <td className="py-3 font-bold text-[var(--app-fg)]">
-                        <div className="flex items-center gap-2">
-                          <CryptoLogo symbol={t.symbol.replace(/USDT|USDC|BUSD|FDUSD|BTC$/, "")} size={20} className="rounded-md" />
-                          <span>{t.symbol}</span>
-                        </div>
-                      </td>
-                      <td className="py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            t.side === "BUY"
-                              ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                              : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
-                          }`}
-                        >
-                          {t.side === "BUY" ? "BUY" : "SELL"}
-                        </span>
-                      </td>
-                      <td className="py-3 text-right text-[var(--app-fg)] tabular-nums">
-                        ${t.price.toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-3 text-right text-[var(--app-fg)] tabular-nums">
-                        {t.qty.toFixed(4)}
-                      </td>
-                      <td className="py-3 text-right font-bold text-[var(--app-fg)] tabular-nums">
-                        ${t.quoteQty.toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                      </td>
-                      <td className="py-3 text-right text-amber-400 tabular-nums">
-                        {t.commission} {t.commissionAsset}
-                      </td>
-                      <td className="py-3 text-right text-[var(--app-muted)] text-[11px]">
-                        {new Date(t.executedAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Exited Assets / Realized Sales Ledger */}
-          {tradesData.exitedAssets.length > 0 && (
+          {activeView === "trades" && (
             <div
               className="rounded-2xl border p-5 sm:p-6 space-y-4"
               style={{
@@ -1048,49 +1020,165 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                 borderColor: "var(--app-border)",
               }}
             >
-              <div className="pb-3 border-b border-[var(--app-border)]">
-                <h3 className="text-base font-bold text-[var(--app-fg)]">
-                  Exited / Fully Sold Assets
-                </h3>
-                <p className="text-xs text-[var(--app-muted)]">
-                  Positions where all tokens were sold out to zero
-                </p>
+              <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border)]">
+                <div>
+                  <h3 className="text-base font-bold text-[var(--app-fg)]">
+                    Executed Trade History
+                  </h3>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Execution log retrieved from Binance /api/v3/myTrades
+                  </p>
+                </div>
+                <Badge variant="outline" className="text-xs font-mono">
+                  {tradesData.trades.length} Records
+                </Badge>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs font-mono">
-                  <thead>
-                    <tr className="text-[10px] uppercase text-[var(--app-muted)] border-b border-[var(--app-border)]">
-                      <th className="pb-2 font-semibold">Asset</th>
-                      <th className="pb-2 font-semibold text-right">Quantity Sold</th>
-                      <th className="pb-2 font-semibold text-right">Avg Exit Price</th>
-                      <th className="pb-2 font-semibold text-right">Total Realized ($)</th>
-                      <th className="pb-2 font-semibold text-right">Last Exit Date</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--app-border-subtle)]">
-                    {tradesData.exitedAssets.map((ex) => (
-                      <tr key={ex.asset} className="hover:bg-[var(--app-card-hover)] transition-colors">
-                        <td className="py-3 font-bold text-[var(--app-fg)]">
-                          <div className="flex items-center gap-2">
-                            <CryptoLogo symbol={ex.asset} size={24} className="rounded-lg" />
-                            <span>{ex.asset}</span>
-                          </div>
-                        </td>
-                        <td className="py-3 text-right tabular-nums">{ex.totalSoldQuantity}</td>
-                        <td className="py-3 text-right tabular-nums">${ex.averageExitPrice.toLocaleString()}</td>
-                        <td className="py-3 text-right font-bold text-emerald-400 tabular-nums">
-                          ${ex.totalRealizedUsd.toLocaleString()}
-                        </td>
-                        <td className="py-3 text-right text-[var(--app-muted)]">
-                          {new Date(ex.lastSoldAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
-                        </td>
+              {tradesData.trades.length === 0 ? (
+                <EmptyState
+                  icon={<History size={28} className="text-amber-400" />}
+                  title="No Executed Trades Found"
+                  description="Synchronize your connected Binance account to import your spot trade executions."
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] border-b border-[var(--app-border)]">
+                        <th className="pb-3 font-semibold">Trade ID</th>
+                        <th className="pb-3 font-semibold">Pair</th>
+                        <th className="pb-3 font-semibold">Side</th>
+                        <th className="pb-3 font-semibold text-right">Price</th>
+                        <th className="pb-3 font-semibold text-right">Quantity</th>
+                        <th className="pb-3 font-semibold text-right">Total</th>
+                        <th className="pb-3 font-semibold text-right">Fee</th>
+                        <th className="pb-3 font-semibold text-right">Date</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--app-border-subtle)] font-mono">
+                      {tradesData.trades.map((t) => {
+                        const baseSym = t.baseAsset || t.symbol.replace(/(USDT|USDC|BUSD|FDUSD|BTC|ETH|BNB)$/, "");
+                        const quoteSym = t.quoteAsset || "USDT";
+                        const isUsdQuote = ["USDT", "USDC", "BUSD", "FDUSD", "USD"].includes(quoteSym);
+                        const priceDecimals = t.price > 0 && t.price < 1 ? 6 : 2;
+                        const quoteDecimals = t.quoteQty > 0 && t.quoteQty < 1 ? 6 : 2;
+                        return (
+                          <tr key={`${t.symbol}-${t.tradeId}`} className="hover:bg-[var(--app-card-hover)] transition-colors">
+                            <td className="py-3 text-[var(--app-muted)]">#{t.tradeId}</td>
+                            <td className="py-3 font-bold text-[var(--app-fg)]">
+                              <div className="flex items-center gap-2">
+                                <CryptoLogo symbol={baseSym} size={20} className="rounded-md" />
+                                <span>{t.symbol}</span>
+                              </div>
+                            </td>
+                            <td className="py-3">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  t.side === "BUY"
+                                    ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                                    : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                                }`}
+                              >
+                                {t.side === "BUY" ? "BUY" : "SELL"}
+                              </span>
+                            </td>
+                            <td className="py-3 text-right text-[var(--app-fg)] tabular-nums">
+                              {isUsdQuote
+                                ? `$${t.price.toLocaleString("en-US", { maximumFractionDigits: priceDecimals })}`
+                                : `${t.price.toLocaleString("en-US", { maximumFractionDigits: 8 })} ${quoteSym}`}
+                            </td>
+                            <td className="py-3 text-right text-[var(--app-fg)] tabular-nums">
+                              {formatCryptoQuantity(t.qty)}
+                            </td>
+                            <td className="py-3 text-right font-bold text-[var(--app-fg)] tabular-nums">
+                              {isUsdQuote
+                                ? `$${t.quoteQty.toLocaleString("en-US", { maximumFractionDigits: quoteDecimals })}`
+                                : `${t.quoteQty.toLocaleString("en-US", { maximumFractionDigits: 6 })} ${quoteSym}`}
+                            </td>
+                            <td className="py-3 text-right text-amber-400 tabular-nums">
+                              {t.commission} {t.commissionAsset}
+                            </td>
+                            <td className="py-3 text-right text-[var(--app-muted)] text-[11px]">
+                              {new Date(t.executedAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
+          )}
+
+          {/* Exited Assets / Realized Sales Ledger */}
+          {activeView === "exited" && (
+            tradesData.exitedAssets.length === 0 ? (
+              <div
+                className="rounded-2xl border p-6"
+                style={{
+                  backgroundColor: "var(--app-card)",
+                  borderColor: "var(--app-border)",
+                }}
+              >
+                <EmptyState
+                  icon={<History size={28} className="text-emerald-400" />}
+                  title="No Exited Positions Yet"
+                  description="Assets whose spot balances were completely sold to zero will appear here with realized proceeds."
+                />
+              </div>
+            ) : (
+              <div
+                className="rounded-2xl border p-5 sm:p-6 space-y-4"
+                style={{
+                  backgroundColor: "var(--app-card)",
+                  borderColor: "var(--app-border)",
+                }}
+              >
+                <div className="pb-3 border-b border-[var(--app-border)]">
+                  <h3 className="text-base font-bold text-[var(--app-fg)]">
+                    Exited / Fully Sold Assets
+                  </h3>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Positions where all tokens were sold out to zero
+                  </p>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead>
+                      <tr className="text-[10px] uppercase text-[var(--app-muted)] border-b border-[var(--app-border)]">
+                        <th className="pb-2 font-semibold">Asset</th>
+                        <th className="pb-2 font-semibold text-right">Quantity Sold</th>
+                        <th className="pb-2 font-semibold text-right">Avg Exit Price</th>
+                        <th className="pb-2 font-semibold text-right">Total Realized ($)</th>
+                        <th className="pb-2 font-semibold text-right">Last Exit Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--app-border-subtle)]">
+                      {tradesData.exitedAssets.map((ex) => (
+                        <tr key={ex.asset} className="hover:bg-[var(--app-card-hover)] transition-colors">
+                          <td className="py-3 font-bold text-[var(--app-fg)]">
+                            <div className="flex items-center gap-2">
+                              <CryptoLogo symbol={ex.asset} size={24} className="rounded-lg" />
+                              <span>{ex.asset}</span>
+                            </div>
+                          </td>
+                          <td className="py-3 text-right tabular-nums">{formatCryptoQuantity(ex.totalSoldQuantity)}</td>
+                          <td className="py-3 text-right tabular-nums">{formatUSD(ex.averageExitPrice)}</td>
+                          <td className="py-3 text-right font-bold text-emerald-400 tabular-nums">
+                            {formatUSD(ex.totalRealizedUsd)}
+                          </td>
+                          <td className="py-3 text-right text-[var(--app-muted)]">
+                            {new Date(ex.lastSoldAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )
           )}
         </div>
       )}

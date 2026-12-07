@@ -31,11 +31,13 @@ import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   getCurrentMonthYear,
+  getLocalDateString,
   formatMonthDisplay,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
@@ -136,12 +138,31 @@ export default function IncomeSection() {
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Salary");
   const [frequency, setFrequency] = useState("Monthly");
-  const [receivedDate, setReceivedDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [receivedDate, setReceivedDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [accountId, setAccountId] = useState<string>("");
   const [creditToAccount, setCreditToAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setIncomes([]);
+      setAccounts([]);
+    }
+  }, [user]);
 
   // Earliest data month
   const earliestMonthYear = useMemo(() => {
@@ -251,6 +272,7 @@ export default function IncomeSection() {
   // 1. Fetch Accounts for linking
   const fetchAccounts = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.accounts) {
       pendingRefetchRef.current.accounts = true;
       return;
@@ -266,13 +288,17 @@ export default function IncomeSection() {
 
     try {
       const supabase = createClient();
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("accounts")
         .select("id, name, type, balance, last_four, classification")
         .eq("user_id", user.id)
         .order("name", { ascending: true });
 
-      if (data) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (error) {
+        setErrorMsg((prev) => prev || "Unable to load linked accounts.");
+      } else if (data) {
         const mapped: AccountItem[] = data.map((a) => ({
           id: a.id,
           name: a.name,
@@ -291,12 +317,16 @@ export default function IncomeSection() {
         saveToCache(redisAccountsKey, mapped, 3600);
       }
     } catch {
-      // Non-blocking
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg((prev) => prev || "Unable to load linked accounts.");
+      }
     } finally {
       inFlightRef.current.accounts = false;
-      if (pendingRefetchRef.current.accounts) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current.accounts) {
         pendingRefetchRef.current.accounts = false;
         fetchAccounts(true);
+      } else {
+        pendingRefetchRef.current.accounts = false;
       }
     }
   }, [user, redisAccountsKey]);
@@ -304,6 +334,7 @@ export default function IncomeSection() {
   // 2. Fetch Income records
   const fetchIncome = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.income) {
       pendingRefetchRef.current.income = true;
       return;
@@ -327,6 +358,8 @@ export default function IncomeSection() {
         .eq("user_id", user.id)
         .order("received_date", { ascending: false });
 
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
       if (error) {
         setErrorMsg("Unable to retrieve income records. Please try again.");
       } else if (data) {
@@ -347,13 +380,19 @@ export default function IncomeSection() {
         saveToCache(redisIncomeKey, mapped, 3600);
       }
     } catch {
-      setErrorMsg("Unable to load income records.");
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg("Unable to load income records.");
+      }
     } finally {
-      setLoading(false);
       inFlightRef.current.income = false;
-      if (pendingRefetchRef.current.income) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current.income) {
+          pendingRefetchRef.current.income = false;
+          fetchIncome(true);
+        }
+      } else {
         pendingRefetchRef.current.income = false;
-        fetchIncome(true);
       }
     }
   }, [user, redisIncomeKey]);
@@ -419,7 +458,7 @@ export default function IncomeSection() {
     setAmount("");
     setCategory("Salary");
     setFrequency("Monthly");
-    setReceivedDate(new Date().toISOString().split("T")[0]);
+    setReceivedDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setAccountId("");
     setCreditToAccount(true);
     setNotes("");
@@ -453,17 +492,17 @@ export default function IncomeSection() {
 
   const handleSubmitIncome = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitting) return;
     const parsedAmount = parseFloat(amount);
-    if (!title.trim() || isNaN(parsedAmount) || parsedAmount <= 0) {
+    if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Income Input", "Please enter a valid title and an income amount greater than ₹0.", "warning");
       return;
     }
 
     setSubmitting(true);
     setErrorMsg(null);
-    const supabase = createClient();
     const parsedTags = parseTagsInput(tagsInput);
+    const affectedMonth = receivedDate.slice(0, 7);
 
     try {
       if (editingIncome) {
@@ -486,41 +525,49 @@ export default function IncomeSection() {
             tags: parsedTags,
           }),
         });
-        const json = await res.json().catch(() => ({}));
+        const json = await readJsonSafe(res);
 
-        if (!res.ok || !json.success) {
+        if (!res.ok || !json?.success) {
           showToast(
             "Income Update Failed",
-            json?.error?.message || "Failed to update record.",
+            extractApiErrorMessage(json, "Failed to update record."),
             "error"
           );
         } else {
           showToast("Income Updated", `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`, "success");
           setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
           await fetchIncome(true);
           await fetchAccounts(true);
         }
       } else {
         const targetAccountId = (accountId && creditToAccount) ? accountId : null;
-        const { error } = await supabase.rpc("fn_record_income_atomic", {
-          p_user_id: user.id,
-          p_title: title.trim(),
-          p_amount: parsedAmount,
-          p_category: category,
-          p_frequency: frequency,
-          p_account_id: targetAccountId,
-          p_received_date: receivedDate,
-          p_notes: notes.trim() || null,
-          p_tags: parsedTags,
+        const res = await fetch("/api/v1/transactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `inc-new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          },
+          body: JSON.stringify({
+            type: "income",
+            title: title.trim(),
+            amount: parsedAmount,
+            category,
+            frequency,
+            account_id: targetAccountId,
+            date: receivedDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+          }),
         });
+        const json = await readJsonSafe(res);
 
-        if (error) {
-          showToast("Income Record Failed", error.message || "Please check inputs.", "error");
+        if (!res.ok || !json?.success) {
+          showToast("Income Record Failed", extractApiErrorMessage(json, "Please check inputs."), "error");
         } else {
           showToast("Income Recorded", `${title.trim()} (${formatINR(parsedAmount)}) credited to your portfolio.`, "success");
           setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
           await fetchIncome(true);
           await fetchAccounts(true);
         }
@@ -533,23 +580,46 @@ export default function IncomeSection() {
     }
   };
 
-  const handleDeleteIncome = async (id: string, name: string) => {
-    if (!user) return;
-    const supabase = createClient();
-    const { error } = await supabase.rpc("fn_delete_income_atomic", {
-      p_income_id: id,
-      p_user_id: user.id,
-    });
+  const handleConfirmDeleteIncome = async () => {
+    if (!user || !deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await fetch(
+        `/api/v1/transactions?id=${encodeURIComponent(deleteTarget.id)}&type=income`,
+        { method: "DELETE" }
+      );
+      const json = await readJsonSafe(res);
 
-    if (error) {
-      showToast("Income Deletion Failed", error.message || "Could not remove income record.", "error");
-    } else {
-      showToast("Income Removed", `"${name}" deleted and credited balance reversed.`, "info");
-      await invalidateAllFinancialCache(user.id);
-      await fetchIncome(true);
-      await fetchAccounts(true);
+      if (!res.ok || !json?.success) {
+        showToast(
+          "Income Deletion Failed",
+          extractApiErrorMessage(json, "Could not remove income record."),
+          "error"
+        );
+      } else {
+        const matched = incomes.find((i) => i.id === deleteTarget.id);
+        const affectedMonth = matched?.received_date?.slice(0, 7);
+        showToast("Income Removed", `"${deleteTarget.title}" deleted and credited balance reversed.`, "info");
+        setDeleteTarget(null);
+        await invalidateAllFinancialCache(user.id, {
+          monthPrefixes: affectedMonth ? [affectedMonth] : undefined,
+        });
+        await fetchIncome(true);
+        await fetchAccounts(true);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not remove income record.";
+      showToast("Income Deletion Failed", msg, "error");
+    } finally {
+      setDeleting(false);
     }
   };
+
+  // Dynamic category list covering both presets and ingested categories like "Other Income"
+  const availableIncomeCategories = useMemo(() => {
+    const extras = incomes.map((i) => i.category).filter(Boolean);
+    return Array.from(new Set([...INCOME_CATEGORIES, ...extras]));
+  }, [incomes]);
 
   // Filtered income based on active month
   const displayedIncomes = useMemo(() => {
@@ -569,7 +639,8 @@ export default function IncomeSection() {
         const matchesTitle = i.title.toLowerCase().includes(q);
         const matchesNotes = i.notes?.toLowerCase().includes(q);
         const matchesCat = i.category.toLowerCase().includes(q);
-        if (!matchesTitle && !matchesNotes && !matchesCat) return false;
+        const matchesTags = Array.isArray(i.tags) && i.tags.some((t) => t.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesNotes && !matchesCat && !matchesTags) return false;
       }
 
       return true;
@@ -729,9 +800,14 @@ export default function IncomeSection() {
       />
 
       {errorMsg && (
-        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center gap-2">
-          <AlertCircle size={15} />
-          <span>{errorMsg}</span>
+        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{errorMsg}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => void fetchIncome(true)}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -883,7 +959,7 @@ export default function IncomeSection() {
           <CategoryFilterDropdown
             value={categoryFilter}
             onChange={setCategoryFilter}
-            categories={INCOME_CATEGORIES}
+            categories={availableIncomeCategories}
             categoryColors={resolvedCategoryColors}
             allLabel="All Sources"
             align="right"
@@ -899,19 +975,34 @@ export default function IncomeSection() {
           icon={<TrendingUp size={32} className="text-emerald-400" />}
           title="No Income Records Logged"
           description={
-            isAllTime
+            searchTerm || categoryFilter !== "all"
+              ? "No income entries match your active search or category filter."
+              : isAllTime
               ? "Start tracking your inflows by recording your salary or deposit."
               : `No deposits or revenue recorded for ${monthDisplayTitle}.`
           }
           action={
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Plus size={14} />}
-              onClick={openAddModal}
-            >
-              Add Income
-            </Button>
+            searchTerm || categoryFilter !== "all" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearchTerm("");
+                  setCategoryFilter("all");
+                }}
+              >
+                Clear Filters
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={openAddModal}
+              >
+                Add Income
+              </Button>
+            )
           }
         />
       ) : (
@@ -1064,7 +1155,8 @@ export default function IncomeSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteIncome(item.id, item.title)}
+                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
+                          aria-label={`Delete ${item.title}`}
                           title="Delete Record"
                           className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-all cursor-pointer"
                         >
@@ -1125,6 +1217,7 @@ export default function IncomeSection() {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          aria-label={`Edit ${item.title}`}
                           onClick={() => openEditModal(item)}
                           className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                         >
@@ -1132,7 +1225,8 @@ export default function IncomeSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteIncome(item.id, item.title)}
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
                           className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-rose-400"
                         >
                           <Trash2 size={12} />
@@ -1150,7 +1244,7 @@ export default function IncomeSection() {
       {/* POPUP MODAL: Add / Edit Income */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => !submitting && setIsModalOpen(false)}
         title={editingIncome ? "Edit Income" : "Record Income"}
         size="md"
       >
@@ -1183,7 +1277,7 @@ export default function IncomeSection() {
               label="Source Category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              options={INCOME_CATEGORIES.map((cat) => ({ value: cat, label: cat }))}
+              options={availableIncomeCategories.map((cat) => ({ value: cat, label: cat }))}
             />
 
             <Select
@@ -1275,6 +1369,39 @@ export default function IncomeSection() {
           void fetchAccounts(true);
         }}
       />
+
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        title="Delete Income Record"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Delete <span className="font-semibold text-[var(--app-fg)]">&ldquo;{deleteTarget?.title}&rdquo;</span>? If deposited into an account, its balance will be atomically reversed.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={deleting}
+              onClick={() => void handleConfirmDeleteIncome()}
+            >
+              Delete Record
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

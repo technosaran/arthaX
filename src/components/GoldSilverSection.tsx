@@ -1,6 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { roundMoney } from "@/utils/money";
+import { getLocalDateString } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Gem,
   Plus,
@@ -71,9 +74,9 @@ const DEFAULT_RATES: BullionRates = {
   dayLowSilver999: 158.0,
   lastUpdated: new Date().toISOString(),
   marketStatus: {
-    isOpen: true,
-    phase: "LIVE",
-    message: "Bullion spot & futures trading is active (MCX / COMEX Live).",
+    isOpen: false,
+    phase: "CLOSED",
+    message: "Reference spot rates shown — fetching live bullion feed...",
   },
 };
 
@@ -149,7 +152,7 @@ export default function GoldSilverSection() {
   const [formBuyPricePerGram, setFormBuyPricePerGram] = useState<string>("");
   const [formMakingCharges, setFormMakingCharges] = useState<string>("0");
   const [formTaxGst, setFormTaxGst] = useState<string>("0");
-  const [formPurchaseDate, setFormPurchaseDate] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  const [formPurchaseDate, setFormPurchaseDate] = useState<string>(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [formStorageLocation, setFormStorageLocation] = useState<string>("Home Safe");
   const [formCertId, setFormCertId] = useState("");
   const [formAccountId, setFormAccountId] = useState<string>("");
@@ -158,8 +161,31 @@ export default function GoldSilverSection() {
   // Sell Modal State
   const [sellWeight, setSellWeight] = useState<string>("");
   const [sellPricePerGram, setSellPricePerGram] = useState<string>("");
-  const [sellDate, setSellDate] = useState<string>(() => new Date().toISOString().split("T")[0]);
+  const [sellDate, setSellDate] = useState<string>(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [sellNotes, setSellNotes] = useState("");
+  const isMountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const holdingsRef = useRef(holdings);
+
+  useEffect(() => {
+    holdingsRef.current = holdings;
+  }, [holdings]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setHoldings([]);
+      setTransactions([]);
+      setLoading(false);
+    }
+  }, [user]);
 
   // 1. Fetch Real-time Bullion Rates
   const fetchRates = useCallback(
@@ -168,14 +194,20 @@ export default function GoldSilverSection() {
         setRefreshingRates(true);
         const url = `/api/v1/bullion/rates${force ? "?refresh=true" : ""}`;
         const res = await fetch(url);
-        if (res.ok) {
-          const data = await res.json();
-          if (data.rates) {
-            setRates(data.rates);
-          }
+        if (!res.ok) {
           if (force) {
-            showToast("Rates Updated", "Live spot prices refreshed successfully", "success");
+            const errJson = await readJsonSafe(res);
+            showToast("Refresh Failed", extractApiErrorMessage(errJson, `Could not fetch latest spot rates (HTTP ${res.status})`), "error");
           }
+          return;
+        }
+        const data = await readJsonSafe<{ rates?: BullionRates }>(res);
+        if (!isMountedRef.current) return;
+        if (data?.rates) {
+          setRates(data.rates);
+        }
+        if (force) {
+          showToast("Rates Updated", "Live spot prices refreshed successfully", "success");
         }
       } catch (err) {
         console.error("[Bullion Rates] Refresh failed:", err);
@@ -183,35 +215,46 @@ export default function GoldSilverSection() {
           showToast("Refresh Failed", "Could not fetch latest bullion spot rates", "error");
         }
       } finally {
-        setRefreshingRates(false);
+        if (isMountedRef.current) {
+          setRefreshingRates(false);
+        }
       }
     },
     [showToast]
   );
 
   // 2. Fetch Holdings & Transactions
-  const fetchData = useCallback(async () => {
+  const fetchData = useCallback(async (background = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     try {
-      setLoading(true);
-      const holdingsRes = await fetch("/api/v1/bullion/holdings");
-
-      if (holdingsRes.ok) {
-        const json = await holdingsRes.json();
-        setHoldings(json.holdings || []);
-        setTransactions(json.transactions || []);
+      if (!background && holdingsRef.current.length === 0) {
+        setLoading(true);
       }
+      const holdingsRes = await fetch("/api/v1/bullion/holdings");
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (!holdingsRes.ok) {
+        const errJson = await readJsonSafe(holdingsRes);
+        throw new Error(extractApiErrorMessage(errJson, `Failed to load bullion holdings (HTTP ${holdingsRes.status})`));
+      }
+      const json = await readJsonSafe<{ holdings?: BullionHolding[]; transactions?: typeof transactions }>(holdingsRes);
+      setHoldings(json?.holdings || []);
+      setTransactions(json?.transactions || []);
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[Bullion] Error fetching portfolio:", err);
-      showToast("Error", "Failed to load physical bullion holdings", "error");
+      showToast("Error", err instanceof Error ? err.message : "Failed to load physical bullion holdings", "error");
     } finally {
-      setLoading(false);
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+      }
     }
-  }, [user, supabase, showToast]);
+  }, [user, showToast]);
 
   useEffect(() => {
-    fetchRates();
-    fetchData();
+    void fetchRates();
+    void fetchData();
   }, [fetchRates, fetchData]);
 
   // 3. Supabase Realtime Subscription for live multi-tab updates
@@ -229,7 +272,7 @@ export default function GoldSilverSection() {
           filter: `user_id=eq.${user.id}`,
         },
         () => {
-          fetchData();
+          void fetchData(true);
         }
       )
       .subscribe();
@@ -354,9 +397,9 @@ export default function GoldSilverSection() {
   const openSellModal = (holding: BullionHolding) => {
     setSelectedHolding(holding);
     const metrics = calculateHoldingMetrics(holding, rates);
-    setSellWeight(metrics.totalWeight.toString());
-    setSellPricePerGram(metrics.currentRatePerGram.toString());
-    setSellDate(new Date().toISOString().split("T")[0]);
+    setSellWeight(String(Math.round(metrics.totalWeight * 1000) / 1000));
+    setSellPricePerGram(String(roundMoney(metrics.currentRatePerGram)));
+    setSellDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setSellNotes("");
     setIsSellModalOpen(true);
   };
@@ -364,18 +407,30 @@ export default function GoldSilverSection() {
   // Save New Asset
   const handleSaveAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (!formName.trim()) {
       showToast("Validation Error", "Please provide a name for this asset", "error");
       return;
     }
     const weight = parseFloat(formWeightGrams);
-    if (isNaN(weight) || weight <= 0) {
-      showToast("Validation Error", "Please enter a valid weight in grams", "error");
+    const qty = formQuantity.trim() ? parseFloat(formQuantity) : 1;
+    const buyPrice = parseFloat(formBuyPricePerGram);
+    const making = formMakingCharges.trim() ? parseFloat(formMakingCharges) : 0;
+    const taxGst = formTaxGst.trim() ? parseFloat(formTaxGst) : 0;
+    if (!Number.isFinite(weight) || weight <= 0) {
+      showToast("Validation Error", "Please enter a valid positive weight in grams", "error");
       return;
     }
-    const buyPrice = parseFloat(formBuyPricePerGram);
-    if (isNaN(buyPrice) || buyPrice < 0) {
-      showToast("Validation Error", "Please enter a valid buy price per gram", "error");
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showToast("Validation Error", "Quantity must be greater than 0", "error");
+      return;
+    }
+    if (!Number.isFinite(buyPrice) || buyPrice < 0) {
+      showToast("Validation Error", "Please enter a valid non-negative buy price per gram", "error");
+      return;
+    }
+    if (!Number.isFinite(making) || making < 0 || !Number.isFinite(taxGst) || taxGst < 0) {
+      showToast("Validation Error", "Making charges and GST must be valid non-negative numbers", "error");
       return;
     }
 
@@ -391,10 +446,10 @@ export default function GoldSilverSection() {
           purity: formPurity,
           purity_percentage: getStandardPurityPercentage(formMetal, formPurity),
           weight_grams: weight,
-          quantity: parseFloat(formQuantity) || 1,
+          quantity: qty,
           buy_price_per_gram: buyPrice,
-          making_charges: parseFloat(formMakingCharges) || 0,
-          tax_gst: parseFloat(formTaxGst) || 0,
+          making_charges: making,
+          tax_gst: taxGst,
           purchase_date: formPurchaseDate,
           storage_location: formStorageLocation,
           cert_id: formCertId.trim() || null,
@@ -403,15 +458,15 @@ export default function GoldSilverSection() {
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to add asset");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to add asset"));
       }
 
       showToast("Asset Added", `${formName} recorded successfully`, "success");
       setIsAddModalOpen(false);
       await invalidateAllFinancialCache(user?.id);
-      fetchData();
+      void fetchData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error saving asset";
       showToast("Error", msg, "error");
@@ -423,11 +478,31 @@ export default function GoldSilverSection() {
   // Save Edit
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedHolding) return;
+    if (!selectedHolding || submitting) return;
 
+    if (!formName.trim()) {
+      showToast("Validation Error", "Please provide a name for this asset", "error");
+      return;
+    }
     const weight = parseFloat(formWeightGrams);
-    if (isNaN(weight) || weight <= 0) {
+    const qty = formQuantity.trim() ? parseFloat(formQuantity) : 1;
+    const buyPrice = parseFloat(formBuyPricePerGram);
+    const making = formMakingCharges.trim() ? parseFloat(formMakingCharges) : 0;
+    const taxGst = formTaxGst.trim() ? parseFloat(formTaxGst) : 0;
+    if (!Number.isFinite(weight) || weight <= 0) {
       showToast("Validation Error", "Weight must be greater than 0", "error");
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showToast("Validation Error", "Quantity must be greater than 0", "error");
+      return;
+    }
+    if (!Number.isFinite(buyPrice) || buyPrice < 0) {
+      showToast("Validation Error", "Please enter a valid non-negative buy price per gram", "error");
+      return;
+    }
+    if (!Number.isFinite(making) || making < 0 || !Number.isFinite(taxGst) || taxGst < 0) {
+      showToast("Validation Error", "Making charges and GST must be valid non-negative numbers", "error");
       return;
     }
 
@@ -444,10 +519,10 @@ export default function GoldSilverSection() {
           purity: formPurity,
           purity_percentage: getStandardPurityPercentage(formMetal, formPurity),
           weight_grams: weight,
-          quantity: parseFloat(formQuantity) || 1,
-          buy_price_per_gram: parseFloat(formBuyPricePerGram) || 0,
-          making_charges: parseFloat(formMakingCharges) || 0,
-          tax_gst: parseFloat(formTaxGst) || 0,
+          quantity: qty,
+          buy_price_per_gram: buyPrice,
+          making_charges: making,
+          tax_gst: taxGst,
           purchase_date: formPurchaseDate,
           storage_location: formStorageLocation,
           cert_id: formCertId.trim() || null,
@@ -456,15 +531,15 @@ export default function GoldSilverSection() {
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to update holding");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to update holding"));
       }
 
       showToast("Updated", "Asset details updated successfully", "success");
       setIsEditModalOpen(false);
       await invalidateAllFinancialCache(user?.id);
-      fetchData();
+      void fetchData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error updating asset";
       showToast("Error", msg, "error");
@@ -476,16 +551,21 @@ export default function GoldSilverSection() {
   // Submit Sell Transaction
   const handleSaveSell = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedHolding) return;
+    if (!selectedHolding || submitting) return;
 
     const weight = parseFloat(sellWeight);
-    if (isNaN(weight) || weight <= 0) {
-      showToast("Validation Error", "Please enter a valid weight to sell", "error");
+    const availableWeight = Math.round(selectedHolding.weight_grams * selectedHolding.quantity * 1000) / 1000;
+    if (!Number.isFinite(weight) || weight <= 0) {
+      showToast("Validation Error", "Please enter a valid positive weight to sell", "error");
+      return;
+    }
+    if (weight > availableWeight + 0.001) {
+      showToast("Validation Error", `Cannot sell ${weight}g; only ${availableWeight}g available.`, "warning");
       return;
     }
 
     const price = parseFloat(sellPricePerGram);
-    if (isNaN(price) || price <= 0) {
+    if (!Number.isFinite(price) || price <= 0) {
       showToast("Validation Error", "Please enter a valid selling price per gram", "error");
       return;
     }
@@ -506,15 +586,15 @@ export default function GoldSilverSection() {
         }),
       });
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to record sale");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to record sale"));
       }
 
-      showToast("Sale Recorded", `Sold ${weight}g at ₹${price}/g`, "success");
+      showToast("Sale Recorded", `Sold ${weight}g at ${formatCurrencyINR(price)}/g`, "success");
       setIsSellModalOpen(false);
       await invalidateAllFinancialCache(user?.id);
-      fetchData();
+      void fetchData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error executing sale";
       showToast("Error", msg, "error");
@@ -525,22 +605,22 @@ export default function GoldSilverSection() {
 
   // Delete Holding
   const handleDeleteHolding = async () => {
-    if (!selectedHolding) return;
+    if (!selectedHolding || submitting) return;
     try {
       setSubmitting(true);
-      const res = await fetch(`/api/v1/bullion/holdings?id=${selectedHolding.id}`, {
+      const res = await fetch(`/api/v1/bullion/holdings?id=${encodeURIComponent(selectedHolding.id)}`, {
         method: "DELETE",
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to delete holding");
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to delete holding"));
       }
 
       showToast("Asset Removed", "Physical asset removed from tracker", "info");
       setIsDeleteModalOpen(false);
       setSelectedHolding(null);
       await invalidateAllFinancialCache(user?.id);
-      fetchData();
+      void fetchData(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Error deleting asset";
       showToast("Error", msg, "error");
@@ -550,11 +630,18 @@ export default function GoldSilverSection() {
   };
 
   // Copy Hallmark / HUID to Clipboard
-  const handleCopyCert = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedId(id);
-    showToast("Copied", `Hallmark ID ${text} copied to clipboard`, "info");
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopyCert = async (text: string, id: string) => {
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      showToast("Copied", `Hallmark ID ${text} copied to clipboard`, "info");
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      showToast("Clipboard Unavailable", "Could not copy Hallmark ID automatically.", "warning");
+    }
   };
 
   return (
@@ -914,7 +1001,9 @@ export default function GoldSilverSection() {
               <option value="BAR">Bars</option>
               <option value="JEWELRY">Jewelry</option>
               <option value="SOVEREIGN">Sovereigns</option>
+              <option value="BULLION">Bullion</option>
               <option value="UTENSIL">Utensils</option>
+              <option value="OTHER">Other</option>
             </select>
           </div>
 
@@ -973,7 +1062,20 @@ export default function GoldSilverSection() {
                     Add Silver Asset
                   </Button>
                 </div>
-              ) : undefined
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setMetalFilter("ALL");
+                    setStorageFilter("ALL");
+                    setTypeFilter("ALL");
+                    setSearchQuery("");
+                  }}
+                >
+                  Reset Filters
+                </Button>
+              )
             }
           />
         ) : (
@@ -1094,7 +1196,7 @@ export default function GoldSilverSection() {
                           {formatCurrencyINR(metrics.investedAmount)}
                         </div>
                         <div className="text-[10px] text-[var(--app-muted)] font-mono">
-                          ₹{item.buy_price_per_gram}/g
+                          {formatCurrencyINR(item.buy_price_per_gram)}/g
                         </div>
                       </div>
 
@@ -1224,7 +1326,7 @@ export default function GoldSilverSection() {
       {/* 7. MODAL: ADD PHYSICAL ASSET */}
       <Modal
         isOpen={isAddModalOpen}
-        onClose={() => setIsAddModalOpen(false)}
+        onClose={() => !submitting && setIsAddModalOpen(false)}
         title="Add Physical Bullion Asset"
         description="Record physical gold or silver bars, coins, sovereigns, or jewelry."
         size="md"
@@ -1364,6 +1466,10 @@ export default function GoldSilverSection() {
                 { value: "Home Safe", label: "Home Safe" },
                 { value: "Bank Locker", label: "Bank Locker" },
                 { value: "Digital Vault", label: "Digital Vault" },
+                ...(formStorageLocation &&
+                !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
+                  ? [{ value: formStorageLocation, label: formStorageLocation }]
+                  : []),
               ]}
             />
             <Input
@@ -1398,7 +1504,7 @@ export default function GoldSilverSection() {
           )}
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" onClick={() => setIsAddModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsAddModalOpen(false)}>
               Cancel
             </Button>
             <Button
@@ -1417,7 +1523,7 @@ export default function GoldSilverSection() {
       {/* 8. MODAL: RECORD SALE / SELL */}
       <Modal
         isOpen={isSellModalOpen}
-        onClose={() => setIsSellModalOpen(false)}
+        onClose={() => !submitting && setIsSellModalOpen(false)}
         title="Record Precious Metal Sale"
         description="Liquidate or sell physical metal at spot rate or dealer price."
         size="md"
@@ -1490,7 +1596,7 @@ export default function GoldSilverSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" onClick={() => setIsSellModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsSellModalOpen(false)}>
               Cancel
             </Button>
             <Button
@@ -1509,7 +1615,7 @@ export default function GoldSilverSection() {
       {/* 9. MODAL: EDIT ASSET */}
       <Modal
         isOpen={isEditModalOpen}
-        onClose={() => setIsEditModalOpen(false)}
+        onClose={() => !submitting && setIsEditModalOpen(false)}
         title="Edit Physical Bullion Asset"
         size="md"
       >
@@ -1603,6 +1709,10 @@ export default function GoldSilverSection() {
                 { value: "Home Safe", label: "Home Safe" },
                 { value: "Bank Locker", label: "Bank Locker" },
                 { value: "Digital Vault", label: "Digital Vault" },
+                ...(formStorageLocation &&
+                !["Home Safe", "Bank Locker", "Digital Vault"].includes(formStorageLocation)
+                  ? [{ value: formStorageLocation, label: formStorageLocation }]
+                  : []),
               ]}
             />
             <Input
@@ -1619,7 +1729,7 @@ export default function GoldSilverSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" onClick={() => setIsEditModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" disabled={submitting} onClick={() => setIsEditModalOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" disabled={submitting}>
@@ -1632,7 +1742,7 @@ export default function GoldSilverSection() {
       {/* 10. MODAL: DELETE ASSET CONFIRMATION */}
       <Modal
         isOpen={isDeleteModalOpen}
-        onClose={() => setIsDeleteModalOpen(false)}
+        onClose={() => !submitting && setIsDeleteModalOpen(false)}
         title="Delete Precious Metal Asset"
         size="sm"
       >
@@ -1644,7 +1754,7 @@ export default function GoldSilverSection() {
           </p>
 
           <div className="flex items-center justify-end gap-2 pt-2">
-            <Button variant="outline" size="sm" onClick={() => setIsDeleteModalOpen(false)}>
+            <Button variant="outline" size="sm" disabled={submitting} onClick={() => setIsDeleteModalOpen(false)}>
               Cancel
             </Button>
             <Button

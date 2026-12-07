@@ -115,17 +115,30 @@ export const DELETE = createApiRoute({
   handler: async ({ userId, req }) => {
     const url = new URL(req.url);
     const bank = url.searchParams.get("bank")?.trim().toUpperCase();
+    const hintPatternParam = url.searchParams.get("hintPattern")?.trim().toUpperCase();
 
     if (!bank || bank === "ALL") {
       return apiError("Query parameter 'bank' must specify a valid bank name.", "BAD_REQUEST", 400, undefined, req);
     }
 
-    const { error } = await supabaseAdmin
+    const allowedPatterns = ["BANK_PASSWORD", "ACCOUNT_NUMBER"];
+    if (hintPatternParam && hintPatternParam !== "ALL" && !allowedPatterns.includes(hintPatternParam)) {
+      return apiError("Invalid hintPattern parameter.", "BAD_REQUEST", 400, undefined, req);
+    }
+
+    let deleteQuery = supabaseAdmin
       .from("statement_password_hints")
       .delete()
       .eq("user_id", userId!)
-      .eq("bank_name", bank)
-      .eq("hint_pattern", "BANK_PASSWORD");
+      .eq("bank_name", bank);
+
+    if (hintPatternParam === "ALL") {
+      deleteQuery = deleteQuery.in("hint_pattern", allowedPatterns);
+    } else {
+      deleteQuery = deleteQuery.eq("hint_pattern", hintPatternParam || "BANK_PASSWORD");
+    }
+
+    const { error } = await deleteQuery;
 
     if (error) {
       logger.error("Failed to remove bank password hint", "BankPasswordsAPI", { error: error.message });

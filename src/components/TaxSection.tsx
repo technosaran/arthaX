@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useCallback } from "react";
+import React, { useState, useMemo, useCallback, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ReceiptIndianRupee,
@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Download,
   Upload,
+  AlertTriangle,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Button } from "@/components/ui/Button";
@@ -32,7 +33,9 @@ import {
   useTaxAnalysisQuery,
   useTaxRulesConfigQuery,
 } from "@/hooks/usePortfolioQueries";
+import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import EntityLogo from "@/components/EntityLogo";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { formatINRWhole } from "@/utils/money";
@@ -71,19 +74,29 @@ const ASSET_LABEL_MAP: Record<string, string> = {
 
 interface TaxSectionProps {
   initialTab?: "overview" | "harvesting" | "rules";
+  navigationSeq?: number;
   onNavigate?: (tab: string) => void;
 }
 
-export default function TaxSection({ initialTab = "harvesting", onNavigate }: TaxSectionProps) {
+export default function TaxSection({ initialTab = "harvesting", navigationSeq = 0, onNavigate }: TaxSectionProps) {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
 
+  const localOverridesStorageKey = useMemo(
+    () => (user?.id ? `${LOCAL_TAX_OVERRIDES_KEY}:${user.id}` : ""),
+    [user?.id]
+  );
+
   const [manualTabState, setManualTabState] = useState<{
     forInitialTab: "overview" | "harvesting" | "rules";
+    forNavSeq: number;
     tab: "harvesting" | "overview" | "rules";
   } | null>(null);
   const activeSubTab: "harvesting" | "overview" | "rules" =
-    manualTabState && manualTabState.forInitialTab === initialTab
+    manualTabState &&
+    manualTabState.forInitialTab === initialTab &&
+    manualTabState.forNavSeq === navigationSeq
       ? manualTabState.tab
       : initialTab === "overview" || initialTab === "rules"
       ? initialTab
@@ -92,16 +105,8 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   // Always pinned to the active current Indian fiscal/assessment year (auto-rolls over every April 1)
   const assessmentYear = useMemo(() => getCurrentIndianAssessmentYear(), []);
   const [slabRate, setSlabRate] = useState<number>(0.3);
-  const [customOverrides, setCustomOverrides] = useState<TaxRuleOverridesMap>(() => {
-    if (typeof window === "undefined") return {};
-    try {
-      const raw = window.localStorage.getItem(LOCAL_TAX_OVERRIDES_KEY);
-      const parsed = raw ? TaxRuleOverridesMapSchema.safeParse(JSON.parse(raw)) : null;
-      return parsed?.success ? parsed.data : {};
-    } catch {
-      return {};
-    }
-  });
+  const [customOverrides, setCustomOverrides] = useState<TaxRuleOverridesMap>({});
+  const [resetYears, setResetYears] = useState<Set<string>>(new Set());
 
   const [draftEdit, setDraftEdit] = useState<{ version: string; rules: TaxRuleSet } | null>(null);
   const [showManualEditor, setShowManualEditor] = useState(false);
@@ -126,18 +131,39 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   const [sortBy, setSortBy] = useState<"savings" | "loss" | "holding">("savings");
   const [deselectedIds, setDeselectedIds] = useState<Set<string>>(new Set());
 
+  // Rehydrate user-scoped tax overrides on user switch
+  useEffect(() => {
+    setDraftEdit(null);
+    setDeselectedIds(new Set());
+    setResetYears(new Set());
+    if (!localOverridesStorageKey || typeof window === "undefined") {
+      setCustomOverrides({});
+      return;
+    }
+    try {
+      const raw = window.localStorage.getItem(localOverridesStorageKey);
+      const parsed = raw ? TaxRuleOverridesMapSchema.safeParse(JSON.parse(raw)) : null;
+      setCustomOverrides(parsed?.success ? parsed.data : {});
+    } catch {
+      setCustomOverrides({});
+    }
+  }, [localOverridesStorageKey]);
+
   const { data: taxRulesConfig } = useTaxRulesConfigQuery();
-  const mergedOverrides = useMemo(
-    () => ({ ...(taxRulesConfig?.overrides || {}), ...customOverrides }),
-    [taxRulesConfig, customOverrides]
-  );
+  const mergedOverrides = useMemo(() => {
+    const combined: TaxRuleOverridesMap = { ...(taxRulesConfig?.overrides || {}), ...customOverrides };
+    resetYears.forEach((yr) => {
+      delete combined[yr];
+    });
+    return combined;
+  }, [taxRulesConfig, customOverrides, resetYears]);
   const activeOverride = mergedOverrides[assessmentYear] || null;
   const activePreset = useMemo(
     () => getCurrentTaxYearPreset(activeOverride),
     [activeOverride]
   );
 
-  const { data: taxData, isLoading, refetch, isRefetching } = useTaxAnalysisQuery(
+  const { data: taxData, isLoading, isError, error: taxQueryError, refetch, isRefetching } = useTaxAnalysisQuery(
     assessmentYear,
     slabRate,
     activeOverride
@@ -146,6 +172,36 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   const autoStatus = taxData?.autoUpdateStatus ?? taxRulesConfig?.autoUpdateStatus ?? null;
   const editorRulesVersion = draftEdit?.version ?? activePreset.rulesVersion;
   const editorRulesDraft = draftEdit?.rules ?? activePreset.rules;
+
+  useEffect(() => {
+    const handleFinancialUpdated = () => {
+      void queryClient.invalidateQueries({ queryKey: ["tax_analysis"] });
+      void queryClient.invalidateQueries({ queryKey: ["tax_rules_config"] });
+    };
+    const handleWorkspaceWiped = () => {
+      setCustomOverrides({});
+      setResetYears(new Set());
+      setDraftEdit(null);
+      setDeselectedIds(new Set());
+      if (localOverridesStorageKey && typeof window !== "undefined") {
+        try {
+          window.localStorage.removeItem(localOverridesStorageKey);
+        } catch {}
+      }
+      void queryClient.invalidateQueries({ queryKey: ["tax_analysis"] });
+      void queryClient.invalidateQueries({ queryKey: ["tax_rules_config"] });
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("arthax:financial_data_updated", handleFinancialUpdated);
+      window.addEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
+    }
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("arthax:financial_data_updated", handleFinancialUpdated);
+        window.removeEventListener("arthax:workspace_wiped", handleWorkspaceWiped);
+      }
+    };
+  }, [queryClient, localOverridesStorageKey]);
 
   const updateDraft = useCallback(
     (patch: { version?: string; rules?: TaxRuleSet }) => {
@@ -161,11 +217,16 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   );
 
   const persistOverrides = useCallback(
-    async (nextMap: TaxRuleOverridesMap, title: string, message: string) => {
+    async (nextMap: TaxRuleOverridesMap, title: string, message: string): Promise<boolean> => {
       setCustomOverrides(nextMap);
-      try {
-        window.localStorage.setItem(LOCAL_TAX_OVERRIDES_KEY, JSON.stringify(nextMap));
-      } catch {}
+      if (localOverridesStorageKey && typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(localOverridesStorageKey, JSON.stringify(nextMap));
+        } catch {}
+      }
+      queryClient.setQueryData(["tax_rules_config"], (prev: any) =>
+        prev ? { ...prev, overrides: nextMap } : prev
+      );
 
       setIsSavingRules(true);
       try {
@@ -174,8 +235,10 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ overrides: nextMap }),
         });
-        if (!res.ok) throw new Error("Failed");
-        const json = await res.json();
+        const json = await readJsonSafe<any>(res);
+        if (!res.ok) {
+          throw new Error(extractApiErrorMessage(json, "Could not sync tax rules to server."));
+        }
         showToast(
           title,
           json?.data?.savedInDatabase
@@ -183,32 +246,47 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
             : `${message} Saved locally & recalculated.`,
           "success"
         );
-      } catch {
-        showToast(title, `${message} Applied immediately.`, "success");
+        return true;
+      } catch (err: any) {
+        showToast(
+          "Cloud Sync Warning",
+          err?.message
+            ? `${message} Applied locally — ${err.message}`
+            : `${message} Applied locally — server sync failed.`,
+          "warning"
+        );
+        return false;
       } finally {
         setIsSavingRules(false);
         void queryClient.invalidateQueries({ queryKey: ["tax_rules_config"] });
         void refetch();
       }
     },
-    [queryClient, refetch, showToast]
+    [localOverridesStorageKey, queryClient, refetch, showToast]
   );
 
   const handleAutoCheckUpdates = useCallback(async () => {
     setIsCheckingAutoUpdate(true);
     try {
       const res = await fetch("/api/v1/analytics/tax/rules", { method: "POST" });
-      if (!res.ok) throw new Error("Auto-update check failed");
-      const json = await res.json();
+      const json = await readJsonSafe<any>(res);
+      if (!res.ok) throw new Error(extractApiErrorMessage(json, "Auto-update check failed"));
       const rec = json?.data?.record;
       const updatedMap = json?.data?.overrides as TaxRuleOverridesMap | undefined;
 
       if (rec?.updated && rec?.override) {
         const nextMap: TaxRuleOverridesMap = updatedMap || { ...mergedOverrides, [assessmentYear]: rec.override };
+        setResetYears((prev) => {
+          const next = new Set(prev);
+          next.delete(assessmentYear);
+          return next;
+        });
         setCustomOverrides(nextMap);
-        try {
-          window.localStorage.setItem(LOCAL_TAX_OVERRIDES_KEY, JSON.stringify(nextMap));
-        } catch {}
+        if (localOverridesStorageKey && typeof window !== "undefined") {
+          try {
+            window.localStorage.setItem(localOverridesStorageKey, JSON.stringify(nextMap));
+          } catch {}
+        }
         setDraftEdit(null);
         showToast(
           "New Tax System Auto-Applied",
@@ -229,7 +307,32 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     } finally {
       setIsCheckingAutoUpdate(false);
     }
-  }, [activePreset.label, activePreset.rulesVersion, assessmentYear, mergedOverrides, queryClient, refetch, showToast]);
+  }, [activePreset.label, activePreset.rulesVersion, assessmentYear, localOverridesStorageKey, mergedOverrides, queryClient, refetch, showToast]);
+
+  // Debounce regime comparison inputs so typing sliders/fields doesn't spam the API
+  const [debouncedRegimeInputs, setDebouncedRegimeInputs] = useState({
+    grossIncome,
+    deduction80c,
+    deduction80d,
+    hraExemption,
+    homeLoan24b,
+    nps1b,
+    nps2,
+  });
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedRegimeInputs({
+        grossIncome,
+        deduction80c,
+        deduction80d,
+        hraExemption,
+        homeLoan24b,
+        nps1b,
+        nps2,
+      });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [grossIncome, deduction80c, deduction80d, hraExemption, homeLoan24b, nps1b, nps2]);
 
   const localRegimePreview = useMemo<TaxRegimeComparisonData>(
     () =>
@@ -255,13 +358,13 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     queryKey: [
       "tax_regime_comparison",
       assessmentYear,
-      grossIncome,
-      deduction80c,
-      deduction80d,
-      hraExemption,
-      homeLoan24b,
-      nps1b,
-      nps2,
+      debouncedRegimeInputs.grossIncome,
+      debouncedRegimeInputs.deduction80c,
+      debouncedRegimeInputs.deduction80d,
+      debouncedRegimeInputs.hraExemption,
+      debouncedRegimeInputs.homeLoan24b,
+      debouncedRegimeInputs.nps1b,
+      debouncedRegimeInputs.nps2,
       activeOverride,
     ],
     queryFn: async () => {
@@ -269,15 +372,15 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          gross_income: grossIncome,
+          gross_income: debouncedRegimeInputs.grossIncome,
           assessment_year: assessmentYear,
           custom_rules: activeOverride || undefined,
-          deductions_80c: deduction80c,
-          deductions_80d: deduction80d,
-          nps_80ccd_1b: nps1b,
-          nps_80ccd_2: nps2,
-          home_loan_interest_24b: homeLoan24b,
-          hra_exemption: hraExemption,
+          deductions_80c: debouncedRegimeInputs.deduction80c,
+          deductions_80d: debouncedRegimeInputs.deduction80d,
+          nps_80ccd_1b: debouncedRegimeInputs.nps1b,
+          nps_80ccd_2: debouncedRegimeInputs.nps2,
+          home_loan_interest_24b: debouncedRegimeInputs.homeLoan24b,
+          hra_exemption: debouncedRegimeInputs.hraExemption,
         }),
       });
       if (!res.ok) return localRegimePreview;
@@ -288,10 +391,18 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     staleTime: 30 * 1000,
   });
 
-  const regimeResult = remoteRegimeResult ?? localRegimePreview;
+  const isDebouncingRegime =
+    debouncedRegimeInputs.grossIncome !== grossIncome ||
+    debouncedRegimeInputs.deduction80c !== deduction80c ||
+    debouncedRegimeInputs.deduction80d !== deduction80d ||
+    debouncedRegimeInputs.hraExemption !== hraExemption ||
+    debouncedRegimeInputs.homeLoan24b !== homeLoan24b ||
+    debouncedRegimeInputs.nps1b !== nps1b ||
+    debouncedRegimeInputs.nps2 !== nps2;
+  const regimeResult = isDebouncingRegime ? localRegimePreview : (remoteRegimeResult ?? localRegimePreview);
 
   const handleSubTabChange = (tab: "harvesting" | "overview" | "rules") => {
-    setManualTabState({ forInitialTab: initialTab, tab });
+    setManualTabState({ forInitialTab: initialTab, forNavSeq: navigationSeq, tab });
     if (onNavigate) {
       if (tab === "overview") onNavigate("tax");
       else if (tab === "harvesting") onNavigate("tax-harvesting");
@@ -337,8 +448,8 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   }, [taxData, deselectedIds]);
 
   const allSelected =
-    Boolean(taxData?.harvestingOpportunities?.length) &&
-    taxData!.harvestingOpportunities.every((o) => !deselectedIds.has(o.id));
+    filteredOpportunities.length > 0 &&
+    filteredOpportunities.every((o) => !deselectedIds.has(o.id));
 
   const toggleSelect = (id: string) =>
     setDeselectedIds((prev) => {
@@ -349,8 +460,16 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     });
 
   const toggleSelectAll = () => {
-    if (!taxData?.harvestingOpportunities) return;
-    setDeselectedIds(allSelected ? new Set(taxData.harvestingOpportunities.map((o) => o.id)) : new Set());
+    if (filteredOpportunities.length === 0) return;
+    setDeselectedIds((prev) => {
+      const next = new Set(prev);
+      if (allSelected) {
+        filteredOpportunities.forEach((o) => next.add(o.id));
+      } else {
+        filteredOpportunities.forEach((o) => next.delete(o.id));
+      }
+      return next;
+    });
   };
 
   // Dynamic derived metrics
@@ -372,19 +491,43 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
     taxData?.fiscalYearEnd || `${assessmentYear.slice(0, 4)}-03-31`
   }`;
 
-  const saveRuleOverride = async (override: TaxRuleOverride, title: string, msg: string) => {
+  const saveRuleOverride = async (override: TaxRuleOverride, title: string, msg: string): Promise<boolean> => {
     const parsed = TaxRuleOverrideSchema.safeParse(override);
     if (!parsed.success) {
       showToast("Invalid Tax Rules", parsed.error.issues[0]?.message || "Check rates & slabs.", "error");
-      return;
+      return false;
     }
-    setDraftEdit(null);
-    await persistOverrides({ ...mergedOverrides, [assessmentYear]: parsed.data }, title, msg);
+    const slabs = parsed.data.newRegime?.slabs;
+    if (slabs && slabs.length > 0) {
+      let prevLimit = 0;
+      for (let i = 0; i < slabs.length; i += 1) {
+        const isLast = i === slabs.length - 1;
+        const limit = slabs[i].upTo;
+        if (!isLast && (limit === null || limit <= prevLimit)) {
+          showToast("Invalid Tax Slabs", `Bracket #${i + 1} ceiling must be strictly greater than ${prevLimit.toLocaleString("en-IN")}.`, "error");
+          return false;
+        }
+        if (limit !== null) prevLimit = limit;
+      }
+      if (slabs[slabs.length - 1].upTo !== null) {
+        showToast("Invalid Tax Slabs", "The top tax bracket must remain open-ended (∞).", "error");
+        return false;
+      }
+    }
+    setResetYears((prev) => {
+      const next = new Set(prev);
+      next.delete(assessmentYear);
+      return next;
+    });
+    const ok = await persistOverrides({ ...mergedOverrides, [assessmentYear]: parsed.data }, title, msg);
+    if (ok) setDraftEdit(null);
+    return ok;
   };
 
   const handleResetCurrentRules = async () => {
     const nextMap = { ...mergedOverrides };
     delete nextMap[assessmentYear];
+    setResetYears((prev) => new Set(prev).add(assessmentYear));
     setDraftEdit(null);
     await persistOverrides(nextMap, "Statutory Rules Restored", `Reverted ${activePreset.label} to statutory default.`);
   };
@@ -405,9 +548,11 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
   const handleImportPresetJson = async () => {
     try {
       const json = JSON.parse(jsonImportText);
-      setShowJsonImport(false);
-      setJsonImportText("");
-      await saveRuleOverride(json, "Tax Preset Imported", `Imported custom JSON for ${activePreset.label}.`);
+      const ok = await saveRuleOverride(json, "Tax Preset Imported", `Imported custom JSON for ${activePreset.label}.`);
+      if (ok) {
+        setShowJsonImport(false);
+        setJsonImportText("");
+      }
     } catch {
       showToast("Malformed JSON", "Paste valid JSON matching an exported tax rules file.", "error");
     }
@@ -585,12 +730,19 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
       taxText: `Tax: ${formatINRWhole(taxData?.realized.equityStcgTax || 0)}`,
     },
     {
-      title: "Debt & F&O",
-      badge: "Slab Rate",
+      title: "Debt, Non-Eq LTCG & F&O",
+      badge: "Slab + 12.5%",
       variant: "neutral",
-      amount: (taxData?.realized.debtGain || 0) + (taxData?.realized.fnoIncome || 0),
-      meta: `Taxed at ${(slabRate * 100).toFixed(0)}% slab rate`,
-      taxText: `Tax: ${formatINRWhole((taxData?.realized.debtTax || 0) + (taxData?.realized.fnoTax || 0))}`,
+      amount:
+        (taxData?.realized.debtGain || 0) +
+        (taxData?.realized.nonEquityLtcgGain || 0) +
+        (taxData?.realized.fnoIncome || 0),
+      meta: `Slab (${(slabRate * 100).toFixed(0)}%) & Non-Eq LTCG: ${formatINRWhole(taxData?.realized.nonEquityLtcgGain || 0)}`,
+      taxText: `Tax: ${formatINRWhole(
+        (taxData?.realized.debtTax || 0) +
+          (taxData?.realized.nonEquityLtcgTax || 0) +
+          (taxData?.realized.fnoTax || 0)
+      )}`,
     },
     {
       title: "Bullion & Bonds",
@@ -707,6 +859,21 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
         </button>
       </div>
 
+      {/* ERROR BANNER */}
+      {isError && !isLoading && (
+        <div className="p-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-xs text-rose-300">
+            <AlertTriangle size={16} className="text-rose-400 flex-shrink-0" />
+            <span>
+              Unable to load tax analytics{(taxQueryError as Error)?.message ? `: ${(taxQueryError as Error).message}` : ". Displayed figures may be incomplete."}
+            </span>
+          </div>
+          <Button variant="outline" size="sm" icon={<RefreshCw size={13} />} onClick={() => void refetch()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* TOP METRIC CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {statCards.map((c) => (
@@ -779,7 +946,11 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                   >
                     {allSelected && <Check size={12} />}
                   </div>
-                  <span>Select All ({taxData.harvestingOpportunities.length})</span>
+                  <span>
+                    {searchQuery || assetFilter !== "all" || termFilter !== "all"
+                      ? `Select Matching (${filteredOpportunities.length})`
+                      : `Select All (${taxData.harvestingOpportunities.length})`}
+                  </span>
                 </button>
                 <div className="h-4 w-px bg-[var(--app-border)] hidden sm:block" />
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -1395,14 +1566,23 @@ export default function TaxSection({ initialTab = "harvesting", onNavigate }: Ta
                       <div className="grid grid-cols-2 gap-2">
                         <input
                           type="number"
-                          disabled={slab.upTo === null}
-                          placeholder="Top (∞)"
+                          disabled={idx === editorRulesDraft.newRegime.slabs.length - 1}
+                          placeholder={idx === editorRulesDraft.newRegime.slabs.length - 1 ? "Top (∞)" : "Ceiling (₹)"}
                           value={slab.upTo ?? ""}
-                          onChange={(e) =>
-                            updateNewSlab(idx, {
-                              upTo: e.target.value === "" ? null : Math.max(1, Number(e.target.value) || 1),
-                            })
-                          }
+                          onChange={(e) => {
+                            const isLast = idx === editorRulesDraft.newRegime.slabs.length - 1;
+                            if (isLast) return;
+                            const prevCeiling = idx > 0 ? editorRulesDraft.newRegime.slabs[idx - 1]?.upTo || 0 : 0;
+                            const val = e.target.value.trim();
+                            if (val === "") {
+                              updateNewSlab(idx, { upTo: prevCeiling + 100000 });
+                              return;
+                            }
+                            const num = Number(val);
+                            if (Number.isFinite(num)) {
+                              updateNewSlab(idx, { upTo: Math.max(1, num) });
+                            }
+                          }}
                           className="w-full px-2 py-1 rounded-md border border-[var(--app-border)] bg-[var(--app-card)] font-mono text-[11px] disabled:opacity-60"
                         />
                         <input

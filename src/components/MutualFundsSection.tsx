@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR } from "@/utils/money";
+import { formatINRFlex as formatINR, mulMoney, roundMoney } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
+import { getLocalDateString } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Coins,
   RefreshCw,
@@ -154,12 +156,39 @@ export default function MutualFundsSection() {
   // UI state
   const [loading, setLoading] = useState(true);
   const inFlightRef = useRef<boolean>(false);
+  const pendingRefetchRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
   const holdingsRef = useRef<MutualFundHolding[]>(holdings);
+  const [deleteConfirmMf, setDeleteConfirmMf] = useState<MutualFundHolding | null>(null);
+  const [deletingMf, setDeletingMf] = useState(false);
 
   useEffect(() => {
     holdingsRef.current = holdings;
   }, [holdings]);
+
+  // Portfolio quantitative metrics (XIRR / CAGR / HHI)
+  const [quantMetrics, setQuantMetrics] = useState<PortfolioQuantMetrics | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
+    if (!user) {
+      setHoldings([]);
+      setTransactions([]);
+      setQuotes({});
+      setQuantMetrics(null);
+      setLoading(false);
+    }
+  }, [user]);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
@@ -172,9 +201,6 @@ export default function MutualFundsSection() {
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "returns_desc" | "name_asc">(
     "value_desc"
   );
-
-  // Portfolio quantitative metrics (XIRR / CAGR / HHI)
-  const [quantMetrics, setQuantMetrics] = useState<PortfolioQuantMetrics | null>(null);
 
   // Add / Edit Mutual Fund Modal State
   const [mfModalOpen, setMfModalOpen] = useState(false);
@@ -211,20 +237,46 @@ export default function MutualFundsSection() {
     }).format(val);
   }, []);
 
-  // Fetch live NAV quotes from MFAPI
+  // Fetch live NAV quotes from MFAPI (chunked in batches of 30 active schemes)
   const fetchNavsForHoldings = useCallback(async (holdingsList: MutualFundHolding[], notify = true) => {
-    if (holdingsList.length === 0) return;
+    const activeCodes = Array.from(
+      new Set(
+        holdingsList
+          .filter((h) => Number(h.units) > 0 && h.scheme_code)
+          .map((h) => h.scheme_code)
+      )
+    );
+    if (activeCodes.length === 0) return;
+    const reqUserId = activeUserIdRef.current;
     try {
-      const codes = Array.from(new Set(holdingsList.map((h) => h.scheme_code))).join(",");
-      const res = await fetch(`/api/v1/mutual-funds/nav?codes=${encodeURIComponent(codes)}`);
+      const chunks: string[][] = [];
+      for (let i = 0; i < activeCodes.length; i += 30) {
+        chunks.push(activeCodes.slice(i, i + 30));
+      }
 
-      if (res.ok) {
-        const json = await res.json();
-        if (json.quotes) {
-          setQuotes((prev) => ({ ...prev, ...json.quotes }));
-          if (notify) {
-            showToast("AMFI NAVs Updated", "Latest mutual fund Net Asset Values loaded successfully.", "success");
-          }
+      const mergedQuotes: Record<string, NavQuote> = {};
+      let hadError = false;
+      for (const chunk of chunks) {
+        const res = await fetch(`/api/v1/mutual-funds/nav?codes=${encodeURIComponent(chunk.join(","))}`);
+        if (!res.ok) {
+          hadError = true;
+          continue;
+        }
+        const json = await readJsonSafe<{ quotes?: Record<string, NavQuote> }>(res);
+        if (json?.quotes) {
+          Object.assign(mergedQuotes, json.quotes);
+        }
+      }
+
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (Object.keys(mergedQuotes).length > 0) {
+        setQuotes((prev) => ({ ...prev, ...mergedQuotes }));
+      }
+      if (notify) {
+        if (hadError && Object.keys(mergedQuotes).length === 0) {
+          showToast("AMFI Notice", "Could not refresh live AMFI NAVs. Displaying last recorded valuations.", "warning");
+        } else {
+          showToast("AMFI NAVs Updated", "Latest mutual fund Net Asset Values loaded successfully.", "success");
         }
       }
     } catch (err) {
@@ -237,7 +289,12 @@ export default function MutualFundsSection() {
 
   // Fetch initial data: holdings, transactions, accounts
   const fetchData = useCallback(async () => {
-    if (!user || inFlightRef.current) return;
+    if (!user) return;
+    const reqUserId = user.id;
+    if (inFlightRef.current) {
+      pendingRefetchRef.current = true;
+      return;
+    }
     inFlightRef.current = true;
     try {
       if (holdingsRef.current.length === 0) {
@@ -251,41 +308,53 @@ export default function MutualFundsSection() {
 
       const holdingsRes = await fetch("/api/v1/mutual-funds/holdings", { headers });
 
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
       if (!holdingsRes.ok) {
         throw new Error(`HTTP ${holdingsRes.status}`);
       }
-      const json = await holdingsRes.json();
-      const holdingsData: MutualFundHolding[] = json.holdings || [];
+      const json = await readJsonSafe<{ holdings?: MutualFundHolding[]; transactions?: MutualFundTransaction[] }>(holdingsRes);
+      const holdingsData: MutualFundHolding[] = json?.holdings || [];
       setHoldings(holdingsData);
-      setTransactions(json.transactions || []);
+      setTransactions(json?.transactions || []);
 
       // Immediately fetch live NAVs for all holdings
       if (holdingsData.length > 0) {
-        fetchNavsForHoldings(holdingsData, false);
+        void fetchNavsForHoldings(holdingsData, false);
       }
     } catch (err) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[Mutual Funds] Error loading portfolio:", err);
       showToast("Portfolio Load Failed", "Failed to load mutual funds portfolio.", "error");
     } finally {
-      setLoading(false);
       inFlightRef.current = false;
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          void fetchData();
+        }
+      } else {
+        pendingRefetchRef.current = false;
+      }
     }
   }, [user, supabase, showToast, fetchNavsForHoldings]);
 
   useEffect(() => {
-    fetchData();
+    if (!user) return;
+    void fetchData();
     // Silent background auto-sync from Zerodha only once when session is active
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
         const { data: { session } } = await supabase.auth.getSession();
         const synced = await autoSyncZerodhaIfConnected(session?.access_token);
-        if (synced) {
-          fetchData();
+        if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
+          void fetchData();
         }
       })();
     }
-  }, [fetchData, supabase]);
+  }, [user, fetchData, supabase]);
 
   // Sync Coin DEMAT Mutual Funds directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
@@ -324,7 +393,7 @@ export default function MutualFundsSection() {
     }
   };
 
-  // Debounced live AMFI scheme search for Add Mutual Fund modal
+  // Debounced live AMFI scheme search for Add Mutual Fund modal (with AbortController against stale responses)
   useEffect(() => {
     if (!mfModalOpen || editingMf) return;
     const trimmed = amfiQuery.trim();
@@ -333,23 +402,32 @@ export default function MutualFundsSection() {
       setShowAmfiDropdown(false);
       return;
     }
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       setSearchingAmfi(true);
       try {
-        const res = await fetch(`/api/v1/mutual-funds/search?q=${encodeURIComponent(trimmed)}`);
-        if (res.ok) {
-          const json = await res.json();
-          const list: MutualFundSearchResult[] = json.results || [];
+        const res = await fetch(`/api/v1/mutual-funds/search?q=${encodeURIComponent(trimmed)}`, {
+          signal: controller.signal,
+        });
+        if (res.ok && !controller.signal.aborted) {
+          const json = await readJsonSafe<{ results?: MutualFundSearchResult[] }>(res);
+          const list: MutualFundSearchResult[] = json?.results || [];
           setAmfiResults(list);
           setShowAmfiDropdown(list.length > 0);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
         setAmfiResults([]);
       } finally {
-        setSearchingAmfi(false);
+        if (!controller.signal.aborted) {
+          setSearchingAmfi(false);
+        }
       }
     }, 300);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [amfiQuery, mfModalOpen, editingMf]);
 
   // Compute quantitative XIRR / CAGR / HHI metrics via calculation engine
@@ -359,6 +437,7 @@ export default function MutualFundsSection() {
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     (async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession();
@@ -382,6 +461,7 @@ export default function MutualFundsSection() {
         const res = await fetch("/api/v1/calculations/portfolio", {
           method: "POST",
           headers,
+          signal: controller.signal,
           body: JSON.stringify({
             holdings: enrichedHoldings,
             transactions,
@@ -389,15 +469,22 @@ export default function MutualFundsSection() {
           }),
         });
         if (res.ok && !cancelled) {
-          const json = await res.json();
-          setQuantMetrics(json.data || json);
+          const json = await readJsonSafe<{ data?: PortfolioQuantMetrics } & PortfolioQuantMetrics>(res);
+          if (json) {
+            setQuantMetrics(json.data || json);
+          }
+        } else if (!cancelled) {
+          setQuantMetrics(null);
         }
       } catch {
-        // Silent fallback if engine offline
+        if (!cancelled) {
+          setQuantMetrics(null);
+        }
       }
     })();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [holdings, quotes, transactions, supabase]);
 
@@ -422,7 +509,7 @@ export default function MutualFundsSection() {
     setMfSipFrequency("MONTHLY");
     setMfSipDay("5");
     setMfSipStepUp("0");
-    setMfTxDate(new Date().toISOString().split("T")[0]);
+    setMfTxDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setMfNotes("");
     setMfModalOpen(true);
   };
@@ -448,7 +535,7 @@ export default function MutualFundsSection() {
     setMfSipFrequency(h.sip_frequency || "MONTHLY");
     setMfSipDay(String(h.sip_day || 5));
     setMfSipStepUp(String(h.sip_step_up_percent || 0));
-    setMfTxDate(new Date().toISOString().split("T")[0]);
+    setMfTxDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setMfNotes(h.notes || "");
     setMfModalOpen(true);
   };
@@ -465,6 +552,7 @@ export default function MutualFundsSection() {
 
   const handleSaveMf = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingMf) return;
     const units = Number(mfUnits);
     const avgNav = Number(mfAvgNav);
     if (!mfSchemeCode.trim() || !mfSchemeName.trim()) {
@@ -481,6 +569,10 @@ export default function MutualFundsSection() {
     }
 
     const parsedCurNav = mfCurrentNav.trim() ? Number(mfCurrentNav) : undefined;
+    if (parsedCurNav !== undefined && (!Number.isFinite(parsedCurNav) || parsedCurNav < 0)) {
+      showToast("Invalid Current NAV", "Current NAV must be a valid non-negative number.", "warning");
+      return;
+    }
     const parsedSipAmount = mfIsSipActive ? Math.max(0, Number(mfSipAmount) || 0) : 0;
     const parsedSipDay = Math.min(31, Math.max(1, Number(mfSipDay) || 5));
     const parsedStepUp = Math.max(0, Number(mfSipStepUp) || 0);
@@ -492,6 +584,10 @@ export default function MutualFundsSection() {
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
       const method = editingMf ? "PUT" : "POST";
+      const unitsOrAvgChanged = editingMf
+        ? units !== Number(editingMf.units) || avgNav !== Number(editingMf.avg_nav)
+        : true;
+      const computedInvested = roundMoney(mulMoney(units, avgNav));
       const payload = editingMf
         ? {
             id: editingMf.id,
@@ -503,8 +599,8 @@ export default function MutualFundsSection() {
             folio_number: mfFolioNumber.trim() || "COIN_DEMAT",
             units,
             avg_nav: avgNav,
-            invested_amount: +(units * avgNav).toFixed(2),
-            current_nav: parsedCurNav ?? avgNav,
+            ...(unitsOrAvgChanged ? { invested_amount: computedInvested } : {}),
+            ...(parsedCurNav !== undefined ? { current_nav: parsedCurNav } : {}),
             is_sip_active: mfIsSipActive,
             sip_amount: parsedSipAmount,
             sip_frequency: mfSipFrequency,
@@ -523,7 +619,7 @@ export default function MutualFundsSection() {
             folio_number: mfFolioNumber.trim() || "MANUAL_FOLIO",
             units,
             avg_nav: avgNav,
-            invested_amount: +(units * avgNav).toFixed(2),
+            invested_amount: computedInvested,
             current_nav: parsedCurNav ?? avgNav,
             is_sip_active: mfIsSipActive,
             sip_amount: parsedSipAmount,
@@ -539,9 +635,9 @@ export default function MutualFundsSection() {
         headers,
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to save mutual fund holding");
+        throw new Error(extractApiErrorMessage(json, "Failed to save mutual fund holding"));
       }
 
       showToast(
@@ -560,27 +656,31 @@ export default function MutualFundsSection() {
     }
   };
 
-  const handleDeleteMf = async (h: MutualFundHolding) => {
-    if (!window.confirm(`Delete ${h.scheme_name} (Folio: ${h.folio_number})?`)) return;
+  const confirmDeleteMf = async () => {
+    if (!deleteConfirmMf || deletingMf) return;
+    setDeletingMf(true);
     try {
       const { data: { session } } = await supabase.auth.getSession();
       const headers: Record<string, string> = {};
       if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
-      const res = await fetch(`/api/v1/mutual-funds/holdings?id=${encodeURIComponent(h.id)}`, {
+      const res = await fetch(`/api/v1/mutual-funds/holdings?id=${encodeURIComponent(deleteConfirmMf.id)}`, {
         method: "DELETE",
         headers,
       });
-      const json = await res.json();
+      const json = await readJsonSafe(res);
       if (!res.ok) {
-        throw new Error(json.error?.message || json.error || "Failed to delete mutual fund");
+        throw new Error(extractApiErrorMessage(json, "Failed to delete mutual fund"));
       }
-      showToast("Mutual Fund Removed", `Removed ${h.scheme_name}.`, "success");
+      showToast("Mutual Fund Removed", `Removed ${deleteConfirmMf.scheme_name}.`, "success");
+      setDeleteConfirmMf(null);
       await invalidateAllFinancialCache(user?.id);
       await fetchData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Delete failed";
       showToast("Delete Failed", msg, "error");
+    } finally {
+      setDeletingMf(false);
     }
   };
 
@@ -768,6 +868,16 @@ export default function MutualFundsSection() {
           <Button
             variant="outline"
             size="sm"
+            icon={<RefreshCw size={13} />}
+            disabled={holdings.filter((h) => Number(h.units) > 0).length === 0}
+            onClick={() => void fetchNavsForHoldings(holdings, true)}
+            title="Refresh live AMFI Net Asset Values"
+          >
+            Refresh NAVs
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             icon={<Upload size={13} />}
             onClick={() => setUploadModalOpen(true)}
             title="Import CAMS/KFintech CAS PDF, NSDL/CDSL e-CAS, or Groww CSV"
@@ -802,7 +912,9 @@ export default function MutualFundsSection() {
         <StatCard
           label="Current Portfolio Value"
           value={formatINR(portfolioStats.totalCurrentValue)}
-          subtitle={`${holdings.length} Direct Scheme${holdings.length === 1 ? "" : "s"}`}
+          subtitle={`${holdings.filter((h) => Number(h.units) > 0).length} Active Scheme${
+            holdings.filter((h) => Number(h.units) > 0).length === 1 ? "" : "s"
+          }`}
           icon={<Coins size={16} className="text-[#387ED1]" />}
           trend={
             portfolioStats.todayChange !== 0
@@ -883,7 +995,7 @@ export default function MutualFundsSection() {
             }`}
           >
             <List size={14} />
-            <span>Holdings ({holdings.length})</span>
+            <span>Holdings ({holdings.filter((h) => Number(h.units) > 0).length})</span>
           </button>
 
           <button
@@ -993,7 +1105,7 @@ export default function MutualFundsSection() {
                     : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
                 }`}
               >
-                All ({holdings.length})
+                All ({holdings.filter((h) => Number(h.units) > 0).length})
               </button>
               <button
                 type="button"
@@ -1080,10 +1192,27 @@ export default function MutualFundsSection() {
               description={
                 searchQuery || filterType !== "all"
                   ? "Try clearing filters to view your investments."
+                  : !showExited && holdings.some((h) => Number(h.units) <= 0)
+                  ? "All recorded mutual fund folios have 0 active units (exited)."
                   : "Your mutual fund holdings from Zerodha Coin will automatically synchronize and appear here."
               }
               action={
-                !searchQuery && filterType === "all" ? (
+                searchQuery || filterType !== "all" ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setFilterType("all");
+                    }}
+                  >
+                    Clear Filters
+                  </Button>
+                ) : !showExited && holdings.some((h) => Number(h.units) <= 0) ? (
+                  <Button variant="outline" size="sm" onClick={() => setShowExited(true)}>
+                    Show Exited Holdings
+                  </Button>
+                ) : (
                   <div className="flex flex-wrap items-center justify-center gap-2">
                     <Button
                       variant="outline"
@@ -1103,7 +1232,7 @@ export default function MutualFundsSection() {
                       {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin Now"}
                     </Button>
                   </div>
-                ) : undefined
+                )
               }
             />
           ) : displayMode === "table" ? (
@@ -1260,8 +1389,9 @@ export default function MutualFundsSection() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteMf(h)}
-                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                                onClick={() => setDeleteConfirmMf(h)}
+                                aria-label={`Delete ${h.scheme_name}`}
+                                className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                                 title="Delete mutual fund holding"
                               >
                                 <Trash2 size={13} />
@@ -1322,14 +1452,29 @@ export default function MutualFundsSection() {
                       <p className="text-xs text-[var(--app-muted)] mt-0.5">{h.fund_house}</p>
 
                       {/* SIP Badge if active */}
-                      {h.is_sip_active && (
-                        <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[11px] font-semibold border border-emerald-500/20 mt-2">
-                          <Calendar size={11} />
-                          <span>
-                            SIP ₹{formatNumber(h.sip_amount, 0)} on {h.sip_day}th of month
-                          </span>
-                        </div>
-                      )}
+                      {h.is_sip_active && (() => {
+                        const d = Number(h.sip_day) || 5;
+                        const mod100 = d % 100;
+                        const ord =
+                          mod100 >= 11 && mod100 <= 13
+                            ? `${d}th`
+                            : d % 10 === 1
+                            ? `${d}st`
+                            : d % 10 === 2
+                            ? `${d}nd`
+                            : d % 10 === 3
+                            ? `${d}rd`
+                            : `${d}th`;
+                        const freqLabel = (h.sip_frequency || "MONTHLY").toLowerCase();
+                        return (
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[11px] font-semibold border border-emerald-500/20 mt-2">
+                            <Calendar size={11} />
+                            <span>
+                              SIP ₹{formatNumber(h.sip_amount, 0)} ({freqLabel}, day {ord})
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       {/* Financial Grid */}
                       <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-[var(--app-border)] text-xs">
@@ -1384,8 +1529,9 @@ export default function MutualFundsSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteMf(h)}
-                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
+                          onClick={() => setDeleteConfirmMf(h)}
+                          aria-label={`Delete ${h.scheme_name}`}
+                          className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           title="Delete Fund"
                         >
                           <Trash2 size={13} />
@@ -1601,8 +1747,8 @@ export default function MutualFundsSection() {
                       <td className="py-3 px-4 font-mono text-[var(--app-muted)]">
                         {tx.transaction_date}
                       </td>
-                      <td className="py-3 px-4 font-semibold text-[var(--app-fg)] line-clamp-1 max-w-xs">
-                        {tx.scheme_name}
+                      <td className="py-3 px-4 font-semibold text-[var(--app-fg)] max-w-xs">
+                        <span className="line-clamp-1 block">{tx.scheme_name}</span>
                       </td>
                       <td className="py-3 px-4">
                         <span
@@ -1641,7 +1787,7 @@ export default function MutualFundsSection() {
       {/* Add / Edit Mutual Fund Modal with Live AMFI Search */}
       <Modal
         isOpen={mfModalOpen}
-        onClose={() => setMfModalOpen(false)}
+        onClose={() => !savingMf && setMfModalOpen(false)}
         title={editingMf ? "Edit Mutual Fund / SIP" : "Add Mutual Fund Holding"}
         description={
           editingMf
@@ -1862,7 +2008,7 @@ export default function MutualFundsSection() {
           />
 
           <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--app-border)]">
-            <Button variant="outline" size="sm" type="button" onClick={() => setMfModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" disabled={savingMf} onClick={() => setMfModalOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" size="sm" type="submit" disabled={savingMf}>
@@ -1870,6 +2016,43 @@ export default function MutualFundsSection() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(deleteConfirmMf)}
+        onClose={() => !deletingMf && setDeleteConfirmMf(null)}
+        title="Delete Mutual Fund Holding"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Delete{" "}
+            <span className="font-semibold text-[var(--app-fg)]">
+              {deleteConfirmMf?.scheme_name}
+            </span>{" "}
+            (Folio: <span className="font-mono">{deleteConfirmMf?.folio_number}</span>)? This removes the holding record from your portfolio.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deletingMf}
+              onClick={() => setDeleteConfirmMf(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={deletingMf}
+              onClick={() => void confirmDeleteMf()}
+            >
+              Delete Holding
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <InvestmentStatementUploadModal

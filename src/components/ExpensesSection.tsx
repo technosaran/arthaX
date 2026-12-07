@@ -37,13 +37,14 @@ import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
   getCurrentMonthYear,
+  getLocalDateString,
   formatMonthDisplay,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
+import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
-import { resolveFamilyExpenseAttribution, type FamilyMemberMatcherInput } from "@/utils/familyMatcher";
 import {
   detectRecurringReviewCandidates,
   extractRuleSuggestionFromExpense,
@@ -136,7 +137,7 @@ export default function ExpensesSection() {
   const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState("Food & Dining");
-  const [expenseDate, setExpenseDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [expenseDate, setExpenseDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [accountId, setAccountId] = useState<string>("");
   const [deductFromAccount, setDeductFromAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
@@ -150,6 +151,26 @@ export default function ExpensesSection() {
   const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [isRulesOpen, setIsRulesOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const isMountedRef = useRef<boolean>(true);
+  const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    if (!user) {
+      setExpenses([]);
+      setAccounts([]);
+      setAnomalousIds(new Set());
+    }
+  }, [user]);
 
   // Earliest data month
   const earliestMonthYear = useMemo(() => {
@@ -259,6 +280,7 @@ export default function ExpensesSection() {
   // 1. Fetch Accounts for linking
   const fetchAccounts = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.accounts) {
       pendingRefetchRef.current.accounts = true;
       return;
@@ -274,13 +296,17 @@ export default function ExpensesSection() {
 
     try {
       const supabase = createClient();
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("accounts")
         .select("id, name, type, balance, last_four, classification")
         .eq("user_id", user.id)
         .order("name", { ascending: true });
 
-      if (data) {
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+      if (error) {
+        setErrorMsg((prev) => prev || "Unable to load linked accounts.");
+      } else if (data) {
         const mapped: AccountItem[] = data.map((a) => ({
           id: a.id,
           name: a.name,
@@ -299,12 +325,16 @@ export default function ExpensesSection() {
         saveToCache(redisAccountsKey, mapped, 3600);
       }
     } catch {
-      // Non-blocking
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg((prev) => prev || "Unable to load linked accounts.");
+      }
     } finally {
       inFlightRef.current.accounts = false;
-      if (pendingRefetchRef.current.accounts) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current.accounts) {
         pendingRefetchRef.current.accounts = false;
         fetchAccounts(true);
+      } else {
+        pendingRefetchRef.current.accounts = false;
       }
     }
   }, [user, redisAccountsKey]);
@@ -312,6 +342,7 @@ export default function ExpensesSection() {
   // 2. Fetch Expenses
   const fetchExpenses = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
+    const reqUserId = user.id;
     if (inFlightRef.current.expenses) {
       pendingRefetchRef.current.expenses = true;
       return;
@@ -335,6 +366,8 @@ export default function ExpensesSection() {
         .eq("user_id", user.id)
         .order("expense_date", { ascending: false });
 
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
       if (error) {
         setErrorMsg("Unable to retrieve expense records. Please try again.");
       } else if (data) {
@@ -354,13 +387,19 @@ export default function ExpensesSection() {
         saveToCache(redisExpensesKey, mapped, 3600);
       }
     } catch {
-      setErrorMsg("Unable to load expenses.");
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setErrorMsg("Unable to load expenses.");
+      }
     } finally {
-      setLoading(false);
       inFlightRef.current.expenses = false;
-      if (pendingRefetchRef.current.expenses) {
+      if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+        setLoading(false);
+        if (pendingRefetchRef.current.expenses) {
+          pendingRefetchRef.current.expenses = false;
+          fetchExpenses(true);
+        }
+      } else {
         pendingRefetchRef.current.expenses = false;
-        fetchExpenses(true);
       }
     }
   }, [user, redisExpensesKey]);
@@ -425,7 +464,7 @@ export default function ExpensesSection() {
     setTitle("");
     setAmount("");
     setCategory("Food & Dining");
-    setExpenseDate(new Date().toISOString().split("T")[0]);
+    setExpenseDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setAccountId("");
     setDeductFromAccount(true);
     setNotes("");
@@ -470,36 +509,45 @@ export default function ExpensesSection() {
 
   const handleSubmitExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitting) return;
     const parsedAmount = parseFloat(amount);
-    if (!title.trim() || isNaN(parsedAmount) || parsedAmount <= 0) {
+    if (!title.trim() || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Expense Input", "Please enter a valid expense title and an amount greater than ₹0.", "warning");
       return;
     }
 
     setSubmitting(true);
     setErrorMsg(null);
-    const supabase = createClient();
+    const affectedMonth = expenseDate.slice(0, 7);
 
     try {
       const parsedTags = parseTagsInput(tagsInput);
       if (editingExpense) {
-        const { error } = await supabase.rpc("fn_update_expense_atomic", {
-          p_expense_id: editingExpense.id,
-          p_user_id: user.id,
-          p_title: title.trim(),
-          p_amount: parsedAmount,
-          p_category: category,
-          p_account_id: accountId || null,
-          p_expense_date: expenseDate,
-          p_notes: notes.trim() || null,
-          p_tags: parsedTags,
+        const res = await fetch("/api/v1/transactions", {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `exp-upd-${editingExpense.id}-${Date.now()}`,
+          },
+          body: JSON.stringify({
+            id: editingExpense.id,
+            type: "expense",
+            title: title.trim(),
+            amount: parsedAmount,
+            category,
+            account_id: accountId || null,
+            date: expenseDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+          }),
         });
+        const json = await readJsonSafe(res);
 
-        if (error) {
-          showToast("Expense Update Failed", error.message || "Failed to update record.", "error");
+        if (!res.ok || !json?.success) {
+          showToast("Expense Update Failed", extractApiErrorMessage(json, "Failed to update record."), "error");
         } else {
           let ruleSaved = false;
+          let ruleFailed = false;
           if (rememberRule && rulePattern.trim().length >= 2) {
             try {
               const ruleRes = await fetch("/api/v1/transactions/rules", {
@@ -513,78 +561,60 @@ export default function ExpensesSection() {
                 }),
               });
               ruleSaved = ruleRes.ok;
+              if (!ruleRes.ok) ruleFailed = true;
             } catch {
-              // Non-blocking: expense edit already succeeded
+              ruleFailed = true;
             }
           }
           showToast(
-            ruleSaved ? "Expense Updated & Rule Saved" : "Expense Updated",
+            ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
             ruleSaved
               ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${category}.`
+              : ruleFailed
+              ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
               : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,
-            "success"
+            ruleFailed ? "warning" : "success"
           );
           setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
           await fetchExpenses(true);
           await fetchAccounts(true);
         }
       } else {
         const targetAccountId = (accountId && deductFromAccount) ? accountId : null;
-        let familyMembers: FamilyMemberMatcherInput[] = [];
-        try {
-          const fmRes = await supabase
-            .from("family_members")
-            .select("id, name, relationship, phone, upi_vpa, aliases")
-            .eq("user_id", user.id);
-          if (!fmRes.error && Array.isArray(fmRes.data)) {
-            familyMembers = fmRes.data as FamilyMemberMatcherInput[];
-          } else if (fmRes.error) {
-            const legacyFmRes = await supabase
-              .from("family_members")
-              .select("id, name, relationship, phone")
-              .eq("user_id", user.id);
-            if (!legacyFmRes.error && Array.isArray(legacyFmRes.data)) {
-              familyMembers = legacyFmRes.data as FamilyMemberMatcherInput[];
-            }
-          }
-        } catch {
-          // Fail open if family_members query is unavailable
-        }
-
-        const familyAttr = resolveFamilyExpenseAttribution({
-          members: familyMembers,
-          title: title.trim(),
-          category,
-          notes: notes.trim() || null,
-          tags: parsedTags,
+        const res = await fetch("/api/v1/transactions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `exp-new-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          },
+          body: JSON.stringify({
+            type: "expense",
+            title: title.trim(),
+            amount: parsedAmount,
+            category,
+            account_id: targetAccountId,
+            date: expenseDate,
+            notes: notes.trim() || null,
+            tags: parsedTags,
+          }),
         });
+        const json = await readJsonSafe(res);
 
-        const { error } = await supabase.rpc("fn_record_expense_atomic", {
-          p_user_id: user.id,
-          p_title: familyAttr.title,
-          p_amount: parsedAmount,
-          p_category: familyAttr.category,
-          p_account_id: targetAccountId,
-          p_expense_date: expenseDate,
-          p_notes: notes.trim() || null,
-          p_tags: familyAttr.tags,
-        });
-
-        if (error) {
-          showToast("Expense Record Failed", error.message || "Failed to log expense.", "error");
+        if (!res.ok || !json?.success) {
+          showToast("Expense Record Failed", extractApiErrorMessage(json, "Failed to log expense."), "error");
         } else {
-          if (familyAttr.matchedMember) {
+          if (category === "Family & Child Care" || parsedTags.includes("family") || parsedTags.includes("family_support")) {
             showToast(
-              "Family Transfer Auto-Logged",
-              `Matched to ${familyAttr.matchedMember.name} (${formatINR(parsedAmount)}) and added to your Family section.`,
+              "Family Transfer Logged",
+              `Recorded ${title.trim()} (${formatINR(parsedAmount)}) and synced with Family & Ledger.`,
               "success"
             );
           } else {
             showToast("Expense Recorded", `${title.trim()} (${formatINR(parsedAmount)}) recorded successfully.`, "success");
           }
           setIsModalOpen(false);
-          await invalidateAllFinancialCache(user.id);
+          await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
           await fetchExpenses(true);
           await fetchAccounts(true);
         }
@@ -597,27 +627,35 @@ export default function ExpensesSection() {
     }
   };
 
-  const handleDeleteExpense = async (id: string, itemTitle: string) => {
-    if (!user) return;
-    const supabase = createClient();
+  const handleConfirmDeleteExpense = async () => {
+    if (!user || !deleteTarget || deleting) return;
+    setDeleting(true);
 
     try {
-      const { error } = await supabase.rpc("fn_delete_expense_atomic", {
-        p_expense_id: id,
-        p_user_id: user.id,
-      });
+      const res = await fetch(
+        `/api/v1/transactions?id=${encodeURIComponent(deleteTarget.id)}&type=expense`,
+        { method: "DELETE" }
+      );
+      const json = await readJsonSafe(res);
 
-      if (error) {
-        showToast("Expense Deletion Failed", error.message || "Could not delete expense.", "error");
+      if (!res.ok || !json?.success) {
+        showToast("Expense Deletion Failed", extractApiErrorMessage(json, "Could not delete expense."), "error");
       } else {
-        showToast("Expense Deleted", `"${itemTitle}" removed and account balance restored.`, "info");
-        await invalidateAllFinancialCache(user.id);
+        const matched = expenses.find((e) => e.id === deleteTarget.id);
+        const affectedMonth = matched?.expense_date?.slice(0, 7);
+        showToast("Expense Deleted", `"${deleteTarget.title}" removed and account balance restored.`, "info");
+        setDeleteTarget(null);
+        await invalidateAllFinancialCache(user.id, {
+          monthPrefixes: affectedMonth ? [affectedMonth] : undefined,
+        });
         await fetchExpenses(true);
         await fetchAccounts(true);
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Failed to remove expense.";
       showToast("Expense Deletion Failed", msg, "error");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -637,18 +675,37 @@ export default function ExpensesSection() {
         }),
       });
       if (!ruleRes.ok) {
-        showToast("Rule Save Failed", "Could not apply recurring category rule.", "error");
+        const ruleJson = await readJsonSafe(ruleRes);
+        showToast("Rule Save Failed", extractApiErrorMessage(ruleJson, "Could not apply recurring category rule."), "error");
         return;
       }
 
       // Also update any matching expense rows directly (covers non-canonical/manual logs too)
       if (candidate.expenseIds.length > 0) {
         const supabase = createClient();
-        await supabase
-          .from("expenses")
-          .update({ category: chosenCategory })
-          .in("id", candidate.expenseIds)
-          .eq("user_id", user.id);
+        if (chosenCategory === "Family & Child Care") {
+          for (const expId of candidate.expenseIds) {
+            const existing = expenses.find((e) => e.id === expId);
+            const mergedTags = Array.from(new Set([...(existing?.tags || []), "family", "family_support"]));
+            const { error: updErr } = await supabase
+              .from("expenses")
+              .update({ category: chosenCategory, tags: mergedTags })
+              .eq("id", expId)
+              .eq("user_id", user.id);
+            if (updErr) {
+              throw new Error(updErr.message || "Failed to update matching expense categories.");
+            }
+          }
+        } else {
+          const { error: updErr } = await supabase
+            .from("expenses")
+            .update({ category: chosenCategory })
+            .in("id", candidate.expenseIds)
+            .eq("user_id", user.id);
+          if (updErr) {
+            throw new Error(updErr.message || "Failed to update matching expense categories.");
+          }
+        }
       }
 
       showToast(
@@ -658,8 +715,9 @@ export default function ExpensesSection() {
       );
       await invalidateAllFinancialCache(user.id);
       await fetchExpenses(true);
-    } catch {
-      showToast("Operation Failed", "Could not apply recurring category rule.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not apply recurring category rule.";
+      showToast("Operation Failed", msg, "error");
     } finally {
       setApplyingCandidateKey(null);
     }
@@ -708,7 +766,8 @@ export default function ExpensesSection() {
         const matchesTitle = item.title.toLowerCase().includes(q);
         const matchesNote = item.notes?.toLowerCase().includes(q);
         const matchesCategory = item.category.toLowerCase().includes(q);
-        if (!matchesTitle && !matchesNote && !matchesCategory) return false;
+        const matchesTags = Array.isArray(item.tags) && item.tags.some((t) => t.toLowerCase().includes(q));
+        if (!matchesTitle && !matchesNote && !matchesCategory && !matchesTags) return false;
       }
 
       return true;
@@ -751,7 +810,8 @@ export default function ExpensesSection() {
       const uniqueDays = new Set(displayedExpenses.map((e) => e.expense_date)).size;
       elapsedDays = Math.max(1, uniqueDays);
     } else if (isCurrentMonth) {
-      elapsedDays = Math.max(1, new Date().getDate());
+      const istTodayDay = Number(getLocalDateString(new Date(), "Asia/Kolkata").split("-")[2]);
+      elapsedDays = Math.max(1, Number.isFinite(istTodayDay) ? istTodayDay : new Date().getDate());
     } else {
       const parts = selectedMonthYear.split("-");
       const y = parseInt(parts[0], 10);
@@ -935,9 +995,14 @@ export default function ExpensesSection() {
       />
 
       {errorMsg && (
-        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center gap-2">
-          <AlertCircle size={15} />
-          <span>{errorMsg}</span>
+        <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={15} />
+            <span>{errorMsg}</span>
+          </div>
+          <Button variant="ghost" size="sm" onClick={() => void fetchExpenses(true)}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -1089,6 +1154,7 @@ export default function ExpensesSection() {
                   </div>
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     <select
+                      aria-label={`Category for ${cand.displayName}`}
                       value={selectedCat}
                       onChange={(e) =>
                         setCandidateCategoryOverrides((prev) => ({
@@ -1198,19 +1264,35 @@ export default function ExpensesSection() {
           icon={<CreditCard size={32} className="text-rose-400" />}
           title="No Expenses Logged"
           description={
-            isAllTime
+            searchTerm || categoryFilter !== "all" || reviewOnly
+              ? "No expenses match your active search or filters."
+              : isAllTime
               ? "Start tracking your burn rate by recording your first expense."
               : `No expenses logged for ${monthDisplayTitle}.`
           }
           action={
-            <Button
-              variant="danger"
-              size="sm"
-              icon={<Plus size={14} />}
-              onClick={openAddModal}
-            >
-              Add Expense
-            </Button>
+            searchTerm || categoryFilter !== "all" || reviewOnly ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearchTerm("");
+                  setCategoryFilter("all");
+                  setReviewOnly(false);
+                }}
+              >
+                Clear Filters
+              </Button>
+            ) : (
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<Plus size={14} />}
+                onClick={openAddModal}
+              >
+                Add Expense
+              </Button>
+            )
           }
         />
       ) : (
@@ -1371,7 +1453,8 @@ export default function ExpensesSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteExpense(item.id, item.title)}
+                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
+                          aria-label={`Delete ${item.title}`}
                           title="Delete Record"
                           className="w-7 h-7 rounded-lg flex items-center justify-center border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-400 transition-all cursor-pointer"
                         >
@@ -1437,6 +1520,7 @@ export default function ExpensesSection() {
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          aria-label={`Edit ${item.title}`}
                           onClick={() => openEditModal(item)}
                           className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                         >
@@ -1444,7 +1528,8 @@ export default function ExpensesSection() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDeleteExpense(item.id, item.title)}
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => setDeleteTarget({ id: item.id, title: item.title })}
                           className="p-1 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-rose-400"
                         >
                           <Trash2 size={12} />
@@ -1462,7 +1547,7 @@ export default function ExpensesSection() {
       {/* POPUP MODAL: Add / Edit Expense */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => !submitting && setIsModalOpen(false)}
         title={editingExpense ? "Edit Expense" : "Record Expense"}
         size="md"
       >
@@ -1630,6 +1715,39 @@ export default function ExpensesSection() {
           void fetchExpenses(true);
         }}
       />
+
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        title="Delete Expense Record"
+        size="sm"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+            Delete <span className="font-semibold text-[var(--app-fg)]">&ldquo;{deleteTarget?.title}&rdquo;</span>? If paid from an account, its balance will be atomically restored.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="sm"
+              loading={deleting}
+              onClick={() => void handleConfirmDeleteExpense()}
+            >
+              Delete Record
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

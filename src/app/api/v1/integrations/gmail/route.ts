@@ -60,6 +60,8 @@ export const GET = createApiRoute({
       dobMasked: string | null;
       hasPhone: boolean;
       phoneMasked: string | null;
+      hasAccountNumber: boolean;
+      accountNumberMasked: string | null;
     } = {
       hasPan: false,
       panMasked: null,
@@ -67,6 +69,8 @@ export const GET = createApiRoute({
       dobMasked: null,
       hasPhone: false,
       phoneMasked: null,
+      hasAccountNumber: false,
+      accountNumberMasked: null,
     };
 
     const identityHint = hints.find((h) => h.hint_pattern === "BANKING_IDENTITY");
@@ -88,6 +92,11 @@ export const GET = createApiRoute({
             const cleanPhone = parsed.phone.replace(/\D/g, "");
             bankingIdentity.hasPhone = true;
             bankingIdentity.phoneMasked = `******${cleanPhone.slice(-4)}`;
+          }
+          if (parsed.accountNumber) {
+            const cleanAcc = parsed.accountNumber.trim();
+            bankingIdentity.hasAccountNumber = true;
+            bankingIdentity.accountNumberMasked = cleanAcc.length > 4 ? `••••••••${cleanAcc.slice(-4)}` : "••••";
           }
         }
       } catch {
