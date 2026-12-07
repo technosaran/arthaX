@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 
 export const maxDuration = 60;
@@ -28,7 +29,7 @@ export async function POST(req: NextRequest) {
     const result = await runRecurringJobs();
     return NextResponse.json(result);
   } catch (err: unknown) {
-    const errorMsg = err instanceof Error ? err.message : "Job runner failure";
+    const errorMsg = safeServerErrorMessage(err, "Job runner failure");
     logger.error("Recurring runner unhandled exception", "QStashJob", err);
     return NextResponse.json({ error: errorMsg }, { status: 500 });
   }

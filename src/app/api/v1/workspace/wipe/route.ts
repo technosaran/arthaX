@@ -16,6 +16,7 @@ const WipeRequestSchema = z.object({
 
 const VERIFICATION_TABLES = [
   "statement_attachment_jobs",
+  "investment_statements",
   "bank_statements",
   "canonical_transactions",
   "expenses",
@@ -148,9 +149,13 @@ async function handleWipe(req: NextRequest) {
       .filter((r) => !r.error && r.count > 0)
       .map((r) => ({ table: r.table, remainingRows: r.count }));
 
+    const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
     const verificationErrors: Array<{ table: string; error: string }> = verificationResults
       .filter((r) => Boolean(r.error) && !isMissingRelationError(r.error))
-      .map((r) => ({ table: r.table, error: r.error!.message || "Verification query failed" }));
+      .map((r) => ({
+        table: r.table,
+        error: isProd ? "Verification query failed" : r.error!.message || "Verification query failed",
+      }));
 
     const skippedOptionalTables = verificationResults
       .filter((r) => Boolean(r.error) && isMissingRelationError(r.error))
@@ -162,7 +167,10 @@ async function handleWipe(req: NextRequest) {
       .select("id, name, balance, last_four")
       .eq("user_id", userId);
     if (accCheck?.error && !isMissingRelationError(accCheck.error)) {
-      verificationErrors.push({ table: "accounts", error: accCheck.error.message });
+      verificationErrors.push({
+        table: "accounts",
+        error: isProd ? "Verification query failed" : accCheck.error.message,
+      });
     } else if (Array.isArray(accCheck?.data)) {
       const leftoverAccounts = accCheck.data.filter(
         (a: { id?: string; name?: string; last_four?: string | null; balance?: number }) =>
@@ -192,7 +200,10 @@ async function handleWipe(req: NextRequest) {
       .eq("id", userId)
       .maybeSingle();
     if (settingsCheck?.error && !isMissingRelationError(settingsCheck.error)) {
-      verificationErrors.push({ table: "user_settings", error: settingsCheck.error.message });
+      verificationErrors.push({
+        table: "user_settings",
+        error: isProd ? "Verification query failed" : settingsCheck.error.message,
+      });
     } else if (settingsCheck?.data) {
       const s = settingsCheck.data as {
         telegram_chat_id?: string | null;

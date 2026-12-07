@@ -37,10 +37,10 @@ TX_LINE_REGEX = re.compile(
     r"^(\d{2}-[A-Za-z]{3}-\d{4}|\d{2}/\d{2}/\d{4})\s+(.+)$"
 )
 NUM_TOKEN_REGEX = re.compile(r"(?<!\S)\(?-?[\d,]+\.\d+\)?(?!\S)")
-CLOSING_UNITS_REGEX = re.compile(r"Closing\s+Unit\s+Balance\s*:\s*([\d,]+\.\d+)", re.IGNORECASE)
-COST_VALUE_REGEX = re.compile(r"Total\s+Cost\s+Value\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+\.\d+)", re.IGNORECASE)
-MARKET_VALUE_REGEX = re.compile(r"Market\s+Value(?:\s+on\s+\d{2}-[A-Za-z]{3}-\d{4})?\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+\.\d+)", re.IGNORECASE)
-NAV_VALUE_REGEX = re.compile(r"NAV(?:\s+on\s+\d{2}-[A-Za-z]{3}-\d{4})?\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+\.\d+)", re.IGNORECASE)
+CLOSING_UNITS_REGEX = re.compile(r"Closing\s+Unit\s+Balance\s*:\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
+COST_VALUE_REGEX = re.compile(r"Total\s+Cost\s+Value\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
+MARKET_VALUE_REGEX = re.compile(r"Market\s+Value(?:\s+on\s+\d{2}-[A-Za-z]{3}-\d{4})?\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
+NAV_VALUE_REGEX = re.compile(r"NAV(?:\s+on\s+\d{2}-[A-Za-z]{3}-\d{4})?\s*:\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
 
 
 def _classify_mf_tx(desc: str, amount: Decimal, units: Decimal) -> str:

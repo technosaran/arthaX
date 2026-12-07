@@ -95,6 +95,7 @@ export const POST = createApiRoute({
           method: "POST",
           headers: parseHeaders,
           body: pyBody,
+          signal: AbortSignal.timeout(25000),
         });
       } catch {
         const recovered = await ensurePythonServiceOnline(pythonServiceUrl);
@@ -106,6 +107,7 @@ export const POST = createApiRoute({
             method: "POST",
             headers: parseHeaders,
             body: pyBody,
+            signal: AbortSignal.timeout(25000),
           });
         } catch {
           return apiError(getCalculationEngineUnreachableMessage(pythonServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);

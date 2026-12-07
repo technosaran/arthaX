@@ -64,7 +64,12 @@ export async function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", cspDirectives.join("; "));
 
   // 3. Cache Restrictions for Sensitive Financial API Responses
-  if (request.nextUrl.pathname.startsWith("/api/")) {
+  const isPublicMarketDataApi =
+    pathname === "/api/v1/stocks/quote" ||
+    pathname === "/api/v1/mutual-funds/nav" ||
+    pathname === "/api/v1/bullion/rates" ||
+    pathname === "/api/v1/bonds/directory";
+  if (pathname.startsWith("/api/") && !isPublicMarketDataApi) {
     headers.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     headers.set("Pragma", "no-cache");
     headers.set("Expires", "0");

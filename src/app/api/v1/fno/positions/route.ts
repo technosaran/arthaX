@@ -82,7 +82,12 @@ export const POST = createApiRoute({
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   idempotent: true,
   handler: async ({ userId, req }) => {
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+    }
     const parsed = AddFnoPositionSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -193,7 +198,16 @@ export const PUT = createApiRoute({
   auth: "required",
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   handler: async ({ userId, req }) => {
-    const body = await req.json();
+    let body: Record<string, unknown>;
+    try {
+      const raw = await req.json();
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return apiError("Request body must be a JSON object", "BAD_REQUEST", 400, undefined, req);
+      }
+      body = raw as Record<string, unknown>;
+    } catch {
+      return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+    }
 
     // Check if this is a Square-Off action
     if (body.action === "SQUARE_OFF") {

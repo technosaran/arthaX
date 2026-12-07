@@ -27,6 +27,25 @@ export async function OPTIONS(req?: NextRequest): Promise<NextResponse> {
 export async function GET(): Promise<NextResponse>;
 export async function GET(req: NextRequest): Promise<NextResponse>;
 export async function GET(req?: NextRequest): Promise<NextResponse> {
+  const corsHeaders = getCorsHeaders(req);
+  if (req) {
+    const clientIp =
+      req.headers.get("x-real-ip") ||
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      "anonymous";
+    const ipRl = await rateLimit(`mcp_get_ip:${clientIp}`, 120, 60);
+    if (!ipRl.success) {
+      return NextResponse.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32005, message: "Rate limit exceeded. Please wait before retrying." },
+        },
+        { status: 429, headers: corsHeaders }
+      );
+    }
+  }
+
   let authStatus = false;
   let authenticatedUserId: string | undefined = undefined;
 
@@ -51,7 +70,7 @@ export async function GET(req?: NextRequest): Promise<NextResponse> {
       description: "Remote HTTP MCP server for arthaX sovereign wealth and portfolio intelligence",
     },
     {
-      headers: getCorsHeaders(req),
+      headers: corsHeaders,
     }
   );
 }

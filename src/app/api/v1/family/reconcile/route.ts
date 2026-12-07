@@ -87,74 +87,88 @@ export const POST = createApiRoute({
         return apiError("Failed to load linked expenses.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      for (const exp of linkedExpenses || []) {
+      const BATCH_SIZE = 15;
+      const toSync = (linkedExpenses || []).filter((exp) => {
         const canonId = exp.canonical_transaction_id;
-        if (!canonId) continue;
+        if (!canonId) return false;
         const member = matchedCanonical.get(canonId);
-        if (!member) continue;
-
+        if (!member) return false;
         const existingTags = Array.isArray(exp.tags) ? exp.tags : [];
         const existingTaggedMemberId = extractFamilyMemberIdFromTags(existingTags);
         const expectedTitle = `Money sent to ${member.name}`;
-        const memberTag = buildFamilyMemberTag(member.id);
-
-        if (
+        return !(
           exp.category === "Family & Child Care" &&
           exp.title === expectedTitle &&
           existingTaggedMemberId === member.id &&
           existingTags.includes("family") &&
           existingTags.includes("family_support")
-        ) {
-          continue;
-        }
-
-        const nextTags = Array.from(
-          new Set([
-            ...existingTags.filter((t: string) => !t.startsWith("family_member:")),
-            "family",
-            "family_support",
-            memberTag,
-          ])
         );
+      });
 
-        const { error: updExpErr } = await supabaseAdmin
-          .from("expenses")
-          .update({
-            category: "Family & Child Care",
-            title: expectedTitle,
-            tags: nextTags,
+      for (let i = 0; i < toSync.length; i += BATCH_SIZE) {
+        const chunk = toSync.slice(i, i + BATCH_SIZE);
+        const results = await Promise.all(
+          chunk.map(async (exp) => {
+            const canonId = exp.canonical_transaction_id!;
+            const member = matchedCanonical.get(canonId)!;
+            const existingTags = Array.isArray(exp.tags) ? exp.tags : [];
+            const expectedTitle = `Money sent to ${member.name}`;
+            const memberTag = buildFamilyMemberTag(member.id);
+            const nextTags = Array.from(
+              new Set([
+                ...existingTags.filter((t: string) => !t.startsWith("family_member:")),
+                "family",
+                "family_support",
+                memberTag,
+              ])
+            );
+
+            const [{ error: updExpErr }] = await Promise.all([
+              supabaseAdmin
+                .from("expenses")
+                .update({
+                  category: "Family & Child Care",
+                  title: expectedTitle,
+                  tags: nextTags,
+                })
+                .eq("id", exp.id)
+                .eq("user_id", userId!),
+              supabaseAdmin
+                .from("canonical_transactions")
+                .update({
+                  category: "Family & Child Care",
+                  transaction_type: "FAMILY_TRANSFER",
+                  counterparty_name: member.name,
+                  classification_confidence: 0.96,
+                  classification_reason: "FAMILY_RECONCILE:IDENTIFIER",
+                })
+                .eq("id", canonId)
+                .eq("user_id", userId!),
+            ]);
+            return updExpErr ? 0 : 1;
           })
-          .eq("id", exp.id)
-          .eq("user_id", userId!);
-
-        if (!updExpErr) {
-          updatedExpenses += 1;
-        }
-
-        // Keep canonical_transactions metadata synchronized
-        await supabaseAdmin
-          .from("canonical_transactions")
-          .update({
-            category: "Family & Child Care",
-            transaction_type: "FAMILY_TRANSFER",
-            counterparty_name: member.name,
-            classification_confidence: 0.96,
-            classification_reason: "FAMILY_RECONCILE:IDENTIFIER",
-          })
-          .eq("id", canonId)
-          .eq("user_id", userId!);
+        );
+        for (const inc of results) updatedExpenses += inc;
       }
     }
 
     // 2. Also scan standalone/untagged expenses (e.g. older Telegram/WhatsApp/manual entries)
     // using strict identifier-only matching (UPI VPA / 10-digit phone) and keep tagged titles synced.
-    const { data: recentExpenses } = await supabaseAdmin
+    const { data: recentExpenses, error: recentExpErr } = await supabaseAdmin
       .from("expenses")
       .select("id, title, notes, category, tags")
       .eq("user_id", userId!)
       .order("expense_date", { ascending: false })
       .limit(1000);
 
+    if (recentExpErr) {
+      logger.error("Failed to fetch recent expenses for family reconcile", "FamilyReconcileAPI", {
+        error: recentExpErr.message,
+      });
+      return apiError("Failed to scan recent expenses.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    const standaloneUpdates: Array<() => Promise<number>> = [];
     for (const exp of recentExpenses || []) {
       const existingTags = Array.isArray(exp.tags) ? exp.tags : [];
       const taggedId = extractFamilyMemberIdFromTags(existingTags);
@@ -164,14 +178,14 @@ export const POST = createApiRoute({
         if (!member) continue;
         const expectedTitle = `Money sent to ${member.name}`;
         if (exp.title !== expectedTitle) {
-          const { error: renameErr } = await supabaseAdmin
-            .from("expenses")
-            .update({ title: expectedTitle })
-            .eq("id", exp.id)
-            .eq("user_id", userId!);
-          if (!renameErr) {
-            updatedExpenses += 1;
-          }
+          standaloneUpdates.push(async () => {
+            const { error: renameErr } = await supabaseAdmin
+              .from("expenses")
+              .update({ title: expectedTitle })
+              .eq("id", exp.id)
+              .eq("user_id", userId!);
+            return renameErr ? 0 : 1;
+          });
         }
         continue;
       }
@@ -205,19 +219,25 @@ export const POST = createApiRoute({
         ])
       );
 
-      const { error: linkExpErr } = await supabaseAdmin
-        .from("expenses")
-        .update({
-          category: "Family & Child Care",
-          title: expectedTitle,
-          tags: nextTags,
-        })
-        .eq("id", exp.id)
-        .eq("user_id", userId!);
+      standaloneUpdates.push(async () => {
+        const { error: linkExpErr } = await supabaseAdmin
+          .from("expenses")
+          .update({
+            category: "Family & Child Care",
+            title: expectedTitle,
+            tags: nextTags,
+          })
+          .eq("id", exp.id)
+          .eq("user_id", userId!);
+        return linkExpErr ? 0 : 1;
+      });
+    }
 
-      if (!linkExpErr) {
-        updatedExpenses += 1;
-      }
+    const STANDALONE_BATCH = 15;
+    for (let i = 0; i < standaloneUpdates.length; i += STANDALONE_BATCH) {
+      const chunk = standaloneUpdates.slice(i, i + STANDALONE_BATCH);
+      const counts = await Promise.all(chunk.map((fn) => fn()));
+      for (const c of counts) updatedExpenses += c;
     }
 
     if (updatedExpenses > 0) {

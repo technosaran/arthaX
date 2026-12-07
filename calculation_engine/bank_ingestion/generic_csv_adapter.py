@@ -98,6 +98,9 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                         col_map.setdefault("amount", idx)
                 break
 
+        if header_idx != -1 and "date" not in col_map and "value_date" in col_map:
+            col_map["date"] = col_map["value_date"]
+
         if header_idx == -1 or "date" not in col_map:
             return self._build_empty_failure(filename, file_hash, "Could not identify tabular statement headers in CSV.")
 

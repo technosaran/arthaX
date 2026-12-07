@@ -174,6 +174,7 @@ export const POST = createApiRoute({
           method: "POST",
           headers: parseHeaders,
           body: JSON.stringify(pyPayload),
+          signal: AbortSignal.timeout(25000),
         });
       } catch (fetchErr) {
         logger.warn("Calculation engine unreachable during upload, checking auto-start...", "StatementUpload", { error: String(fetchErr) });
@@ -184,6 +185,7 @@ export const POST = createApiRoute({
               method: "POST",
               headers: parseHeaders,
               body: JSON.stringify(pyPayload),
+              signal: AbortSignal.timeout(25000),
             });
           } catch {
             return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);

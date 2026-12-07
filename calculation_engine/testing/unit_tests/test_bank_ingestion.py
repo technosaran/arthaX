@@ -412,3 +412,21 @@ def test_table_both_debit_and_credit_positive_flagged_ambiguous_without_running_
     assert res.validation.is_valid is False
     assert res.validation.ambiguous_rows_count == 1
     assert res.transactions[0].direction_reason == "BOTH_DEBIT_AND_CREDIT_POSITIVE"
+
+
+def test_generic_csv_value_date_only_header_fallback():
+    from decimal import Decimal
+    from calculation_engine.bank_ingestion.generic_csv_adapter import GenericCsvBankAdapter
+
+    csv_content = """Opening Balance,10000.00,,,
+Value Date,Particulars,Debit,Credit,Balance
+10/11/2026,UPI/DR/123456789012/Swiggy,450.00,,9550.00
+11/11/2026,NEFT/CR/SALARY,,5000.00,14550.00
+"""
+    res = GenericCsvBankAdapter().parse(csv_content.encode("utf-8"), "value_date_only.csv")
+    assert res.parsing_success is True
+    assert res.validation.is_valid is True
+    assert len(res.transactions) == 2
+    assert res.transactions[0].amount == Decimal("450.00")
+    assert res.transactions[0].direction == "DEBIT"
+    assert res.transactions[1].direction == "CREDIT"

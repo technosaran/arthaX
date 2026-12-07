@@ -94,7 +94,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
     setLoadingToken(true);
     try {
       const res = await fetch("/api/v1/mcp/token", {
-        method: isRefresh ? "POST" : "GET",
+        method: "POST",
       });
       if (!res.ok) throw new Error("Failed to issue personal MCP token");
       const json = await res.json();

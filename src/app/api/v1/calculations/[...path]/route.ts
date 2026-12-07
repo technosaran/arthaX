@@ -156,6 +156,7 @@ export async function GET(
   try {
     const res = await fetch(targetUrl, {
       method: "GET",
+      signal: AbortSignal.timeout(10000),
       headers: {
         Accept: "application/json",
         "X-Request-Id": requestId,
@@ -250,8 +251,20 @@ export async function POST(
 
   let body: Record<string, unknown> = {};
   try {
-    body = await req.json().catch(() => ({}));
-  } catch {}
+    const rawText = await req.text();
+    if (Buffer.byteLength(rawText, "utf8") > 2 * 1024 * 1024) {
+      return apiError("Payload too large. Maximum size is 2MB.", "BAD_REQUEST", 413, undefined, req);
+    }
+    if (rawText.trim()) {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return apiError("Request body must be a JSON object.", "BAD_REQUEST", 400, undefined, req);
+      }
+      body = parsed as Record<string, unknown>;
+    }
+  } catch {
+    return apiError("Malformed JSON request body.", "BAD_REQUEST", 400, undefined, req);
+  }
 
   try {
     // Securely enforce authenticated user_id
@@ -281,7 +294,7 @@ export async function POST(
     clearTimeout(timeoutId);
 
     if (!res.ok) {
-      if (res.status >= 500 || res.status === 401 || res.status === 403) {
+      if (res.status >= 500) {
         const fallbackResult = executeEmbeddedFallback(subPath, body);
         if (fallbackResult !== null) {
           logger.warn("Python engine unavailable or unconfigured, serving embedded TS fallback", "CalculationEngineBridge", {

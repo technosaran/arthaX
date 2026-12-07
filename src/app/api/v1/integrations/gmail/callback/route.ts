@@ -5,6 +5,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 export async function GET(req: NextRequest) {
   const baseOrigin = getTrustedOrigin(req);
@@ -220,8 +221,9 @@ export async function GET(req: NextRequest) {
 
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&connected=gmail`);
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "Unexpected failure during Google authentication";
-    console.error("[Gmail OAuth Callback] Exception during token processing:", msg);
+    const rawMsg = err instanceof Error ? err.message : "Unexpected failure during Google authentication";
+    console.error("[Gmail OAuth Callback] Exception during token processing:", rawMsg);
+    const msg = safeServerErrorMessage(err, "Unexpected failure during Google authentication");
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&error=${encodeURIComponent(msg)}`);
   }
 }

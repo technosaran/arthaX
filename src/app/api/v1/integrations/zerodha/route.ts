@@ -139,9 +139,11 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const oauthFlow = status.integration?.api_key
-      ? await buildZerodhaOAuthLogin(status.integration.api_key, userId)
-      : null;
+    const initOauth = req.nextUrl.searchParams.get("init_oauth") === "true";
+    const oauthFlow =
+      status.integration?.api_key && (!status.connected || initOauth)
+        ? await buildZerodhaOAuthLogin(status.integration.api_key, userId)
+        : null;
 
     const res = apiSuccess(
       {
@@ -193,7 +195,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+    }
     const parsed = SaveCredentialsSchema.safeParse(body);
 
     if (!parsed.success) {

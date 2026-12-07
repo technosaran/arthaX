@@ -5,6 +5,7 @@ import { exchangeRequestToken } from "@/utils/zerodha";
 import { encryptSensitiveData, decryptSensitiveData, constantTimeCompare } from "@/utils/crypto";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
 const ZERODHA_OAUTH_COOKIE = "ax_zerodha_oauth_state";
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
   if (status !== "success" || !requestToken) {
     const errorMsg = url.searchParams.get("message") || "Authentication was denied or failed";
     logger.warn("[Zerodha Callback] Auth failed:", errorMsg);
-    return NextResponse.redirect(
+    return redirectWithClearedZerodhaCookie(
       new URL(`/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(errorMsg)}`, baseUrl)
     );
   }
@@ -148,7 +149,7 @@ export async function GET(req: NextRequest) {
       .maybeSingle();
 
     if (dbErr || !record || !record.api_key || !record.api_secret) {
-      return NextResponse.redirect(
+      return redirectWithClearedZerodhaCookie(
         new URL(
           `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
             "API Key and Secret not found. Please save them first."
@@ -165,7 +166,7 @@ export async function GET(req: NextRequest) {
     const exchange = await exchangeRequestToken(record.api_key, apiSecret, requestToken);
 
     if (!exchange.success || !exchange.accessToken) {
-      return NextResponse.redirect(
+      return redirectWithClearedZerodhaCookie(
         new URL(
           `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
             exchange.error || "Failed to exchange token with Zerodha"
@@ -176,7 +177,7 @@ export async function GET(req: NextRequest) {
     }
 
     // Save access_token in database with AES-256-GCM authenticated encryption
-    await supabaseAdmin
+    const { error: saveErr } = await supabaseAdmin
       .from("zerodha_integrations")
       .update({
         access_token: encryptSensitiveData(exchange.accessToken, "broker-credentials"),
@@ -188,12 +189,24 @@ export async function GET(req: NextRequest) {
       })
       .eq("user_id", userId);
 
+    if (saveErr) {
+      logger.error("[Zerodha Callback] Failed persisting Zerodha access token:", "ZerodhaCallback", saveErr, { userId });
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Failed to persist Zerodha session. Please try again."
+          )}`,
+          baseUrl
+        )
+      );
+    }
+
     return redirectWithClearedZerodhaCookie(
       new URL("/?tab=settings&section=integrations&zerodha_connected=true", baseUrl)
     );
   } catch (err: unknown) {
     logger.error("[Zerodha Callback] Unhandled error:", "ZerodhaCallback", err);
-    const msg = err instanceof Error ? err.message : "Unexpected error occurred during Zerodha callback";
+    const msg = safeServerErrorMessage(err, "Unexpected error occurred during Zerodha callback");
     return redirectWithClearedZerodhaCookie(
       new URL(
         `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(msg)}`,

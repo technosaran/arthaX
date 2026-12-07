@@ -3,6 +3,7 @@ import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiRespon
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
+import { executeOptimisticHoldingWrite } from "@/lib/backend/optimisticWrite";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
@@ -145,6 +146,7 @@ export const POST = createApiRoute({
 
     let holdingId: string;
     let finalHolding: Record<string, unknown>;
+    let createdNewHolding = false;
 
     if (existingHolding) {
       const existingUnits = Number(existingHolding.units) || 0;
@@ -161,35 +163,41 @@ export const POST = createApiRoute({
           ? Number(divMoney(totalInvested, totalUnits).toFixed(4))
           : avg_nav;
 
-      const { data: updated, error: updateErr } = await supabaseAdmin
-        .from("mutual_fund_holdings")
-        .update({
-          units: totalUnits,
-          avg_nav: newAvgNav,
-          invested_amount: totalInvested,
-          current_nav: actualCurrentNav,
-          nav_date: nav_date || existingHolding.nav_date,
-          is_sip_active: is_sip_active !== undefined ? is_sip_active : existingHolding.is_sip_active,
-          sip_amount: sip_amount > 0 ? sip_amount : existingHolding.sip_amount,
-          sip_frequency: sip_frequency || existingHolding.sip_frequency,
-          sip_day: sip_day || existingHolding.sip_day,
-          sip_step_up_percent: sip_step_up_percent || existingHolding.sip_step_up_percent,
-          account_id: account_id || existingHolding.account_id,
-          notes: notes || existingHolding.notes,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existingHolding.id)
-        .eq("user_id", userId!)
-        .select()
-        .single();
+      const updateFields = {
+        units: totalUnits,
+        avg_nav: newAvgNav,
+        invested_amount: totalInvested,
+        current_nav: actualCurrentNav,
+        nav_date: nav_date || existingHolding.nav_date,
+        is_sip_active: is_sip_active !== undefined ? is_sip_active : existingHolding.is_sip_active,
+        sip_amount: sip_amount > 0 ? sip_amount : existingHolding.sip_amount,
+        sip_frequency: sip_frequency || existingHolding.sip_frequency,
+        sip_day: sip_day || existingHolding.sip_day,
+        sip_step_up_percent: sip_step_up_percent || existingHolding.sip_step_up_percent,
+        account_id: account_id || existingHolding.account_id,
+        notes: notes || existingHolding.notes,
+        updated_at: new Date().toISOString(),
+      };
 
+      const { conflict, error: updateErr } = await executeOptimisticHoldingWrite(
+        supabaseAdmin
+          .from("mutual_fund_holdings")
+          .update(updateFields)
+          .eq("id", existingHolding.id)
+          .eq("user_id", userId!)
+          .eq("units", existingHolding.units)
+      );
+
+      if (conflict) {
+        return apiError("Concurrent mutual fund holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+      }
       if (updateErr) {
         logger.error("Failed updating MF holding", "MutualFundsAPI", updateErr, { userId });
         return apiError(safeServerErrorMessage(updateErr, "Failed to update mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
 
       holdingId = existingHolding.id;
-      finalHolding = updated;
+      finalHolding = { ...existingHolding, ...updateFields };
     } else {
       const { data: inserted, error: insertErr } = await supabaseAdmin
         .from("mutual_fund_holdings")
@@ -235,9 +243,10 @@ export const POST = createApiRoute({
 
       holdingId = inserted.id;
       finalHolding = inserted;
+      createdNewHolding = true;
     }
 
-    // Automatically record investment transaction
+    // Automatically record investment transaction (compensating rollback on failure)
     const txType = is_sip_active ? "SIP" : "BUY";
     const { error: txErr } = await supabaseAdmin.from("mutual_fund_transactions").insert({
       user_id: userId!,
@@ -252,7 +261,40 @@ export const POST = createApiRoute({
       notes: notes || (is_sip_active ? "Initial SIP investment" : "Lumpsum investment"),
     });
     if (txErr) {
-      logger.warn("Failed to record MF BUY transaction", "MutualFundsAPI", { userId, holdingId, error: txErr.message });
+      logger.error("Failed to record MF BUY transaction; rolling back holding mutation", "MutualFundsAPI", txErr, {
+        userId,
+        holdingId,
+      });
+      if (createdNewHolding) {
+        await supabaseAdmin.from("mutual_fund_holdings").delete().eq("id", holdingId).eq("user_id", userId!);
+      } else if (existingHolding) {
+        await supabaseAdmin
+          .from("mutual_fund_holdings")
+          .update({
+            units: existingHolding.units,
+            avg_nav: existingHolding.avg_nav,
+            invested_amount: existingHolding.invested_amount,
+            current_nav: existingHolding.current_nav,
+            nav_date: existingHolding.nav_date,
+            is_sip_active: existingHolding.is_sip_active,
+            sip_amount: existingHolding.sip_amount,
+            sip_frequency: existingHolding.sip_frequency,
+            sip_day: existingHolding.sip_day,
+            sip_step_up_percent: existingHolding.sip_step_up_percent,
+            account_id: existingHolding.account_id,
+            notes: existingHolding.notes,
+            updated_at: existingHolding.updated_at,
+          })
+          .eq("id", holdingId)
+          .eq("user_id", userId!);
+      }
+      return apiError(
+        safeServerErrorMessage(txErr, "Failed to record mutual fund transaction; holding change rolled back."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     await invalidateUserCaches(userId, ["MUTUAL_FUNDS", "PORTFOLIO", "ANALYTICS"]);

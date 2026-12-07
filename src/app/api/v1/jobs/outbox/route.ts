@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { processOutboxBatch } from "@/utils/outboxWorker";
 
 export const maxDuration = 60;
@@ -23,8 +24,21 @@ async function handleOutboxCron(req: NextRequest) {
     }
   }
 
-  const summary = await processOutboxBatch();
-  return NextResponse.json(summary, { status: 200 });
+  try {
+    const summary = await processOutboxBatch();
+    const statusCode = summary.status === "failed" ? 500 : 200;
+    return NextResponse.json(summary, { status: statusCode });
+  } catch (err: unknown) {
+    logger.error("Outbox worker unhandled exception", "OutboxWorker", err);
+    return NextResponse.json(
+      {
+        success: false,
+        status: "failed",
+        error: safeServerErrorMessage(err, "Outbox worker failed"),
+      },
+      { status: 500 }
+    );
+  }
 }
 
 export async function GET(req: NextRequest) {

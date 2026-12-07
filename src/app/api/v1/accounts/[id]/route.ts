@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
 import { logger } from "@/utils/logger";
@@ -76,7 +76,13 @@ async function inspectAccountAndLinks(
       requestId,
     });
     return {
-      errorResponse: apiError(fetchErr.message || "Failed to inspect account.", "DATABASE_ERROR", 500, undefined, req),
+      errorResponse: apiError(
+        safeServerErrorMessage(fetchErr, "Failed to inspect account."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      ),
     };
   }
 

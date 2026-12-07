@@ -26,7 +26,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+    }
     const parsed = ConnectSchema.safeParse(body);
 
     if (!parsed.success) {

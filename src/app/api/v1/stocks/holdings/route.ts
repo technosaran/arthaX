@@ -3,6 +3,7 @@ import { apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiRespon
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
+import { executeOptimisticHoldingWrite } from "@/lib/backend/optimisticWrite";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import {
@@ -116,6 +117,7 @@ export const POST = createApiRoute({
     let holdingId: string;
     let finalQty: number;
     let finalAvgPrice: number;
+    let createdNewHolding = false;
 
     if (existingHolding) {
       const existingQty = Number(existingHolding.quantity) || 0;
@@ -134,24 +136,28 @@ export const POST = createApiRoute({
       }
       finalQty = newTotalQty;
 
-      const { error: updateErr } = await supabaseAdmin
-        .from("stock_holdings")
-        .update({
-          quantity: finalQty,
-          avg_buy_price: finalAvgPrice,
-          company_name: company_name || existingHolding.company_name,
-          sector: sector || existingHolding.sector,
-          notes: notes !== undefined ? notes : existingHolding.notes,
-          target_price: target_price !== undefined ? target_price : existingHolding.target_price,
-          stop_loss: stop_loss !== undefined ? stop_loss : existingHolding.stop_loss,
-          account_id: account_id || existingHolding.account_id,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", existingHolding.id)
-        .eq("user_id", userId!)
-        .select()
-        .single();
+      const { conflict, error: updateErr } = await executeOptimisticHoldingWrite(
+        supabaseAdmin
+          .from("stock_holdings")
+          .update({
+            quantity: finalQty,
+            avg_buy_price: finalAvgPrice,
+            company_name: company_name || existingHolding.company_name,
+            sector: sector || existingHolding.sector,
+            notes: notes !== undefined ? notes : existingHolding.notes,
+            target_price: target_price !== undefined ? target_price : existingHolding.target_price,
+            stop_loss: stop_loss !== undefined ? stop_loss : existingHolding.stop_loss,
+            account_id: account_id || existingHolding.account_id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingHolding.id)
+          .eq("user_id", userId!)
+          .eq("quantity", existingHolding.quantity)
+      );
 
+      if (conflict) {
+        return apiError("Concurrent stock holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
+      }
       if (updateErr) {
         logger.error("Failed updating stock holding", "StocksAPI", updateErr, { userId });
         return apiError(safeServerErrorMessage(updateErr, "Failed to update stock holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
@@ -188,9 +194,10 @@ export const POST = createApiRoute({
       }
 
       holdingId = created.id;
+      createdNewHolding = true;
     }
 
-    // Record BUY transaction in stock_transactions ledger
+    // Record BUY transaction in stock_transactions ledger (compensating rollback on failure)
     const { error: txErr } = await supabaseAdmin.from("stock_transactions").insert({
       user_id: userId!,
       holding_id: holdingId,
@@ -203,7 +210,36 @@ export const POST = createApiRoute({
       notes: notes || `Manual purchase of ${quantity} shares at ₹${avg_buy_price}`,
     });
     if (txErr) {
-      logger.warn("Failed to record stock BUY transaction", "StocksAPI", { userId, holdingId, error: txErr.message });
+      logger.error("Failed to record stock BUY transaction; rolling back holding mutation", "StocksAPI", txErr, {
+        userId,
+        holdingId,
+      });
+      if (createdNewHolding) {
+        await supabaseAdmin.from("stock_holdings").delete().eq("id", holdingId).eq("user_id", userId!);
+      } else if (existingHolding) {
+        await supabaseAdmin
+          .from("stock_holdings")
+          .update({
+            quantity: existingHolding.quantity,
+            avg_buy_price: existingHolding.avg_buy_price,
+            company_name: existingHolding.company_name,
+            sector: existingHolding.sector,
+            notes: existingHolding.notes,
+            target_price: existingHolding.target_price,
+            stop_loss: existingHolding.stop_loss,
+            account_id: existingHolding.account_id,
+            updated_at: existingHolding.updated_at,
+          })
+          .eq("id", holdingId)
+          .eq("user_id", userId!);
+      }
+      return apiError(
+        safeServerErrorMessage(txErr, "Failed to record stock transaction; holding change rolled back."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     // Invalidate caches across stocks, portfolio, and analytics

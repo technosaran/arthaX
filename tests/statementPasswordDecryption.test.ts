@@ -188,9 +188,12 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
         error: null,
       });
 
+      const mockEq3 = vi.fn().mockResolvedValue({ data: null, error: null });
       const mockDelete = vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
-          eq: vi.fn().mockResolvedValue({ data: null, error: null }),
+          eq: vi.fn().mockReturnValue({
+            eq: mockEq3,
+          }),
         }),
       });
       mockedSupabase.from = vi.fn().mockReturnValue({
@@ -206,6 +209,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       const json = await res.json();
       expect(json.success).toBe(true);
       expect(mockDelete).toHaveBeenCalled();
+      expect(mockEq3).toHaveBeenCalledWith("hint_pattern", "BANK_PASSWORD");
     });
   });
 

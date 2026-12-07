@@ -136,7 +136,16 @@ export const DELETE = createApiRoute({
       return apiNotFound("Transfer not found or already deleted.", req);
     }
 
-    await invalidateUserCaches(userId, ["ACCOUNTS", "TRANSFERS", "LEDGER", "PORTFOLIO", "ANALYTICS"]);
+    const resultObj = (typeof result === "object" && result !== null ? result : {}) as Record<string, unknown>;
+    const rawDate = resultObj.transfer_date ?? resultObj.date;
+    const monthPrefix =
+      typeof rawDate === "string" && /^\d{4}-\d{2}/.test(rawDate) ? rawDate.slice(0, 7) : undefined;
+
+    await invalidateUserCaches(
+      userId,
+      ["ACCOUNTS", "TRANSFERS", "LEDGER", "PORTFOLIO", "ANALYTICS"],
+      monthPrefix ? { monthPrefix } : undefined
+    );
     return apiSuccess(result, undefined, 200, req);
   },
 });

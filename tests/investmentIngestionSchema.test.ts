@@ -110,6 +110,7 @@ async function setupInvestmentDb() {
   await runSqlFile("supabase/migrations/20261206120000_investment_ingestion_reconciliation.sql");
   await runSqlFile("supabase/migrations/20261206130000_harden_investment_constraints_and_rpc.sql");
   await runSqlFile("supabase/migrations/20261206140000_investment_quarantine_approval_and_conflict_guard.sql");
+  await runSqlFile("supabase/migrations/20261207000000_allow_reingest_blocked_investment_statements.sql");
 
   return db;
 }
@@ -413,6 +414,23 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     expect(failedRes.rows[0].fn_ingest_investment_statement_atomic.success).toBe(false);
     const stocksAfterFailed = await db.query<{ cnt: number }>(`SELECT count(*)::int AS cnt FROM public.stock_holdings WHERE user_id = $1`, [ownerId]);
     expect(stocksAfterFailed.rows[0].cnt).toBe(0);
+
+    // Re-uploading the same file_hash after fixing the failure / PAN must replace the BLOCKED placeholder and import cleanly
+    const retryAfterBlockedRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+      `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'bad.pdf', 'hash_failed_1', '2026-12-01', NULL, NULL, $2::jsonb, '[]'::jsonb, '{"parse_status":"INGESTED","parsing_status":"SUCCESS","identity_verification_status":"MATCHED"}'::jsonb)`,
+      [
+        ownerId,
+        JSON.stringify([
+          { asset_class: "STOCK", isin: "INE002A01018", symbol: "RELIANCE", demat_account: "ZERODHA", quantity: 10, avg_cost: 2500 },
+        ]),
+      ]
+    );
+    const retryOut = retryAfterBlockedRes.rows[0].fn_ingest_investment_statement_atomic;
+    expect(retryOut.success).toBe(true);
+    expect(retryOut.already_ingested).toBe(false);
+    expect(retryOut.import_status).toBe("IMPORTED");
+    expect(retryOut.holdings_added).toBe(1);
+    await db.query(`DELETE FROM public.stock_holdings WHERE user_id = $1`, [ownerId]);
 
     // 2. REVIEW_REQUIRED / UNVERIFIED statement must be QUARANTINED (zero writes until explicit approval)
     const quarRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(

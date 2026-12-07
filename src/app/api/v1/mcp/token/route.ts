@@ -26,8 +26,19 @@ async function issueTokenResponse(userId: string, req: Parameters<typeof apiSucc
 
 export const GET = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 15, windowSeconds: 60, failClosed: true },
-  handler: async ({ userId, req }) => issueTokenResponse(userId!, req),
+  rateLimit: { limit: 30, windowSeconds: 60 },
+  handler: async ({ req }) =>
+    apiSuccess(
+      {
+        configured: true,
+        tokenType: "Bearer",
+        expiresInSeconds: TOKEN_TTL_SECONDS,
+        endpoint: "/api/v1/mcp",
+      },
+      undefined,
+      200,
+      req
+    ),
 });
 
 export const POST = createApiRoute({

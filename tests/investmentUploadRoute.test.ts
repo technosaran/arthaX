@@ -413,6 +413,27 @@ describe("POST /api/v1/investments/statements/upload", () => {
     );
     expect(forbiddenApproveResp.status).toBe(403);
 
+    // SQLSTATE 23505 reconciliation conflict maps to 409 HOLDING_RECONCILIATION_CONFLICT
+    mockRpc.mockResolvedValueOnce({
+      data: null,
+      error: {
+        code: "23505",
+        message: "Reconciliation conflict detected on statement",
+        details: JSON.stringify([{ asset_class: "STOCK", symbol: "INFY" }]),
+      },
+    });
+    const conflictApproveResp = await approveInvestmentStatement(
+      new NextRequest("http://localhost:3000/api/v1/investments/statements/11111111-1111-4111-8111-111111111111/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ id: "11111111-1111-4111-8111-111111111111" }) }
+    );
+    expect(conflictApproveResp.status).toBe(409);
+    const conflictApproveBody = await conflictApproveResp.json();
+    expect(conflictApproveBody.error?.code).toBe("HOLDING_RECONCILIATION_CONFLICT");
+
     // Valid approval 200
     mockRpc.mockResolvedValueOnce({
       data: {

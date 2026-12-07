@@ -208,3 +208,25 @@ INFY,INE009A01021,5,1e4,50000.00,2026-11-03,BUY
     assert any(r.get("raw_value") == "bad_qty" and r.get("parse_status") == "INVALID" and r.get("row") == 3 for r in res.rejected_rows)
     assert any(r.get("raw_value") == "1e4" and r.get("parse_status") == "UNSUPPORTED_FORMAT" and r.get("row") == 4 for r in res.rejected_rows)
 
+
+def test_broker_csv_skips_preamble_metadata_and_blank_rows():
+    preamble_csv = """Client Name,Investor Demo
+Client ID,ZD1234
+Generated On,2026-11-30
+
+Instrument,Qty.,Avg. cost,LTP,Cur. val,P&L,Net chg.,Day chg.
+RELIANCE,10,2450.00,2900.00,29000.00,4500.00,18.37%,0.50%
+
+,,,,
+INFY,5,1500.00,1800.00,9000.00,1500.00,20.00%,-0.20%
+"""
+    res = investment_parser_registry.parse_statement(
+        preamble_csv.encode("utf-8"),
+        "zerodha_holdings_with_preamble.csv",
+    )
+    assert res.parsing_success is True
+    assert res.source_type == StatementSource.ZERODHA_CSV
+    assert len(res.holdings) == 2
+    assert res.rejected_count == 0
+    assert res.rejected_rows == []
+

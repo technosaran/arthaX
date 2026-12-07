@@ -288,6 +288,7 @@ def calculate_tax_regimes(
     import uuid
     from ..audit.calculation_logger import record_calculation_audit
     start_ts = time.perf_counter()
+    audit_uid = user_id or "system"
     try:
         res = tax_engine.compare_regimes(
             gross_income=Decimal(str(payload.gross_income)),
@@ -305,7 +306,7 @@ def calculate_tax_regimes(
         record_calculation_audit(
             calculation_id=str(uuid.uuid4()),
             calculation_type="TAX_REGIMES",
-            user_id=user_id,
+            user_id=audit_uid,
             version=tax_engine.ENGINE_VERSION,
             execution_time_ms=elapsed_ms,
             status="SUCCESS",
@@ -316,6 +317,16 @@ def calculate_tax_regimes(
             },
         )
     except ValueError as ve:
+        elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
+        record_calculation_audit(
+            calculation_id=str(uuid.uuid4()),
+            calculation_type="TAX_REGIMES",
+            user_id=audit_uid,
+            version=tax_engine.ENGINE_VERSION,
+            execution_time_ms=elapsed_ms,
+            status="FAILED",
+            error_message=str(ve),
+        )
         raise HTTPException(status_code=422, detail=str(ve))
     return {"success": True, "result": res}
 

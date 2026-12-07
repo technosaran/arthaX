@@ -5,6 +5,7 @@ import { checkAndSetIdempotency } from "@/utils/rateLimit";
 import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { constantTimeCompare } from "@/utils/crypto";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
@@ -56,16 +57,15 @@ async function handleAutomationCron(req: NextRequest) {
       .lt("started_at", fifteenMinsAgo);
 
     if (staleJobs && staleJobs.length > 0) {
-      for (const job of staleJobs) {
-        await supabaseAdmin
-          .from("automation_jobs")
-          .update({
-            status: "FAILED",
-            completed_at: new Date().toISOString(),
-            error_message: "Execution timed out (>15m); marked failed by automation supervisor",
-          })
-          .eq("id", job.id);
-      }
+      const staleIds = staleJobs.map((j) => j.id);
+      await supabaseAdmin
+        .from("automation_jobs")
+        .update({
+          status: "FAILED",
+          completed_at: new Date().toISOString(),
+          error_message: "Execution timed out (>15m); marked failed by automation supervisor",
+        })
+        .in("id", staleIds);
       logger.info(`[Automation Cron] Closed ${staleJobs.length} timed-out automation job(s)`, "AutomationCron");
     }
 
@@ -137,7 +137,11 @@ async function handleAutomationCron(req: NextRequest) {
     if (intErr) {
       logger.error("Failed to fetch Gmail integrations during automation cron", "AutomationCron", intErr);
       return NextResponse.json(
-        { status: "error", error: intErr.message, timestamp: new Date().toISOString() },
+        {
+          status: "error",
+          error: safeServerErrorMessage(intErr, "Failed to load Gmail integrations"),
+          timestamp: new Date().toISOString(),
+        },
         { status: 500 }
       );
     }

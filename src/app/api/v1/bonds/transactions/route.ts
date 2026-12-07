@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
+import { apiUnauthorized, apiError, apiSuccess, apiRateLimited, extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { rateLimit } from "@/utils/rateLimit";
@@ -87,7 +87,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+    }
     const parsed = RecordTransactionSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -246,7 +251,7 @@ export async function POST(req: NextRequest) {
         }
         if (delErr) {
           await rollbackTransactionRow("bond_transactions", tx.id, userId);
-          return apiError(delErr.message || "Failed to delete bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          return apiError(safeServerErrorMessage(delErr, "Failed to delete bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       } else {
         const { conflict, error: updErr } = await executeOptimisticHoldingWrite(
@@ -267,7 +272,7 @@ export async function POST(req: NextRequest) {
         }
         if (updErr) {
           await rollbackTransactionRow("bond_transactions", tx.id, userId);
-          return apiError(updErr.message || "Failed to update bond holding.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          return apiError(safeServerErrorMessage(updErr, "Failed to update bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       }
     }

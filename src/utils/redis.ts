@@ -26,17 +26,20 @@ if (typeof window === "undefined" && !isRedisConfigured && process.env.NODE_ENV 
  */
 export async function getCachedData<T>(key: string): Promise<T | null> {
   if (!key || !redis) return null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const fetchPromise = redis.get<T>(key);
     fetchPromise.catch(() => {});
-    const timeoutPromise = new Promise<null>((resolve) =>
-      setTimeout(() => resolve(null), 1000)
-    );
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), 1000);
+    });
     const data = await Promise.race([fetchPromise, timeoutPromise]);
     return data ?? null;
   } catch (err) {
     console.warn(`[Redis Cache] Failed to get ${key}:`, err);
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -49,15 +52,18 @@ export async function setCachedData<T>(
   ttlSeconds: number = 3600
 ): Promise<void> {
   if (!key || value === undefined || !redis) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const setPromise = redis.set(key, value, { ex: ttlSeconds });
     setPromise.catch(() => {});
-    const timeoutPromise = new Promise<void>((resolve) =>
-      setTimeout(() => resolve(), 1200)
-    );
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => resolve(), 1200);
+    });
     await Promise.race([setPromise, timeoutPromise]);
   } catch (err) {
     console.warn(`[Redis Cache] Failed to set ${key}:`, err);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -66,16 +72,19 @@ export async function setCachedData<T>(
  */
 export async function invalidateCachedData(keys: string | string[]): Promise<void> {
   if (!redis) return;
-  const keyList = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+  const keyList = Array.from(new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean)));
   if (keyList.length === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const delPromise = Promise.all(keyList.map((k) => redis!.del(k)));
+    const delPromise = redis.del(...keyList);
     delPromise.catch(() => {});
-    const timeoutPromise = new Promise<void>((resolve) =>
-      setTimeout(() => resolve(), 1500)
-    );
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => resolve(), 1500);
+    });
     await Promise.race([delPromise, timeoutPromise]);
   } catch (err) {
     console.warn(`[Redis Cache] Failed to invalidate keys:`, err);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

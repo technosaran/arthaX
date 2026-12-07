@@ -33,11 +33,31 @@ export const POST = createApiRoute<z.infer<typeof approveBodySchema>, { id: stri
       if (error) {
         const msg = String(error.message || "");
         const code = String((error as { code?: string }).code || "");
+        const detailsRaw = (error as { details?: unknown }).details;
         if (code === "P0002" || msg.toLowerCase().includes("not found")) {
           return apiNotFound("Investment statement not found.", req);
         }
         if (code === "42501" || msg.toLowerCase().includes("ownership")) {
           return apiForbidden("You are not authorized to approve this statement.", req);
+        }
+        if (code === "23505" || msg.toLowerCase().includes("reconciliation conflict")) {
+          let conflicts: unknown = [];
+          if (typeof detailsRaw === "string" && detailsRaw.trim()) {
+            try {
+              conflicts = JSON.parse(detailsRaw);
+            } catch {
+              conflicts = detailsRaw;
+            }
+          } else if (Array.isArray(detailsRaw)) {
+            conflicts = detailsRaw;
+          }
+          return apiError(
+            "Reconciliation conflict still exists; resolve duplicate holdings before approving.",
+            "HOLDING_RECONCILIATION_CONFLICT",
+            409,
+            { conflicts },
+            req
+          );
         }
         if (code === "22023" || msg.toLowerCase().includes("cannot be approved")) {
           return apiError(msg, "INVALID_STATEMENT_STATE", 409, undefined, req);

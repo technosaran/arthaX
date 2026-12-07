@@ -126,3 +126,23 @@ Closing Unit Balance: 100.0000  Total Cost Value: 8,000.00  Market Value on 30-N
     assert any(r.get("raw_value") == "BAD_UNITS" and r.get("field") == "units" for r in res.rejected_rows)
     assert len(res.transactions) == 1
 
+
+def test_cams_cas_supports_integer_summary_balances():
+    integer_cas = """Consolidated Account Statement
+01-Nov-2026 To 30-Nov-2026
+PAN: ABCDE1234F
+CAMS + KFintech
+PPFAS Mutual Fund
+Folio No: 12345678 / 90
+Parag Parikh Flexi Cap Fund - Direct Plan - Growth - ISIN: INF879O01027
+05-Nov-2026  Systematic Investment             8,000.00    100.0000   80.0000    100.0000
+Closing Unit Balance: 100  Total Cost Value: 8,000  Market Value on 30-Nov-2026: INR 8,650  NAV on 30-Nov-2026: INR 86
+"""
+    res = investment_parser_registry.parse_statement(_make_pdf(integer_cas), "integer_cas.pdf")
+    assert res.parsing_success is True
+    assert len(res.holdings) == 1
+    assert res.holdings[0].quantity == Decimal("100")
+    assert res.holdings[0].invested_amount == Decimal("8000")
+    assert res.holdings[0].current_value == Decimal("8650")
+    assert res.holdings[0].current_price == Decimal("86")
+

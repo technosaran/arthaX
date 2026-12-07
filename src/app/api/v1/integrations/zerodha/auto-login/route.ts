@@ -40,13 +40,30 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.text().catch(() => "");
+    let body: unknown = {};
+    if (rawBody.trim()) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch {
+        return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
+      }
+    }
     const parsed = AutoLoginSchema.safeParse(body);
+    if (!parsed.success) {
+      return apiError(
+        parsed.error.issues[0]?.message || "Invalid auto-login parameters.",
+        "VALIDATION_ERROR",
+        400,
+        undefined,
+        req
+      );
+    }
 
     const status = await getZerodhaIntegration(userId);
     const envCreds = getAutoLoginCredentials(status.integration, userId);
 
-    const provided = parsed.success ? parsed.data : {};
+    const provided = parsed.data;
     const finalCreds: ZerodhaAutoLoginParams = {
       userId: (provided.userId || envCreds?.userId || "").trim(),
       password: (provided.password || envCreds?.password || "").trim(),
@@ -89,7 +106,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Persist new access_token to Supabase
-    await supabaseAdmin
+    const { error: saveErr } = await supabaseAdmin
       .from("zerodha_integrations")
       .upsert(
         {
@@ -106,6 +123,16 @@ export async function POST(req: NextRequest) {
         },
         { onConflict: "user_id" }
       );
+
+    if (saveErr) {
+      return apiError(
+        safeServerErrorMessage(saveErr, "Failed to persist Zerodha auto-login session."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     // Immediately trigger a sync of all 3 portfolio sections
     const syncResult = await syncAllZerodhaSections(userId);

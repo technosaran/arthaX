@@ -37,7 +37,7 @@ export async function executeOptimisticHoldingWrite(
  * Compensating rollback helper for ledger rows when an optimistic holding update conflicts or fails.
  */
 export async function rollbackTransactionRow(
-  table: "bullion_transactions" | "bond_transactions",
+  table: "bullion_transactions" | "bond_transactions" | "stock_transactions" | "mutual_fund_transactions",
   txId: string,
   userId: string
 ): Promise<void> {

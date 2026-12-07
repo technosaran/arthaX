@@ -7,7 +7,7 @@ import csv
 import io
 from datetime import date
 from decimal import Decimal
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .base_adapter import (
     BaseInvestmentAdapter,
@@ -67,6 +67,35 @@ def _parse_iso_or_cas_date(raw: Optional[str]) -> Optional[date]:
     return parse_cas_date(s)
 
 
+_INVESTMENT_HEADER_MARKERS = (
+    "isin",
+    "instrument",
+    "tradingsymbol",
+    "trade_date",
+    "scheme name",
+    "folio number",
+    "qty.",
+    "asset_class",
+    "stock name",
+)
+
+
+def _find_csv_header_slice(text: str, max_scan_lines: int = 15) -> Tuple[Optional[str], str, int]:
+    """Locate the tabular investment CSV header row within leading metadata lines."""
+    lines = (text or "").splitlines()
+    for idx, line in enumerate(lines[:max_scan_lines]):
+        low = line.lower()
+        if "," not in low:
+            continue
+        if any(m in low for m in _INVESTMENT_HEADER_MARKERS):
+            return low, "\n".join(lines[idx:]).strip(), idx + 2
+    return None, (text or "").strip(), 2
+
+
+def _is_blank_csv_row(row: Dict[Optional[str], Optional[str]]) -> bool:
+    return all(v is None or not str(v).strip() for v in row.values())
+
+
 class BrokerCsvAdapter(BaseInvestmentAdapter):
     SOURCE_NAME = "BROKER_CSV"
 
@@ -74,21 +103,8 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         fn = (filename or "").lower()
         if fn.endswith(".pdf") or (text or "").lstrip().startswith("%PDF"):
             return False
-        first_line = (text or "").lstrip().splitlines()[0].lower() if (text or "").strip() else ""
-        if not first_line or "," not in first_line:
-            return False
-        investment_markers = (
-            "isin",
-            "instrument",
-            "tradingsymbol",
-            "trade_date",
-            "scheme name",
-            "folio number",
-            "qty.",
-            "asset_class",
-            "stock name",
-        )
-        return any(m in first_line for m in investment_markers)
+        header_line, _, _ = _find_csv_header_slice(text)
+        return header_line is not None
 
     def parse_text(
         self,
@@ -97,7 +113,8 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         file_hash: str,
         raw_bytes: Optional[bytes] = None,
     ) -> InvestmentStatementParseResult:
-        reader = csv.DictReader(io.StringIO(text.strip()))
+        _, csv_body, start_row_num = _find_csv_header_slice(text)
+        reader = csv.DictReader(io.StringIO(csv_body))
         fieldnames = reader.fieldnames or []
         hdrs = _norm_headers(fieldnames)
         fn_lower = (filename or "").lower()
@@ -164,7 +181,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         if is_zerodha_holdings or is_zerodha_console_holdings:
             source_type = StatementSource.ZERODHA_CSV
-            for idx, row in enumerate(reader, start=2):
+            for idx, row in enumerate(reader, start=start_row_num):
+                if _is_blank_csv_row(row):
+                    continue
                 sym = _sanitize_cell(row.get(hdrs.get("instrument") or hdrs.get("symbol") or ""))
                 if not sym:
                     rejected_rows.append({"row": idx, "field": "symbol", "reason": "MISSING_SYMBOL"})
@@ -218,7 +237,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         elif is_zerodha_tradebook:
             source_type = StatementSource.ZERODHA_CSV
-            for idx, row in enumerate(reader, start=2):
+            for idx, row in enumerate(reader, start=start_row_num):
+                if _is_blank_csv_row(row):
+                    continue
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 isin = _check_csv_isin(raw_isin, idx, sym or "TRADE")
@@ -263,7 +284,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         elif is_groww_mf or is_groww_stocks or "groww" in fn_lower:
             source_type = StatementSource.GROWW_CSV
             has_date_col = "execution date" in hdrs or "date" in hdrs
-            for idx, row in enumerate(reader, start=2):
+            for idx, row in enumerate(reader, start=start_row_num):
+                if _is_blank_csv_row(row):
+                    continue
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 name = _sanitize_cell(row.get(hdrs.get("scheme name") or hdrs.get("stock name") or hdrs.get("symbol") or ""))
                 if not name:
@@ -341,7 +364,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             # Generic Investment CSV fallback
             has_date_col = "date" in hdrs or "transaction_date" in hdrs
             has_type_col = "type" in hdrs or "tx_type" in hdrs
-            for idx, row in enumerate(reader, start=2):
+            for idx, row in enumerate(reader, start=start_row_num):
+                if _is_blank_csv_row(row):
+                    continue
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
                 name = _sanitize_cell(row.get(hdrs.get("name") or hdrs.get("scheme_name") or "")) or sym or (raw_isin or "")

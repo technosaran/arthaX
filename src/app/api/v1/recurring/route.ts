@@ -6,7 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
-import { checkAndSetIdempotency } from "@/utils/rateLimit";
+import { checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 
 const RECURRING_FREQUENCIES = [
@@ -80,6 +80,7 @@ async function executeDueOccurrencesForRule(params: {
     });
 
     if (rpcErr || !rpcRes || typeof rpcRes !== "object") {
+      await releaseIdempotency(idempotencyKey).catch(() => {});
       break;
     }
 

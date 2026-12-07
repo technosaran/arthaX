@@ -89,23 +89,35 @@ export async function POST(req: NextRequest) {
     // Remove zeroed-out holdings that no longer exist in wallet (avoid PostgREST filter interpolation)
     const activeAssetSet = new Set(currentAssetsList);
     if (activeAssetSet.size === 0) {
-      await supabaseAdmin.from("crypto_holdings").delete().eq("user_id", userId);
+      const { error: delAllErr } = await supabaseAdmin.from("crypto_holdings").delete().eq("user_id", userId);
+      if (delAllErr) {
+        logger.error("Failed clearing stale crypto holdings", "BinanceSync", delAllErr, { userId });
+        return apiError(safeServerErrorMessage(delAllErr, "Failed to update crypto holdings."), "DATABASE_ERROR", 500, undefined, req);
+      }
     } else {
-      const { data: existingRows } = await supabaseAdmin
+      const { data: existingRows, error: existingErr } = await supabaseAdmin
         .from("crypto_holdings")
         .select("id, asset")
         .eq("user_id", userId);
+      if (existingErr) {
+        logger.error("Failed reading existing crypto holdings", "BinanceSync", existingErr, { userId });
+        return apiError(safeServerErrorMessage(existingErr, "Failed to update crypto holdings."), "DATABASE_ERROR", 500, undefined, req);
+      }
 
       const staleIds = (existingRows || [])
         .filter((row) => !activeAssetSet.has(row.asset))
         .map((row) => row.id);
 
       if (staleIds.length > 0) {
-        await supabaseAdmin
+        const { error: delStaleErr } = await supabaseAdmin
           .from("crypto_holdings")
           .delete()
           .eq("user_id", userId)
           .in("id", staleIds);
+        if (delStaleErr) {
+          logger.error("Failed removing exited crypto holdings", "BinanceSync", delStaleErr, { userId });
+          return apiError(safeServerErrorMessage(delStaleErr, "Failed to update crypto holdings."), "DATABASE_ERROR", 500, undefined, req);
+        }
       }
     }
 
@@ -130,78 +142,87 @@ export async function POST(req: NextRequest) {
         .upsert(recordsToUpsert, { onConflict: "user_id,asset" });
 
       if (upsertErr) {
-        console.warn("[Crypto Sync] Upsert holdings error:", upsertErr);
+        logger.error("Crypto holdings upsert failed", "BinanceSync", upsertErr, { userId });
+        await supabaseAdmin
+          .from("binance_integrations")
+          .update({ sync_error: "Failed to persist synced crypto holdings", updated_at: nowIso })
+          .eq("user_id", userId);
+        return apiError(safeServerErrorMessage(upsertErr, "Failed to save synced crypto holdings."), "DATABASE_ERROR", 500, undefined, req);
       }
     }
 
     // 4. Synchronize Executed Trades (Buys, Sells, and Realized Proceeds)
-    try {
-      const symbolsToSync = new Set<string>();
-      const STABLECOINS = new Set(["USDT", "USDC", "BUSD", "DAI", "FDUSD", "TUSD"]);
+    const symbolsToSync = new Set<string>();
+    const STABLECOINS = new Set(["USDT", "USDC", "BUSD", "DAI", "FDUSD", "TUSD"]);
 
-      for (const a of currentAssetsList) {
-        if (!STABLECOINS.has(a.toUpperCase())) {
-          symbolsToSync.add(`${a.toUpperCase()}USDT`);
+    for (const a of currentAssetsList) {
+      if (!STABLECOINS.has(a.toUpperCase())) {
+        symbolsToSync.add(`${a.toUpperCase()}USDT`);
+      }
+    }
+
+    // Also include previously traded symbols
+    const { data: pastTrades } = await supabaseAdmin
+      .from("crypto_trades")
+      .select("symbol")
+      .eq("user_id", userId)
+      .limit(20);
+
+    if (pastTrades) {
+      for (const pt of pastTrades) {
+        if (pt.symbol) symbolsToSync.add(pt.symbol.toUpperCase());
+      }
+    }
+
+    // Limit concurrent trade fetches to 12 symbols to respect rate limits
+    const symbolList = Array.from(symbolsToSync).slice(0, 12);
+
+    const tradeResults = await Promise.allSettled(
+      symbolList.map((sym) =>
+        fetchBinanceMyTrades(integration.api_key, decryptedSecret, sym, 50)
+      )
+    );
+
+    const allTradesToUpsert = [];
+    for (const res of tradeResults) {
+      if (res.status === "fulfilled" && res.value.success && res.value.data) {
+        const parsed = parseBinanceRawTrades(res.value.data);
+        for (const t of parsed) {
+          allTradesToUpsert.push({
+            user_id: userId,
+            trade_id: t.tradeId,
+            order_id: t.orderId,
+            symbol: t.symbol,
+            side: t.side,
+            price: t.price,
+            qty: t.qty,
+            quote_qty: t.quoteQty,
+            commission: t.commission,
+            commission_asset: t.commissionAsset,
+            is_buyer: t.isBuyer,
+            is_maker: t.isMaker,
+            executed_at: t.executedAt,
+          });
         }
       }
+    }
 
-      // Also include previously traded symbols
-      const { data: pastTrades } = await supabaseAdmin
+    if (allTradesToUpsert.length > 0) {
+      const { error: tradesUpsertErr } = await supabaseAdmin
         .from("crypto_trades")
-        .select("symbol")
-        .eq("user_id", userId)
-        .limit(20);
-
-      if (pastTrades) {
-        for (const pt of pastTrades) {
-          if (pt.symbol) symbolsToSync.add(pt.symbol.toUpperCase());
-        }
-      }
-
-      // Limit concurrent trade fetches to 12 symbols to respect rate limits
-      const symbolList = Array.from(symbolsToSync).slice(0, 12);
-
-      const tradeResults = await Promise.allSettled(
-        symbolList.map((sym) =>
-          fetchBinanceMyTrades(integration.api_key, decryptedSecret, sym, 50)
-        )
-      );
-
-      const allTradesToUpsert = [];
-      for (const res of tradeResults) {
-        if (res.status === "fulfilled" && res.value.success && res.value.data) {
-          const parsed = parseBinanceRawTrades(res.value.data);
-          for (const t of parsed) {
-            allTradesToUpsert.push({
-              user_id: userId,
-              trade_id: t.tradeId,
-              order_id: t.orderId,
-              symbol: t.symbol,
-              side: t.side,
-              price: t.price,
-              qty: t.qty,
-              quote_qty: t.quoteQty,
-              commission: t.commission,
-              commission_asset: t.commissionAsset,
-              is_buyer: t.isBuyer,
-              is_maker: t.isMaker,
-              executed_at: t.executedAt,
-            });
-          }
-        }
-      }
-
-      if (allTradesToUpsert.length > 0) {
+        .upsert(allTradesToUpsert, { onConflict: "user_id,trade_id" });
+      if (tradesUpsertErr) {
+        logger.error("Crypto trades upsert failed", "BinanceSync", tradesUpsertErr, { userId });
         await supabaseAdmin
-          .from("crypto_trades")
-          .upsert(allTradesToUpsert, { onConflict: "user_id,trade_id" });
+          .from("binance_integrations")
+          .update({ sync_error: "Failed to persist synced crypto trades", updated_at: nowIso })
+          .eq("user_id", userId);
+        return apiError(safeServerErrorMessage(tradesUpsertErr, "Failed to save synced crypto trades."), "DATABASE_ERROR", 500, undefined, req);
       }
-    } catch (tradeErr) {
-      console.warn("[Crypto Sync] Trade sync non-fatal error:", tradeErr);
     }
 
     // 5. Update integration metadata & invalidate caches
-    await supabaseAdmin
+    const { error: metaErr } = await supabaseAdmin
       .from("binance_integrations")
       .update({
         last_synced_at: nowIso,
@@ -209,6 +230,9 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       })
       .eq("user_id", userId);
+    if (metaErr) {
+      logger.warn("Failed updating binance integration sync timestamp", "BinanceSync", { userId, error: metaErr.message });
+    }
 
     await invalidateUserCaches(userId, ["CRYPTO", "ANALYTICS"]);
 

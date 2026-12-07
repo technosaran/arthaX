@@ -543,36 +543,44 @@ def flush_pending_audit_logs() -> Dict[str, int]:
         redis_remaining = 0
 
         if redis_creds:
-            lease_owner = str(uuid.uuid4())
-            lease_state = _acquire_distributed_flush_lease(redis_creds, lease_owner)
-            if lease_state != "ACQUIRED":
-                with _AUDIT_LOCK:
-                    _METRICS["last_persistence_error"] = (
-                        "REDIS_DISTRIBUTED_LEASE_CONTENDED"
-                        if lease_state == "CONTENDED"
-                        else "REDIS_DISTRIBUTED_LEASE_UNAVAILABLE"
-                    )
-                if lease_state != "CONTENDED":
-                    _AUDIT_LOG.critical(
-                        "Failing closed: refusing to process shared Redis audit queue because lease acquisition returned %s.",
-                        lease_state,
-                    )
-                pending_est = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY)) + len(spool_pending)
-                return {"flushed": 0, "remaining": pending_est}
+            has_redis_pending = bool(
+                _read_redis_list_raw(_REDIS_DLQ_KEY)
+                or _read_redis_list_raw(_REDIS_PROCESSING_KEY)
+            )
+            if not has_redis_pending and not spool_pending:
+                return {"flushed": 0, "remaining": 0}
 
-            lease_lost = threading.Event()
-            renew_stop, renew_thread = _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
+            if has_redis_pending:
+                lease_owner = str(uuid.uuid4())
+                lease_state = _acquire_distributed_flush_lease(redis_creds, lease_owner)
+                if lease_state != "ACQUIRED":
+                    with _AUDIT_LOCK:
+                        _METRICS["last_persistence_error"] = (
+                            "REDIS_DISTRIBUTED_LEASE_CONTENDED"
+                            if lease_state == "CONTENDED"
+                            else "REDIS_DISTRIBUTED_LEASE_UNAVAILABLE"
+                        )
+                    if lease_state != "CONTENDED":
+                        _AUDIT_LOG.critical(
+                            "Failing closed: refusing to process shared Redis audit queue because lease acquisition returned %s.",
+                            lease_state,
+                        )
+                    pending_est = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY)) + len(spool_pending)
+                    return {"flushed": 0, "remaining": pending_est}
 
-            try:
-                _lease_ok, r_flushed, r_rem = _flush_redis_distributed(
-                    creds, redis_creds, flushed_ids, worker_id=lease_owner, lease_lost=lease_lost
-                )
-                redis_flushed = r_flushed
-                redis_remaining = r_rem
-            finally:
-                renew_stop.set()
-                renew_thread.join(timeout=1.0)
-                _release_distributed_flush_lease(redis_creds, lease_owner)
+                lease_lost = threading.Event()
+                renew_stop, renew_thread = _run_with_renewable_lease(redis_creds, lease_owner, lease_lost)
+
+                try:
+                    _lease_ok, r_flushed, r_rem = _flush_redis_distributed(
+                        creds, redis_creds, flushed_ids, worker_id=lease_owner, lease_lost=lease_lost
+                    )
+                    redis_flushed = r_flushed
+                    redis_remaining = r_rem
+                finally:
+                    renew_stop.set()
+                    renew_thread.join(timeout=1.0)
+                    _release_distributed_flush_lease(redis_creds, lease_owner)
 
         # Flush remaining local spool entries not already flushed from Redis
         remaining_to_flush_spool = [r for r in spool_pending if r.get("calculation_id") not in flushed_ids]

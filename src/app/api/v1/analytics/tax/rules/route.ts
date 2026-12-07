@@ -2,7 +2,7 @@ import { z } from "zod";
 import { NextRequest } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { checkAndAutoUpdateTaxRules, getCachedAutoTaxRecord } from "@/utils/taxAutoUpdater";
 import {
   TaxRuleOverridesMap,
@@ -76,7 +76,13 @@ async function persistUserTaxOverrides(
     logger.error("Failed to update user tax rule overrides", "TaxRulesAPI", updateErr, { userId });
     return {
       savedInDatabase: false,
-      errorResponse: apiError(updateErr.message || "Failed to persist tax rules.", "DATABASE_ERROR", 500, undefined, req),
+      errorResponse: apiError(
+        safeServerErrorMessage(updateErr, "Failed to persist tax rules."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      ),
     };
   }
   if (updatedRows && updatedRows.length > 0) return { savedInDatabase: true };
@@ -93,7 +99,13 @@ async function persistUserTaxOverrides(
     logger.error("Failed to insert user tax rule overrides", "TaxRulesAPI", insertErr, { userId });
     return {
       savedInDatabase: false,
-      errorResponse: apiError(insertErr.message || "Failed to persist tax rules.", "DATABASE_ERROR", 500, undefined, req),
+      errorResponse: apiError(
+        safeServerErrorMessage(insertErr, "Failed to persist tax rules."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      ),
     };
   }
   return { savedInDatabase: true };

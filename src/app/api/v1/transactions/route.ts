@@ -119,7 +119,11 @@ export const GET = createApiRoute({
       })),
     ];
 
-    unifiedList.sort((a, b) => new Date(String(b.date)).getTime() - new Date(String(a.date)).getTime());
+    unifiedList.sort((a, b) => {
+      const diff = new Date(String(b.date)).getTime() - new Date(String(a.date)).getTime();
+      if (diff !== 0) return diff;
+      return String((b as { id?: unknown }).id || "").localeCompare(String((a as { id?: unknown }).id || ""));
+    });
 
     const paginatedItems = type === "all" ? unifiedList.slice(offset, offset + limit) : unifiedList;
 
@@ -258,15 +262,24 @@ export const DELETE = createApiRoute({
       return apiNotFound("Transaction not found or already deleted.", req);
     }
 
-    await invalidateUserCaches(userId, [
-      "EXPENSES",
-      "INCOME",
-      "ACCOUNTS",
-      "PORTFOLIO",
-      "LEDGER",
-      "BUDGETS",
-      "ANALYTICS",
-    ]);
+    const resultObj = (typeof result === "object" && result !== null ? result : {}) as Record<string, unknown>;
+    const rawDate = resultObj.expense_date ?? resultObj.received_date ?? resultObj.date;
+    const monthPrefix =
+      typeof rawDate === "string" && /^\d{4}-\d{2}/.test(rawDate) ? rawDate.slice(0, 7) : undefined;
+
+    await invalidateUserCaches(
+      userId,
+      [
+        "EXPENSES",
+        "INCOME",
+        "ACCOUNTS",
+        "PORTFOLIO",
+        "LEDGER",
+        "BUDGETS",
+        "ANALYTICS",
+      ],
+      monthPrefix ? { monthPrefix } : undefined
+    );
 
     return apiSuccess(result, undefined, 200, req);
   },

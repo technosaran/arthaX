@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
     // Generate link token if not present and not already linked
     if (!linkToken && !settings?.telegram_chat_id) {
       linkToken = generateCode();
-      await supabaseAdmin
+      const { error: upsertErr } = await supabaseAdmin
         .from("user_settings")
         .upsert(
           {
@@ -56,6 +56,20 @@ export async function GET(req: NextRequest) {
           },
           { onConflict: "id" }
         );
+      if (upsertErr) {
+        logger.error("Failed persisting generated Telegram link token", "TelegramLinkAPI", upsertErr, {
+          userId,
+          requestId,
+        });
+        return NextResponse.json(
+          {
+            success: false,
+            error: safeServerErrorMessage(upsertErr, "Failed to persist telegram link token"),
+            requestId,
+          },
+          { status: 500, headers: { "X-Request-Id": requestId } }
+        );
+      }
     }
 
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
@@ -116,14 +130,31 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = (await req.json().catch(() => ({}))) as { action?: string };
-    const action = body.action || "generate_token";
+    const rawBody = await req.text().catch(() => "");
+    let body: { action?: unknown } = {};
+    if (rawBody.trim()) {
+      try {
+        body = JSON.parse(rawBody) as { action?: unknown };
+      } catch {
+        return NextResponse.json(
+          { success: false, error: "Malformed JSON request body", requestId },
+          { status: 400, headers: { "X-Request-Id": requestId } }
+        );
+      }
+    }
+    const action = body.action === undefined ? "generate_token" : body.action;
+    if (action !== "generate_token" && action !== "unlink") {
+      return NextResponse.json(
+        { success: false, error: "Invalid action. Expected 'generate_token' or 'unlink'.", requestId },
+        { status: 400, headers: { "X-Request-Id": requestId } }
+      );
+    }
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
     const userName = user.user_metadata?.full_name || user.email?.split("@")[0] || "User";
 
     if (action === "unlink") {
       const freshToken = generateCode();
-      await supabaseAdmin
+      const { error: unlinkErr } = await supabaseAdmin
         .from("user_settings")
         .update({
           telegram_chat_id: null,
@@ -134,10 +165,32 @@ export async function POST(req: NextRequest) {
         })
         .eq("id", userId);
 
-      await supabaseAdmin
+      if (unlinkErr) {
+        logger.error("Failed unlinking Telegram in user_settings", "TelegramLinkAPI", unlinkErr, {
+          userId,
+          requestId,
+        });
+        return NextResponse.json(
+          {
+            success: false,
+            error: safeServerErrorMessage(unlinkErr, "Failed to unlink Telegram"),
+            requestId,
+          },
+          { status: 500, headers: { "X-Request-Id": requestId } }
+        );
+      }
+
+      const { error: famErr } = await supabaseAdmin
         .from("family_members")
         .update({ telegram_chat_id: null, telegram_username: null })
         .eq("user_id", userId);
+
+      if (famErr) {
+        logger.warn("Failed clearing telegram fields on family_members during unlink", "TelegramLinkAPI", {
+          userId,
+          error: famErr.message,
+        });
+      }
 
       logger.info(`User ${userId} unlinked Telegram`, "TelegramLinkAPI", { userId });
 
@@ -155,7 +208,7 @@ export async function POST(req: NextRequest) {
 
     // Default: generate fresh token
     const newToken = generateCode();
-    await supabaseAdmin
+    const { error: upsertErr } = await supabaseAdmin
       .from("user_settings")
       .upsert(
         {
@@ -166,6 +219,21 @@ export async function POST(req: NextRequest) {
         },
         { onConflict: "id" }
       );
+
+    if (upsertErr) {
+      logger.error("Failed saving new Telegram link token", "TelegramLinkAPI", upsertErr, {
+        userId,
+        requestId,
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          error: safeServerErrorMessage(upsertErr, "Failed to save telegram link token"),
+          requestId,
+        },
+        { status: 500, headers: { "X-Request-Id": requestId } }
+      );
+    }
 
     const deepLink = `https://telegram.me/${botUsername}?start=${encodeURIComponent(newToken)}`;
     const appUri = `tg://resolve?domain=${botUsername}&start=${encodeURIComponent(newToken)}`;

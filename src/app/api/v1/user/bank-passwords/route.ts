@@ -116,15 +116,16 @@ export const DELETE = createApiRoute({
     const url = new URL(req.url);
     const bank = url.searchParams.get("bank")?.trim().toUpperCase();
 
-    if (!bank) {
-      return apiError("Query parameter 'bank' is required.", "BAD_REQUEST", 400, undefined, req);
+    if (!bank || bank === "ALL") {
+      return apiError("Query parameter 'bank' must specify a valid bank name.", "BAD_REQUEST", 400, undefined, req);
     }
 
     const { error } = await supabaseAdmin
       .from("statement_password_hints")
       .delete()
       .eq("user_id", userId!)
-      .eq("bank_name", bank);
+      .eq("bank_name", bank)
+      .eq("hint_pattern", "BANK_PASSWORD");
 
     if (error) {
       logger.error("Failed to remove bank password hint", "BankPasswordsAPI", { error: error.message });

@@ -114,7 +114,7 @@ export const POST = createApiRoute({
     const requestBody = body || {};
     const maxMessages =
       typeof requestBody.maxMessages === "number"
-        ? Math.min(Math.max(requestBody.maxMessages, 5), 100)
+        ? Math.min(Math.max(requestBody.maxMessages, 1), 100)
         : 30;
     const lookbackDays = requestBody.lookbackDays;
     const afterDate = requestBody.afterDate || undefined;
