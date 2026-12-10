@@ -149,9 +149,24 @@ export async function handleGetNetWorth(
   const inrNetWorthOnly = subMoney(inrTotalAssetsOnly, inrLiabilities);
   const cryptoUsdTotal = Number(calc.assets_breakdown.crypto_usd);
 
-  const isUsd = currency.toUpperCase() === "USD";
+  const upperCurrency = currency.trim().toUpperCase();
+  if (upperCurrency !== "INR" && upperCurrency !== "USD") {
+    throw new Error(`Unsupported currency "${currency}". Expected "INR" or "USD".`);
+  }
+  const isUsd = upperCurrency === "USD";
   const rate = fxRateRes.rate;
   const toCurr = (val: number) => (isUsd ? Number((val / rate).toFixed(2)) : val);
+
+  const allocationPercentages = isUsd
+    ? calc.allocation_percentages
+    : {
+        liquid_accounts: inrTotalAssetsOnly > 0 ? Number(((inrLiquid / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
+        stocks: inrTotalAssetsOnly > 0 ? Number(((inrStocks / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
+        mutual_funds: inrTotalAssetsOnly > 0 ? Number(((inrMf / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
+        bonds: inrTotalAssetsOnly > 0 ? Number(((inrBonds / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
+        bullion: inrTotalAssetsOnly > 0 ? Number(((inrBullion / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
+        crypto: 0,
+      };
 
   return {
     totalNetWorth: isUsd ? Number((toCurr(inrNetWorthOnly) + cryptoUsdTotal).toFixed(2)) : inrNetWorthOnly,
@@ -170,7 +185,7 @@ export async function handleGetNetWorth(
       assetsCount: (cryptoRes.data || []).length,
       currency: "USD",
     },
-    allocationPercentages: calc.allocation_percentages,
+    allocationPercentages,
     currency: isUsd ? "USD" : "INR",
     exchangeRate: rate,
     isPriceFallback: anyPriceFallback || fxRateRes.isFallback,

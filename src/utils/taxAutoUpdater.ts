@@ -124,10 +124,13 @@ All rates must be decimals (e.g. 0.125 for 12.5%, 0.20 for 20%) and amounts in I
 
   try {
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
         signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           contents: [{ parts: [{ text: prompt }] }],
@@ -177,14 +180,15 @@ All rates must be decimals (e.g. 0.125 for 12.5%, 0.20 for 20%) and amounts in I
 export async function getCachedAutoTaxRecord(
   assessmentYear: string = getCurrentIndianAssessmentYear()
 ): Promise<AutoTaxUpdateRecord | null> {
-  const mem = autoMemoryCache.get(assessmentYear);
+  const normAy = resolveTaxYearPreset(assessmentYear).assessmentYear;
+  const mem = autoMemoryCache.get(normAy);
   if (mem && mem.expiresAt > Date.now()) {
     return mem.record;
   }
 
-  const redisCached = await getCachedData<AutoTaxUpdateRecord>(getAutoCacheKey(assessmentYear));
+  const redisCached = await getCachedData<AutoTaxUpdateRecord>(getAutoCacheKey(normAy));
   if (redisCached) {
-    autoMemoryCache.set(assessmentYear, {
+    autoMemoryCache.set(normAy, {
       expiresAt: Date.now() + AUTO_CHECK_TTL_SECONDS * 1000,
       record: redisCached,
     });

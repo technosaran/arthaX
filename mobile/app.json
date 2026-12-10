@@ -28,10 +28,7 @@
     "web": {
       "favicon": "./assets/icon.png"
     },
-    "extra": {
-      "supabaseUrl": "https://fvpfzbuoizzjwgekuhot.supabase.co",
-      "supabaseAnonKey": "sb_publishable_eb8KMAHsO_TnQgkhswFBXg_7tcL1qq4"
-    },
+    "extra": {},
     "plugins": [
       [
         "expo-splash-screen",

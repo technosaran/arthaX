@@ -40,7 +40,6 @@ export const HubScreen = () => {
     familyMembersCount,
   } = useFinancial();
 
-  const [activeWorkspace, setActiveWorkspace] = useState<'PERSONAL' | 'FAMILY'>('PERSONAL');
   const [goalModalVisible, setGoalModalVisible] = useState(false);
 
   // New Goal Form
@@ -56,18 +55,23 @@ export const HubScreen = () => {
   const handleCreateGoal = async () => {
     const target = parseFloat(goalTarget);
     const curr = parseFloat(goalCurrent || '0');
-    if (!goalTitle.trim() || isNaN(target) || target <= 0) {
-      Alert.alert('Required Fields', 'Please enter a goal title and target amount.');
+    if (!goalTitle.trim() || !Number.isFinite(target) || target <= 0) {
+      Alert.alert('Required Fields', 'Please enter a goal title and target amount greater than 0.');
       return;
     }
 
-    await addNewGoal({
+    const res = await addNewGoal({
       title: goalTitle.trim(),
       targetAmount: target,
-      currentAmount: curr,
+      currentAmount: Number.isFinite(curr) && curr >= 0 ? curr : 0,
       category: 'EMERGENCY',
       deadline: goalDeadline.trim() || 'Dec 2027',
     });
+
+    if (res && !res.success) {
+      Alert.alert('Goal Error', res.error || 'Failed to save savings goal.');
+      return;
+    }
 
     setGoalModalVisible(false);
     setGoalTitle('');
@@ -88,59 +92,25 @@ export const HubScreen = () => {
         contentContainerStyle={{ padding: 16, paddingBottom: getScrollBottomPadding(insets.bottom) }}
         showsVerticalScrollIndicator={false}
       >
-        {/* Workspace Switcher (Personal vs Family) */}
+        {/* Workspace Telemetry Banner */}
         <View
           style={{
             flexDirection: 'row',
+            justifyContent: 'space-between',
+            alignItems: 'center',
             backgroundColor: colors.card,
-            borderRadius: 16,
-            padding: 4,
-            marginBottom: 20,
+            borderRadius: 14,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            marginBottom: 16,
             borderWidth: 1,
             borderColor: colors.border,
           }}
         >
-          <TouchableOpacity
-            onPress={() => setActiveWorkspace('PERSONAL')}
-            style={{
-              flex: 1,
-              paddingVertical: 9,
-              borderRadius: 12,
-              backgroundColor: activeWorkspace === 'PERSONAL' ? colors.primary : 'transparent',
-              alignItems: 'center',
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 13,
-                fontWeight: '700',
-                color: activeWorkspace === 'PERSONAL' ? '#ffffff' : colors.textSecondary,
-              }}
-            >
-              Personal Workspace
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setActiveWorkspace('FAMILY')}
-            style={{
-              flex: 1,
-              paddingVertical: 9,
-              borderRadius: 12,
-              backgroundColor: activeWorkspace === 'FAMILY' ? colors.primary : 'transparent',
-              alignItems: 'center',
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 13,
-                fontWeight: '700',
-                color: activeWorkspace === 'FAMILY' ? '#ffffff' : colors.textSecondary,
-              }}
-            >
-              Family Workspace ({familyMembersCount})
-            </Text>
-          </TouchableOpacity>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>
+            Personal &amp; Family Vault
+          </Text>
+          <Badge label={`${familyMembersCount} Family ${familyMembersCount === 1 ? 'Member' : 'Members'}`} variant="primary" size="sm" />
         </View>
 
         {/* 1. Cash Flow Analytics (Income vs Expenses) */}
@@ -267,7 +237,7 @@ export const HubScreen = () => {
             </View>
             <Badge
               label={reconciliation.isBalanced ? 'Checksum Verified ✓' : `Variance ₹${reconciliation.variance}`}
-              variant={reconciliation.isBalanced ? 'primary' : 'debit'}
+              variant={reconciliation.isBalanced ? 'credit' : 'debit'}
               size="sm"
             />
           </View>
@@ -315,7 +285,7 @@ export const HubScreen = () => {
 
           <View style={{ gap: 14 }}>
             {goals.map((g) => {
-              const pct = Math.min(100, (g.currentAmount / g.targetAmount) * 100);
+              const pct = g.targetAmount > 0 ? Math.min(100, Math.max(0, (g.currentAmount / g.targetAmount) * 100)) : 0;
               return (
                 <View key={g.id} style={{ backgroundColor: colors.background, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -394,7 +364,7 @@ export const HubScreen = () => {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                 <AlertTriangle size={16} color="#f59e0b" />
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#f59e0b' }}>
-                  Harvest Potential: Save ₹{Math.round(taxHarvesting.taxLossHarvestingPotential * 0.125).toLocaleString('en-IN')}
+                  Harvestable Unrealized Loss: ₹{Math.round(taxHarvesting.taxLossHarvestingPotential).toLocaleString('en-IN')}
                 </Text>
               </View>
               <ArrowRight size={14} color="#f59e0b" />
@@ -420,7 +390,7 @@ export const HubScreen = () => {
                   <Text style={{ fontSize: 11, color: colors.textMuted }}>@Artha_X_bot active for alerts</Text>
                 </View>
               </View>
-              <Badge label="Online" variant="credit" size="sm" />
+              <Badge label="Web Config" variant="neutral" size="sm" />
             </View>
 
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>

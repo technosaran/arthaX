@@ -87,6 +87,10 @@ export const GET = createApiRoute({
       logger.error("Failed to fetch mutual fund holdings", "MutualFundsAPI", { error: holdingsRes.error.message });
       return apiError("Failed to fetch mutual fund holdings.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
+    if (transactionsRes.error) {
+      logger.error("Failed to fetch mutual fund transactions", "MutualFundsAPI", { error: transactionsRes.error.message });
+      return apiError("Failed to fetch mutual fund transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     return {
       holdings: holdingsRes.data || [],
@@ -136,13 +140,24 @@ export const POST = createApiRoute({
     const actualInvested = reqInvested !== undefined ? roundMoney(reqInvested) : roundMoney(mulMoney(units, avg_nav));
     const actualCurrentNav = reqCurrentNav !== undefined ? reqCurrentNav : avg_nav;
 
-    const { data: existingHolding } = await supabaseAdmin
+    const { data: existingHolding, error: existingHoldingErr } = await supabaseAdmin
       .from("mutual_fund_holdings")
       .select("*")
       .eq("user_id", userId!)
       .eq("scheme_code", scheme_code)
       .eq("folio_number", folio_number)
       .maybeSingle();
+
+    if (existingHoldingErr) {
+      logger.error("Failed to check existing mutual fund holding", "MutualFundsAPI", existingHoldingErr, { userId });
+      return apiError(
+        safeServerErrorMessage(existingHoldingErr, "Failed to look up mutual fund holding."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     let holdingId: string;
     let finalHolding: Record<string, unknown>;
@@ -155,7 +170,7 @@ export const POST = createApiRoute({
         ? Number(existingHolding.invested_amount)
         : roundMoney(mulMoney(existingUnits, existingAvgNav));
       const newPurchaseInvested = actualInvested;
-      const totalUnits = +(existingUnits + units).toFixed(4);
+      const totalUnits = Number(addMoney(existingUnits, units).toFixed(4));
 
       const totalInvested = addMoney(existingInvested, newPurchaseInvested);
       const newAvgNav =

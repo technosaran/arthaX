@@ -23,7 +23,13 @@ export async function POST(req: NextRequest) {
     const result = await syncAllZerodhaSections(userId);
 
     if (!result.success) {
-      return apiError(result.error || "Failed to sync Zerodha portfolio", "BAD_REQUEST", 400, undefined, req);
+      return apiError(
+        safeServerErrorMessage(result.error, "Failed to sync Zerodha portfolio"),
+        "BAD_REQUEST",
+        400,
+        undefined,
+        req
+      );
     }
 
     return apiSuccess(

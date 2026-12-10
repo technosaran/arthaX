@@ -1,50 +1,50 @@
 import { describe, it, expect } from "vitest";
+import { addMoney, subMoney, mulMoney, divMoney, roundMoney, percentMoney } from "@/utils/money";
+import { executePortfolioMetricsTS } from "@/lib/engine/embeddedEngine";
 
 describe("Indian Stock Market & Zerodha Kite Portfolio Logic", () => {
-  it("calculates weighted average price when buying additional shares", () => {
+  it("calculates weighted average price when buying additional shares via money engine", () => {
     const existingQty = 10;
     const existingAvgPrice = 1000;
     const addedQty = 5;
     const addedPrice = 1300;
 
-    const totalQty = existingQty + addedQty;
-    const newAvgPrice = +((existingQty * existingAvgPrice + addedQty * addedPrice) / totalQty).toFixed(2);
+    const totalQty = addMoney(existingQty, addedQty);
+    const totalCost = addMoney(mulMoney(existingQty, existingAvgPrice), mulMoney(addedQty, addedPrice));
+    const newAvgPrice = roundMoney(divMoney(totalCost, totalQty));
 
     expect(totalQty).toBe(15);
     // (10,000 + 6,500) / 15 = 16,500 / 15 = 1100
     expect(newAvgPrice).toBe(1100);
   });
 
-  it("calculates realized profit and loss when selling shares", () => {
+  it("calculates realized profit and loss when selling shares via money engine", () => {
     const currentQty = 20;
     const avgBuyPrice = 850;
     const sellQty = 10;
     const sellPrice = 1050;
     const brokerage = 20;
 
-    const realizedPnL = +((sellPrice - avgBuyPrice) * sellQty - brokerage).toFixed(2);
-    const remainingQty = currentQty - sellQty;
+    const realizedPnL = subMoney(mulMoney(subMoney(sellPrice, avgBuyPrice), sellQty), brokerage);
+    const remainingQty = subMoney(currentQty, sellQty);
 
     expect(remainingQty).toBe(10);
     // (1050 - 850) * 10 - 20 = 200 * 10 - 20 = 1980
     expect(realizedPnL).toBe(1980);
   });
 
-  it("calculates overall portfolio value, P&L, and returns percentage", () => {
-    const holdings = [
-      { qty: 10, avgPrice: 1200, ltp: 1350 }, // Invested 12,000; Current 13,500; PnL +1,500
-      { qty: 25, avgPrice: 400, ltp: 380 },   // Invested 10,000; Current 9,500; PnL -500
-    ];
+  it("calculates overall portfolio value, P&L, and returns percentage via real executePortfolioMetricsTS", () => {
+    const res = executePortfolioMetricsTS({
+      holdings: [
+        { symbol: "RELIANCE", quantity: 10, avg_buy_price: 1200, current_price: 1350 },
+        { symbol: "TCS", quantity: 25, avg_buy_price: 400, current_price: 380 },
+      ],
+    });
 
-    const totalInvested = holdings.reduce((sum, h) => sum + h.qty * h.avgPrice, 0);
-    const totalCurrentValue = holdings.reduce((sum, h) => sum + h.qty * h.ltp, 0);
-    const totalPnL = totalCurrentValue - totalInvested;
-    const totalPnLPercent = +((totalPnL / totalInvested) * 100).toFixed(2);
-
-    expect(totalInvested).toBe(22000);
-    expect(totalCurrentValue).toBe(23000);
-    expect(totalPnL).toBe(1000);
-    expect(totalPnLPercent).toBe(4.55);
+    expect(Number(res.total_invested)).toBe(22000);
+    expect(Number(res.current_valuation)).toBe(23000);
+    expect(Number(res.unrealized_pnl)).toBe(1000);
+    expect(percentMoney(Number(res.unrealized_pnl), Number(res.total_invested), { clamp: false })).toBe(4.55);
   });
 
   it("calculates day's P&L and change percentage", () => {

@@ -174,8 +174,8 @@ export default function Sidebar({
       <aside
         className={`fixed md:relative inset-y-0 left-0 z-50 flex flex-col h-screen transition-all duration-300 ease-in-out select-none border-r ${
           collapsed
-            ? "-translate-x-full md:translate-x-0 md:w-16"
-            : "translate-x-0 w-56 md:w-48 shadow-2xl md:shadow-none"
+            ? "-translate-x-full invisible md:visible md:translate-x-0 md:w-16"
+            : "translate-x-0 visible w-56 md:w-48 shadow-2xl md:shadow-none"
         }`}
         style={{
           backgroundColor: "var(--app-bg)",

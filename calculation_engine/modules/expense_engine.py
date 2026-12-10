@@ -35,8 +35,11 @@ def _is_mandatory_category(category_name: str) -> bool:
 
 def is_transfer_or_reversal(tx: Dict[str, Any]) -> bool:
     """Checks if a transaction is an internal transfer, family support, or account transfer."""
-    tx_type = str(tx.get("transaction_type") or "").lower()
-    if tx_type in ("transfer_out", "transfer_in", "transfer"):
+    if bool(tx.get("is_transfer")):
+        return True
+
+    tx_type = str(tx.get("transaction_type") or "").strip().lower()
+    if tx_type in ("transfer_out", "transfer_in", "transfer", "internal_transfer", "self_transfer"):
         return True
 
     if tx.get("transfer_id"):
@@ -98,7 +101,7 @@ class ExpenseEngine(BaseCalculator):
         for tx in unique_txs:
             if is_transfer_or_reversal(tx):
                 transfers_excluded_count += 1
-                transfers_excluded_amount += to_decimal(tx.get("amount", 0))
+                transfers_excluded_amount += abs(to_decimal(tx.get("amount", 0)))
                 continue
             spending_txs.append(tx)
 
@@ -146,12 +149,12 @@ class ExpenseEngine(BaseCalculator):
             tx_type = str(tx.get("transaction_type") or "expense").lower()
             is_mandatory = _is_mandatory_category(cat)
 
+            title_low = str(tx.get("title", "")).lower()
             is_refund = (
                 amt_raw < Decimal("0")
                 or bool(tx.get("is_refund"))
                 or tx_type in ("refund", "refund_payout", "reversal")
-                or "refund" in str(tx.get("title", "")).lower()
-                or "reversal" in str(tx.get("title", "")).lower()
+                or (bool(re.search(r"\b(?:refund|refunded|reversal)\b", title_low)) and "fee" not in title_low)
             )
 
             if parsed_d:
@@ -269,12 +272,14 @@ class ExpenseEngine(BaseCalculator):
                 elif (y_num, m_num) < (today.year, today.month):
                     days_elapsed = last_day_of_month
                 else:
-                    days_elapsed = 1
+                    days_elapsed = 0
 
-                target_month_daily_average = quantize_currency(
-                    safe_divide(target_month_expenses, Decimal(max(1, days_elapsed)))
-                )
-                target_month_projected = quantize_currency(target_month_daily_average * Decimal(last_day_of_month))
+                clamped_target_expenses = max(Decimal("0.00"), target_month_expenses)
+                if days_elapsed > 0:
+                    target_month_daily_average = quantize_currency(
+                        safe_divide(clamped_target_expenses, Decimal(days_elapsed))
+                    )
+                    target_month_projected = quantize_currency(target_month_daily_average * Decimal(last_day_of_month))
             except Exception:
                 pass
 

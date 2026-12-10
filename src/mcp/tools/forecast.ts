@@ -27,7 +27,7 @@ export async function handleGetCashFlowForecast(
     db.from("accounts").select("id, name, type, classification, balance").eq("user_id", userId),
     db
       .from("expenses")
-      .select("amount, category, title, notes, expense_date")
+      .select("amount, category, title, notes, expense_date, transaction_type, transfer_id, tags")
       .eq("user_id", userId)
       .gte("expense_date", startDate)
       .lte("expense_date", todayStr),
@@ -64,12 +64,22 @@ export async function handleGetCashFlowForecast(
     const cat = String(exp.category || "").toLowerCase();
     const title = String(exp.title || "").toLowerCase();
     const notes = String(exp.notes || "").toLowerCase();
-    if (
+    const txType = String((exp as any).transaction_type || "").toLowerCase();
+    const tags = Array.isArray((exp as any).tags)
+      ? ((exp as any).tags as string[]).map((t) => String(t).toLowerCase())
+      : [];
+    const isTransferOrFamily =
+      Boolean((exp as any).transfer_id) ||
+      txType === "transfer_out" ||
+      txType === "transfer_in" ||
+      txType === "transfer" ||
+      txType === "internal_transfer" ||
+      tags.some((t) => t === "family" || t === "family_support" || t === "transfer" || t === "internal_transfer") ||
       (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) ||
       cat === "transfer" ||
       title.startsWith("transfer to") ||
-      title.startsWith("transfer from")
-    ) {
+      title.startsWith("transfer from");
+    if (isTransferOrFamily) {
       continue;
     }
     const mKey = String(exp.expense_date || "").slice(0, 7);

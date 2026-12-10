@@ -20,16 +20,16 @@ const ThemeContext = createContext<ThemeContextType>({
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth();
-  const [theme, setThemeState] = useState<ThemeMode>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("arthax_theme");
-      if (saved === "light" || saved === "dark") {
-        return saved;
-      }
-    }
-    return "dark";
-  });
+  const [theme, setThemeState] = useState<ThemeMode>("dark");
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = localStorage.getItem("arthax_theme");
+    if (saved === "light" || saved === "dark") {
+      setThemeState(saved);
+    }
+  }, []);
 
   // Apply theme to DOM atomically without mid-transition contrast flicker
   const applyThemeToDOM = (t: ThemeMode) => {

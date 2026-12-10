@@ -81,9 +81,10 @@ export const TransactionsScreen = () => {
     return matchesDirection && matchesSearch;
   });
 
-  // Group transactions by date sections
-  const todayStr = new Date().toISOString().split('T')[0];
-  const yesterdayStr = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+  // Group transactions by date sections (Asia/Kolkata local date)
+  const nowIst = new Date(Date.now() + 19_800_000);
+  const todayStr = nowIst.toISOString().split('T')[0];
+  const yesterdayStr = new Date(nowIst.getTime() - 86_400_000).toISOString().split('T')[0];
 
   const sectionsMap: Record<string, CanonicalTransaction[]> = {};
   filteredTransactions.forEach((tx) => {
@@ -311,7 +312,7 @@ export const TransactionsScreen = () => {
                     style={{ fontSize: 32, fontWeight: '900', marginTop: 4 }}
                   />
                   <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text, marginTop: 4 }}>
-                    {selectedTx.clean_merchant}
+                    {selectedTx.clean_merchant || selectedTx.normalized_narration}
                   </Text>
                 </View>
 

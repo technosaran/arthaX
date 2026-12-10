@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 import {
   CalculatedCryptoTrade,
   calculateTradeStats,
@@ -30,14 +31,32 @@ export async function GET(req: NextRequest) {
       .order("executed_at", { ascending: false });
 
     if (dbErr) {
-      console.warn("[Crypto Trades] DB fetch error:", dbErr.message);
+      logger.error("Failed to fetch crypto trades", "CryptoTradesAPI", dbErr, { userId });
+      return apiError(
+        safeServerErrorMessage(dbErr, "Failed to fetch crypto trades."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     // 2. Fetch current holdings to determine active vs exited positions
-    const { data: holdings } = await supabaseAdmin
+    const { data: holdings, error: holdingsErr } = await supabaseAdmin
       .from("crypto_holdings")
       .select("asset")
       .eq("user_id", userId);
+
+    if (holdingsErr) {
+      logger.error("Failed to fetch crypto holdings for trades view", "CryptoTradesAPI", holdingsErr, { userId });
+      return apiError(
+        safeServerErrorMessage(holdingsErr, "Failed to fetch crypto holdings."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     const activeSet = new Set((holdings || []).map((h) => h.asset));
 

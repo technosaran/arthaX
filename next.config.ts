@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs/config";
 
 const nextConfig: NextConfig = {
-  reactStrictMode: false,
+  reactStrictMode: true,
   devIndicators: false,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
@@ -34,6 +34,16 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react"],
   },
+  headers: async () => [
+    {
+      source: "/:path*\\.(html|svg|webmanifest)",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+      ],
+    },
+  ],
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "*.googleusercontent.com" },

@@ -40,8 +40,7 @@ export const FloatingActionHub: React.FC = () => {
   const [selectedAccount, setSelectedAccount] = useState(accounts[0]?.id || '');
   const [targetAccount, setTargetAccount] = useState(accounts[1]?.id || accounts[0]?.id || '');
 
-  // Statement Password state
-  const [statementPassword, setStatementPassword] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (accounts.length > 0 && !accounts.some((a) => a.id === selectedAccount)) {
@@ -66,80 +65,106 @@ export const FloatingActionHub: React.FC = () => {
   };
 
   const handleClose = () => {
+    if (isSubmitting) return;
     setIsOpen(false);
     setActiveAction('NONE');
     setAmount('');
     setDescription('');
-    setStatementPassword('');
+    setCategory('General');
   };
 
+  const getIstDateStr = () => new Date(Date.now() + 19_800_000).toISOString().split('T')[0];
+
   const handleSaveTransaction = async (direction: 'DEBIT' | 'CREDIT') => {
+    if (isSubmitting) return;
     const num = parseFloat(amount);
-    if (isNaN(num) || num <= 0 || !description.trim()) {
+    if (!Number.isFinite(num) || num <= 0 || !description.trim()) {
       Alert.alert('Required Fields', 'Please enter a valid positive amount and description.');
+      return;
+    }
+    if (!selectedAccount) {
+      Alert.alert('Account Required', 'Please create or select an account first.');
       return;
     }
 
     const account = accounts.find((a) => a.id === selectedAccount);
+    setIsSubmitting(true);
+    try {
+      const newTx: Omit<CanonicalTransaction, 'id' | 'user_id'> = {
+        account_id: selectedAccount,
+        account_name: account?.name || 'Account',
+        amount: num,
+        currency: 'INR',
+        direction,
+        transaction_date: getIstDateStr(),
+        original_narration: description.trim(),
+        normalized_narration: description.trim(),
+        clean_merchant: description.trim(),
+        category: category.trim() || 'General',
+      };
 
-    const newTx: Omit<CanonicalTransaction, 'id' | 'user_id'> = {
-      account_id: selectedAccount,
-      account_name: account?.name || 'Account',
-      amount: num,
-      currency: 'INR',
-      direction,
-      transaction_date: new Date().toISOString().split('T')[0],
-      original_narration: description.trim(),
-      normalized_narration: description.trim(),
-      clean_merchant: description.trim(),
-      category: category.trim(),
-    };
-
-    const res = await addNewTransaction(newTx);
-    if (res.success) {
-      triggerHaptic();
-      handleClose();
-      Alert.alert('Recorded', `${direction === 'CREDIT' ? 'Income' : 'Expense'} of ₹${num} added to ${account?.name}`);
-    } else {
-      Alert.alert('Error', res.error || 'Failed to save');
+      const res = await addNewTransaction(newTx);
+      if (res.success) {
+        triggerHaptic();
+        setIsSubmitting(false);
+        handleClose();
+        Alert.alert('Recorded', `${direction === 'CREDIT' ? 'Income' : 'Expense'} of ₹${num} added to ${account?.name || 'Account'}`);
+      } else {
+        Alert.alert('Error', res.error || 'Failed to save');
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleTransfer = async () => {
+    if (isSubmitting) return;
     const num = parseFloat(amount);
-    if (isNaN(num) || num <= 0 || !selectedAccount || !targetAccount || selectedAccount === targetAccount) {
+    if (!Number.isFinite(num) || num <= 0 || !selectedAccount || !targetAccount || selectedAccount === targetAccount) {
       Alert.alert('Invalid Transfer', 'Please select two different accounts and a valid amount.');
       return;
     }
 
     const sourceAcc = accounts.find((a) => a.id === selectedAccount);
     const destAcc = accounts.find((a) => a.id === targetAccount);
+    setIsSubmitting(true);
+    try {
+      const res = await executeTransfer({
+        fromAccountId: selectedAccount,
+        toAccountId: targetAccount,
+        amount: num,
+        notes: `Mobile transfer: ${sourceAcc?.name || 'Source'} -> ${destAcc?.name || 'Destination'}`,
+      });
 
-    const res = await executeTransfer({
-      fromAccountId: selectedAccount,
-      toAccountId: targetAccount,
-      amount: num,
-      notes: `Mobile transfer: ${sourceAcc?.name || 'Source'} -> ${destAcc?.name || 'Destination'}`,
-    });
+      if (!res.success) {
+        Alert.alert('Transfer Failed', res.error || 'Could not execute internal transfer.');
+        return;
+      }
 
-    if (!res.success) {
-      Alert.alert('Transfer Failed', res.error || 'Could not execute internal transfer.');
-      return;
+      triggerHaptic();
+      setIsSubmitting(false);
+      handleClose();
+      Alert.alert('Transfer Completed', `Moved ₹${num} from ${sourceAcc?.name} to ${destAcc?.name}`);
+    } finally {
+      setIsSubmitting(false);
     }
-
-    triggerHaptic();
-    handleClose();
-    Alert.alert('Transfer Completed', `Moved ₹${num} from ${sourceAcc?.name} to ${destAcc?.name}`);
   };
 
   const handleSyncStatements = async () => {
+    if (isSubmitting) return;
     triggerHaptic();
-    await refreshData();
-    handleClose();
-    Alert.alert(
-      'Ledger Refreshed',
-      'Synced latest Supabase accounts, transactions, and statement reconciliation records. Upload PDFs from the web app for automated password decryption.'
-    );
+    setIsSubmitting(true);
+    try {
+      await refreshData();
+      setIsSubmitting(false);
+      handleClose();
+      Alert.alert(
+        'Ledger Refreshed',
+        'Synced latest Supabase accounts, transactions, and statement reconciliation records.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -425,33 +450,18 @@ export const FloatingActionHub: React.FC = () => {
               </ScrollView>
             )}
 
-            {/* Sub-form: Statement Ingestion */}
+            {/* Sub-form: Statement Sync Guidance */}
             {activeAction === 'STATEMENT' && (
               <View>
-                <View style={{ backgroundColor: 'rgba(59, 130, 246, 0.1)', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(59, 130, 246, 0.25)', marginBottom: 16 }}>
-                  <Text style={{ fontSize: 13, color: '#93c5fd', lineHeight: 18 }}>
-                    ArthaX uses mathematical balance checksum validation: Opening + Credits - Debits = Closing.
+                <View style={{ backgroundColor: 'rgba(59, 130, 246, 0.1)', padding: 14, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(59, 130, 246, 0.25)', marginBottom: 20 }}>
+                  <Text style={{ fontSize: 13, color: '#93c5fd', lineHeight: 19 }}>
+                    ArthaX enforces mathematical balance checksum validation (Opening + Credits - Debits = Closing). Upload encrypted bank or CAS PDFs in the ArthaX Web Vault; synced statement rows appear here immediately.
                   </Text>
-                </View>
-
-                <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 6 }}>
-                  PDF Password (Optional - if encrypted)
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 12, marginBottom: 20 }}>
-                  <Lock size={18} color={colors.textMuted} />
-                  <TextInput
-                    placeholder="e.g. DOB + PAN or Account No"
-                    placeholderTextColor={colors.textMuted}
-                    secureTextEntry
-                    value={statementPassword}
-                    onChangeText={setStatementPassword}
-                    style={{ flex: 1, height: 46, color: colors.text, marginLeft: 10 }}
-                  />
                 </View>
 
                 <View style={{ flexDirection: 'row', gap: 12 }}>
                   <Button title="Back" variant="secondary" onPress={() => setActiveAction('NONE')} style={{ flex: 1 }} />
-                  <Button title="Sync Latest Ledger" variant="primary" onPress={handleSyncStatements} style={{ flex: 1 }} />
+                  <Button title="Sync Latest Ledger" variant="primary" loading={isSubmitting} onPress={handleSyncStatements} style={{ flex: 1 }} />
                 </View>
               </View>
             )}

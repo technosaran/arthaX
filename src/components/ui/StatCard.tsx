@@ -48,9 +48,21 @@ export const StatCard: React.FC<StatCardProps> = ({
   return (
     <div
       onClick={onClick}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
       className={`p-5 sm:p-6 rounded-2xl border transition-all duration-200 shadow-xs ${
         onClick
-          ? "cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)]"
+          ? "cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
           : "hover:border-[var(--app-border-hover)]"
       } ${className}`}
       style={{
@@ -81,19 +93,25 @@ export const StatCard: React.FC<StatCardProps> = ({
             {trend.direction === "up" && (
               <span className="text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-0.5">
                 <ArrowUpRight size={13} />
-                <span>{trend.value}</span>
+                <span className={typeof trend.value === "string" && /[₹$]/.test(trend.value) ? "privacy-mask" : undefined}>
+                  {trend.value}
+                </span>
               </span>
             )}
             {trend.direction === "down" && (
               <span className="text-rose-600 dark:text-rose-400 inline-flex items-center gap-0.5">
                 <ArrowDownRight size={13} />
-                <span>{trend.value}</span>
+                <span className={typeof trend.value === "string" && /[₹$]/.test(trend.value) ? "privacy-mask" : undefined}>
+                  {trend.value}
+                </span>
               </span>
             )}
             {trend.direction === "neutral" && (
               <span className="text-[var(--app-muted)] inline-flex items-center gap-0.5">
                 <Minus size={13} />
-                <span>{trend.value}</span>
+                <span className={typeof trend.value === "string" && /[₹$]/.test(trend.value) ? "privacy-mask" : undefined}>
+                  {trend.value}
+                </span>
               </span>
             )}
             {trend.label && (
@@ -103,7 +121,11 @@ export const StatCard: React.FC<StatCardProps> = ({
         )}
 
         {subtitle && (
-          <div className="mt-2 text-xs text-[var(--app-muted)] font-medium">
+          <div
+            className={`mt-2 text-xs text-[var(--app-muted)] font-medium ${
+              typeof subtitle === "string" && /[₹$]/.test(subtitle) ? "privacy-mask" : ""
+            }`}
+          >
             {subtitle}
           </div>
         )}

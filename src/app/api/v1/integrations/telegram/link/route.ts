@@ -33,11 +33,23 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const { data: settings } = await supabaseAdmin
+    const { data: settings, error: settingsErr } = await supabaseAdmin
       .from("user_settings")
       .select("id, name, telegram_chat_id, telegram_username, telegram_link_token, telegram_linked_at")
       .eq("id", userId)
       .maybeSingle();
+
+    if (settingsErr) {
+      logger.error("Failed reading Telegram link status", "TelegramLinkAPI", settingsErr, { userId, requestId });
+      return NextResponse.json(
+        {
+          success: false,
+          error: safeServerErrorMessage(settingsErr, "Failed to retrieve telegram link status"),
+          requestId,
+        },
+        { status: 500, headers: { "X-Request-Id": requestId } }
+      );
+    }
 
     let linkToken = settings?.telegram_link_token;
     const userName = settings?.name || user.user_metadata?.full_name || user.email?.split("@")[0] || "User";
@@ -130,7 +142,20 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const contentLengthHeader = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > 16 * 1024) {
+      return NextResponse.json(
+        { success: false, error: "Request payload too large", requestId },
+        { status: 413, headers: { "X-Request-Id": requestId } }
+      );
+    }
     const rawBody = await req.text().catch(() => "");
+    if (Buffer.byteLength(rawBody, "utf8") > 16 * 1024) {
+      return NextResponse.json(
+        { success: false, error: "Request payload too large", requestId },
+        { status: 413, headers: { "X-Request-Id": requestId } }
+      );
+    }
     let body: { action?: unknown } = {};
     if (rawBody.trim()) {
       try {

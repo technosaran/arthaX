@@ -74,6 +74,10 @@ export const GET = createApiRoute({
       logger.error("Failed to fetch bullion holdings", "BullionHoldingsAPI", { error: holdingsRes.error.message });
       return apiError("Failed to fetch bullion holdings.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
+    if (transactionsRes.error) {
+      logger.error("Failed to fetch bullion transactions", "BullionHoldingsAPI", { error: transactionsRes.error.message });
+      return apiError("Failed to fetch bullion transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     return {
       holdings: holdingsRes.data || [],
@@ -157,11 +161,18 @@ export const POST = createApiRoute({
     });
 
     if (txErr) {
-      logger.warn("Failed to record initial bullion BUY transaction", "BullionAPI", {
+      logger.error("Failed to record initial bullion BUY transaction; rolling back holding", "BullionAPI", txErr, {
         userId,
         holdingId: holdingData.id,
-        error: txErr.message,
       });
+      await supabaseAdmin.from("bullion_holdings").delete().eq("id", holdingData.id).eq("user_id", userId!);
+      return apiError(
+        safeServerErrorMessage(txErr, "Failed to record bullion purchase transaction; holding rolled back."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     await invalidateUserCaches(userId, ["BULLION", "PORTFOLIO", "ANALYTICS"]);

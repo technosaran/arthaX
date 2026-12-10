@@ -65,98 +65,130 @@ export const DELETE = createApiRoute({
     let purgedExpensesCount = 0;
     let purgedIncomeCount = 0;
     let purgedCanonicalCount = 0;
+    let deletedAtomically = false;
 
-    if (purgeTransactions) {
-      const [expRes, incRes] = await Promise.all([
-        supabaseAdmin
-          .from("expenses")
-          .select("id")
-          .eq("user_id", userId!)
-          .eq("source_statement_id", id),
-        supabaseAdmin
-          .from("income")
-          .select("id")
-          .eq("user_id", userId!)
-          .eq("source_statement_id", id),
-      ]);
-
-      if (expRes.error || incRes.error) {
-        logger.error("Failed to fetch linked transactions for statement purge", "StatementsAPI", {
-          expError: expRes.error?.message,
-          incError: incRes.error?.message,
-        });
-        return apiError("Failed to look up statement transactions.", "DATABASE_ERROR", 500, undefined, req);
-      }
-
-      const CHUNK_SIZE = 10;
-      const expRows = expRes.data || [];
-      for (let i = 0; i < expRows.length; i += CHUNK_SIZE) {
-        const chunk = expRows.slice(i, i + CHUNK_SIZE);
-        const outcomes = await Promise.all(
-          chunk.map((exp) =>
-            supabaseAdmin.rpc("fn_delete_expense_atomic", {
-              p_expense_id: exp.id,
-              p_user_id: userId!,
-            })
-          )
-        );
-        for (const out of outcomes) {
-          if (out.error) {
-            logger.error("Failed atomic expense delete during statement purge", "StatementsAPI", {
-              error: out.error.message,
-            });
-            return apiError("Failed to purge linked expense transactions.", "DATABASE_ERROR", 500, undefined, req);
-          }
-          purgedExpensesCount += 1;
+    try {
+      const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_delete_bank_statement_atomic", {
+        p_statement_id: id,
+        p_user_id: userId!,
+        p_purge_transactions: purgeTransactions,
+      });
+      if (!rpcErr && rpcRes) {
+        deletedAtomically = true;
+        purgedExpensesCount = Number((rpcRes as Record<string, unknown>).purged_expenses ?? 0);
+        purgedIncomeCount = Number((rpcRes as Record<string, unknown>).purged_income ?? 0);
+        purgedCanonicalCount = Number((rpcRes as Record<string, unknown>).purged_canonical ?? 0);
+      } else if (rpcErr) {
+        const msg = String(rpcErr.message || "").toLowerCase();
+        const isMissingRpc =
+          rpcErr.code === "PGRST202" ||
+          rpcErr.code === "42883" ||
+          msg.includes("does not exist") ||
+          msg.includes("could not find the function");
+        if (!isMissingRpc) {
+          logger.error("Atomic statement delete RPC failed", "StatementsAPI", { error: rpcErr.message });
+          return apiError("Failed to delete bank statement.", "DATABASE_ERROR", 500, undefined, req);
         }
       }
-
-      const incRows = incRes.data || [];
-      for (let i = 0; i < incRows.length; i += CHUNK_SIZE) {
-        const chunk = incRows.slice(i, i + CHUNK_SIZE);
-        const outcomes = await Promise.all(
-          chunk.map((inc) =>
-            supabaseAdmin.rpc("fn_delete_income_atomic", {
-              p_income_id: inc.id,
-              p_user_id: userId!,
-            })
-          )
-        );
-        for (const out of outcomes) {
-          if (out.error) {
-            logger.error("Failed atomic income delete during statement purge", "StatementsAPI", {
-              error: out.error.message,
-            });
-            return apiError("Failed to purge linked income transactions.", "DATABASE_ERROR", 500, undefined, req);
-          }
-          purgedIncomeCount += 1;
-        }
-      }
-
-      const { data: deletedCanon, error: delCanonErr } = await supabaseAdmin
-        .from("canonical_transactions")
-        .delete()
-        .eq("statement_id", id)
-        .eq("user_id", userId!)
-        .select("id");
-      if (delCanonErr) {
-        logger.error("Failed deleting canonical rows during statement purge", "StatementsAPI", {
-          error: delCanonErr.message,
-        });
-        return apiError("Failed to purge canonical transactions.", "DATABASE_ERROR", 500, undefined, req);
-      }
-      purgedCanonicalCount = deletedCanon?.length || 0;
+    } catch (rpcInvokeErr) {
+      logger.warn("Atomic statement delete RPC fallback", "StatementsAPI", {
+        error: rpcInvokeErr instanceof Error ? rpcInvokeErr.message : String(rpcInvokeErr),
+      });
     }
 
-    const { error: delStmtErr } = await supabaseAdmin
-      .from("bank_statements")
-      .delete()
-      .eq("id", id)
-      .eq("user_id", userId!);
+    if (!deletedAtomically) {
+      if (purgeTransactions) {
+        const [expRes, incRes] = await Promise.all([
+          supabaseAdmin
+            .from("expenses")
+            .select("id")
+            .eq("user_id", userId!)
+            .eq("source_statement_id", id),
+          supabaseAdmin
+            .from("income")
+            .select("id")
+            .eq("user_id", userId!)
+            .eq("source_statement_id", id),
+        ]);
 
-    if (delStmtErr) {
-      logger.error("Failed to delete bank statement", "StatementsAPI", { error: delStmtErr.message });
-      return apiError("Failed to delete bank statement.", "DATABASE_ERROR", 500, undefined, req);
+        if (expRes.error || incRes.error) {
+          logger.error("Failed to fetch linked transactions for statement purge", "StatementsAPI", {
+            expError: expRes.error?.message,
+            incError: incRes.error?.message,
+          });
+          return apiError("Failed to look up statement transactions.", "DATABASE_ERROR", 500, undefined, req);
+        }
+
+        const CHUNK_SIZE = 10;
+        const expRows = expRes.data || [];
+        for (let i = 0; i < expRows.length; i += CHUNK_SIZE) {
+          const chunk = expRows.slice(i, i + CHUNK_SIZE);
+          const outcomes = await Promise.all(
+            chunk.map((exp) =>
+              supabaseAdmin.rpc("fn_delete_expense_atomic", {
+                p_expense_id: exp.id,
+                p_user_id: userId!,
+              })
+            )
+          );
+          for (const out of outcomes) {
+            if (out.error) {
+              logger.error("Failed atomic expense delete during statement purge", "StatementsAPI", {
+                error: out.error.message,
+              });
+              return apiError("Failed to purge linked expense transactions.", "DATABASE_ERROR", 500, undefined, req);
+            }
+            purgedExpensesCount += 1;
+          }
+        }
+
+        const incRows = incRes.data || [];
+        for (let i = 0; i < incRows.length; i += CHUNK_SIZE) {
+          const chunk = incRows.slice(i, i + CHUNK_SIZE);
+          const outcomes = await Promise.all(
+            chunk.map((inc) =>
+              supabaseAdmin.rpc("fn_delete_income_atomic", {
+                p_income_id: inc.id,
+                p_user_id: userId!,
+              })
+            )
+          );
+          for (const out of outcomes) {
+            if (out.error) {
+              logger.error("Failed atomic income delete during statement purge", "StatementsAPI", {
+                error: out.error.message,
+              });
+              return apiError("Failed to purge linked income transactions.", "DATABASE_ERROR", 500, undefined, req);
+            }
+            purgedIncomeCount += 1;
+          }
+        }
+
+        const { data: deletedCanon, error: delCanonErr } = await supabaseAdmin
+          .from("canonical_transactions")
+          .delete()
+          .eq("statement_id", id)
+          .eq("user_id", userId!)
+          .select("id");
+        if (delCanonErr) {
+          logger.error("Failed deleting canonical rows during statement purge", "StatementsAPI", {
+            error: delCanonErr.message,
+          });
+          return apiError("Failed to purge canonical transactions.", "DATABASE_ERROR", 500, undefined, req);
+        }
+        purgedCanonicalCount = deletedCanon?.length || 0;
+      }
+
+      const { error: delStmtErr } = await supabaseAdmin
+        .from("bank_statements")
+        .delete()
+        .eq("id", id)
+        .eq("user_id", userId!);
+
+      if (delStmtErr) {
+        logger.error("Failed to delete bank statement", "StatementsAPI", { error: delStmtErr.message });
+        return apiError("Failed to delete bank statement.", "DATABASE_ERROR", 500, undefined, req);
+      }
     }
 
     await invalidateUserCaches(userId, [

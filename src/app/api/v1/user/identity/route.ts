@@ -14,7 +14,11 @@ const IdentitySchema = z.object({
   dob: z.string().max(30).optional().nullable(),
   phone: z.string().max(25).optional().nullable(),
   accountNumber: z.string().max(50).optional().nullable(),
-  bankPasswords: z.record(z.string(), z.string()).optional().nullable(),
+  bankPasswords: z
+    .record(z.string().min(1).max(100), z.string().max(100))
+    .refine((obj) => Object.keys(obj).length <= 30, "Maximum 30 bank passwords allowed per request")
+    .optional()
+    .nullable(),
 });
 
 /**
@@ -115,11 +119,15 @@ export const POST = createApiRoute({
 
     // Optional name update on user_settings
     if (name && name.trim()) {
-      await supabaseAdmin.from("user_settings").upsert({
+      const { error: settingsErr } = await supabaseAdmin.from("user_settings").upsert({
         id: userId!,
         name: name.trim(),
         updated_at: new Date().toISOString(),
       });
+      if (settingsErr) {
+        logger.error("Failed updating user_settings name", "IdentityAPI", settingsErr, { userId });
+        return apiError(safeServerErrorMessage(settingsErr, "Failed to update profile name."), "DATABASE_ERROR", 500, undefined, req);
+      }
     }
 
     // Retrieve existing identity to allow partial updates

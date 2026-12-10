@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
@@ -52,38 +52,44 @@ export default function LoginClient() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-      const err =
-        params.get("error_description") ||
-        params.get("error") ||
-        hashParams.get("error_description") ||
-        hashParams.get("error");
-      if (err) {
-        if (err === "auth_callback_failed") {
-          return "Google authentication failed or was cancelled. Please try again.";
-        } else if (err === "missing_config") {
-          return "Authentication configuration error: Supabase URL or keys are missing.";
-        } else {
-          return `Authentication error: ${err}`;
-        }
-      }
-    }
-    return null;
-  });
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [safeNextPath, setSafeNextPath] = useState<string>("/");
+  const redirectTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
-  const safeNextPath = (() => {
-    if (typeof window !== "undefined") {
-      const rawNext = new URLSearchParams(window.location.search).get("next");
-      if (rawNext && /^\/(?![/\\])[^\r\n]*$/.test(rawNext)) {
-        return rawNext;
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const err =
+      params.get("error_description") ||
+      params.get("error") ||
+      hashParams.get("error_description") ||
+      hashParams.get("error");
+    if (err) {
+      if (err === "auth_callback_failed") {
+        setErrorMessage("Google authentication failed or was cancelled. Please try again.");
+      } else if (err === "missing_config") {
+        setErrorMessage("Authentication configuration error: Supabase URL or keys are missing.");
+      } else {
+        setErrorMessage(`Authentication error: ${err}`);
       }
     }
-    return "/";
-  })();
+    const rawNext = params.get("next");
+    if (
+      rawNext &&
+      /^\/(?![/\\])[^\r\n]*$/.test(rawNext) &&
+      rawNext !== "/login" &&
+      !rawNext.startsWith("/login?") &&
+      !rawNext.startsWith("/login#")
+    ) {
+      setSafeNextPath(rawNext);
+    }
+    return () => {
+      redirectTimersRef.current.forEach((t) => clearTimeout(t));
+      redirectTimersRef.current = [];
+    };
+  }, []);
 
   // Auto-redirect if user already has an active session
   useEffect(() => {
@@ -199,9 +205,11 @@ export default function LoginClient() {
           const welcomeMsg = "Account created successfully! Setting up your workspace...";
           setSuccessMessage(welcomeMsg);
           showToast("Account Created", welcomeMsg, "success");
-          setTimeout(() => {
-            router.push(safeNextPath);
-          }, 400);
+          redirectTimersRef.current.push(
+            setTimeout(() => {
+              router.push(safeNextPath);
+            }, 400)
+          );
         } else {
           const { error: signInError } = await supabase.auth.signInWithPassword({
             email: cleanEmail,
@@ -218,9 +226,11 @@ export default function LoginClient() {
             const welcomeMsg = "Welcome to arthaX! Loading your dashboard...";
             setSuccessMessage(welcomeMsg);
             showToast("Welcome to arthaX", welcomeMsg, "success");
-            setTimeout(() => {
-              router.push(safeNextPath);
-            }, 400);
+            redirectTimersRef.current.push(
+              setTimeout(() => {
+                router.push(safeNextPath);
+              }, 400)
+            );
           }
         }
       } catch (err: unknown) {
@@ -249,9 +259,11 @@ export default function LoginClient() {
         const successText = "Identity verified. Navigating to personal dashboard...";
         setSuccessMessage(successText);
         showToast("Welcome Back!", successText, "success");
-        setTimeout(() => {
-          router.push(safeNextPath);
-        }, 300);
+        redirectTimersRef.current.push(
+          setTimeout(() => {
+            router.push(safeNextPath);
+          }, 300)
+        );
       }
     } catch (err: unknown) {
       const errText = err instanceof Error ? err.message : "An unexpected error occurred during login.";

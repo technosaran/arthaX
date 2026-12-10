@@ -9,6 +9,8 @@ so ambiguous or coincidental transactions are left unmatched.
 from decimal import Decimal
 import re
 from typing import List, Dict, Any, Optional, Set, Tuple
+from ..bank_ingestion.base_adapter import extract_transaction_reference
+from ..core.precision import to_decimal
 from ..core.validators import parse_iso_date
 from .models import TransferMatchResult
 
@@ -25,8 +27,11 @@ def extract_transfer_reference(narr: str, explicit_ref: Optional[str] = None) ->
         value = candidate.strip()
         if re.fullmatch(r"[0-9A-Za-z]{8,22}", value):
             return value.upper()
+        extracted = extract_transaction_reference(value)
+        if extracted:
+            return extracted.upper()
         match = re.search(
-            r"(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)[\/:#\s-]*([0-9A-Za-z]{8,22})",
+            r"(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)(?:\/[A-Z0-9]+)?[\/:#\s-]*([0-9A-Za-z]{8,22})",
             value,
             re.IGNORECASE,
         )
@@ -78,7 +83,9 @@ def match_internal_transfers(
 
     for deb in debits:
         d_acc = str(deb["account_id"])
-        d_amt = Decimal(str(deb["amount"]))
+        d_amt = to_decimal(deb.get("amount"), strict=False)
+        if d_amt <= Decimal("0.00"):
+            continue
         d_date = parse_iso_date(deb.get("transaction_date") or deb.get("date"))
         if not d_date:
             continue
@@ -93,7 +100,9 @@ def match_internal_transfers(
             ):
                 continue
 
-            c_amt = Decimal(str(cr["amount"]))
+            c_amt = to_decimal(cr.get("amount"), strict=False)
+            if c_amt <= Decimal("0.00"):
+                continue
             # Amount must match within tolerance
             if abs(d_amt - c_amt) > TOLERANCE:
                 continue

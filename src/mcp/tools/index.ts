@@ -18,6 +18,22 @@ import {
   handleRecordTransfer,
 } from "./recordAction";
 import { handleGetCashFlowForecast } from "./forecast";
+import { safeServerErrorMessage } from "../../utils/apiResponse";
+
+const ISO_DATE_SCHEMA = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected YYYY-MM-DD date");
+const ACCOUNT_ID_SCHEMA = z
+  .string()
+  .trim()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_-]+$/, "Invalid account ID format");
+
+function mcpErrorResponse(err: unknown, fallback: string) {
+  return {
+    content: [{ type: "text" as const, text: `Error: ${safeServerErrorMessage(err, fallback)}` }],
+    isError: true,
+  };
+}
 
 export function registerMcpTools(
   server: McpServer,
@@ -47,10 +63,7 @@ export function registerMcpTools(
           ],
         };
       } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+        return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
   );
@@ -78,10 +91,7 @@ export function registerMcpTools(
           ],
         };
       } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+        return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
   );
@@ -109,10 +119,7 @@ export function registerMcpTools(
           ],
         };
       } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+        return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
   );
@@ -139,10 +146,7 @@ export function registerMcpTools(
           ],
         };
       } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+        return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
   );
@@ -159,8 +163,8 @@ export function registerMcpTools(
         .describe("Transaction type filter"),
       accountId: z.string().uuid().optional().describe("Filter by specific account ID"),
       category: z.string().optional().describe("Filter by transaction category"),
-      startDate: z.string().optional().describe("Start date YYYY-MM-DD"),
-      endDate: z.string().optional().describe("End date YYYY-MM-DD"),
+      startDate: ISO_DATE_SCHEMA.optional().describe("Start date YYYY-MM-DD"),
+      endDate: ISO_DATE_SCHEMA.optional().describe("End date YYYY-MM-DD"),
       limit: z.number().min(1).max(100).optional().default(20).describe("Max records to return"),
     },
     async (filters) => {
@@ -174,11 +178,8 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+      } catch (err: unknown) {
+        return mcpErrorResponse(err, "Failed to query transactions.");
       }
     }
   );
@@ -188,13 +189,13 @@ export function registerMcpTools(
     "record_expense",
     "Atomically record an expense and decrement the associated account balance via PostgreSQL stored procedure.",
     {
-      accountId: z.string().describe("ID of the account paying for the expense"),
+      accountId: ACCOUNT_ID_SCHEMA.describe("ID of the account paying for the expense"),
       amount: z.number().positive().describe("Expense amount strictly > 0"),
-      category: z.string().describe("Expense category (e.g., Food & Dining, Shopping, Utilities)"),
-      title: z.string().describe("Brief title/merchant of the expense"),
-      date: z.string().optional().describe("Date of expense (YYYY-MM-DD, defaults to today)"),
-      notes: z.string().optional().describe("Optional context or notes"),
-      tags: z.array(z.string()).optional().describe("Optional categorization tags"),
+      category: z.string().min(1).max(100).describe("Expense category (e.g., Food & Dining, Shopping, Utilities)"),
+      title: z.string().min(1).max(200).describe("Brief title/merchant of the expense"),
+      date: ISO_DATE_SCHEMA.optional().describe("Date of expense (YYYY-MM-DD, defaults to today)"),
+      notes: z.string().max(500).optional().describe("Optional context or notes"),
+      tags: z.array(z.string().max(64)).max(20).optional().describe("Optional categorization tags"),
     },
     async (params) => {
       try {
@@ -207,11 +208,8 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+      } catch (err: unknown) {
+        return mcpErrorResponse(err, "Failed to record expense.");
       }
     }
   );
@@ -221,14 +219,14 @@ export function registerMcpTools(
     "record_income",
     "Atomically record income and increment the receiving account balance via PostgreSQL stored procedure.",
     {
-      accountId: z.string().describe("ID of the account receiving the funds"),
+      accountId: ACCOUNT_ID_SCHEMA.describe("ID of the account receiving the funds"),
       amount: z.number().positive().describe("Income amount strictly > 0"),
-      category: z.string().describe("Income category (e.g., Salary, Dividend, Freelance, Rental)"),
-      title: z.string().describe("Brief title/source of the income"),
-      date: z.string().optional().describe("Date received (YYYY-MM-DD, defaults to today)"),
-      frequency: z.string().optional().default("ONE_TIME").describe("Frequency (e.g. ONE_TIME, MONTHLY)"),
-      notes: z.string().optional().describe("Optional notes"),
-      tags: z.array(z.string()).optional().describe("Optional tags"),
+      category: z.string().min(1).max(100).describe("Income category (e.g., Salary, Dividend, Freelance, Rental)"),
+      title: z.string().min(1).max(200).describe("Brief title/source of the income"),
+      date: ISO_DATE_SCHEMA.optional().describe("Date received (YYYY-MM-DD, defaults to today)"),
+      frequency: z.string().max(40).optional().default("ONE_TIME").describe("Frequency (e.g. ONE_TIME, MONTHLY)"),
+      notes: z.string().max(500).optional().describe("Optional notes"),
+      tags: z.array(z.string().max(64)).max(20).optional().describe("Optional tags"),
     },
     async (params) => {
       try {
@@ -241,11 +239,8 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+      } catch (err: unknown) {
+        return mcpErrorResponse(err, "Failed to record income.");
       }
     }
   );
@@ -255,11 +250,11 @@ export function registerMcpTools(
     "record_transfer",
     "Atomically record an internal fund transfer between two accounts, updating both account balances simultaneously.",
     {
-      fromAccountId: z.string().describe("Source account ID"),
-      toAccountId: z.string().describe("Destination account ID"),
+      fromAccountId: ACCOUNT_ID_SCHEMA.describe("Source account ID"),
+      toAccountId: ACCOUNT_ID_SCHEMA.describe("Destination account ID"),
       amount: z.number().positive().describe("Transfer amount strictly > 0"),
-      date: z.string().optional().describe("Date of transfer (YYYY-MM-DD, defaults to today)"),
-      notes: z.string().optional().describe("Optional transfer notes"),
+      date: ISO_DATE_SCHEMA.optional().describe("Date of transfer (YYYY-MM-DD, defaults to today)"),
+      notes: z.string().max(500).optional().describe("Optional transfer notes"),
     },
     async (params) => {
       try {
@@ -272,11 +267,8 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+      } catch (err: unknown) {
+        return mcpErrorResponse(err, "Failed to record transfer.");
       }
     }
   );
@@ -307,10 +299,7 @@ export function registerMcpTools(
           ],
         };
       } catch (err: any) {
-        return {
-          content: [{ type: "text" as const, text: `Error: ${err.message}` }],
-          isError: true,
-        };
+        return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
   );

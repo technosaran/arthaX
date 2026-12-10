@@ -10,6 +10,7 @@ const MCP_REVOCATION_TTL_SECONDS = 366 * 24 * 60 * 60;
 export interface PersonalMcpTokenPayload {
   sub: string;
   iat: number;
+  iatMs?: number;
   exp: number;
   jti?: string;
   scope: "mcp";
@@ -77,10 +78,12 @@ export function createPersonalMcpToken(
     throw new Error("[MCP Security] userId is required to mint an MCP token.");
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
   const payload: PersonalMcpTokenPayload = {
     sub: cleanUserId,
     iat: nowSec,
+    iatMs: nowMs,
     exp: nowSec + Math.max(60, ttlSeconds),
     jti: crypto.randomBytes(12).toString("hex"),
     scope: "mcp",
@@ -146,7 +149,7 @@ export function verifyPersonalMcpToken(token: string): PersonalMcpTokenPayload |
 export async function revokeUserMcpTokens(userId: string): Promise<number> {
   const cleanUserId = userId?.trim();
   if (!cleanUserId) return 0;
-  const revokedBefore = Math.floor(Date.now() / 1000);
+  const revokedBefore = Date.now() / 1000;
   await setCachedData(`arthax:mcp:revoked_before:${cleanUserId}`, revokedBefore, MCP_REVOCATION_TTL_SECONDS);
   return revokedBefore;
 }
@@ -158,21 +161,36 @@ export async function verifyPersonalMcpTokenAsync(token: string): Promise<Person
   const payload = verifyPersonalMcpToken(token);
   if (!payload) return null;
 
+  const isProd =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
+
   try {
     const revRes = await safeGetCachedDataStrict<number>(`arthax:mcp:revoked_before:${payload.sub}`);
     if (revRes.status === "unavailable") {
-      // Fail closed in production when Redis is configured so revoked tokens aren't accepted during Redis timeouts
-      if (revRes.configured && process.env.NODE_ENV === "production") {
+      // Fail closed in production/preview when Redis is unavailable so revoked tokens aren't accepted
+      if (isProd || revRes.configured) {
         return null;
       }
     } else if (revRes.status === "hit") {
       const revokedBefore = revRes.data;
-      if (typeof revokedBefore === "number" && Number.isFinite(revokedBefore) && payload.iat <= revokedBefore) {
-        return null;
+      if (typeof revokedBefore === "number" && Number.isFinite(revokedBefore)) {
+        const cutoffSec = revokedBefore > 1e12 ? revokedBefore / 1000 : revokedBefore;
+        const issuedSec = typeof payload.iatMs === "number" ? payload.iatMs / 1000 : payload.iat;
+        if (Number.isInteger(cutoffSec)) {
+          if (payload.iat <= cutoffSec && (typeof payload.iatMs !== "number" || issuedSec <= cutoffSec)) {
+            return null;
+          }
+        } else if (issuedSec <= cutoffSec) {
+          return null;
+        }
       }
     }
   } catch {
-    // Graceful pass if helper unavailable
+    if (isProd) {
+      return null;
+    }
   }
 
   return payload;

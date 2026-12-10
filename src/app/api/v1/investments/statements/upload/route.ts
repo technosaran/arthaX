@@ -127,15 +127,16 @@ export const POST = createApiRoute({
         }
         const errorCode = String(detail.error_code || (pyRes.status === 422 ? "PARSE_FAILED" : "PYTHON_ENGINE_ERROR"));
         const errMessages = Array.isArray(detail.errors) ? (detail.errors as string[]) : [];
-        const msg = errMessages[0] || String(detail.message || "Failed to parse investment statement.");
+        const rawMsg = errMessages[0] || String(detail.message || "Failed to parse investment statement.");
+        const isPasswordCode = errorCode === "PASSWORD_REQUIRED" || errorCode === "PASSWORD_INCORRECT";
 
         return NextResponse.json(
           {
             success: false,
             code: errorCode,
-            error: msg,
+            error: isPasswordCode ? rawMsg : safeServerErrorMessage(rawMsg, "Failed to parse investment statement."),
             detectedSource: detail.detected_source || sourceHint || null,
-            errors: errMessages,
+            ...(process.env.NODE_ENV !== "production" ? { errors: errMessages } : {}),
           },
           { status: pyRes.status === 422 ? 422 : 502 }
         );
@@ -213,7 +214,7 @@ export const POST = createApiRoute({
 
       if (!ingested.success) {
         return apiError(
-          ingested.error || "Failed to persist parsed investment statement.",
+          safeServerErrorMessage(ingested.error, "Failed to persist parsed investment statement."),
           "DATABASE_ERROR",
           500,
           undefined,

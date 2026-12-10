@@ -171,13 +171,13 @@ export async function GET(req: NextRequest) {
     return oauthFlow ? attachZerodhaStateCookie(res, oauthFlow.state) : res;
   } catch (err: unknown) {
     logger.error("Failed to get Zerodha status", "ZerodhaIntegration", err);
-    const msg =
-      process.env.NODE_ENV === "production"
-        ? "Failed to get Zerodha status"
-        : err instanceof Error
-          ? err.message
-          : "Failed to get Zerodha status";
-    return apiError(msg, "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    return apiError(
+      safeServerErrorMessage(err, "Failed to get Zerodha status"),
+      "INTERNAL_SERVER_ERROR",
+      500,
+      undefined,
+      req
+    );
   }
 }
 
@@ -250,7 +250,7 @@ export async function POST(req: NextRequest) {
     if (dbErr) {
       logger.error("Failed to save Zerodha credentials", "ZerodhaIntegration", dbErr);
       return apiError(
-        process.env.NODE_ENV === "production" ? "Failed to save Zerodha credentials" : dbErr.message,
+        safeServerErrorMessage(dbErr, "Failed to save Zerodha credentials"),
         "INTERNAL_SERVER_ERROR",
         500,
         undefined,

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
+import { subMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 
 const AccountIdParamSchema = z
@@ -255,8 +256,18 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
       });
     }
 
-    // 5. Fallback deletion path when atomic RPC migration is not yet applied
+    // 5. Fallback deletion path when atomic RPC migration is not yet applied (non-prod only)
     if (!deletedViaRpc) {
+      const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+      if (isProd) {
+        return apiError(
+          "Atomic account deletion service is currently unavailable. Please retry.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
       if (linkedTransfersCount > 0) {
         const { error: trDelErr } = await supabaseAdmin
           .from("transfers")
@@ -423,7 +434,7 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
         entity_type: "account",
         entity_id: accountId,
         action: "UPDATE",
-        delta_amount: newBal - oldBal,
+        delta_amount: subMoney(newBal, oldBal),
         old_state: existing,
         new_state: updated,
         performed_by: userId!,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -24,8 +25,16 @@ async function handleZerodhaCron(req: NextRequest) {
     }
   }
 
-  const summary = await runZerodhaCronSync();
-  return NextResponse.json(summary, { status: 200 });
+  try {
+    const summary = await runZerodhaCronSync();
+    return NextResponse.json(summary, { status: 200 });
+  } catch (err: unknown) {
+    logger.error("Zerodha cron sync execution failed", "ZerodhaCron", err);
+    return NextResponse.json(
+      { error: safeServerErrorMessage(err, "Zerodha cron sync failed") },
+      { status: 500 }
+    );
+  }
 }
 
 // GET handler (used by Vercel Cron / Schedules)

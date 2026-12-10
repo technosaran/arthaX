@@ -655,7 +655,7 @@ export default function FamilySection() {
   // Member Operations
   const handleSaveMember = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitting) return;
     setSubmitting(true);
 
     const formData = new FormData(e.currentTarget);
@@ -1149,7 +1149,7 @@ export default function FamilySection() {
         <StatCard
           title="Avg Support / Member"
           value={formatINR(avgSpendingPerMember)}
-          subtitle={`Target: ${formatINR(avgTargetPerMember)}/mo • ${activeRecipientsCount} active`}
+          subtitle={<>Target: <span className="privacy-mask">{formatINR(avgTargetPerMember)}</span>/mo • {activeRecipientsCount} active</>}
           icon={<Wallet size={16} />}
           iconColor="sky"
         />

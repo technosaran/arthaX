@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { calculateZerodhaCharges } from "@/utils/fnoCalculations";
+import { mulMoney, subMoney, roundMoney } from "@/utils/money";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
@@ -59,8 +60,11 @@ export const GET = createApiRoute({
         .limit(100),
     ]);
 
-    if (positionsRes.error) {
-      logger.error("Error fetching F&O positions", "FnoAPI", { error: positionsRes.error.message });
+    if (positionsRes.error || tradesRes.error) {
+      logger.error("Error fetching F&O data", "FnoAPI", {
+        posError: positionsRes.error?.message,
+        tradesError: tradesRes.error?.message,
+      });
       return apiError("Failed to fetch F&O positions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
@@ -243,8 +247,8 @@ export const PUT = createApiRoute({
       const exitSide = pos.side === "BUY" ? "SELL" : "BUY";
       const rawPnL =
         pos.side === "BUY"
-          ? (exit_price - Number(pos.avg_price)) * Number(pos.quantity)
-          : (Number(pos.avg_price) - exit_price) * Number(pos.quantity);
+          ? mulMoney(subMoney(exit_price, Number(pos.avg_price)), Number(pos.quantity))
+          : mulMoney(subMoney(Number(pos.avg_price), exit_price), Number(pos.quantity));
 
       const entryCharges = calculateZerodhaCharges(
         pos.instrument_type,
@@ -259,7 +263,7 @@ export const PUT = createApiRoute({
         exit_price
       );
 
-      const netPnL = +(rawPnL - entryCharges.totalCharges - exitCharges.totalCharges).toFixed(2);
+      const netPnL = roundMoney(subMoney(subMoney(rawPnL, entryCharges.totalCharges), exitCharges.totalCharges));
 
       // Atomic row-locked square-off via RPC (prevents concurrent double EXIT trade insertion)
       let updatedPos: Record<string, unknown> | null = null;
@@ -340,7 +344,19 @@ export const PUT = createApiRoute({
           notes: notes || `Square-off exit on Zerodha Kite at ₹${exit_price}`,
         });
         if (exitTradeErr) {
-          logger.error("Failed logging F&O exit trade", "FnoAPI", exitTradeErr, { userId });
+          logger.error("Failed logging F&O exit trade, rolling back position status", "FnoAPI", exitTradeErr, { userId });
+          await supabaseAdmin
+            .from("fno_positions")
+            .update({
+              status: "OPEN",
+              exit_price: pos.exit_price ?? null,
+              exit_date: pos.exit_date ?? null,
+              ltp: pos.ltp ?? null,
+              notes: pos.notes ?? null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", id)
+            .eq("user_id", userId!);
           return apiError(safeServerErrorMessage(exitTradeErr, "Failed to log F&O exit trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
         }
       }

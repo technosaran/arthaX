@@ -12,11 +12,11 @@
 
 ## Executive Summary
 
-Inspection of commit `1eb690f` and live Supabase project `fvpfzbuoizzjwgekuhot` confirmed that prior high-risk remediations—including `20261130000010` and `20261130000011_harden_statement_dedup_in_sql.sql` (SQL SHA-256 `dedup_hash`, fail-closed rate limiting, workspace wipe verification, and outbox worker fixes)—are applied and active in production.
+Inspection of commit `1eb690f` and the production Supabase project (`<redacted-supabase-project-ref>`) confirmed that prior high-risk remediations—including `20261130000010` and `20261130000011_harden_statement_dedup_in_sql.sql` (SQL SHA-256 `dedup_hash`, fail-closed rate limiting, workspace wipe verification, and outbox worker fixes)—are applied and active in production.
 
 This final verification pass identified and resolved four remaining engineering gaps:
 1. **P0 — Statement Ingestion RPC Response Correctness:** `src/app/api/v1/statements/upload/route.ts` previously treated any non-null, non-duplicate RPC response from `fn_ingest_bank_statement_atomic` as handled cleanly and fell through to HTTP `200`, even when `success: false, blocked: true`. Fixed to explicitly inspect `success`, `blocked`, and `duplicate`, returning HTTP `422` (`REVIEW_REQUIRED` / `DISCREPANCY`) without creating accounts or ledger records.
-2. **P1 — Production Schema Reconciliation:** Live inspection of `fvpfzbuoizzjwgekuhot` confirmed `public.net_worth_snapshots` and `public.user_classification_rules` were absent. Created additive migration `supabase/migrations/20261130000012_reconcile_schema_and_cleanup_overloads.sql` with RLS, ownership policies, indexes, and updated `src/types/database.types.ts`.
+2. **P1 — Production Schema Reconciliation:** Live inspection of `<redacted-supabase-project-ref>` confirmed `public.net_worth_snapshots` and `public.user_classification_rules` were absent. Created additive migration `supabase/migrations/20261130000012_reconcile_schema_and_cleanup_overloads.sql` with RLS, ownership policies, indexes, and updated `src/types/database.types.ts`.
 3. **P1 — Obsolete `SECURITY DEFINER` Overload Cleanup:** Live `pg_proc` inspection confirmed unused 7-arg `fn_record_expense_atomic` and 6-arg `fn_record_income_atomic` overloads (referencing removed columns `description`, `merchant`, `source`, `income_date`), `fn_guard_mf_provenance` `anon` execute grant, and missing `pg_temp` in `search_path` on 3-arg balance helpers. Added safe cleanup to `20261130000012` after verifying zero active callers in `src/` and `tests/`.
 4. **P1 — Gmail Statement Ingestion Atomicity:** Updated `src/utils/gmail.ts` (`syncUserGmailStatements`) to ingest eligible statements via `fn_ingest_bank_statement_atomic` when the SQL RPC is available, preserving attachment idempotency (`statement_attachment_jobs`), duplicate counting, and production fail-closed behavior while maintaining unit test mock compatibility.
 
@@ -24,12 +24,12 @@ This final verification pass identified and resolved four remaining engineering 
 
 ## Evidence Classification (Strict Separation)
 
-### 1. Live Database Verification (`fvpfzbuoizzjwgekuhot`, Read-Only SQL via `supabase_mcp` & CLI)
+### 1. Live Database Verification (`<redacted-supabase-project-ref>`, Read-Only SQL via `supabase_mcp` & CLI)
 - **Migration History:** Confirmed `20261130000010` and `20261130000011` (`harden_statement_dedup_in_sql`) are **already applied in production** (`npx supabase migration list` & `supabase_migrations.schema_migrations`).
 - **`fn_ingest_bank_statement_atomic` Live State:** `prosecdef = true`, `proconfig = ["search_path=public, pg_temp"]`, `anon_exec = false`, `auth_exec = true`, `service_exec = true`, `uses_sql_sha256 = true`.
-- **Missing Production Tables Observed:** `list_tables` and `information_schema.columns` confirmed `net_worth_snapshots` and `user_classification_rules` do **not** yet exist on `fvpfzbuoizzjwgekuhot` (reconciled locally in `20261130000012`, not yet pushed).
+- **Missing Production Tables Observed:** `list_tables` and `information_schema.columns` confirmed `net_worth_snapshots` and `user_classification_rules` do **not** yet exist on `<redacted-supabase-project-ref>` (reconciled locally in `20261130000012`, not yet pushed).
 - **Live `SECURITY DEFINER` Function Audit (`pg_proc`):** Verified `proconfig` (`search_path=public, pg_temp`) and role grants across all `SECURITY DEFINER` functions. Confirmed `fn_record_expense_atomic` (7-arg), `fn_record_income_atomic` (6-arg), `fn_guard_mf_provenance()` (`anon_exec: true`), and 3-arg `decrement_account_balance` / `increment_account_balance` (`search_path=public` without `pg_temp`).
-- **Live Encryption Envelope Check:** Non-destructive prefix counts on `fvpfzbuoizzjwgekuhot` confirmed **11 / 11 non-null sensitive credentials** (`zerodha_integrations.api_secret` [3/3], `zerodha_integrations.access_token` [3/3], `binance_integrations.api_secret` [1/1], `gmail_integrations.refresh_token_encrypted` [1/1], `statement_password_hints.encrypted_secret` [3/3]) use `enc:v1:` envelopes (`0` plaintext rows).
+- **Live Encryption Envelope Check:** Non-destructive prefix counts on `<redacted-supabase-project-ref>` confirmed **11 / 11 non-null sensitive credentials** (`zerodha_integrations.api_secret` [3/3], `zerodha_integrations.access_token` [3/3], `binance_integrations.api_secret` [1/1], `gmail_integrations.refresh_token_encrypted` [1/1], `statement_password_hints.encrypted_secret` [3/3]) use `enc:v1:` envelopes (`0` plaintext rows).
 
 ### 2. Static Inspection Findings (Source & Callers)
 - **P0 (`src/app/api/v1/statements/upload/route.ts`):** Pre-patch code only checked `if (atomicData.duplicate)` inside `if (!atomicErr && atomicData)`, allowing `{ success: false, blocked: true }` to fall through to `apiSuccess(..., 200)`. Also routed `!isImportEligible` uploads through `fn_ingest_bank_statement_atomic` when available so blocked uploads benefit from atomic duplicate checks and fail-closed production semantics.
@@ -54,7 +54,7 @@ This final verification pass identified and resolved four remaining engineering 
 - Full Vitest suite: **620 tests passed across 86 files** (`npm test -- --maxWorkers=4`).
 - Full Pytest suite: **189 passed**, with one existing Starlette `TestClient` deprecation warning.
 - `next build`, `npm run typecheck`, and ESLint on changed security-sensitive TypeScript files passed. Repository-wide ESLint exits successfully with existing warnings.
-- Commit `ff46d62` is pushed to `main`; Vercel deployment `dpl_2RgDoxLPp8PUyMzEPsSDH2qBc3oD` reports **Ready**.
+- Commit `ff46d62` is pushed to `main`; Vercel deployment `<redacted-deployment-id>` reports **Ready**.
 - Supabase records migrations `20261130000012`, `20261130000013`, and `20261130000014` as applied.
 - Remote `feat/mcp-server` was confirmed merged and removed; remote `main` is the only remaining branch.
 - The application and migrations are deployed. Runtime decryption-key lineage, Python-service routing, and statutory review of AY 2027–28 still need authorized verification.

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useId } from 'react';
 import { View, Text, TouchableOpacity, useWindowDimensions } from 'react-native';
 import Svg, { Path, Defs, LinearGradient as SvgLinearGradient, Stop, Circle } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
@@ -16,6 +16,9 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
   const { colors } = useTheme();
   const { width: windowWidth } = useWindowDimensions();
   const [selectedRange, setSelectedRange] = useState<'1M' | '3M' | '6M' | '1Y'>('3M');
+  const sparkGradId = `emeraldGradient-${useId()}`;
+
+  const safeCurrent = Number.isFinite(currentValue) ? currentValue : 0;
 
   const daysCutoff =
     selectedRange === '1M' ? 30 : selectedRange === '3M' ? 90 : selectedRange === '6M' ? 180 : 365;
@@ -23,6 +26,7 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
 
   const filteredValues = history
     .filter((pt) => {
+      if (!Number.isFinite(pt.net_worth)) return false;
       const ms = Date.parse(pt.snapshot_date);
       return Number.isFinite(ms) ? ms >= cutoffMs : true;
     })
@@ -33,8 +37,8 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
     filteredValues.length >= 2
       ? filteredValues
       : filteredValues.length === 1
-      ? [filteredValues[0], currentValue]
-      : [currentValue, currentValue];
+      ? [filteredValues[0], safeCurrent]
+      : [safeCurrent, safeCurrent];
 
   const min = Math.min(...data);
   const max = Math.max(...data);
@@ -44,7 +48,7 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
 
   // Build SVG Path
   const points = data.map((val, idx) => {
-    const x = (idx / (data.length - 1)) * width;
+    const x = (idx / Math.max(1, data.length - 1)) * width;
     const y = height - ((val - min) / (max - min || 1)) * (height - 20) - 10;
     return `${x},${y}`;
   });
@@ -68,7 +72,7 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
       {/* Sparkline Canvas */}
       <Svg width={width} height={height}>
         <Defs>
-          <SvgLinearGradient id="emeraldGradient" x1="0" y1="0" x2="0" y2="1">
+          <SvgLinearGradient id={sparkGradId} x1="0" y1="0" x2="0" y2="1">
             <Stop offset="0%" stopColor="#10b981" stopOpacity="0.35" />
             <Stop offset="100%" stopColor="#10b981" stopOpacity="0.0" />
           </SvgLinearGradient>

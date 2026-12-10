@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiSuccess, apiError } from "@/utils/apiResponse";
+import { apiSuccess, apiError, safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
+import { getLocalDateString } from "@/utils/monthUtils";
 
 function sanitizeCsvField(val: unknown): string {
   if (val === null || val === undefined) return '""';
@@ -66,7 +67,7 @@ export const GET = createApiRoute({
       if (queryError) {
         logger.error("Workspace export query failed", "WorkspaceExportAPI", queryError);
         return apiError(
-          process.env.NODE_ENV === "production" ? "Failed to export workspace data." : `Export query failed: ${queryError.message}`,
+          safeServerErrorMessage(queryError, "Failed to export workspace data."),
           "DATABASE_ERROR",
           500,
           undefined,
@@ -92,7 +93,7 @@ export const GET = createApiRoute({
 
       if (format === "csv") {
         let csvContent = "\uFEFF"; // UTF-8 BOM for Microsoft Excel compatibility
-        const nowStr = new Date().toISOString().split("T")[0];
+        const nowStr = getLocalDateString(new Date(), "Asia/Kolkata");
 
         if (entity === "expenses" || entity === "all") {
           csvContent += "=== EXPENSES ===\n";

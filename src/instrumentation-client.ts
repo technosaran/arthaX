@@ -10,7 +10,11 @@ if (dsn) {
     tracesSampleRate: process.env.NODE_ENV === "development" ? 1.0 : 0.1,
 
     integrations: [
-      Sentry.replayIntegration(),
+      Sentry.replayIntegration({
+        maskAllText: true,
+        blockAllMedia: true,
+        maskAllInputs: true,
+      }),
     ],
 
     // Capture replays for 10% of all sessions,

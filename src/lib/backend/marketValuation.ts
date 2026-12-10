@@ -642,7 +642,7 @@ export async function fetchLiveBullionRates(options?: {
       dayHighSilver999: +(silver999 * 1.015).toFixed(2),
       dayLowSilver999: +(silver999 * 0.985).toFixed(2),
       lastUpdated: new Date().toISOString(),
-      isStale: false,
+      isStale: !hasLiveGold || !hasLiveSilver,
       marketStatus: getBullionMarketStatus(),
     };
 

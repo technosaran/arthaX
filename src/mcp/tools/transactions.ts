@@ -27,6 +27,13 @@ export async function handleQueryTransactions(
   if (filters.accountId && !UUID_REGEX.test(filters.accountId)) {
     throw new Error("Invalid accountId format: must be a valid UUID.");
   }
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (filters.startDate && !isoDateRe.test(filters.startDate)) {
+    throw new Error("Invalid startDate format: expected YYYY-MM-DD.");
+  }
+  if (filters.endDate && !isoDateRe.test(filters.endDate)) {
+    throw new Error("Invalid endDate format: expected YYYY-MM-DD.");
+  }
 
   const results: any[] = [];
 

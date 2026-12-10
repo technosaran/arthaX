@@ -27,10 +27,19 @@ export async function GET(req: NextRequest) {
     return apiError("Too many market data requests. Please slow down.", "RATE_LIMITED", 429, undefined, req);
   }
 
+  const ALLOWED_INTERVALS = new Set(["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w", "1M"]);
+
   try {
     const { searchParams } = new URL(req.url);
-    const symbolParam = (searchParams.get("symbol") || "BTCUSDT").toUpperCase();
-    const intervalParam = searchParams.get("interval") || "1h";
+    const symbolParam = (searchParams.get("symbol") || "BTCUSDT").trim().toUpperCase();
+    const intervalParam = (searchParams.get("interval") || "1h").trim();
+
+    if (!/^[A-Z0-9]{2,20}$/.test(symbolParam)) {
+      return apiError("Invalid symbol format.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+    if (!ALLOWED_INTERVALS.has(intervalParam)) {
+      return apiError("Invalid interval parameter.", "VALIDATION_ERROR", 400, undefined, req);
+    }
 
     // 1. Fetch 24h Tickers (Live Binance public market rates)
     const tickersRes = await fetchBinance24hrTickers();

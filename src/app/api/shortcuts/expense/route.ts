@@ -9,14 +9,15 @@ import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
+import { z } from "zod";
 
-interface ShortcutRequestBody {
-  text?: string;
-  query?: string;
-  expense?: string;
-  api_key?: string;
-  user_id?: string;
-}
+const ShortcutBodySchema = z.object({
+  text: z.string().max(1000).optional(),
+  query: z.string().max(1000).optional(),
+  expense: z.string().max(1000).optional(),
+  api_key: z.string().max(512).optional(),
+  user_id: z.string().max(128).optional(),
+});
 
 /**
  * Apple Siri & iOS Shortcuts Voice Logging Endpoint
@@ -43,9 +44,21 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let body: ShortcutRequestBody;
+    let body: z.infer<typeof ShortcutBodySchema>;
     try {
-      body = (await req.json()) as ShortcutRequestBody;
+      const rawJson = await req.json();
+      const parsedBody = ShortcutBodySchema.safeParse(rawJson);
+      if (!parsedBody.success) {
+        return NextResponse.json(
+          {
+            success: false,
+            speech: "Invalid request format.",
+            display: parsedBody.error.issues[0]?.message || "Invalid payload.",
+          },
+          { status: 400 }
+        );
+      }
+      body = parsedBody.data;
     } catch {
       return NextResponse.json(
         {
@@ -97,8 +110,6 @@ export async function POST(req: NextRequest) {
       userId =
         (isTest && body.user_id ? body.user_id : null) ||
         process.env.SHORTCUTS_AUTHORIZED_USER_ID ||
-        process.env.WHATSAPP_AUTHORIZED_USER_ID ||
-        process.env.TELEGRAM_AUTHORIZED_USER_ID ||
         null;
     }
 
@@ -150,6 +161,14 @@ export async function POST(req: NextRequest) {
 
     if (accErr) {
       console.error("[Siri Endpoint] Error fetching accounts:", accErr);
+      return NextResponse.json(
+        {
+          success: false,
+          speech: "Database error while loading your accounts.",
+          display: "Failed to load accounts.",
+        },
+        { status: 500 }
+      );
     }
 
     const userAccounts: AccountSummary[] = (accounts || []).map((a) => ({
@@ -330,7 +349,7 @@ export async function POST(req: NextRequest) {
     // Intent: Expense (Default natural language & debit SMS)
     const parsed = parseExpenseMessage(rawText, userAccounts);
 
-    if (!parsed.amount || parsed.amount <= 0) {
+    if (!parsed.amount || !Number.isFinite(parsed.amount) || parsed.amount <= 0 || parsed.amount > 10_000_000) {
       return NextResponse.json({
         success: false,
         speech: `I couldn't understand "${rawText}". Try saying: Spent 250 on lunch with SBI, or: What is my balance?`,

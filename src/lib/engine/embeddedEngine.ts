@@ -257,7 +257,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       : 1.0;
   const debtToNetWorthPercent =
     netWorth > 0
-      ? percentMoney(totalLiabilities, netWorth)
+      ? percentMoney(totalLiabilities, netWorth, { clamp: false })
       : totalLiabilities > 0
       ? 999.99
       : 0;
@@ -292,8 +292,8 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       bullion: totalAssets > 0 ? percentMoney(bullionValuation, totalAssets) : 0,
       crypto: totalAssets > 0 ? percentMoney(cryptoInr, totalAssets) : 0,
     },
-    liquidity_percentage: totalAssets > 0 ? percentMoney(positiveLiquid, totalAssets) : 100,
-    debt_to_asset_ratio_percent: totalAssets > 0 ? percentMoney(totalLiabilities, totalAssets) : 0,
+    liquidity_percentage: totalAssets > 0 ? percentMoney(positiveLiquid, totalAssets, { clamp: false }) : 100,
+    debt_to_asset_ratio_percent: totalAssets > 0 ? percentMoney(totalLiabilities, totalAssets, { clamp: false }) : 0,
     solvency_metrics: {
       net_cash_cushion: netCashCushion.toFixed(2),
       leverage_multiplier: leverageMultiplier,
@@ -422,20 +422,24 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
   const newTotalTax = roundMoney(newTaxAfterRebate + newSurchargeRes.surcharge + newCess);
 
   // --- Old Regime ---
+  const safeNonNeg = (val: unknown) => {
+    const n = Number(val ?? 0);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
   const oldStdDed = oldRules.standardDeduction;
-  const capped80c = Math.min(inputs.deductions_80c || 0, 150000);
-  const capped80d = Math.min(inputs.deductions_80d || 0, 100000);
-  const cappedNps1b = Math.min(inputs.nps_80ccd_1b || 0, 50000);
-  const capped24b = Math.min(inputs.home_loan_interest_24b || 0, 200000);
+  const capped80c = Math.min(safeNonNeg(inputs.deductions_80c), 150000);
+  const capped80d = Math.min(safeNonNeg(inputs.deductions_80d), 100000);
+  const cappedNps1b = Math.min(safeNonNeg(inputs.nps_80ccd_1b), 50000);
+  const capped24b = Math.min(safeNonNeg(inputs.home_loan_interest_24b), 200000);
   const totalOldDeductions =
     oldStdDed +
     capped80c +
     capped80d +
     cappedNps1b +
-    nps2 +
+    safeNonNeg(nps2) +
     capped24b +
-    (inputs.hra_exemption || 0) +
-    (inputs.other_deductions || 0);
+    safeNonNeg(inputs.hra_exemption) +
+    safeNonNeg(inputs.other_deductions);
 
   const oldTaxable = Math.max(0, gross - totalOldDeductions);
   const oldBaseTax = calculateProgressiveSlabTax(oldTaxable, oldRules.slabs);
@@ -742,7 +746,7 @@ export function executeBudgetAnalysisTS(inputs: {
       const spendEntry = spendingByKey.get(key);
       const spent = spendEntry ? roundMoney(spendEntry.amount) : 0;
       const remaining = subMoney(budgetAmt, spent);
-      const utilization = budgetAmt > 0 ? percentMoney(spent, budgetAmt) : 0;
+      const utilization = budgetAmt > 0 ? percentMoney(spent, budgetAmt, { clamp: false }) : 0;
 
       totalBudgeted = addMoney(totalBudgeted, budgetAmt);
       totalSpentBudgeted = addMoney(totalSpentBudgeted, spent);
@@ -783,7 +787,7 @@ export function executeBudgetAnalysisTS(inputs: {
 
   const totalActualSpent = addMoney(totalSpentBudgeted, unbudgetedSpent);
   const totalRemaining = subMoney(totalBudgeted, totalSpentBudgeted);
-  const overallUtil = totalBudgeted > 0 ? percentMoney(totalSpentBudgeted, totalBudgeted) : 0;
+  const overallUtil = totalBudgeted > 0 ? percentMoney(totalSpentBudgeted, totalBudgeted, { clamp: false }) : 0;
 
   const [yNum, mNum] = targetMonth.split("-").map(Number);
   const daysInMonth = yNum && mNum ? new Date(yNum, mNum, 0).getDate() : 30;
@@ -1099,7 +1103,7 @@ export function executePortfolioMetricsTS(inputs: {
       invested: invested.toFixed(2),
       current_value: currentVal.toFixed(2),
       unrealized_pnl: pnl.toFixed(2),
-      return_percent: invested > 0 ? percentMoney(pnl, invested) : 0,
+      return_percent: invested > 0 ? percentMoney(pnl, invested, { clamp: false }) : 0,
     };
   });
 
@@ -1137,7 +1141,8 @@ export function executePortfolioMetricsTS(inputs: {
     totalCharges = addMoney(totalCharges, charges);
 
     let amt = Number(tx.amount ?? tx.total_amount ?? 0);
-    if (amt <= 0 && qty > 0 && unitPx > 0) {
+    if (!Number.isFinite(amt)) amt = 0;
+    if (amt <= 0 && Number.isFinite(qty) && qty > 0 && Number.isFinite(unitPx) && unitPx > 0) {
       amt = mulMoney(qty, unitPx);
     }
     const dStr = String(tx.transaction_date || tx.tx_date || tx.date || "").slice(0, 10);
@@ -1297,7 +1302,7 @@ export function executePortfolioMetricsTS(inputs: {
     dividends_interest: dividendsInterest.toFixed(2),
     total_charges: totalCharges.toFixed(2),
     total_withdrawals: totalWithdrawals.toFixed(2),
-    absolute_return_percent: totalInvested > 0 ? percentMoney(totalPnl, totalInvested) : 0,
+    absolute_return_percent: totalInvested > 0 ? percentMoney(totalPnl, totalInvested, { clamp: false }) : 0,
     portfolio_holding_years: portfolioYears,
     cagr_percent: cagrPercent,
     cagr_applicable: cagrApplicable,

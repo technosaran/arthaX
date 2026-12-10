@@ -1052,7 +1052,7 @@ export default function ExpensesSection() {
             value={`${displayedExpenses.length} Items`}
             icon={<CreditCard size={16} />}
             iconColor="neutral"
-            subtitle={`Avg: ${formatINR(averageExpense)} • Peak: ${formatINR(maxExpense)}`}
+            subtitle={<>Avg: <span className="privacy-mask">{formatINR(averageExpense)}</span> • Peak: <span className="privacy-mask">{formatINR(maxExpense)}</span></>}
           />
 
           {/* Card 4: Daily Burn Rate */}

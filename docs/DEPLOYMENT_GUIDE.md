@@ -2,7 +2,7 @@
 
 ## 1. Hosting Architecture
 - **Web & API Tier**: Hosted on [Vercel](https://arthax.vercel.app) with edge-optimized regions (`bom1` / Mumbai for low latency across Indian users).
-- **Python Calculation Engine**: Deployed natively as Vercel Python Serverless Functions under `api/index.py` (`/api/py/*` and `/api/calculations/*`).
+- **Python Calculation Engine**: Deployed natively as Vercel Python Serverless Functions under `api/index.py` (`/api/py/*`, proxied via `/api/v1/calculations/*`).
 - **Database**: Managed PostgreSQL on Supabase.
 - **Distributed Cache & Rate Limiter**: Serverless Redis on Upstash.
 - **Monitoring & Telemetry**: Sentry exception tracking and performance tracing.
@@ -65,5 +65,5 @@ If an issue is detected post-deployment:
 ### 4.2 Database Migration Reversion
 - If a database migration introduced an unintended constraint or index:
   1. Never drop or reset production tables.
-  2. Author a forward-compatible corrective migration in `supabase/migrations/` (e.g. `DROP INDEX CONCURRENTLY` or `ALTER TABLE ... DROP CONSTRAINT`).
+  2. Author a forward-compatible corrective migration in `supabase/migrations/` (avoid `CONCURRENTLY` inside migrations because Supabase executes migration files inside a transaction block; use `DROP INDEX IF EXISTS` or `ALTER TABLE ... DROP CONSTRAINT IF EXISTS`).
   3. Apply migration safely via Supabase CLI or Dashboard SQL editor.

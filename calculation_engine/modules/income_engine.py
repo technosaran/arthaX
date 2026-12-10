@@ -43,8 +43,12 @@ class IncomeEngine(BaseCalculator):
         transfers_excluded = 0
 
         for inc in raw_income:
-            tx_type = str(inc.get("transaction_type") or "income").lower()
-            if tx_type in ("transfer_in", "transfer") or inc.get("transfer_id"):
+            tx_type = str(inc.get("transaction_type") or "income").strip().lower()
+            if (
+                bool(inc.get("is_transfer"))
+                or tx_type in ("transfer_out", "transfer_in", "transfer", "internal_transfer", "self_transfer")
+                or inc.get("transfer_id")
+            ):
                 transfers_excluded += 1
                 continue
 
@@ -138,12 +142,12 @@ class IncomeEngine(BaseCalculator):
                 continue
 
             amt = abs(amt_raw)
+            title_low = str(exp.get("title", "")).lower()
             is_refund = (
                 amt_raw < Decimal("0")
                 or bool(exp.get("is_refund"))
                 or tx_type in ("refund", "refund_payout", "reversal")
-                or "refund" in str(exp.get("title", "")).lower()
-                or "reversal" in str(exp.get("title", "")).lower()
+                or (bool(re.search(r"\b(?:refund|refunded|reversal)\b", title_low)) and "fee" not in title_low)
             )
             d_val = exp.get("expense_date") or exp.get("transaction_date") or exp.get("date")
             parsed_d = parse_iso_date(d_val)

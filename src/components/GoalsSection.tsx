@@ -32,6 +32,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache } from "@/utils/cacheClient";
+import { getLocalDateString } from "@/utils/monthUtils";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
@@ -396,7 +397,7 @@ export default function GoalsSection() {
     // Default target date: 6 months from now
     const d = new Date();
     d.setMonth(d.getMonth() + 6);
-    setFormTargetDate(d.toISOString().split("T")[0]);
+    setFormTargetDate(getLocalDateString(d, "Asia/Kolkata"));
     setFormStatus("active");
     setFormNotes("");
     setFormAssignedMembers("");

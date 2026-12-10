@@ -276,16 +276,35 @@ export function calculateCryptoValuations(
 /**
  * Fetch Binance Spot Account Information (Balances)
  */
+const ALLOWED_BINANCE_HOSTS = new Set([
+  "api.binance.com",
+  "api1.binance.com",
+  "api2.binance.com",
+  "api3.binance.com",
+  "api4.binance.com",
+  "api.binance.us",
+  "testnet.binance.vision",
+]);
+
+function assertSafeBinanceBaseUrl(baseUrl: string): string {
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol !== "https:" || !ALLOWED_BINANCE_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Untrusted Binance API host: ${parsed.hostname}`);
+  }
+  return parsed.origin;
+}
+
 export async function fetchBinanceSpotAccount(
   apiKey: string,
   apiSecret: string,
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceAccountResponse; error?: string }> {
   try {
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
     const timestamp = Date.now();
     const queryString = `timestamp=${timestamp}&recvWindow=5000`;
     const signature = generateBinanceSignature(queryString, apiSecret);
-    const url = `${baseUrl}/api/v3/account?${queryString}&signature=${signature}`;
+    const url = `${safeOrigin}/api/v3/account?${queryString}&signature=${signature}`;
 
     const res = await fetch(url, {
       method: "GET",
@@ -620,7 +639,8 @@ export async function fetchBinanceDepth(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: CalculatedMarketDepth; error?: string }> {
   try {
-    const url = `${baseUrl}/api/v3/depth?symbol=${symbol.toUpperCase()}&limit=${limit}`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/api/v3/depth?symbol=${encodeURIComponent(symbol.toUpperCase())}&limit=${Math.max(1, Math.min(5000, Math.floor(limit)))}`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },
@@ -711,7 +731,8 @@ export async function fetchBinanceKlines(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceKline[]; error?: string }> {
   try {
-    const url = `${baseUrl}/api/v3/klines?symbol=${symbol.toUpperCase()}&interval=${interval}&limit=${limit}`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/api/v3/klines?symbol=${encodeURIComponent(symbol.toUpperCase())}&interval=${encodeURIComponent(interval)}&limit=${Math.max(1, Math.min(1000, Math.floor(limit)))}`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },
@@ -769,7 +790,8 @@ export async function fetchBinanceRecentTrades(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinancePublicTrade[]; error?: string }> {
   try {
-    const url = `${baseUrl}/api/v3/trades?symbol=${symbol.toUpperCase()}&limit=${limit}`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/api/v3/trades?symbol=${encodeURIComponent(symbol.toUpperCase())}&limit=${Math.max(1, Math.min(1000, Math.floor(limit)))}`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },

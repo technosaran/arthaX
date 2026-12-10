@@ -30,7 +30,12 @@ export async function GET(req: NextRequest) {
   const url = new URL(req.url);
   const requestToken = url.searchParams.get("request_token");
   const status = url.searchParams.get("status");
-  const baseUrl = getTrustedOrigin(req);
+  let baseUrl: string;
+  try {
+    baseUrl = getTrustedOrigin(req);
+  } catch {
+    return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
+  }
 
   const clientIp =
     req.headers.get("x-real-ip") ||
@@ -185,6 +190,7 @@ export async function GET(req: NextRequest) {
         request_token: encryptSensitiveData(requestToken, "broker-credentials"),
         token_generated_at: new Date().toISOString(),
         user_profile: exchange.profile || null,
+        is_active: true,
         updated_at: new Date().toISOString(),
       })
       .eq("user_id", userId);

@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { executeNetWorthTS } from "@/lib/engine/embeddedEngine";
+import { subMoney } from "@/utils/money";
 
 interface AccountItem {
   id: string;
@@ -8,30 +10,31 @@ interface AccountItem {
   classification?: "asset" | "liability";
 }
 
-// Net Worth logic matching upgraded Dashboard & Accounts sections
+// Net Worth computation backed by real production embeddedEngine
 function computeNetWorth(accounts: AccountItem[]): {
   totalAssets: number;
   totalLiabilities: number;
   netWorth: number;
 } {
-  const totalAssets = accounts
-    .filter((a) => a.classification !== "liability")
-    .reduce((acc, curr) => acc + curr.balance, 0);
-
-  const totalLiabilities = accounts
-    .filter((a) => a.classification === "liability")
-    .reduce((acc, curr) => acc + curr.balance, 0);
-
+  const res = executeNetWorthTS({
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      balance: a.balance,
+      classification: a.classification,
+    })),
+  });
   return {
-    totalAssets: Math.round(totalAssets * 100) / 100,
-    totalLiabilities: Math.round(totalLiabilities * 100) / 100,
-    netWorth: Math.round((totalAssets - totalLiabilities) * 100) / 100,
+    totalAssets: Number(res.total_assets),
+    totalLiabilities: Number(res.total_liabilities),
+    netWorth: Number(res.net_worth),
   };
 }
 
-// Cash flow logic: Unclamped so real deficits are visible
+// Cash flow logic: Unclamped so real deficits are visible using integer-paise money arithmetic
 function computeMonthlyNetCashFlow(income: number, expenses: number): number {
-  return Math.round((income - expenses) * 100) / 100;
+  return subMoney(income, expenses);
 }
 
 // Transfer simulation: Debit source, credit destination, zero net leak

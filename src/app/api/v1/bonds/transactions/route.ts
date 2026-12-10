@@ -10,7 +10,7 @@ import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { roundMoney } from "@/utils/money";
+import { roundMoney, addMoney, mulMoney, divMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -186,7 +186,7 @@ export async function POST(req: NextRequest) {
           const clampedDay = Math.min(d, daysInTargetMonth);
           const nextIso = `${String(nextY).padStart(4, "0")}-${String(nextM + 1).padStart(2, "0")}-${String(clampedDay).padStart(2, "0")}`;
 
-          await supabaseAdmin
+          const { error: couponUpdErr } = await supabaseAdmin
             .from("bond_holdings")
             .update({
               next_coupon_date: nextIso,
@@ -194,6 +194,9 @@ export async function POST(req: NextRequest) {
             })
             .eq("id", holding_id)
             .eq("user_id", userId);
+          if (couponUpdErr) {
+            logger.warn("Failed advancing next_coupon_date", "BondTxAPI", { userId, holding_id, error: couponUpdErr.message });
+          }
         }
       }
     }
@@ -201,10 +204,10 @@ export async function POST(req: NextRequest) {
     // If BUY, update holding quantity & weighted avg_buy_price / invested_amount with optimistic concurrency guard
     if (type === "BUY") {
       const newQty = +(currentQty + quantity).toFixed(4);
-      const prevInvested = Number(holding.invested_amount ?? currentQty * (Number(holding.avg_buy_price) || 0));
-      const txTotal = amount ?? quantity * (price ?? Number(holding.avg_buy_price) ?? 0);
-      const newInvested = roundMoney(prevInvested + txTotal);
-      const newAvgPrice = newQty > 0 ? roundMoney(newInvested / newQty) : Number(holding.avg_buy_price) || 0;
+      const prevInvested = Number(holding.invested_amount ?? mulMoney(currentQty, Number(holding.avg_buy_price) || 0));
+      const txTotal = amount ?? mulMoney(quantity, price || Number(holding.avg_buy_price) || 0);
+      const newInvested = addMoney(prevInvested, txTotal);
+      const newAvgPrice = newQty > 0 ? divMoney(newInvested, newQty) : Number(holding.avg_buy_price) || 0;
 
       const { conflict: buyConflict, error: buyUpdErr } = await executeOptimisticHoldingWrite(
         supabaseAdmin
@@ -232,9 +235,9 @@ export async function POST(req: NextRequest) {
     // If SELL or MATURITY_REDEMPTION, update remaining holding quantity with optimistic concurrency check
     if (type === "SELL" || type === "MATURITY_REDEMPTION") {
       const remainingQty = +(currentQty - quantity).toFixed(4);
-      const prevInvested = Number(holding.invested_amount ?? currentQty * (Number(holding.avg_buy_price) || 0));
+      const prevInvested = Number(holding.invested_amount ?? mulMoney(currentQty, Number(holding.avg_buy_price) || 0));
       const fractionRemaining = currentQty > 0 ? remainingQty / currentQty : 0;
-      const newInvested = roundMoney(prevInvested * fractionRemaining);
+      const newInvested = mulMoney(prevInvested, fractionRemaining);
 
       if (remainingQty <= 0) {
         const { conflict, error: delErr } = await executeOptimisticHoldingWrite(

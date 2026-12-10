@@ -188,6 +188,12 @@ export async function DELETE(req: NextRequest) {
         { status: 400, headers: NO_CACHE_HEADERS }
       );
     }
+    if (validatedKeys.length > 50) {
+      return NextResponse.json(
+        { error: "Too many cache keys in a single invalidation request (max 50)." },
+        { status: 400, headers: NO_CACHE_HEADERS }
+      );
+    }
 
     await invalidateCachedData(validatedKeys);
     return NextResponse.json(

@@ -531,11 +531,10 @@ def flush_pending_audit_logs() -> Dict[str, int]:
             spool_pending = _read_spool_records()
 
         if not creds:
-            redis_count = len(_read_redis_dlq(_REDIS_DLQ_KEY)) + len(_read_redis_dlq(_REDIS_PROCESSING_KEY))
             seen = {r.get("calculation_id") for r in spool_pending}
             for r in _read_redis_dlq(_REDIS_DLQ_KEY) + _read_redis_dlq(_REDIS_PROCESSING_KEY):
                 seen.add(r.get("calculation_id"))
-            return {"flushed": 0, "remaining": max(len(seen), redis_count + len(spool_pending) and len(seen))}
+            return {"flushed": 0, "remaining": len(seen)}
 
         url, key = creds
         flushed_ids: set = set()
@@ -798,6 +797,7 @@ def record_calculation_audit(
     falling back to Upstash Redis DLQ (serverless-durable) and best-effort ephemeral
     local spool when primary storage is unreachable, plus the local ring buffer.
     """
+    safe_error = str(error)[:500] if error is not None else None
     record = {
         "event_id": str(uuid.uuid4()),
         "calculation_id": calculation_id,
@@ -806,7 +806,7 @@ def record_calculation_audit(
         "version": version,
         "execution_time_ms": execution_time_ms,
         "status": status,
-        "error": error,
+        "error": safe_error,
         "result_summary": result_summary or {},
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }

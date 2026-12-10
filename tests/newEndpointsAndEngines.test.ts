@@ -298,6 +298,10 @@ describe("new REST endpoints (/recurring, /transfers, /transactions PATCH, /stat
     vi.spyOn(getSupabaseAdmin(), "from")
       .mockReturnValueOnce(selectChain as never)
       .mockReturnValueOnce(deleteChain as never);
+    vi.spyOn(getSupabaseAdmin(), "rpc").mockResolvedValueOnce({
+      data: null,
+      error: { code: "PGRST202", message: "Could not find the function fn_delete_bank_statement_atomic" },
+    } as never);
 
     const req = new NextRequest(`http://localhost:3000/api/v1/statements?id=${stmtId}`, {
       method: "DELETE",

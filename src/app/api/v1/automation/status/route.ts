@@ -80,10 +80,24 @@ export const GET = createApiRoute({
           .limit(25),
       ]);
 
-      if (recurringRes.error) {
-        logger.warn("Failed to query recurring_rules in automation status", "AutomationStatus", {
-          error: recurringRes.error.message,
+      const queryFailures = [
+        ["bank_statements", statementsRes.error],
+        ["canonical_transactions", txRes.error],
+        ["zerodha_integrations", zerodhaRes.error],
+        ["gmail_integrations", gmailRes.error],
+        ["automation_jobs", jobsRes.error],
+        ["recurring_rules", recurringRes.error],
+        ["statement_attachment_jobs", attachmentsRes.error],
+      ].filter(([, err]) => Boolean(err));
+
+      for (const [table, err] of queryFailures) {
+        logger.warn(`Failed to query ${table} in automation status`, "AutomationStatus", {
+          error: (err as { message?: string })?.message || "Unknown query error",
         });
+      }
+
+      if (statementsRes.error && txRes.error && recurringRes.error) {
+        return apiError("Failed to load automation status.", "DATABASE_ERROR", 500, undefined, req);
       }
 
       const statements = statementsRes.data || [];

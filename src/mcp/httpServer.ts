@@ -178,7 +178,24 @@ export function startHttpServer(portOverride?: number) {
             sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
             return;
           }
+          const allowedAdminTargets = (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (allowedAdminTargets.length > 0 && !allowedAdminTargets.includes(requestedUser)) {
+            sendJsonResponse(req, res, 403, { error: "Forbidden", message: "Target user is not in MCP_ADMIN_ALLOWED_USER_IDS." });
+            return;
+          }
           targetUserId = requestedUser;
+        }
+
+        let userSessionsCount = 0;
+        for (const s of activeSessions.values()) {
+          if (s.userId === targetUserId) userSessionsCount += 1;
+        }
+        if (userSessionsCount >= 10) {
+          sendJsonResponse(req, res, 429, { error: "Too Many Requests", message: "Per-user MCP session limit reached." });
+          return;
         }
 
         const sessionConfig: McpConfig = {
@@ -248,11 +265,28 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
+      let receivedBytes = 0;
+      let abortedForSize = false;
+      req.on("data", (chunk: Buffer | string) => {
+        if (abortedForSize) return;
+        receivedBytes += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.length;
+        if (receivedBytes > MAX_MCP_MESSAGE_BYTES) {
+          abortedForSize = true;
+          if (!res.headersSent) {
+            sendJsonResponse(req, res, 413, { error: "Payload too large" });
+          }
+          req.destroy();
+        }
+      });
+
       try {
         await sessionEntry.transport.handlePostMessage(req, res);
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         process.stderr.write(`[arthaX MCP HTTP] Error handling message for session ${sessionId}: ${message}\n`);
+        if (!res.headersSent) {
+          sendJsonResponse(req, res, 500, { error: "Internal Server Error" });
+        }
       }
       return;
     }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { syncUserGmailStatements } from "@/utils/gmail";
@@ -94,11 +94,16 @@ export const POST = createApiRoute({
   schema: GmailSyncRequestSchema,
   handler: async ({ userId, req, body }) => {
     // 1. Verify user has active Gmail integration
-    const { data: integration } = await supabaseAdmin
+    const { data: integration, error: intErr } = await supabaseAdmin
       .from("gmail_integrations")
       .select("sync_status, email_address")
       .eq("user_id", userId!)
       .maybeSingle();
+
+    if (intErr) {
+      logger.error("Failed checking Gmail integration before sync", "GmailSyncAPI", intErr, { userId });
+      return apiError(safeServerErrorMessage(intErr, "Failed to verify Gmail integration status."), "DATABASE_ERROR", 500, undefined, req);
+    }
 
     if (!integration || integration.sync_status === "DISCONNECTED" || integration.sync_status === "PENDING_AUTH") {
       return apiError(
@@ -139,7 +144,9 @@ export const POST = createApiRoute({
     if (!syncResult.success && syncResult.status === "FAILED") {
       const isPassword = Boolean(syncResult.passwordRequired || (syncResult.passwordBanks && syncResult.passwordBanks.length > 0));
       return apiError(
-        syncResult.error || "Gmail statement synchronization failed",
+        isPassword
+          ? (syncResult.error || "Gmail statement is password-protected.")
+          : safeServerErrorMessage(syncResult.error, "Gmail statement synchronization failed"),
         isPassword ? "PASSWORD_REQUIRED" : "SYNC_FAILED",
         isPassword ? 422 : 500,
         syncResult,

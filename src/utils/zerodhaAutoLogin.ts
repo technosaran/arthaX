@@ -310,6 +310,11 @@ export async function performZerodhaAutoLogin(
         break;
       }
 
+      const nextHost = parsedLoc.hostname.toLowerCase();
+      if (nextHost !== "zerodha.com" && !nextHost.endsWith(".zerodha.com")) {
+        break;
+      }
+
       currentUrl = parsedLoc.toString();
     }
 

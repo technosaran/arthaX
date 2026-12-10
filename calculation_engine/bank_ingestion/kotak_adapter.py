@@ -36,18 +36,12 @@ class KotakBankAdapter(BaseBankAdapter):
             except Exception:
                 pass
         elif fn.endswith(".pdf"):
-            try:
-                doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.needs_pass:
-                    doc.close()
-                    return "kotak" in fn
-                text = ""
-                for i in range(min(2, doc.page_count)):
-                    text += doc[i].get_text().upper()
-                doc.close()
+            from .pdf_decryptor import safe_peek_pdf_text
+            is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
+            if is_encrypted:
+                return "kotak" in fn
+            if text:
                 return "KOTAK MAHINDRA" in text or "KOTAK.COM" in text or "KKBK" in text or "KOTAK" in text
-            except Exception:
-                pass
         return "kotak" in fn
 
     def parse(
@@ -84,7 +78,7 @@ class KotakBankAdapter(BaseBankAdapter):
                 if m:
                     ifsc_code = m.group(1)
             if "OPENING BALANCE" in upper:
-                m = re.search(r"([\d,]+\.\d{2})", line)
+                m = re.search(r"(-?[\d,]+\.\d{2})", line)
                 if m:
                     try:
                         opening_balance = parse_amount(m.group(1))

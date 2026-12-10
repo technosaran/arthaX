@@ -35,18 +35,12 @@ class IciciBankAdapter(BaseBankAdapter):
             except Exception:
                 pass
         elif fn.endswith(".pdf"):
-            try:
-                doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.needs_pass:
-                    doc.close()
-                    return "icici" in fn
-                text = ""
-                for i in range(min(2, doc.page_count)):
-                    text += doc[i].get_text().upper()
-                doc.close()
+            from .pdf_decryptor import safe_peek_pdf_text
+            is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
+            if is_encrypted:
+                return "icici" in fn
+            if text:
                 return "ICICI BANK" in text or "ICICIBANK.COM" in text or "ICICI" in text
-            except Exception:
-                pass
         return "icici" in fn
 
     def parse(

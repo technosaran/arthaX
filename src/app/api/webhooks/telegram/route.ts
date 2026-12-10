@@ -53,6 +53,8 @@ import {
   resolveFamilyExpenseAttribution,
 } from "@/utils/familyMatcher";
 import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
+import { isValidUuid } from "@/lib/backend/queryParams";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
 export const maxDuration = 60;
@@ -159,9 +161,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unauthorized: Invalid secret token" }, { status: 401 });
     }
 
+    const MAX_TG_BODY_BYTES = 1024 * 1024;
+    const declaredLength = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_TG_BODY_BYTES) {
+      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+    }
+
     let update: TelegramUpdate;
     try {
-      update = (await req.json()) as TelegramUpdate;
+      const rawBody = await req.text();
+      if (Buffer.byteLength(rawBody, "utf8") > MAX_TG_BODY_BYTES) {
+        return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+      }
+      update = JSON.parse(rawBody) as TelegramUpdate;
     } catch {
       return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
     }
@@ -424,7 +436,7 @@ export async function POST(req: NextRequest) {
       const expenseId = parts[1];
       const newCategory = parts.slice(2).join(":");
 
-      if (expenseId && newCategory) {
+      if (expenseId && isValidUuid(expenseId) && newCategory) {
         const { error: updErr } = await supabaseAdmin
           .from("expenses")
           .update({ category: newCategory })
@@ -432,8 +444,9 @@ export async function POST(req: NextRequest) {
           .eq("user_id", userId);
 
         if (updErr) {
-          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not update category:</b> ${escapeTelegramHtml(updErr.message)}` });
-          return NextResponse.json({ success: false, error: updErr.message });
+          const safeErr = safeServerErrorMessage(updErr, "Failed to update category.");
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not update category:</b> ${escapeTelegramHtml(safeErr)}` });
+          return NextResponse.json({ success: false, error: safeErr });
         }
 
         await invalidateUserCaches(userId, ["EXPENSES", "PORTFOLIO", "BUDGETS", "ANALYTICS"]);
@@ -453,15 +466,16 @@ export async function POST(req: NextRequest) {
       const undoType = parts[1]; // "expense" | "income"
       const targetId = parts[2];
 
-      if (undoType === "expense" && targetId) {
+      if (undoType === "expense" && targetId && isValidUuid(targetId)) {
         const { data: delResult, error: delErr } = await supabaseAdmin.rpc("fn_delete_expense_atomic", {
           p_expense_id: targetId,
           p_user_id: userId,
         });
 
         if (delErr) {
-          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo expense:</b> ${escapeTelegramHtml(delErr.message)}` });
-          return NextResponse.json({ error: delErr.message });
+          const safeErr = safeServerErrorMessage(delErr, "Failed to undo expense.");
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo expense:</b> ${escapeTelegramHtml(safeErr)}` });
+          return NextResponse.json({ error: safeErr });
         }
 
         await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
@@ -479,15 +493,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, undone: "expense" });
       }
 
-      if (undoType === "income" && targetId) {
+      if (undoType === "income" && targetId && isValidUuid(targetId)) {
         const { data: delResult, error: delErr } = await supabaseAdmin.rpc("fn_delete_income_atomic", {
           p_income_id: targetId,
           p_user_id: userId,
         });
 
         if (delErr) {
-          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo income:</b> ${escapeTelegramHtml(delErr.message)}` });
-          return NextResponse.json({ error: delErr.message });
+          const safeErr = safeServerErrorMessage(delErr, "Failed to undo income.");
+          await sendTelegramMessage({ chatId, text: `⚠️ <b>Could not undo income:</b> ${escapeTelegramHtml(safeErr)}` });
+          return NextResponse.json({ error: safeErr });
         }
 
         await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"]);
@@ -564,12 +579,7 @@ export async function POST(req: NextRequest) {
               });
 
               if (!rpcErr) {
-                await invalidateCachedData([
-                  getUserCacheKey(userId, CACHE_KEYS.INCOME),
-                  getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-                  getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-                  getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-                ]);
+                await invalidateUserCaches(userId, ["INCOME", "ACCOUNTS", "PORTFOLIO", "LEDGER", "ANALYTICS"]);
 
                 await sendTelegramMessage({
                   chatId,
@@ -660,13 +670,14 @@ export async function POST(req: NextRequest) {
               });
 
               if (!rpcErr) {
-                await invalidateCachedData([
-                  getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-                  getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-                  getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-                  getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-                  getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-                  ...(matchedFamily ? [getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS)] : []),
+                await invalidateUserCaches(userId, [
+                  "EXPENSES",
+                  "ACCOUNTS",
+                  "PORTFOLIO",
+                  "LEDGER",
+                  "BUDGETS",
+                  "ANALYTICS",
+                  ...(matchedFamily ? ["FAMILY_MEMBERS" as const] : []),
                 ]);
 
                 await sendTelegramMessage({
@@ -941,25 +952,42 @@ export async function POST(req: NextRequest) {
       const sym = (addStockMatch ? addStockMatch[1] : aiMediaParsed?.symbol)!.toUpperCase().trim();
       const qty = addStockMatch ? parseFloat(addStockMatch[2]) : (aiMediaParsed?.quantity || 1);
       const price = addStockMatch ? parseFloat(addStockMatch[3]) : (aiMediaParsed?.price || 0);
+      if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Invalid stock quantity or price.</b> Please use finite positive numbers.`,
+          replyMarkup: getStandardInlineKeyboard(webAppUrl),
+        });
+        return NextResponse.json({ success: false, error: "Invalid stock quantity or price" }, { status: 400 });
+      }
       const exchange = ((addStockMatch?.[4] || aiMediaParsed?.exchange || "NSE").toUpperCase() === "BSE" ? "BSE" : "NSE") as "NSE" | "BSE";
 
-      const { data: existing } = await supabaseAdmin
+      const { data: existing, error: stockLookupErr } = await supabaseAdmin
         .from("stock_holdings")
-        .select("id, quantity, avg_buy_price")
+        .select("id, quantity, avg_buy_price, updated_at")
         .eq("user_id", userId)
         .eq("symbol", sym)
         .eq("exchange", exchange)
         .maybeSingle();
 
+      if (stockLookupErr) {
+        logger.error("Failed looking up stock holding via Telegram", "TelegramWebhook", stockLookupErr, { userId });
+        return NextResponse.json(
+          { success: false, error: safeServerErrorMessage(stockLookupErr, "Failed to look up stock holding") },
+          { status: 500 }
+        );
+      }
+
       let holdingId = existing?.id;
+      const createdNewStockHolding = !existing;
+      const newQty = existing ? (Number(existing.quantity) || 0) + qty : qty;
 
       if (existing) {
         const existingQty = Number(existing.quantity) || 0;
         const existingAvg = Number(existing.avg_buy_price) || 0;
-        const newQty = existingQty + qty;
         const newAvg = newQty > 0 ? ((existingQty * existingAvg) + (qty * price)) / newQty : price;
 
-        await supabaseAdmin
+        const { error: stockUpdErr } = await supabaseAdmin
           .from("stock_holdings")
           .update({
             quantity: newQty,
@@ -967,9 +995,18 @@ export async function POST(req: NextRequest) {
             updated_at: new Date().toISOString(),
           })
           .eq("id", existing.id)
-          .eq("user_id", userId);
+          .eq("user_id", userId)
+          .eq("quantity", existing.quantity);
+
+        if (stockUpdErr) {
+          logger.error("Failed updating stock holding via Telegram", "TelegramWebhook", stockUpdErr, { userId });
+          return NextResponse.json(
+            { success: false, error: safeServerErrorMessage(stockUpdErr, "Failed to update stock holding") },
+            { status: 500 }
+          );
+        }
       } else {
-        const { data: newHolding } = await supabaseAdmin
+        const { data: newHolding, error: stockInsErr } = await supabaseAdmin
           .from("stock_holdings")
           .insert({
             user_id: userId,
@@ -981,12 +1018,20 @@ export async function POST(req: NextRequest) {
           })
           .select("id")
           .single();
-        holdingId = newHolding?.id;
+
+        if (stockInsErr || !newHolding?.id) {
+          logger.error("Failed creating stock holding via Telegram", "TelegramWebhook", stockInsErr, { userId });
+          return NextResponse.json(
+            { success: false, error: safeServerErrorMessage(stockInsErr, "Failed to create stock holding") },
+            { status: 500 }
+          );
+        }
+        holdingId = newHolding.id;
       }
 
       if (holdingId) {
         const today = getLocalDateString(new Date(), "Asia/Kolkata");
-        await supabaseAdmin.from("stock_transactions").insert({
+        const { error: stockTxErr } = await supabaseAdmin.from("stock_transactions").insert({
           user_id: userId,
           holding_id: holdingId,
           symbol: sym,
@@ -997,9 +1042,30 @@ export async function POST(req: NextRequest) {
           transaction_date: today,
           notes: "Recorded via Telegram",
         });
+        if (stockTxErr) {
+          logger.error("Failed recording stock transaction via Telegram; rolling back", "TelegramWebhook", stockTxErr, { userId });
+          if (createdNewStockHolding) {
+            await supabaseAdmin.from("stock_holdings").delete().eq("id", holdingId).eq("user_id", userId);
+          } else if (existing) {
+            await supabaseAdmin
+              .from("stock_holdings")
+              .update({
+                quantity: existing.quantity,
+                avg_buy_price: existing.avg_buy_price,
+                updated_at: existing.updated_at,
+              })
+              .eq("id", existing.id)
+              .eq("user_id", userId)
+              .eq("quantity", newQty);
+          }
+          return NextResponse.json(
+            { success: false, error: safeServerErrorMessage(stockTxErr, "Failed to record stock transaction") },
+            { status: 500 }
+          );
+        }
       }
 
-      await invalidateCachedData([getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO)]);
+      await invalidateUserCaches(userId, ["STOCKS", "PORTFOLIO", "ANALYTICS"]);
 
       await sendTelegramMessage({
         chatId,
@@ -1126,7 +1192,7 @@ export async function POST(req: NextRequest) {
       let catInput = aiMediaParsed?.category || "";
       let amt = aiMediaParsed?.amount || 0;
 
-      if (!catInput || amt <= 0) {
+      if (!catInput || !Number.isFinite(amt) || amt <= 0) {
         const clean = rawText.replace(/^\/setbudget\s*/i, "").replace(/^set\s+budget\s*(?:for)?\s*/i, "").trim();
         const match = clean.match(/^([a-zA-Z\s&]+?)\s*(?:to|=)?\s*(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)$/i);
         if (match) {
@@ -1135,7 +1201,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (!catInput || amt <= 0) {
+      if (!catInput || !Number.isFinite(amt) || amt <= 0) {
         await sendTelegramMessage({
           chatId,
           text:
@@ -1675,7 +1741,7 @@ export async function POST(req: NextRequest) {
     const isPureNumber = /^(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:rs\.?|inr|₹)?$/i.test(rawText.trim());
     if (isPureNumber) {
       const pureAmount = parseFloat(rawText.replace(/[^0-9.]/g, ""));
-      if (pureAmount > 0) {
+      if (Number.isFinite(pureAmount) && pureAmount > 0) {
         const expenseDate = getLocalDateString(new Date(), "Asia/Kolkata");
         const defaultAccount = userAccounts[0] || null;
 
@@ -1691,13 +1757,7 @@ export async function POST(req: NextRequest) {
         });
 
         if (!rpcErr) {
-          await invalidateCachedData([
-            getUserCacheKey(userId, CACHE_KEYS.EXPENSES),
-            getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS),
-            getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO),
-            getUserCacheKey(userId, CACHE_KEYS.LEDGER),
-            getUserCacheKey(userId, CACHE_KEYS.BUDGETS),
-          ]);
+          await invalidateUserCaches(userId, ["EXPENSES", "ACCOUNTS", "PORTFOLIO", "LEDGER", "BUDGETS", "ANALYTICS"]);
 
           const accountName = rpcResult?.account_name || defaultAccount?.name || "Cash";
           await sendTelegramMessage({
@@ -1735,27 +1795,33 @@ export async function POST(req: NextRequest) {
     // Direct /expense command e.g. "/expense Coffee 150 Cash"
     const directExpMatch = rawText.match(/^\/expense\s+([a-zA-Z0-9\s&]+?)\s+(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)(?:\s+([a-zA-Z0-9]+))?$/i);
     if (directExpMatch) {
-      aiParsed = {
-        intent: "expense",
-        title: directExpMatch[1].trim(),
-        amount: parseFloat(directExpMatch[2]),
-        category: "Other & Contingency",
-        accountQuery: directExpMatch[3]?.trim() || "",
-        confidence: 1,
-      };
+      const expAmt = parseFloat(directExpMatch[2]);
+      if (Number.isFinite(expAmt) && expAmt > 0) {
+        aiParsed = {
+          intent: "expense",
+          title: directExpMatch[1].trim(),
+          amount: expAmt,
+          category: "Other & Contingency",
+          accountQuery: directExpMatch[3]?.trim() || "",
+          confidence: 1,
+        };
+      }
     }
 
     // Direct /income command e.g. "/income Freelance 25000 SBI"
     const directIncMatch = rawText.match(/^\/income\s+([a-zA-Z0-9\s&]+?)\s+(?:rs\.?|inr|₹)?\s*([0-9]+(?:\.[0-9]+)?)(?:\s+([a-zA-Z0-9]+))?$/i);
     if (directIncMatch) {
-      aiParsed = {
-        intent: "income",
-        title: directIncMatch[1].trim(),
-        amount: parseFloat(directIncMatch[2]),
-        category: "Salary",
-        accountQuery: directIncMatch[3]?.trim() || "",
-        confidence: 1,
-      };
+      const incAmt = parseFloat(directIncMatch[2]);
+      if (Number.isFinite(incAmt) && incAmt > 0) {
+        aiParsed = {
+          intent: "income",
+          title: directIncMatch[1].trim(),
+          amount: incAmt,
+          category: "Salary",
+          accountQuery: directIncMatch[3]?.trim() || "",
+          confidence: 1,
+        };
+      }
     }
 
     // Fallback to classic intent classifier if AI did not return a definitive financial action
@@ -2002,7 +2068,7 @@ export async function POST(req: NextRequest) {
     if (claimedUpdateKey) {
       await releaseIdempotency(claimedUpdateKey).catch(() => {});
     }
-    const message = err instanceof Error ? err.message : "Internal server error";
+    const message = safeServerErrorMessage(err, "Internal server error");
     console.error("[Telegram Webhook] Error:", err);
     return NextResponse.json({ error: message }, { status: 500 });
   }

@@ -91,7 +91,7 @@ interface FinancialContextType {
   addNewTransaction: (tx: Omit<CanonicalTransaction, 'id' | 'user_id'>) => Promise<{ success: boolean; error?: string }>;
   executeTransfer: (params: { fromAccountId: string; toAccountId: string; amount: number; notes?: string }) => Promise<{ success: boolean; error?: string }>;
   createNewAccount: (params: { name: string; institution: string; type: Account['type']; balance: number }) => Promise<{ success: boolean; error?: string }>;
-  addNewGoal: (goal: Omit<SavingsGoal, 'id'>) => Promise<void>;
+  addNewGoal: (goal: Omit<SavingsGoal, 'id'>) => Promise<{ success: boolean; error?: string }>;
 }
 
 const defaultCashFlow: CashFlowMetrics = {
@@ -172,7 +172,7 @@ const FinancialContext = createContext<FinancialContextType>({
   addNewTransaction: async () => ({ success: false }),
   executeTransfer: async () => ({ success: false }),
   createNewAccount: async () => ({ success: false }),
-  addNewGoal: async () => {},
+  addNewGoal: async () => ({ success: false }),
 });
 
 export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -192,7 +192,12 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [totalBudgetLimit, setTotalBudgetLimit] = useState(0);
   const [netWorthHistory, setNetWorthHistory] = useState<NetWorthSnapshotPoint[]>([]);
   const [familyMembersCount, setFamilyMembersCount] = useState(0);
-  const [statementBounds, setStatementBounds] = useState<{ openingBalance: number; closingBalance: number } | null>(null);
+  const [statementBounds, setStatementBounds] = useState<{
+    openingBalance: number;
+    closingBalance: number;
+    totalCredits: number;
+    totalDebits: number;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPrivacyMasked, setIsPrivacyMasked] = useState(false);
@@ -386,8 +391,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const reconciliation = useMemo(() => {
     const opening = statementBounds?.openingBalance ?? 0;
     const closing = statementBounds?.closingBalance ?? 0;
-    return verifyStatementChecksum(opening, closing, cashFlow.genuineIncome, cashFlow.genuineExpense);
-  }, [statementBounds, cashFlow.genuineIncome, cashFlow.genuineExpense]);
+    const credits = statementBounds?.totalCredits ?? 0;
+    const debits = statementBounds?.totalDebits ?? 0;
+    return verifyStatementChecksum(opening, closing, credits, debits);
+  }, [statementBounds]);
 
   const insights = useMemo<FinancialInsight[]>(() => {
     if (demoMode) return fallbackInsights;
@@ -477,12 +484,13 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const addNewGoal = async (newGoalData: Omit<SavingsGoal, 'id'>) => {
     if (demoMode) {
       setGoals((prev) => [{ ...newGoalData, id: `goal-${Date.now()}` }, ...prev]);
-      return;
+      return { success: true };
     }
     const res = await apiCreateGoal(newGoalData);
     if (res.success) {
       await loadData();
     }
+    return { success: res.success, error: res.error };
   };
 
   return (

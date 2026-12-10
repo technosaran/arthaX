@@ -4,19 +4,121 @@ import Constants from 'expo-constants';
 
 const extra = (Constants.expoConfig?.extra as Record<string, string> | undefined) || {};
 
-export const SUPABASE_URL: string = 
-  process.env.EXPO_PUBLIC_SUPABASE_URL || 
-  extra.supabaseUrl || 
-  'https://fvpfzbuoizzjwgekuhot.supabase.co';
+export const SUPABASE_URL: string =
+  process.env.EXPO_PUBLIC_SUPABASE_URL ||
+  extra.supabaseUrl ||
+  (process.env.NODE_ENV === 'test' || process.env.VITEST ? 'https://example.supabase.co' : '');
 
-export const SUPABASE_ANON_KEY: string = 
-  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || 
-  extra.supabaseAnonKey || 
-  'sb_publishable_eb8KMAHsO_TnQgkhswFBXg_7tcL1qq4';
+export const SUPABASE_ANON_KEY: string =
+  process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ||
+  extra.supabaseAnonKey ||
+  (process.env.NODE_ENV === 'test' || process.env.VITEST ? 'test-anon-key-placeholder' : '');
+
+if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+  throw new Error(
+    '[Supabase Mobile Config] Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY environment configuration.'
+  );
+}
+
+type SecureStoreModule = {
+  getItemAsync: (key: string) => Promise<string | null>;
+  setItemAsync: (key: string, value: string) => Promise<void>;
+  deleteItemAsync: (key: string) => Promise<void>;
+};
+
+function getOptionalSecureStore(): SecureStoreModule | null {
+  try {
+    // Load expo-secure-store dynamically when native binary includes it
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('expo-secure-store') as Partial<SecureStoreModule>;
+    if (
+      mod &&
+      typeof mod.getItemAsync === 'function' &&
+      typeof mod.setItemAsync === 'function' &&
+      typeof mod.deleteItemAsync === 'function'
+    ) {
+      return mod as SecureStoreModule;
+    }
+  } catch {
+    // Fallback when running in pure JS test or before native module installation
+  }
+  return null;
+}
+
+const SECURE_CHUNK_SIZE = 1800;
+const CHUNK_META_SUFFIX = '__chunks';
+
+const authStorageAdapter = {
+  async getItem(key: string): Promise<string | null> {
+    const ss = getOptionalSecureStore();
+    if (ss) {
+      const meta = await ss.getItemAsync(`${key}${CHUNK_META_SUFFIX}`);
+      if (meta) {
+        const count = Number(meta);
+        if (Number.isInteger(count) && count > 0) {
+          const parts = await Promise.all(
+            Array.from({ length: count }, (_, idx) => ss.getItemAsync(`${key}__chunk_${idx}`))
+          );
+          if (parts.every((p) => typeof p === 'string')) {
+            return parts.join('');
+          }
+        }
+      }
+      const direct = await ss.getItemAsync(key);
+      if (direct !== null) return direct;
+      // Migrate legacy plaintext AsyncStorage session into hardware SecureStore on first read
+      const legacy = await AsyncStorage.getItem(key);
+      if (legacy !== null) {
+        await authStorageAdapter.setItem(key, legacy);
+        await AsyncStorage.removeItem(key);
+      }
+      return legacy;
+    }
+    return AsyncStorage.getItem(key);
+  },
+
+  async setItem(key: string, value: string): Promise<void> {
+    const ss = getOptionalSecureStore();
+    if (ss) {
+      if (value.length <= SECURE_CHUNK_SIZE) {
+        await ss.setItemAsync(key, value);
+        await ss.deleteItemAsync(`${key}${CHUNK_META_SUFFIX}`);
+      } else {
+        const chunks: string[] = [];
+        for (let i = 0; i < value.length; i += SECURE_CHUNK_SIZE) {
+          chunks.push(value.slice(i, i + SECURE_CHUNK_SIZE));
+        }
+        await Promise.all([
+          ...chunks.map((chunk, idx) => ss.setItemAsync(`${key}__chunk_${idx}`, chunk)),
+          ss.setItemAsync(`${key}${CHUNK_META_SUFFIX}`, String(chunks.length)),
+        ]);
+      }
+      await AsyncStorage.removeItem(key).catch(() => {});
+      return;
+    }
+    await AsyncStorage.setItem(key, value);
+  },
+
+  async removeItem(key: string): Promise<void> {
+    const ss = getOptionalSecureStore();
+    if (ss) {
+      const meta = await ss.getItemAsync(`${key}${CHUNK_META_SUFFIX}`);
+      const count = Number(meta || '0');
+      await Promise.all([
+        ss.deleteItemAsync(key),
+        ss.deleteItemAsync(`${key}${CHUNK_META_SUFFIX}`),
+        ...(Number.isInteger(count) && count > 0
+          ? Array.from({ length: count }, (_, idx) => ss.deleteItemAsync(`${key}__chunk_${idx}`))
+          : []),
+      ]);
+    }
+    await AsyncStorage.removeItem(key).catch(() => {});
+  },
+};
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
-    storage: AsyncStorage,
+    storage: authStorageAdapter,
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: false,

@@ -69,7 +69,13 @@ async function executeDueOccurrencesForRule(params: {
 
   while (currentScheduled <= todayStr && executedCount < maxInteractiveCatchup) {
     const idempotencyKey = `recurring_rule_exec:${ruleId}:${currentScheduled}`;
-    const claimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7).catch(() => true);
+    const claimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7).catch((err) => {
+      logger.warn("Idempotency claim failed for recurring rule execution", "RecurringAPI", {
+        ruleId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    });
     if (!claimed) break;
 
     const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_execute_recurring_rule_atomic", {
@@ -145,6 +151,10 @@ export const GET = createApiRoute({
     if (rulesRes.error) {
       logger.error("Failed to list recurring rules", "RecurringAPI", { error: rulesRes.error.message });
       return apiError("Failed to fetch recurring rules.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (accountsRes.error) {
+      logger.error("Failed to fetch accounts for recurring rules", "RecurringAPI", { error: accountsRes.error.message });
+      return apiError("Failed to fetch linked accounts.", "DATABASE_ERROR", 500, undefined, req);
     }
 
     const accountMap = new Map((accountsRes.data || []).map((a) => [a.id, a]));

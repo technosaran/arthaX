@@ -7,7 +7,7 @@ The ArthaX persistence tier is hosted on PostgreSQL via **Supabase**. The schema
 
 ## 2. Entity Relationship Model & Table Topology
 
-The database comprises 26 primary application tables grouped by financial domain:
+The database comprises 38+ application tables (verified end-to-end by `fn_wipe_user_data` and workspace export) grouped by financial domain:
 
 ```
 Core Financial:
@@ -54,7 +54,7 @@ Integrations & Profiles:
     RAISE EXCEPTION 'Access Denied: Cannot delete another user workspace';
   END IF;
   ```
-- **Execution**: Deletes all records across all 26 tables in dependency order within a single transaction. Returns a JSON map of counts per table.
+- **Execution**: Deletes all records across 38+ user-owned tables in dependency order within a single transaction, resets `Cash in Hand` to `0.00`, and clears integration tokens in `user_settings`. Returns a JSON map of counts per table.
 
 ### 3.2 Atomic Transfer Trigger (`fn_process_account_transfer`)
 - Intercepts inserts on `transfers`:

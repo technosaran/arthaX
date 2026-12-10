@@ -109,7 +109,7 @@ class TaxCalculationRequest(CalculationBaseRequest):
     realized_trades: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     unrealized_holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     assessment_year: Optional[str] = None
-    tax_slab_rate: Optional[float] = 0.30
+    tax_slab_rate: Optional[float] = Field(0.30, ge=0.0, le=0.45)
     filter_by_fy: Optional[bool] = False
     custom_rules: Optional[Dict[str, Any]] = None
     gross_salary: Optional[float] = None
@@ -155,7 +155,7 @@ class GmailSyncRequest(CalculationBaseRequest):
     access_token: str
     password_candidates: Optional[List[str]] = Field(default_factory=list)
     after_date: Optional[str] = None
-    max_messages: Optional[int] = 10
+    max_messages: Optional[int] = Field(10, ge=1, le=50)
     custom_query: Optional[str] = None
     family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
@@ -191,9 +191,13 @@ def calculate_expenses(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return expense_engine.execute(inputs, user_id=user_id)
+    try:
+        return expense_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/income")
@@ -202,9 +206,13 @@ def calculate_income(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return income_engine.execute(inputs, user_id=user_id)
+    try:
+        return income_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/budget")
@@ -213,9 +221,13 @@ def calculate_budget(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return budget_engine.execute(inputs, user_id=user_id)
+    try:
+        return budget_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/networth")
@@ -224,9 +236,13 @@ def calculate_networth(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return networth_engine.execute(inputs, user_id=user_id)
+    try:
+        return networth_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/investments")
@@ -235,9 +251,13 @@ def calculate_investments(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return investment_engine.execute(inputs, user_id=user_id)
+    try:
+        return investment_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/portfolio")
@@ -246,9 +266,13 @@ def calculate_portfolio(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return portfolio_engine.execute(inputs, user_id=user_id)
+    try:
+        return portfolio_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/reconciliation")
@@ -257,9 +281,13 @@ def calculate_reconciliation(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
-    return reconciliation_engine.execute(inputs, user_id=user_id)
+    try:
+        return reconciliation_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
 
 
 @router.post("/calculations/tax")
@@ -268,11 +296,12 @@ def calculate_tax(
     x_user_id: Optional[str] = Header(None),
     auth: dict = Depends(verify_auth_dependency),
 ):
+    from ..core.exceptions import CalculationEngineException
     user_id = resolve_user_id(payload.user_id, x_user_id, auth)
     inputs = payload.model_dump()
     try:
         return tax_engine.execute(inputs, user_id=user_id)
-    except ValueError as ve:
+    except (ValueError, CalculationEngineException) as ve:
         raise HTTPException(status_code=422, detail=str(ve))
 
 
@@ -325,7 +354,7 @@ def calculate_tax_regimes(
             version=tax_engine.ENGINE_VERSION,
             execution_time_ms=elapsed_ms,
             status="FAILED",
-            error_message=str(ve),
+            error=str(ve),
         )
         raise HTTPException(status_code=422, detail=str(ve))
     return {"success": True, "result": res}
@@ -375,14 +404,18 @@ def get_history(
     if auth.get("auth_method") == "cron_service":
         raise HTTPException(status_code=403, detail="Forbidden: Cron credential cannot query calculation history.")
 
-    if x_user_id and user_id and x_user_id != user_id:
+    auth_method = auth.get("auth_method")
+    is_admin_caller = bool(
+        auth.get("is_admin")
+        or has_scope(auth, ("admin", "history:global"))
+        or (auth_method == "development_bypass" and not is_production_env())
+    )
+
+    if not is_admin_caller and x_user_id and user_id and x_user_id != user_id:
         raise HTTPException(status_code=403, detail="Forbidden: Cannot query another user's calculation history.")
 
-    auth_method = auth.get("auth_method")
-    if auth.get("is_admin") or has_scope(auth, ("admin", "history:global")) or (
-        auth_method == "development_bypass" and not is_production_env()
-    ):
-        effective_user_id = x_user_id or user_id
+    if is_admin_caller:
+        effective_user_id = user_id if user_id is not None else x_user_id
     elif auth_method == "internal_service":
         effective_user_id = resolve_authorized_user_id(
             auth,

@@ -26,6 +26,8 @@ In the arthaX Web UI, users simply open **Settings → Integrations → Model Co
 ---
 
 ### 2. Local Stdio Connection (For Developers / Self-Hosting)
+> **Security Warning:** `SUPABASE_SERVICE_ROLE_KEY` bypasses PostgreSQL Row-Level Security (RLS). Never commit it, store it in synced cloud configs, or use local stdio mode on shared/untrusted machines. Prefer the authenticated Remote HTTP endpoint above whenever possible.
+
 For local testing or standalone single-tenant CLI development:
 
 ```bash

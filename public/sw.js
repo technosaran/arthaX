@@ -92,7 +92,9 @@ self.addEventListener('fetch', (event) => {
           .then((networkResponse) => {
             if (networkResponse && networkResponse.status === 200) {
               const clone = networkResponse.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+              event.waitUntil(
+                caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
+              );
             }
             return networkResponse;
           })

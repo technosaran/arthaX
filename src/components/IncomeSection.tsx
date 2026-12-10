@@ -857,7 +857,7 @@ export default function IncomeSection() {
             value={`${displayedIncomes.length} Deposits`}
             icon={<Wallet size={16} />}
             iconColor="neutral"
-            subtitle={`Avg: ${formatINR(averageIncome)} • Peak: ${formatINR(maxIncome)}`}
+            subtitle={<>Avg: <span className="privacy-mask">{formatINR(averageIncome)}</span> • Peak: <span className="privacy-mask">{formatINR(maxIncome)}</span></>}
           />
 
           {/* Card 4: Run-Rate */}

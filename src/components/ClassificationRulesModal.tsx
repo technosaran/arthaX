@@ -57,6 +57,8 @@ export default function ClassificationRulesModal({
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success) {
         setRules(Array.isArray(json.data) ? json.data : []);
+      } else {
+        showToast("Load Failed", json?.error?.message || "Could not retrieve classification rules.", "error");
       }
     } catch {
       showToast("Load Failed", "Could not retrieve classification rules.", "error");
@@ -104,6 +106,8 @@ export default function ClassificationRulesModal({
       );
       await fetchRules();
       onRulesChanged?.();
+    } catch {
+      showToast("Rule Save Failed", "Network error while creating classification rule.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -119,7 +123,12 @@ export default function ClassificationRulesModal({
         setRules((prev) => prev.filter((r) => r.id !== rule.id));
         showToast("Rule Removed", `Pattern "${rule.match_pattern}" deleted.`, "info");
         onRulesChanged?.();
+      } else {
+        const json = await res.json().catch(() => ({}));
+        showToast("Delete Failed", json?.error?.message || "Could not delete classification rule.", "error");
       }
+    } catch {
+      showToast("Delete Failed", "Network error while deleting classification rule.", "error");
     } finally {
       setDeletingId(null);
     }

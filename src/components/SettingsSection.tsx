@@ -39,6 +39,7 @@ import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
+import { getLocalDateString } from "@/utils/monthUtils";
 import {
   exportLedgerPDF,
   exportExpensesPDF,
@@ -149,16 +150,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const zerodhaCacheKey = useMemo(() => (userId ? getUserCacheKey(userId, CACHE_KEYS.ZERODHA) : ""), [userId]);
   const telegramCacheKey = useMemo(() => (userId ? getUserCacheKey(userId, CACHE_KEYS.TELEGRAM) : ""), [userId]);
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const sectionParam = params.get("section") as SettingsTab;
-      if (["profile", "statements", "integrations", "danger"].includes(sectionParam)) {
-        return sectionParam;
-      }
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || "profile");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const sectionParam = params.get("section") as SettingsTab;
+    if (["profile", "statements", "integrations", "danger"].includes(sectionParam)) {
+      setActiveTab(sectionParam);
     }
-    return initialTab || "profile";
-  });
+  }, []);
   const [greetingName, setGreetingName] = useState(profile?.name || "");
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [copiedAccountId, setCopiedAccountId] = useState(false);
@@ -1679,6 +1679,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         loading: false,
       };
       setTelegramData(resetTg);
+      updateProfileLocally({
+        telegram_chat_id: null,
+        telegram_username: null,
+        telegram_link_token: null,
+      });
       saveToLocalCache(telegramCacheKey, resetTg, 86400);
       showToast("Telegram Disconnected", "Your Telegram chat is no longer linked to arthaX.", "info");
     } catch {
@@ -1820,6 +1825,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       clearLocalFinancialCache();
       try {
         if (typeof window !== "undefined") {
+          if (userId) {
+            window.localStorage.removeItem(`arthax_cached_profile_${userId}`);
+          }
           window.localStorage.removeItem("arthax_cached_profile");
         }
       } catch {}
@@ -1944,7 +1952,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             budgets,
           };
 
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       const jsonContent = JSON.stringify(backupObject, null, 2);
       triggerFileDownload(jsonContent, `arthaX_backup_${dateStr}.json`, "application/json");
 
@@ -2080,7 +2088,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return;
       }
       const csvData = getExpensesCSV(expenses, accounts);
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_expenses_${dateStr}.csv`);
       showToast("Export Ready", `${expenses.length} expenses exported to CSV.`, "success");
     } catch {
@@ -2099,7 +2107,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return;
       }
       const csvData = getIncomeCSV(income, accounts);
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_income_${dateStr}.csv`);
       showToast("Export Ready", `${income.length} income records exported to CSV.`, "success");
     } catch {
@@ -2119,7 +2127,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return;
       }
       const csvData = getLedgerCSV(income, expenses, accounts);
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_Consolidated_Ledger_${dateStr}.csv`);
       showToast("Export Ready", `${totalTx} transactions exported to CSV.`, "success");
     } catch {
@@ -2138,7 +2146,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return;
       }
       const csvData = getBudgetsCSV(budgets);
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_budgets_${dateStr}.csv`);
       showToast("Export Ready", `${budgets.length} budget limits exported to CSV.`, "success");
     } catch {
@@ -2157,7 +2165,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return;
       }
       const csvData = getAccountsCSV(accounts);
-      const dateStr = new Date().toISOString().split("T")[0];
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_accounts_${dateStr}.csv`);
       showToast("Export Ready", `${accounts.length} accounts exported to CSV.`, "success");
     } catch {
@@ -2172,35 +2180,38 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     try {
       setExportingTarget("all_csv");
       const { accounts, income, expenses, budgets } = await fetchAllData();
-      const dateStr = new Date().toISOString().split("T")[0];
-      let exportedCount = 0;
+      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
+      const tasks: Array<() => void> = [];
 
       if (income.length > 0 || expenses.length > 0) {
-        triggerFileDownload(getLedgerCSV(income, expenses, accounts), `arthaX_Consolidated_Ledger_${dateStr}.csv`);
-        exportedCount++;
+        tasks.push(() => triggerFileDownload(getLedgerCSV(income, expenses, accounts), `arthaX_Consolidated_Ledger_${dateStr}.csv`));
       }
       if (expenses.length > 0) {
-        setTimeout(() => triggerFileDownload(getExpensesCSV(expenses, accounts), `arthaX_expenses_${dateStr}.csv`), 300);
-        exportedCount++;
+        tasks.push(() => triggerFileDownload(getExpensesCSV(expenses, accounts), `arthaX_expenses_${dateStr}.csv`));
       }
       if (income.length > 0) {
-        setTimeout(() => triggerFileDownload(getIncomeCSV(income, accounts), `arthaX_income_${dateStr}.csv`), 600);
-        exportedCount++;
+        tasks.push(() => triggerFileDownload(getIncomeCSV(income, accounts), `arthaX_income_${dateStr}.csv`));
       }
       if (budgets.length > 0) {
-        setTimeout(() => triggerFileDownload(getBudgetsCSV(budgets), `arthaX_budgets_${dateStr}.csv`), 900);
-        exportedCount++;
+        tasks.push(() => triggerFileDownload(getBudgetsCSV(budgets), `arthaX_budgets_${dateStr}.csv`));
       }
       if (accounts.length > 0) {
-        setTimeout(() => triggerFileDownload(getAccountsCSV(accounts), `arthaX_accounts_${dateStr}.csv`), 1200);
-        exportedCount++;
+        tasks.push(() => triggerFileDownload(getAccountsCSV(accounts), `arthaX_accounts_${dateStr}.csv`));
       }
 
-      if (exportedCount === 0) {
+      if (tasks.length === 0) {
         showToast("No Data", "No records found in database to export.", "info");
-      } else {
-        showToast("Bulk Export Complete", `${exportedCount} CSV files downloaded.`, "success");
+        return;
       }
+
+      for (let i = 0; i < tasks.length; i += 1) {
+        tasks[i]();
+        if (i < tasks.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+      }
+
+      showToast("Bulk Export Complete", `${tasks.length} CSV files downloaded.`, "success");
     } catch {
       showToast("Export Failed", "Could not complete bulk CSV export.", "error");
     } finally {
@@ -2990,7 +3001,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           type="date"
                           leftIcon={<Calendar size={14} />}
                           value={dobInput}
-                          max={new Date().toISOString().split("T")[0]}
+                          max={getLocalDateString(new Date(), "Asia/Kolkata")}
                           onChange={(e) => setDobInput(e.target.value)}
                           className="font-mono text-xs"
                           helperText={gmailStatus.bankingIdentity?.dobMasked ? `Saved: ${gmailStatus.bankingIdentity.dobMasked}` : "Used for SBI & ICICI decryption"}

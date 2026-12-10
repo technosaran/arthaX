@@ -34,7 +34,7 @@ export interface NiceScaleResult {
  * rather than arbitrary or unevenly rounded values.
  */
 export function getNiceScale(rawMax: number, targetTicks: number = 4): NiceScaleResult {
-  if (rawMax <= 0) {
+  if (!Number.isFinite(rawMax) || rawMax <= 0) {
     return {
       max: 10000,
       step: 2500,

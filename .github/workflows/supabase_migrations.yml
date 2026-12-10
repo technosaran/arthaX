@@ -20,6 +20,7 @@ jobs:
   deploy:
     name: Apply Database Migrations
     runs-on: ubuntu-latest
+    environment: production
 
     steps:
       - name: 1. Checkout Repository
@@ -58,7 +59,7 @@ jobs:
       - name: 3. Set Up Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: v2.20.1
 
       - name: 4. Verify CLI Installation
         run: |

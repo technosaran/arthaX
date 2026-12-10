@@ -1129,7 +1129,16 @@ export default function AccountsSection() {
               leftIcon={<span className="font-mono text-xs font-bold">₹</span>}
             />
 
-            <div>
+            <Input
+              label="Last 4 Digits (Optional)"
+              placeholder="e.g. 4242"
+              maxLength={4}
+              value={lastFour}
+              onChange={(e) => setLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            />
+          </div>
+
+          <div>
               <label className="block text-[11px] sm:text-xs font-semibold tracking-tight text-[var(--app-fg)] mb-1">
                 Classification
               </label>
@@ -1158,7 +1167,6 @@ export default function AccountsSection() {
                 </button>
               </div>
             </div>
-          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
@@ -1233,7 +1241,13 @@ export default function AccountsSection() {
       {/* POPUP MODAL: Account-to-Account Internal Transfer */}
       <Modal
         isOpen={isTransferModalOpen}
-        onClose={() => !transferSubmitting && setIsTransferModalOpen(false)}
+        onClose={() => {
+          if (!transferSubmitting) {
+            setIsTransferModalOpen(false);
+            setTransferAmount("");
+            setTransferNotes("");
+          }
+        }}
         title="Internal Account Transfer"
         size="md"
       >
@@ -1322,7 +1336,11 @@ export default function AccountsSection() {
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setIsTransferModalOpen(false)}
+              onClick={() => {
+                setIsTransferModalOpen(false);
+                setTransferAmount("");
+                setTransferNotes("");
+              }}
             >
               Cancel
             </Button>

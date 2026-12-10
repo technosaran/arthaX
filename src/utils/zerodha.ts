@@ -615,12 +615,14 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     // 2. Ensure or update Zerodha account in `accounts` table with fresh wallet cash balance
     let zerodhaAccountId: string | null = null;
     try {
-      const { data: existingAccount } = await supabaseAdmin
+      const { data: existingAccounts } = await supabaseAdmin
         .from("accounts")
         .select("id, balance")
         .eq("user_id", userId)
         .or("name.ilike.%Zerodha%,name.ilike.%Kite%")
-        .maybeSingle();
+        .order("created_at", { ascending: true })
+        .limit(1);
+      const existingAccount = Array.isArray(existingAccounts) ? existingAccounts[0] : existingAccounts;
 
       if (existingAccount) {
         zerodhaAccountId = existingAccount.id;
@@ -650,7 +652,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             type: "INVESTMENT",
             balance: walletBalance,
             currency: "INR",
-            last_four: "HXH648",
+            last_four: null,
           })
           .select("id")
           .maybeSingle();
@@ -795,7 +797,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
               const isZerodhaOwned =
                 o.source === "zerodha_api" ||
                 (!o.source && (!o.demat_account || o.demat_account === "ZERODHA"));
-              return isZerodhaOwned && !activeSymbols.has(`${o.symbol.toUpperCase()}:${o.exchange.toUpperCase()}`);
+              return isZerodhaOwned && !activeSymbols.has(`${String(o.symbol || "").toUpperCase()}:${String(o.exchange || "NSE").toUpperCase()}`);
             })
             .map((d) => d.id);
           if (deleteIds.length > 0) {
@@ -889,7 +891,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           last_synced_at: nowIso,
           units,
           avg_nav: avgNav,
-          invested_amount: units * avgNav,
+          invested_amount: Math.round(units * avgNav * 100) / 100,
           current_nav: mf.last_price || avgNav,
           nav_date: todayIso,
           account_id: zerodhaAccountId,
@@ -899,34 +901,38 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         mfSynced++;
       }
 
+      let mfUpsertSucceeded = true;
       if (mfRowsToUpsert.length > 0) {
         const { error: mfUpsertErr } = await supabaseAdmin
           .from("mutual_fund_holdings")
           .upsert(mfRowsToUpsert, { onConflict: "user_id,folio_number,scheme_code" });
         if (mfUpsertErr) {
+          mfUpsertSucceeded = false;
           syncErrors.push(`mutual_fund_holdings upsert: ${mfUpsertErr.message}`);
-        } else {
-          // Cleanup previously synced Coin holdings ONLY when upsert succeeded
-          try {
-            const { data: oldMfs } = await supabaseAdmin
-              .from("mutual_fund_holdings")
-              .select("id, scheme_code, folio_number, source, notes")
-              .eq("user_id", userId)
-              .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Coin DEMAT%");
+        }
+      }
 
-            const deleteMfIds = (oldMfs || [])
-              .filter((o: any) => (!o.source || o.source === "zerodha_api") && !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
-              .map((d) => d.id);
-            if (deleteMfIds.length > 0) {
-              await supabaseAdmin
-                .from("mutual_fund_holdings")
-                .delete()
-                .eq("user_id", userId)
-                .in("id", deleteMfIds);
-            }
-          } catch (cleanupErr) {
-            logger.warn("[Zerodha Sync] Old mutual fund holdings cleanup notice:", String(cleanupErr));
+      if (mfUpsertSucceeded) {
+        // Cleanup previously synced Coin holdings when snapshot succeeded (even if 0 active funds remain)
+        try {
+          const { data: oldMfs } = await supabaseAdmin
+            .from("mutual_fund_holdings")
+            .select("id, scheme_code, folio_number, source, notes")
+            .eq("user_id", userId)
+            .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Coin DEMAT%");
+
+          const deleteMfIds = (oldMfs || [])
+            .filter((o: any) => (!o.source || o.source === "zerodha_api") && !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
+            .map((d) => d.id);
+          if (deleteMfIds.length > 0) {
+            await supabaseAdmin
+              .from("mutual_fund_holdings")
+              .delete()
+              .eq("user_id", userId)
+              .in("id", deleteMfIds);
           }
+        } catch (cleanupErr) {
+          logger.warn("[Zerodha Sync] Old mutual fund holdings cleanup notice:", String(cleanupErr));
         }
       }
     }

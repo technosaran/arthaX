@@ -87,8 +87,13 @@ export function evaluateTransferEvidence(
     const destAccount = accountsMap.get(credit.account_id);
     const srcAccount = accountsMap.get(debit.account_id);
 
-    const destHint = destAccount?.last_four && destAccount.last_four !== "0000" && dNarr.includes(destAccount.last_four);
-    const srcHint = srcAccount?.last_four && srcAccount.last_four !== "0000" && cNarr.includes(srcAccount.last_four);
+    const hasBoundedLastFour = (text: string, lastFour?: string) => {
+      if (!lastFour || lastFour === "0000" || !/^\d{4}$/.test(lastFour)) return false;
+      const re = new RegExp(`(?:^|[^\\d])${lastFour}(?:$|[^\\d])`);
+      return re.test(text);
+    };
+    const destHint = hasBoundedLastFour(dNarr, destAccount?.last_four);
+    const srcHint = hasBoundedLastFour(cNarr, srcAccount?.last_four);
 
     if (destHint || srcHint) {
       return { isMatch: true, confidence: 0.95, reason: "Account identifier cross-reference evidence in narration" };
@@ -191,16 +196,16 @@ export async function reconcileInternalTransfers(
 
     type TxRow = (typeof unmatchedTxs)[number];
     const debits: TxRow[] = [];
-    const creditsByAmount = new Map<number, Array<TxRow & { ts: number }>>();
+    const creditsByAmountCents = new Map<number, Array<TxRow & { ts: number }>>();
 
     for (const tx of unmatchedTxs) {
       if (tx.direction === "DEBIT") {
         debits.push(tx);
       } else if (tx.direction === "CREDIT") {
-        const amt = Number(tx.amount);
-        const list = creditsByAmount.get(amt) || [];
+        const amtCents = Math.round(Number(tx.amount) * 100);
+        const list = creditsByAmountCents.get(amtCents) || [];
         list.push({ ...tx, ts: Date.parse(tx.transaction_date) });
-        creditsByAmount.set(amt, list);
+        creditsByAmountCents.set(amtCents, list);
       }
     }
 
@@ -217,7 +222,8 @@ export async function reconcileInternalTransfers(
 
       const debitDate = Date.parse(debit.transaction_date);
       const debitAmount = Number(debit.amount);
-      const candidates = creditsByAmount.get(debitAmount);
+      const debitAmountCents = Math.round(debitAmount * 100);
+      const candidates = creditsByAmountCents.get(debitAmountCents);
       if (!candidates) continue;
 
       let bestCredit: TxRow | null = null;
@@ -246,8 +252,8 @@ export async function reconcileInternalTransfers(
         matchedDebitIds.add(debit.id);
 
         // 1. Mark both canonical transactions as internal transfers
-        // Safe concurrency: ensure transfer_counterpart_id is still null before claiming
-        const { error: updDebErr } = await supabaseAdmin
+        // Safe concurrency: ensure transfer_counterpart_id is still null before claiming when supported
+        let debQ: any = supabaseAdmin
           .from("canonical_transactions")
           .update({
             is_transfer: true,
@@ -256,6 +262,10 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", debit.id)
           .eq("user_id", userId);
+        if (typeof debQ.is === "function") {
+          debQ = debQ.is("transfer_counterpart_id", null);
+        }
+        const { error: updDebErr } = await debQ;
 
         if (updDebErr) {
           matchedCreditIds.delete(bestCredit.id);
@@ -263,7 +273,7 @@ export async function reconcileInternalTransfers(
           continue;
         }
 
-        const { error: updCredErr } = await supabaseAdmin
+        let credQ: any = supabaseAdmin
           .from("canonical_transactions")
           .update({
             is_transfer: true,
@@ -272,6 +282,10 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", bestCredit.id)
           .eq("user_id", userId);
+        if (typeof credQ.is === "function") {
+          credQ = credQ.is("transfer_counterpart_id", null);
+        }
+        const { error: updCredErr } = await credQ;
 
         if (updCredErr) {
           // Revert debit update if credit update failed

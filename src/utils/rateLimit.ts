@@ -158,12 +158,14 @@ export async function rateLimit(
  * or false if this is a duplicate replay within the TTL window.
  * When `failClosed` is enabled, unavailable distributed coordination rejects claims safely.
  */
-export async function checkAndSetIdempotency(
+export type IdempotencyClaimStatus = "claimed" | "duplicate" | "unavailable";
+
+export async function checkAndSetIdempotencyStrict(
   key: string,
   ttlSeconds: number = 86400,
   options?: { failClosed?: boolean; enforceInTest?: boolean }
-): Promise<boolean> {
-  if (!key) return true;
+): Promise<IdempotencyClaimStatus> {
+  if (!key) return "claimed";
 
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
   const shouldFailClosed = Boolean(options?.failClosed && (!isTest || options?.enforceInTest));
@@ -173,13 +175,13 @@ export async function checkAndSetIdempotency(
       const redisKey = `arthax:idempotency:${key}`;
       // SET key "1" NX EX ttlSeconds -> returns "OK" if set, null if key already exists
       const setSuccess = await redis.set(redisKey, "1", { nx: true, ex: ttlSeconds });
-      return Boolean(setSuccess);
+      return setSuccess ? "claimed" : "duplicate";
     } catch (err) {
       console.warn(`[Idempotency] Redis check failed for ${key}:`, err);
-      if (shouldFailClosed) return false;
+      if (shouldFailClosed) return "unavailable";
     }
   } else if (shouldFailClosed) {
-    return false;
+    return "unavailable";
   }
 
   const memoryKey = `idemp:${key}`;
@@ -187,12 +189,21 @@ export async function checkAndSetIdempotency(
   const existing = inMemoryStore.get(memoryKey);
 
   if (existing && existing.resetAt > now) {
-    return false; // Already processed
+    return "duplicate"; // Already processed
   }
 
   pruneMemoryStoreIfNeeded(now);
   inMemoryStore.set(memoryKey, { count: 1, resetAt: now + ttlSeconds * 1000 });
-  return true;
+  return "claimed";
+}
+
+export async function checkAndSetIdempotency(
+  key: string,
+  ttlSeconds: number = 86400,
+  options?: { failClosed?: boolean; enforceInTest?: boolean }
+): Promise<boolean> {
+  const status = await checkAndSetIdempotencyStrict(key, ttlSeconds, options);
+  return status === "claimed";
 }
 
 /**

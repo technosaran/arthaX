@@ -140,7 +140,7 @@ export const POST = createApiRoute({
     // 1. Fetch existing integration to check for real OAuth tokens
     const { data: existingInt, error: fetchIntErr } = await supabaseAdmin
       .from("gmail_integrations")
-      .select("id, email_address, access_token_encrypted, refresh_token_encrypted, sync_status")
+      .select("id, email_address, access_token_encrypted, refresh_token_encrypted, sync_status, last_sync_at, error_details, created_at, updated_at")
       .eq("user_id", userId!)
       .maybeSingle();
 
@@ -181,7 +181,7 @@ export const POST = createApiRoute({
           })
           .eq("id", existingInt.id)
           .eq("user_id", userId!)
-          .select()
+          .select("id, email_address, sync_status, last_sync_at, error_details, created_at, updated_at")
           .single();
 
         if (updateErr) {
@@ -208,7 +208,7 @@ export const POST = createApiRoute({
             },
             { onConflict: "user_id" }
           )
-          .select()
+          .select("id, email_address, sync_status, last_sync_at, error_details, created_at, updated_at")
           .single();
 
         if (upsertErr) {
@@ -218,7 +218,15 @@ export const POST = createApiRoute({
         updatedIntegration = data;
       }
     } else if (existingInt) {
-      updatedIntegration = existingInt;
+      updatedIntegration = {
+        id: existingInt.id,
+        email_address: existingInt.email_address,
+        sync_status: existingInt.sync_status,
+        last_sync_at: existingInt.last_sync_at,
+        error_details: existingInt.error_details,
+        created_at: existingInt.created_at,
+        updated_at: existingInt.updated_at,
+      };
       syncStatus = existingInt.sync_status;
       isConnected = Boolean(hasRealTokens && syncStatus === "ACTIVE");
     }

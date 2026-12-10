@@ -57,7 +57,11 @@ export default function ServiceWorkerRegister() {
         });
     };
 
-    window.addEventListener("load", handleLoad);
+    if (document.readyState === "complete") {
+      handleLoad();
+    } else {
+      window.addEventListener("load", handleLoad);
+    }
     window.addEventListener("arthax:apply-pwa-update", handleApplyUpdate);
     navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
 

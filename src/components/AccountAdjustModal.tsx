@@ -15,6 +15,7 @@ import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
+import { getLocalDateString } from "@/utils/monthUtils";
 
 export interface AccountItem {
   id: string;
@@ -143,7 +144,7 @@ function AccountAdjustModalContent({
   const [toAccountId, setToAccountId] = useState(defaults.toAccountId);
   const [category, setCategory] = useState(defaults.category);
   const [title, setTitle] = useState(defaults.title);
-  const [date, setDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [date, setDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [notes] = useState("");
   const [exactBalanceInput, setExactBalanceInput] = useState(() => account.balance.toString());
   const [submitting, setSubmitting] = useState(false);
@@ -898,16 +899,24 @@ function AccountAdjustModalContent({
 
                   {parsedAmount > 0 && (
                     <div className="p-2.5 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] font-mono text-xs flex items-center justify-between">
-                      <span className="text-[var(--app-muted)]">Current: {formatINR(account.balance)}</span>
+                      <span className="text-[var(--app-muted)]">
+                        Current: <span className="privacy-mask">{formatINR(account.balance)}</span>
+                      </span>
                       <span
                         className={`font-bold ${adjustType === "add" ? "text-emerald-700 dark:text-emerald-400" : "text-rose-700 dark:text-rose-400"}`}
                       >
                         New:{" "}
-                        {formatINR(
-                          adjustType === "add"
-                            ? account.balance + parsedAmount
-                            : Math.max(0, account.balance - parsedAmount)
-                        )}
+                        <span className="privacy-mask">
+                          {formatINR(
+                            account.classification === "liability"
+                              ? adjustType === "add"
+                                ? Math.max(0, Number((account.balance - parsedAmount).toFixed(2)))
+                                : Number((account.balance + parsedAmount).toFixed(2))
+                              : adjustType === "add"
+                                ? Number((account.balance + parsedAmount).toFixed(2))
+                                : Math.max(0, Number((account.balance - parsedAmount).toFixed(2)))
+                          )}
+                        </span>
                       </span>
                     </div>
                   )}

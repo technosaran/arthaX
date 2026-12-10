@@ -286,6 +286,37 @@ def open_pdf_document(
     )
 
 
+def safe_peek_pdf_text(content: bytes, max_pages: int = 2) -> Tuple[bool, str]:
+    """
+    Safely inspects up to `max_pages` of a PDF for adapter detection without leaking
+    PyMuPDF handles or opening oversized/malformed inputs.
+    Returns `(is_encrypted, upper_text)`.
+    """
+    if not content or len(content) > MAX_PDF_SIZE_BYTES:
+        return False, ""
+    if not content.lstrip()[:5].startswith(b"%PDF-"):
+        return False, ""
+    doc = None
+    try:
+        doc = pymupdf.open(stream=content, filetype="pdf")
+        if doc.needs_pass:
+            return True, ""
+        if doc.page_count > MAX_PDF_PAGES:
+            return False, ""
+        chunks: List[str] = []
+        for i in range(min(max_pages, doc.page_count)):
+            chunks.append((doc[i].get_text() or "").upper())
+        return False, "".join(chunks)
+    except Exception:
+        return False, ""
+    finally:
+        if doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                pass
+
+
 def generate_candidate_passwords(
     dob_ddmmyyyy: Optional[str] = None,
     mobile_last5: Optional[str] = None,

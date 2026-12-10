@@ -14,11 +14,11 @@ import { encryptSensitiveData } from "@/utils/crypto";
 import { z } from "zod";
 
 const AutoLoginSchema = z.object({
-  userId: z.string().optional(),
-  password: z.string().optional(),
-  totpSecret: z.string().optional(),
-  apiKey: z.string().optional(),
-  apiSecret: z.string().optional(),
+  userId: z.string().max(128).optional(),
+  password: z.string().max(128).optional(),
+  totpSecret: z.string().max(128).optional(),
+  apiKey: z.string().max(128).optional(),
+  apiSecret: z.string().max(128).optional(),
 });
 
 // POST: Execute headless automated TOTP login and sync portfolio
@@ -40,7 +40,14 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const contentLengthHeader = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(contentLengthHeader) && contentLengthHeader > 64 * 1024) {
+      return apiError("Request payload too large", "PAYLOAD_TOO_LARGE", 413, undefined, req);
+    }
     const rawBody = await req.text().catch(() => "");
+    if (Buffer.byteLength(rawBody, "utf8") > 64 * 1024) {
+      return apiError("Request payload too large", "PAYLOAD_TOO_LARGE", 413, undefined, req);
+    }
     let body: unknown = {};
     if (rawBody.trim()) {
       try {

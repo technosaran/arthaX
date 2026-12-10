@@ -532,9 +532,25 @@ export default function AppleWalletCard({
     })
     .join(" ");
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isStacked && !onSelect) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (isStacked) {
+        onSelectInStack?.();
+      } else {
+        onSelect?.(account);
+      }
+    }
+  };
+
   return (
     <div
       onClick={isStacked ? onSelectInStack : onSelect ? () => onSelect(account) : undefined}
+      onKeyDown={isStacked || onSelect ? handleKeyDown : undefined}
+      role={isStacked || onSelect ? "button" : undefined}
+      tabIndex={isStacked || onSelect ? 0 : undefined}
+      aria-pressed={isStacked || onSelect ? isSelected : undefined}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       className={`group relative aspect-[1.586/1] w-full rounded-[22px] sm:rounded-[24px] p-5 sm:p-6 flex flex-col justify-between overflow-hidden transition-all duration-300 ease-out select-none ${

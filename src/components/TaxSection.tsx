@@ -542,7 +542,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     a.href = url;
     a.download = `arthax-tax-rules-current-${assessmentYear}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleImportPresetJson = async () => {
@@ -1568,19 +1568,26 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                           type="number"
                           disabled={idx === editorRulesDraft.newRegime.slabs.length - 1}
                           placeholder={idx === editorRulesDraft.newRegime.slabs.length - 1 ? "Top (∞)" : "Ceiling (₹)"}
-                          value={slab.upTo ?? ""}
+                          value={slab.upTo === 0 ? "" : (slab.upTo ?? "")}
                           onChange={(e) => {
                             const isLast = idx === editorRulesDraft.newRegime.slabs.length - 1;
                             if (isLast) return;
-                            const prevCeiling = idx > 0 ? editorRulesDraft.newRegime.slabs[idx - 1]?.upTo || 0 : 0;
                             const val = e.target.value.trim();
                             if (val === "") {
-                              updateNewSlab(idx, { upTo: prevCeiling + 100000 });
+                              updateNewSlab(idx, { upTo: 0 });
                               return;
                             }
                             const num = Number(val);
                             if (Number.isFinite(num)) {
-                              updateNewSlab(idx, { upTo: Math.max(1, num) });
+                              updateNewSlab(idx, { upTo: Math.max(0, num) });
+                            }
+                          }}
+                          onBlur={() => {
+                            const isLast = idx === editorRulesDraft.newRegime.slabs.length - 1;
+                            if (isLast) return;
+                            const prevCeiling = idx > 0 ? editorRulesDraft.newRegime.slabs[idx - 1]?.upTo || 0 : 0;
+                            if (!slab.upTo || slab.upTo <= prevCeiling) {
+                              updateNewSlab(idx, { upTo: prevCeiling + 100000 });
                             }
                           }}
                           className="w-full px-2 py-1 rounded-md border border-[var(--app-border)] bg-[var(--app-card)] font-mono text-[11px] disabled:opacity-60"

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useId } from "react";
 import { Landmark } from "lucide-react";
 import {
   getBankDomain,
@@ -21,6 +21,7 @@ interface BankLogoProps {
    ========================================================================= */
 
 function CashMark({ size, className = "" }: { size: number; className?: string }) {
+  const gradId = `cashGradBank-${useId()}`;
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 ${className}`}
@@ -33,9 +34,9 @@ function CashMark({ size, className = "" }: { size: number; className?: string }
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
       >
-        <rect width="170" height="170" rx="38" fill="url(#cashGradBank)" />
+        <rect width="170" height="170" rx="38" fill={`url(#${gradId})`} />
         <defs>
-          <linearGradient id="cashGradBank" x1="0" y1="0" x2="170" y2="170" gradientUnits="userSpaceOnUse">
+          <linearGradient id={gradId} x1="0" y1="0" x2="170" y2="170" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#064E3B" />
             <stop offset="100%" stopColor="#022c22" />
           </linearGradient>

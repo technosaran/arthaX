@@ -758,6 +758,8 @@ export function calculateTaxHarvesting(
   let nonEquityLtcgIndexedNet = 0;
   let nonEquityNet = roundMoney(realized?.nonEquityRealizedGain ?? 0);
   let cryptoVdaGain = roundMoney(Math.max(0, roundMoney(realized?.cryptoVdaGain ?? 0)));
+  let realizedStcl = 0;
+  let realizedLtcl = 0;
   let realizedLegallyUsableLoss = roundMoney(Math.max(0, roundMoney(realized?.realizedCapitalLossUsable ?? 0)));
   const reviewRequiredRealizedTrades: Array<{ assetClass: string; gain: number; reason: string }> = [];
 
@@ -797,6 +799,8 @@ export function calculateTaxHarvesting(
         continue;
       }
 
+      const isLongTermLoss = outcome.holdingPeriodStatus === 'LONG_TERM';
+
       if (outcome.taxTreatment === 'EQUITY_112A') {
         if (gain >= 0) {
           if (outcome.applicableRule === 'ITA_SEC_112A_PRE_FA2_10PCT') {
@@ -805,7 +809,10 @@ export function calculateTaxHarvesting(
             equityLtcgNet = addMoney(equityLtcgNet, gain);
           }
         } else {
-          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+          const lossAbs = Math.abs(gain);
+          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, lossAbs);
+          if (isLongTermLoss) realizedLtcl = addMoney(realizedLtcl, lossAbs);
+          else realizedStcl = addMoney(realizedStcl, lossAbs);
         }
       } else if (outcome.taxTreatment === 'EQUITY_111A') {
         if (gain >= 0) {
@@ -815,31 +822,77 @@ export function calculateTaxHarvesting(
             equityStcgNet = addMoney(equityStcgNet, gain);
           }
         } else {
-          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+          const lossAbs = Math.abs(gain);
+          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, lossAbs);
+          realizedStcl = addMoney(realizedStcl, lossAbs);
         }
       } else if (outcome.taxTreatment === 'NON_EQUITY_LTCG_12_5') {
-        if (gain >= 0) nonEquityLtcg12_5Net = addMoney(nonEquityLtcg12_5Net, gain);
-        else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        if (gain >= 0) {
+          nonEquityLtcg12_5Net = addMoney(nonEquityLtcg12_5Net, gain);
+        } else {
+          const lossAbs = Math.abs(gain);
+          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, lossAbs);
+          if (isLongTermLoss) realizedLtcl = addMoney(realizedLtcl, lossAbs);
+          else realizedStcl = addMoney(realizedStcl, lossAbs);
+        }
       } else if (outcome.taxTreatment === 'NON_EQUITY_LTCG_INDEXED_20') {
-        if (gain >= 0) nonEquityLtcgIndexedNet = addMoney(nonEquityLtcgIndexedNet, gain);
-        else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        if (gain >= 0) {
+          nonEquityLtcgIndexedNet = addMoney(nonEquityLtcgIndexedNet, gain);
+        } else {
+          const lossAbs = Math.abs(gain);
+          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, lossAbs);
+          if (isLongTermLoss) realizedLtcl = addMoney(realizedLtcl, lossAbs);
+          else realizedStcl = addMoney(realizedStcl, lossAbs);
+        }
       } else {
-        if (gain >= 0) nonEquityNet = addMoney(nonEquityNet, gain);
-        else realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, Math.abs(gain));
+        if (gain >= 0) {
+          nonEquityNet = addMoney(nonEquityNet, gain);
+        } else {
+          const lossAbs = Math.abs(gain);
+          realizedLegallyUsableLoss = addMoney(realizedLegallyUsableLoss, lossAbs);
+          realizedStcl = addMoney(realizedStcl, lossAbs);
+        }
       }
     }
   }
 
-  const equityLtcgPostFa24 = roundMoney(Math.max(0, equityLtcgNet));
-  const equityLtcgPreFa24 = roundMoney(Math.max(0, equityLtcgPreFa24Net));
+  let remLtcl = realizedLtcl;
+  let remStcl = realizedStcl;
+  const absorbLoss = (gainVal: number, lossPool: number): [number, number] => {
+    if (gainVal <= 0 || lossPool <= 0) return [Math.max(0, gainVal), lossPool];
+    const used = Math.min(gainVal, lossPool);
+    return [subMoney(gainVal, used), subMoney(lossPool, used)];
+  };
+
+  // ITA Sec 70/71: LTCL sets off only LTCG (highest rate first); STCL sets off highest-rate gains first (STCG -> LTCG)
+  let equityStcgPostFa24 = roundMoney(Math.max(0, equityStcgNet));
+  let equityStcgPreFa24 = roundMoney(Math.max(0, equityStcgPreFa24Net));
+  let nonEquityRealizedGain = roundMoney(Math.max(0, nonEquityNet));
+  let equityLtcgPostFa24 = roundMoney(Math.max(0, equityLtcgNet));
+  let equityLtcgPreFa24 = roundMoney(Math.max(0, equityLtcgPreFa24Net));
+  let nonEquityLtcg12_5Realized = roundMoney(Math.max(0, nonEquityLtcg12_5Net));
+  let nonEquityLtcgIndexedRealized = roundMoney(Math.max(0, nonEquityLtcgIndexedNet));
+
+  // Step 1: STCL absorbs STCG / non-equity slab gains (highest marginal rate first)
+  [nonEquityRealizedGain, remStcl] = absorbLoss(nonEquityRealizedGain, remStcl);
+  [equityStcgPostFa24, remStcl] = absorbLoss(equityStcgPostFa24, remStcl);
+  [equityStcgPreFa24, remStcl] = absorbLoss(equityStcgPreFa24, remStcl);
+
+  // Step 2: LTCL + any remaining STCL absorb LTCG (20% indexed -> 12.5% -> 10%)
+  const applyLtcgSetOff = (lossPool: number): number => {
+    let rem = lossPool;
+    [nonEquityLtcgIndexedRealized, rem] = absorbLoss(nonEquityLtcgIndexedRealized, rem);
+    [nonEquityLtcg12_5Realized, rem] = absorbLoss(nonEquityLtcg12_5Realized, rem);
+    [equityLtcgPostFa24, rem] = absorbLoss(equityLtcgPostFa24, rem);
+    [equityLtcgPreFa24, rem] = absorbLoss(equityLtcgPreFa24, rem);
+    return rem;
+  };
+  remLtcl = applyLtcgSetOff(remLtcl);
+  remStcl = applyLtcgSetOff(remStcl);
+
   const ltcgRealized = addMoney(equityLtcgPostFa24, equityLtcgPreFa24);
-  const equityStcgPostFa24 = roundMoney(Math.max(0, equityStcgNet));
-  const equityStcgPreFa24 = roundMoney(Math.max(0, equityStcgPreFa24Net));
   const stcgRealized = addMoney(equityStcgPostFa24, equityStcgPreFa24);
-  const nonEquityLtcg12_5Realized = roundMoney(Math.max(0, nonEquityLtcg12_5Net));
-  const nonEquityLtcgIndexedRealized = roundMoney(Math.max(0, nonEquityLtcgIndexedNet));
   const nonEquityLtcgRealized = addMoney(nonEquityLtcg12_5Realized, nonEquityLtcgIndexedRealized);
-  const nonEquityRealizedGain = roundMoney(Math.max(0, nonEquityNet));
 
   const effectiveLtcgExemptionLimit =
     equityLtcgPreFa24 > 0 && equityLtcgPostFa24 === 0 && isoDateOnOrAfter(evalDate, FINANCE_ACT_2024_EFFECTIVE_DATE) === false

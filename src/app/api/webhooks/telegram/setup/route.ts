@@ -88,7 +88,14 @@ export async function POST(req: NextRequest) {
       webhookUrl = parsedCustom.toString();
     }
 
-    const secretToken = body.secret_token || process.env.TELEGRAM_WEBHOOK_SECRET;
+    const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    if (body.secret_token && configuredSecret && body.secret_token !== configuredSecret) {
+      return NextResponse.json(
+        { error: "Forbidden: cannot override configured TELEGRAM_WEBHOOK_SECRET via request body." },
+        { status: 403 }
+      );
+    }
+    const secretToken = configuredSecret || body.secret_token;
 
     const res = await setTelegramWebhook({
       webhookUrl,

@@ -115,7 +115,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           updateProfileSafely(newProf);
           profileFetchedForRef.current = userId;
           try {
-            window.localStorage.setItem(`arthax_cached_profile_${userId}`, JSON.stringify(newProf));
+            const { telegram_link_token: _omitToken, ...cacheSafeProf } = newProf;
+            window.localStorage.setItem(`arthax_cached_profile_${userId}`, JSON.stringify(cacheSafeProf));
           } catch {}
 
           // Auto-heal: If database had placeholder 'User' and we have an authentic name, persist it
@@ -158,27 +159,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const supabase = createClient();
 
     // 1. Check active session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      const currentUser = session?.user ?? null;
-      updateUserSafely(currentUser);
-      if (currentUser) {
-        try {
-          const cached = window.localStorage.getItem(`arthax_cached_profile_${currentUser.id}`);
-          if (cached) {
-            updateProfileSafely(JSON.parse(cached));
-          }
-        } catch {}
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        const currentUser = session?.user ?? null;
+        updateUserSafely(currentUser);
+        if (currentUser) {
+          try {
+            const cached = window.localStorage.getItem(`arthax_cached_profile_${currentUser.id}`);
+            if (cached) {
+              updateProfileSafely(JSON.parse(cached));
+            }
+          } catch {}
 
-        const fallbackName =
-          currentUser.user_metadata?.full_name ||
-          currentUser.user_metadata?.name ||
-          currentUser.email?.split("@")[0] ||
-          "User";
-        updateProfileSafely((prev) => prev || { name: fallbackName, theme: "dark" });
-        fetchProfile(currentUser.id, fallbackName);
-      }
-      setLoading(false);
-    });
+          const fallbackName =
+            currentUser.user_metadata?.full_name ||
+            currentUser.user_metadata?.name ||
+            currentUser.email?.split("@")[0] ||
+            "User";
+          updateProfileSafely((prev) => prev || { name: fallbackName, theme: "dark" });
+          fetchProfile(currentUser.id, fallbackName);
+        }
+        setLoading(false);
+      })
+      .catch(() => {
+        setLoading(false);
+      });
 
     // 2. Listen to auth state transitions
     const {
@@ -247,7 +253,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               };
               try {
                 if (user?.id) {
-                  window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(updated));
+                  const { telegram_link_token: _omitToken, ...cacheSafeUpdated } = updated;
+                  window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeUpdated));
                 }
               } catch {}
               return updated;
@@ -260,12 +267,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user]);
+  }, [user?.id]);
 
   const signOut = async () => {
     const supabase = createClient();
+    const uid = user?.id;
     clearLocalFinancialCache();
     clearAllQueryCaches();
+    if (uid) {
+      try {
+        window.localStorage.removeItem(`arthax_cached_profile_${uid}`);
+      } catch {}
+    }
     await supabase.auth.signOut();
     setUser(null);
     setProfile(null);
@@ -293,7 +306,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         try {
           if (user?.id) {
-            window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(merged));
+            const { telegram_link_token: _omitToken, ...cacheSafeMerged } = merged;
+            window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeMerged));
           }
         } catch {}
         return merged;

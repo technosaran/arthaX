@@ -226,7 +226,15 @@ export const POST = createApiRoute({
         }
 
         return NextResponse.json(
-          { success: false, error: errorMessage, code: errorCode, detail },
+          {
+            success: false,
+            error:
+              errorCode === "PARSE_FAILED"
+                ? safeServerErrorMessage(errorMessage, "Failed to parse statement.")
+                : errorMessage,
+            code: errorCode,
+            ...(process.env.NODE_ENV !== "production" ? { detail } : {}),
+          },
           { status: pyRes.status }
         );
       }

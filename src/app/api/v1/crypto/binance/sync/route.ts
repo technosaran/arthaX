@@ -63,14 +63,18 @@ export async function POST(req: NextRequest) {
     ]);
 
     if (!accountRes.success || !accountRes.data) {
+      const sanitizedBinanceErr = safeServerErrorMessage(
+        accountRes.error,
+        "Failed to fetch balances from Binance."
+      );
       // Record error on integration
       await supabaseAdmin
         .from("binance_integrations")
-        .update({ sync_error: accountRes.error || "Authentication failure", updated_at: new Date().toISOString() })
+        .update({ sync_error: sanitizedBinanceErr, updated_at: new Date().toISOString() })
         .eq("user_id", userId);
 
       return apiError(
-        accountRes.error || "Failed to fetch balances from Binance.",
+        sanitizedBinanceErr,
         "BINANCE_API_ERROR",
         502,
         undefined,
@@ -217,6 +221,7 @@ export async function POST(req: NextRequest) {
           .from("binance_integrations")
           .update({ sync_error: "Failed to persist synced crypto trades", updated_at: nowIso })
           .eq("user_id", userId);
+        await invalidateUserCaches(userId, ["CRYPTO", "ANALYTICS"]);
         return apiError(safeServerErrorMessage(tradesUpsertErr, "Failed to save synced crypto trades."), "DATABASE_ERROR", 500, undefined, req);
       }
     }

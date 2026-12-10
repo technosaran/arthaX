@@ -53,6 +53,11 @@ venv/
 
 # Mobile & Expo
 .expo/
+mobile/android/.gradle/
+mobile/ios/Pods/
+*.sqlite
+*.db
+coverage/
 *.jks
 *.p8
 *.p12

@@ -11,6 +11,7 @@ import { createMcpServer } from "@/mcp/server";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { rateLimit } from "@/utils/rateLimit";
 import { getCorsHeaders, resolveMcpUser } from "@/lib/backend/mcpRouteAuth";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
 const MAX_MCP_BATCH_SIZE = 20;
@@ -308,7 +309,7 @@ export async function POST(req: NextRequest) {
       clientTransport.send(msgObj as any).catch((err: unknown) => {
         clearTimeout(timer);
         pendingResponses.delete(msgId);
-        const errMsg = err instanceof Error ? err.message : "Failed to process MCP request";
+        const errMsg = safeServerErrorMessage(err, "Failed to process MCP request");
         resolve({
           jsonrpc: "2.0",
           id: msgId,

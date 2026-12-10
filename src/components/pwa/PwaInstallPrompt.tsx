@@ -138,14 +138,14 @@ export default function PwaInstallPrompt() {
     persistPwaBannerDismissed();
   }, []);
 
-  if (isInstalled || (!showBanner && !showInstallModal)) {
+  if ((isInstalled || (!showBanner && !showInstallModal)) && !showUpdateBanner) {
     return null;
   }
 
   return (
     <>
       {/* 1. Mobile PWA Install Floating Toast/Banner */}
-      {showBanner && !showInstallModal && (
+      {!isInstalled && showBanner && !showInstallModal && (
         <aside
           aria-label="Install ArthaX Mobile App"
           className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-auto md:right-6 md:w-96 z-50 rounded-2xl border p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-bottom duration-300 transition-all select-none"

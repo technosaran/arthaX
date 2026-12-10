@@ -244,7 +244,7 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
         ).status_code
         == 401
     )
-    assert alpha_delegation != expired_delegation or True  # keep helper exercise cleanly
+    assert alpha_delegation != expired_delegation
 
     # ADMIN_API_KEY grants access to validation metrics and global history
     assert client.get("/api/calculations/validation", headers={"X-Admin-Key": "test-admin-api-key"}).status_code == 200

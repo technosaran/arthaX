@@ -59,7 +59,7 @@ async function main() {
 
     if (cachedFreshSession?.accessToken && autoCreds) {
       console.log("♻️ Reusing fresh Zerodha session obtained earlier in this run...");
-      await supabaseAdmin
+      const { error: reuseUpsertErr } = await supabaseAdmin
         .from("zerodha_integrations")
         .upsert(
           {
@@ -76,6 +76,9 @@ async function main() {
           },
           { onConflict: "user_id" }
         );
+      if (reuseUpsertErr) {
+        console.error("❌ Failed persisting reused Zerodha session:", reuseUpsertErr.message);
+      }
     } else if (!isTokenExpired && connected && integration?.access_token) {
       console.log("✅ Today's Zerodha session is already active. Proceeding with portfolio sync...");
     } else {
@@ -103,7 +106,7 @@ async function main() {
       console.log("✅ Auto-login succeeded! Saving access token to Supabase...");
 
       // Save strictly to target user with AES-256-GCM authenticated encryption
-      await supabaseAdmin
+      const { error: saveUpsertErr } = await supabaseAdmin
         .from("zerodha_integrations")
         .upsert(
           {
@@ -120,6 +123,9 @@ async function main() {
           },
           { onConflict: "user_id" }
         );
+      if (saveUpsertErr) {
+        console.error("❌ Failed persisting Zerodha access token:", saveUpsertErr.message);
+      }
     }
 
     console.log(`📥 Syncing Zerodha sections & cash wallet for user: ${targetUserId}...`);

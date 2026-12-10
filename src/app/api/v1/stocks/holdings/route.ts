@@ -62,6 +62,10 @@ export const GET = createApiRoute({
       logger.error("Failed to fetch stock holdings", "StockHoldingsAPI", { error: holdingsRes.error.message });
       return apiError("Failed to fetch stock holdings.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
+    if (transactionsRes.error) {
+      logger.error("Failed to fetch stock transactions", "StockHoldingsAPI", { error: transactionsRes.error.message });
+      return apiError("Failed to fetch stock transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
 
     return {
       holdings: holdingsRes.data || [],
@@ -122,7 +126,7 @@ export const POST = createApiRoute({
     if (existingHolding) {
       const existingQty = Number(existingHolding.quantity) || 0;
       const existingAvg = Number(existingHolding.avg_buy_price) || 0;
-      const newTotalQty = existingQty + quantity;
+      const newTotalQty = addMoney(existingQty, quantity);
 
       if (newTotalQty > 0) {
         finalAvgPrice = roundMoney(
@@ -231,7 +235,8 @@ export const POST = createApiRoute({
             updated_at: existingHolding.updated_at,
           })
           .eq("id", holdingId)
-          .eq("user_id", userId!);
+          .eq("user_id", userId!)
+          .eq("quantity", finalQty);
       }
       return apiError(
         safeServerErrorMessage(txErr, "Failed to record stock transaction; holding change rolled back."),

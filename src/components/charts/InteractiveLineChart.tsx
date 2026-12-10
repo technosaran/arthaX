@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useId } from "react";
 import {
   TrendingUp,
   TrendingDown,
@@ -37,7 +37,7 @@ export interface InteractiveLineChartProps {
 export default function InteractiveLineChart({
   data,
   color = "#10b981",
-  gradientId = "interactiveChartGradient",
+  gradientId,
   title,
   subtitle,
   formatter = (val: number) =>
@@ -50,6 +50,8 @@ export default function InteractiveLineChart({
   className = "",
   type = "income",
 }: InteractiveLineChartProps) {
+  const autoGradId = useId();
+  const resolvedGradientId = gradientId || `interactiveChartGradient-${autoGradId}`;
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -289,20 +291,20 @@ export default function InteractiveLineChart({
           >
             <defs>
               {/* Bar gradient with vibrant top cap */}
-              <linearGradient id={`barGradient-${gradientId}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`barGradient-${resolvedGradientId}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={color} stopOpacity="0.95" />
                 <stop offset="50%" stopColor={color} stopOpacity="0.75" />
                 <stop offset="100%" stopColor={color} stopOpacity="0.35" />
               </linearGradient>
 
               {/* Ghost slot track gradient for empty months in Bar view */}
-              <linearGradient id={`ghostSlot-${gradientId}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`ghostSlot-${resolvedGradientId}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor="currentColor" stopOpacity="0.05" />
                 <stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
               </linearGradient>
 
               {/* Laser crosshair scanning beam */}
-              <linearGradient id={`crosshairBeam-${gradientId}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={`crosshairBeam-${resolvedGradientId}`} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={color} stopOpacity="0.1" />
                 <stop offset="50%" stopColor={color} stopOpacity="0.8" />
                 <stop offset="100%" stopColor={color} stopOpacity="0.15" />
@@ -377,7 +379,7 @@ export default function InteractiveLineChart({
                         width={col.barWidth}
                         height={plotHeight}
                         rx="5"
-                        fill={`url(#ghostSlot-${gradientId})`}
+                        fill={`url(#ghostSlot-${resolvedGradientId})`}
                         stroke="var(--app-border-subtle)"
                         strokeWidth="0.5"
                         strokeDasharray={isZero ? "2 2" : undefined}
@@ -403,7 +405,7 @@ export default function InteractiveLineChart({
                             width={col.barWidth}
                             height={col.barHeight}
                             rx="4"
-                            fill={`url(#barGradient-${gradientId})`}
+                            fill={`url(#barGradient-${resolvedGradientId})`}
                             opacity={isHovered ? 1 : 0.85}
                             style={{
                               filter: isHovered
@@ -473,7 +475,7 @@ export default function InteractiveLineChart({
                   y1={paddingTop - 4}
                   x2={activePoint.x}
                   y2={baselineY}
-                  stroke={`url(#crosshairBeam-${gradientId})`}
+                  stroke={`url(#crosshairBeam-${resolvedGradientId})`}
                   strokeWidth="1.5"
                   strokeDasharray="2 3"
                 />

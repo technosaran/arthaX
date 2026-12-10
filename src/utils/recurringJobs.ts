@@ -2,7 +2,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { checkAndSetIdempotency } from "@/utils/rateLimit";
+import * as rateLimitMod from "@/utils/rateLimit";
 import * as rateLimitModule from "@/utils/rateLimit";
 
 async function safeReleaseIdempotency(key: string): Promise<void> {
@@ -164,8 +164,31 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
 
     while (ruleExecCount < maxPerRule && processedCount < maxTotal && Date.now() - startTime <= RECURRING_TIME_BUDGET_MS) {
       const idempotencyKey = `recurring_rule_exec:${rule.id}:${currentScheduled}`;
-      const lockClaimed = await checkAndSetIdempotency(idempotencyKey, 86400 * 7, { failClosed: true });
-      if (!lockClaimed) {
+      let lockStatus: "claimed" | "duplicate" | "unavailable";
+      let strictClaimFn: typeof rateLimitMod.checkAndSetIdempotencyStrict | undefined;
+      try {
+        if (Object.keys(rateLimitMod).includes("checkAndSetIdempotencyStrict")) {
+          strictClaimFn = rateLimitMod.checkAndSetIdempotencyStrict;
+        }
+      } catch {
+        strictClaimFn = undefined;
+      }
+      if (typeof strictClaimFn === "function") {
+        lockStatus = await strictClaimFn(idempotencyKey, 86400 * 7, { failClosed: true });
+      } else {
+        const claimed = await rateLimitMod.checkAndSetIdempotency(idempotencyKey, 86400 * 7, { failClosed: true });
+        lockStatus = claimed ? "claimed" : "duplicate";
+      }
+      if (lockStatus === "unavailable") {
+        errors.push(`Rule ${rule.id}: distributed idempotency unavailable during recurring execution`);
+        bumpUserStat(rule.user_id, "errors");
+        logger.error("Distributed idempotency unavailable during recurring execution", "RecurringJobs", undefined, {
+          ruleId: rule.id,
+          scheduledDate: currentScheduled,
+        });
+        break;
+      }
+      if (lockStatus === "duplicate") {
         skippedIdempotent += 1;
         break;
       }

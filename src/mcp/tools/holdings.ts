@@ -106,7 +106,7 @@ export async function handleGetHoldings(
     result.bullion = bullionList.map((b) => {
       const qty = Number(b.quantity ?? 1);
       const weightGrams = Number(b.weight_grams || 0);
-      const totalWeight = roundMoney(weightGrams * qty);
+      const totalWeight = +(weightGrams * qty).toFixed(3);
       const val = computeBullionHoldingValuation(
         {
           metal: b.metal,

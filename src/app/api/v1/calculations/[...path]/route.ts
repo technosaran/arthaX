@@ -20,6 +20,9 @@ const DIRECT_PYTHON_ROUTES = new Set([
   "analytics/anomalies",
   "categorize",
   "transactions/classify",
+  "statements/parse",
+  "investments/parse-statement",
+  "statements/gmail/sync",
 ]);
 
 function resolvePythonCalculationUrl(baseUrl: string, subPath: string, queryString = ""): string {
@@ -82,8 +85,8 @@ function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
     return true;
   }
 
-  const adminUserId = process.env.ADMIN_USER_ID;
-  if (adminUserId && userId === adminUserId) {
+  const adminUserId = process.env.ADMIN_USER_ID?.trim();
+  if (adminUserId && constantTimeCompare(userId, adminUserId)) {
     return true;
   }
 
@@ -135,20 +138,22 @@ export async function GET(
     }
   }
 
-  // 2. Restrict calculation history strictly to the authenticated user unless developer/admin
+  // 2. Restrict calculation history & GET queries strictly to the authenticated user unless developer/admin
+  const isAdminCaller = isDeveloperOrAdmin(req, userId);
   let effectiveSearch = search;
-  if (subPath === "history") {
-    if (!isDeveloperOrAdmin(req, userId)) {
-      const sp = new URLSearchParams(search);
-      sp.delete("user_id");
+  const sp = new URLSearchParams(search);
+  if (!(subPath === "history" && isAdminCaller)) {
+    sp.delete("user_id");
+    if (subPath === "history") {
       sp.set("user_id", userId);
-      effectiveSearch = `?${sp.toString()}`;
     }
+    const qs = sp.toString();
+    effectiveSearch = qs ? `?${qs}` : "";
   }
 
   const internalKey = getInternalServiceKey();
   const delegationToken = createServiceDelegationToken(userId, internalKey);
-  const adminKey = isDeveloperOrAdmin(req, userId) ? getAdminApiKey() : "";
+  const adminKey = isAdminCaller ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl();
   const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath, effectiveSearch);
@@ -160,7 +165,7 @@ export async function GET(
       headers: {
         Accept: "application/json",
         "X-Request-Id": requestId,
-        "X-User-Id": userId,
+        ...(subPath === "history" && isAdminCaller ? {} : { "X-User-Id": userId }),
         ...getPythonProtectionBypassHeaders(),
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
@@ -251,6 +256,10 @@ export async function POST(
 
   let body: Record<string, unknown> = {};
   try {
+    const contentLen = parseInt(req.headers.get("content-length") || "0", 10);
+    if (Number.isFinite(contentLen) && contentLen > 2 * 1024 * 1024) {
+      return apiError("Payload too large. Maximum size is 2MB.", "BAD_REQUEST", 413, undefined, req);
+    }
     const rawText = await req.text();
     if (Buffer.byteLength(rawText, "utf8") > 2 * 1024 * 1024) {
       return apiError("Payload too large. Maximum size is 2MB.", "BAD_REQUEST", 413, undefined, req);

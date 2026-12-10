@@ -51,7 +51,14 @@ function sanitizeMetadata(obj: unknown, depth = 0): unknown {
 
   const sanitized: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
-    if (SENSITIVE_KEYS.has(key.toLowerCase()) || key.toLowerCase().includes("token") || key.toLowerCase().includes("secret")) {
+    const lowKey = key.toLowerCase();
+    if (
+      SENSITIVE_KEYS.has(lowKey) ||
+      lowKey.includes("token") ||
+      lowKey.includes("secret") ||
+      lowKey.includes("password") ||
+      lowKey.includes("credential")
+    ) {
       sanitized[key] = "[REDACTED]";
     } else {
       sanitized[key] = sanitizeMetadata(val, depth + 1);
@@ -68,6 +75,7 @@ function scrubSensitiveString(text: string): string {
   return text
     .replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, "Bearer [REDACTED]")
     .replace(/\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]+\b/g, "[REDACTED_JWT]")
+    .replace(/\/bot\d+:[A-Za-z0-9_-]{20,}\//g, "/bot[REDACTED]/")
     .replace(/(password|api_?key|api_?secret|secret|totp|token|access_token|refresh_token)\s*[:=]\s*([^\s,;]+)/gi, "$1=[REDACTED]");
 }
 

@@ -141,7 +141,7 @@ class TransactionClassifier:
                 continue
 
             matched = False
-            if match_field == "NARATION_CONTAINS":
+            if match_field in ("NARATION_CONTAINS", "NARRATION_CONTAINS"):
                 matched = pattern in narr_low
             elif match_field == "COUNTERPARTY":
                 matched = bool(cp_low and pattern in cp_low) or (pattern in narr_low)

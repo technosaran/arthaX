@@ -211,19 +211,12 @@ class SbiBankAdapter(BaseBankAdapter):
             except Exception:
                 pass
         elif fn.endswith(".pdf"):
-            try:
-                doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.needs_pass:
-                    # Could be SBI statement if filename suggests or standard email statement name
-                    doc.close()
-                    return "sbi" in fn or "email_statement" in fn
-                text = ""
-                for i in range(min(2, doc.page_count)):
-                    text += doc[i].get_text().upper()
-                doc.close()
+            from .pdf_decryptor import safe_peek_pdf_text
+            is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
+            if is_encrypted:
+                return "sbi" in fn or "email_statement" in fn
+            if text:
                 return "STATE BANK OF INDIA" in text or "SBIN" in text or "WWW.ONLINESBI.COM" in text or "sbi" in fn or "email_statement" in fn
-            except Exception:
-                pass
         return "sbi" in fn or "email_statement" in fn
 
     def parse(
@@ -539,6 +532,10 @@ class SbiBankAdapter(BaseBankAdapter):
             clean_tok = re.sub(r"(?i)(?:CR\.?|DR\.?)$", "", clean_tok).strip()
             try:
                 val = Decimal(clean_tok)
+                if not val.is_finite():
+                    if numeric_tokens:
+                        break
+                    continue
                 if "CR" in tok_up:
                     trail_dir = trail_dir or "CREDIT"
                 elif "DR" in tok_up:
@@ -578,8 +575,10 @@ class SbiBankAdapter(BaseBankAdapter):
             else:
                 return None
         else:
+            if len(numeric_tokens) < 2:
+                return None
             bal = numeric_tokens[0]
-            amt = numeric_tokens[1] if len(numeric_tokens) > 1 else Decimal("0.00")
+            amt = numeric_tokens[1]
             amt_tok = tokens[-2].upper() if len(tokens) >= 2 else ""
             if trail_dir == "DEBIT" or "DR" in amt_tok:
                 direction = "DEBIT"
@@ -673,7 +672,8 @@ class SbiBankAdapter(BaseBankAdapter):
                         p_no == 0
                         and "Account open Date" in text
                         and i < 40
-                        and (d_str == "30/03/2024" or (i > 0 and "account open date" in lines[i - 1].lower()))
+                        and i > 0
+                        and "account open date" in lines[i - 1].lower()
                     ):
                         i += 1
                         continue

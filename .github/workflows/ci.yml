@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -78,10 +81,36 @@ jobs:
       - name: Execute Pytest Suite
         run: python -m pytest --maxfail=5
 
+  mobile-checks:
+    name: Mobile TypeScript & AFCE Engine Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install Mobile dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Mobile TypeScript Typecheck
+        working-directory: mobile
+        run: npx tsc --noEmit
+
+      - name: Mobile AFCE Mathematical Verification
+        working-directory: mobile
+        run: node scripts/verifyAfceEngine.js
+
   production-build-gate:
     name: Next.js Production Build Gate
     runs-on: ubuntu-latest
-    needs: [code-quality-and-typecheck, frontend-backend-tests, python-calculation-engine-tests]
+    needs: [code-quality-and-typecheck, frontend-backend-tests, python-calculation-engine-tests, mobile-checks]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

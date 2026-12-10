@@ -19,7 +19,7 @@ export const updateSession = async (request: NextRequest) => {
     pathname === "/robots.txt" ||
     pathname === "/sitemap.xml" ||
     pathname.startsWith("/_next") ||
-    pathname.includes(".")
+    /\.(?:png|jpg|jpeg|gif|webp|svg|ico|woff|woff2|ttf|css|js|map|json|txt|xml|webmanifest|html)$/i.test(pathname)
   ) {
     return NextResponse.next();
   }

@@ -231,7 +231,12 @@ describe("Backend Scalability Hardening Suite", () => {
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
           user_id text NOT NULL,
           idempotency_key text NOT NULL,
-          expires_at timestamptz NOT NULL
+          operation_type text NOT NULL DEFAULT 'EXPENSE_CREATE',
+          request_fingerprint text NOT NULL DEFAULT 'fp',
+          status text NOT NULL DEFAULT 'PROCESSING',
+          locked_until timestamptz NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now()),
+          updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())
         );
         CREATE TABLE public.job_outbox (
           id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -252,6 +257,12 @@ describe("Backend Scalability Hardening Suite", () => {
       );
       await db.exec(migrationSql);
 
+      const remediationSql = fs.readFileSync(
+        path.join(process.cwd(), "supabase/migrations/20261210000000_audit_remediation_schema_and_rpcs.sql"),
+        "utf8"
+      );
+      await db.exec(remediationSql);
+
       await db.query(`SELECT set_config('request.jwt.claim.role', 'service_role', false)`);
       const userId = "11111111-1111-4111-8111-111111111111";
 
@@ -270,9 +281,9 @@ describe("Backend Scalability Hardening Suite", () => {
 
       // Test fn_prune_operational_tables removes expired idempotency keys & old completed outbox jobs
       await db.query(
-        `INSERT INTO public.idempotency_keys (user_id, idempotency_key, expires_at)
-         VALUES ($1, 'expired-k', timezone('utc'::text, now()) - interval '2 hours'),
-                ($1, 'fresh-k', timezone('utc'::text, now()) + interval '2 hours')`,
+        `INSERT INTO public.idempotency_keys (user_id, idempotency_key, status, locked_until, updated_at)
+         VALUES ($1, 'expired-k', 'COMPLETED', timezone('utc'::text, now()) - interval '25 hours', timezone('utc'::text, now()) - interval '25 hours'),
+                ($1, 'fresh-k', 'COMPLETED', timezone('utc'::text, now()) + interval '2 hours', timezone('utc'::text, now()))`,
         [userId]
       );
       await db.query(
@@ -329,5 +340,5 @@ describe("Backend Scalability Hardening Suite", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 15000);
 });

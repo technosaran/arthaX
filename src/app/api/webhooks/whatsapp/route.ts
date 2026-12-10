@@ -82,7 +82,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Rate limit exceeded" }, { status: 429 });
     }
 
+    const declaredLength = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(declaredLength) && declaredLength > 512 * 1024) {
+      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+    }
+
     const rawBody = await req.text();
+    if (Buffer.byteLength(rawBody, "utf8") > 512 * 1024) {
+      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+    }
     const appSecret = process.env.WHATSAPP_APP_SECRET;
     const signature = req.headers.get("x-hub-signature-256");
 
@@ -319,6 +327,8 @@ export async function POST(req: NextRequest) {
 
     if (accErr) {
       console.error("[WhatsApp Webhook] Error fetching accounts:", accErr);
+      if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
+      return NextResponse.json({ error: "Failed to load accounts" }, { status: 500 });
     }
 
     const userAccounts: AccountSummary[] = (accounts || [])
@@ -346,6 +356,9 @@ export async function POST(req: NextRequest) {
     });
 
     if (intent.type === "transfer") {
+      if (!Number.isFinite(intent.data.amount) || intent.data.amount <= 0) {
+        return NextResponse.json({ success: false, message: "Invalid transfer amount" }, { status: 400 });
+      }
       const fromAcc = matchAccount(intent.data.fromAccountQuery, userAccounts);
       const toAcc = matchAccount(intent.data.toAccountQuery, userAccounts);
       if (!fromAcc || !toAcc) {
@@ -373,7 +386,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Failed to record transfer" }, { status: 500 });
       }
 
-      await invalidateUserCaches(userId, ["ACCOUNTS", "TRANSFERS", "PORTFOLIO", "LEDGER"]).catch(() => {});
+      await invalidateUserCaches(userId, ["ACCOUNTS", "TRANSFERS", "PORTFOLIO", "LEDGER", "ANALYTICS"]).catch(() => {});
 
       const replyMsg =
         `*Transfer Logged!*\n\n` +
@@ -399,6 +412,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (intent.type === "income") {
+      if (!Number.isFinite(intent.data.amount) || intent.data.amount <= 0) {
+        return NextResponse.json({ success: false, message: "Invalid income amount" }, { status: 400 });
+      }
       const targetAccount = matchAccount(intent.data.accountQuery, userAccounts);
       const { data: incResult, error: incErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
         p_user_id: userId,
@@ -450,7 +466,7 @@ export async function POST(req: NextRequest) {
 
     const parsed = intent.type === "expense" ? intent.data : parseExpenseMessage(messageText, userAccounts);
 
-    if (!parsed.amount || parsed.amount <= 0) {
+    if (!Number.isFinite(parsed.amount) || !parsed.amount || parsed.amount <= 0) {
       const helpMsg =
         `Could not find a valid amount in:\n"${messageText}"\n\n` +
         `*Try formats like:*\n` +

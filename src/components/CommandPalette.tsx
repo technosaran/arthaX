@@ -376,7 +376,14 @@ export default function CommandPalette({
                       <div className="font-semibold truncate">{entry.label}</div>
                       <div className="text-[10px] font-mono text-[var(--app-muted)] uppercase tracking-wider truncate">
                         {entry.section}
-                        {entry.subtitle ? ` · ${entry.subtitle}` : ""}
+                        {entry.subtitle ? (
+                          <>
+                            {" · "}
+                            <span className="privacy-mask">{entry.subtitle}</span>
+                          </>
+                        ) : (
+                          ""
+                        )}
                       </div>
                     </div>
                   </div>

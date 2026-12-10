@@ -1,5 +1,7 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { createApiRoute } from "@/lib/backend/routeHandler";
+import { apiError, safeServerErrorMessage } from "@/utils/apiResponse";
+import { logger } from "@/utils/logger";
 import {
   fetchBinance24hrTickers,
   calculateCryptoValuations,
@@ -8,7 +10,7 @@ import {
 
 export const GET = createApiRoute({
   rateLimit: { limit: 120, windowSeconds: 60 },
-  handler: async ({ userId }) => {
+  handler: async ({ userId, req }) => {
     // 1. Fetch Integration status & stored holdings concurrently
     const [intRes, holdingsRes] = await Promise.all([
       supabaseAdmin
@@ -22,6 +24,27 @@ export const GET = createApiRoute({
         .eq("user_id", userId!)
         .order("total_value_usd", { ascending: false }),
     ]);
+
+    if (intRes.error) {
+      logger.error("Failed to fetch Binance integration status", "CryptoHoldingsAPI", intRes.error, { userId });
+      return apiError(
+        safeServerErrorMessage(intRes.error, "Failed to fetch crypto integration status."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
+    if (holdingsRes.error) {
+      logger.error("Failed to fetch crypto holdings", "CryptoHoldingsAPI", holdingsRes.error, { userId });
+      return apiError(
+        safeServerErrorMessage(holdingsRes.error, "Failed to fetch crypto holdings."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
+    }
 
     const isConnected = Boolean(intRes.data?.is_active);
     const lastSyncedAt = intRes.data?.last_synced_at || null;

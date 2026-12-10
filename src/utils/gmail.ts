@@ -624,6 +624,7 @@ export async function syncUserGmailStatements(
               ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
               ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
             },
+            signal: AbortSignal.timeout(45_000),
             body: JSON.stringify({
               user_id: userId,
               access_token: accessToken,
@@ -1769,7 +1770,7 @@ export async function syncUserGmailStatements(
         : (integration.last_cas_sync_at || null);
 
     // Update integration last sync timestamp with durable checkpoint
-    await supabaseAdmin
+    const { error: intUpdErr } = await supabaseAdmin
       .from("gmail_integrations")
       .update({
         last_sync_at: nextSyncTimestamp,
@@ -1779,6 +1780,12 @@ export async function syncUserGmailStatements(
       })
       .eq("id", integration.id)
       .eq("user_id", userId);
+    if (intUpdErr) {
+      logger.warn("Failed updating Gmail integration checkpoint", "GmailService", {
+        userId,
+        error: intUpdErr.message,
+      });
+    }
 
     return {
       success: !hasFailures,

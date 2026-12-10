@@ -8,7 +8,12 @@ import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 export async function GET(req: NextRequest) {
-  const baseOrigin = getTrustedOrigin(req);
+  let baseOrigin: string;
+  try {
+    baseOrigin = getTrustedOrigin(req);
+  } catch {
+    return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
+  }
   const clientIp =
     req.headers.get("x-real-ip") ||
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||

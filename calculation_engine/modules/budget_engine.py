@@ -101,12 +101,12 @@ class BudgetEngine(BaseCalculator):
             if amt_raw == Decimal("0"):
                 continue
 
+            title_low = str(exp.get("title", "")).lower()
             is_refund = (
                 amt_raw < Decimal("0")
                 or bool(exp.get("is_refund"))
                 or tx_type in ("refund", "refund_payout", "reversal")
-                or "refund" in str(exp.get("title", "")).lower()
-                or "reversal" in str(exp.get("title", "")).lower()
+                or (bool(re.search(r"\b(?:refund|refunded|reversal)\b", title_low)) and "fee" not in title_low)
             )
 
             if is_refund:
@@ -253,8 +253,11 @@ class BudgetEngine(BaseCalculator):
                     pacing_index = safe_divide(overall_utilization, month_elapsed_percent)
 
                 # Month-end burn projection
-                daily_burn = safe_divide(total_actual_spent, Decimal(max(1, days_elapsed)))
-                projected_month_end_spend = quantize_currency(daily_burn * Decimal(days_in_month))
+                if days_elapsed > 0:
+                    daily_burn = safe_divide(total_actual_spent, Decimal(days_elapsed))
+                    projected_month_end_spend = quantize_currency(daily_burn * Decimal(days_in_month))
+                else:
+                    projected_month_end_spend = quantize_currency(total_actual_spent)
 
                 # Safe daily allowance for remaining days
                 if total_remaining > Decimal("0.00") and days_remaining > 0:

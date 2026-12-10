@@ -597,6 +597,18 @@ export const fallbackInsights: FinancialInsight[] = [
  * Creates the mobile financial service bound to a provided Supabase client so
  * pure tests can exercise it without importing Expo/React Native runtime deps.
  */
+function getIstDateStr(d: Date = new Date()): string {
+  return new Date(d.getTime() + 19_800_000).toISOString().slice(0, 10);
+}
+
+function inferInstitutionName(name: string, type: string): string {
+  const n = name.trim();
+  if (/cash/i.test(n) || /liquid/i.test(type)) return 'Cash Wallet';
+  const match = n.match(/^(HDFC|ICICI|SBI|Axis|Kotak|Indian Bank|PNB|Bank of Baroda|Canara|IDFC|IndusInd|Yes Bank|Federal|Zerodha|Groww|Upstox)/i);
+  if (match) return match[1];
+  return n || 'Bank';
+}
+
 export function createFinancialService(supabase: SupabaseClientLike) {
   async function fetchNetWorth(isDemoUser = false): Promise<NetWorthSummary> {
     if (isDemoUser) return fallbackNetWorth;
@@ -632,6 +644,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
 
       for (const acc of accounts) {
         const rawAcc = acc as Record<string, unknown>;
+        if (rawAcc.is_active === false || rawAcc.archived_at) continue;
         const bal = Number(rawAcc.balance ?? rawAcc.current_balance) || 0;
         const typeStr = String(rawAcc.type || '');
         const isLiab = rawAcc.classification === 'liability' || /credit|loan/i.test(typeStr);
@@ -676,10 +689,13 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .order('name');
 
       if (error || !data) return [];
-      return data.map((acc: Record<string, unknown>) => ({
-        ...acc,
-        current_balance: Number(acc.balance ?? acc.current_balance) || 0,
-      })) as Account[];
+      return data
+        .filter((acc: Record<string, unknown>) => acc.is_active !== false && !acc.archived_at)
+        .map((acc: Record<string, unknown>) => ({
+          ...acc,
+          institution: String(acc.institution || inferInstitutionName(String(acc.name || ''), String(acc.type || ''))),
+          current_balance: Number(acc.balance ?? acc.current_balance) || 0,
+        })) as Account[];
     } catch {
       return [];
     }
@@ -701,7 +717,6 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .insert({
           user_id: user.id,
           name: params.name.trim(),
-          institution: params.institution.trim() || 'Bank',
           type: params.type,
           classification: isLiability ? 'liability' : 'asset',
           balance: params.balance,
@@ -712,11 +727,13 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .single();
 
       if (error || !data) return { success: false, error: error?.message || 'Failed to save account' };
+      const rawCreated = data as Record<string, unknown>;
       return {
         success: true,
         account: {
-          ...(data as Record<string, unknown>),
-          current_balance: Number((data as Record<string, unknown>).balance ?? 0),
+          ...rawCreated,
+          institution: params.institution.trim() || inferInstitutionName(String(rawCreated.name || ''), String(rawCreated.type || '')),
+          current_balance: Number(rawCreated.balance ?? 0),
         } as Account,
       };
     } catch (err: unknown) {
@@ -736,27 +753,32 @@ export function createFinancialService(supabase: SupabaseClientLike) {
           .select('*')
           .eq('user_id', user.id)
           .order('transaction_date', { ascending: false })
-          .limit(60),
+          .limit(150),
         supabase
           .from('expenses')
           .select('id, user_id, account_id, title, amount, category, expense_date, notes, tags')
           .eq('user_id', user.id)
           .order('expense_date', { ascending: false })
-          .limit(40),
+          .limit(100),
         supabase
           .from('income')
           .select('id, user_id, account_id, title, amount, category, received_date, notes, tags')
           .eq('user_id', user.id)
           .order('received_date', { ascending: false })
-          .limit(30),
+          .limit(80),
       ]);
 
       const combined: CanonicalTransaction[] = [];
       const seenKeys = new Set<string>();
 
       for (const row of (canonicalRes.data || []) as Array<Record<string, unknown>>) {
+        const merchant = String(row.clean_merchant || row.merchant_name || row.normalized_narration || row.original_narration || 'Transaction');
+        const upiVpa = row.upi_vpa || row.counterparty_identifier ? String(row.upi_vpa || row.counterparty_identifier) : undefined;
         const tx: CanonicalTransaction = {
           ...(row as unknown as CanonicalTransaction),
+          clean_merchant: merchant,
+          upi_vpa: upiVpa,
+          is_transfer: Boolean(row.is_transfer),
           account_name: String(row.account_name || accountNameMap[String(row.account_id || '')] || 'Account'),
           amount: Math.abs(Number(row.amount) || 0),
         };
@@ -874,7 +896,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         p_from_account_id: params.fromAccountId,
         p_to_account_id: params.toAccountId,
         p_amount: Math.abs(Number(params.amount) || 0),
-        p_transfer_date: new Date().toISOString().split('T')[0],
+        p_transfer_date: getIstDateStr(),
         p_notes: params.notes || null,
       });
       if (error) return { success: false, error: error.message };
@@ -895,7 +917,9 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .eq('user_id', user.id)
         .order('symbol');
       if (error || !data) return [];
-      return (data as Array<Record<string, unknown>>).map((s) => {
+      return (data as Array<Record<string, unknown>>)
+        .filter((s) => (Number(s.quantity) || 0) > 0)
+        .map((s) => {
         const qty = Number(s.quantity) || 0;
         const avg = Number(s.avg_buy_price) || 0;
         const curPrice = Number(s.current_price || avg);
@@ -931,7 +955,9 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .eq('user_id', user.id)
         .order('scheme_name');
       if (error || !data) return [];
-      return (data as Array<Record<string, unknown>>).map((m) => {
+      return (data as Array<Record<string, unknown>>)
+        .filter((m) => (Number(m.units) || 0) > 0)
+        .map((m) => {
         const units = Number(m.units) || 0;
         const avgNav = Number(m.avg_nav) || 0;
         const curNav = Number(m.current_nav || avgNav);
@@ -984,20 +1010,27 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       let goldInvested = 0;
       let silverInvested = 0;
 
+      let goldCurVal = 0;
+      let silverCurVal = 0;
+
       for (const row of data as Array<Record<string, unknown>>) {
         const weight = (Number(row.weight_grams) || 0) * (Number(row.quantity) || 1);
         const buyPerGram = Number(row.buy_price_per_gram) || 0;
         const rowTotalBuy = Number(row.total_buy_price) > 0
           ? Number(row.total_buy_price)
           : weight * buyPerGram + (Number(row.making_charges) || 0) + (Number(row.tax_gst) || 0);
+        const curPerGram = Number(row.current_price_per_gram) || 0;
+        const rowCurVal = curPerGram > 0 ? weight * curPerGram : rowTotalBuy;
         totalInvested += rowTotalBuy;
-        totalCurrentValue += rowTotalBuy;
+        totalCurrentValue += rowCurVal;
         if (String(row.metal).toUpperCase() === 'SILVER') {
           silverGrams += weight;
           silverInvested += rowTotalBuy;
+          silverCurVal += rowCurVal;
         } else {
           goldGrams += weight;
           goldInvested += rowTotalBuy;
+          goldCurVal += rowCurVal;
         }
       }
 
@@ -1006,12 +1039,12 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         rates.push({
           asset: 'GOLD_24K',
           name: `Gold Holdings (${goldGrams.toFixed(1)}g)`,
-          pricePerUnit: Math.round(goldInvested / goldGrams),
-          unit: '1 gm cost basis',
-          dayChange: 0,
-          dayChangePercentage: 0,
+          pricePerUnit: Math.round(goldCurVal / goldGrams),
+          unit: '1 gm rate',
+          dayChange: Number((goldCurVal - goldInvested).toFixed(2)),
+          dayChangePercentage: goldInvested > 0 ? Number((((goldCurVal - goldInvested) / goldInvested) * 100).toFixed(2)) : 0,
           investedValue: goldInvested,
-          currentValue: goldInvested,
+          currentValue: goldCurVal,
           totalWeightGrams: goldGrams,
         });
       }
@@ -1019,12 +1052,12 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         rates.push({
           asset: 'SILVER',
           name: `Silver Holdings (${silverGrams.toFixed(1)}g)`,
-          pricePerUnit: Math.round((silverInvested / silverGrams) * 1000),
-          unit: '1 kg cost basis',
-          dayChange: 0,
-          dayChangePercentage: 0,
+          pricePerUnit: Math.round((silverCurVal / silverGrams) * 1000),
+          unit: '1 kg rate',
+          dayChange: Number((silverCurVal - silverInvested).toFixed(2)),
+          dayChangePercentage: silverInvested > 0 ? Number((((silverCurVal - silverInvested) / silverInvested) * 100).toFixed(2)) : 0,
           investedValue: silverInvested,
-          currentValue: silverInvested,
+          currentValue: silverCurVal,
           totalWeightGrams: silverGrams,
         });
       }
@@ -1046,19 +1079,28 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       if (error || !data) return [];
       return (data as Array<Record<string, unknown>>)
         .filter((c) => (Number(c.total_quantity) || 0) > 0)
-        .map((c) => ({
-          id: String(c.id),
-          symbol: String(c.asset),
-          name: String(c.name || c.asset),
-          holdings: Number(c.total_quantity) || 0,
-          currentPrice: Number(c.current_price_usd) || 0,
-          currentValue: Number(c.total_value_usd) || 0,
-          avgBuyPrice: Number(c.current_price_usd) || 0,
-          totalPnl: 0,
-          pnlPercentage: Number(c.change_24h) || 0,
-          dayChangePercentage: Number(c.change_24h) || 0,
-          currency: 'USD' as const,
-        }));
+        .map((c) => {
+          const qty = Number(c.total_quantity) || 0;
+          const curPrice = Number(c.current_price_usd) || 0;
+          const curVal = Number(c.total_value_usd) || qty * curPrice;
+          const avgBuy = Number(c.avg_buy_price_usd) > 0 ? Number(c.avg_buy_price_usd) : curPrice;
+          const costBasis = qty * avgBuy;
+          const pnl = Number(c.avg_buy_price_usd) > 0 ? curVal - costBasis : 0;
+          const pnlPct = Number(c.avg_buy_price_usd) > 0 && costBasis > 0 ? Number(((pnl / costBasis) * 100).toFixed(2)) : (Number(c.change_24h) || 0);
+          return {
+            id: String(c.id),
+            symbol: String(c.asset),
+            name: String(c.name || c.asset),
+            holdings: qty,
+            currentPrice: curPrice,
+            currentValue: curVal,
+            avgBuyPrice: avgBuy,
+            totalPnl: pnl,
+            pnlPercentage: pnlPct,
+            dayChangePercentage: Number(c.change_24h) || 0,
+            currency: 'USD' as const,
+          };
+        });
     } catch {
       return [];
     }
@@ -1074,7 +1116,9 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         .select('*')
         .eq('user_id', user.id);
       if (error || !data) return [];
-      return (data as Array<Record<string, unknown>>).map((b) => {
+      return (data as Array<Record<string, unknown>>)
+        .filter((b) => (Number(b.quantity) || 0) > 0)
+        .map((b) => {
         const qty = Number(b.quantity) || 0;
         const avg = Number(b.avg_buy_price) || Number(b.face_value) || 0;
         const cur = Number(b.current_price) > 0 ? Number(b.current_price) : avg;
@@ -1220,13 +1264,17 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       if (!user) return { totalLimit: 0, items: [] };
       const { data, error } = await supabase
         .from('budgets')
-        .select('id, category, amount')
+        .select('id, category, amount, month_year')
         .eq('user_id', user.id);
       if (error || !data || data.length === 0) return { totalLimit: 0, items: [] };
 
       const palette = ['#f43f5e', '#10b981', '#3b82f6', '#eab308', '#8b5cf6', '#06b6d4'];
-      const currentMonth = new Date().toISOString().slice(0, 7);
-      const items: BudgetCategoryItem[] = (data as Array<Record<string, unknown>>).map((b, idx) => {
+      const currentMonth = getIstDateStr().slice(0, 7);
+      const monthRows = (data as Array<Record<string, unknown>>).filter(
+        (b) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
+      );
+      const rowsToMap = monthRows.length > 0 ? monthRows : (data as Array<Record<string, unknown>>);
+      const items: BudgetCategoryItem[] = rowsToMap.map((b, idx) => {
         const cat = String(b.category || 'Other');
         const catLower = cat.toLowerCase();
         const spent = transactions
@@ -1303,14 +1351,23 @@ export function createFinancialService(supabase: SupabaseClientLike) {
   async function fetchLatestStatementSummary(isDemoUser = false): Promise<{
     openingBalance: number;
     closingBalance: number;
+    totalCredits: number;
+    totalDebits: number;
   } | null> {
-    if (isDemoUser) return { openingBalance: 524500, closingBalance: 624500 };
+    if (isDemoUser) {
+      return {
+        openingBalance: 524500,
+        closingBalance: 624500,
+        totalCredits: 195000,
+        totalDebits: 95000,
+      };
+    }
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return null;
       const { data, error } = await supabase
         .from('bank_statements')
-        .select('opening_balance, closing_balance')
+        .select('opening_balance, closing_balance, total_credits, total_debits')
         .eq('user_id', user.id)
         .order('period_end', { ascending: false })
         .limit(1);
@@ -1319,6 +1376,8 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       return {
         openingBalance: Number(row.opening_balance) || 0,
         closingBalance: Number(row.closing_balance) || 0,
+        totalCredits: Number(row.total_credits) || 0,
+        totalDebits: Number(row.total_debits) || 0,
       };
     } catch {
       return null;

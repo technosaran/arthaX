@@ -6,6 +6,7 @@ import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { constantTimeCompare } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import { getLocalDateString } from "@/utils/monthUtils";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
@@ -223,7 +224,7 @@ async function handleAutomationCron(req: NextRequest) {
             userId: integration.user_id,
             email: integration.email_address,
             success: false,
-            error: msg,
+            error: safeServerErrorMessage(msg, "Gmail sync failed for integration"),
           });
         }
       });
@@ -231,7 +232,7 @@ async function handleAutomationCron(req: NextRequest) {
 
     if (overflowIntegrations.length > 0 && typeof supabaseAdmin.rpc === "function") {
       try {
-        const todayBucket = new Date().toISOString().slice(0, 10);
+        const todayBucket = getLocalDateString(new Date(), "Asia/Kolkata");
         const jobsPayload = overflowIntegrations.map((integration) => ({
           user_id: integration.user_id,
           job_type: "GMAIL_SYNC",

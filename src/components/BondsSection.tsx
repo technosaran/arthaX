@@ -211,7 +211,12 @@ export default function BondsSection() {
   const [showExited, setShowExited] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [sortBy, setSortBy] = useState<"value_desc" | "coupon_desc" | "next_payout_asc" | "maturity_asc" | "name_asc">("value_desc");
-  const [currentTimestamp] = useState(() => Date.now());
+  const [selectedPresetIsin, setSelectedPresetIsin] = useState("");
+  const [currentTimestamp, setCurrentTimestamp] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setCurrentTimestamp(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Optional Record Coupon Modal
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
@@ -453,6 +458,7 @@ export default function BondsSection() {
 
   const openAddBondModal = () => {
     setEditingBond(null);
+    setSelectedPresetIsin("");
     setBondIsin("");
     setBondName("");
     setBondIssuer("");
@@ -501,6 +507,7 @@ export default function BondsSection() {
   };
 
   const handleApplyBondPreset = (presetIsin: string) => {
+    setSelectedPresetIsin(presetIsin);
     const preset = directoryPresets.find((p) => p.isin === presetIsin);
     if (!preset) return;
     setBondIsin(preset.isin);
@@ -903,7 +910,7 @@ export default function BondsSection() {
           iconColor="sky"
           subtitle={
             <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] mt-1">
-              <span>Face Value: {formatINR(stats.totalFaceValue)}</span>
+              <span>Face Value: <span className="privacy-mask">{formatINR(stats.totalFaceValue)}</span></span>
               <span>{holdings.length} Holdings</span>
             </div>
           }
@@ -928,7 +935,7 @@ export default function BondsSection() {
           iconColor="emerald"
           subtitle={
             <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] mt-1">
-              <span>Monthly: ~{formatINR(stats.monthlyPassiveIncome)}</span>
+              <span>Monthly: ~<span className="privacy-mask">{formatINR(stats.monthlyPassiveIncome)}</span></span>
               <span className="text-emerald-400 font-semibold">{stats.weightedCouponRate.toFixed(2)}% p.a.</span>
             </div>
           }
@@ -1840,7 +1847,7 @@ export default function BondsSection() {
                 Quick-Fill from Popular Indian Bonds Directory
               </label>
               <select
-                defaultValue=""
+                value={selectedPresetIsin}
                 onChange={(e) => handleApplyBondPreset(e.target.value)}
                 className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
               >

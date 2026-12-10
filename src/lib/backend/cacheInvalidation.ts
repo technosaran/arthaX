@@ -32,29 +32,35 @@ export async function invalidateUserCaches(
   if (!userId) return;
 
   const keysToPurge: string[] = [];
+  const versionBumps: Array<Promise<unknown>> = [];
 
   for (const target of targets) {
     switch (target) {
       case "PORTFOLIO":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO));
-        void bumpUserCacheVersion(userId, "tax");
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "STOCKS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.STOCKS));
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "MUTUAL_FUNDS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS));
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "BONDS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BONDS));
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "BULLION":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION));
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION_RATES));
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "CRYPTO":
         keysToPurge.push(`arthax:cache:${userId}:crypto`);
         keysToPurge.push(`crypto:holdings:${userId}`);
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       case "ACCOUNTS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS));
@@ -86,20 +92,23 @@ export async function invalidateUserCaches(
         const prevMonth = computePrevMonth(curMonth, "2020-01");
         keysToPurge.push(getUserCacheKey(userId, `analytics:${curMonth}`));
         keysToPurge.push(getUserCacheKey(userId, `analytics:${prevMonth}`));
-        void bumpUserCacheVersion(userId, "analytics");
-        void bumpUserCacheVersion(userId, "tax");
+        versionBumps.push(bumpUserCacheVersion(userId, "analytics"));
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       }
       case "TAX": {
-        void bumpUserCacheVersion(userId, "tax");
+        versionBumps.push(bumpUserCacheVersion(userId, "tax"));
         break;
       }
     }
   }
 
-  if (keysToPurge.length > 0) {
+  if (keysToPurge.length > 0 || versionBumps.length > 0) {
     try {
-      await invalidateCachedData(keysToPurge);
+      await Promise.allSettled([
+        ...(keysToPurge.length > 0 ? [invalidateCachedData(keysToPurge)] : []),
+        ...versionBumps,
+      ]);
     } catch (err: unknown) {
       logger.warn("Cache invalidation failed (non-blocking)", "CacheInvalidator", {
         userId,

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useId } from "react";
 import {
   normalizeCryptoSymbol,
   getCryptoLogoSources,
@@ -61,6 +61,7 @@ function EthereumMark({ size }: { size: number }) {
 }
 
 function SolanaMark({ size }: { size: number }) {
+  const gradId = `solGrad-${useId()}`;
   return (
     <div
       className="flex items-center justify-center flex-shrink-0 select-none overflow-hidden"
@@ -70,7 +71,7 @@ function SolanaMark({ size }: { size: number }) {
       <svg viewBox="0 0 100 100" className="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
         <circle cx="50" cy="50" r="50" fill="#000000" />
         <defs>
-          <linearGradient id="solGrad" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+          <linearGradient id={gradId} x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stopColor="#14F195" />
             <stop offset="100%" stopColor="#9945FF" />
           </linearGradient>
@@ -78,15 +79,15 @@ function SolanaMark({ size }: { size: number }) {
         {/* 3 Iconic Slanted Tracks */}
         <path
           d="M75.2 36.4c-.6-.6-1.5-1-2.4-1H27.1c-1.5 0-2.3 1.8-1.3 2.9l6.1 6.3c.6.6 1.5 1 2.4 1h45.7c1.5 0 2.3-1.8 1.3-2.9l-6.1-6.3z"
-          fill="url(#solGrad)"
+          fill={`url(#${gradId})`}
         />
         <path
           d="M24.8 53.6c.6.6 1.5 1 2.4 1h45.7c1.5 0 2.3-1.8 1.3-2.9l-6.1-6.3c-.6-.6-1.5-1-2.4-1H20c-1.5 0-2.3 1.8-1.3 2.9l6.1 6.3z"
-          fill="url(#solGrad)"
+          fill={`url(#${gradId})`}
         />
         <path
           d="M75.2 70.8c-.6-.6-1.5-1-2.4-1H27.1c-1.5 0-2.3 1.8-1.3 2.9l6.1 6.3c.6.6 1.5 1 2.4 1h45.7c1.5 0 2.3-1.8 1.3-2.9l-6.1-6.3z"
-          fill="url(#solGrad)"
+          fill={`url(#${gradId})`}
         />
       </svg>
     </div>
@@ -574,8 +575,14 @@ export default function CryptoLogo({
   const { cleanSymbol, displaySymbol, isEarn } = normalizeCryptoSymbol(symbol);
   const sources = React.useMemo(() => getCryptoLogoSources(cleanSymbol), [cleanSymbol]);
 
-  const [sourceIndex, setSourceIndex] = useState(0);
-  const [allFailed, setAllFailed] = useState(false);
+  const [failedState, setFailedState] = useState<{ symbol: string; sourceIndex: number; allFailed: boolean }>({
+    symbol: cleanSymbol,
+    sourceIndex: 0,
+    allFailed: false,
+  });
+
+  const sourceIndex = failedState.symbol === cleanSymbol ? failedState.sourceIndex : 0;
+  const allFailed = failedState.symbol === cleanSymbol ? failedState.allFailed : false;
 
   // Check if a built-in vector exists
   const builtIn = renderBuiltInVector(cleanSymbol, size);
@@ -587,9 +594,9 @@ export default function CryptoLogo({
 
   const handleImgError = () => {
     if (sourceIndex + 1 < sources.length) {
-      setSourceIndex((prev) => prev + 1);
+      setFailedState({ symbol: cleanSymbol, sourceIndex: sourceIndex + 1, allFailed: false });
     } else {
-      setAllFailed(true);
+      setFailedState({ symbol: cleanSymbol, sourceIndex, allFailed: true });
     }
   };
 

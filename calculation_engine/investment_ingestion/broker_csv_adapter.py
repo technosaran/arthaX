@@ -210,7 +210,7 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                 )
                 if qty is None or avg_cost is None or ltp is None or cur_val_parsed is None:
                     continue
-                cur_val = max(cur_val_parsed, (qty * ltp).quantize(Decimal("0.01")))
+                cur_val = cur_val_parsed if cur_val_parsed > 0 else (qty * ltp).quantize(Decimal("0.01"))
                 asset_class = _infer_asset_from_isin_or_label(isin, sym)
                 h_key = (asset_class.value, isin or sym.upper(), "ZERODHA")
                 if h_key in seen_holding_keys:
@@ -342,6 +342,11 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                         )
                     )
                 else:
+                    derived_unit_px = (
+                        nav_or_price
+                        if nav_or_price > 0
+                        else ((amount / units).quantize(Decimal("0.0001")) if units > 0 and amount > 0 else Decimal("0"))
+                    )
                     holdings.append(
                         ParsedInvestmentHolding(
                             asset_class=asset_class,
@@ -349,9 +354,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                             name=name,
                             symbol=name[:16].upper() if asset_class == AssetClass.STOCK else None,
                             quantity=units,
-                            avg_cost=nav_or_price,
+                            avg_cost=derived_unit_px,
                             invested_amount=amount,
-                            current_price=nav_or_price,
+                            current_price=derived_unit_px,
                             current_value=amount,
                             broker_or_rta="GROWW",
                             demat_account="GROWW",

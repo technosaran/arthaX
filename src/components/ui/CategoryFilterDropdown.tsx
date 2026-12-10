@@ -79,11 +79,9 @@ export function CategoryFilterDropdown({
 
   return (
     <div className={`relative inline-block text-left ${className}`} ref={dropdownRef}>
-      {/* Trigger Button */}
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
-        className={`flex items-center gap-2 px-3 py-2 text-xs rounded-xl border transition-all cursor-pointer font-medium select-none outline-none ${
+      {/* Trigger Button Group (Avoids nested interactive elements) */}
+      <div
+        className={`flex items-center rounded-xl border transition-all select-none ${
           isCustomSelected
             ? "border-[var(--app-accent-border)] bg-[var(--app-card-elevated)] shadow-xs"
             : "border-[var(--app-border)] bg-[var(--app-input-bg)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)]"
@@ -91,41 +89,50 @@ export function CategoryFilterDropdown({
         style={{
           color: "var(--app-fg)",
         }}
-        aria-expanded={isOpen}
-        aria-haspopup="listbox"
       >
-        {/* Left Indicator: Category Color Dot or Filter Icon */}
-        {activeColor ? (
-          <span
-            className="w-2.5 h-2.5 rounded-full flex-shrink-0 shadow-xs"
-            style={{ backgroundColor: activeColor }}
-          />
-        ) : (
-          <Filter size={13} className="text-[var(--app-muted)] flex-shrink-0" />
-        )}
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          className="flex items-center gap-2 px-3 py-2 text-xs font-medium cursor-pointer outline-none"
+          aria-expanded={isOpen}
+          aria-haspopup="listbox"
+        >
+          {/* Left Indicator: Category Color Dot or Filter Icon */}
+          {activeColor ? (
+            <span
+              className="w-2.5 h-2.5 rounded-full flex-shrink-0 shadow-xs"
+              style={{ backgroundColor: activeColor }}
+            />
+          ) : (
+            <Filter size={13} className="text-[var(--app-muted)] flex-shrink-0" />
+          )}
 
-        <span className="truncate max-w-[140px] sm:max-w-[180px]">
-          {isCustomSelected ? value : allLabel}
-        </span>
+          <span className="truncate max-w-[140px] sm:max-w-[180px]">
+            {isCustomSelected ? value : allLabel}
+          </span>
 
-        {/* Clear Button if filtered, otherwise dropdown caret */}
-        {isCustomSelected ? (
-          <span
+          {!isCustomSelected && (
+            <ChevronDown
+              size={13}
+              className={`text-[var(--app-muted)] transition-transform duration-200 flex-shrink-0 ${
+                isOpen ? "rotate-180 text-[var(--app-fg)]" : ""
+              }`}
+            />
+          )}
+        </button>
+
+        {isCustomSelected && (
+          <button
+            type="button"
             onClick={handleClear}
-            className="p-0.5 rounded-md hover:bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-rose-400 transition-colors ml-0.5 cursor-pointer"
+            className="mr-2 p-0.5 rounded-md hover:bg-[var(--app-card-subtle)] text-[var(--app-muted)] hover:text-rose-400 transition-colors cursor-pointer"
             title="Reset to All Categories"
+            aria-label="Reset category filter"
           >
             <X size={12} />
-          </span>
-        ) : (
-          <ChevronDown
-            size={13}
-            className={`text-[var(--app-muted)] transition-transform duration-200 flex-shrink-0 ${
-              isOpen ? "rotate-180 text-[var(--app-fg)]" : ""
-            }`}
-          />
+          </button>
         )}
-      </button>
+      </div>
 
       {/* Floating Dropdown Panel */}
       {isOpen && (

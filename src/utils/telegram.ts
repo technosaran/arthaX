@@ -1,5 +1,7 @@
 import crypto from "crypto";
 import { formatINRFlex } from "@/utils/money";
+import { constantTimeCompare } from "@/utils/crypto";
+import { logger } from "@/utils/logger";
 
 export interface SendTelegramMessageOptions {
   chatId: string | number;
@@ -398,18 +400,7 @@ export function verifyTelegramSecret(
     return false;
   }
 
-  const bufIncoming = Buffer.from(incomingSecret);
-  const bufConfigured = Buffer.from(secret);
-
-  if (bufIncoming.length !== bufConfigured.length) {
-    return false;
-  }
-
-  try {
-    return crypto.timingSafeEqual(bufIncoming, bufConfigured);
-  } catch {
-    return false;
-  }
+  return constantTimeCompare(incomingSecret, secret);
 }
 
 // -------------------------------------------------------------
@@ -1289,7 +1280,7 @@ export async function getTelegramFileBuffer(fileId: string): Promise<{ buffer: B
 
     return { buffer, mimeType };
   } catch (err) {
-    console.error("[Telegram getTelegramFileBuffer Error]:", err);
+    logger.error("Failed downloading Telegram file buffer", "TelegramUtils", err);
     return null;
   } finally {
     clearTimeout(timeoutId);

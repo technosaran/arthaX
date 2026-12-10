@@ -251,7 +251,10 @@ export const AccountsScreen = () => {
 
                   <View style={{ flexDirection: 'row', gap: 8 }}>
                     <TouchableOpacity
-                      onPress={() => Alert.alert('Balance Updated', `${account.name} balance verified via API sync.`)}
+                      onPress={async () => {
+                        await refreshData();
+                        Alert.alert('Balances Refreshed', `Synced latest ${account.name} balance from Supabase.`);
+                      }}
                       hitSlop={COMPACT_HIT_SLOP}
                       accessibilityRole="button"
                       accessibilityLabel={`Sync balance for ${account.name}`}

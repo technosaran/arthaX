@@ -31,7 +31,7 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding } from '../../theme/platform';
 export const DashboardScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, isRefreshing, refreshData } = useFinancial();
+  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isRefreshing, refreshData } = useFinancial();
 
   const recentTransactions = transactions.slice(0, 5);
   const firstSnap = netWorthHistory[0]?.net_worth;
@@ -97,6 +97,11 @@ export const DashboardScreen = ({ navigation }: any) => {
             amount={netWorth.netWorth}
             style={{ fontSize: 36, fontWeight: '900', color: '#ffffff', marginTop: 10 }}
           />
+          {cryptoTotalUsd > 0 && (
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#38bdf8', marginTop: 4 }}>
+              Separate USD Digital Assets: ${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+            </Text>
+          )}
 
           {/* Interactive Trajectory Curve */}
           <NetWorthSparkline currentValue={netWorth.netWorth} history={netWorthHistory} />

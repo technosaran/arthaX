@@ -13,6 +13,7 @@ import {
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
 import { logger } from "@/utils/logger";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 
 const PutTaxRulesSchema = z.object({
   overrides: TaxRuleOverridesMapSchema,
@@ -153,6 +154,8 @@ export const PUT = createApiRoute({
     const { savedInDatabase, errorResponse } = await persistUserTaxOverrides(userId!, normalizedOverrides, req);
     if (errorResponse) return errorResponse;
 
+    await invalidateUserCaches(userId!, ["TAX"]);
+
     const currentAy = getCurrentIndianAssessmentYear();
     return apiSuccess(
       {
@@ -184,6 +187,7 @@ export const POST = createApiRoute({
       const persistRes = await persistUserTaxOverrides(userId!, updatedOverrides, req);
       if (persistRes.errorResponse) return persistRes.errorResponse;
       savedInDatabase = persistRes.savedInDatabase;
+      await invalidateUserCaches(userId!, ["TAX"]);
     }
 
     return apiSuccess(

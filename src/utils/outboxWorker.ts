@@ -49,8 +49,8 @@ async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, u
         lookbackDays,
         maxMessages,
       });
-      if (!result.success && result.error) {
-        throw new Error(result.error);
+      if (!result.success) {
+        throw new Error(result.error || "Gmail sync failed");
       }
       return {
         type: "GMAIL_SYNC",
@@ -118,7 +118,7 @@ export async function processOutboxBatch(
   }
 
   const batchSize = Math.max(1, Math.min(50, options.batchSize ?? 25));
-  const leaseSeconds = Math.max(30, Math.min(600, options.leaseSeconds ?? 120));
+  const leaseSeconds = Math.max(250, Math.min(600, options.leaseSeconds ?? 260));
   const maxPerUser = Math.max(1, Math.min(10, options.maxPerUser ?? 2));
   const staleThresholdSeconds = Math.max(60, options.staleThresholdSeconds ?? 300);
   const startTime = Date.now();

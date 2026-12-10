@@ -181,13 +181,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const [name, setName] = useState<string>(profile?.name || initialCache?.name || "");
   const [netWorth, setNetWorth] = useState<number>(initialCache?.netWorth || 0);
-  const [currencyView, setCurrencyView] = useState<"INR" | "USD">(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("arthax_networth_currency");
-      if (saved === "USD" || saved === "INR") return saved;
+  const [currencyView, setCurrencyView] = useState<"INR" | "USD">("INR");
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = localStorage.getItem("arthax_networth_currency");
+    if (saved === "USD" || saved === "INR") {
+      setCurrencyView(saved);
     }
-    return "INR";
-  });
+  }, []);
   const [totalCryptoUsd, setTotalCryptoUsd] = useState<number>(initialCache?.totalCryptoUsd || 0);
   const [cryptoHoldings, setCryptoHoldings] = useState<{ asset: string; total_value_usd: number }[]>([]);
   const [investmentsBreakdown, setInvestmentsBreakdown] = useState<{

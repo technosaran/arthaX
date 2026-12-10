@@ -799,7 +799,7 @@ export default function LedgerSection() {
         <StatCard
           title="Total Portfolio Net"
           value={<span className="font-mono font-extrabold">{formatINR(totalPortfolioBalance)}</span>}
-          subtitle={`Turnover Volume: ${formatINR(kpiMetrics.totalVolume)}`}
+          subtitle={<>Turnover Volume: <span className="privacy-mask">{formatINR(kpiMetrics.totalVolume)}</span></>}
           icon={<Wallet size={16} />}
           iconColor="sky"
         />

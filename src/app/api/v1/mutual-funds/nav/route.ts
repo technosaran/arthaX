@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData } from "@/utils/redis";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { extractRequestId } from "@/utils/apiResponse";
+import { getLocalDateString } from "@/utils/monthUtils";
 import { rateLimit } from "@/utils/rateLimit";
 import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
 
@@ -100,7 +101,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
         previousNav,
         change,
         changePercent,
-        navDate: latest.date || new Date().toISOString().split("T")[0],
+        navDate: latest.date || getLocalDateString(new Date(), "Asia/Kolkata"),
         lastUpdated: new Date().toISOString(),
         isin: meta?.isin_growth || null,
       };

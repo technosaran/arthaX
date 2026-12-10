@@ -6,7 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { parseIntParam } from "@/lib/backend/queryParams";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { roundMoney, addMoney, mulMoney } from "@/utils/money";
+import { roundMoney, addMoney, subMoney, mulMoney } from "@/utils/money";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { logger } from "@/utils/logger";
@@ -133,13 +133,13 @@ export async function POST(req: NextRequest) {
       tx.total_amount !== undefined
         ? roundMoney(tx.total_amount)
         : tx.type === "SELL"
-          ? roundMoney(Math.max(0, grossTradeValue - tx.making_charges - tx.tax_gst))
+          ? roundMoney(Math.max(0, subMoney(subMoney(grossTradeValue, tx.making_charges), tx.tax_gst)))
           : roundMoney(addMoney(addMoney(grossTradeValue, tx.making_charges), tx.tax_gst));
 
     const txDate = tx.transaction_date || getLocalDateString(new Date(), "Asia/Kolkata");
 
     if (tx.type === "SELL") {
-      const currentTotalWeight = holding.weight_grams * (holding.quantity || 1);
+      const currentTotalWeight = mulMoney(holding.weight_grams, holding.quantity || 1);
       if (tx.weight_grams > currentTotalWeight) {
         return NextResponse.json(
           {
@@ -184,6 +184,8 @@ export async function POST(req: NextRequest) {
             .eq("id", holding.id)
             .eq("user_id", userId)
             .eq("weight_grams", holding.weight_grams)
+            .eq("quantity", holding.quantity)
+            .eq("total_buy_price", holding.total_buy_price)
         );
         if (conflict) {
           await rollbackTransactionRow("bullion_transactions", createdTx.id, userId);
@@ -212,6 +214,8 @@ export async function POST(req: NextRequest) {
             .eq("id", holding.id)
             .eq("user_id", userId)
             .eq("weight_grams", holding.weight_grams)
+            .eq("quantity", holding.quantity)
+            .eq("total_buy_price", holding.total_buy_price)
         );
         if (conflict) {
           await rollbackTransactionRow("bullion_transactions", createdTx.id, userId);

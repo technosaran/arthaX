@@ -10,7 +10,12 @@ import {
 import crypto from "crypto";
 
 export async function GET(req: NextRequest) {
-  const baseOrigin = getTrustedOrigin(req);
+  let baseOrigin: string;
+  try {
+    baseOrigin = getTrustedOrigin(req);
+  } catch {
+    return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
+  }
 
   // 1. Authenticate user from session cookies or authorization header
   const auth = await getAuthenticatedUser(req);

@@ -39,18 +39,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     // Check demo mode state first
-    AsyncStorage.getItem('@arthax_demo_mode').then((isDemo) => {
-      if (isDemo === 'true') {
-        setIsDemoUser(true);
-      }
-    });
+    AsyncStorage.getItem('@arthax_demo_mode')
+      .then((isDemo) => {
+        if (isDemo === 'true') {
+          setIsDemoUser(true);
+        }
+      })
+      .catch(() => {});
 
     // Check active Supabase session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setUser(session?.user ?? null);
-      setIsLoading(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        setSession(session);
+        setUser(session?.user ?? null);
+        setIsLoading(false);
+      })
+      .catch(() => {
+        setIsLoading(false);
+      });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
@@ -115,17 +122,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const result = await WebBrowser.openAuthSessionAsync(data.url, 'arthax://auth/callback');
         if (result.type === 'success' && result.url) {
           const urlObj = new URL(result.url);
-          const params = new URLSearchParams(urlObj.hash.substring(1) || urlObj.search);
-          const accessToken = params.get('access_token');
-          const refreshToken = params.get('refresh_token');
+          const hashParams = new URLSearchParams(urlObj.hash.replace(/^#/, ''));
+          const queryParams = new URLSearchParams(urlObj.search);
 
-          if (accessToken && refreshToken) {
-            await supabase.auth.setSession({
+          const oauthErr =
+            hashParams.get('error_description') ||
+            hashParams.get('error') ||
+            queryParams.get('error_description') ||
+            queryParams.get('error');
+          if (oauthErr) {
+            setIsLoading(false);
+            return { error: oauthErr };
+          }
+
+          const code = queryParams.get('code');
+          const accessToken = hashParams.get('access_token') || queryParams.get('access_token');
+          const refreshToken = hashParams.get('refresh_token') || queryParams.get('refresh_token');
+
+          if (code) {
+            const { error: exchangeErr } = await supabase.auth.exchangeCodeForSession(code);
+            if (exchangeErr) {
+              setIsLoading(false);
+              return { error: exchangeErr.message };
+            }
+            setIsDemoUser(false);
+            await AsyncStorage.removeItem('@arthax_demo_mode').catch(() => {});
+          } else if (accessToken && refreshToken) {
+            const { error: setSessionErr } = await supabase.auth.setSession({
               access_token: accessToken,
               refresh_token: refreshToken,
             });
+            if (setSessionErr) {
+              setIsLoading(false);
+              return { error: setSessionErr.message };
+            }
             setIsDemoUser(false);
-            await AsyncStorage.removeItem('@arthax_demo_mode');
+            await AsyncStorage.removeItem('@arthax_demo_mode').catch(() => {});
           }
         }
       }

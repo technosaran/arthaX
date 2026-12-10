@@ -14,6 +14,9 @@ export interface ModalProps {
   showCloseButton?: boolean;
 }
 
+const openModalStack: symbol[] = [];
+let openModalBodyLockCount = 0;
+
 export const Modal: React.FC<ModalProps> = ({
   isOpen,
   onClose,
@@ -26,6 +29,7 @@ export const Modal: React.FC<ModalProps> = ({
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const modalInstanceIdRef = useRef<symbol>(Symbol("modal"));
   const titleId = useId();
   const descriptionId = useId();
 
@@ -57,12 +61,17 @@ export const Modal: React.FC<ModalProps> = ({
     };
   }, [isOpen]);
 
-  // Trap Tab / Shift+Tab inside dialog and close on Escape
+  // Trap Tab / Shift+Tab inside dialog and close only the topmost stacked modal on Escape
   useEffect(() => {
     if (!isOpen) return;
+    const modalToken = modalInstanceIdRef.current;
+    openModalStack.push(modalToken);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (openModalStack[openModalStack.length - 1] !== modalToken) {
+          return;
+        }
         e.stopPropagation();
         onClose();
         return;
@@ -94,18 +103,25 @@ export const Modal: React.FC<ModalProps> = ({
     };
 
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      const idx = openModalStack.lastIndexOf(modalToken);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+    };
   }, [isOpen, onClose]);
 
-  // Lock body scroll
+  // Ref-counted body scroll lock across stacked modals
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    openModalBodyLockCount += 1;
+    if (openModalBodyLockCount === 1) {
       document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "";
     }
     return () => {
-      document.body.style.overflow = "";
+      openModalBodyLockCount = Math.max(0, openModalBodyLockCount - 1);
+      if (openModalBodyLockCount === 0) {
+        document.body.style.overflow = "";
+      }
     };
   }, [isOpen]);
 

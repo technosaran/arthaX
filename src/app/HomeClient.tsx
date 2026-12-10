@@ -203,37 +203,30 @@ export default function HomeClient() {
   const { user, loading } = useAuth();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
-  const [activeTab, setActiveTab] = useState(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      return normalizeTab(params.get("tab"));
-    }
-    return "dashboard";
-  });
-  const [collapsed, setCollapsed] = useState(() => {
-    if (typeof window !== "undefined") {
-      return window.innerWidth < 768;
-    }
-    return false;
-  });
+  const [activeTab, setActiveTab] = useState("dashboard");
+  const [collapsed, setCollapsed] = useState(false);
 
   // Lazy-mount and keep visited tabs alive for 0ms instant switching without re-renders
-  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const urlTab = normalizeTab(params.get("tab"));
-      const initialVisited: Record<string, boolean> = { dashboard: true, [urlTab]: true };
+  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const urlTab = normalizeTab(params.get("tab"));
+    setActiveTab(urlTab);
+    setCollapsed(window.innerWidth < 768);
+    setVisitedTabs((prev) => {
+      const next: Record<string, boolean> = { ...prev, dashboard: true, [urlTab]: true };
       if (urlTab === "tax" || urlTab === "tax-harvesting") {
-        initialVisited.tax = true;
-        initialVisited["tax-harvesting"] = true;
+        next.tax = true;
+        next["tax-harvesting"] = true;
       }
       if (urlTab === "profile") {
-        initialVisited.settings = true;
+        next.settings = true;
       }
-      return initialVisited;
-    }
-    return { dashboard: true };
-  });
+      return next;
+    });
+  }, []);
 
   const handleTabChange = (rawTab: string) => {
     const tab = normalizeTab(rawTab);

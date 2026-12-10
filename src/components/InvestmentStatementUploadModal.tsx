@@ -55,6 +55,9 @@ export const InvestmentStatementUploadModal: React.FC<InvestmentStatementUploadM
 
   const resetAndClose = () => {
     setSelectedFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
     setPassword("");
     setNeedsPassword(false);
     setPasswordHint(null);

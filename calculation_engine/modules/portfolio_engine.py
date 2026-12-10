@@ -387,9 +387,12 @@ class PortfolioEngine(BaseCalculator):
             if amt <= Decimal("0") and qty > Decimal("0") and unit_px > Decimal("0"):
                 amt = qty * unit_px
             d_val = parse_iso_date(tx.get("transaction_date") or tx.get("tx_date") or tx.get("date"))
-            if not d_val or amt <= Decimal("0"):
-                if d_val and t_type in ("BONUS", "SPLIT"):
-                    dated_tx_rows.append((d_val, 0, idx, t_type, tx, Decimal("0"), qty, charges))
+            if not d_val:
+                continue
+            if t_type in ("BONUS", "SPLIT"):
+                dated_tx_rows.append((d_val, 0, idx, t_type, tx, max(Decimal("0"), amt), qty, charges))
+                continue
+            if amt <= Decimal("0"):
                 continue
             if earliest_buy_date is None or d_val < earliest_buy_date:
                 earliest_buy_date = d_val

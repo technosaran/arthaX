@@ -26,27 +26,27 @@ function verifyAdminOrCron(req: NextRequest, userId: string | null, mode: "admin
   const adminKey = process.env.ADMIN_API_KEY;
   const adminUserId = process.env.ADMIN_USER_ID;
 
-  // 1. Check Bearer token or x-admin-key / x-cron-secret header
   const authHeader = req.headers.get("authorization") || "";
   const headerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
-  const customHeader =
+  const customHeader = (
     req.headers.get("x-admin-key") ||
     req.headers.get("x-cron-secret") ||
     req.headers.get("x-api-key") ||
-    "";
+    ""
+  ).trim();
 
-  const tokenToVerify = headerToken || customHeader.trim();
+  const candidates = [headerToken, customHeader].filter(Boolean);
 
   if (mode === "cron") {
     // Always enforce CRON_SECRET rather than trusting unauthenticated x-vercel-cron headers
-    if (cronSecret && tokenToVerify && constantTimeCompare(tokenToVerify, cronSecret.trim())) {
+    if (cronSecret && candidates.some((tok) => constantTimeCompare(tok, cronSecret.trim()))) {
       return true;
     }
     return false;
   }
 
   // Admin mode
-  if (adminKey && tokenToVerify && constantTimeCompare(tokenToVerify, adminKey.trim())) {
+  if (adminKey && candidates.some((tok) => constantTimeCompare(tok, adminKey.trim()))) {
     return true;
   }
 
@@ -91,7 +91,15 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     let user = null;
     let userId = null;
 
-    if (authMode !== "none") {
+    if (authMode === "cron") {
+      const isCron = verifyAdminOrCron(req, null, "cron");
+      if (!isCron) {
+        logger.warn(`Unauthorized cron attempt on ${pathname}`, "SecurityGuard", {
+          requestId,
+        });
+        return apiUnauthorized("Unauthorized: Missing or invalid CRON_SECRET", req);
+      }
+    } else if (authMode !== "none") {
       const authRes = await getAuthenticatedUser(req);
       user = authRes.user;
       userId = authRes.userId;
@@ -108,16 +116,6 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
             userId,
           });
           return apiForbidden("Access denied. Admin credentials required.", req);
-        }
-      }
-
-      if (authMode === "cron") {
-        const isCron = verifyAdminOrCron(req, userId, "cron");
-        if (!isCron) {
-          logger.warn(`Unauthorized cron attempt on ${pathname}`, "SecurityGuard", {
-            requestId,
-          });
-          return apiUnauthorized("Unauthorized: Missing or invalid CRON_SECRET", req);
         }
       }
     }
@@ -198,10 +196,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
             body = rawJson as TBody;
           }
         } catch {
-          if (config.schema) {
-            return apiError("Malformed or missing JSON request body", "VALIDATION_ERROR", 400, undefined, req);
-          }
-          body = {} as TBody;
+          return apiError("Malformed or missing JSON request body", "VALIDATION_ERROR", 400, undefined, req);
         }
       }
     }
@@ -212,10 +207,15 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     let usesDatabaseIdempotency = false;
 
     if (config.idempotent && idempotencyKey && ["POST", "PUT", "PATCH"].includes(req.method)) {
+      const anonClientIp =
+        req.headers.get("x-real-ip") ||
+        req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+        "anon";
+      const idempScope = userId || `anon:${anonClientIp}`;
       let dbClaim: Awaited<ReturnType<typeof claimDatabaseIdempotency>>;
       try {
         dbClaim = await claimDatabaseIdempotency(
-          userId || "anonymous",
+          idempScope,
           idempotencyKey,
           `${req.method}:${pathname}`,
           body
@@ -256,8 +256,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       }
 
       if (dbClaim.action === "FALLBACK") {
-        const scope = userId || "global";
-        const lockKey = `route_idemp:${scope}:${idempotencyKey}`;
+        const lockKey = `route_idemp:${idempScope}:${idempotencyKey}`;
         const isFirstAttempt = await checkAndSetIdempotency(lockKey, 86400);
         if (!isFirstAttempt) {
           logger.warn(`Duplicate transaction rejected via idempotency-key`, "Idempotency", {

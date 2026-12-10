@@ -75,15 +75,11 @@ class IndianBankAdapter(BaseBankAdapter):
             except Exception:
                 pass
         elif fn.endswith(".pdf"):
-            try:
-                doc = pymupdf.open(stream=content, filetype="pdf")
-                if doc.needs_pass:
-                    doc.close()
-                    return "indian" in fn or "idib" in fn
-                text = ""
-                for i in range(min(2, doc.page_count)):
-                    text += doc[i].get_text().upper()
-                doc.close()
+            from .pdf_decryptor import safe_peek_pdf_text
+            is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
+            if is_encrypted:
+                return "indian" in fn or "idib" in fn
+            if text:
                 return (
                     "INDIAN BANK" in text
                     or "INDIANBANK" in text
@@ -92,8 +88,6 @@ class IndianBankAdapter(BaseBankAdapter):
                     or "INDOASIS" in text
                     or "IDIB" in text
                 )
-            except Exception:
-                pass
         return "indian" in fn or "idib" in fn or "indbank" in fn
 
     def parse(
@@ -281,8 +275,10 @@ class IndianBankAdapter(BaseBankAdapter):
 
             if len(full_text.strip()) < 30 and doc.page_count > 0:
                 ocr_text = ""
+                max_ocr_pages = min(doc.page_count, 20)
                 try:
-                    for page in doc:
+                    for page_idx in range(max_ocr_pages):
+                        page = doc[page_idx]
                         tp = page.get_textpage_ocr(language="eng")
                         ocr_text += (page.get_text(textpage=tp) or "") + "\n"
                     if len(ocr_text.strip()) >= 30:

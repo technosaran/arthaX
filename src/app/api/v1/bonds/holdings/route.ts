@@ -298,7 +298,7 @@ export const POST = createApiRoute({
       finalInvested = addMoney(mulMoney(prevQty, prevBuyPrice), mulMoney(quantity, avg_buy_price));
       finalBuyPrice = finalQty > 0 ? divMoney(finalInvested, finalQty) : avg_buy_price;
 
-      const { error: updateErr } = await supabaseAdmin
+      const { data: updatedBond, error: updateErr } = await supabaseAdmin
         .from("bond_holdings")
         .update({
           name,
@@ -327,12 +327,16 @@ export const POST = createApiRoute({
         })
         .eq("id", existing.id)
         .eq("user_id", userId!)
-        .select()
-        .single();
+        .eq("quantity", existing.quantity)
+        .select("id")
+        .maybeSingle();
 
       if (updateErr) {
         logger.error("Failed updating bond holding", "BondHoldingsAPI", updateErr, { userId });
         return apiError(safeServerErrorMessage(updateErr, "Failed to update bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      }
+      if (!updatedBond) {
+        return apiError("Concurrent bond holding update detected. Please retry.", "CONFLICT", 409, undefined, req);
       }
       holdingId = existing.id;
     } else {
@@ -425,18 +429,23 @@ export const PUT = createApiRoute({
     };
 
     if (updates.quantity !== undefined || updates.avg_buy_price !== undefined) {
-      const { data: current } = await supabaseAdmin
+      const { data: current, error: currErr } = await supabaseAdmin
         .from("bond_holdings")
         .select("quantity, avg_buy_price")
         .eq("id", id)
         .eq("user_id", userId!)
-        .single();
+        .maybeSingle();
 
-      if (current) {
-        const q = updates.quantity ?? Number(current.quantity);
-        const p = updates.avg_buy_price ?? Number(current.avg_buy_price);
-        updatePayload.invested_amount = roundMoney(mulMoney(q, p));
+      if (currErr) {
+        logger.error("Failed fetching bond holding for update", "BondHoldingsAPI", currErr, { userId });
+        return apiError(safeServerErrorMessage(currErr, "Failed to load bond holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
+      if (!current) {
+        return apiNotFound("Bond holding not found", req);
+      }
+      const q = updates.quantity ?? Number(current.quantity);
+      const p = updates.avg_buy_price ?? Number(current.avg_buy_price);
+      updatePayload.invested_amount = roundMoney(mulMoney(q, p));
     }
 
     const { data: updated, error: updateErr } = await supabaseAdmin

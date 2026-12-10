@@ -767,10 +767,10 @@ class BaseBankAdapter(ABC):
         elif trailing_dir == "DEBIT":
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b", upper_c):
+        elif re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b(?!\.)", upper_c):
             direction = "CREDIT"
             dir_reason = "EXPLICIT_CR_MARKER"
-        elif re.search(r"\bDR\b", upper_c):
+        elif re.search(r"\bDR\b(?!\.)", upper_c):
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
         elif any(k in upper_c for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):

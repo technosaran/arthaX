@@ -1312,7 +1312,13 @@ class TaxEngine(BaseCalculator):
                 raw_buy = holding.get("buy_date")
                 b_dt = parse_iso_date(raw_buy)
                 explicit_days = holding.get("holding_days")
-                holding_days = int(explicit_days) if explicit_days is not None else ((now.date() - b_dt).days if (b_dt and now.date() >= b_dt) else None)
+                parsed_explicit_days: Optional[int] = None
+                if explicit_days is not None:
+                    try:
+                        parsed_explicit_days = int(explicit_days)
+                    except (TypeError, ValueError):
+                        parsed_explicit_days = None
+                holding_days = parsed_explicit_days if parsed_explicit_days is not None else ((now.date() - b_dt).days if (b_dt and now.date() >= b_dt) else None)
                 months = round(max(0, holding_days) / 30.4, 1) if holding_days is not None else 0.0
 
                 asset = str(holding.get("asset_class") or "equity").lower()
@@ -1543,7 +1549,7 @@ class TaxEngine(BaseCalculator):
             "statuteReference": rules["statute_reference"],
             "isCustomized": rules["is_customized"],
             "costBasisStatus": cost_basis_status,
-            "verifiedTaxReady": len(unmatched_sell_lots) == 0,
+            "verifiedTaxReady": len(unmatched_sell_lots) == 0 and len(review_required_realized_trades) == 0,
             "unmatchedSellLots": unmatched_sell_lots,
             "reviewRequiredRealizedTrades": review_required_realized_trades,
             "estimatedUnmatchedSummary": {

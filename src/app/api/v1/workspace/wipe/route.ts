@@ -5,6 +5,7 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
+import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -110,10 +111,7 @@ async function handleWipe(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error:
-            process.env.NODE_ENV === "production"
-              ? "Workspace wipe failed atomically."
-              : `Workspace wipe failed atomically: ${rpcError.message}`,
+          error: safeServerErrorMessage(rpcError, "Workspace wipe failed atomically."),
         },
         { status: 500 }
       );
@@ -149,12 +147,11 @@ async function handleWipe(req: NextRequest) {
       .filter((r) => !r.error && r.count > 0)
       .map((r) => ({ table: r.table, remainingRows: r.count }));
 
-    const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
     const verificationErrors: Array<{ table: string; error: string }> = verificationResults
       .filter((r) => Boolean(r.error) && !isMissingRelationError(r.error))
       .map((r) => ({
         table: r.table,
-        error: isProd ? "Verification query failed" : r.error!.message || "Verification query failed",
+        error: safeServerErrorMessage(r.error, "Verification query failed"),
       }));
 
     const skippedOptionalTables = verificationResults
@@ -169,7 +166,7 @@ async function handleWipe(req: NextRequest) {
     if (accCheck?.error && !isMissingRelationError(accCheck.error)) {
       verificationErrors.push({
         table: "accounts",
-        error: isProd ? "Verification query failed" : accCheck.error.message,
+        error: safeServerErrorMessage(accCheck.error, "Verification query failed"),
       });
     } else if (Array.isArray(accCheck?.data)) {
       const leftoverAccounts = accCheck.data.filter(
@@ -202,7 +199,7 @@ async function handleWipe(req: NextRequest) {
     if (settingsCheck?.error && !isMissingRelationError(settingsCheck.error)) {
       verificationErrors.push({
         table: "user_settings",
-        error: isProd ? "Verification query failed" : settingsCheck.error.message,
+        error: safeServerErrorMessage(settingsCheck.error, "Verification query failed"),
       });
     } else if (settingsCheck?.data) {
       const s = settingsCheck.data as {

@@ -7,7 +7,7 @@ import {
   type ZerodhaAutoLoginResult,
 } from "@/utils/zerodhaAutoLogin";
 import { encryptSensitiveData } from "@/utils/crypto";
-import { checkAndSetIdempotency } from "@/utils/rateLimit";
+import * as rateLimitMod from "@/utils/rateLimit";
 
 export interface ZerodhaUserSyncResult {
   userId: string;
@@ -43,8 +43,27 @@ export async function runZerodhaCronSync(options?: {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 
   if (!isTest && !options?.skipLock) {
-    const lockAcquired = await checkAndSetIdempotency("zerodha_cron_lock", 300, { failClosed: true });
-    if (!lockAcquired) {
+    let lockStatus: "claimed" | "duplicate" | "unavailable";
+    if (typeof rateLimitMod.checkAndSetIdempotencyStrict === "function") {
+      lockStatus = await rateLimitMod.checkAndSetIdempotencyStrict("zerodha_cron_lock", 300, { failClosed: true });
+    } else {
+      const lockAcquired = await rateLimitMod.checkAndSetIdempotency("zerodha_cron_lock", 300, { failClosed: true });
+      lockStatus = lockAcquired ? "claimed" : "duplicate";
+    }
+    if (lockStatus === "unavailable") {
+      logger.error(
+        "[Zerodha Cron] Distributed idempotency lock unavailable. Failing closed.",
+        "ZerodhaCron"
+      );
+      return {
+        status: "failed",
+        success: false,
+        message: "Distributed idempotency lock unavailable",
+        timestamp: new Date().toISOString(),
+        results: [],
+      };
+    }
+    if (lockStatus === "duplicate") {
       logger.info(
         "[Zerodha Cron] Sync already in progress or recently executed. Skipping redundant run.",
         "ZerodhaCron"

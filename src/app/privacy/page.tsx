@@ -86,7 +86,7 @@ export default function PrivacyPolicyPage() {
             <ul className="list-disc pl-5 space-y-1 opacity-80 text-xs sm:text-sm">
               <li><strong>Account Credentials:</strong> Email address, full name, and encrypted authentication tokens.</li>
               <li><strong>Financial Ledger Entries:</strong> Account titles, categories, transaction records, amounts, budgets, and timestamps entered by you.</li>
-              <li><strong>Google User Data:</strong> When signing in with Google OAuth, we receive your verified email address, full name, and avatar URL to create and identify your session. We do not access your Google Drive, Gmail messages, contacts, or any other Google service data.</li>
+              <li><strong>Google User Data:</strong> When signing in with Google OAuth, we receive your verified email address, full name, and avatar URL to create and identify your session. If you explicitly opt in to optional Gmail Statement Discovery (<code className="px-1 py-0.5 rounded bg-white/10 font-mono text-[11px]">gmail.readonly</code>), read-only access is used strictly on demand to parse bank and investment statements you request. We never access Google Drive, Contacts, or personal non-financial emails.</li>
             </ul>
           </section>
 

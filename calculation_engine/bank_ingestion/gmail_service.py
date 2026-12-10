@@ -395,13 +395,19 @@ class GmailStatementIngestor:
     def build_query(self, custom_query: Optional[str] = None, after_date: Optional[str] = None) -> str:
         q = custom_query or DEFAULT_GMAIL_STATEMENT_QUERY
         if after_date:
-            q += f" after:{after_date}"
+            clean_date = str(after_date).strip()
+            if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
+                raise ValueError("Invalid after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            q += f" after:{clean_date}"
         return q
 
     def build_cas_query(self, after_date: Optional[str] = None) -> str:
         q = DEFAULT_GMAIL_CAS_QUERY
         if after_date:
-            q += f" after:{after_date}"
+            clean_date = str(after_date).strip()
+            if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
+                raise ValueError("Invalid cas_after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            q += f" after:{clean_date}"
         return q
 
     def _make_api_request(self, endpoint_url: str, max_retries: int = 3) -> Dict[str, Any]:
@@ -505,7 +511,8 @@ class GmailStatementIngestor:
 
     def fetch_message_detail(self, message_id: str) -> Dict[str, Any]:
         """Fetches full MIME message payload for a given message ID."""
-        url = f"{GMAIL_API_BASE_URL}/messages/{message_id}?format=full"
+        safe_msg_id = urllib.parse.quote(str(message_id), safe="")
+        url = f"{GMAIL_API_BASE_URL}/messages/{safe_msg_id}?format=full"
         return self._make_api_request(url)
 
     def extract_email_body(self, message_payload: Dict[str, Any]) -> str:
@@ -608,14 +615,23 @@ class GmailStatementIngestor:
 
     def download_attachment(self, message_id: str, attachment_id: str) -> bytes:
         """Downloads attachment raw bytes and URL-safe base64 decodes them."""
-        url = f"{GMAIL_API_BASE_URL}/messages/{message_id}/attachments/{attachment_id}"
+        from .pdf_decryptor import MAX_PDF_SIZE_BYTES
+        safe_msg_id = urllib.parse.quote(str(message_id), safe="")
+        safe_att_id = urllib.parse.quote(str(attachment_id), safe="")
+        url = f"{GMAIL_API_BASE_URL}/messages/{safe_msg_id}/attachments/{safe_att_id}"
         res = self._make_api_request(url)
         raw_b64 = res.get("data", "")
         if not raw_b64:
             return b""
+        # Base64 expands 4/3; check upper bound before decoding
+        if len(raw_b64) > (MAX_PDF_SIZE_BYTES * 4 // 3) + 64:
+            raise ValueError(f"Attachment exceeds maximum allowed size ({MAX_PDF_SIZE_BYTES} bytes).")
         # Decode RFC 4648 unpadded URL-safe base64 safely
         padded = raw_b64 + "=" * (-len(raw_b64) % 4)
-        return base64.urlsafe_b64decode(padded.encode("utf-8"))
+        decoded = base64.urlsafe_b64decode(padded.encode("utf-8"))
+        if len(decoded) > MAX_PDF_SIZE_BYTES:
+            raise ValueError(f"Decoded attachment exceeds maximum allowed size ({MAX_PDF_SIZE_BYTES} bytes).")
+        return decoded
 
     def process_raw_attachments(
         self,
@@ -813,11 +829,16 @@ class GmailStatementIngestor:
             }
 
             attachments = self.extract_attachment_parts(msg_detail)
-            for att_meta in attachments:
+            for att_idx, att_meta in enumerate(attachments):
                 att_id = att_meta.get("attachmentId")
                 fn = att_meta.get("filename", "statement.pdf")
                 inline_bytes = att_meta.get("data")
                 if not att_id and not inline_bytes:
+                    continue
+                from .pdf_decryptor import MAX_PDF_SIZE_BYTES
+                declared_size = int(att_meta.get("size") or 0)
+                if declared_size > MAX_PDF_SIZE_BYTES:
+                    logger.warning(f"Skipping oversized attachment {fn} ({declared_size} bytes) from msg {msg_id}")
                     continue
 
                 fn_lower = fn.lower()
@@ -959,7 +980,7 @@ class GmailStatementIngestor:
                             )
                         )
                         tx_dict = tx.model_dump()
-                        tx_uid = f"{msg_id}:{att_id or 'inline'}:{idx}"
+                        tx_uid = f"{msg_id}:{att_id or f'inline_{att_idx}'}:{idx}"
                         tx_dict["id"] = tx_uid
                         tx_dict["account_id"] = acct_key
                         tx_dict["category"] = classification.category

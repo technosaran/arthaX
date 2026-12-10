@@ -196,8 +196,6 @@ export default function MutualFundsSection() {
   const [filterType, setFilterType] = useState<"all" | "profit" | "loss" | "sip_active" | "elss">("all");
   const [showExited, setShowExited] = useState(false);
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const selectedCategory = "all";
-  const selectedAMC = "all";
   const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "returns_desc" | "name_asc">(
     "value_desc"
   );
@@ -226,7 +224,7 @@ export default function MutualFundsSection() {
   const [mfSipFrequency, setMfSipFrequency] = useState<"WEEKLY" | "MONTHLY" | "QUARTERLY">("MONTHLY");
   const [mfSipDay, setMfSipDay] = useState("5");
   const [mfSipStepUp, setMfSipStepUp] = useState("0");
-  const [mfTxDate, setMfTxDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [mfTxDate, setMfTxDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [mfNotes, setMfNotes] = useState("");
 
   // Formatters
@@ -438,52 +436,55 @@ export default function MutualFundsSection() {
     }
     let cancelled = false;
     const controller = new AbortController();
-    (async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
 
-        const enrichedHoldings = holdings.map((h) => {
-          const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
-          return {
-            symbol: h.scheme_name,
-            scheme_name: h.scheme_name,
-            units: Number(h.units) || 0,
-            avg_nav: Number(h.avg_nav) || 0,
-            current_nav: liveNav,
-            invested_amount: Number(h.invested_amount) || (Number(h.units) || 0) * (Number(h.avg_nav) || 0),
-            current_value: (Number(h.units) || 0) * liveNav,
-            created_at: h.created_at,
-          };
-        });
+          const enrichedHoldings = holdings.map((h) => {
+            const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
+            return {
+              symbol: h.scheme_name,
+              scheme_name: h.scheme_name,
+              units: Number(h.units) || 0,
+              avg_nav: Number(h.avg_nav) || 0,
+              current_nav: liveNav,
+              invested_amount: Number(h.invested_amount) || (Number(h.units) || 0) * (Number(h.avg_nav) || 0),
+              current_value: (Number(h.units) || 0) * liveNav,
+              created_at: h.created_at,
+            };
+          });
 
-        const res = await fetch("/api/v1/calculations/portfolio", {
-          method: "POST",
-          headers,
-          signal: controller.signal,
-          body: JSON.stringify({
-            holdings: enrichedHoldings,
-            transactions,
-            currency: "INR",
-          }),
-        });
-        if (res.ok && !cancelled) {
-          const json = await readJsonSafe<{ data?: PortfolioQuantMetrics } & PortfolioQuantMetrics>(res);
-          if (json) {
-            setQuantMetrics(json.data || json);
+          const res = await fetch("/api/v1/calculations/portfolio", {
+            method: "POST",
+            headers,
+            signal: controller.signal,
+            body: JSON.stringify({
+              holdings: enrichedHoldings,
+              transactions,
+              currency: "INR",
+            }),
+          });
+          if (res.ok && !cancelled) {
+            const json = await readJsonSafe<{ data?: PortfolioQuantMetrics } & PortfolioQuantMetrics>(res);
+            if (json) {
+              setQuantMetrics(json.data || json);
+            }
+          } else if (!cancelled) {
+            setQuantMetrics(null);
           }
-        } else if (!cancelled) {
-          setQuantMetrics(null);
+        } catch {
+          if (!cancelled) {
+            setQuantMetrics(null);
+          }
         }
-      } catch {
-        if (!cancelled) {
-          setQuantMetrics(null);
-        }
-      }
-    })();
+      })();
+    }, 250);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       controller.abort();
     };
   }, [holdings, quotes, transactions, supabase]);
@@ -770,12 +771,6 @@ export default function MutualFundsSection() {
         if (filterType === "sip_active" && !h.is_sip_active) return false;
         if (filterType === "elss" && !(h.category.toLowerCase().includes("elss") || h.scheme_name.toLowerCase().includes("tax saver"))) return false;
 
-        // Category filter
-        if (selectedCategory !== "all" && h.category !== selectedCategory) return false;
-
-        // AMC filter
-        if (selectedAMC !== "all" && h.fund_house !== selectedAMC) return false;
-
         return true;
       })
       .sort((a, b) => {
@@ -797,7 +792,7 @@ export default function MutualFundsSection() {
         if (sortBy === "name_asc") return a.scheme_name.localeCompare(b.scheme_name);
         return 0;
       });
-  }, [holdings, quotes, searchQuery, filterType, selectedCategory, selectedAMC, sortBy, showExited]);
+  }, [holdings, quotes, searchQuery, filterType, sortBy, showExited]);
 
   const resolvedCategoryColors = useMemo(() => {
     const allCats = [
@@ -946,7 +941,7 @@ export default function MutualFundsSection() {
         <StatCard
           label="Active SIPs"
           value={String(portfolioStats.activeSipsCount)}
-          subtitle={`${formatINR(portfolioStats.monthlySipCommitment)} / month outflow`}
+          subtitle={<><span className="privacy-mask">{formatINR(portfolioStats.monthlySipCommitment)}</span> / month outflow</>}
           icon={<Calendar size={16} className="text-sky-400" />}
         />
 

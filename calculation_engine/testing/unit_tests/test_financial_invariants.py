@@ -263,7 +263,7 @@ def test_property_internal_transfer_conserves_net_worth_and_cashflow(from_bal, t
     assert Decimal(before["net_worth"]) == Decimal(after["net_worth"])
 
     exp = ExpenseEngine().calculate({
-        "expenses": [
+        "transactions": [
             {"amount": str(transfer_amt), "category": "Transfer", "transaction_type": "transfer_out", "date": "2026-11-15"}
         ]
     })

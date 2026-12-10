@@ -29,8 +29,8 @@ async function handleOutboxCron(req: NextRequest) {
     const rawBatch = Number(searchParams.get("batchSize"));
     const rawMaxPerUser = Number(searchParams.get("maxPerUser"));
     const summary = await processOutboxBatch({
-      ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: rawBatch } : {}),
-      ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: rawMaxPerUser } : {}),
+      ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: Math.min(50, Math.floor(rawBatch)) } : {}),
+      ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: Math.min(10, Math.floor(rawMaxPerUser)) } : {}),
     });
     const statusCode = summary.status === "failed" ? 500 : 200;
     return NextResponse.json(summary, { status: statusCode });

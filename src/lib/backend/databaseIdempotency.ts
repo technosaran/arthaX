@@ -34,6 +34,7 @@ export function computeRequestFingerprint(payload: unknown): string {
     // Sort keys recursively for canonical JSON representation
     const canonicalize = (obj: any): any => {
       if (obj === null || typeof obj !== "object") return obj;
+      if (obj instanceof Date) return obj.toISOString();
       if (Array.isArray(obj)) return obj.map(canonicalize);
       return Object.keys(obj)
         .sort()
@@ -126,7 +127,8 @@ export async function claimDatabaseIdempotency(
     if (err instanceof Error && err.name === "DatabaseIdempotencyUnavailableError") {
       throw err;
     }
-    if (process.env.NODE_ENV === "production") {
+    const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+    if (isProd) {
       logger.error("Database idempotency exception in production (failing closed)", "IdempotencyGuard", {
         error: err instanceof Error ? err.message : String(err),
       });

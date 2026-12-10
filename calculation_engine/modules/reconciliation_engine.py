@@ -88,7 +88,11 @@ class ReconciliationEngine(BaseCalculator):
 
         def _is_transfer_row(row: Dict[str, Any]) -> bool:
             tx_type = str(row.get("transaction_type") or "").strip().lower()
-            return tx_type in ("transfer", "transfer_in", "transfer_out") or bool(row.get("transfer_id"))
+            return (
+                bool(row.get("is_transfer"))
+                or tx_type in ("transfer", "transfer_in", "transfer_out", "internal_transfer", "self_transfer")
+                or bool(row.get("transfer_id"))
+            )
 
         # ---------------------------------------------------------------------
         # Check 2: Independent Ledger vs Canonical Parity & Entry Integrity
@@ -241,8 +245,9 @@ class ReconciliationEngine(BaseCalculator):
             acc_id = str(acc.get("id"))
             acc_name = acc.get("name", "Account")
             recorded_bal = to_decimal(acc.get("balance", 0))
-            opening_bal = to_decimal(acc.get("opening_balance", acc.get("initial_balance", 0)))
-            has_opening_declared = "opening_balance" in acc or "initial_balance" in acc
+            raw_opening = acc.get("opening_balance") if acc.get("opening_balance") is not None else acc.get("initial_balance")
+            opening_bal = to_decimal(raw_opening if raw_opening is not None else 0)
+            has_opening_declared = acc.get("opening_balance") is not None or acc.get("initial_balance") is not None
             classification = str(acc.get("classification") or "asset").lower()
             acc_type = str(acc.get("type") or "").lower()
             is_liability = classification == "liability" or (
@@ -279,7 +284,7 @@ class ReconciliationEngine(BaseCalculator):
                 })
 
             # Unexpected negative balance on liquid cash or bank accounts
-            if classification == "asset" and recorded_bal < Decimal("0.00"):
+            if not is_liability and recorded_bal < Decimal("0.00"):
                 warnings.append({
                     "check_name": "UNEXPECTED_NEGATIVE_ASSET_BALANCE",
                     "severity": "MEDIUM",

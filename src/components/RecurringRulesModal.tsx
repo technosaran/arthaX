@@ -182,6 +182,8 @@ export default function RecurringRulesModal({
       );
       await fetchRules();
       onRulesChanged?.();
+    } catch {
+      showToast("Create Failed", "Network error while creating recurring schedule.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -197,7 +199,9 @@ export default function RecurringRulesModal({
       });
       const json = await res.json().catch(() => ({}));
       const executedCount = Number(json.data?.executedCount || 0);
-      if (res.ok && executedCount > 0) {
+      if (!res.ok) {
+        showToast("Execution Failed", json?.error?.message || `Could not run "${rule.title}".`, "error");
+      } else if (executedCount > 0) {
         showToast(
           "Recurring Entry Logged",
           `Recorded ${executedCount} entry for "${rule.title}" under ${rule.category}.`,
@@ -208,6 +212,8 @@ export default function RecurringRulesModal({
       } else {
         showToast("Up to Date", `"${rule.title}" is scheduled for ${rule.next_run_date}.`, "info");
       }
+    } catch {
+      showToast("Execution Failed", "Network error while running recurring schedule.", "error");
     } finally {
       setBusyId(null);
     }
@@ -226,7 +232,12 @@ export default function RecurringRulesModal({
           prev.map((r) => (r.id === rule.id ? { ...r, is_active: !r.is_active } : r))
         );
         onRulesChanged?.();
+      } else {
+        const json = await res.json().catch(() => ({}));
+        showToast("Update Failed", json?.error?.message || "Could not update schedule status.", "error");
       }
+    } catch {
+      showToast("Update Failed", "Network error while updating schedule status.", "error");
     } finally {
       setBusyId(null);
     }
@@ -242,7 +253,12 @@ export default function RecurringRulesModal({
         setRules((prev) => prev.filter((r) => r.id !== rule.id));
         showToast("Schedule Removed", `"${rule.title}" removed.`, "info");
         onRulesChanged?.();
+      } else {
+        const json = await res.json().catch(() => ({}));
+        showToast("Delete Failed", json?.error?.message || "Could not delete recurring schedule.", "error");
       }
+    } catch {
+      showToast("Delete Failed", "Network error while deleting recurring schedule.", "error");
     } finally {
       setBusyId(null);
     }

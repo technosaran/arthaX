@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { syncCanonicalRowsToLedger } from "@/utils/canonicalLedgerSync";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
   beforeEach(() => {
@@ -178,5 +180,105 @@ describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
     expect(expensesToInsert[0].dedup_hash).toBe("hash_coffee");
     expect(transfersToInsert.length).toBe(1);
     expect(transfersToInsert[0].canonical_transfer_id).toBe("tx-transfer");
+  });
+
+  it("syncCanonicalRowsToLedger excludes transfers and deduplicates existing canonical_transaction_ids against real Supabase client contract", async () => {
+    const insertedExpenses: Array<Record<string, unknown>> = [];
+    const insertedIncome: Array<Record<string, unknown>> = [];
+
+    const mockClient = {
+      from: (table: string) => {
+        if (table === "expenses") {
+          return {
+            select: () => ({
+              eq: () => ({
+                in: async () => ({
+                  data: [{ canonical_transaction_id: "canon-existing" }],
+                  error: null,
+                }),
+              }),
+            }),
+            insert: async (rows: Array<Record<string, unknown>>) => {
+              insertedExpenses.push(...rows);
+              return { error: null };
+            },
+          };
+        }
+        if (table === "income") {
+          return {
+            select: () => ({
+              eq: () => ({
+                in: async () => ({ data: [], error: null }),
+              }),
+            }),
+            insert: async (rows: Array<Record<string, unknown>>) => {
+              insertedIncome.push(...rows);
+              return { error: null };
+            },
+          };
+        }
+        return {
+          select: () => ({
+            eq: () => ({
+              in: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    const result = await syncCanonicalRowsToLedger({
+      supabaseAdmin: mockClient,
+      userId: "user-123",
+      accountId: "acc-1",
+      canonicalRows: [
+        {
+          amount: 10000,
+          direction: "DEBIT",
+          transaction_date: "2026-11-05",
+          is_transfer: true,
+          dedup_hash: "h-transfer",
+          normalized_narration: "Self Transfer",
+        },
+        {
+          amount: 2500,
+          direction: "DEBIT",
+          transaction_date: "2026-11-06",
+          is_transfer: false,
+          dedup_hash: "h-dup",
+          merchant_name: "Existing Coffee",
+        },
+        {
+          amount: 1200,
+          direction: "DEBIT",
+          transaction_date: "2026-11-07",
+          is_transfer: false,
+          dedup_hash: "h-new-exp",
+          merchant_name: "Zepto Groceries",
+          category: "Groceries & Essentials",
+        },
+        {
+          amount: 45000,
+          direction: "CREDIT",
+          transaction_date: "2026-11-08",
+          is_transfer: false,
+          dedup_hash: "h-new-inc",
+          normalized_narration: "Salary Credit",
+          category: "Salary",
+        },
+      ],
+      dedupToCanonicalIdMap: new Map([
+        ["h-transfer", "canon-trf"],
+        ["h-dup", "canon-existing"],
+        ["h-new-exp", "canon-new-exp"],
+        ["h-new-inc", "canon-new-inc"],
+      ]),
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.insertedExpenses).toBe(1);
+    expect(result.insertedIncome).toBe(1);
+    expect(insertedExpenses[0].canonical_transaction_id).toBe("canon-new-exp");
+    expect(insertedIncome[0].canonical_transaction_id).toBe("canon-new-inc");
   });
 });

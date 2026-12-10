@@ -11,7 +11,10 @@ import { z } from "zod";
 const SaveBankPasswordSchema = z.object({
   bank: z.string().min(1).max(50).optional(),
   password: z.string().min(1).max(100).optional(),
-  bankPasswords: z.record(z.string(), z.string()).optional(),
+  bankPasswords: z
+    .record(z.string().min(1).max(100), z.string().max(100))
+    .refine((obj) => Object.keys(obj).length <= 30, "Maximum 30 bank passwords allowed per request")
+    .optional(),
 });
 
 /**

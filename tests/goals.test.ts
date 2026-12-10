@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { subMoney } from "@/utils/money";
 
 interface GoalTestItem {
   id: string;
@@ -10,7 +11,7 @@ interface GoalTestItem {
 }
 
 function calculateGoalProgress(current: number, target: number): number {
-  if (target <= 0) return 0;
+  if (!Number.isFinite(target) || target <= 0) return 0;
   return Math.min(100, Math.max(0, Math.round((current / target) * 100)));
 }
 
@@ -29,7 +30,7 @@ function calculateRequiredMonthlySaving(
   const diffTime = targetDate.getTime() - today.getTime();
   const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
   const diffMonths = Math.max(1, Math.round(diffDays / 30.4));
-  const remaining = Math.max(0, targetAmount - current);
+  const remaining = Math.max(0, subMoney(targetAmount, current));
   const requiredPerMonth = remaining > 0 ? Math.ceil(remaining / diffMonths) : 0;
 
   return {

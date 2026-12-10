@@ -35,10 +35,10 @@ All ArthaX API endpoints (both Next.js Route Handlers and FastAPI Python routes)
 
 ### 2.1 Authentication & Workspace
 - `POST /api/v1/workspace/wipe`
-  - **Purpose**: Deletes all user data across all 26 tables and clears associated Redis caches.
+  - **Purpose**: Atomically deletes all user data across 38+ user-owned tables via `fn_wipe_user_data`, resets Cash in Hand, revokes personal MCP tokens, and clears Redis caches.
   - **Auth**: Requires verified user JWT.
-  - **Safety**: Rejects cross-tenant deletion attempts with HTTP 403.
-  - **Response**: `{ success: true, data: { deletedTablesCount: 26, deletedRecordsCount: ... } }`
+  - **Safety**: Rejects cross-tenant deletion attempts with HTTP 403 and fails closed (`503`) if distributed rate limiting is unavailable.
+  - **Response**: `{ success: true, data: { verification: { verifiedEmptyTables: ..., wipedAt: ... } } }`
 
 ### 2.2 Transactions & Ledger
 - `GET /api/v1/transactions`
@@ -109,7 +109,7 @@ All ArthaX API endpoints (both Next.js Route Handlers and FastAPI Python routes)
 
 ## 3. Python Financial Calculation Engine (AFCE) Endpoints
 
-Mounted under `/api/calculations/*` and `/api/py/calculations/*`:
+Proxied through authenticated Next.js App Router handlers under `/api/v1/calculations/*` and served directly by FastAPI under `/api/py/calculations/*` (note: sensitive financial endpoints fail closed with HTTP `503 SERVICE_UNAVAILABLE` if distributed Redis rate limiting/idempotency is unavailable):
 
 | Endpoint | Method | Input Model | Purpose |
 | :--- | :--- | :--- | :--- |

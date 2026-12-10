@@ -78,6 +78,7 @@ app.add_middleware(
         "X-Admin-Key",
         "X-Cron-Secret",
         "X-Internal-Service-Key",
+        "X-Service-Delegation-Token",
         "X-User-Id",
         "X-Request-Id",
     ],
@@ -119,13 +120,14 @@ class CategorizationResponse(BaseModel):
     method: str
 
 class TransactionItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: Optional[str] = Field(None, max_length=100)
     title: Optional[str] = Field("", max_length=250)
     amount: float = Field(..., ge=0, le=1e11)
     date: Optional[str] = Field(None, max_length=50)
 
 class AnomalyDetectionRequest(BaseModel):
-    transactions: List[Union[TransactionItem, dict]] = Field(
+    transactions: List[TransactionItem] = Field(
         ..., min_length=1, max_length=1000, description="Transactions to analyze for spending anomalies"
     )
 
@@ -167,8 +169,8 @@ class TaxAnalysisRequest(BaseModel):
     tax_slab_rate: float = Field(0.30, ge=0.0, le=0.45)
     custom_rules: Optional[Dict[str, Any]] = None
     filter_by_fy: bool = False
-    realized_trades: List[RealizedTradeInput] = []
-    unrealized_holdings: List[UnrealizedHoldingInput] = []
+    realized_trades: List[RealizedTradeInput] = Field(default_factory=list, max_length=5000)
+    unrealized_holdings: List[UnrealizedHoldingInput] = Field(default_factory=list, max_length=5000)
 
 # ---------------------------------------------------------------------------
 # Vectorized Mathematical & Quantitative Implementations
@@ -317,7 +319,7 @@ def categorize_transaction_logic(title: str, amount: Optional[float] = None) -> 
             method=res.reason,
         )
     except Exception:
-        return CategorizationResponse(category="Other", confidence=0.40, method="default_fallback")
+        return CategorizationResponse(category="Other & Contingency", confidence=0.40, method="default_fallback")
 
 def get_field_val(item: Any, name: str, default: Any = "") -> Any:
     if isinstance(item, dict):

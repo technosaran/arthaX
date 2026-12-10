@@ -156,7 +156,13 @@ export const POST = createApiRoute({
       );
     }
 
-    // Propagate updated category/tags strictly to previously unoverridden linked ledger rows
+    // Propagate updated category/tags strictly to previously unoverridden linked ledger rows (chunked <= 100 IDs)
+    const chunkIds = <T,>(arr: T[], size = 100): T[][] => {
+      const out: T[][] = [];
+      for (let i = 0; i < arr.length; i += size) out.push(arr.slice(i, i + size));
+      return out;
+    };
+
     let propagationError: string | null = null;
     if (matchedRows.length > 0) {
       const debitRows = matchedRows.filter((r) => String(r.direction || "").toUpperCase() === "DEBIT");
@@ -166,23 +172,31 @@ export const POST = createApiRoute({
         .map((r) => r.id);
 
       if (debitIds.length > 0 && assigned_type !== "TRANSFER") {
+        const debitChunks = chunkIds(debitIds, 100);
         if (assigned_category === "Family & Child Care") {
           const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
           const rowById = new Map(debitRows.map((r) => [r.id, r]));
-          const { data: existingExps, error: fetchExpErr } = await supabaseAdmin
-            .from("expenses")
-            .select("id, canonical_transaction_id, tags")
-            .eq("user_id", userId!)
-            .in("canonical_transaction_id", debitIds);
+          const existingExps: Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }> = [];
+          for (const dChunk of debitChunks) {
+            const { data: chunkExps, error: fetchExpErr } = await supabaseAdmin
+              .from("expenses")
+              .select("id, canonical_transaction_id, tags")
+              .eq("user_id", userId!)
+              .in("canonical_transaction_id", dChunk);
+            if (fetchExpErr) {
+              propagationError = fetchExpErr.message;
+              break;
+            }
+            if (Array.isArray(chunkExps)) {
+              existingExps.push(...(chunkExps as typeof existingExps));
+            }
+          }
 
-          if (fetchExpErr) {
-            propagationError = fetchExpErr.message;
-          } else if (Array.isArray(existingExps) && existingExps.length > 0) {
-            const rows = existingExps as Array<{ id: string; canonical_transaction_id?: string | null; tags?: string[] | null }>;
+          if (!propagationError && existingExps.length > 0) {
             const CHUNK = 20;
-            for (let i = 0; i < rows.length; i += CHUNK) {
+            for (let i = 0; i < existingExps.length; i += CHUNK) {
               const updates = await Promise.all(
-                rows.slice(i, i + CHUNK).map((exp) => {
+                existingExps.slice(i, i + CHUNK).map((exp) => {
                   const canon = exp.canonical_transaction_id ? rowById.get(exp.canonical_transaction_id) : undefined;
                   const famMatch = canon
                     ? matchFamilyMemberForTransfer({
@@ -220,33 +234,45 @@ export const POST = createApiRoute({
                 break;
               }
             }
-          } else {
-            const { error: bulkExpErr } = await supabaseAdmin
-              .from("expenses")
-              .update({
-                category: assigned_category,
-                tags: ["statement_import", "verified", "family", "family_support"],
-              })
-              .eq("user_id", userId!)
-              .in("canonical_transaction_id", debitIds);
-            if (bulkExpErr) propagationError = bulkExpErr.message;
+          } else if (!propagationError) {
+            for (const dChunk of debitChunks) {
+              const { error: bulkExpErr } = await supabaseAdmin
+                .from("expenses")
+                .update({
+                  category: assigned_category,
+                  tags: ["statement_import", "verified", "family", "family_support"],
+                })
+                .eq("user_id", userId!)
+                .in("canonical_transaction_id", dChunk);
+              if (bulkExpErr) {
+                propagationError = bulkExpErr.message;
+                break;
+              }
+            }
           }
         } else {
           // If user explicitly overrides a transaction away from Family & Child Care, strip family tags
-          const { data: existingExps, error: fetchExpErr } = await supabaseAdmin
-            .from("expenses")
-            .select("id, tags")
-            .eq("user_id", userId!)
-            .in("canonical_transaction_id", debitIds);
+          const existingExps: Array<{ id: string; tags?: string[] | null }> = [];
+          for (const dChunk of debitChunks) {
+            const { data: chunkExps, error: fetchExpErr } = await supabaseAdmin
+              .from("expenses")
+              .select("id, tags")
+              .eq("user_id", userId!)
+              .in("canonical_transaction_id", dChunk);
+            if (fetchExpErr) {
+              propagationError = fetchExpErr.message;
+              break;
+            }
+            if (Array.isArray(chunkExps)) {
+              existingExps.push(...(chunkExps as typeof existingExps));
+            }
+          }
 
-          if (fetchExpErr) {
-            propagationError = fetchExpErr.message;
-          } else if (Array.isArray(existingExps) && existingExps.length > 0) {
-            const rows = existingExps as Array<{ id: string; tags?: string[] | null }>;
+          if (!propagationError && existingExps.length > 0) {
             const CHUNK = 20;
-            for (let i = 0; i < rows.length; i += CHUNK) {
+            for (let i = 0; i < existingExps.length; i += CHUNK) {
               const updates = await Promise.all(
-                rows.slice(i, i + CHUNK).map((exp) => {
+                existingExps.slice(i, i + CHUNK).map((exp) => {
                   const cleanedTags = Array.isArray(exp.tags)
                     ? exp.tags.filter((t) => t !== "family" && t !== "family_support" && !t.startsWith("family_member:"))
                     : [];
@@ -266,28 +292,49 @@ export const POST = createApiRoute({
                 break;
               }
             }
-          } else {
-            const { error: bulkExpErr } = await supabaseAdmin
-              .from("expenses")
-              .update({ category: assigned_category })
-              .eq("user_id", userId!)
-              .in("canonical_transaction_id", debitIds);
-            if (bulkExpErr) propagationError = bulkExpErr.message;
+          } else if (!propagationError) {
+            for (const dChunk of debitChunks) {
+              const { error: bulkExpErr } = await supabaseAdmin
+                .from("expenses")
+                .update({ category: assigned_category })
+                .eq("user_id", userId!)
+                .in("canonical_transaction_id", dChunk);
+              if (bulkExpErr) {
+                propagationError = bulkExpErr.message;
+                break;
+              }
+            }
           }
         }
       }
 
       if (!propagationError && creditIds.length > 0 && assigned_type !== "TRANSFER") {
-        const { error: incUpdErr } = await supabaseAdmin
-          .from("income")
-          .update({ category: assigned_category })
-          .eq("user_id", userId!)
-          .in("canonical_transaction_id", creditIds);
-        if (incUpdErr) propagationError = incUpdErr.message;
+        for (const cChunk of chunkIds(creditIds, 100)) {
+          const { error: incUpdErr } = await supabaseAdmin
+            .from("income")
+            .update({ category: assigned_category })
+            .eq("user_id", userId!)
+            .in("canonical_transaction_id", cChunk);
+          if (incUpdErr) {
+            propagationError = incUpdErr.message;
+            break;
+          }
+        }
       }
     }
 
     if (propagationError) {
+      // Best-effort revert user_overridden so retries can re-attempt propagation cleanly
+      if (matchedRows.length > 0) {
+        const allIds = matchedRows.map((r) => r.id);
+        for (const idChunk of chunkIds(allIds, 100)) {
+          await supabaseAdmin
+            .from("canonical_transactions")
+            .update({ user_overridden: false })
+            .eq("user_id", userId!)
+            .in("id", idChunk);
+        }
+      }
       logger.error("Failed propagating classification rule to linked ledger rows", "ClassificationRulesAPI", {
         userId,
         error: propagationError,

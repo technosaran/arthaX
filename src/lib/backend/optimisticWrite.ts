@@ -41,5 +41,8 @@ export async function rollbackTransactionRow(
   txId: string,
   userId: string
 ): Promise<void> {
-  await supabaseAdmin.from(table).delete().eq("id", txId).eq("user_id", userId);
+  const { error } = await supabaseAdmin.from(table).delete().eq("id", txId).eq("user_id", userId);
+  if (error) {
+    console.error(`[OptimisticWrite] Compensating rollback delete failed for ${table}/${txId}:`, error.message);
+  }
 }

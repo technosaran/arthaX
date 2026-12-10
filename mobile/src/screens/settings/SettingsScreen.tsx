@@ -16,6 +16,7 @@ import {
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useAuth } from '../../context/AuthContext';
+import { useFinancial } from '../../context/FinancialContext';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { Button } from '../../components/Button';
@@ -26,6 +27,7 @@ export const SettingsScreen = () => {
   const insets = useSafeAreaInsets();
   const { colors, isDark, toggleTheme } = useTheme();
   const { user, isDemoUser, signOut } = useAuth();
+  const { isPrivacyMasked, togglePrivacyMask } = useFinancial();
 
   const handleSignOut = () => {
     Alert.alert('Sign Out', 'Are you sure you want to log out?', [
@@ -97,6 +99,23 @@ export const SettingsScreen = () => {
             />
           </View>
 
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Shield size={20} color={colors.primary} />
+              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>
+                Privacy Mask Mode
+              </Text>
+            </View>
+            <Switch
+              value={isPrivacyMasked}
+              onValueChange={togglePrivacyMask}
+              trackColor={{ false: colors.border, true: colors.primary }}
+              thumbColor="#ffffff"
+              ios_backgroundColor={colors.border}
+              accessibilityLabel="Toggle privacy mask mode"
+            />
+          </View>
+
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <Globe size={20} color={colors.textSecondary} />
@@ -120,10 +139,10 @@ export const SettingsScreen = () => {
               <Bot size={20} color="#22c55e" />
               <View>
                 <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Telegram Bot</Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted }}>@Artha_X_bot</Text>
+                <Text style={{ fontSize: 12, color: colors.textMuted }}>@Artha_X_bot • Configure in Web Vault</Text>
               </View>
             </View>
-            <Badge label="Online" variant="credit" size="sm" />
+            <Badge label="Web Sync" variant="primary" size="sm" />
           </View>
 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border }}>
@@ -134,7 +153,7 @@ export const SettingsScreen = () => {
                 <Text style={{ fontSize: 12, color: colors.textMuted }}>Instant bank alert ingestion</Text>
               </View>
             </View>
-            <Badge label="Active" variant="credit" size="sm" />
+            <Badge label="Web Webhook" variant="neutral" size="sm" />
           </View>
 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 }}>
@@ -145,7 +164,7 @@ export const SettingsScreen = () => {
                 <Text style={{ fontSize: 12, color: colors.textMuted }}>One-tap voice expenses</Text>
               </View>
             </View>
-            <Badge label="Ready" variant="primary" size="sm" />
+            <Badge label="Shortcut API" variant="primary" size="sm" />
           </View>
         </Card>
 

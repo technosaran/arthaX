@@ -8,6 +8,9 @@ name: Zerodha Daily Portfolio Auto-Sync
 on:
   workflow_dispatch: # Allows manual trigger from GitHub Actions tab when GitHub secrets are configured
 
+permissions:
+  contents: read
+
 jobs:
   zerodha-daily-sync:
     name: Zerodha Kite Headless Auto-Login & Portfolio Sync
@@ -37,4 +40,4 @@ jobs:
           ZERODHA_TOTP_SECRET: ${{ secrets.ZERODHA_TOTP_SECRET }}
           ZERODHA_AUTHORIZED_USER_ID: ${{ secrets.ZERODHA_AUTHORIZED_USER_ID }}
           ENCRYPTION_MASTER_KEY: ${{ secrets.ENCRYPTION_MASTER_KEY }}
-        run: npx --yes tsx scripts/zerodhaAutoSync.ts
+        run: npx --yes tsx@4.19.2 scripts/zerodhaAutoSync.ts
