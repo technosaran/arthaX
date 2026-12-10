@@ -9,8 +9,7 @@
   ],
   "functions": {
     "api/index.py": {
-      "maxDuration": 60,
-      "memory": 1024
+      "maxDuration": 60
     }
   },
   "schedules": {
@@ -27,7 +26,7 @@
       "requestMethod": "GET"
     },
     "outbox-worker": {
-      "schedule": "*/5 * * * *",
+      "schedule": "*/15 * * * *",
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/jobs/outbox",
       "requestMethod": "GET"
