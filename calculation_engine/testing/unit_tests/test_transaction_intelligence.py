@@ -540,3 +540,74 @@ def test_upi_parser_handles_hyphenated_vpa_and_sets_clean_merchant_name():
     assert unknown_vpa_credit.transaction_type == "OTHER_CREDIT"
     assert unknown_vpa_credit.needs_review is True
 
+
+def test_transfer_matcher_matches_cross_bank_ifsc_and_owner_vpa_and_rejects_strangers():
+    accounts_map = {
+        "acc_sbi": {"name": "SBI Savings Account", "last_four": "3722"},
+        "acc_ib": {"name": "Indian Bank Account", "last_four": "4333"},
+    }
+    txs = [
+        # Pair 1: SBI -> Indian Bank (13,000) where IB narration shows SBIN IFSC + owner name
+        {
+            "id": "tx_sbi_deb_13k",
+            "account_id": "acc_sbi",
+            "amount": Decimal("13000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 12, 4),
+            "original_narration": "WDL TFR UPI/DR/633810471392/R SARAN/IDIB",
+        },
+        {
+            "id": "tx_ib_cred_13k",
+            "account_id": "acc_ib",
+            "amount": Decimal("13000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 12, 4),
+            "original_narration": "SBIN0014619/R SARAN/UPI",
+        },
+        # Pair 2: Indian Bank -> SBI (5,000) where IB narration shows SBIN IFSC + owner VPA handle
+        {
+            "id": "tx_ib_deb_5k",
+            "account_id": "acc_ib",
+            "amount": Decimal("5000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 12, 5),
+            "original_narration": "SBIN0014619/IAMSARAN.AI@OKAXIS",
+        },
+        {
+            "id": "tx_sbi_cred_5k",
+            "account_id": "acc_sbi",
+            "amount": Decimal("5000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 12, 5),
+            "original_narration": "DEP TFR UPI/CR/633980011223/Mr R Saran",
+        },
+        # Unrelated non-transfer with SBIN IFSC from a stranger/landlord MUST NOT match
+        {
+            "id": "tx_sbi_deb_landlord",
+            "account_id": "acc_sbi",
+            "amount": Decimal("9000.00"),
+            "direction": "DEBIT",
+            "date": date(2026, 12, 6),
+            "original_narration": "WDL TFR UPI/DR/634000482872/LANDLORD",
+        },
+        {
+            "id": "tx_ib_cred_friend",
+            "account_id": "acc_ib",
+            "amount": Decimal("9000.00"),
+            "direction": "CREDIT",
+            "date": date(2026, 12, 6),
+            "original_narration": "SBIN0014619/ROHIT KUMAR/REIMBURSEMENT",
+        },
+    ]
+
+    matches = match_internal_transfers(
+        txs,
+        accounts_map=accounts_map,
+        owner_names=["R Saran"],
+    )
+    matched_pairs = {(m.debit_tx_id, m.credit_tx_id) for m in matches}
+    assert ("tx_sbi_deb_13k", "tx_ib_cred_13k") in matched_pairs
+    assert ("tx_ib_deb_5k", "tx_sbi_cred_5k") in matched_pairs
+    assert ("tx_sbi_deb_landlord", "tx_ib_cred_friend") not in matched_pairs
+    assert len(matches) == 2
+

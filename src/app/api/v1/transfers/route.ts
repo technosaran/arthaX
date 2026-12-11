@@ -5,6 +5,7 @@ import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { reconcileInternalTransfers } from "@/utils/transfers";
 import { logger } from "@/utils/logger";
 
 const CreateTransferSchema = z
@@ -31,6 +32,35 @@ export const GET = createApiRoute({
       return apiError("Invalid account_id UUID.", "VALIDATION_ERROR", 400, undefined, req);
     }
     const limit = parseIntParam(query.get("limit"), 50, 1, 200);
+    const shouldReconcile = query.get("reconcile") === "1" || query.get("reconcile") === "true";
+
+    let reconciliation: {
+      transfersReconciled: number;
+      expensesCleaned: number;
+      incomeCleaned: number;
+    } | null = null;
+    if (shouldReconcile) {
+      const lookbackDays = parseIntParam(query.get("lookback_days"), 365, 7, 3650);
+      const recRes = await reconcileInternalTransfers(userId!, lookbackDays);
+      if (recRes.success) {
+        reconciliation = {
+          transfersReconciled: recRes.transfersReconciled,
+          expensesCleaned: recRes.expensesCleaned,
+          incomeCleaned: recRes.incomeCleaned,
+        };
+        if (recRes.transfersReconciled > 0 || recRes.expensesCleaned > 0 || recRes.incomeCleaned > 0) {
+          await invalidateUserCaches(userId!, [
+            "EXPENSES",
+            "INCOME",
+            "ACCOUNTS",
+            "TRANSFERS",
+            "LEDGER",
+            "BUDGETS",
+            "ANALYTICS",
+          ]);
+        }
+      }
+    }
 
     let q = supabaseAdmin
       .from("transfers")
@@ -65,7 +95,12 @@ export const GET = createApiRoute({
       to_account: accountMap.get(tr.to_account_id) || null,
     }));
 
-    return apiSuccess({ transfers, count: transfers.length }, undefined, 200, req);
+    return apiSuccess(
+      { transfers, count: transfers.length, ...(reconciliation ? { reconciliation } : {}) },
+      undefined,
+      200,
+      req
+    );
   },
 });
 

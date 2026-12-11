@@ -137,7 +137,7 @@ export function CategoryFilterDropdown({
       {/* Floating Dropdown Panel */}
       {isOpen && (
         <div
-          className={`absolute top-full mt-2 w-72 sm:w-80 rounded-2xl border p-2.5 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 backdrop-blur-2xl ${
+          className={`absolute top-full mt-2 w-72 sm:w-80 rounded-2xl border p-2.5 shadow-lg z-50 animate-in fade-in zoom-in-95 duration-150 ${
             align === "right" ? "right-0" : "left-0"
           }`}
           style={{

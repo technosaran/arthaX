@@ -786,12 +786,8 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       <PageHeader
-        title={
-          <span className="flex items-center gap-2.5">
-            <ReceiptIndianRupee className="text-emerald-400" size={26} />
-            <span>Tax &amp; Tax Harvesting</span>
-          </span>
-        }
+        title="Tax & Tax Harvesting"
+        icon={<ReceiptIndianRupee className="text-emerald-400" size={26} />}
         description={`Current Indian Tax System (${activePreset.rulesVersion}): auto-updates annually and on Budget releases`}
         actions={
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">

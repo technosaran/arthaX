@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { getBaseUrl } from "@/config/seo";
 
-export const alt = "arthaX | Sovereign Wealth & Portfolio Intelligence Platform";
+export const alt = "arthaX | Personal Finance & Wealth Tracker";
 export const size = {
   width: 1200,
   height: 630,
@@ -97,7 +97,7 @@ export default async function Image() {
                   textTransform: "uppercase",
                 }}
               >
-                Sovereign Wealth Intelligence
+                Personal Finance &amp; Wealth Tracker
               </span>
             </div>
           </div>
@@ -124,7 +124,7 @@ export default async function Image() {
                 backgroundColor: "#10b981",
               }}
             />
-            <span>Institutional FinTech</span>
+            <span>Personal Finance</span>
           </div>
         </div>
 
@@ -147,7 +147,7 @@ export default async function Image() {
               margin: 0,
             }}
           >
-            Multi-Asset Wealth & Real-Time Portfolio Intelligence
+            Multi-Asset Wealth & Expense Tracker
           </h1>
           <p
             style={{
@@ -157,8 +157,7 @@ export default async function Image() {
               margin: 0,
             }}
           >
-            Comprehensive capital management across Equities, AMFI Mutual Funds, SGB Bonds,
-            Physical Bullion, F&O derivatives, and unified family office accounts.
+            Track Equities, AMFI Mutual Funds, SGB Bonds, Physical Bullion, F&O, and bank accounts in one unified ledger.
           </p>
         </div>
 
@@ -174,7 +173,7 @@ export default async function Image() {
           }}
         >
           <div style={{ display: "flex", gap: "12px" }}>
-            {["Zerodha Auto-Sync", "AMFI Live NAV", "Gold & Silver Bullion", "Zero-Knowledge RLS"].map(
+            {["Zerodha Auto-Sync", "AMFI Live NAV", "Gold & Silver Bullion", "AES-256 & RLS"].map(
               (pill) => (
                 <div
                   key={pill}

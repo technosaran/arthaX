@@ -7,24 +7,21 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   TrendingUp,
   TrendingDown,
-  Search,
   ExternalLink,
   ArrowUpRight,
   ArrowDownRight,
   PieChart as PieChartIcon,
   Layers,
   History,
-  X,
   BarChart3,
   List,
   LayoutGrid,
   RefreshCw,
-  Plus,
   Pencil,
   Trash2,
-  Upload,
+  Mail,
 } from "lucide-react";
-import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
+import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -101,21 +98,6 @@ export interface MarketStatus {
   istTime: string;
 }
 
-const SECTOR_OPTIONS = [
-  "IT Services",
-  "Banking & Finance",
-  "Energy & Power",
-  "Automobile",
-  "FMCG & Consumer",
-  "Healthcare & Pharma",
-  "Metals & Mining",
-  "Infrastructure & Construction",
-  "Telecommunications",
-  "Chemicals",
-  "Capital Markets & Fintech",
-  "Other",
-];
-
 const SECTOR_COLORS: Record<string, string> = {
   "IT Services": "#3B82F6", // Royal Blue
   "Banking & Finance": "#10B981", // Emerald Green
@@ -176,14 +158,11 @@ export default function StocksSection() {
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterType, setFilterType] = useState<"all" | "profit" | "loss" | "gainers">("all");
   const [showExited, setShowExited] = useState(false);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [selectedSector, setSelectedSector] = useState<string>("all");
-  const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "day_desc" | "symbol_asc">(
-    "value_desc"
-  );
+  const emailSync = useEmailStatementSync({
+    scope: "investments",
+    onSynced: () => fetchData(),
+  });
 
   // Add / Edit Stock Modal State
   const [stockModalOpen, setStockModalOpen] = useState(false);
@@ -376,22 +355,6 @@ export default function StocksSection() {
     }
   };
 
-  const openAddStockModal = () => {
-    setEditingStock(null);
-    setFormSymbol("");
-    setFormExchange("NSE");
-    setFormCompanyName("");
-    setFormSector("");
-    setFormQuantity("");
-    setFormAvgBuyPrice("");
-    setFormTargetPrice("");
-    setFormStopLoss("");
-    setFormAccountId(zerodhaAccount?.id || "");
-    setFormTransactionDate(new Date().toISOString().split("T")[0]);
-    setFormNotes("");
-    setStockModalOpen(true);
-  };
-
   const openEditStockModal = (holding: StockHolding) => {
     setEditingStock(holding);
     setFormSymbol(holding.symbol);
@@ -539,8 +502,6 @@ export default function StocksSection() {
     let totalCurrentValue = 0;
     let totalDayChange = 0;
     let totalPrevValue = 0;
-    let profitableCount = 0;
-    let lossCount = 0;
 
     const enriched = [];
     for (const h of holdings) {
@@ -566,11 +527,6 @@ export default function StocksSection() {
       totalCurrentValue = roundMoney(totalCurrentValue + currentValue);
       totalDayChange = roundMoney(totalDayChange + dayTotalChange);
       totalPrevValue = roundMoney(totalPrevValue + mulMoney(qty, prevClose));
-
-      if (qty > 0) {
-        if (pnl > 0) profitableCount++;
-        else if (pnl < 0) lossCount++;
-      }
 
       enriched.push({
         ...h,
@@ -599,8 +555,6 @@ export default function StocksSection() {
       totalPnLPercent,
       totalDayChange,
       dayChangePercent,
-      profitableCount,
-      lossCount,
       enrichedHoldings: enriched,
     };
   }, [holdings, quotes]);
@@ -613,51 +567,10 @@ export default function StocksSection() {
       list = list.filter((item) => item.qty > 0);
     }
 
-    // Search query filter
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(
-        (item) =>
-          item.symbol.toLowerCase().includes(q) ||
-          item.company_name.toLowerCase().includes(q) ||
-          item.sector.toLowerCase().includes(q)
-      );
-    }
-
-    // Profit / Loss / Gainer filter
-    if (filterType === "profit") {
-      list = list.filter((item) => item.pnl > 0);
-    } else if (filterType === "loss") {
-      list = list.filter((item) => item.pnl < 0);
-    } else if (filterType === "gainers") {
-      list = list.filter((item) => item.dayChangePercent > 0);
-    }
-
-    // Sector filter
-    if (selectedSector !== "all") {
-      list = list.filter((item) => item.sector === selectedSector);
-    }
-
-    // Sort order
-    list.sort((a, b) => {
-      switch (sortBy) {
-        case "value_desc":
-          return b.currentValue - a.currentValue;
-        case "pnl_desc":
-          return b.pnlPercent - a.pnlPercent;
-        case "pnl_asc":
-          return a.pnlPercent - b.pnlPercent;
-        case "day_desc":
-          return b.dayChangePercent - a.dayChangePercent;
-        case "symbol_asc":
-          return a.symbol.localeCompare(b.symbol);
-        default:
-          return 0;
-      }
-    });
+    list.sort((a, b) => b.currentValue - a.currentValue);
 
     return list;
-  }, [portfolioStats.enrichedHoldings, searchQuery, filterType, selectedSector, sortBy, showExited]);
+  }, [portfolioStats.enrichedHoldings, showExited]);
 
   // Sector breakdown segments for InteractiveDonutChart (active holdings only)
   const sectorSegments: DonutSegment[] = useMemo(() => {
@@ -722,13 +635,9 @@ export default function StocksSection() {
     >
       {/* SECTION HEADER WITH LIVE ZERODHA STATUS */}
       <PageHeader
-        title={
-          <span className="flex items-center gap-2.5">
-            <TrendingUp className="text-emerald-400" size={26} />
-            <span>Stocks & Equities Portfolio</span>
-          </span>
-        }
-        description="Indian markets (NSE & BSE) portfolio with real-time price updates auto-synced from Zerodha Kite"
+        title="Stocks & Equities"
+        icon={<TrendingUp className="text-emerald-400" size={26} />}
+        description="Indian markets (NSE & BSE) portfolio with live price updates and Zerodha Kite sync."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -744,20 +653,13 @@ export default function StocksSection() {
             <Button
               variant="outline"
               size="sm"
-              icon={<Upload size={13} />}
-              onClick={() => setUploadModalOpen(true)}
-              title="Import NSDL/CDSL e-CAS PDF or Zerodha/Groww CSV"
+              icon={<Mail size={13} />}
+              loading={emailSync.syncing}
+              disabled={emailSync.syncing}
+              onClick={() => void emailSync.syncEmail()}
+              title="Auto-parse NSDL/CDSL e-CAS or broker statements from Gmail"
             >
-              Import CAS / CSV
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Plus size={13} />}
-              onClick={openAddStockModal}
-              title="Manually record a BUY lot or stock holding"
-            >
-              Add Stock
+              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
             </Button>
             <Button
               variant="primary"
@@ -772,6 +674,8 @@ export default function StocksSection() {
           </div>
         }
       />
+
+      <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
       {/* TOP PORTFOLIO STATS (ZERODHA KITE STYLE) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
@@ -939,105 +843,6 @@ export default function StocksSection() {
       {/* VIEW 1: HOLDINGS TAB */}
       {viewTab === "holdings" && (
         <div className="space-y-5 animate-in fade-in duration-200">
-          {/* SEARCH & FILTERS BAR */}
-          <div className="flex flex-col lg:flex-row lg:items-center lg:flex-wrap justify-between gap-3">
-            {/* Search Box */}
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search
-                size={15}
-                className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--app-muted)]"
-              />
-              <input
-                type="text"
-                placeholder="Search symbol (e.g. RELIANCE, TCS, ETERNAL)..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-8 py-2 text-xs rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] placeholder-[var(--app-muted)] focus:outline-none focus:border-[var(--app-accent)]"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  aria-label="Clear stock search"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            {/* Filter Pills & Sector Dropdown */}
-            <div className="flex flex-wrap items-center gap-2 max-w-full">
-              {/* Profit / Loss Filter Pills */}
-              <div className="flex flex-wrap max-w-full items-center p-1 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-xs gap-0.5">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "profit", label: `Profit (${portfolioStats.profitableCount})` },
-                    { id: "loss", label: `Loss (${portfolioStats.lossCount})` },
-                    { id: "gainers", label: "Day Gainers" },
-                  ] as const
-                ).map((pill) => (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => setFilterType(pill.id)}
-                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                      filterType === pill.id
-                        ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] font-semibold shadow-xs"
-                        : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                    }`}
-                  >
-                    {pill.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Sector Dropdown */}
-              <div className="w-36 sm:w-40">
-                <Select
-                  aria-label="Filter by sector"
-                  value={selectedSector}
-                  onChange={(e) => setSelectedSector(e.target.value)}
-                >
-                  <option value="all">All Sectors</option>
-                  {SECTOR_OPTIONS.map((sec) => (
-                    <option key={sec} value={sec}>
-                      {sec}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setShowExited((prev) => !prev)}
-                className={`px-2.5 py-1.5 text-xs rounded-xl border transition-colors cursor-pointer ${
-                  showExited
-                    ? "border-amber-500 bg-amber-500/10 text-amber-400 font-semibold"
-                    : "border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                }`}
-              >
-                {showExited ? "Showing Exited" : "Show Exited"}
-              </button>
-
-              {/* Sort Dropdown */}
-              <div className="w-40 sm:w-44">
-                <Select
-                  aria-label="Sort stocks"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as any)}
-                >
-                  <option value="value_desc">Sort: Highest Value</option>
-                  <option value="pnl_desc">Sort: Highest P&L %</option>
-                  <option value="pnl_asc">Sort: Lowest P&L %</option>
-                  <option value="day_desc">Sort: Day Change %</option>
-                  <option value="symbol_asc">Sort: Symbol (A-Z)</option>
-                </Select>
-              </div>
-            </div>
-          </div>
-
           {/* MAIN CONTENT AREA */}
           {loading ? (
             <div className="space-y-3">
@@ -1056,54 +861,29 @@ export default function StocksSection() {
                   : "Your Demat stock holdings from Zerodha Kite will automatically synchronize and appear here."
               }
               action={
-                <div className="flex flex-wrap items-center justify-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    icon={<Plus size={14} />}
-                    onClick={openAddStockModal}
-                  >
-                    Add Stock Manually
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                    disabled={syncingZerodha}
-                    onClick={handleSyncZerodha}
-                  >
-                    {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha Now"}
-                  </Button>
-                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                  disabled={syncingZerodha}
+                  onClick={handleSyncZerodha}
+                >
+                  {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha Now"}
+                </Button>
               }
             />
           ) : displayedHoldings.length === 0 ? (
             <div className="p-8 text-center rounded-2xl bg-[var(--app-card)] border border-[var(--app-border)]">
               <p className="text-sm text-[var(--app-muted)]">
-                {!showExited && holdings.every((h) => Number(h.quantity) <= 0)
-                  ? "All stock positions have 0 active shares (exited)."
-                  : "No stocks matched your search filters."}
+                All stock positions have 0 active shares (exited).
               </p>
-              <div className="mt-3 flex items-center justify-center gap-2">
-                {!showExited && holdings.some((h) => Number(h.quantity) <= 0) && (
+              {!showExited && holdings.some((h) => Number(h.quantity) <= 0) && (
+                <div className="mt-3 flex items-center justify-center gap-2">
                   <Button variant="outline" size="xs" onClick={() => setShowExited(true)}>
                     Show Exited Holdings
                   </Button>
-                )}
-                {(searchQuery || filterType !== "all" || selectedSector !== "all") && (
-                  <Button
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setFilterType("all");
-                      setSelectedSector("all");
-                    }}
-                  >
-                    Reset Filters
-                  </Button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           ) : displayMode === "table" ? (
             /* ZERODHA KITE TABULAR HOLDINGS VIEW */
@@ -1778,13 +1558,6 @@ export default function StocksSection() {
           </p>
         )}
       </Modal>
-
-      <InvestmentStatementUploadModal
-        isOpen={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        onImported={fetchData}
-        contextLabel="Stocks & Demat Holdings"
-      />
 
     </div>
   );

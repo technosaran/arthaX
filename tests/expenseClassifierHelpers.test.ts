@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   isNeedsReviewExpense,
+  isNeedsReviewTransaction,
   extractUpiVpaFromText,
   extractRuleSuggestionFromExpense,
+  extractRuleSuggestionFromTransaction,
   detectRecurringReviewCandidates,
 } from "../src/utils/expenseClassifierHelpers";
 import {
@@ -275,5 +277,29 @@ describe("parser and sync bug fixes", () => {
     expect(insertedExpenses).toHaveLength(1);
     expect(insertedExpenses[0].category).toBe("Groceries & Essentials");
     expect(insertedExpenses[0].title).toBe("Balaji Store");
+  });
+
+  it("extracts matchable raw narration rule pattern for statement-imported income inflows", () => {
+    expect(isNeedsReviewTransaction({ category: "Other Inflow" })).toBe(true);
+
+    const sug = extractRuleSuggestionFromTransaction({
+      title: "Via Navi , Cr",
+      notes: "Bank statement import: SBIN0011942/ALBERT/NAVI",
+    });
+    expect(sug).toEqual({
+      matchField: "NARATION_CONTAINS",
+      matchPattern: "Navi",
+      displayLabel: "Navi",
+    });
+
+    const fallbackSug = extractRuleSuggestionFromTransaction({
+      title: "Dividend Payout",
+      notes: "Bank statement import: SBIN0011942/ALBERT/NAVI",
+    });
+    expect(fallbackSug).toEqual({
+      matchField: "NARATION_CONTAINS",
+      matchPattern: "NAVI",
+      displayLabel: "Dividend Payout",
+    });
   });
 });

@@ -773,17 +773,6 @@ export default function BudgetsSection() {
               </Button>
             )}
 
-            {/* Toggle Analytics Section */}
-            <Button
-              size="sm"
-              variant={activeTab === "analytics" ? "primary" : "secondary"}
-              icon={<PieChart size={13} />}
-              onClick={() => setActiveTab(activeTab === "analytics" ? "budgets" : "analytics")}
-              title={activeTab === "analytics" ? "Switch to Budgets View" : "Switch to Budget Analytics"}
-            >
-              Analytics
-            </Button>
-
             <Button
               size="sm"
               variant="primary"

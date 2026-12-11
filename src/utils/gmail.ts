@@ -221,7 +221,100 @@ export interface GmailSyncResult {
     formatHint?: string;
     errorCode?: string;
   }>;
+  rateLimited?: boolean;
+  retryAfterSeconds?: number;
   details?: Record<string, unknown>;
+}
+
+const inFlightUserSyncs = new Map<string, Promise<GmailSyncResult>>();
+const gmailQuotaCooldownUntil = new Map<string, number>();
+
+export function resetGmailSyncGuardsForTests(): void {
+  inFlightUserSyncs.clear();
+  gmailQuotaCooldownUntil.clear();
+}
+
+function getGmailCooldownRemainingSeconds(userId: string): number {
+  const until = gmailQuotaCooldownUntil.get(userId);
+  if (!until) return 0;
+  const remainingMs = until - Date.now();
+  if (remainingMs <= 0) {
+    gmailQuotaCooldownUntil.delete(userId);
+    return 0;
+  }
+  return Math.ceil(remainingMs / 1000);
+}
+
+function setGmailQuotaCooldown(userId: string, seconds: number): number {
+  const clamped = Math.max(30, Math.min(300, Math.round(seconds || 65)));
+  gmailQuotaCooldownUntil.set(userId, Date.now() + clamped * 1000);
+  return clamped;
+}
+
+async function loadProcessedGmailSkips(userId: string): Promise<{
+  skipMessageIds: string[];
+  skipAttachmentKeys: string[];
+}> {
+  const skipAttachmentKeys: string[] = [];
+  const msgStatus = new Map<string, { allSettled: boolean }>();
+  try {
+    const table = supabaseAdmin.from("statement_attachment_jobs");
+    if (!table || typeof table.select !== "function") {
+      return { skipMessageIds: [], skipAttachmentKeys: [] };
+    }
+    let query: any = table
+      .select("message_id, attachment_id, status, error_code")
+      .eq("user_id", userId);
+    if (typeof query?.order === "function") {
+      query = query.order("updated_at", { ascending: false });
+    }
+    if (typeof query?.limit === "function") {
+      query = query.limit(1000);
+    }
+    const res = await query;
+    const rows = Array.isArray(res?.data) ? res.data : [];
+    for (const row of rows) {
+      const msgId = String(row?.message_id || "").trim();
+      const attId = String(row?.attachment_id || "").trim();
+      const status = String(row?.status || "").toUpperCase();
+      const errCode = String(row?.error_code || "").toUpperCase();
+      const isSettled =
+        status === "RECONCILED" ||
+        status === "IMPORTED" ||
+        status === "PARSED" ||
+        errCode === "NON_FINANCIAL_DOCUMENT" ||
+        errCode === "PAN_MISMATCH" ||
+        errCode === "SKIPPED_PAN_MISMATCH";
+
+      if (msgId && attId && isSettled) {
+        const key = `${msgId}:${attId}`;
+        if (!skipAttachmentKeys.includes(key)) {
+          skipAttachmentKeys.push(key);
+        }
+      }
+      if (msgId && !msgId.startsWith("msg_")) {
+        const prev = msgStatus.get(msgId);
+        msgStatus.set(msgId, {
+          allSettled: prev ? prev.allSettled && isSettled : isSettled,
+        });
+      }
+    }
+  } catch {
+    // Non-blocking optimization; safe to fall back to full scan if table query unavailable
+  }
+
+  const skipMessageIds: string[] = [];
+  for (const [msgId, info] of msgStatus.entries()) {
+    if (info.allSettled) {
+      skipMessageIds.push(msgId);
+      if (skipMessageIds.length >= 500) break;
+    }
+  }
+
+  return {
+    skipMessageIds,
+    skipAttachmentKeys: skipAttachmentKeys.slice(0, 1000),
+  };
 }
 
 export function normalizeBankName(bankName: string): { key: string; displayName: string } {
@@ -296,6 +389,40 @@ export function normalizeBankName(bankName: string): { key: string; displayName:
  * Executes statement sync and financial ingestion pipeline for a given user.
  */
 export async function syncUserGmailStatements(
+  userId: string,
+  options?: GmailSyncOptions
+): Promise<GmailSyncResult> {
+  const cooldownRemaining = getGmailCooldownRemainingSeconds(userId);
+  if (cooldownRemaining > 0) {
+    return {
+      success: false,
+      statementsCount: 0,
+      transactionsImported: 0,
+      duplicatesSkipped: 0,
+      transfersMatched: 0,
+      failedCount: 0,
+      status: "FAILED",
+      rateLimited: true,
+      retryAfterSeconds: cooldownRemaining,
+      error: `Gmail API rate limit cooldown active. Please wait ${cooldownRemaining}s before syncing again.`,
+    };
+  }
+
+  const existingInFlight = inFlightUserSyncs.get(userId);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runPromise = executeSyncUserGmailStatements(userId, options).finally(() => {
+    if (inFlightUserSyncs.get(userId) === runPromise) {
+      inFlightUserSyncs.delete(userId);
+    }
+  });
+  inFlightUserSyncs.set(userId, runPromise);
+  return runPromise;
+}
+
+async function executeSyncUserGmailStatements(
   userId: string,
   options?: GmailSyncOptions
 ): Promise<GmailSyncResult> {
@@ -457,8 +584,8 @@ export async function syncUserGmailStatements(
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
   const delegationToken = createServiceDelegationToken(userId, internalKey);
 
-  // Determine bounded batch size (min 5, max 100, default 25)
-  const batchLimit = Math.min(Math.max(options?.maxMessages ?? 25, 5), 100);
+  // Determine bounded batch size (min 5, max 50, default 20) to respect Gmail API minute quota
+  const batchLimit = Math.min(Math.max(options?.maxMessages ?? 20, 5), 50);
 
   // Determine checkpoint after_date in IST (Asia/Kolkata), honoring last_sync_at when available
   let afterDateStr: string | undefined = options?.afterDate;
@@ -517,10 +644,30 @@ export async function syncUserGmailStatements(
   };
 
   try {
-    const classificationContext = await fetchUserClassificationContext(userId).catch(() => ({
-      familyMembers: [],
-      userRules: [],
-    }));
+    const [{ familyMembers, userRules }, { skipMessageIds, skipAttachmentKeys }] = await Promise.all([
+      fetchUserClassificationContext(userId).catch(() => ({
+        familyMembers: [],
+        userRules: [],
+      })),
+      loadProcessedGmailSkips(userId),
+    ]);
+    const classificationContext = { familyMembers, userRules };
+
+    const pyPayload = {
+      user_id: userId,
+      access_token: accessToken,
+      password_candidates: passwordCandidates,
+      after_date: afterDateStr,
+      max_messages: batchLimit,
+      custom_query: options?.customQuery,
+      family_members: classificationContext.familyMembers,
+      user_rules: classificationContext.userRules,
+      include_cas: !options?.customQuery,
+      cas_after_date: casAfterDateStr,
+      saved_pan: savedPan,
+      ...(skipMessageIds.length > 0 ? { skip_message_ids: skipMessageIds } : {}),
+      ...(skipAttachmentKeys.length > 0 ? { skip_attachment_keys: skipAttachmentKeys } : {}),
+    };
 
     let pyData: any = null;
     try {
@@ -534,19 +681,7 @@ export async function syncUserGmailStatements(
           ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
-        body: JSON.stringify({
-          user_id: userId,
-          access_token: accessToken,
-          password_candidates: passwordCandidates,
-          after_date: afterDateStr,
-          max_messages: batchLimit,
-          custom_query: options?.customQuery,
-          family_members: classificationContext.familyMembers,
-          user_rules: classificationContext.userRules,
-          include_cas: !options?.customQuery,
-          cas_after_date: casAfterDateStr,
-          saved_pan: savedPan,
-        }),
+        body: JSON.stringify(pyPayload),
         signal: AbortSignal.timeout(45_000),
       });
 
@@ -556,10 +691,44 @@ export async function syncUserGmailStatements(
         const errText = await pyRes.text();
         logger.warn(`Calculation engine Gmail sync returned ${pyRes.status}: ${errText}`, "GmailService");
         let parsedDetail = errText;
+        let parsedRetryAfter = 65;
         try {
           const parsed = JSON.parse(errText);
           parsedDetail = parsed.detail || parsed.message || parsed.error || errText;
+          if (Number.isFinite(Number(parsed.retry_after_seconds))) {
+            parsedRetryAfter = Number(parsed.retry_after_seconds);
+          }
         } catch {}
+
+        const isQuotaError =
+          pyRes.status === 429 ||
+          parsedDetail.includes("totalQueryCostPerMinutePerUser") ||
+          parsedDetail.includes("rateLimitExceeded") ||
+          parsedDetail.includes("userRateLimitExceeded") ||
+          parsedDetail.includes("quotaExceeded") ||
+          parsedDetail.toLowerCase().includes("quota temporarily exceeded");
+
+        if (isQuotaError) {
+          const retryHeader = typeof pyRes.headers?.get === "function" ? Number(pyRes.headers.get("retry-after")) : NaN;
+          const cooldownSecs = setGmailQuotaCooldown(
+            userId,
+            Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : parsedRetryAfter
+          );
+          const rateMsg = `Gmail API rate limit reached. Waiting ${cooldownSecs}s before next sync.`;
+          await markJobFailed(rateMsg);
+          return {
+            success: false,
+            statementsCount: 0,
+            transactionsImported: 0,
+            duplicatesSkipped: 0,
+            transfersMatched: 0,
+            failedCount: 0,
+            status: "FAILED",
+            rateLimited: true,
+            retryAfterSeconds: cooldownSecs,
+            error: rateMsg,
+          };
+        }
 
         const isPermissionScopeError =
           (parsedDetail.toLowerCase().includes("insufficient") ||
@@ -625,19 +794,7 @@ export async function syncUserGmailStatements(
               ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
             },
             signal: AbortSignal.timeout(45_000),
-            body: JSON.stringify({
-              user_id: userId,
-              access_token: accessToken,
-              password_candidates: passwordCandidates,
-              after_date: afterDateStr,
-              max_messages: batchLimit,
-              custom_query: options?.customQuery,
-              family_members: classificationContext.familyMembers,
-              user_rules: classificationContext.userRules,
-              include_cas: !options?.customQuery,
-              cas_after_date: casAfterDateStr,
-              saved_pan: savedPan,
-            }),
+            body: JSON.stringify(pyPayload),
           });
           if (retryRes.ok) {
             pyData = await retryRes.json();
@@ -663,6 +820,12 @@ export async function syncUserGmailStatements(
       }
     }
 
+    const pyRateLimited = Boolean(pyData?.rate_limited);
+    let pyRetryAfterSeconds: number | undefined;
+    if (pyRateLimited) {
+      pyRetryAfterSeconds = setGmailQuotaCooldown(userId, Number(pyData?.retry_after_seconds || 65));
+    }
+
     const statements: any[] = pyData?.statements || [];
     const pyInvestmentStatements: any[] = pyData?.investment_statements || [];
     const pyFailedStatements: any[] = pyData?.failed_statements || [];
@@ -675,20 +838,135 @@ export async function syncUserGmailStatements(
       ...pyFailedStatements.filter((f: any) => Boolean(f?.is_cas)),
     ];
 
+    const resolveCasIds = (item: any, fallbackFileName: string) => {
+      const fileName = item?.file_name || fallbackFileName;
+      const messageId =
+        item?.email_metadata?.message_id ||
+        item?.message_id ||
+        (item?.file_hash
+          ? `msg_${String(item.file_hash).substring(0, 16)}`
+          : `msg_${Buffer.from(fileName).toString("hex").substring(0, 16)}`);
+      const attachmentId =
+        item?.attachment_id ||
+        item?.file_hash ||
+        crypto.createHash("sha256").update(`${messageId}:${fileName}`).digest("hex");
+      return { fileName, messageId, attachmentId };
+    };
+
+    const upsertCasAttachmentJob = async (params: {
+      item: any;
+      fallbackFileName: string;
+      status: "PARSED" | "RECONCILED" | "FAILED";
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      investmentStatementId?: string | null;
+      extraMeta?: Record<string, unknown>;
+    }) => {
+      const {
+        item,
+        fallbackFileName,
+        status,
+        errorCode = null,
+        errorMessage = null,
+        investmentStatementId = null,
+        extraMeta,
+      } = params;
+      const { fileName, messageId, attachmentId } = resolveCasIds(item, fallbackFileName);
+      const bankLabel = String(item?.detected_bank || item?.bank_name || item?.source_type || "CAS Statement");
+      try {
+        const attTable = supabaseAdmin.from("statement_attachment_jobs");
+        if (!attTable || typeof attTable.upsert !== "function") return;
+        const { error: attErr } = await attTable.upsert(
+          {
+            user_id: userId,
+            message_id: messageId,
+            attachment_id: attachmentId,
+            filename: fileName,
+            file_hash: item?.file_hash || null,
+            bank_name: bankLabel,
+            status,
+            error_code: errorCode,
+            error_message: errorMessage,
+            statement_id: null,
+            metadata: {
+              ...(item?.email_metadata || {}),
+              is_cas: true,
+              source_type: item?.source_type || null,
+              investment_statement_id: investmentStatementId,
+              ...(extraMeta || {}),
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,message_id,attachment_id" }
+        );
+        if (attErr) {
+          logger.warn("Failed to persist CAS statement attachment job", "GmailService", {
+            userId,
+            messageId,
+            attachmentId,
+            error: attErr.message,
+          });
+        }
+      } catch (jobErr) {
+        logger.warn("Exception persisting CAS statement attachment job", "GmailService", {
+          userId,
+          error: String(jobErr),
+        });
+      }
+    };
+
+    for (const failedCas of casFailedStatements) {
+      const errMsgs = Array.isArray(failedCas?.errors) ? failedCas.errors.map(String) : [];
+      await upsertCasAttachmentJob({
+        item: failedCas,
+        fallbackFileName: "CAS.pdf",
+        status: "FAILED",
+        errorCode: failedCas?.error_code || "PARSE_FAILED",
+        errorMessage: errMsgs.join("; ") || "CAS statement parsing failed",
+        extraMeta: failedCas?.password_hints ? { password_hints: failedCas.password_hints } : undefined,
+      });
+    }
+
     for (const revCas of pyReviewRequiredCas) {
       if (revCas?.statement_payload && typeof revCas.statement_payload === "object") {
         try {
           const quarantineRes = await enrichAndIngestInvestmentStatement(userId, revCas.statement_payload);
+          const isQ = Boolean(quarantineRes.quarantined);
+          await upsertCasAttachmentJob({
+            item: revCas,
+            fallbackFileName: "CAS.pdf",
+            status: isQ ? "PARSED" : quarantineRes.success ? "RECONCILED" : "FAILED",
+            errorCode: isQ ? "PAN_UNVERIFIED_REVIEW_REQUIRED" : quarantineRes.success ? null : "REVIEW_REQUIRED",
+            errorMessage: isQ
+              ? (Array.isArray(revCas?.errors) ? revCas.errors[0] : null) || "CAS PAN could not be verified; review & approve to import."
+              : null,
+            investmentStatementId: quarantineRes.statementId || null,
+            extraMeta: { quarantined: isQ },
+          });
           casFailedStatements.push({
             ...revCas,
-            quarantined: Boolean(quarantineRes.quarantined),
+            quarantined: isQ,
             statement_id: quarantineRes.statementId,
             import_status: quarantineRes.importStatus || "QUARANTINED",
           });
         } catch {
+          await upsertCasAttachmentJob({
+            item: revCas,
+            fallbackFileName: "CAS.pdf",
+            status: "FAILED",
+            errorCode: revCas?.error_code || "REVIEW_REQUIRED",
+            errorMessage: "CAS statement requires review before import.",
+          });
           casFailedStatements.push(revCas);
         }
       } else {
+        await upsertCasAttachmentJob({
+          item: revCas,
+          fallbackFileName: "CAS.pdf",
+          status: "FAILED",
+          errorCode: revCas?.error_code || "REVIEW_REQUIRED",
+          errorMessage: "CAS statement requires review before import.",
+        });
         casFailedStatements.push(revCas);
       }
     }
@@ -697,6 +975,18 @@ export async function syncUserGmailStatements(
       try {
         const ingestRes = await enrichAndIngestInvestmentStatement(userId, casStmt);
         if (ingestRes.quarantined) {
+          const quarantineMsg = ingestRes.conflict
+            ? "Holdings reconciliation conflict detected; statement quarantined for review."
+            : "Statement quarantined for manual review before holdings import.";
+          await upsertCasAttachmentJob({
+            item: casStmt,
+            fallbackFileName: "CAS.pdf",
+            status: "PARSED",
+            errorCode: ingestRes.conflict ? "HOLDING_RECONCILIATION_CONFLICT" : "REVIEW_REQUIRED",
+            errorMessage: quarantineMsg,
+            investmentStatementId: ingestRes.statementId || null,
+            extraMeta: { quarantined: true, conflict: Boolean(ingestRes.conflict) },
+          });
           casFailedStatements.push({
             success: false,
             is_cas: true,
@@ -706,31 +996,51 @@ export async function syncUserGmailStatements(
             reconciliation_status: ingestRes.reconciliationStatus,
             conflicts: ingestRes.conflicts,
             file_name: casStmt?.file_name || "CAS.pdf",
-            errors: [
-              ingestRes.conflict
-                ? "Holdings reconciliation conflict detected; statement quarantined for review."
-                : "Statement quarantined for manual review before holdings import.",
-            ],
+            errors: [quarantineMsg],
             email_metadata: { date: casStmt?.email_date },
           });
         } else if (ingestRes.success) {
+          await upsertCasAttachmentJob({
+            item: casStmt,
+            fallbackFileName: "CAS.pdf",
+            status: "RECONCILED",
+            errorCode: null,
+            errorMessage: null,
+            investmentStatementId: ingestRes.statementId || null,
+          });
           casStatementsCount++;
           investmentTransactionsImported += ingestRes.transactionsImported;
         } else {
+          const failErr = ingestRes.error || "Failed to persist CAS statement";
+          await upsertCasAttachmentJob({
+            item: casStmt,
+            fallbackFileName: "CAS.pdf",
+            status: "FAILED",
+            errorCode: "CAS_INGEST_FAILED",
+            errorMessage: failErr,
+          });
           casFailedStatements.push({
             success: false,
             is_cas: true,
             file_name: casStmt?.file_name || "CAS.pdf",
-            errors: [ingestRes.error || "Failed to persist CAS statement"],
+            errors: [failErr],
             email_metadata: { date: casStmt?.email_date },
           });
         }
       } catch (casErr) {
+        const errMsg = casErr instanceof Error ? casErr.message : String(casErr);
+        await upsertCasAttachmentJob({
+          item: casStmt,
+          fallbackFileName: "CAS.pdf",
+          status: "FAILED",
+          errorCode: "CAS_INGEST_FAILED",
+          errorMessage: errMsg,
+        });
         casFailedStatements.push({
           success: false,
           is_cas: true,
           file_name: casStmt?.file_name || "CAS.pdf",
-          errors: [casErr instanceof Error ? casErr.message : String(casErr)],
+          errors: [errMsg],
           email_metadata: { date: casStmt?.email_date },
         });
       }
@@ -1587,7 +1897,16 @@ export async function syncUserGmailStatements(
       ? (allSourcesFailed ? "FAILED" : "PARTIAL")
       : "COMPLETED";
 
+    const isRateLimited = pyRateLimited;
+    const effectiveHasFailures = hasFailures || isRateLimited;
+    const effectiveFinalStatus: "COMPLETED" | "PARTIAL" | "FAILED" = isRateLimited
+      ? (totalImported > 0 || casStatementsCount > 0 ? "PARTIAL" : "FAILED")
+      : finalJobStatus;
+
     let failureSummary: string | null = null;
+    if (isRateLimited) {
+      failureSummary = `Gmail API rate limit reached; saved available items and paused remaining downloads for ${pyRetryAfterSeconds || 65}s.`;
+    }
     const passwordBanks: string[] = [];
     const passwordRequiredStatements: Array<{
       fileName: string;
@@ -1667,7 +1986,7 @@ export async function syncUserGmailStatements(
           })
           .filter(Boolean);
         const hintStr = hints.length > 0 ? ` Hint: ${hints.join("; ")}.` : "";
-        const cta = "Add your details in Settings > Identity Vault.";
+        const cta = "Enter the password to unlock and parse, or save your details in Settings > Identity Vault.";
         summaryParts.push(
           `Password required for ${passwordBanks.join(", ")} statement(s).${hintStr} ${cta}`
         );
@@ -1684,13 +2003,13 @@ export async function syncUserGmailStatements(
         summaryParts.push(`${otherErrors.length} file(s) encountered processing issues.`);
       }
 
-      failureSummary = summaryParts.length > 0 ? summaryParts.join(" ") : null;
+      failureSummary = [failureSummary, summaryParts.length > 0 ? summaryParts.join(" ") : null].filter(Boolean).join(" ") || null;
     }
 
     // Durable Checkpoint Determination:
-    // If statements failed, do not advance last_sync_at past that failed message's date
+    // If statements failed or quota was reached, do not advance last_sync_at past skipped/failed items
     let nextSyncTimestamp: string;
-    if (!hasFailures) {
+    if (!effectiveHasFailures) {
       nextSyncTimestamp = new Date().toISOString();
     } else if (actionableFailedStatements.length === financialStatements.length) {
       nextSyncTimestamp = integration.last_sync_at || new Date(0).toISOString();
@@ -1741,7 +2060,7 @@ export async function syncUserGmailStatements(
       await supabaseAdmin
         .from("automation_jobs")
         .update({
-          status: finalJobStatus,
+          status: effectiveFinalStatus,
           completed_at: new Date().toISOString(),
           error_message: failureSummary,
           stats: {
@@ -1765,7 +2084,7 @@ export async function syncUserGmailStatements(
     }
 
     const nextCasSyncTimestamp =
-      casFailedStatements.length === 0
+      casFailedStatements.length === 0 && !isRateLimited
         ? new Date().toISOString()
         : (integration.last_cas_sync_at || null);
 
@@ -1788,7 +2107,7 @@ export async function syncUserGmailStatements(
     }
 
     return {
-      success: !hasFailures,
+      success: !effectiveHasFailures,
       statementsCount: statements.length,
       casStatementsCount,
       investmentTransactionsImported,
@@ -1801,7 +2120,8 @@ export async function syncUserGmailStatements(
       transfersMatched: transfersMatchedCount,
       accountsCreated,
       failedCount: actionableFailedStatements.length,
-      status: finalJobStatus,
+      status: effectiveFinalStatus,
+      ...(isRateLimited ? { rateLimited: true, retryAfterSeconds: pyRetryAfterSeconds } : {}),
       error: failureSummary || undefined,
       passwordRequired: passwordBanks.length > 0,
       passwordBanks,

@@ -567,7 +567,7 @@ export default function GoalsSection() {
 
       if (depositType === "add") {
         if (isNowCompleted && depositTargetGoal.status !== "completed") {
-          showToast("Goal Achieved! 🎉", `Congratulations! You reached 100% of "${depositTargetGoal.title}"!`, "success");
+          showToast("Goal Achieved", `Congratulations! You reached 100% of "${depositTargetGoal.title}"!`, "success");
         } else {
           showToast("Funds Contributed", `Saved ${formatINR(delta)} towards "${depositTargetGoal.title}".`, "success");
         }
@@ -926,7 +926,7 @@ export default function GoalsSection() {
             return (
               <div
                 key={goal.id}
-                className="group relative flex flex-col justify-between p-5 sm:p-6 rounded-2xl border transition-all duration-300 hover:shadow-xl hover:border-[var(--app-border-hover)] hover:-translate-y-1 overflow-hidden"
+                className="group relative flex flex-col justify-between p-5 sm:p-6 rounded-2xl border transition-all duration-200 shadow-xs hover:shadow-md hover:border-[var(--app-border-hover)]"
                 style={{
                   borderColor: isCompleted
                     ? "rgba(16, 185, 129, 0.4)"
@@ -934,38 +934,21 @@ export default function GoalsSection() {
                   backgroundColor: "var(--app-card)",
                 }}
               >
-                {/* Luminous Top-Edge Gradient Accent Line */}
-                <div
-                  className="absolute top-0 left-0 right-0 h-[2px] opacity-40 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"
-                  style={{
-                    background: isCompleted
-                      ? "linear-gradient(90deg, transparent, #10B981, transparent)"
-                      : `linear-gradient(90deg, transparent, ${accentColor}, transparent)`,
-                  }}
-                />
-
-                {/* Ambient Radial Glow Orb in Top Corner */}
-                <div
-                  className="absolute -top-12 -right-12 w-44 h-44 rounded-full blur-3xl pointer-events-none transition-opacity duration-500 opacity-20 group-hover:opacity-35"
-                  style={{ backgroundColor: accentColor }}
-                />
-
                 {/* Top Section */}
-                <div className="relative z-10">
+                <div className="relative">
                   {/* Top Row: Category Icon + Titles + Percentage / Status Pill */}
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {/* Category-themed Squircle Icon */}
+                      {/* Category-themed Icon */}
                       <div
-                        className="w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 shadow-xs transition-transform duration-300 group-hover:scale-105"
+                        className="w-11 h-11 rounded-2xl flex items-center justify-center flex-shrink-0"
                         style={{
-                          backgroundColor: `${accentColor}18`,
+                          backgroundColor: `${accentColor}15`,
                           color: accentColor,
-                          border: `1px solid ${accentColor}35`,
-                          boxShadow: `0 4px 14px ${accentColor}15`,
+                          border: `1px solid ${accentColor}30`,
                         }}
                       >
-                        <IconComponent size={22} />
+                        <IconComponent size={20} />
                       </div>
 
                       {/* Category Label + Title */}
@@ -1159,7 +1142,7 @@ export default function GoalsSection() {
                           <span className="font-bold text-xs sm:text-sm text-emerald-400 flex items-center gap-1">
                             <CheckCircle2 size={13} /> Fully Funded
                           </span>
-                          <span className="text-[10px] text-[var(--app-muted)]">Goal achieved! 🎉</span>
+                          <span className="text-[10px] text-[var(--app-muted)]">Goal achieved</span>
                         </>
                       ) : deadline && !deadline.isOverdue && deadline.requiredPerMonth > 0 ? (
                         <>
@@ -1255,12 +1238,9 @@ export default function GoalsSection() {
             <button
               type="button"
               onClick={openCreateModal}
-              className="group relative flex flex-col items-center justify-center p-6 rounded-2xl border-2 border-dashed border-[var(--app-border)] hover:border-[var(--app-accent)] hover:bg-[var(--app-card-subtle)] transition-all duration-300 cursor-pointer min-h-[300px] text-center overflow-hidden"
+              className="group relative flex flex-col items-center justify-center p-6 rounded-2xl border-2 border-dashed border-[var(--app-border)] hover:border-[var(--app-accent)] hover:bg-[var(--app-card-subtle)] transition-all duration-200 cursor-pointer min-h-[300px] text-center"
             >
-              <div
-                className="absolute -top-10 -right-10 w-32 h-32 rounded-full blur-2xl pointer-events-none opacity-0 group-hover:opacity-20 transition-opacity duration-500 bg-[var(--app-accent)]"
-              />
-              <div className="w-12 h-12 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-center text-[var(--app-muted)] group-hover:text-[var(--app-accent)] group-hover:scale-110 group-hover:border-[var(--app-accent-border)] transition-all duration-300 mb-3 shadow-xs">
+              <div className="w-12 h-12 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-center text-[var(--app-muted)] group-hover:text-[var(--app-accent)] group-hover:border-[var(--app-accent-border)] transition-all duration-200 mb-3">
                 <Plus size={22} />
               </div>
               <span className="text-sm font-bold text-[var(--app-fg)] group-hover:text-[var(--app-accent)] transition-colors">

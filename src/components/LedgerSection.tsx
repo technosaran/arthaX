@@ -13,7 +13,6 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
-  Search,
   ArrowRightLeft,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
@@ -21,7 +20,7 @@ import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
-import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -36,11 +35,9 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Input } from "@/components/ui/Input";
 import { Modal } from "@/components/ui/Modal";
 import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { CardSkeleton } from "@/components/ui/Skeleton";
 
@@ -156,11 +153,6 @@ export default function LedgerSection() {
       setLoading(false);
     }
   }, [user]);
-
-  // Search & Filters
-  const [searchQuery, setSearchQuery] = useState("");
-  const [typeFilter, setTypeFilter] = useState<"all" | "CREDIT" | "DEBIT" | "TRANSFER" | "FAMILY">("all");
-  const [accountFilter, setAccountFilter] = useState("all");
 
   // Active month in YYYY-MM format with strict boundary constraints
   const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
@@ -538,29 +530,6 @@ export default function LedgerSection() {
     if (!isAllTime) {
       list = list.filter((e) => Boolean(e.date && e.date.startsWith(selectedMonthYear)));
     }
-    if (typeFilter === "FAMILY") {
-      list = list.filter((e) => isFamilyTransfer(e));
-    } else if (typeFilter !== "all") {
-      list = list.filter((e) => e.type === typeFilter);
-    }
-    if (accountFilter !== "all") {
-      list = list.filter(
-        (e) =>
-          (e.account_id || "unallocated") === accountFilter ||
-          (e.toAccount && e.toAccount.id === accountFilter)
-      );
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      list = list.filter(
-        (e) =>
-          e.title.toLowerCase().includes(q) ||
-          e.category.toLowerCase().includes(q) ||
-          (e.notes && e.notes.toLowerCase().includes(q)) ||
-          (e.account?.name && e.account.name.toLowerCase().includes(q)) ||
-          String(e.amount).includes(q)
-      );
-    }
 
     return [...list].sort((a, b) => {
       const diff = new Date(b.date).getTime() - new Date(a.date).getTime();
@@ -569,7 +538,7 @@ export default function LedgerSection() {
       const createdB = b.created_at ? new Date(b.created_at).getTime() : 0;
       return createdB - createdA;
     });
-  }, [fullUnifiedLedger, isAllTime, selectedMonthYear, typeFilter, accountFilter, searchQuery]);
+  }, [fullUnifiedLedger, isAllTime, selectedMonthYear]);
 
   // Financial KPI Calculations
   const kpiMetrics = useMemo(() => {
@@ -805,55 +774,9 @@ export default function LedgerSection() {
         />
       </div>
 
-      {/* FILTER & SEARCH TOOLBAR */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Search Bar */}
-          <div className="w-full sm:w-64">
-            <Input
-              placeholder="Search title, category, notes..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              leftIcon={<Search size={14} />}
-            />
-          </div>
-
-          {/* Type Segmented Pill */}
-          <SegmentedControl
-            options={[
-              { value: "all", label: "All" },
-              { value: "CREDIT", label: "Credits (+)" },
-              { value: "DEBIT", label: "Debits (-)" },
-              { value: "TRANSFER", label: "Transfers" },
-              { value: "FAMILY", label: "Family" },
-            ]}
-            value={typeFilter}
-            onChange={(val) => setTypeFilter(val as "all" | "CREDIT" | "DEBIT" | "TRANSFER" | "FAMILY")}
-            size="sm"
-          />
-
-          {/* Account Filter */}
-          <select
-            value={accountFilter}
-            onChange={(e) => setAccountFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-xl border font-sans cursor-pointer focus:outline-none"
-            style={{
-              borderColor: "var(--app-border)",
-              backgroundColor: "var(--app-card)",
-              color: "var(--app-fg)",
-            }}
-          >
-            <option value="all">All Accounts</option>
-            <option value="unallocated">Unallocated / Cash</option>
-            {accounts.map((acc) => (
-              <option key={acc.id} value={acc.id}>
-                {acc.name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <Badge variant="outline" className="font-mono self-end sm:self-auto">
+      {/* ENTRY COUNT BADGE */}
+      <div className="flex justify-end mb-4">
+        <Badge variant="outline" className="font-mono">
           {ledgerEntries.length} Entries • {isAllTime ? "All Time" : monthDisplayTitle}
         </Badge>
       </div>
@@ -869,11 +792,7 @@ export default function LedgerSection() {
         <EmptyState
           icon={<BookOpen size={28} className="text-muted-foreground" />}
           title="No Ledger Entries Found"
-          description={
-            searchQuery || typeFilter !== "all" || accountFilter !== "all"
-              ? "No transactions match your current search and filter criteria."
-              : `No entries recorded for ${isAllTime ? "all time" : monthDisplayTitle}. Logged income and expenses will appear here automatically.`
-          }
+          description={`No entries recorded for ${isAllTime ? "all time" : monthDisplayTitle}. Logged income and expenses will appear here automatically.`}
         />
       ) : (
         /* RESPONSIVE MOBILE CARDS + DESKTOP JOURNAL TABLE */
@@ -948,6 +867,14 @@ export default function LedgerSection() {
                   const relTag = getRelativeDateTag(entry.date);
                   const isCredit = entry.type === "CREDIT";
                   const isTransfer = entry.type === "TRANSFER";
+                  const display = isTransfer
+                    ? null
+                    : formatTransactionDisplay({
+                        title: entry.title,
+                        notes: entry.notes,
+                        category: entry.category,
+                        direction: isCredit ? "CREDIT" : "DEBIT",
+                      });
 
                   return (
                     <tr
@@ -981,18 +908,24 @@ export default function LedgerSection() {
                             </div>
                           ) : (
                             <EntityLogo
-                              name={entry.title}
+                              name={display ? display.displayTitle : entry.title}
                               category={entry.category}
                               size={36}
                             />
                           )}
                           <div className="min-w-0">
-                            <div className="font-semibold text-sm tracking-tight truncate" title={entry.title}>
-                              {entry.title}
+                            <div
+                              className="font-semibold text-sm tracking-tight truncate"
+                              title={display ? display.rawTooltip : entry.title}
+                            >
+                              {display ? display.displayTitle : entry.title}
                             </div>
-                            {entry.notes && (
-                              <div className="text-[11px] opacity-60 truncate mt-0.5" title={entry.notes}>
-                                {entry.notes}
+                            {(display ? display.displaySubtitle : entry.notes) && (
+                              <div
+                                className="text-[11px] opacity-60 truncate mt-0.5"
+                                title={display ? display.rawTooltip : entry.notes || undefined}
+                              >
+                                {display ? display.displaySubtitle : entry.notes}
                               </div>
                             )}
                           </div>

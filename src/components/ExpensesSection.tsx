@@ -26,6 +26,7 @@ import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
+import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
@@ -1316,6 +1317,13 @@ export default function ExpensesSection() {
               const catColor = getCategoryColor(item.category, resolvedCategoryColors);
               const account = accounts.find((a) => a.id === item.account_id);
               const dateInfo = getDateDetails(item.expense_date);
+              const display = formatTransactionDisplay({
+                title: item.title,
+                notes: item.notes,
+                category: item.category,
+                tags: item.tags,
+                direction: "DEBIT",
+              });
 
               return (
                 <div
@@ -1326,19 +1334,19 @@ export default function ExpensesSection() {
                   <div className="hidden md:grid grid-cols-12 items-center gap-4 py-3.5 px-5">
                     {/* Col 1: Logo + Title + Subtitle */}
                     <div className="col-span-3 flex items-center gap-3.5 min-w-0 pr-2">
-                      <EntityLogo name={item.title} category={item.category} size={40} />
+                      <EntityLogo name={display.displayTitle} category={item.category} size={40} />
                       <div className="min-w-0">
                         <span
                           onClick={() => openEditModal(item)}
                           className="font-bold text-sm tracking-tight truncate hover:text-rose-400 transition-colors cursor-pointer block text-[var(--app-fg)]"
-                          title={item.title}
+                          title={display.rawTooltip}
                         >
-                          {item.title}
+                          {display.displayTitle}
                         </span>
-                        <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
-                          {item.notes || `${item.category} Outflow`}
+                        <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+                          {display.displaySubtitle}
                         </p>
-                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || (item.tags && item.tags.length > 0)) && (
+                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || display.visibleTags.length > 0) && (
                           <div className="flex flex-wrap items-center gap-1 mt-1">
                             {isFamilyTransfer(item) && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
@@ -1351,7 +1359,7 @@ export default function ExpensesSection() {
                                 Spike
                               </span>
                             )}
-                            {item.tags?.slice(0, 3).map((t) => (
+                            {display.visibleTags.slice(0, 3).map((t) => (
                               <span
                                 key={t}
                                 className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
@@ -1468,16 +1476,17 @@ export default function ExpensesSection() {
                   <div className="md:hidden p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3 min-w-0 pr-2">
-                        <EntityLogo name={item.title} category={item.category} size={38} />
+                        <EntityLogo name={display.displayTitle} category={item.category} size={38} />
                         <div className="min-w-0">
                           <h4
                             onClick={() => openEditModal(item)}
                             className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)]"
+                            title={display.rawTooltip}
                           >
-                            {item.title}
+                            {display.displayTitle}
                           </h4>
-                          <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5">
-                            {item.notes || `${item.category} Outflow`}
+                          <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+                            {display.displaySubtitle}
                           </p>
                         </div>
                       </div>

@@ -101,3 +101,97 @@ def test_sync_statements_reports_partial_failure_when_statement_fails():
                     assert result["has_failures"] is True
                     assert result["failed_count"] == 1
                     assert result["checkpoint"]["status"] in ("FAILED", "PARTIAL_FAILURE")
+
+
+def test_make_api_request_fails_fast_on_minute_quota_403():
+    import pytest
+    from calculation_engine.bank_ingestion.gmail_service import GmailRateLimitError
+
+    ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
+    quota_body = (
+        b'{"error": {"code": 403, "details": [{"metadata": '
+        b'{"quota_metric": "gmail.googleapis.com/total_query_cost", '
+        b'"quota_limit": "totalQueryCostPerMinutePerUser"}}]}}'
+    )
+    error_403 = urllib.error.HTTPError(
+        url="http://gmail.test",
+        code=403,
+        msg="Forbidden",
+        hdrs={},
+        fp=MagicMock(read=lambda: quota_body),
+    )
+
+    with patch("urllib.request.urlopen", side_effect=[error_403]) as mock_open:
+        with patch("time.sleep") as mock_sleep:
+            with pytest.raises(GmailRateLimitError) as exc_info:
+                ingestor._make_api_request("http://gmail.test")
+            assert exc_info.value.is_minute_quota is True
+            assert exc_info.value.retry_after_seconds >= 15
+            # Must NOT retry doomed 0.25s/0.55s bursts when minute quota is exhausted
+            assert mock_open.call_count == 1
+            assert mock_sleep.call_count == 0
+
+
+def test_sync_statements_skips_cached_ids_broker_funds_pdfs_and_halts_on_quota():
+    from calculation_engine.bank_ingestion.gmail_service import GmailRateLimitError
+
+    ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
+
+    def mock_search(max_total_messages=15, query=None):
+        if query and "CDSL CAS" in query:
+            return [{"id": "msg_funds"}, {"id": "msg_cached"}]
+        return [{"id": "msg_limit_1"}, {"id": "msg_limit_2"}]
+
+    fetched_msgs = []
+    downloaded_atts = []
+
+    def mock_detail(mid):
+        fetched_msgs.append(mid)
+        if mid == "msg_funds":
+            return {
+                "payload": {
+                    "headers": [
+                        {"name": "From", "value": "no-reply@reportsmailer.zerodha.net"},
+                        {"name": "Subject", "value": "Quarterly Retention"},
+                    ],
+                    "parts": [
+                        {"filename": "HXH648-funds.pdf", "mimeType": "application/pdf", "body": {"attachmentId": "att_funds"}},
+                        {"filename": "HXH648-securities.pdf", "mimeType": "application/pdf", "body": {"attachmentId": "att_sec"}},
+                    ],
+                }
+            }
+        return {
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "alerts@hdfcbank.net"},
+                    {"name": "Subject", "value": "Statement"},
+                ],
+                "parts": [
+                    {"filename": "hdfc.pdf", "mimeType": "application/pdf", "body": {"attachmentId": f"att_{mid}"}},
+                ],
+            }
+        }
+
+    def mock_download(mid, att_id):
+        downloaded_atts.append((mid, att_id))
+        raise GmailRateLimitError("Quota exceeded totalQueryCostPerMinutePerUser", retry_after_seconds=65)
+
+    with (
+        patch.object(ingestor, "search_all_messages", side_effect=mock_search),
+        patch.object(ingestor, "fetch_message_detail", side_effect=mock_detail),
+        patch.object(ingestor, "download_attachment", side_effect=mock_download),
+    ):
+        res = ingestor.sync_statements(
+            include_cas=True,
+            skip_message_ids=["msg_cached"],
+        )
+
+    assert "msg_cached" not in fetched_msgs
+    assert res["messages_skipped_cached"] == 1
+    # Broker retention -funds.pdf / -securities.pdf were skipped without downloading
+    assert all(att_id not in ("att_funds", "att_sec") for _, att_id in downloaded_atts)
+    # Stopped immediately after hitting quota on msg_limit_1 (did not hammer msg_limit_2)
+    assert downloaded_atts == [("msg_limit_1", "att_msg_limit_1")]
+    assert res["rate_limited"] is True
+    assert res["retry_after_seconds"] == 65
+    assert res["success"] is False

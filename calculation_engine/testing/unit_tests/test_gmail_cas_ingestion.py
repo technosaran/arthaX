@@ -187,3 +187,62 @@ Closing Unit Balance: 50.0000  Total Cost Value: 5,000.00  Market Value on 30-No
     assert payload["require_approval_for_unverified"] is True
     assert len(payload["holdings"]) == 1
 
+
+def test_sync_statements_reports_detected_cas_password_required():
+    ingestor = GmailStatementIngestor(access_token="tok")
+    encrypted_cas_pdf = _make_pdf(
+        "NSDL Consolidated Account Statement (e-CAS)\nPAN: ABCDE1234F\n",
+        password="SECRET_USER_PWD",
+    )
+    with (
+        patch.object(
+            ingestor,
+            "search_all_messages",
+            side_effect=lambda max_total_messages=15, query=None: [{"id": "cas_locked"}] if query and "camsonline" in query else [],
+        ),
+        patch.object(
+            ingestor,
+            "fetch_message_detail",
+            return_value={
+                "payload": {
+                    "headers": [
+                        {"name": "From", "value": "nsdl-cas@nsdl.co.in"},
+                        {"name": "Subject", "value": "NSDL e-CAS Statement"},
+                        {"name": "Date", "value": "Mon, 01 Dec 2026 08:00:00 +0530"},
+                    ],
+                    "parts": [
+                        {
+                            "filename": "NSDL_CAS_Nov2026.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att_locked"},
+                        }
+                    ],
+                }
+            },
+        ),
+        patch.object(ingestor, "download_attachment", return_value=encrypted_cas_pdf),
+    ):
+        res = ingestor.sync_statements(
+            password_candidates=[],
+            saved_pan="ABCDE1234F",
+            include_cas=True,
+            max_messages=10,
+        )
+
+    assert res["success"] is False
+    assert res["failed_count"] == 1
+    failed = res["failed_statements"][0]
+    assert failed["is_cas"] is True
+    assert failed["error_code"] == "PASSWORD_REQUIRED"
+    assert failed["bank_name"] == "NSDL e-CAS"
+    assert failed["file_name"] == "NSDL_CAS_Nov2026.pdf"
+
+
+def test_is_investment_cas_email_routes_broker_csv_and_skips_funds_pdf():
+    from calculation_engine.bank_ingestion.gmail_service import is_investment_cas_email
+
+    assert is_investment_cas_email("reportsmailer@zerodha.net", "Tradebook report", "tradebook-eq.csv") is True
+    assert is_investment_cas_email("noreply@groww.in", "Holdings Statement", "holdings.csv") is True
+    assert is_investment_cas_email("reportsmailer@zerodha.net", "Quarterly Retention", "AB1234-funds.pdf") is False
+
+

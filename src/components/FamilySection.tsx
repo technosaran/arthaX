@@ -1330,31 +1330,20 @@ export default function FamilySection() {
                   return (
                     <div
                       key={member.id}
-                      className="group relative flex flex-col justify-between rounded-2xl sm:rounded-3xl border transition-all duration-300 p-5 sm:p-6 overflow-hidden shadow-sm hover:shadow-xl hover:-translate-y-0.5"
+                      className="group relative flex flex-col justify-between rounded-2xl border transition-all duration-200 p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-[var(--app-border-hover)]"
                       style={{
                         backgroundColor: "var(--app-card)",
                         borderColor: "var(--app-border)",
                       }}
                     >
-                      {/* Ambient dynamic glow reflecting member's avatar color */}
-                      <div
-                        className="absolute -top-20 -right-20 w-48 h-48 rounded-full pointer-events-none opacity-20 blur-3xl transition-opacity duration-500 group-hover:opacity-35"
-                        style={{
-                          background: `radial-gradient(circle, ${member.avatar_color || "#10B981"} 0%, transparent 70%)`,
-                        }}
-                      />
-                      {/* Top rim highlight line */}
-                      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/10 to-transparent pointer-events-none" />
-
-                      <div className="relative z-10 space-y-4">
+                      <div className="relative space-y-4">
                         {/* Member Header */}
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3.5 min-w-0">
                             <div
-                              className="w-12 h-12 rounded-2xl flex items-center justify-center font-bold font-mono text-sm text-white shadow-md flex-shrink-0 ring-1 ring-white/20 transition-transform duration-300 group-hover:scale-105"
+                              className="w-11 h-11 rounded-2xl flex items-center justify-center font-bold font-mono text-sm text-white flex-shrink-0"
                               style={{
-                                background: `linear-gradient(135deg, ${member.avatar_color || "#10B981"}, ${member.avatar_color || "#10B981"}aa)`,
-                                boxShadow: `0 8px 18px -4px ${(member.avatar_color || "#10B981")}45`,
+                                backgroundColor: member.avatar_color || "#10B981",
                               }}
                             >
                               {initials}
@@ -1410,7 +1399,7 @@ export default function FamilySection() {
                           <div className="flex items-end justify-between gap-2">
                             <div>
                               <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-[var(--app-fg-subtle)] flex items-center gap-1.5">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                 {isAllTime ? "Total Sent" : `Sent in ${monthDisplayTitle}`}
                               </span>
                               <div className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-emerald-400 mt-1 tabular-nums">
@@ -1552,8 +1541,8 @@ export default function FamilySection() {
                         <Button
                           variant="primary"
                           size="md"
-                          className="w-full font-bold shadow-md shadow-emerald-500/15 hover:shadow-emerald-500/25 transition-all justify-center"
-                          icon={<Send size={14} className="text-emerald-200" />}
+                          className="w-full font-bold justify-center"
+                          icon={<Send size={14} />}
                           onClick={() => {
                             setTransferMember(member);
                             setTransferAmountInput("");

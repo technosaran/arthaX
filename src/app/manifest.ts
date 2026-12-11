@@ -2,9 +2,9 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "ArthaX Sovereign Financial Suite",
+    name: "ArthaX Personal Finance",
     short_name: "ArthaX",
-    description: "Institutional financial intelligence, net worth telemetry, and real-time cash flow engine.",
+    description: "Personal finance, net worth, expense, and portfolio tracker.",
     start_url: "/",
     display: "standalone",
     display_override: ["standalone", "window-controls-overlay", "minimal-ui"],

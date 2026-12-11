@@ -23,12 +23,11 @@ import {
   CalendarClock,
   Check,
   RotateCw,
-  Plus,
   Pencil,
   Trash2,
-  Upload,
+  Mail,
 } from "lucide-react";
-import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
+import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -43,25 +42,6 @@ import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
-
-interface BondDirectoryPreset {
-  isin: string;
-  name: string;
-  issuer_name: string;
-  bond_type: BondHolding["bond_type"];
-  credit_rating: string;
-  rating_agency: string;
-  coupon_rate: number;
-  ytm: number;
-  coupon_frequency: BondHolding["coupon_frequency"];
-  face_value: number;
-  maturity_date: string;
-  next_coupon_date: string;
-  seniority: BondHolding["seniority"];
-  tax_status: BondHolding["tax_status"];
-  recommended_platform: BondHolding["platform"];
-  description: string;
-}
 
 function formatBondCustodyLabel(platform?: string | null, dematBroker?: string | null): string {
   const p = String(platform || "ZERODHA").toUpperCase();
@@ -209,9 +189,11 @@ export default function BondsSection() {
   const [selectedType, setSelectedType] = useState<string>("all");
   const [selectedRating, setSelectedRating] = useState<string>("all");
   const [showExited, setShowExited] = useState(false);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const emailSync = useEmailStatementSync({
+    scope: "investments",
+    onSynced: () => fetchData(),
+  });
   const [sortBy, setSortBy] = useState<"value_desc" | "coupon_desc" | "next_payout_asc" | "maturity_asc" | "name_asc">("value_desc");
-  const [selectedPresetIsin, setSelectedPresetIsin] = useState("");
   const [currentTimestamp, setCurrentTimestamp] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setCurrentTimestamp(Date.now()), 60_000);
@@ -226,8 +208,7 @@ export default function BondsSection() {
   const [autoAdvanceCoupon, setAutoAdvanceCoupon] = useState(true);
   const [savingTransaction, setSavingTransaction] = useState(false);
 
-  // Add / Edit Bond Holding Modal & Popular Presets Directory
-  const [directoryPresets, setDirectoryPresets] = useState<BondDirectoryPreset[]>([]);
+  // Edit Bond Holding Modal
   const [isBondModalOpen, setIsBondModalOpen] = useState(false);
   const [editingBond, setEditingBond] = useState<BondHolding | null>(null);
   const [savingBond, setSavingBond] = useState(false);
@@ -443,45 +424,6 @@ export default function BondsSection() {
     }
   };
 
-  const loadDirectoryPresets = useCallback(async () => {
-    if (directoryPresets.length > 0) return;
-    try {
-      const res = await fetch("/api/v1/bonds/directory");
-      if (res.ok) {
-        const json = await res.json();
-        setDirectoryPresets(json.presets || []);
-      }
-    } catch {
-      // Non-fatal
-    }
-  }, [directoryPresets.length]);
-
-  const openAddBondModal = () => {
-    setEditingBond(null);
-    setSelectedPresetIsin("");
-    setBondIsin("");
-    setBondName("");
-    setBondIssuer("");
-    setBondType("CORPORATE");
-    setBondPlatform("INDIABONDS");
-    setBondBroker("ZERODHA");
-    setBondFaceValue("1000");
-    setBondQuantity("");
-    setBondAvgPrice("1000");
-    setBondCurPrice("");
-    setBondCouponRate("8.5");
-    setBondYtm("");
-    setBondFrequency("ANNUAL");
-    setBondNextDate("");
-    setBondMaturityDate("");
-    setBondRating("CRISIL AAA");
-    setBondSeniority("SENIOR_SECURED");
-    setBondTaxStatus("TAXABLE");
-    setBondNotes("");
-    setIsBondModalOpen(true);
-    void loadDirectoryPresets();
-  };
-
   const openEditBondModal = (b: BondHolding) => {
     setEditingBond(b);
     setBondIsin(b.isin);
@@ -504,28 +446,6 @@ export default function BondsSection() {
     setBondTaxStatus(b.tax_status);
     setBondNotes(b.notes || "");
     setIsBondModalOpen(true);
-  };
-
-  const handleApplyBondPreset = (presetIsin: string) => {
-    setSelectedPresetIsin(presetIsin);
-    const preset = directoryPresets.find((p) => p.isin === presetIsin);
-    if (!preset) return;
-    setBondIsin(preset.isin);
-    setBondName(preset.name);
-    setBondIssuer(preset.issuer_name);
-    setBondType(preset.bond_type);
-    setBondPlatform(preset.recommended_platform);
-    setBondFaceValue(String(preset.face_value));
-    setBondAvgPrice(String(preset.face_value));
-    setBondCurPrice(String(preset.face_value));
-    setBondCouponRate(String(preset.coupon_rate));
-    setBondYtm(String(preset.ytm));
-    setBondFrequency(preset.coupon_frequency);
-    setBondNextDate(preset.next_coupon_date);
-    setBondMaturityDate(preset.maturity_date);
-    setBondRating(preset.credit_rating);
-    setBondSeniority(preset.seniority);
-    setBondTaxStatus(preset.tax_status);
   };
 
   const handleSaveBond = async (e: React.FormEvent) => {
@@ -822,33 +742,22 @@ export default function BondsSection() {
     >
       {/* 1. Header with PageHeader & Automated Actions (No Manual Add Button) */}
       <PageHeader
-        title={
-          <span className="flex items-center gap-2.5">
-            <ShieldCheck className="text-emerald-400" size={26} />
-            <span>Bonds & Fixed Income</span>
-          </span>
-        }
-        description="Automated portfolio for Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account"
+        title="Bonds & Fixed Income"
+        icon={<ShieldCheck className="text-emerald-400" size={26} />}
+        description="Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setUploadModalOpen(true)}
-              leftIcon={<Upload size={13} />}
+              onClick={() => void emailSync.syncEmail()}
+              loading={emailSync.syncing}
+              disabled={emailSync.syncing}
+              leftIcon={<Mail size={13} />}
               className="text-xs font-semibold"
+              title="Auto-parse NSDL/CDSL e-CAS & bond statements from Gmail"
             >
-              Import CAS / CSV
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={openAddBondModal}
-              leftIcon={<Plus size={13} />}
-              className="text-xs font-semibold"
-            >
-              Add Bond
+              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
             </Button>
 
             <Button
@@ -876,30 +785,7 @@ export default function BondsSection() {
         }
       />
 
-      {/* 2. Demat Custody & Broker Settlement Status Banner */}
-      <div className="rounded-2xl border border-[var(--app-border)] p-4 sm:p-5 bg-[var(--app-card)] flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-xs shadow-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center font-bold flex-shrink-0">
-            <ShieldCheck size={22} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-bold text-[var(--app-fg)] text-sm">Custody & Settlement:</span>
-              <span className="font-mono text-emerald-400 font-bold">
-                {holdings.length > 0
-                  ? Array.from(new Set(holdings.map((b) => formatBondCustodyLabel(b.platform, b.demat_broker)))).join(" • ")
-                  : "Zerodha Demat (CDSL) & External Platforms"}
-              </span>
-              <span className="px-2 py-0.5 rounded text-[10px] bg-sky-500/10 text-sky-400 border border-sky-500/20 font-semibold">
-                {holdings.some((b) => b.platform === "ZERODHA") ? "Auto-Synced + Manual" : "Manual & Demat Ready"}
-              </span>
-            </div>
-            <p className="text-xs text-[var(--app-muted)] mt-0.5">
-              Track bonds held across <strong>IndiaBonds</strong>, <strong>GoldenPi</strong>, <strong>Wint Wealth</strong>, and <strong>Zerodha Kite Demat</strong> in one fixed-income ledger.
-            </p>
-          </div>
-        </div>
-      </div>
+      <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
       {/* 3. Stat Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
@@ -1163,23 +1049,14 @@ export default function BondsSection() {
                     Reset Filters
                   </Button>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      variant="outline"
-                      onClick={openAddBondModal}
-                      leftIcon={<Plus size={14} />}
-                    >
-                      Add Bond Manually
-                    </Button>
-                    <Button
-                      variant="primary"
-                      onClick={() => handleSyncZerodha(true)}
-                      disabled={syncingZerodha}
-                      leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                    >
-                      {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
-                    </Button>
-                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => handleSyncZerodha(true)}
+                    disabled={syncingZerodha}
+                    leftIcon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                  >
+                    {syncingZerodha ? "Syncing Zerodha Demat..." : "Sync Zerodha Demat"}
+                  </Button>
                 )
               }
             />
@@ -1828,38 +1705,15 @@ export default function BondsSection() {
         )}
       </Modal>
 
-      {/* 10. MODAL: ADD / EDIT BOND HOLDING */}
+      {/* MODAL: EDIT BOND HOLDING */}
       <Modal
         isOpen={isBondModalOpen}
         onClose={() => !savingBond && setIsBondModalOpen(false)}
-        title={editingBond ? `Edit Bond (${editingBond.isin})` : "Add Bond or Fixed-Income Security"}
-        description={
-          editingBond
-            ? "Update coupon terms, valuation price, custody broker, or notes."
-            : "Pick a curated preset from the Indian bond directory or enter custom ISIN details."
-        }
+        title={`Edit Bond (${editingBond?.isin || bondIsin})`}
+        description="Update coupon terms, valuation price, custody broker, or notes."
         size="lg"
       >
         <form onSubmit={handleSaveBond} className="space-y-3.5">
-          {!editingBond && directoryPresets.length > 0 && (
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)] mb-1">
-                Quick-Fill from Popular Indian Bonds Directory
-              </label>
-              <select
-                value={selectedPresetIsin}
-                onChange={(e) => handleApplyBondPreset(e.target.value)}
-                className="w-full h-10 px-3 rounded-xl bg-[var(--app-bg)] border border-[var(--app-border)] text-xs text-[var(--app-fg)] outline-none focus:border-emerald-500/50"
-              >
-                <option value="">Select a curated G-Sec, SGB, Tax-Free, or AAA Corporate Bond...</option>
-                {directoryPresets.map((p) => (
-                  <option key={p.isin} value={p.isin}>
-                    {p.name} — {p.coupon_rate}% ({p.credit_rating}) [{p.isin}]
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
@@ -2076,13 +1930,6 @@ export default function BondsSection() {
           </div>
         </div>
       </Modal>
-
-      <InvestmentStatementUploadModal
-        isOpen={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        onImported={fetchData}
-        contextLabel="Bonds, NCDs, SGBs & G-Secs"
-      />
     </div>
   );
 }

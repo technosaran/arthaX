@@ -10,6 +10,7 @@ import html
 import json
 import logging
 import re
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -338,8 +339,12 @@ DEFAULT_GMAIL_STATEMENT_QUERY = (
 )
 
 DEFAULT_GMAIL_CAS_QUERY = (
-    "(from:camsonline.com OR from:kfintech.com OR from:nsdl.co.in OR from:cdslstatement.com "
-    "OR from:mfcentral.com OR subject:\"Consolidated Account Statement\" OR subject:\"e-CAS\") "
+    "(from:camsonline.com OR from:kfintech.com OR from:nsdl.co.in OR from:nsdl.com "
+    "OR from:cdslstatement.com OR from:cdslindia.com OR from:cdslindia.co.in "
+    "OR from:mfcentral.com OR from:groww.in "
+    "OR (from:reportsmailer.zerodha.net (subject:tradebook OR subject:\"Holdings Statement\" OR subject:eCAS OR subject:\"Consolidated Account Statement\" OR filename:tradebook OR filename:holdings OR filename:csv)) "
+    "OR subject:\"Consolidated Account Statement\" OR subject:\"e-CAS\" OR subject:eCAS "
+    "OR subject:\"NSDL CAS\" OR subject:\"CDSL CAS\" OR subject:tradebook OR subject:\"Holdings Statement\") "
     "has:attachment (filename:pdf OR filename:csv)"
 )
 
@@ -373,24 +378,87 @@ def pan_matches_masked(saved_pan: Optional[str], cas_pan_masked: Optional[str]) 
     return evaluate_pan_match(saved_pan, cas_pan_masked) == "MATCHED"
 
 
+def detect_cas_source_label(sender: str = "", subject: str = "", filename: str = "") -> str:
+    combined = f"{sender or ''} {subject or ''} {filename or ''}".lower()
+    if "nsdl" in combined:
+        return "NSDL e-CAS"
+    if "cdsl" in combined:
+        return "CDSL e-CAS"
+    if "kfintech" in combined or "karvy" in combined:
+        return "KFintech CAS"
+    if "cams" in combined or "mfcentral" in combined:
+        return "CAMS CAS"
+    if (filename or "").lower().endswith(".csv"):
+        return "Broker CSV"
+    return "CAS Statement"
+
+
 def is_investment_cas_email(sender: str, subject: str, filename: str) -> bool:
     s = (sender or "").lower()
     sub = (subject or "").lower()
     fn = (filename or "").lower()
-    if any(k in s for k in ("camsonline.com", "kfintech.com", "nsdl.co.in", "cdslstatement.com", "mfcentral.com")):
+    if any(
+        k in s
+        for k in (
+            "camsonline.com",
+            "kfintech.com",
+            "nsdl.co.in",
+            "nsdl.com",
+            "cdslstatement.com",
+            "cdslindia.com",
+            "cdslindia.co.in",
+            "mfcentral.com",
+            "groww.in",
+        )
+    ):
         return True
-    if any(k in sub for k in ("consolidated account statement", "e-cas", "ecas")):
+    if ("zerodha" in s or "reportsmailer" in s) and (
+        fn.endswith(".csv")
+        or any(k in fn for k in ("tradebook", "holdings", "e-cas", "ecas", "cas_statement"))
+        or any(k in sub for k in ("tradebook", "holdings statement", "consolidated account statement", "e-cas", "ecas"))
+    ):
         return True
-    if any(k in fn for k in ("e-cas", "ecas", "nsdl_cas", "cdsl_cas", "cams_cas", "cas_statement")):
+    if any(k in sub for k in ("consolidated account statement", "e-cas", "ecas", "nsdl cas", "cdsl cas", "holdings statement", "tradebook")):
+        return True
+    if any(k in fn for k in ("e-cas", "ecas", "nsdl_cas", "cdsl_cas", "cams_cas", "cas_statement", "tradebook", "holdings.csv")):
         return True
     return False
 
 GMAIL_API_BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
 
 
+class GmailRateLimitError(RuntimeError):
+    """Raised when Gmail API per-user quota / rate limit is exhausted."""
+
+    def __init__(
+        self,
+        message: str,
+        retry_after_seconds: int = 65,
+        is_minute_quota: bool = True,
+    ):
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+        self.is_minute_quota = is_minute_quota
+
+
 class GmailStatementIngestor:
-    def __init__(self, access_token: Optional[str] = None):
+    def __init__(self, access_token: Optional[str] = None, min_request_interval_sec: float = 0.08):
         self.access_token = access_token
+        self._request_lock = threading.Lock()
+        self._pace_event = threading.Event()
+        self._last_request_ts = 0.0
+        self._min_request_interval_sec = max(0.0, float(min_request_interval_sec))
+
+    def _pace_request(self) -> None:
+        """Enforces gentle minimum spacing between Gmail API HTTP requests across threads."""
+        if self._min_request_interval_sec <= 0:
+            return
+        with self._request_lock:
+            now = time.monotonic()
+            elapsed = now - self._last_request_ts
+            if self._last_request_ts > 0 and elapsed < self._min_request_interval_sec:
+                self._pace_event.wait(self._min_request_interval_sec - elapsed)
+            self._last_request_ts = time.monotonic()
 
     def build_query(self, custom_query: Optional[str] = None, after_date: Optional[str] = None) -> str:
         q = custom_query or DEFAULT_GMAIL_STATEMENT_QUERY
@@ -428,6 +496,7 @@ class GmailStatementIngestor:
             },
         )
 
+        self._pace_request()
         for attempt in range(max_retries + 1):
             try:
                 with urllib.request.urlopen(req, timeout=15) as resp:
@@ -435,9 +504,33 @@ class GmailStatementIngestor:
                     return json.loads(data.decode("utf-8"))
             except urllib.error.HTTPError as err:
                 err_body = err.read().decode("utf-8", errors="ignore")
-                is_rate_limit_403 = err.code == 403 and any(
-                    r in err_body for r in ("rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded")
+                raw_retry_after = err.headers.get("Retry-After") if err.headers else None
+                retry_after_seconds = 65
+                if raw_retry_after:
+                    try:
+                        retry_after_seconds = max(15, min(300, int(float(str(raw_retry_after).strip()))))
+                    except Exception:
+                        retry_after_seconds = 65
+
+                is_minute_quota_403 = err.code == 403 and any(
+                    r in err_body for r in ("totalQueryCostPerMinutePerUser", "total_query_cost", "Units per minute")
                 )
+                is_rate_limit_403 = err.code == 403 and (
+                    is_minute_quota_403
+                    or any(r in err_body for r in ("rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded"))
+                )
+
+                # Per-minute quota exhaustion cannot recover inside sub-second retries; fail fast cleanly.
+                if is_minute_quota_403 or (err.code == 429 and retry_after_seconds > 15 and raw_retry_after):
+                    logger.warning(
+                        f"Gmail API per-minute quota exceeded (HTTP {err.code}). Halting burst and cooling down for {retry_after_seconds}s."
+                    )
+                    raise GmailRateLimitError(
+                        f"Gmail API error {err.code}: {err_body}",
+                        retry_after_seconds=retry_after_seconds,
+                        is_minute_quota=True,
+                    )
+
                 is_retryable = err.code in (429, 500, 502, 503, 504) or is_rate_limit_403
                 if is_retryable and attempt < max_retries:
                     backoff = (0.25 * (2 ** attempt)) + (0.05 * attempt)
@@ -447,7 +540,15 @@ class GmailStatementIngestor:
                     time.sleep(backoff)
                     continue
                 logger.error(f"Gmail API HTTP error {err.code}: {err_body}")
+                if err.code == 429 or is_rate_limit_403:
+                    raise GmailRateLimitError(
+                        f"Gmail API error {err.code}: {err_body}",
+                        retry_after_seconds=retry_after_seconds,
+                        is_minute_quota=is_rate_limit_403,
+                    )
                 raise RuntimeError(f"Gmail API error {err.code}: {err_body}")
+            except GmailRateLimitError:
+                raise
             except Exception as e:
                 if attempt < max_retries:
                     backoff = (0.25 * (2 ** attempt)) + (0.05 * attempt)
@@ -498,7 +599,7 @@ class GmailStatementIngestor:
         page_token: Optional[str] = None
 
         while len(all_messages) < max_total_messages:
-            batch_size = min(max_total_messages - len(all_messages), 25)
+            batch_size = min(max_total_messages - len(all_messages), 50)
             msgs, next_token = self.search_messages_page(max_results=batch_size, query=query, page_token=page_token)
             if not msgs:
                 break
@@ -703,6 +804,9 @@ class GmailStatementIngestor:
         include_cas: bool = False,
         cas_after_date: Optional[str] = None,
         saved_pan: Optional[str] = None,
+        skip_message_ids: Optional[List[str]] = None,
+        skip_attachment_keys: Optional[List[str]] = None,
+        owner_names: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
@@ -721,18 +825,28 @@ class GmailStatementIngestor:
                 query=self.build_cas_query(cas_after_date or after_date),
             )
 
+        skip_msg_set = {str(x) for x in (skip_message_ids or []) if x}
+        skip_att_set = {str(x) for x in (skip_attachment_keys or []) if x}
+
         # Merge messages deduplicated by id, tagging CAS discovery
         seen_msg_ids = set()
         combined_messages: List[Tuple[Dict[str, Any], bool]] = []
+        messages_skipped_cached = 0
         for m in messages:
             mid = m.get("id")
             if mid and mid not in seen_msg_ids:
                 seen_msg_ids.add(mid)
+                if mid in skip_msg_set:
+                    messages_skipped_cached += 1
+                    continue
                 combined_messages.append((m, False))
         for m in cas_messages:
             mid = m.get("id")
             if mid and mid not in seen_msg_ids:
                 seen_msg_ids.add(mid)
+                if mid in skip_msg_set:
+                    messages_skipped_cached += 1
+                    continue
                 combined_messages.append((m, True))
 
         if not combined_messages:
@@ -743,6 +857,7 @@ class GmailStatementIngestor:
                 "failed_count": 0,
                 "failed_statements": [],
                 "messages_scanned": 0,
+                "messages_skipped_cached": messages_skipped_cached,
                 "statements_processed": 0,
                 "total_transactions_extracted": 0,
                 "transfers_matched": 0,
@@ -750,6 +865,7 @@ class GmailStatementIngestor:
                 "investment_statements": [],
                 "skipped_pan_mismatch": [],
                 "review_required_cas": [],
+                "rate_limited": False,
                 "checkpoint": self.compute_sync_checkpoint(None, 0, status="COMPLETED"),
             }
 
@@ -760,33 +876,54 @@ class GmailStatementIngestor:
         failed_statements: List[Dict[str, Any]] = []
         total_transactions = 0
         all_transactions_for_matching: List[Dict[str, Any]] = []
+        accounts_map_for_matching: Dict[str, Dict[str, Any]] = {}
+        derived_owner_names: List[str] = list(owner_names or [])
         tx_by_id: Dict[str, Dict[str, Any]] = {}
+        rate_limited = False
+        retry_after_seconds: Optional[int] = None
+        rate_limit_error: Optional[str] = None
 
-        # Fetch full MIME details concurrently (bounded at 4 workers) for fast sync turnaround
+        # Fetch full MIME details with bounded concurrency (max 2 workers + request pacing)
         msg_ids = [m["id"] for m, _ in combined_messages if m.get("id")]
-        fetched_details: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str]]] = {}
+        fetched_details: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]] = {}
 
-        def _fetch_one(mid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+        def _fetch_one(mid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]:
             try:
-                return mid, self.fetch_message_detail(mid), None
+                return mid, self.fetch_message_detail(mid), None, None
+            except GmailRateLimitError as rl_exc:
+                return mid, None, str(rl_exc), rl_exc
             except Exception as exc:
-                return mid, None, str(exc)
+                return mid, None, str(exc), None
 
         if len(msg_ids) > 1:
             from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(4, len(msg_ids))) as pool:
-                for mid, detail, err_str in pool.map(_fetch_one, msg_ids):
-                    fetched_details[mid] = (detail, err_str)
+            with ThreadPoolExecutor(max_workers=min(2, len(msg_ids))) as pool:
+                for mid, detail, err_str, rl_exc in pool.map(_fetch_one, msg_ids):
+                    fetched_details[mid] = (detail, err_str, rl_exc)
+                    if rl_exc is not None and not rate_limited:
+                        rate_limited = True
+                        retry_after_seconds = rl_exc.retry_after_seconds
+                        rate_limit_error = str(rl_exc)
         elif len(msg_ids) == 1:
-            mid, detail, err_str = _fetch_one(msg_ids[0])
-            fetched_details[mid] = (detail, err_str)
+            mid, detail, err_str, rl_exc = _fetch_one(msg_ids[0])
+            fetched_details[mid] = (detail, err_str, rl_exc)
+            if rl_exc is not None:
+                rate_limited = True
+                retry_after_seconds = rl_exc.retry_after_seconds
+                rate_limit_error = str(rl_exc)
 
         for msg_summary, from_cas_query in combined_messages:
             msg_id = msg_summary.get("id")
             if not msg_id:
                 continue
 
-            msg_detail, fetch_err = fetched_details.get(msg_id, (None, "Missing detail"))
+            msg_detail, fetch_err, rl_exc = fetched_details.get(msg_id, (None, "Missing detail", None))
+            if rl_exc is not None:
+                # Stop hammering Gmail API once quota is exhausted
+                rate_limited = True
+                retry_after_seconds = rl_exc.retry_after_seconds
+                rate_limit_error = str(rl_exc)
+                break
             if fetch_err or msg_detail is None:
                 logger.warning(f"Failed to fetch message detail for {msg_id}: {fetch_err}")
                 failed_statements.append({
@@ -842,8 +979,21 @@ class GmailStatementIngestor:
                     continue
 
                 fn_lower = fn.lower()
+                if att_id and f"{msg_id}:{att_id}" in skip_att_set:
+                    logger.info(f"Skipping already processed attachment {fn} ({att_id}) from msg {msg_id}")
+                    continue
+
+                # Broker retention / margin / securities PDFs (e.g. HXH648-funds.pdf) are not parseable statements
+                if (
+                    fn_lower.endswith("-funds.pdf")
+                    or fn_lower.endswith("-securities.pdf")
+                    or any(nb in fn_lower for nb in ("margin-statement", "retention-statement", "quarterly-retention"))
+                ):
+                    logger.info(f"Skipping non-statement broker retention/margin attachment {fn} from msg {msg_id}")
+                    continue
+
                 att_is_cas = is_cas_msg or is_investment_cas_email(sender, subject, fn)
-                if not att_is_cas and any(nb in fn_lower for nb in ("-funds.pdf", "-securities.pdf", "margin-statement", "cas_statement")):
+                if not att_is_cas and "cas_statement" in fn_lower:
                     logger.info(f"Skipping non-bank broker attachment {fn} from msg {msg_id}")
                     continue
 
@@ -851,6 +1001,9 @@ class GmailStatementIngestor:
                 if is_non_statement_attachment(fn):
                     logger.info(f"Skipping non-statement informational attachment {fn} from msg {msg_id}")
                     continue
+
+                if rate_limited:
+                    break
 
                 try:
                     if inline_bytes:
@@ -865,7 +1018,12 @@ class GmailStatementIngestor:
                     prioritized_passwords = prioritize_passwords_by_hint(password_candidates, password_hints)
 
                     if att_is_cas:
-                        cas_hint = "NSDL" if "nsdl" in f"{sender_lower} {fn_lower}" else ("CDSL" if "cdsl" in f"{sender_lower} {fn_lower}" else "CAMS")
+                        cas_source_label = detect_cas_source_label(sender, subject, fn)
+                        cas_hint = (
+                            "BROKER_CSV"
+                            if fn_lower.endswith(".csv")
+                            else ("NSDL" if "nsdl" in f"{sender_lower} {fn_lower}" else ("CDSL" if "cdsl" in f"{sender_lower} {fn_lower}" else "CAMS"))
+                        )
                         cas_res = investment_parser_registry.parse_statement(
                             content=content_bytes,
                             filename=fn,
@@ -895,6 +1053,8 @@ class GmailStatementIngestor:
                                 review_required_cas.append({
                                     "success": False,
                                     "is_cas": True,
+                                    "bank_name": cas_source_label,
+                                    "detected_bank": cas_source_label,
                                     "status": "REVIEW_REQUIRED",
                                     "pan_verification_status": "UNVERIFIED",
                                     "file_name": fn,
@@ -911,6 +1071,8 @@ class GmailStatementIngestor:
                             cas_dict = cas_res.model_dump(mode="json")
                             cas_dict["pan_verification_status"] = pan_outcome
                             cas_dict["identity_verification_status"] = pan_outcome
+                            cas_dict["bank_name"] = cas_source_label
+                            cas_dict["detected_bank"] = cas_source_label
                             cas_dict["message_id"] = msg_id
                             cas_dict["attachment_id"] = att_id or "inline"
                             cas_dict["email_date"] = email_date
@@ -920,8 +1082,8 @@ class GmailStatementIngestor:
                             failed_statements.append({
                                 "success": False,
                                 "is_cas": True,
-                                "bank_name": f"{cas_hint} e-CAS",
-                                "detected_bank": f"{cas_hint} e-CAS",
+                                "bank_name": cas_source_label,
+                                "detected_bank": cas_source_label,
                                 "file_name": fn,
                                 "file_hash": file_hash,
                                 "message_id": msg_id,
@@ -940,6 +1102,8 @@ class GmailStatementIngestor:
                                 failed_statements.append({
                                     "success": False,
                                     "is_cas": True,
+                                    "bank_name": cas_source_label,
+                                    "detected_bank": cas_source_label,
                                     "file_name": fn,
                                     "file_hash": file_hash,
                                     "message_id": msg_id,
@@ -966,6 +1130,16 @@ class GmailStatementIngestor:
                     # Enrich transactions with Transaction Intelligence
                     enriched_txs = []
                     acct_key = f"{parse_res.bank_name or detected_bank}:{parse_res.metadata.account_number_masked or msg_id}"
+                    masked_acct = str(parse_res.metadata.account_number_masked or "")
+                    digits_only = re.sub(r"\D", "", masked_acct)
+                    accounts_map_for_matching[acct_key] = {
+                        "name": parse_res.bank_name or detected_bank,
+                        "bank_name": detected_bank,
+                        "last_four": digits_only[-4:] if len(digits_only) >= 4 else "",
+                    }
+                    holder_name = getattr(parse_res.metadata, "account_holder_name", None)
+                    if holder_name and str(holder_name).strip():
+                        derived_owner_names.append(str(holder_name).strip())
                     for idx, tx in enumerate(parse_res.transactions):
                         classification = classifier.classify(
                             TransactionClassificationInput(
@@ -1026,6 +1200,15 @@ class GmailStatementIngestor:
                             "password_hints": password_hints,
                         })
 
+                except GmailRateLimitError as rl_err:
+                    logger.warning(
+                        f"Gmail API quota exhausted while downloading {fn} from msg {msg_id}; stopping remaining attachment downloads."
+                    )
+                    rate_limited = True
+                    retry_after_seconds = rl_err.retry_after_seconds
+                    rate_limit_error = str(rl_err)
+                    break
+
                 except Exception as parse_err:
                     logger.error(f"Error processing attachment {fn} from msg {msg_id}: {parse_err}")
                     fail_info = {
@@ -1041,8 +1224,15 @@ class GmailStatementIngestor:
                     parsed_statements.append(fail_info)
                     failed_statements.append(fail_info)
 
+            if rate_limited:
+                break
+
         # Match internal transfers across all extracted transactions and propagate flag
-        transfer_matches = match_internal_transfers(all_transactions_for_matching)
+        transfer_matches = match_internal_transfers(
+            all_transactions_for_matching,
+            accounts_map=accounts_map_for_matching,
+            owner_names=derived_owner_names or None,
+        )
         for tm in transfer_matches:
             for tid in (tm.debit_tx_id, tm.credit_tx_id):
                 if tid in tx_by_id:
@@ -1060,12 +1250,13 @@ class GmailStatementIngestor:
         overall_success = not has_failures
 
         return {
-            "success": overall_success,
+            "success": overall_success and not rate_limited,
             "status": overall_status,
             "has_failures": has_failures,
             "failed_count": len(failed_statements),
             "failed_statements": failed_statements,
             "messages_scanned": len(combined_messages),
+            "messages_skipped_cached": messages_skipped_cached,
             "statements_processed": len(parsed_statements),
             "total_transactions_extracted": total_transactions,
             "transfers_matched": len(transfer_matches),
@@ -1073,6 +1264,9 @@ class GmailStatementIngestor:
             "investment_statements": investment_statements,
             "skipped_pan_mismatch": skipped_pan_mismatch,
             "review_required_cas": review_required_cas,
+            "rate_limited": rate_limited,
+            "retry_after_seconds": retry_after_seconds,
+            "rate_limit_error": rate_limit_error,
             "checkpoint": self.compute_sync_checkpoint(
                 None,
                 len(parsed_statements) + len(investment_statements),

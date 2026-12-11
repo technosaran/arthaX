@@ -44,6 +44,37 @@ const TRANSFER_KEYWORD_REGEX =
 const STRONG_SELF_TRANSFER_REGEX =
   /\b(?:SELF\s+TRANSFER|OWN\s*A\/?C|TO\s+OWN\s+ACCOUNT|FROM\s+OWN\s+ACCOUNT|INTERNAL\s+TRANSFER|CC\s+BILL\s+PAY|CREDIT\s+CARD\s+PAYMENT|AUTOSWEEP|SWEEP\s+TRANSFER)\b/i;
 
+const BANK_IFSC_ALIASES: Array<{ ifscPrefix: string; aliases: RegExp }> = [
+  { ifscPrefix: "SBIN", aliases: /\b(?:SBI|STATE\s+BANK|SBIN)\b/i },
+  { ifscPrefix: "IDIB", aliases: /\b(?:INDIAN\s+BANK|IDIB)\b/i },
+  { ifscPrefix: "HDFC", aliases: /\b(?:HDFC)\b/i },
+  { ifscPrefix: "ICIC", aliases: /\b(?:ICICI|ICIC)\b/i },
+  { ifscPrefix: "UTIB", aliases: /\b(?:AXIS|UTIB)\b/i },
+  { ifscPrefix: "KKBK", aliases: /\b(?:KOTAK|KKBK)\b/i },
+  { ifscPrefix: "CNRB", aliases: /\b(?:CANARA|CNRB)\b/i },
+  { ifscPrefix: "BARB", aliases: /\b(?:BARODA|BOB|BARB)\b/i },
+  { ifscPrefix: "PUNB", aliases: /\b(?:PNB|PUNJAB\s+NATIONAL|PUNB)\b/i },
+  { ifscPrefix: "UBIN", aliases: /\b(?:UNION\s+BANK|UBIN)\b/i },
+  { ifscPrefix: "IOBA", aliases: /\b(?:IOB|INDIAN\s+OVERSEAS|IOBA)\b/i },
+  { ifscPrefix: "BKID", aliases: /\b(?:BANK\s+OF\s+INDIA|BOI|BKID)\b/i },
+  { ifscPrefix: "YESB", aliases: /\b(?:YES\s+BANK|YESB)\b/i },
+  { ifscPrefix: "INDB", aliases: /\b(?:INDUSIND|INDB)\b/i },
+  { ifscPrefix: "FDRL", aliases: /\b(?:FEDERAL|FDRL)\b/i },
+  { ifscPrefix: "IDFB", aliases: /\b(?:IDFC|IDFB)\b/i },
+  { ifscPrefix: "MAHB", aliases: /\b(?:BANK\s+OF\s+MAHARASHTRA|MAHB)\b/i },
+  { ifscPrefix: "KVBL", aliases: /\b(?:KARUR\s+VYSYA|KVB|KVBL)\b/i },
+  { ifscPrefix: "TMBL", aliases: /\b(?:TAMILNAD\s+MERCANTILE|TMB|TMBL)\b/i },
+  { ifscPrefix: "CUBL", aliases: /\b(?:CITY\s+UNION|CUB|CUBL)\b/i },
+];
+
+const STOPWORD_IDENTITY_TOKENS = new Set([
+  "TRANSFER", "TRANSFERS", "NEFT", "IMPS", "RTGS", "FROM", "WITH", "BANK",
+  "INDIA", "INDIAN", "SAVINGS", "CREDIT", "DEBIT", "DEPOSIT", "WITHDRAWAL",
+  "ACCOUNT", "PAYMENT", "SELF", "CHRG", "BRANCH", "FUNDS", "OKICICI",
+  "OKAXIS", "OKHDFCBANK", "OKSBI", "PAYTM", "ICICI", "HDFC", "AXIS",
+  "LANDLORD", "ACME", "VENDOR", "CASHBACK", "REWARD", "SALARY", "RENT",
+]);
+
 /**
  * Extracts a stable transaction reference or UPI RRN/UTR token from narration.
  */
@@ -51,15 +82,119 @@ export function extractTransferReference(
   narration: string,
   explicitRef?: string | null
 ): string | null {
-  if (explicitRef && explicitRef.trim().length >= 6) {
+  if (explicitRef && explicitRef.trim().length >= 6 && /\d/.test(explicitRef)) {
     return explicitRef.trim().toUpperCase();
   }
   if (!narration) return null;
-  const match = narration.match(/(?:UPI|UTR|RRN|REF|IMPS)[\/:#\s-]*([0-9A-Za-z]{8,22})/i);
-  if (match && match[1]) {
-    return match[1].toUpperCase();
+  const matches = narration.matchAll(/(?:UPI|UTR|RRN|REF|IMPS|NEFT|RTGS)(?:\/[A-Z0-9]+)?[\/:#\s-]+([0-9A-Za-z]{8,22})/gi);
+  for (const m of matches) {
+    if (m[1] && /\d/.test(m[1])) {
+      return m[1].toUpperCase();
+    }
   }
   return null;
+}
+
+function extractNumericRrnTokens(textUpper: string): Set<string> {
+  if (!textUpper || !/(?:\b(?:UPI|IMPS|NEFT|RTGS|TFR|UTR|RRN)\b|[A-Z]{4}0[A-Z0-9]{6})/i.test(textUpper)) {
+    return new Set();
+  }
+  const matches = textUpper.match(/(?:^|[^0-9A-Z])([0-9]{10,16})(?![0-9A-Z])/g) || [];
+  const out = new Set<string>();
+  for (const m of matches) {
+    const digits = m.replace(/[^0-9]/g, "");
+    if (digits.length >= 10 && digits.length <= 16) out.add(digits);
+  }
+  return out;
+}
+
+function extractIfscPrefixes(textUpper: string): Set<string> {
+  const out = new Set<string>();
+  const re = /\b([A-Z]{4})0[A-Z0-9]{6}\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(textUpper)) !== null) {
+    if (m[1]) out.add(m[1]);
+  }
+  return out;
+}
+
+function inferAccountBankIfscPrefix(account?: { name?: string; last_four?: string }): string | null {
+  if (!account?.name) return null;
+  for (const entry of BANK_IFSC_ALIASES) {
+    if (entry.aliases.test(account.name)) {
+      return entry.ifscPrefix;
+    }
+  }
+  return null;
+}
+
+function buildOwnerIdentityTokens(ownerNames?: string[]): string[] {
+  if (!ownerNames || ownerNames.length === 0) return [];
+  const tokens = new Set<string>();
+  for (const raw of ownerNames) {
+    if (!raw) continue;
+    const parts = (raw.toUpperCase().match(/[A-Z]{2,}/g) || []).filter(
+      (p) => !["MR", "MRS", "MISS", "MS", "DR", "SHRI", "SMT"].includes(p) && !STOPWORD_IDENTITY_TOKENS.has(p)
+    );
+    for (const p of parts) {
+      if (p.length >= 4) tokens.add(p);
+    }
+    const joined = parts.join("");
+    if (joined.length >= 5) tokens.add(joined);
+  }
+  return Array.from(tokens);
+}
+
+function extractVpaLocals(textUpper: string): string[] {
+  const out: string[] = [];
+  const re = /([A-Z0-9._+-]{2,64})@[A-Z0-9.-]{2,32}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(textUpper)) !== null) {
+    if (m[1]) out.push(m[1].replace(/[^A-Z0-9]/g, ""));
+  }
+  return out;
+}
+
+function textContainsOwnerToken(textUpper: string, ownerTokens: string[]): boolean {
+  if (ownerTokens.length === 0 || !textUpper) return false;
+  const vpaLocals = extractVpaLocals(textUpper);
+  for (const tok of ownerTokens) {
+    const wordRe = new RegExp(`\\b${tok}\\b`);
+    if (wordRe.test(textUpper)) return true;
+    if (vpaLocals.some((local) => local.includes(tok))) return true;
+  }
+  return false;
+}
+
+function extractPersonTokens(textUpper: string): Set<string> {
+  const tokens = new Set<string>();
+  for (const w of textUpper.match(/\b[A-Z]{4,}\b/g) || []) {
+    if (!STOPWORD_IDENTITY_TOKENS.has(w)) tokens.add(w);
+  }
+  for (const local of extractVpaLocals(textUpper)) {
+    for (const w of local.match(/[A-Z]{4,}/g) || []) {
+      if (!STOPWORD_IDENTITY_TOKENS.has(w)) tokens.add(w);
+    }
+  }
+  return tokens;
+}
+
+function sharesCounterpartyIdentity(dUpper: string, cUpper: string): boolean {
+  const dTokens = extractPersonTokens(dUpper);
+  const cTokens = extractPersonTokens(cUpper);
+  if (dTokens.size === 0 || cTokens.size === 0) return false;
+  for (const tok of dTokens) {
+    if (cTokens.has(tok)) return true;
+  }
+  const dVpas = extractVpaLocals(dUpper);
+  const cVpas = extractVpaLocals(cUpper);
+  for (const tok of cTokens) {
+    if (dVpas.some((v) => v.includes(tok))) return true;
+  }
+  for (const tok of dTokens) {
+    if (cVpas.some((v) => v.includes(tok))) return true;
+  }
+  return false;
 }
 
 /**
@@ -69,7 +204,8 @@ export function extractTransferReference(
 export function evaluateTransferEvidence(
   debit: { original_narration?: string; normalized_narration?: string; transaction_reference?: string; account_id?: string },
   credit: { original_narration?: string; normalized_narration?: string; transaction_reference?: string; account_id?: string },
-  accountsMap?: Map<string, { name?: string; last_four?: string }>
+  accountsMap?: Map<string, { name?: string; last_four?: string }>,
+  ownerNames?: string[]
 ): { isMatch: boolean; confidence: number; reason: string } {
   const dNarr = `${debit.original_narration || ""} ${debit.normalized_narration || ""}`.toUpperCase();
   const cNarr = `${credit.original_narration || ""} ${credit.normalized_narration || ""}`.toUpperCase();
@@ -77,16 +213,24 @@ export function evaluateTransferEvidence(
   const dRef = extractTransferReference(dNarr, debit.transaction_reference);
   const cRef = extractTransferReference(cNarr, credit.transaction_reference);
 
-  // 1. Exact Reference Match (highest confidence)
+  // 1. Exact Reference Match or Shared 10-16 digit RRN/UTR (highest confidence)
   if (dRef && cRef && dRef === cRef) {
     return { isMatch: true, confidence: 0.99, reason: `Exact reference identifier match (${dRef})` };
   }
 
-  // 2. Cross-account hints (e.g. debit narration contains destination account last_four or name)
-  if (accountsMap && credit.account_id && debit.account_id) {
-    const destAccount = accountsMap.get(credit.account_id);
-    const srcAccount = accountsMap.get(debit.account_id);
+  const dRrns = extractNumericRrnTokens(dNarr);
+  const cRrns = extractNumericRrnTokens(cNarr);
+  for (const rrn of dRrns) {
+    if (cRrns.has(rrn)) {
+      return { isMatch: true, confidence: 0.99, reason: `Shared numeric RRN identifier match (${rrn})` };
+    }
+  }
 
+  const destAccount = credit.account_id ? accountsMap?.get(credit.account_id) : undefined;
+  const srcAccount = debit.account_id ? accountsMap?.get(debit.account_id) : undefined;
+
+  // 2. Cross-account hints (e.g. debit narration contains destination account last_four or credit narration contains source last_four)
+  if (accountsMap && credit.account_id && debit.account_id) {
     const hasBoundedLastFour = (text: string, lastFour?: string) => {
       if (!lastFour || lastFour === "0000" || !/^\d{4}$/.test(lastFour)) return false;
       const re = new RegExp(`(?:^|[^\\d])${lastFour}(?:$|[^\\d])`);
@@ -100,20 +244,44 @@ export function evaluateTransferEvidence(
     }
   }
 
+  const ownerTokens = buildOwnerIdentityTokens(ownerNames);
+  const dHasOwner = textContainsOwnerToken(dNarr, ownerTokens);
+  const cHasOwner = textContainsOwnerToken(cNarr, ownerTokens);
+
+  // 3. Cross-bank IFSC prefix reference + account holder or shared counterparty identity
+  if (accountsMap && credit.account_id && debit.account_id) {
+    const srcIfsc = inferAccountBankIfscPrefix(srcAccount);
+    const destIfsc = inferAccountBankIfscPrefix(destAccount);
+    const dIfscs = extractIfscPrefixes(dNarr);
+    const cIfscs = extractIfscPrefixes(cNarr);
+    const crossBankIfscHit = Boolean((destIfsc && dIfscs.has(destIfsc)) || (srcIfsc && cIfscs.has(srcIfsc)));
+
+    if (crossBankIfscHit && (dHasOwner || cHasOwner || sharesCounterpartyIdentity(dNarr, cNarr))) {
+      return { isMatch: true, confidence: 0.94, reason: "Cross-bank IFSC and account-holder identity match" };
+    }
+  }
+
+  // 4. Dual-leg UPI/TFR confirmation naming the account owner on both legs
+  const hasDChannel = /\b(?:UPI|TFR|TRANSFER|IMPS|NEFT|RTGS)\b/.test(dNarr);
+  const hasCChannel = /\b(?:UPI|TFR|TRANSFER|IMPS|NEFT|RTGS)\b/.test(cNarr);
+  if (ownerTokens.length > 0 && hasDChannel && hasCChannel && dHasOwner && cHasOwner) {
+    return { isMatch: true, confidence: 0.91, reason: "Dual-leg UPI/transfer account-holder confirmation" };
+  }
+
   const hasDKeyword = TRANSFER_KEYWORD_REGEX.test(dNarr);
   const hasCKeyword = TRANSFER_KEYWORD_REGEX.test(cNarr);
 
-  // 3. Both legs have explicit transfer narration keywords
+  // 5. Both legs have explicit transfer narration keywords
   if (hasDKeyword && hasCKeyword) {
     return { isMatch: true, confidence: 0.92, reason: "Dual-leg transfer narration confirmation" };
   }
 
-  // 4. Strong single-leg self-transfer / card bill-pay evidence
+  // 6. Strong single-leg self-transfer / card bill-pay evidence
   if (STRONG_SELF_TRANSFER_REGEX.test(dNarr) || STRONG_SELF_TRANSFER_REGEX.test(cNarr)) {
     return { isMatch: true, confidence: 0.85, reason: "Strong self-transfer narration confirmation" };
   }
 
-  // 5. Ambiguous: No reference match and no transfer narration keywords
+  // 7. Ambiguous: No reference match and no transfer narration keywords
   // Coincidental amounts (e.g. two separate ₹500 purchases or unrelated bills) MUST NOT be falsely matched
   return { isMatch: false, confidence: 0.0, reason: "Insufficient evidence: coincidental amount without transfer identifiers" };
 }
@@ -121,7 +289,8 @@ export function evaluateTransferEvidence(
 /**
  * Reconciles internal transfers for a given user.
  * First delegates to the hardened atomic PostgreSQL database function fn_reconcile_internal_transfers.
- * If running in an environment without the RPC, uses a safe transactional client-side fallback.
+ * Then runs the enriched TypeScript evidence matcher (IFSC + owner identity + RRN) on any remaining
+ * unmatched pairs so cross-bank transfers across user-owned accounts are reconciled reliably.
  */
 export async function reconcileInternalTransfers(
   userId: string,
@@ -137,6 +306,11 @@ export async function reconcileInternalTransfers(
     };
   }
 
+  let rpcSucceeded = false;
+  let rpcTransfers = 0;
+  let rpcExpenses = 0;
+  let rpcIncome = 0;
+
   // 1. Primary: Execute hardened Supabase RPC
   try {
     const { data, error } = await supabaseAdmin.rpc("fn_reconcile_internal_transfers", {
@@ -145,12 +319,10 @@ export async function reconcileInternalTransfers(
     });
 
     if (!error && data) {
-      return {
-        success: Boolean(data.success),
-        transfersReconciled: Number(data.transfers_reconciled || 0),
-        expensesCleaned: Number(data.expenses_cleaned || 0),
-        incomeCleaned: Number(data.income_cleaned || 0),
-      };
+      rpcSucceeded = true;
+      rpcTransfers = Number(data.transfers_reconciled || 0);
+      rpcExpenses = Number(data.expenses_cleaned || 0);
+      rpcIncome = Number(data.income_cleaned || 0);
     }
 
     if (error) {
@@ -164,17 +336,40 @@ export async function reconcileInternalTransfers(
     });
   }
 
-  // 2. Application Fallback Matching Engine
+  // 2. Application Matching Pass (catches cross-bank IFSC + owner-identity + RRN pairs and acts as RPC fallback)
   try {
     const lookbackDate = new Date();
     lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
     const lookbackDateStr = lookbackDate.toISOString().split("T")[0];
 
-    // Fetch user accounts and unmatched canonical transactions concurrently
-    const [{ data: userAccounts }, { data: unmatchedTxs, error: fetchErr }] = await Promise.all([
-      supabaseAdmin.from("accounts").select("id, name, last_four").eq("user_id", userId),
-      supabaseAdmin
-        .from("canonical_transactions")
+    const ownerNames: string[] = [];
+    try {
+      const settingsTable = supabaseAdmin.from("user_settings");
+      if (settingsTable && typeof settingsTable.select === "function") {
+        const settingsRes = await settingsTable.select("name").eq("id", userId).maybeSingle();
+        if (settingsRes?.data?.name) {
+          ownerNames.push(String(settingsRes.data.name));
+        }
+      }
+    } catch {
+      // Optional owner profile lookup must not block reconciliation
+    }
+
+    const accountsTable = supabaseAdmin.from("accounts");
+    const canonTable = supabaseAdmin.from("canonical_transactions");
+    if (!accountsTable || typeof accountsTable.select !== "function" || !canonTable || typeof canonTable.select !== "function") {
+      return {
+        success: true,
+        transfersReconciled: rpcTransfers,
+        expensesCleaned: rpcExpenses,
+        incomeCleaned: rpcIncome,
+      };
+    }
+
+    // Fetch user accounts and remaining unmatched canonical transactions concurrently
+    const [accountsRes, canonRes] = await Promise.all([
+      accountsTable.select("id, name, last_four").eq("user_id", userId),
+      canonTable
         .select(
           "id, account_id, direction, amount, transaction_date, original_narration, normalized_narration, transaction_reference, is_transfer, transfer_counterpart_id"
         )
@@ -182,6 +377,10 @@ export async function reconcileInternalTransfers(
         .is("transfer_counterpart_id", null)
         .gte("transaction_date", lookbackDateStr),
     ]);
+
+    const userAccounts = accountsRes?.data;
+    const unmatchedTxs = canonRes?.data;
+    const fetchErr = canonRes?.error;
 
     const accountsMap = new Map<string, { name?: string; last_four?: string }>();
     if (userAccounts) {
@@ -191,7 +390,12 @@ export async function reconcileInternalTransfers(
     }
 
     if (fetchErr || !unmatchedTxs || unmatchedTxs.length === 0) {
-      return { success: true, transfersReconciled: 0, expensesCleaned: 0, incomeCleaned: 0 };
+      return {
+        success: true,
+        transfersReconciled: rpcTransfers,
+        expensesCleaned: rpcExpenses,
+        incomeCleaned: rpcIncome,
+      };
     }
 
     type TxRow = (typeof unmatchedTxs)[number];
@@ -237,7 +441,7 @@ export async function reconcileInternalTransfers(
         const diffDays = Math.abs(debitDate - credit.ts) / (1000 * 60 * 60 * 24);
         if (diffDays > 3) continue; // Must be within 3-day (72-hour) settlement window
 
-        const evidence = evaluateTransferEvidence(debit, credit, accountsMap);
+        const evidence = evaluateTransferEvidence(debit, credit, accountsMap, ownerNames);
         if (!evidence.isMatch || evidence.confidence < 0.80) continue;
 
         if (evidence.confidence > highestConfidence || (evidence.confidence === highestConfidence && diffDays < minDiff)) {
@@ -374,11 +578,23 @@ export async function reconcileInternalTransfers(
 
     return {
       success: true,
-      transfersReconciled: matchedCount,
-      expensesCleaned: cleanedExpenses,
-      incomeCleaned: cleanedIncome,
+      transfersReconciled: rpcTransfers + matchedCount,
+      expensesCleaned: rpcExpenses + cleanedExpenses,
+      incomeCleaned: rpcIncome + cleanedIncome,
     };
   } catch (err) {
+    if (rpcSucceeded) {
+      logger.warn("Secondary transfer matching pass failed after RPC reconciliation", "TransferService", {
+        userId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return {
+        success: true,
+        transfersReconciled: rpcTransfers,
+        expensesCleaned: rpcExpenses,
+        incomeCleaned: rpcIncome,
+      };
+    }
     logger.error("Failed to run fallback transfer reconciliation", "TransferService", err, { userId });
     return {
       success: false,

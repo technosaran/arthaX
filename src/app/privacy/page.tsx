@@ -7,20 +7,20 @@ import { siteConfig } from "@/config/seo";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
-  description: "Privacy policy, zero-knowledge encryption, and personal data protection principles for arthaX.",
+  description: "Privacy policy, encryption, and personal data protection principles for arthaX.",
   alternates: {
     canonical: "/privacy",
   },
   openGraph: {
     title: "Privacy Policy | arthaX",
-    description: "Privacy policy, zero-knowledge encryption, and personal data protection principles for arthaX.",
+    description: "Privacy policy, encryption, and personal data protection principles for arthaX.",
     url: "/privacy",
     type: "website",
   },
   twitter: {
     card: "summary_large_image",
     title: "Privacy Policy | arthaX",
-    description: "Privacy policy, zero-knowledge encryption, and personal data protection principles for arthaX.",
+    description: "Privacy policy, encryption, and personal data protection principles for arthaX.",
   },
 };
 

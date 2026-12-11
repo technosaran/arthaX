@@ -284,4 +284,49 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
     expect(json.email).toBe("user@gmail.com");
     expect(json.syncStatus).toBe("ACTIVE");
   });
+
+  it("returns 429 with Retry-After header when Gmail API quota cooldown is triggered", async () => {
+    mockedAuth.mockResolvedValueOnce({
+      user: { id: "user_test_1" } as any,
+      userId: "user_test_1",
+      error: null,
+    });
+
+    const mockFrom = vi.fn().mockReturnValue({
+      select: vi.fn().mockReturnValue({
+        eq: vi.fn().mockReturnValue({
+          maybeSingle: vi.fn().mockResolvedValue({
+            data: { sync_status: "ACTIVE", email_address: "finance@test.com" },
+            error: null,
+          }),
+        }),
+      }),
+    });
+    mockedSupabase.from = mockFrom as any;
+
+    mockedSync.mockResolvedValueOnce({
+      success: false,
+      statementsCount: 0,
+      transactionsImported: 0,
+      duplicatesSkipped: 0,
+      transfersMatched: 0,
+      failedCount: 0,
+      status: "FAILED",
+      rateLimited: true,
+      retryAfterSeconds: 70,
+      error: "Gmail API rate limit reached. Waiting 70s before next sync.",
+    });
+
+    const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("70");
+    const json = await res.json();
+    expect(json.error?.code).toBe("RATE_LIMIT_EXCEEDED");
+  });
 });

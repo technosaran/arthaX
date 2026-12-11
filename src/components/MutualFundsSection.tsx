@@ -8,26 +8,24 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Coins,
   RefreshCw,
-  Search,
   PieChart as PieChartIcon,
   History,
-  X,
   ShieldCheck,
   List,
   LayoutGrid,
   Calendar,
   Wallet,
-  Plus,
   Pencil,
   Trash2,
   TrendingUp,
-  Upload,
+  Mail,
 } from "lucide-react";
-import { InvestmentStatementUploadModal } from "@/components/InvestmentStatementUploadModal";
+import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { Button } from "@/components/ui/Button";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -192,13 +190,11 @@ export default function MutualFundsSection() {
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
   const [displayMode, setDisplayMode] = useState<"table" | "grid">("table");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [filterType, setFilterType] = useState<"all" | "profit" | "loss" | "sip_active" | "elss">("all");
   const [showExited, setShowExited] = useState(false);
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
-  const [sortBy, setSortBy] = useState<"value_desc" | "pnl_desc" | "pnl_asc" | "returns_desc" | "name_asc">(
-    "value_desc"
-  );
+  const emailSync = useEmailStatementSync({
+    scope: "investments",
+    onSynced: () => fetchData(),
+  });
 
   // Add / Edit Mutual Fund Modal State
   const [mfModalOpen, setMfModalOpen] = useState(false);
@@ -489,32 +485,6 @@ export default function MutualFundsSection() {
     };
   }, [holdings, quotes, transactions, supabase]);
 
-  const openAddMfModal = () => {
-    setEditingMf(null);
-    setAmfiQuery("");
-    setAmfiResults([]);
-    setShowAmfiDropdown(false);
-    setMfSchemeCode("");
-    setMfSchemeName("");
-    setMfFundHouse("Other");
-    setMfCategory("Flexi Cap");
-    setMfSubCategory("");
-    setMfPlanType("Direct");
-    setMfDividendOption("Growth");
-    setMfFolioNumber("MANUAL_FOLIO");
-    setMfUnits("");
-    setMfAvgNav("");
-    setMfCurrentNav("");
-    setMfIsSipActive(false);
-    setMfSipAmount("");
-    setMfSipFrequency("MONTHLY");
-    setMfSipDay("5");
-    setMfSipStepUp("0");
-    setMfTxDate(getLocalDateString(new Date(), "Asia/Kolkata"));
-    setMfNotes("");
-    setMfModalOpen(true);
-  };
-
   const openEditMfModal = (h: MutualFundHolding) => {
     setEditingMf(h);
     setAmfiQuery(h.scheme_name);
@@ -745,54 +715,15 @@ export default function MutualFundsSection() {
   // Filtered and sorted holdings
   const filteredHoldings = useMemo(() => {
     return holdings
-      .filter((h) => {
-        if (!showExited && (Number(h.units) || 0) <= 0) return false;
-        // Search text
-        if (searchQuery.trim()) {
-          const q = searchQuery.toLowerCase();
-          const matches =
-            h.scheme_name.toLowerCase().includes(q) ||
-            h.fund_house.toLowerCase().includes(q) ||
-            h.category.toLowerCase().includes(q) ||
-            h.folio_number.toLowerCase().includes(q) ||
-            h.scheme_code.includes(q);
-          if (!matches) return false;
-        }
-
-        // Quick filter pills
-        const liveQuote = quotes[h.scheme_code];
-        const currentNav = liveQuote?.currentNav || h.current_nav || h.avg_nav;
-        const currentVal = (Number(h.units) || 0) * currentNav;
-        const investedVal = Number(h.invested_amount) > 0 ? Number(h.invested_amount) : (Number(h.units) || 0) * (Number(h.avg_nav) || 0);
-        const pnl = currentVal - investedVal;
-
-        if (filterType === "profit" && pnl <= 0) return false;
-        if (filterType === "loss" && pnl >= 0) return false;
-        if (filterType === "sip_active" && !h.is_sip_active) return false;
-        if (filterType === "elss" && !(h.category.toLowerCase().includes("elss") || h.scheme_name.toLowerCase().includes("tax saver"))) return false;
-
-        return true;
-      })
+      .filter((h) => showExited || (Number(h.units) || 0) > 0)
       .sort((a, b) => {
         const aNav = quotes[a.scheme_code]?.currentNav || a.current_nav || a.avg_nav;
         const bNav = quotes[b.scheme_code]?.currentNav || b.current_nav || b.avg_nav;
         const aVal = (Number(a.units) || 0) * aNav;
         const bVal = (Number(b.units) || 0) * bNav;
-        const aInvested = Number(a.invested_amount) > 0 ? Number(a.invested_amount) : (Number(a.units) || 0) * (Number(a.avg_nav) || 0);
-        const bInvested = Number(b.invested_amount) > 0 ? Number(b.invested_amount) : (Number(b.units) || 0) * (Number(b.avg_nav) || 0);
-        const aPnL = aVal - aInvested;
-        const bPnL = bVal - bInvested;
-        const aReturns = aInvested > 0 ? (aPnL / aInvested) * 100 : 0;
-        const bReturns = bInvested > 0 ? (bPnL / bInvested) * 100 : 0;
-
-        if (sortBy === "value_desc") return bVal - aVal;
-        if (sortBy === "pnl_desc") return bPnL - aPnL;
-        if (sortBy === "pnl_asc") return aPnL - bPnL;
-        if (sortBy === "returns_desc") return bReturns - aReturns;
-        if (sortBy === "name_asc") return a.scheme_name.localeCompare(b.scheme_name);
-        return 0;
+        return bVal - aVal;
       });
-  }, [holdings, quotes, searchQuery, filterType, sortBy, showExited]);
+  }, [holdings, quotes, showExited]);
 
   const resolvedCategoryColors = useMemo(() => {
     const allCats = [
@@ -850,56 +781,48 @@ export default function MutualFundsSection() {
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* 1. SECTION PAGE HEADER & ZERODHA COIN BADGE */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-[var(--app-border)]">
-        <div>
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight text-[var(--app-fg)] flex items-center gap-2">
-              <Coins className="text-[#387ED1]" size={26} />
-              <span>Mutual Funds</span>
-            </h1>
+      <PageHeader
+        title="Mutual Funds"
+        description="AMFI mutual fund holdings, live NAVs, and SIP allocations."
+        icon={<Coins className="text-[#387ED1]" size={26} />}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<RefreshCw size={13} />}
+              disabled={holdings.filter((h) => Number(h.units) > 0).length === 0}
+              onClick={() => void fetchNavsForHoldings(holdings, true)}
+              title="Refresh live AMFI Net Asset Values"
+            >
+              Refresh NAVs
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Mail size={13} />}
+              loading={emailSync.syncing}
+              disabled={emailSync.syncing}
+              onClick={() => void emailSync.syncEmail()}
+              title="Auto-parse CAMS/KFintech/NSDL/CDSL CAS statements from Gmail"
+            >
+              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
+              disabled={syncingZerodha}
+              onClick={handleSyncZerodha}
+              title="Sync Zerodha Coin mutual funds"
+            >
+              {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin"}
+            </Button>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<RefreshCw size={13} />}
-            disabled={holdings.filter((h) => Number(h.units) > 0).length === 0}
-            onClick={() => void fetchNavsForHoldings(holdings, true)}
-            title="Refresh live AMFI Net Asset Values"
-          >
-            Refresh NAVs
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<Upload size={13} />}
-            onClick={() => setUploadModalOpen(true)}
-            title="Import CAMS/KFintech CAS PDF, NSDL/CDSL e-CAS, or Groww CSV"
-          >
-            Import CAS / CSV
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<Plus size={13} />}
-            onClick={openAddMfModal}
-            title="Add Mutual Fund or SIP manually using AMFI Search"
-          >
-            Add Fund / SIP
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
-            disabled={syncingZerodha}
-            onClick={handleSyncZerodha}
-            title="Sync Zerodha Coin mutual funds"
-          >
-            {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin"}
-          </Button>
-        </div>
-      </div>
+        }
+      />
+
+      <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
       {/* 2. STAT CARDS / EXECUTIVE KPI BAR */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1066,113 +989,6 @@ export default function MutualFundsSection() {
       {/* 4. VIEW CONTENT */}
       {viewTab === "holdings" && (
         <div className="space-y-4">
-          {/* Filters & Search Control Bar */}
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            {/* Search Input */}
-            <div className="relative flex-1 max-w-md">
-              <Search className="absolute left-3 top-2.5 text-[var(--app-muted)]" size={15} />
-              <input
-                type="text"
-                placeholder="Search by fund name, AMC, folio, or category..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] placeholder-[var(--app-muted)] focus:outline-none focus:border-[#387ED1] transition-all"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-3 top-2.5 text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
-
-            {/* Filter Pills */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setFilterType("all")}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  filterType === "all"
-                    ? "border-[#387ED1] bg-[#387ED1]/10 text-[#387ED1]"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                All ({holdings.filter((h) => Number(h.units) > 0).length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterType("sip_active")}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  filterType === "sip_active"
-                    ? "border-emerald-500 bg-emerald-500/10 text-emerald-400"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                Active SIPs
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterType("profit")}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  filterType === "profit"
-                    ? "border-emerald-500 bg-emerald-500/10 text-emerald-400"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                In Profit
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterType("loss")}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  filterType === "loss"
-                    ? "border-rose-500 bg-rose-500/10 text-rose-400"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                In Loss
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterType("elss")}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  filterType === "elss"
-                    ? "border-sky-500 bg-sky-500/10 text-sky-400"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                ELSS (80C)
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExited((prev) => !prev)}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                  showExited
-                    ? "border-amber-500 bg-amber-500/10 text-amber-400"
-                    : "border-[var(--app-border)] text-[var(--app-muted)] hover:bg-[var(--app-card-hover)]"
-                }`}
-              >
-                {showExited ? "Showing Exited" : "Show Exited"}
-              </button>
-
-              {/* Sort Dropdown */}
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-                className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none focus:border-[#387ED1] cursor-pointer"
-              >
-                <option value="value_desc">Highest Value</option>
-                <option value="pnl_desc">Highest Gain (₹)</option>
-                <option value="returns_desc">Highest Return (%)</option>
-                <option value="pnl_asc">Lowest Gain (₹)</option>
-                <option value="name_asc">Scheme Name (A-Z)</option>
-              </select>
-            </div>
-          </div>
-
           {/* Holdings List: Loading / Empty / Data */}
           {loading ? (
             <div className="space-y-3">
@@ -1185,48 +1001,25 @@ export default function MutualFundsSection() {
               icon={<Coins size={28} className="text-[#387ED1]" />}
               title="No Mutual Fund Holdings Found"
               description={
-                searchQuery || filterType !== "all"
-                  ? "Try clearing filters to view your investments."
-                  : !showExited && holdings.some((h) => Number(h.units) <= 0)
+                !showExited && holdings.some((h) => Number(h.units) <= 0)
                   ? "All recorded mutual fund folios have 0 active units (exited)."
                   : "Your mutual fund holdings from Zerodha Coin will automatically synchronize and appear here."
               }
               action={
-                searchQuery || filterType !== "all" ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setFilterType("all");
-                    }}
-                  >
-                    Clear Filters
-                  </Button>
-                ) : !showExited && holdings.some((h) => Number(h.units) <= 0) ? (
+                !showExited && holdings.some((h) => Number(h.units) <= 0) ? (
                   <Button variant="outline" size="sm" onClick={() => setShowExited(true)}>
                     Show Exited Holdings
                   </Button>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      icon={<Plus size={14} />}
-                      onClick={openAddMfModal}
-                    >
-                      Add Fund Manually
-                    </Button>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                      disabled={syncingZerodha}
-                      onClick={handleSyncZerodha}
-                    >
-                      {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin Now"}
-                    </Button>
-                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                    disabled={syncingZerodha}
+                    onClick={handleSyncZerodha}
+                  >
+                    {syncingZerodha ? "Syncing Coin..." : "Sync Zerodha Coin Now"}
+                  </Button>
                 )
               }
             />
@@ -2049,13 +1842,6 @@ export default function MutualFundsSection() {
           </div>
         </div>
       </Modal>
-
-      <InvestmentStatementUploadModal
-        isOpen={uploadModalOpen}
-        onClose={() => setUploadModalOpen(false)}
-        onImported={fetchData}
-        contextLabel="Mutual Funds (CAMS / KFintech / Demat CAS)"
-      />
 
     </div>
   );

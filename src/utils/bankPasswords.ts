@@ -256,6 +256,15 @@ export function generateBankPasswordPermutations(identity: BankingIdentityDetail
 export function getBankPasswordFormatDescription(bankName: string): string {
   const norm = (bankName || "").trim().toUpperCase();
 
+  if (norm.includes("NSDL")) {
+    return "NSDL e-CAS typically uses your 10-character PAN in UPPERCASE (or Client ID + DOB).";
+  }
+  if (norm.includes("CDSL")) {
+    return "CDSL e-CAS typically uses your 10-character PAN in UPPERCASE.";
+  }
+  if (norm.includes("CAMS") || norm.includes("KFIN") || norm.includes("MFCENTRAL") || norm.includes("MUTUAL_FUND_CAS") || norm.includes("CAS")) {
+    return "CAMS/KFintech CAS uses the password set when requesting the statement (often your 10-character PAN in UPPERCASE or lowercase).";
+  }
   if (norm.includes("SBI") || norm.includes("STATE BANK")) {
     return "SBI YONO format is 4 digits of DOB (DDMM) + '@' + last 4 digits of mobile (e.g., 0101@9876). SBI NetBanking format is DDMM + last 5 digits of mobile, or PAN.";
   }

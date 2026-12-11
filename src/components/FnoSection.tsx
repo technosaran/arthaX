@@ -9,12 +9,10 @@ import {
   TrendingUp,
   TrendingDown,
   RefreshCw,
-  Search,
   ExternalLink,
   Layers,
   History,
   Gauge,
-  Plus,
   Pencil,
   Trash2,
   CheckCircle2,
@@ -125,10 +123,8 @@ export default function FnoSection() {
     }
   }, [user]);
 
-  // Filter & Search
+  // Filter
   const [positionFilter, setPositionFilter] = useState<"all" | "open" | "closed">("open");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [instrumentFilter, setInstrumentFilter] = useState<string>("all");
 
   // Add / Edit F&O Position & Square Off Modals
   const [isPosModalOpen, setIsPosModalOpen] = useState(false);
@@ -254,24 +250,6 @@ export default function FnoSection() {
     } finally {
       setSyncingZerodha(false);
     }
-  };
-
-  const openAddPosModal = () => {
-    setEditingPos(null);
-    setFnoSymbol("NIFTY");
-    setFnoInstrumentType("CE");
-    setFnoStrikePrice("24000");
-    setFnoExpiryDate(new Date(Date.now() + 7 * 86_400_000).toISOString().split("T")[0]);
-    setFnoSide("BUY");
-    setFnoProduct("NRML");
-    setFnoLotSize("25");
-    setFnoLots("1");
-    setFnoAvgPrice("");
-    setFnoTargetPrice("");
-    setFnoStopLoss("");
-    setFnoStrategyName("Naked Position");
-    setFnoNotes("");
-    setIsPosModalOpen(true);
   };
 
   const openEditPosModal = (p: FnoPosition) => {
@@ -562,33 +540,14 @@ export default function FnoSection() {
 
   // Filtered Positions
   const displayedPositions = useMemo(() => {
-    let list = [...positions];
-
-    // Status filter
     if (positionFilter === "open") {
-      list = list.filter((p) => p.status === "OPEN");
-    } else if (positionFilter === "closed") {
-      list = list.filter((p) => p.status === "CLOSED");
+      return positions.filter((p) => p.status === "OPEN");
     }
-
-    // Instrument filter
-    if (instrumentFilter !== "all") {
-      list = list.filter((p) => p.instrument_type === instrumentFilter);
+    if (positionFilter === "closed") {
+      return positions.filter((p) => p.status === "CLOSED");
     }
-
-    // Search query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      list = list.filter(
-        (p) =>
-          p.symbol.toLowerCase().includes(q) ||
-          p.strategy_name?.toLowerCase().includes(q) ||
-          (p.strike_price && p.strike_price.toString().includes(q))
-      );
-    }
-
-    return list;
-  }, [positions, positionFilter, instrumentFilter, searchQuery]);
+    return positions;
+  }, [positions, positionFilter]);
 
   // Zerodha Kite Deep Links
   const getKiteChartUrl = (sym: string) =>
@@ -601,36 +560,20 @@ export default function FnoSection() {
     >
       {/* 1. TOP HEADER WITH ZERODHA KITE BRANDING & MARKET STATUS */}
       <PageHeader
-        title={
-          <span className="flex items-center gap-2.5">
-            <span className="p-1.5 rounded-xl bg-orange-500/10 border border-orange-500/30 text-orange-400">
-              <Zap size={22} className="fill-orange-400/20" />
-            </span>
-            <span>Futures & Options (F&O) Derivatives</span>
-          </span>
-        }
+        title="Futures & Options (F&O)"
+        icon={<Zap size={24} className="text-orange-400" />}
+        description="Monitor F&O positions, margin usage, and realized derivative P&L."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Plus size={13} />}
-              onClick={openAddPosModal}
-              title="Log F&O contract manually"
-            >
-              Add Position
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
-              disabled={syncingZerodha}
-              onClick={handleSyncZerodha}
-              title="Sync Zerodha F&O positions"
-            >
-              {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O"}
-            </Button>
-          </div>
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
+            disabled={syncingZerodha}
+            onClick={handleSyncZerodha}
+            title="Sync Zerodha F&O positions"
+          >
+            {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O"}
+          </Button>
         }
       />
 
@@ -747,49 +690,18 @@ export default function FnoSection() {
 
       {/* POSITIONS & TRADES */}
       <div className="space-y-5">
-          {/* Controls Bar: Filter by Status, Instrument, Search */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)]">
-            <div className="flex flex-wrap items-center gap-2">
-              <SegmentedControl
-                size="sm"
-                value={positionFilter}
-                onChange={(v) => setPositionFilter(v as typeof positionFilter)}
-                options={[
-                  { value: "open", label: `Open (${portfolioMetrics.openCount})` },
-                  { value: "closed", label: `Closed (${portfolioMetrics.closedCount})` },
-                  { value: "all", label: `All (${positions.length})` },
-                ]}
-              />
-
-              {/* Instrument Type Pills */}
-              <div className="flex flex-wrap items-center gap-1 pl-2 border-l border-[var(--app-border)]">
-                {["all", "CE", "PE", "FUT"].map((type) => (
-                  <button
-                    key={type}
-                    type="button"
-                    onClick={() => setInstrumentFilter(type)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                      instrumentFilter === type
-                        ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border border-[var(--app-border)]"
-                        : "text-[var(--app-muted)] hover:text-[var(--app-fg)] border border-transparent"
-                    }`}
-                  >
-                    {type === "all" ? "All Types" : type}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Search Input */}
-            <div className="w-full sm:w-64">
-              <Input
-                placeholder="Search symbol, strike, strategy..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                leftIcon={<Search size={14} />}
-                className="h-8 text-xs"
-              />
-            </div>
+          {/* Status Filter */}
+          <div className="flex items-center">
+            <SegmentedControl
+              size="sm"
+              value={positionFilter}
+              onChange={(v) => setPositionFilter(v as typeof positionFilter)}
+              options={[
+                { value: "open", label: `Open (${portfolioMetrics.openCount})` },
+                { value: "closed", label: `Closed (${portfolioMetrics.closedCount})` },
+                { value: "all", label: `All (${positions.length})` },
+              ]}
+            />
           </div>
 
           {/* Positions Table (Zerodha Kite Style) */}
@@ -807,29 +719,19 @@ export default function FnoSection() {
                 description={
                   positions.length === 0
                     ? "Your open positions and trades from Zerodha Kite will automatically synchronize and appear here."
-                    : "No positions match your search and filter criteria."
+                    : "No positions match the selected filter."
                 }
                 action={
                   positions.length === 0 ? (
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        icon={<Plus size={14} />}
-                        onClick={openAddPosModal}
-                      >
-                        Add F&O Position
-                      </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
-                        disabled={syncingZerodha}
-                        onClick={handleSyncZerodha}
-                      >
-                        {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O Now"}
-                      </Button>
-                    </div>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<RefreshCw size={14} className={syncingZerodha ? "animate-spin" : ""} />}
+                      disabled={syncingZerodha}
+                      onClick={handleSyncZerodha}
+                    >
+                      {syncingZerodha ? "Syncing..." : "Sync Zerodha F&O Now"}
+                    </Button>
                   ) : undefined
                 }
               />

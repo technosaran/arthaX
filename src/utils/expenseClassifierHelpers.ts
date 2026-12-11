@@ -29,6 +29,7 @@ export interface RecurringReviewCandidate {
 const NEEDS_REVIEW_CATEGORIES = new Set([
   "",
   "other expense",
+  "other inflow",
   "person-to-person",
   "other & contingency",
   "payment gateway",
@@ -66,6 +67,8 @@ export function isNeedsReviewExpense(expense: { category?: string | null }): boo
   return NEEDS_REVIEW_CATEGORIES.has(cat);
 }
 
+export const isNeedsReviewTransaction = isNeedsReviewExpense;
+
 export function extractUpiVpaFromText(text: string | null | undefined): string | null {
   if (!text) return null;
   const matches = text.match(/[a-zA-Z0-9._+-]{2,64}@[a-zA-Z0-9.-]{2,32}/g);
@@ -84,16 +87,49 @@ export function extractUpiVpaFromText(text: string | null | undefined): string |
 function cleanPayeeLabel(rawTitle: string): string {
   return rawTitle
     .replace(/^money sent to\s+/i, "")
+    .replace(/^via\s+/i, "")
+    .replace(/[\s,]+(?:cr|dr)\.?$/i, "")
     .replace(/\b\d{6,}\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const RAW_NARRATION_BOILERPLATE = new Set([
+  "WDL", "TFR", "DEP", "UPI", "DR", "CR", "NEFT", "IMPS", "RTGS", "ACH", "NACH",
+  "ECS", "POS", "ATM", "CHQ", "CLG", "INT", "BY", "TO", "FROM", "TRANSFER",
+  "SELF", "PAYMENT", "BANK", "STATEMENT", "IMPORT", "VIA", "INB", "P2P", "P2M",
+  "P2A", "CASH", "CSH", "CDM",
+]);
+
+function extractNarrationSegmentFallback(notes: string): string | null {
+  const strippedPrefix = notes.replace(/^(?:bank\s+)?statement\s+import:\s*/i, "").trim();
+  if (!strippedPrefix) return null;
+  const parts = strippedPrefix
+    .split(/[\/|]+/)
+    .map((p) => p.replace(/[\s,]+(?:cr|dr)\.?$/i, "").trim())
+    .filter(Boolean);
+
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i];
+    if (/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(seg)) continue; // IFSC
+    if (/^\d+$/.test(seg)) continue; // pure RRN/numeric ref
+    if (seg.includes("@")) continue;
+    const cleaned = seg.replace(/\s+/g, " ").trim();
+    const upperTokens = cleaned.toUpperCase().split(/\s+/).filter(Boolean);
+    const nonBoilerplate = upperTokens.filter((t) => !RAW_NARRATION_BOILERPLATE.has(t));
+    if (cleaned.length >= 3 && cleaned.length <= 60 && nonBoilerplate.length > 0) {
+      return cleaned;
+    }
+  }
+  return null;
 }
 
 export function extractRuleSuggestionFromExpense(expense: {
   title?: string | null;
   notes?: string | null;
 }): RuleSuggestion | null {
-  const combinedText = `${expense.notes || ""} ${expense.title || ""}`;
+  const rawNotes = String(expense.notes || "");
+  const combinedText = `${rawNotes} ${expense.title || ""}`;
   const vpa = extractUpiVpaFromText(combinedText);
   const cleanedTitle = cleanPayeeLabel(String(expense.title || ""));
 
@@ -109,11 +145,32 @@ export function extractRuleSuggestionFromExpense(expense: {
     };
   }
 
-  if (
+  const hasValidCleanedTitle =
     cleanedTitle.length >= 3 &&
     cleanedTitle.length <= 80 &&
-    !GENERIC_TITLES.has(cleanedTitle.toLowerCase())
-  ) {
+    !GENERIC_TITLES.has(cleanedTitle.toLowerCase());
+
+  if (hasValidCleanedTitle) {
+    const isStatementNotes = /^(?:bank\s+)?statement\s+import:/i.test(rawNotes.trim());
+    if (!isStatementNotes || rawNotes.toLowerCase().includes(cleanedTitle.toLowerCase())) {
+      return {
+        matchField: "NARATION_CONTAINS",
+        matchPattern: cleanedTitle,
+        displayLabel: cleanedTitle,
+      };
+    }
+  }
+
+  const narrationSegment = rawNotes ? extractNarrationSegmentFallback(rawNotes) : null;
+  if (narrationSegment) {
+    return {
+      matchField: "NARATION_CONTAINS",
+      matchPattern: narrationSegment,
+      displayLabel: hasValidCleanedTitle ? cleanedTitle : narrationSegment,
+    };
+  }
+
+  if (hasValidCleanedTitle) {
     return {
       matchField: "NARATION_CONTAINS",
       matchPattern: cleanedTitle,
@@ -123,6 +180,8 @@ export function extractRuleSuggestionFromExpense(expense: {
 
   return null;
 }
+
+export const extractRuleSuggestionFromTransaction = extractRuleSuggestionFromExpense;
 
 function inferRecurringCategory(
   items: ClassifiableExpenseLike[],

@@ -515,7 +515,7 @@ export const LoginScreen = () => {
         {/* Security Badge */}
         <View style={{ alignItems: 'center', marginTop: 24 }}>
           <Text style={{ fontSize: 11, color: colors.textMuted, textAlign: 'center' }}>
-            🔒 AES-256 Encrypted Vaults • Supabase Strict RLS
+            AES-256 Encrypted Vaults • Supabase Row-Level Security
           </Text>
         </View>
       </ScrollView>

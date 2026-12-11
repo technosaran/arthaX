@@ -6,6 +6,7 @@ health status, validation metrics dashboard, and audit history.
 
 from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, Header
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .auth import (
@@ -162,6 +163,8 @@ class GmailSyncRequest(CalculationBaseRequest):
     include_cas: bool = True
     cas_after_date: Optional[str] = None
     saved_pan: Optional[str] = None
+    skip_message_ids: Optional[List[str]] = Field(default_factory=list, max_length=500)
+    skip_attachment_keys: Optional[List[str]] = Field(default_factory=list, max_length=1000)
 
 
 class TransactionClassifyBatchRequest(CalculationBaseRequest):
@@ -679,12 +682,21 @@ def sync_gmail_statements(
             include_cas=payload.include_cas,
             cas_after_date=payload.cas_after_date,
             saved_pan=payload.saved_pan,
+            skip_message_ids=payload.skip_message_ids or None,
+            skip_attachment_keys=payload.skip_attachment_keys or None,
         )
         return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except RuntimeError as re_err:
         err_msg = str(re_err)
+        if getattr(re_err, "is_minute_quota", False) or "totalQueryCostPerMinutePerUser" in err_msg or "rateLimitExceeded" in err_msg or "quotaExceeded" in err_msg:
+            retry_after = int(getattr(re_err, "retry_after_seconds", 65) or 65)
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Gmail API quota temporarily exceeded. Please retry after a short cooldown.", "retry_after_seconds": retry_after},
+                headers={"Retry-After": str(retry_after)},
+            )
         if "Gmail API error 401" in err_msg:
             raise HTTPException(status_code=401, detail="Gmail authorization token expired or invalid.")
         if "Gmail API error 403" in err_msg:

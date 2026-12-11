@@ -31,6 +31,7 @@ import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import { formatINR, formatUSD as formatUsdShared } from "@/utils/money";
 import { getCurrentMonthYear, getMonthDateRange } from "@/utils/monthUtils";
 import { StatCard } from "@/components/ui/StatCard";
@@ -69,6 +70,8 @@ interface IncomeItem {
   category: string;
   account_id?: string | null;
   received_date: string;
+  notes?: string | null;
+  tags?: string[];
   created_at?: string;
 }
 
@@ -153,7 +156,6 @@ interface DashboardSectionProps {
 export default function DashboardSection({ onNavigate }: DashboardSectionProps = {}) {
   const { user, profile } = useAuth();
   const [greeting, setGreeting] = useState(() => getTimeGreeting().text);
-  const [greetingEmoji, setGreetingEmoji] = useState(() => getTimeGreeting().emoji);
 
   const redisPortfolioKey = getUserCacheKey(user?.id, CACHE_KEYS.PORTFOLIO);
 
@@ -331,7 +333,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .limit(500),
         supabase
           .from("income")
-          .select("id, title, amount, category, account_id, received_date, created_at, transaction_type, transfer_id")
+          .select("id, title, amount, category, account_id, received_date, notes, tags, created_at, transaction_type, transfer_id")
           .eq("user_id", user.id)
           .gte("received_date", monthStart)
           .lt("received_date", nextMonthStart)
@@ -660,7 +662,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     const updateTimeGreeting = () => {
       const info = getTimeGreeting();
       setGreeting(info.text);
-      setGreetingEmoji(info.emoji);
     };
 
     const greetingInterval = setInterval(updateTimeGreeting, 60000);
@@ -961,7 +962,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     const expList: ActivityItem[] = expenses.slice(0, 10).map((e) => ({
       id: e.id,
       type: "expense",
-      title: e.title,
+      title: formatTransactionDisplay({
+        title: e.title,
+        notes: e.notes,
+        category: e.category || "Expense",
+        tags: e.tags,
+        direction: "DEBIT",
+      }).displayTitle,
       amount: e.amount,
       category: e.category,
       date: e.expense_date,
@@ -971,7 +978,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     const incList: ActivityItem[] = incomes.slice(0, 10).map((i) => ({
       id: i.id,
       type: "income",
-      title: i.title,
+      title: formatTransactionDisplay({
+        title: i.title,
+        notes: i.notes,
+        category: i.category || "Income",
+        tags: i.tags,
+        direction: "CREDIT",
+      }).displayTitle,
       amount: i.amount,
       category: i.category,
       date: i.received_date,
@@ -1021,17 +1034,10 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   {formattedName.split(" ")[0]}
                 </span>
               )}
-              <span
-                className="text-2xl sm:text-3xl select-none inline-block transition-transform hover:scale-110"
-                role="img"
-                aria-label={greeting}
-              >
-                {greetingEmoji}
-              </span>
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-[var(--app-muted)] font-normal">
-            Sovereign ledger overview, net worth telemetry, and real-time cash flow.
+            Net worth, asset allocation, and monthly cash flow.
           </p>
         </div>
       </div>
@@ -1057,20 +1063,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
         {/* HERO CARD: Total Net Worth Card + Integrated Portfolio Asset Allocation */}
         <div
-          className="rounded-2xl sm:rounded-3xl p-6 sm:p-8 border relative overflow-hidden transition-all shadow-md group hover:border-[var(--app-border-hover)]"
+          className="rounded-2xl sm:rounded-3xl p-6 sm:p-8 border relative transition-all shadow-sm hover:border-[var(--app-border-hover)]"
           style={{
             backgroundColor: "var(--app-card)",
             borderColor: "var(--app-border)",
             color: "var(--app-fg)",
           }}
         >
-          {/* Luminous Accent Pill Indicator on Left Border */}
-          <span className="absolute left-0 top-7 bottom-7 w-1.5 bg-[var(--app-accent)] rounded-r-full shadow-[0_0_12px_var(--app-accent)]" />
-
-          {/* Ambient Glow Gradient */}
-          <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none -mr-20 -mt-20" />
-
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 xl:gap-12 items-center relative z-10">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-8 xl:gap-12 items-center relative">
             {/* Left Column: Total Net Worth Summary */}
             <div className="xl:col-span-6 space-y-5 min-w-0">
               {/* Top Label & Segmented Currency View Toggle */}
@@ -1082,13 +1082,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   {currencyView === "INR" ? (
                     totalLiabilities > 0 && (
                       <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_#10b981]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                         <span className="text-[var(--app-muted)]">Assets − Liabilities</span>
                       </>
                     )
                   ) : (
                     <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_#f59e0b]" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                       <span className="text-[var(--app-muted)]">Crypto (Binance)</span>
                     </>
                   )}

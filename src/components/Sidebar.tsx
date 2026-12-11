@@ -126,7 +126,7 @@ export default function Sidebar({
         >
           {/* Active Accent Bar on Left */}
           {isSelected && !collapsed && (
-            <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-[var(--app-accent)] shadow-[0_0_8px_var(--app-accent)]" />
+            <span className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r-full bg-[var(--app-accent)]" />
           )}
 
           <Icon
@@ -144,7 +144,7 @@ export default function Sidebar({
                 {item.label}
               </span>
               {isSelected && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] flex-shrink-0 shadow-[0_0_6px_var(--app-accent)]" />
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] flex-shrink-0" />
               )}
             </>
           )}

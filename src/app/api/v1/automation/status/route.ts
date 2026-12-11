@@ -3,6 +3,7 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
 
 const SUPPORTED_STATEMENT_BANKS = [
   "State Bank of India (SBI)",
@@ -39,6 +40,8 @@ export const GET = createApiRoute({
         jobsRes,
         recurringRes,
         attachmentsRes,
+        investmentStatementsRes,
+        binanceRes,
       ] = await Promise.all([
         supabaseAdmin
           .from("bank_statements")
@@ -74,10 +77,21 @@ export const GET = createApiRoute({
           .limit(50),
         supabaseAdmin
           .from("statement_attachment_jobs")
-          .select("id, filename, bank_name, status, error_code, error_message, updated_at")
+          .select("id, filename, bank_name, status, error_code, error_message, metadata, updated_at")
           .eq("user_id", userId!)
           .order("updated_at", { ascending: false })
           .limit(25),
+        supabaseAdmin
+          .from("investment_statements")
+          .select("id, source_type, file_name, pan_masked, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, warnings, created_at")
+          .eq("user_id", userId!)
+          .order("created_at", { ascending: false })
+          .limit(20),
+        supabaseAdmin
+          .from("binance_integrations")
+          .select("is_active, last_synced_at, sync_error")
+          .eq("user_id", userId!)
+          .maybeSingle(),
       ]);
 
       const queryFailures = [
@@ -88,6 +102,8 @@ export const GET = createApiRoute({
         ["automation_jobs", jobsRes.error],
         ["recurring_rules", recurringRes.error],
         ["statement_attachment_jobs", attachmentsRes.error],
+        ["investment_statements", investmentStatementsRes?.error],
+        ["binance_integrations", binanceRes?.error],
       ].filter(([, err]) => Boolean(err));
 
       for (const [table, err] of queryFailures) {
@@ -124,7 +140,35 @@ export const GET = createApiRoute({
       const dueRecurring = activeRecurring.filter((r) => r.next_run_date && r.next_run_date <= todayIst);
       const nextScheduledRunDate = activeRecurring.find((r) => Boolean(r.next_run_date))?.next_run_date || null;
 
-      const attachmentList = attachmentsRes.data || [];
+      const isCasAttachmentJob = (a: Record<string, unknown>): boolean => {
+        const meta = (a.metadata && typeof a.metadata === "object" ? a.metadata : {}) as Record<string, unknown>;
+        if (meta.is_cas === true) return true;
+        const bank = String(a.bank_name || "").toUpperCase();
+        const fn = String(a.filename || "").toUpperCase();
+        return (
+          bank.includes("CAS") ||
+          bank.includes("NSDL") ||
+          bank.includes("CDSL") ||
+          bank.includes("CAMS") ||
+          bank.includes("KFIN") ||
+          bank.includes("BROKER") ||
+          fn.includes("ECAS") ||
+          fn.includes("E-CAS") ||
+          fn.includes("_CAS")
+        );
+      };
+
+      const resolveSourceLabel = (j: Record<string, unknown>): string => {
+        const raw = String(j.bank_name || j.detected_bank || "BANK").trim();
+        if (!raw) return "BANK";
+        const u = raw.toUpperCase();
+        if (u.includes("NSDL") || u.includes("CDSL") || u.includes("CAMS") || u.includes("KFIN") || u.includes("CAS")) {
+          return raw;
+        }
+        return u;
+      };
+
+      const attachmentList = (attachmentsRes.data || []) as Array<Record<string, unknown>>;
       const pendingAttachments = attachmentList.filter(
         (a) => a.status !== "RECONCILED" && a.status !== "COMPLETED"
       );
@@ -134,15 +178,38 @@ export const GET = createApiRoute({
           a.error_code === "PASSWORD_INCORRECT" ||
           a.status === "PASSWORD_REQUIRED"
       );
+      const casPasswordJobs = passwordRequiredJobs.filter(isCasAttachmentJob);
+      const bankPasswordJobs = passwordRequiredJobs.filter((j) => !isCasAttachmentJob(j));
+
       const banksRequiringPassword = Array.from(
-        new Set(
-          passwordRequiredJobs
-            .map((j: Record<string, unknown>) =>
-              String(j.bank_name || j.detected_bank || "BANK").trim().toUpperCase()
-            )
-            .filter(Boolean)
-        )
+        new Set(passwordRequiredJobs.map(resolveSourceLabel).filter(Boolean))
       );
+      const casSourcesRequiringPassword = Array.from(
+        new Set(casPasswordJobs.map(resolveSourceLabel).filter(Boolean))
+      );
+      const bankSourcesRequiringPassword = Array.from(
+        new Set(bankPasswordJobs.map(resolveSourceLabel).filter(Boolean))
+      );
+
+      const passwordHints: Record<string, string> = {};
+      for (const source of banksRequiringPassword) {
+        passwordHints[source] = getBankPasswordFormatDescription(source);
+      }
+
+      const quarantinedInvestments = ((investmentStatementsRes?.data || []) as Array<Record<string, unknown>>).filter(
+        (s) => String(s.import_status || "").toUpperCase() === "QUARANTINED"
+      );
+
+      const formattedPendingItems = pendingAttachments.slice(0, 10).map((item) => ({
+        id: item.id,
+        filename: item.filename,
+        bank_name: item.bank_name,
+        status: item.status,
+        error_code: item.error_code,
+        error_message: item.error_message,
+        is_cas: isCasAttachmentJob(item),
+        updated_at: item.updated_at,
+      }));
 
       return apiSuccess(
         {
@@ -177,6 +244,11 @@ export const GET = createApiRoute({
               lastSyncAt: zerodhaRes.data?.last_sync_at || null,
               lastSyncStatus: zerodhaRes.data?.last_sync_status || null,
             },
+            binance: {
+              connected: Boolean(binanceRes?.data?.is_active),
+              lastSyncAt: binanceRes?.data?.last_synced_at || null,
+              syncError: binanceRes?.data?.sync_error || null,
+            },
             recurring: {
               activeCount: activeRecurring.length,
               dueCount: dueRecurring.length,
@@ -187,7 +259,13 @@ export const GET = createApiRoute({
               totalPending: pendingAttachments.length,
               passwordRequiredCount: passwordRequiredJobs.length,
               banksRequiringPassword,
-              items: pendingAttachments.slice(0, 5),
+              casPasswordRequiredCount: casPasswordJobs.length,
+              casSourcesRequiringPassword,
+              bankPasswordRequiredCount: bankPasswordJobs.length,
+              bankSourcesRequiringPassword,
+              passwordHints,
+              items: formattedPendingItems,
+              quarantinedInvestments,
             },
             recentJobs: jobsRes.data || [],
           },

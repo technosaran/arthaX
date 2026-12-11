@@ -12,7 +12,9 @@ import {
   Landmark,
   RefreshCw,
   Trash2,
+  Mail,
 } from "lucide-react";
+import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
@@ -731,6 +733,11 @@ export default function AccountsSection() {
     handleOpenAdjust(cashAcc, "adjust");
   };
 
+  const emailSync = useEmailStatementSync({
+    scope: "accounts",
+    onSynced: () => fetchAccounts(true),
+  });
+
   const handleSyncZerodha = async () => {
     setSyncingZerodha(true);
     try {
@@ -831,6 +838,18 @@ export default function AccountsSection() {
             <Button
               variant="outline"
               size="sm"
+              icon={<Mail size={13} />}
+              loading={emailSync.syncing}
+              disabled={emailSync.syncing}
+              onClick={() => void emailSync.syncEmail()}
+              title="Auto-discover & parse bank e-statements from Gmail"
+            >
+              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
               icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
               disabled={syncingZerodha}
               onClick={handleSyncZerodha}
@@ -867,6 +886,10 @@ export default function AccountsSection() {
           </>
         }
       />
+
+      <div className="mb-6">
+        <EmailStatementStatusBanner automation={emailSync} scope="accounts" />
+      </div>
 
       {errorMsg && (
         <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">

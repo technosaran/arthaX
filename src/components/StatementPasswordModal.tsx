@@ -10,6 +10,7 @@ import {
   KeyRound,
   CheckCircle2,
   HelpCircle,
+  FileText,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
@@ -22,13 +23,31 @@ export interface StatementPasswordModalProps {
   onClose: () => void;
   banks: string[];
   hints?: Record<string, string>;
+  detectedFiles?: Record<string, string[]>;
   noticeMessage?: string;
   onDecrypt: (passwords: Record<string, string>, storeForFuture: boolean) => Promise<boolean | void>;
   isSubmitting?: boolean;
 }
 
+function isCasSource(bank: string): boolean {
+  const norm = (bank || "").trim().toUpperCase();
+  return (
+    norm.includes("CAS") ||
+    norm.includes("NSDL") ||
+    norm.includes("CDSL") ||
+    norm.includes("CAMS") ||
+    norm.includes("KFIN") ||
+    norm.includes("MFCENTRAL")
+  );
+}
+
 function getBankDisplayName(bank: string): string {
   const norm = (bank || "").trim().toUpperCase();
+  if (norm.includes("NSDL")) return "NSDL e-CAS Statement";
+  if (norm.includes("CDSL")) return "CDSL e-CAS Statement";
+  if (norm.includes("KFIN")) return "KFintech CAS Statement";
+  if (norm.includes("CAMS") || norm.includes("MFCENTRAL")) return "CAMS / MFCentral CAS";
+  if (norm.includes("CAS")) return "Consolidated Account Statement (CAS)";
   if (norm === "SBI" || norm.includes("STATE BANK")) return "State Bank of India (SBI)";
   if (norm === "INDIAN_BANK" || norm.includes("INDIAN BANK") || norm === "INDBANK") return "Indian Bank";
   if (norm === "HDFC") return "HDFC Bank";
@@ -49,6 +68,7 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
   onClose,
   banks,
   hints = {},
+  detectedFiles = {},
   noticeMessage,
   onDecrypt,
   isSubmitting = false,
@@ -122,7 +142,7 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
               Statement Password Required
             </h3>
             <p className="text-[11px] opacity-60 font-normal">
-              Enter password to decrypt and import statement transactions
+              Enter password to decrypt and auto-parse detected email statement(s)
             </p>
           </div>
         </div>
@@ -134,13 +154,13 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
           <AlertTriangle size={15} className="text-amber-400 flex-shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-semibold text-[11px] text-amber-200">
-              New statement(s) found requiring decryption password
+              Statement(s) detected in email requiring decryption password
             </p>
             <p className="text-[11px] opacity-90 leading-relaxed">
               {noticeMessage || (
                 <>
-                  ArthaX discovered monthly statement(s) from{" "}
-                  <strong>{banks.map(getBankDisplayName).join(", ")}</strong>. Because these PDFs are encrypted by the bank, please enter your password below to unlock and extract your transactions.
+                  ArthaX detected statement(s) in your email from{" "}
+                  <strong>{banks.map(getBankDisplayName).join(", ")}</strong>. Because these PDFs are password-protected, enter your password below to unlock and parse them automatically.
                 </>
               )}
             </p>
@@ -167,16 +187,25 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
                 key={bank}
                 className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 space-y-2.5 transition-colors focus-within:border-emerald-500/50"
               >
-                {/* Bank Header */}
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card)] flex items-center justify-center p-1">
-                      <BankLogo name={bank} size={18} />
+                {/* Bank / CAS Source Header */}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card)] flex items-center justify-center p-1 flex-shrink-0">
+                      {isCasSource(bank) ? (
+                        <FileText size={15} className="text-amber-400" />
+                      ) : (
+                        <BankLogo name={bank} size={18} />
+                      )}
                     </div>
-                    <div>
-                      <span className="text-xs font-semibold text-[var(--app-fg)]">
+                    <div className="min-w-0">
+                      <span className="text-xs font-semibold text-[var(--app-fg)] block truncate">
                         {getBankDisplayName(bank)}
                       </span>
+                      {detectedFiles[bank] && detectedFiles[bank].length > 0 && (
+                        <span className="text-[10px] font-mono text-[var(--app-muted)] block truncate">
+                          {detectedFiles[bank].join(", ")}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <Badge variant="amber" size="xs">
@@ -233,7 +262,7 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
                 Store securely for future statements
               </label>
               <p className="text-[11px] opacity-60 leading-tight mt-0.5">
-                Zero-knowledge encrypted with AES-256-GCM. Future monthly statements from these banks will automatically decrypt in the background without prompting you.
+                Encrypted with AES-256-GCM. Future statements from these sources will automatically decrypt in the background without prompting you.
               </p>
             </div>
           </div>

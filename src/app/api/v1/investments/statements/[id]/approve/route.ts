@@ -83,6 +83,32 @@ export const POST = createApiRoute<z.infer<typeof approveBodySchema>, { id: stri
         );
       }
 
+      // Mark any pending Gmail attachment job linked to this investment statement as reconciled
+      try {
+        const stmtTable = supabaseAdmin.from("investment_statements");
+        const jobsTable = supabaseAdmin.from("statement_attachment_jobs");
+        if (stmtTable && typeof stmtTable.select === "function" && jobsTable && typeof jobsTable.update === "function") {
+          const { data: stmtRow } = await stmtTable
+            .select("file_hash")
+            .eq("id", statementId)
+            .eq("user_id", userId!)
+            .maybeSingle();
+          if (stmtRow?.file_hash) {
+            await jobsTable
+              .update({
+                status: "RECONCILED",
+                error_code: null,
+                error_message: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("user_id", userId!)
+              .eq("file_hash", stmtRow.file_hash);
+          }
+        }
+      } catch {
+        // Non-blocking attachment job status sync
+      }
+
       if (
         Number(out.holdings_added || 0) > 0 ||
         Number(out.holdings_updated || 0) > 0 ||

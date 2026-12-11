@@ -1,8 +1,12 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
+import { useToast } from "@/context/ToastContext";
+import { createClient } from "@/utils/supabase/client";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
+import { runSilentBackgroundAutoSync } from "@/utils/autoSyncClient";
 import Logo from "@/components/Logo";
 import PublicLandingView from "@/components/PublicLandingView";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
@@ -44,7 +48,7 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
   },
   fno: {
     title: "F&O Derivatives",
-    description: "Review futures and options positions, margin telemetry, and realized derivative P&L.",
+    description: "Review futures and options positions, margin usage, and realized derivative P&L.",
   },
   crypto: {
     title: "Crypto Portfolio",
@@ -201,10 +205,12 @@ function normalizeTab(raw: string | null): string {
 
 export default function HomeClient() {
   const { user, loading } = useAuth();
+  const { showToast } = useToast();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
   const [activeTab, setActiveTab] = useState("dashboard");
   const [collapsed, setCollapsed] = useState(false);
+  const lastVisibilityCheckRef = useRef<number>(0);
 
   // Lazy-mount and keep visited tabs alive for 0ms instant switching without re-renders
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
@@ -299,6 +305,70 @@ export default function HomeClient() {
       window.removeEventListener("resize", handleResize);
     };
   }, []);
+
+  // Silent background auto-sync on app open and tab return (cooldown-guarded, zero extra clicks)
+  useEffect(() => {
+    if (!user?.id || typeof document === "undefined") return;
+    let cancelled = false;
+
+    const triggerAutoSync = async (forceCheck: boolean) => {
+      const now = Date.now();
+      if (!forceCheck && now - lastVisibilityCheckRef.current < 2 * 60 * 1000) {
+        return;
+      }
+      lastVisibilityCheckRef.current = now;
+
+      try {
+        const supabase = createClient();
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (cancelled) return;
+
+        const outcome = await runSilentBackgroundAutoSync({
+          userId: user.id,
+          accessToken: session?.access_token,
+        });
+        if (cancelled) return;
+
+        if (outcome.anyDataChanged || outcome.passwordRequiredDetected) {
+          if (outcome.anyDataChanged) {
+            await invalidateAllFinancialCache(user.id);
+          }
+          window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
+        }
+
+        if (outcome.gmailTransactionsImported > 0 || outcome.casStatementsCount > 0) {
+          showToast(
+            "Email Auto-Synced",
+            `Parsed ${outcome.gmailStatementsCount + outcome.casStatementsCount} statement(s) and imported ${outcome.gmailTransactionsImported} transaction(s) in the background.`,
+            "success"
+          );
+        } else if (outcome.passwordRequiredDetected) {
+          showToast(
+            "Email Statement Detected",
+            "A password-protected statement was detected in Gmail. Open Accounts or Investments to unlock and parse it.",
+            "warning"
+          );
+        }
+      } catch {
+        // Non-blocking background auto-sync
+      }
+    };
+
+    void triggerAutoSync(true);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void triggerAutoSync(false);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [user?.id, showToast]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;

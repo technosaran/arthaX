@@ -225,7 +225,7 @@ export default function TopNav({
           {/* Profile Dropdown Popover */}
           {isProfileOpen && (
             <div
-              className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-2xl z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3.5 backdrop-blur-2xl"
+              className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border p-4 shadow-lg z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3.5"
               style={{
                 backgroundColor: "var(--app-card-elevated)",
                 borderColor: "var(--app-border)",

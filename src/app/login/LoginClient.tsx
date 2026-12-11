@@ -368,7 +368,7 @@ export default function LoginClient() {
                 Intelligent Personal Finance & Wealth Management
               </h1>
               <p className="text-sm opacity-70 leading-relaxed font-normal">
-                Manage accounts, track liquidity, automate bookkeeping, and monitor cashflow with complete sovereign privacy.
+                Manage accounts, track liquidity, automate bookkeeping, and monitor cashflow with complete privacy.
               </p>
             </div>
 
@@ -379,7 +379,7 @@ export default function LoginClient() {
                   <ShieldCheck size={18} />
                 </div>
                 <div>
-                  <h2 className="text-xs font-bold">100% Private & Protected</h2>
+                  <h2 className="text-xs font-bold">Private &amp; Protected</h2>
                   <p className="text-[11px] opacity-70 leading-relaxed mt-0.5">
                     Your financial data is strictly yours. Every account, transaction, and budget is encrypted and protected by Row-Level Security.
                   </p>
@@ -391,9 +391,9 @@ export default function LoginClient() {
                   <Zap size={18} />
                 </div>
                 <div>
-                  <h2 className="text-xs font-bold">Fast & Responsive</h2>
+                  <h2 className="text-xs font-bold">Fast &amp; Responsive</h2>
                   <p className="text-[11px] opacity-70 leading-relaxed mt-0.5">
-                    Sub-millisecond local cache transitions with instant updates synchronized seamlessly across all devices.
+                    Fast local cache with live updates synchronized across your devices.
                   </p>
                 </div>
               </Card>

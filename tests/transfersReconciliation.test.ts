@@ -534,5 +534,129 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
     );
     expect(ev3.isMatch).toBe(false);
     expect(ev3.confidence).toBe(0);
+
+    // 4. Cross-bank IFSC + account owner VPA/name across SBI <-> Indian Bank -> match
+    const accMap = new Map([
+      ["acc-sbi", { name: "SBI Savings Account", last_four: "3722" }],
+      ["acc-ib", { name: "Indian Bank Account", last_four: "4333" }],
+    ]);
+    const ev4 = evaluateTransferEvidence(
+      { account_id: "acc-ib", original_narration: "SBIN0014619/IAMSARAN.AI@OKAXIS" },
+      { account_id: "acc-sbi", original_narration: "DEP TFR UPI/CR/633980011223/Mr R Saran" },
+      accMap,
+      ["R Saran"]
+    );
+    expect(ev4.isMatch).toBe(true);
+    expect(ev4.confidence).toBeGreaterThanOrEqual(0.9);
+
+    // 5. Same bank IFSC from unrelated friend + landlord debit -> must NOT match
+    const ev5 = evaluateTransferEvidence(
+      { account_id: "acc-sbi", original_narration: "WDL TFR UPI/DR/634000482872/LANDLORD" },
+      { account_id: "acc-ib", original_narration: "SBIN0014619/ROHIT KUMAR" },
+      accMap,
+      ["R Saran"]
+    );
+    expect(ev5.isMatch).toBe(false);
+  });
+
+  it("runs TypeScript cross-bank IFSC/owner pass even when RPC succeeds with 0 matches", async () => {
+    const userId = "usr-reconcile-ifsc";
+    vi.mocked(supabaseAdmin.rpc).mockResolvedValueOnce(
+      postgrestMock({
+        success: true,
+        transfers_reconciled: 0,
+        expenses_cleaned: 0,
+        income_cleaned: 0,
+      })
+    );
+
+    const mockUpdate = vi.fn().mockReturnValue({
+      eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockResolvedValue({ error: null }),
+      }),
+    });
+    const mockUpsert = vi.fn().mockResolvedValue({ error: null });
+    const mockDelete = vi.fn().mockReturnValue({
+      eq: vi.fn().mockReturnValue({
+        eq: vi.fn().mockResolvedValue({ error: null }),
+      }),
+    });
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "user_settings") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: { name: "R Saran" }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "accounts") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({
+              data: [
+                { id: "acc-sbi", name: "SBI Savings Account", last_four: "3722" },
+                { id: "acc-ib", name: "Indian Bank Account", last_four: "4333" },
+              ],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "canonical_transactions") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              is: vi.fn().mockReturnValue({
+                gte: vi.fn().mockResolvedValue({
+                  data: [
+                    {
+                      id: "tx-ib-deb",
+                      account_id: "acc-ib",
+                      direction: "DEBIT",
+                      amount: 5000,
+                      transaction_date: "2026-12-05",
+                      original_narration: "SBIN0014619/IAMSARAN.AI@OKAXIS",
+                      normalized_narration: "SBIN0014619/IAMSARAN.AI@OKAXIS",
+                      is_transfer: false,
+                      transfer_counterpart_id: null,
+                    },
+                    {
+                      id: "tx-sbi-cred",
+                      account_id: "acc-sbi",
+                      direction: "CREDIT",
+                      amount: 5000,
+                      transaction_date: "2026-12-05",
+                      original_narration: "DEP TFR UPI/CR/633980011223/Mr R Saran",
+                      normalized_narration: "Mr R Saran",
+                      is_transfer: false,
+                      transfer_counterpart_id: null,
+                    },
+                  ],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+          update: mockUpdate,
+        };
+      }
+      if (table === "transfers") {
+        return { upsert: mockUpsert };
+      }
+      if (table === "expenses" || table === "income") {
+        return { delete: mockDelete };
+      }
+      return {};
+    });
+
+    const result = await reconcileInternalTransfers(userId, 60);
+    expect(result.success).toBe(true);
+    expect(result.transfersReconciled).toBe(1);
+    expect(result.expensesCleaned).toBe(1);
+    expect(result.incomeCleaned).toBe(1);
+    expect(mockUpsert).toHaveBeenCalledTimes(1);
   });
 });

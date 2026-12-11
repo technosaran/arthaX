@@ -150,7 +150,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 <div className="relative">
                   <Icon size={20} className={isGroupActive ? "text-[var(--app-accent)]" : ""} />
                   {isGroupActive && (
-                    <span className="absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full bg-[var(--app-accent)] shadow-[0_0_6px_var(--app-accent)]" />
+                    <span className="absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full bg-[var(--app-accent)]" />
                   )}
                 </div>
                 <span className="text-[10px] tracking-tight mt-1 truncate">{dest.label}</span>
@@ -165,7 +165,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Sovereign Financial Suite"
+          aria-label="All Modules"
           className="fixed inset-0 z-50 md:hidden flex flex-col justify-end animate-in fade-in duration-200"
         >
           {/* Backdrop */}
@@ -190,7 +190,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
             {/* Header */}
             <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border-subtle)] mb-4">
               <div>
-                <h3 className="text-base font-bold tracking-tight">Sovereign Financial Suite</h3>
+                <h3 className="text-base font-bold tracking-tight">All Modules</h3>
                 <p className="text-xs opacity-60 font-mono">Select a module to view</p>
               </div>
               <button

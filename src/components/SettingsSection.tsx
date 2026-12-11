@@ -383,6 +383,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const [savingIdentity, setSavingIdentity] = useState(false);
   const [lastSyncResult, setLastSyncResult] = useState<{
     statementsCount: number;
+    casStatementsCount?: number;
+    investmentTransactionsImported?: number;
     messagesScanned?: number;
     skippedNonFinancial?: number;
     transactionsExtracted: number;
@@ -401,11 +403,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     isOpen: boolean;
     banks: string[];
     hints: Record<string, string>;
+    detectedFiles?: Record<string, string[]>;
     noticeMessage?: string;
   }>({
     isOpen: false,
     banks: [],
     hints: {},
+    detectedFiles: {},
   });
   const [decryptingModal, setDecryptingModal] = useState(false);
 
@@ -1062,7 +1066,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }
 
       showToast(
-        "Auto-Login Successful! ⚡",
+        "Auto-Login Successful",
         "Kite Connect session renewed and portfolio synced automatically.",
         "success"
       );
@@ -1294,13 +1298,29 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           json.passwordHints ||
           {};
 
+        const reqStmts: Array<{ fileName?: string; bankName?: string }> =
+          json.data?.passwordRequiredStatements ||
+          json.error?.details?.passwordRequiredStatements ||
+          json.passwordRequiredStatements ||
+          [];
+        const detectedFilesMap: Record<string, string[]> = {};
+        for (const rs of reqStmts) {
+          const k = rs.bankName || "Statement";
+          if (!detectedFilesMap[k]) detectedFilesMap[k] = [];
+          if (rs.fileName && !detectedFilesMap[k].includes(rs.fileName)) {
+            detectedFilesMap[k].push(rs.fileName);
+          }
+        }
+
         // Open Statement Password Decryption Modal
         setPasswordModalState({
           isOpen: true,
           banks: detectedBanks,
           hints: hintsMap,
+          detectedFiles: detectedFilesMap,
           noticeMessage: rawErrMsg || undefined,
         });
+        await fetchAutomationStatus();
         return;
       }
 
@@ -1312,7 +1332,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
       const syncData = json.data || json;
       const statementsFound = syncData.statementsCount || 0;
-      const scannedCount = typeof syncData.messagesScanned === "number" ? syncData.messagesScanned : statementsFound;
+      const casFound = syncData.casStatementsCount || 0;
+      const invTxImported = syncData.investmentTransactionsImported || 0;
+      const totalStatementsFound = statementsFound + casFound;
+      const scannedCount = typeof syncData.messagesScanned === "number" ? syncData.messagesScanned : totalStatementsFound;
       const skippedNonFin = typeof syncData.skippedNonFinancial === "number" ? syncData.skippedNonFinancial : 0;
       const extractedCount =
         typeof syncData.transactionsExtracted === "number" && syncData.transactionsExtracted > 0
@@ -1328,6 +1351,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
       setLastSyncResult({
         statementsCount: statementsFound,
+        casStatementsCount: casFound,
+        investmentTransactionsImported: invTxImported,
         messagesScanned: scannedCount,
         skippedNonFinancial: skippedNonFin,
         transactionsExtracted: extractedCount,
@@ -1340,28 +1365,28 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         message: syncData.message,
       });
 
-      if (statementsFound === 0) {
+      if (totalStatementsFound === 0) {
         showToast(
           "No New Statements Found",
-          `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV bank statements.`,
+          `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV statements.`,
           "info"
         );
-      } else if (hasPartialFailures && importedCount === 0 && accountsCreatedList.length === 0) {
+      } else if (hasPartialFailures && importedCount === 0 && invTxImported === 0 && casFound === 0 && accountsCreatedList.length === 0) {
         showToast(
           "Statement Parsing Failed",
           syncError || `${failedCount} statement(s) could not be parsed; no new transactions or account cards were created.`,
           "error"
         );
-      } else if (extractedCount === 0 && importedCount === 0 && accountsCreatedList.length === 0) {
+      } else if (extractedCount === 0 && importedCount === 0 && casFound === 0 && accountsCreatedList.length === 0) {
         showToast(
           "No Transactions Extracted",
           skippedNonFin > 0
-            ? `Found ${statementsFound} PDF(s), skipped ${skippedNonFin} non-statement or image-only PDF(s). Try uploading directly in Accounts if scanned.`
-            : `Processed ${statementsFound} statement(s) but extracted 0 transactions.`,
+            ? `Found ${totalStatementsFound} PDF(s), skipped ${skippedNonFin} non-statement or image-only PDF(s).`
+            : `Processed ${totalStatementsFound} statement(s) but extracted 0 transactions.`,
           "info"
         );
       } else if (hasPartialFailures) {
-        let partialDetail = `Imported ${importedCount} transaction(s) from ${statementsFound - failedCount} statement(s).`;
+        let partialDetail = `Imported ${importedCount} bank tx(s) & ${casFound} CAS statement(s).`;
         if (accountsCreatedList.length > 0) {
           partialDetail += ` Auto-created: ${accountsCreatedList.join(", ")}.`;
         }
@@ -1369,14 +1394,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           partialDetail += ` Issue: ${syncError}`;
         }
         showToast("Statements Partially Synced", partialDetail, "warning");
-      } else if (importedCount === 0 && accountsCreatedList.length === 0 && duplicatesCount > 0) {
+      } else if (importedCount === 0 && casFound === 0 && accountsCreatedList.length === 0 && duplicatesCount > 0) {
         showToast(
           "Statements Already Up to Date",
           `Processed ${statementsFound} statement(s); all ${duplicatesCount} extracted transaction(s) were already imported.`,
           "info"
         );
       } else {
-        let successDetail = `Processed ${statementsFound} statement(s), imported ${importedCount} new transaction(s).`;
+        let successDetail = `Processed ${statementsFound} bank & ${casFound} CAS statement(s), imported ${importedCount + invTxImported} transaction(s).`;
         if (accountsCreatedList.length > 0) {
           successDetail += ` Auto-created accounts: ${accountsCreatedList.join(", ")}.`;
         }
@@ -2649,14 +2674,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               const isPanValid = panInput.length === 10 ? /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panInput.trim()) : null;
 
               return (
-                <Card className="p-6 sm:p-7 space-y-6 relative overflow-hidden border border-[var(--app-border-subtle)] bg-[var(--app-card)] shadow-xs">
-                  {/* Subtle ambient decorative gradient glow */}
-                  <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/5 rounded-full blur-3xl pointer-events-none" />
-
+                <Card className="p-6 sm:p-7 space-y-6 relative border border-[var(--app-border-subtle)] bg-[var(--app-card)] shadow-xs">
                   {/* Header Area */}
                   <div className="flex items-start sm:items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3 relative">
                     <div className="flex items-center gap-3.5">
-                      <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500/15 via-teal-500/10 to-cyan-500/10 text-emerald-400 border border-emerald-500/25 flex items-center justify-center flex-shrink-0 shadow-xs">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-500 border border-emerald-500/25 flex items-center justify-center flex-shrink-0">
                         <Landmark size={18} />
                       </div>
                       <div>
@@ -2666,7 +2688,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           </h2>
                         </div>
                         <p className="text-xs opacity-60 mt-0.5">
-                          Zero-knowledge encrypted identity details for automated tax reconciliation and e-statement decryption
+                          AES-256 encrypted identity details for tax reconciliation and e-statement decryption
                         </p>
                       </div>
                     </div>
@@ -2799,9 +2821,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)]">
                         <Zap size={14} className="text-amber-400" />
-                        <span>Zero-Touch Bank Statement Decryption</span>
+                        <span>Automatic Statement Decryption</span>
                       </div>
-                      <span className="text-[11px] opacity-60 font-mono">Auto-Derived In Memory</span>
+                      <span className="text-[11px] opacity-60 font-mono">In-Memory Matching</span>
                     </div>
 
                     <p className="text-xs opacity-70 leading-relaxed">
@@ -2896,7 +2918,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           <option value="CANARA">Canara Bank</option>
                           <option value="BOB">Bank of Baroda</option>
                           <option value="UNION">Union Bank of India</option>
-                          <option value="OTHER">Other Bank</option>
+                          <option value="NSDL_ECAS">NSDL e-CAS</option>
+                          <option value="CDSL_ECAS">CDSL e-CAS</option>
+                          <option value="CAMS_CAS">CAMS CAS</option>
+                          <option value="KFINTECH_CAS">KFintech CAS</option>
+                          <option value="OTHER">Other Bank / CAS</option>
                         </select>
 
                         <div className="relative flex-1">
@@ -3743,7 +3769,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           {"messagesScanned" in displayResult && displayResult.messagesScanned !== undefined && (
                             <div>Messages matched in Gmail: <strong>{displayResult.messagesScanned}</strong></div>
                           )}
-                          <div>Found and processed: <strong>{displayResult.statementsCount}</strong> bank statement(s)</div>
+                          <div>
+                            Found and processed: <strong>{displayResult.statementsCount}</strong> bank statement(s)
+                            {("casStatementsCount" in displayResult && (displayResult.casStatementsCount || 0) > 0)
+                              ? <> &amp; <strong>{displayResult.casStatementsCount}</strong> CAS / investment statement(s)</>
+                              : null}
+                          </div>
                           {(displayResult.failedCount || 0) > 0 && (
                             <div className="text-amber-400 font-medium">
                               Failed to parse: <strong>{displayResult.failedCount}</strong> statement(s)
@@ -3779,23 +3810,46 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           </span>
                         </div>
                         <p className="text-[11px] opacity-80">
-                          Detected bank(s): {(automationStatus.pendingAttachments.banksRequiringPassword || []).join(", ") || "BANK"}
+                          Detected source(s): {(automationStatus.pendingAttachments.banksRequiringPassword || []).join(", ") || "BANK"}
                         </p>
                       </div>
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={() =>
+                        onClick={() => {
+                          const pendingItems = (automationStatus.pendingAttachments?.items || []) as Array<{
+                            filename?: string;
+                            file_name?: string;
+                            bank_name?: string;
+                            detected_bank?: string;
+                            error_code?: string;
+                          }>;
+                          const detectedFilesMap: Record<string, string[]> = {};
+                          for (const it of pendingItems) {
+                            if (it.error_code === "PASSWORD_REQUIRED" || it.error_code === "PASSWORD_INCORRECT") {
+                              const k = it.bank_name || it.detected_bank || "BANK";
+                              const fn = it.filename || it.file_name;
+                              if (fn) {
+                                if (!detectedFilesMap[k]) detectedFilesMap[k] = [];
+                                if (!detectedFilesMap[k].includes(fn)) detectedFilesMap[k].push(fn);
+                              }
+                            }
+                          }
                           setPasswordModalState({
                             isOpen: true,
                             banks:
                               automationStatus.pendingAttachments?.banksRequiringPassword?.length
                                 ? automationStatus.pendingAttachments.banksRequiringPassword
                                 : ["BANK"],
-                            hints: {},
+                            hints:
+                              ((automationStatus.pendingAttachments as Record<string, unknown>)?.passwordHints as Record<
+                                string,
+                                string
+                              >) || {},
+                            detectedFiles: detectedFilesMap,
                             noticeMessage: "Provide decryption password(s) to unlock pending Gmail statements.",
-                          })
-                        }
+                          });
+                        }}
                         className="border-amber-500/40 text-amber-300 hover:bg-amber-500/20 text-xs"
                       >
                         <KeyRound size={12} className="mr-1.5" />
@@ -4440,6 +4494,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         onClose={() => !decryptingModal && setPasswordModalState((prev) => ({ ...prev, isOpen: false }))}
         banks={passwordModalState.banks}
         hints={passwordModalState.hints}
+        detectedFiles={passwordModalState.detectedFiles}
         noticeMessage={passwordModalState.noticeMessage}
         isSubmitting={decryptingModal}
         onDecrypt={handleDecryptModalSubmit}

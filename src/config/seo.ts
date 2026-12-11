@@ -12,30 +12,29 @@ export function getBaseUrl(): string {
 
 export const siteConfig = {
   name: "arthaX",
-  title: "arthaX | Sovereign Wealth & Portfolio Intelligence Platform",
+  title: "arthaX | Personal Wealth & Portfolio Tracker",
   titleTemplate: "%s | arthaX",
   description:
-    "Institutional-grade personal wealth intelligence, multi-asset portfolio tracking (Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold & Silver Bullion, F&O), Zerodha Kite auto-sync, dynamic budgets, and family office ledger.",
+    "Personal wealth, expense, and multi-asset portfolio tracker covering Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold & Silver Bullion, F&O, Zerodha Kite auto-sync, budgets, and family ledger.",
   url: getBaseUrl(),
-  author: "arthaX Sovereign Finance",
+  author: "arthaX",
   creator: "arthaX",
   publisher: "arthaX",
   themeColor: "#07080c",
   keywords: [
     "personal finance",
     "portfolio tracker",
-    "wealth intelligence",
+    "net worth tracker",
     "Zerodha Kite sync",
     "AMFI mutual funds",
     "Indian stock market",
     "fixed income bonds",
     "SGB sovereign gold bonds",
     "bullion gold silver tracker",
-    "F&O derivatives positioning",
-    "family office ledger",
+    "F&O derivatives",
+    "family ledger",
     "cashflow management",
-    "multi-asset ledger",
-    "sovereign wealth platform",
+    "expense tracker",
     "arthaX",
   ],
   links: {
@@ -79,8 +78,8 @@ export function generateStructuredData(): Record<string, unknown> {
       "Physical Bullion (24K/22K Gold & 999 Silver) Live Market Rates",
       "Futures & Options (F&O) Greeks & Exposure Ledger",
       "Multi-Bank Accounts & Liquid Cash Runway Analytics",
-      "Dynamic Budgets, Expense Velocity & Family Office Ledger",
-      "Zero-Knowledge Row-Level Security (RLS) & AES-256 Authenticated Encryption",
+      "Dynamic Budgets, Expense Tracking & Family Ledger",
+      "PostgreSQL Row-Level Security (RLS) & AES-256 Authenticated Encryption",
     ],
   };
 }

@@ -393,8 +393,8 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     >
       {/* Page Header */}
       <PageHeader
-        title="Binance Sovereign Intelligence"
-        description="Comprehensive analysis of all Binance API capabilities: live spot wallets, Level-2 depth, OHLCV klines, public tape, swaps & telemetry."
+        title="Crypto & Binance"
+        description="Spot wallets, market prices, order book depth, and portfolio breakdown."
         icon={<Bitcoin size={28} className="text-amber-400" />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -438,48 +438,6 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           </Button>
         </div>
       )}
-
-      {/* Navigation Sub-Tabs */}
-      <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] overflow-x-auto max-w-full">
-        <button
-          type="button"
-          onClick={() => setActiveView("holdings")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeView === "holdings"
-              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
-              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-          }`}
-        >
-          <Wallet size={14} className={activeView === "holdings" ? "text-amber-400" : ""} />
-          <span>Holdings</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveView("trades")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeView === "trades"
-              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
-              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-          }`}
-        >
-          <History size={14} className={activeView === "trades" ? "text-amber-400" : ""} />
-          <span>Trade History</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveView("exited")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            activeView === "exited"
-              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
-              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-          }`}
-        >
-          <Layers size={14} className={activeView === "exited" ? "text-amber-400" : ""} />
-          <span>Exited Positions</span>
-        </button>
-      </div>
 
       {/* Key Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
@@ -569,6 +527,48 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
         />
       </div>
 
+      {/* Navigation Sub-Tabs */}
+      <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] overflow-x-auto max-w-full">
+        <button
+          type="button"
+          onClick={() => setActiveView("holdings")}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeView === "holdings"
+              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
+              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+          }`}
+        >
+          <Wallet size={14} className={activeView === "holdings" ? "text-amber-400" : ""} />
+          <span>Holdings</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView("trades")}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeView === "trades"
+              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
+              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+          }`}
+        >
+          <History size={14} className={activeView === "trades" ? "text-amber-400" : ""} />
+          <span>Trade History</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView("exited")}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            activeView === "exited"
+              ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs"
+              : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+          }`}
+        >
+          <Layers size={14} className={activeView === "exited" ? "text-amber-400" : ""} />
+          <span>Exited Positions</span>
+        </button>
+      </div>
+
       {/* ========================================================================= */}
       {/* TAB 1: PORTFOLIO & WALLET */}
       {/* ========================================================================= */}
@@ -630,7 +630,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                     <p className="text-xs text-[var(--app-muted)] max-w-sm mx-auto">
                       {portfolio.isBinanceConnected
                         ? "Your Binance spot wallet currently has no non-zero asset balances."
-                        : "Connect your read-only Binance API credentials to view live spot balances and telemetry."}
+                        : "Connect your read-only Binance API credentials to view live spot balances."}
                     </p>
                   </div>
                   {!portfolio.isBinanceConnected && (
@@ -785,7 +785,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                   <div className="flex items-center gap-2">
                     <ShieldCheck size={18} className="text-sky-400" />
                     <h3 className="text-sm font-bold text-[var(--app-fg)]">
-                      Binance Account Telemetry
+                      Binance Account Details
                     </h3>
                   </div>
                   <Badge variant="outline" className="text-[10px] font-mono">

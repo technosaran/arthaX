@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { syncUserGmailStatements } from "@/utils/gmail";
+import { syncUserGmailStatements, resetGmailSyncGuardsForTests } from "@/utils/gmail";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 
@@ -481,5 +481,75 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(result.status).toBe("FAILED");
     expect(result.failedCount).toBe(1);
     expect(result.accountsCreated).toEqual([]);
+  });
+
+  it("passes processed skip_message_ids from statement_attachment_jobs and enforces quota cooldown after 429", async () => {
+    const quotaUserId = "usr-quota-guard-test";
+    resetGmailSyncGuardsForTests();
+
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "65" : null) },
+      text: async () =>
+        JSON.stringify({
+          detail: "Gmail API quota temporarily exceeded (totalQueryCostPerMinutePerUser)",
+          retry_after_seconds: 65,
+        }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-q1",
+            user_id: quotaUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          queryData: [
+            {
+              message_id: "gmail_settled_1",
+              attachment_id: "att_settled_1",
+              status: "RECONCILED",
+              error_code: null,
+            },
+            {
+              message_id: "gmail_pending_2",
+              attachment_id: "att_pending_2",
+              status: "FAILED",
+              error_code: "PASSWORD_REQUIRED",
+            },
+          ],
+        });
+      }
+      return createChainedMock();
+    });
+
+    try {
+      const firstRes = await syncUserGmailStatements(quotaUserId, { maxMessages: 100 });
+      expect(firstRes.rateLimited).toBe(true);
+      expect(firstRes.retryAfterSeconds).toBe(65);
+      expect(firstRes.status).toBe("FAILED");
+
+      // Verify skip_message_ids & skip_attachment_keys were forwarded and max_messages was capped to 50
+      const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+      expect(sentBody.max_messages).toBe(50);
+      expect(sentBody.skip_message_ids).toContain("gmail_settled_1");
+      expect(sentBody.skip_message_ids).not.toContain("gmail_pending_2");
+      expect(sentBody.skip_attachment_keys).toContain("gmail_settled_1:att_settled_1");
+
+      // Immediate second call must short-circuit via server-side cooldown without calling fetch again
+      const secondRes = await syncUserGmailStatements(quotaUserId);
+      expect(secondRes.rateLimited).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      resetGmailSyncGuardsForTests();
+    }
   });
 });

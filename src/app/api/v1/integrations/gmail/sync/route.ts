@@ -119,7 +119,7 @@ export const POST = createApiRoute({
     const requestBody = body || {};
     const maxMessages =
       typeof requestBody.maxMessages === "number"
-        ? Math.min(Math.max(requestBody.maxMessages, 1), 100)
+        ? Math.min(Math.max(requestBody.maxMessages, 1), 50)
         : 30;
     const lookbackDays = requestBody.lookbackDays;
     const afterDate = requestBody.afterDate || undefined;
@@ -141,7 +141,34 @@ export const POST = createApiRoute({
 
     const syncResult = await syncUserGmailStatements(userId!, syncOptions);
 
+    if (syncResult.statementsCount > 0 || (syncResult.casStatementsCount ?? 0) > 0) {
+      await invalidateUserCaches(userId, [
+        "ACCOUNTS",
+        "EXPENSES",
+        "INCOME",
+        "PORTFOLIO",
+        "STOCKS",
+        "MUTUAL_FUNDS",
+        "BONDS",
+        "LEDGER",
+        "TRANSFERS",
+        "ANALYTICS",
+      ]);
+    }
+
     if (!syncResult.success && syncResult.status === "FAILED") {
+      if (syncResult.rateLimited) {
+        const retrySecs = syncResult.retryAfterSeconds || 65;
+        const rateRes = apiError(
+          syncResult.error || "Gmail API rate limit reached. Please retry after a short cooldown.",
+          "RATE_LIMIT_EXCEEDED",
+          429,
+          syncResult,
+          req
+        );
+        rateRes.headers.set("Retry-After", String(retrySecs));
+        return rateRes;
+      }
       const isPassword = Boolean(syncResult.passwordRequired || (syncResult.passwordBanks && syncResult.passwordBanks.length > 0));
       return apiError(
         isPassword
@@ -154,22 +181,26 @@ export const POST = createApiRoute({
       );
     }
 
-    await invalidateUserCaches(userId, [
-      "ACCOUNTS",
-      "EXPENSES",
-      "INCOME",
-      "PORTFOLIO",
-      "STOCKS",
-      "MUTUAL_FUNDS",
-      "BONDS",
-      "LEDGER",
-      "TRANSFERS",
-      "ANALYTICS",
-    ]);
+    if (syncResult.statementsCount === 0 && (syncResult.casStatementsCount ?? 0) === 0) {
+      await invalidateUserCaches(userId, [
+        "ACCOUNTS",
+        "EXPENSES",
+        "INCOME",
+        "PORTFOLIO",
+        "STOCKS",
+        "MUTUAL_FUNDS",
+        "BONDS",
+        "LEDGER",
+        "TRANSFERS",
+        "ANALYTICS",
+      ]);
+    }
+
+    const totalStatementsProcessed = syncResult.statementsCount + (syncResult.casStatementsCount ?? 0);
 
     return apiSuccess(
       {
-        message: `Gmail automated statement discovery complete. Processed ${syncResult.statementsCount} statements.`,
+        message: `Gmail automated statement discovery complete. Processed ${totalStatementsProcessed} statement(s).`,
         ...syncResult,
       },
       undefined,

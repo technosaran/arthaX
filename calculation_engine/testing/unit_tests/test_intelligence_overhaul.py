@@ -224,3 +224,54 @@ def test_structured_neft_imps_and_expanded_categories_and_fast_dates():
     )
     assert pet_res.merchant_name == "Supertails"
     assert pet_res.category == "Pet Care & Vet"
+
+
+def test_indian_bank_ifsc_slash_and_cdm_cash_deposit_extraction():
+    from datetime import date
+    from decimal import Decimal
+    from calculation_engine.intelligence.upi_parser import parse_upi_narration, parse_bank_transfer_narration
+    from calculation_engine.intelligence.classifier import classifier
+    from calculation_engine.intelligence.models import TransactionClassificationInput
+
+    upi_via = parse_upi_narration("SBIN0011942/ALBERT JOHN/albert@okaxis/Via Navi , Cr")
+    assert upi_via is not None
+    assert upi_via["counterparty_name"] == "Albert John"
+    assert ", Cr" not in (upi_via["counterparty_name"] or "")
+    assert "Via Navi" not in (upi_via["counterparty_name"] or "")
+
+    transfer_cr = parse_bank_transfer_narration("SBIN0014619/R SARAN/9876543210, CR")
+    assert transfer_cr is not None
+    assert transfer_cr["counterparty_name"] == "R Saran"
+
+    cdm_res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("2500.00"),
+            direction="CREDIT",
+            original_narration="CSH DEP (CDM) SELF SBI S5NL01",
+            transaction_date=date(2026, 12, 4),
+        )
+    )
+    assert cdm_res.transaction_type == "CASH_DEPOSIT"
+    assert cdm_res.counterparty_name == "Cash Deposit (CDM)"
+
+    wdl_cls = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("990.00"),
+            direction="DEBIT",
+            original_narration="WDL TFR UPI/DR/634000482872/RAHUL SHARMA/SBIN/rahul@oksbi/UPI",
+            transaction_date=date(2026, 12, 6),
+        )
+    )
+    assert wdl_cls.counterparty_name == "Rahul Sharma"
+    assert wdl_cls.merchant_name == "Rahul Sharma"
+
+    vpa_only_cls = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("5000.00"),
+            direction="DEBIT",
+            original_narration="SBIN0014619/IAMSARAN.AI@OKAXIS",
+            transaction_date=date(2026, 12, 5),
+        )
+    )
+    assert vpa_only_cls.counterparty_name == "Iamsaran Ai"
+    assert vpa_only_cls.merchant_name == "Iamsaran Ai"

@@ -35,17 +35,15 @@ export default function PublicLandingView() {
         <section className="text-center space-y-6 max-w-3xl mx-auto pt-4 sm:pt-8">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-mono font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xs">
             <ShieldCheck size={13} />
-            <span>Sovereign Wealth &amp; Portfolio Intelligence</span>
+            <span>Personal Wealth &amp; Portfolio Tracker</span>
           </div>
 
           <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-[1.15]">
-            Institutional-Grade Multi-Asset Wealth Ledger
+            Multi-Asset Wealth &amp; Expense Ledger
           </h1>
 
           <p className="text-sm sm:text-base md:text-lg opacity-75 leading-relaxed">
-            <strong>arthaX</strong> empowers individuals and family offices with real-time portfolio tracking
-            across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives.
-            Architected with zero-knowledge encryption and strict PostgreSQL Row-Level Security.
+            <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives, protected with AES-256 encryption and PostgreSQL Row-Level Security.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
@@ -69,19 +67,19 @@ export default function PublicLandingView() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono opacity-70">
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 size={14} className="text-emerald-400" />
-              <span>100% Free &amp; Sovereign</span>
+              <span>Free &amp; Private</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 size={14} className="text-emerald-400" />
-              <span>Zero-Knowledge Storage</span>
+              <span>AES-256 Encrypted</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 size={14} className="text-emerald-400" />
-              <span>Zero Data Selling</span>
+              <span>No Ads or Data Selling</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 size={14} className="text-emerald-400" />
-              <span>PostgreSQL RLS Security</span>
+              <span>Row-Level Security</span>
             </div>
           </div>
         </section>
@@ -90,10 +88,10 @@ export default function PublicLandingView() {
         <section id="features" className="space-y-8 scroll-mt-24">
           <div className="text-center space-y-2 max-w-xl mx-auto">
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
-              Comprehensive App Functionality
+              Core Features
             </h2>
             <p className="text-xs sm:text-sm opacity-70">
-              Everything required to manage high-net-worth multi-asset portfolios in a unified ledger.
+              Track bank accounts, expenses, and multi-asset portfolios in one unified ledger.
             </p>
           </div>
 
@@ -104,7 +102,7 @@ export default function PublicLandingView() {
               </div>
               <h3 className="text-base font-bold">Multi-Asset Tracking</h3>
               <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
-                Seamless real-time valuation for Indian Equities (NSE/BSE), AMFI Mutual Funds, Fixed Income Sovereign Gold Bonds (SGB), Bullion, and F&amp;O positions.
+                Live valuation for Indian Equities (NSE/BSE), AMFI Mutual Funds, Fixed Income Sovereign Gold Bonds (SGB), Bullion, and F&amp;O positions.
               </p>
             </Card>
 
@@ -122,7 +120,7 @@ export default function PublicLandingView() {
               <div className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
                 <PieChart size={22} />
               </div>
-              <h3 className="text-base font-bold">Family Office Cashflow</h3>
+              <h3 className="text-base font-bold">Family Cashflow &amp; Budgets</h3>
               <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
                 Manage accounts across family members, tag transactions, monitor monthly budgets, track tax harvesting liabilities, and review unified balance sheets.
               </p>
@@ -132,9 +130,9 @@ export default function PublicLandingView() {
               <div className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
                 <FileText size={22} />
               </div>
-              <h3 className="text-base font-bold">Financial Statement Intelligence</h3>
+              <h3 className="text-base font-bold">Email Statement Auto-Parser</h3>
               <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
-                Upload bank e-statements, broker contract notes, or mutual fund CAS statements with deterministic local parsing and category allocation.
+                Automatically discover and parse bank e-statements, broker contract notes, and mutual fund CAS statements directly from Gmail.
               </p>
             </Card>
 
@@ -253,10 +251,10 @@ export default function PublicLandingView() {
         <section id="security" className="space-y-8 scroll-mt-24">
           <div className="text-center space-y-2 max-w-xl mx-auto">
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
-              Sovereignty &amp; Data Deletion
+              Data Ownership &amp; Deletion
             </h2>
             <p className="text-xs sm:text-sm opacity-70">
-              You own 100% of your data at all times. Export or permanently delete your account with one click.
+              You control your data at all times. Export or permanently delete your account with one click.
             </p>
           </div>
 

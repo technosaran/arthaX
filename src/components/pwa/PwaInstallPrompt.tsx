@@ -148,53 +148,49 @@ export default function PwaInstallPrompt() {
       {!isInstalled && showBanner && !showInstallModal && (
         <aside
           aria-label="Install ArthaX Mobile App"
-          className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-auto md:right-6 md:w-96 z-50 rounded-2xl border p-4 shadow-2xl backdrop-blur-xl animate-in slide-in-from-bottom duration-300 transition-all select-none"
+          className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-auto md:right-6 md:w-96 z-50 rounded-2xl border p-4 shadow-xl animate-in slide-in-from-bottom duration-300 transition-all select-none"
           style={{
-            backgroundColor: "rgba(13, 15, 22, 0.94)",
-            borderColor: "rgba(16, 185, 129, 0.35)",
-            boxShadow: "0 16px 36px -8px rgba(0, 0, 0, 0.7), 0 0 24px -4px rgba(16, 185, 129, 0.2)",
-            color: "#ffffff",
+            backgroundColor: "var(--app-card-elevated)",
+            borderColor: "var(--app-border)",
+            color: "var(--app-fg)",
           }}
         >
           <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-500/20 to-emerald-600/10 border border-emerald-500/30 flex items-center justify-center flex-shrink-0">
-              <Logo size={26} showText={false} />
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center flex-shrink-0">
+              <Logo size={24} showText={false} />
             </div>
 
             <div className="flex-1 min-w-0 pr-1">
               <div className="flex items-center gap-1.5">
-                <span className="text-xs font-bold text-white tracking-tight">ArthaX Web App</span>
-                <span className="px-1.5 py-0.2 rounded-md text-[9px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                  FAST & SECURE
-                </span>
+                <span className="text-xs font-bold text-[var(--app-fg)] tracking-tight">arthaX App</span>
               </div>
-              <p className="text-[11px] text-zinc-300 mt-0.5 line-clamp-2 leading-relaxed">
-                Install to Home Screen for fullscreen view, instant offline access, and 0ms navigation.
+              <p className="text-[11px] text-[var(--app-muted)] mt-0.5 line-clamp-2 leading-relaxed">
+                Install to Home Screen for fullscreen view and quick access.
               </p>
             </div>
 
             <button
               type="button"
               onClick={handleDismiss}
-              className="w-6 h-6 rounded-lg text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer transition-colors -mr-1 -mt-1"
+              className="w-6 h-6 rounded-lg text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center justify-center cursor-pointer transition-colors -mr-1 -mt-1"
               aria-label="Dismiss banner"
             >
               <X size={14} />
             </button>
           </div>
 
-          <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-white/10">
+          <div className="flex items-center gap-2 mt-3 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <button
               type="button"
               onClick={handleDismiss}
-              className="px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-400 hover:text-white cursor-pointer transition-colors"
+              className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer transition-colors"
             >
               Not now
             </button>
             <button
               type="button"
               onClick={handleInstallClick}
-              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-black cursor-pointer transition-all active:scale-95 shadow-md shadow-emerald-500/20"
+              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer transition-all active:scale-95"
             >
               <Download size={13} />
               <span>{isIos ? "Add to Home Screen" : "Install App"}</span>

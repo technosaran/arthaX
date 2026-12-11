@@ -69,6 +69,14 @@ _NOISE_WORDS_RE = re.compile(
     r"\b(PAY\s*TO|PAID\s*TO|TRANSFER\s*TO|SENT\s*TO|PAID|UPI|NONE|INET|POS)\b",
     re.IGNORECASE,
 )
+_TRAILING_DR_CR_RE = re.compile(r"(?:[\s,./|()-]+)(?:DR|CR)\.?$", re.IGNORECASE)
+_NOISE_SEGMENT_TOKENS = {
+    "UPI", "DR", "CR", "P2M", "P2P", "P2A", "NA", "MB", "MOB",
+    "TFR", "DEP", "DEP TFR", "DEP TFR UPI", "WDL", "WDL TFR", "WDL TFR UPI",
+    "TRANSFER", "TRANSFER FROM", "TRANSFER TO",
+    "TO TRANSFER", "BY TRANSFER", "NEFT", "IMPS", "RTGS", "ACH", "NACH", "INB", "IB", "POS",
+}
+_VIA_APP_RE = re.compile(r"^via\s+[a-z0-9\s._-]{2,32}$", re.IGNORECASE)
 _LONG_DIGITS_RE = re.compile(r"\b\d{8,}\b")
 _IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
 _VPA_SEG_RE = re.compile(r"([a-zA-Z0-9._+-]{2,64}@[a-zA-Z0-9.-]{2,32})")
@@ -107,9 +115,10 @@ def clean_upi_counterparty(raw: str) -> str:
         return ""
     s = _GATEWAY_PREFIX_RE.sub("", raw.strip())
     s = _NOISE_WORDS_RE.sub("", s)
+    s = _TRAILING_DR_CR_RE.sub("", s)
     s = _LONG_DIGITS_RE.sub("", s)
-    s = " ".join(s.replace("_", " ").split()).strip(" -/*")
-    if not s:
+    s = " ".join(s.replace("_", " ").split()).strip(" -,/*.")
+    if not s or _is_noise_upi_segment(s):
         return ""
     s_up = s.upper()
     for pat, formatted in _KNOWN_MERCHANT_PATTERNS:
@@ -121,6 +130,24 @@ def clean_upi_counterparty(raw: str) -> str:
             return words[0]
         return " ".join(w if w in KNOWN_ACRONYMS else w.title() for w in words)
     return s
+
+
+def _strip_seg_noise(seg: str) -> str:
+    s = _TRAILING_DR_CR_RE.sub("", seg.strip())
+    return " ".join(s.split()).strip(" ,-/*.")
+
+
+def _is_noise_upi_segment(seg: str) -> bool:
+    stripped = _strip_seg_noise(seg)
+    if not stripped:
+        return True
+    norm = re.sub(r"[^A-Z0-9\s]", " ", stripped.upper())
+    norm = " ".join(norm.split())
+    if not norm or norm in _NOISE_SEGMENT_TOKENS:
+        return True
+    if _VIA_APP_RE.match(stripped):
+        return True
+    return False
 
 
 def _looks_like_bank_code(token: str) -> bool:
@@ -170,6 +197,29 @@ def parse_bank_transfer_narration(narration: str) -> Optional[Dict[str, Any]]:
             "reference_number": None,
             "counterparty_name": cp_clean,
         }
+
+    # IFSC-first slash-separated bank transfer (e.g. Indian Bank: SBIN0014619/R SARAN/..., CR)
+    if "/" in clean_narr:
+        slash_parts = [_strip_seg_noise(p) for p in clean_narr.split("/") if _strip_seg_noise(p)]
+        if slash_parts and _IFSC_RE.match(re.sub(r"[^A-Z0-9]", "", slash_parts[0].upper())):
+            ref_num = None
+            cp_candidates: list[str] = []
+            for p in slash_parts[1:]:
+                if _DIGITS_6_18_RE.match(p):
+                    if not ref_num:
+                        ref_num = p
+                    continue
+                if "@" in p or _looks_like_bank_code(p) or _is_noise_upi_segment(p):
+                    continue
+                cleaned = clean_upi_counterparty(p)
+                if cleaned:
+                    cp_candidates.append(cleaned)
+            channel = "NEFT" if "NEFT" in upper else ("IMPS" if "IMPS" in upper else ("RTGS" if "RTGS" in upper else "OTHER"))
+            return {
+                "channel": channel,
+                "reference_number": ref_num,
+                "counterparty_name": cp_candidates[0] if cp_candidates else None,
+            }
 
     return None
 
@@ -258,19 +308,30 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
                 note = " ".join(parts[5:])
         else:
             candidate_names = []
-            for p in parts[1:]:
-                p_up = p.upper()
-                if p_up in ("UPI", "DR", "CR", "P2M", "P2P", "P2A", "NA", "MB"):
+            app_notes = []
+            for p in raw_parts:
+                p_clean = _strip_seg_noise(p)
+                if not p_clean:
                     continue
-                if rrn and p == rrn:
+                p_up = p_clean.upper()
+                if p_up in _NOISE_SEGMENT_TOKENS:
                     continue
-                if "@" in p or _looks_like_bank_code(p) or _DIGITS_6_18_RE.match(p):
+                if _VIA_APP_RE.match(p_clean):
+                    app_notes.append(p_clean.title())
                     continue
-                candidate_names.append(p)
+                if _is_noise_upi_segment(p_clean):
+                    continue
+                if rrn and p_clean == rrn:
+                    continue
+                if "@" in p_clean or _looks_like_bank_code(p_clean) or _DIGITS_6_18_RE.match(p_clean):
+                    continue
+                cleaned_cp = clean_upi_counterparty(p_clean)
+                if cleaned_cp:
+                    candidate_names.append(cleaned_cp)
             if candidate_names:
-                counterparty_name = clean_upi_counterparty(candidate_names[0]) or candidate_names[0]
-            if len(candidate_names) > 1:
-                note = " / ".join(candidate_names[1:])
+                counterparty_name = candidate_names[0]
+            if len(candidate_names) > 1 or app_notes:
+                note = " / ".join([*candidate_names[1:], *app_notes])
 
     # Branch 2: Hyphen-delimited HDFC / IndusInd style: UPI-NAME-VPA-IFSC-RRN-NOTE
     elif "-" in clean_narr:
@@ -279,25 +340,33 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
             narr_for_split = re.sub(re.escape(vpa), " __VPA__ ", narr_for_split, flags=re.IGNORECASE)
         parts = [p.strip() for p in narr_for_split.split("-") if p.strip()]
         candidate_names = []
+        raw_note_parts = []
         for p in parts:
-            p_up = p.upper()
-            if p_up in ("UPI", "DR", "CR", "POS", "ATM", "__VPA__"):
+            p_clean = _strip_seg_noise(p)
+            if not p_clean:
                 continue
-            if rrn and p == rrn:
+            p_up = p_clean.upper()
+            if p_up in ("UPI", "DR", "CR", "POS", "ATM", "__VPA__") or _is_noise_upi_segment(p_clean):
                 continue
-            if "@" in p or _looks_like_bank_code(p) or _DIGITS_8_18_RE.match(p):
+            if rrn and p_clean == rrn:
                 continue
-            candidate_names.append(p)
+            if "@" in p_clean or _looks_like_bank_code(p_clean) or _DIGITS_8_18_RE.match(p_clean):
+                continue
+            cleaned_cp = clean_upi_counterparty(p_clean)
+            if cleaned_cp:
+                candidate_names.append(cleaned_cp)
+                raw_note_parts.append(p_clean)
         if candidate_names:
-            counterparty_name = clean_upi_counterparty(candidate_names[0]) or candidate_names[0]
-        if len(candidate_names) > 1:
-            note = " ".join(candidate_names[1:])
+            counterparty_name = candidate_names[0]
+        if len(raw_note_parts) > 1:
+            note = " ".join(raw_note_parts[1:])
 
     # Fallback counterparty from VPA prefix if name still missing
     if not counterparty_name and vpa:
         vpa_prefix = vpa.split("@")[0]
         if not vpa_prefix.isdigit() and not is_merchant_qr_vpa(vpa):
-            counterparty_name = clean_upi_counterparty(vpa_prefix.replace(".", " ")) or vpa_prefix
+            readable_vpa = re.sub(r"[._-]+", " ", vpa_prefix).strip().upper()
+            counterparty_name = clean_upi_counterparty(readable_vpa) or vpa_prefix
 
     return {
         "channel": "UPI",

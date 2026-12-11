@@ -22,6 +22,7 @@ import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
+import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
@@ -38,6 +39,10 @@ import {
   computePrevMonth,
 } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import {
+  extractRuleSuggestionFromTransaction,
+  isNeedsReviewTransaction,
+} from "@/utils/expenseClassifierHelpers";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
@@ -143,6 +148,7 @@ export default function IncomeSection() {
   const [creditToAccount, setCreditToAccount] = useState<boolean>(true);
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
+  const [rememberRule, setRememberRule] = useState(false);
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -463,6 +469,7 @@ export default function IncomeSection() {
     setCreditToAccount(true);
     setNotes("");
     setTagsInput("");
+    setRememberRule(false);
     setIsModalOpen(true);
   };
 
@@ -477,8 +484,22 @@ export default function IncomeSection() {
     setCreditToAccount(false);
     setNotes(item.notes || "");
     setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
+    const suggestion = extractRuleSuggestionFromTransaction({
+      title: item.title,
+      notes: item.notes,
+    });
+    const isStatementImport = (item.notes || "").toLowerCase().includes("statement import");
+    setRememberRule(Boolean(suggestion && (isNeedsReviewTransaction(item) || isStatementImport)));
     setIsModalOpen(true);
   };
+
+  const editingRuleSuggestion = useMemo(() => {
+    if (!editingIncome) return null;
+    return extractRuleSuggestionFromTransaction({
+      title: editingIncome.title,
+      notes: editingIncome.notes,
+    });
+  }, [editingIncome]);
 
   const parseTagsInput = (raw: string): string[] =>
     Array.from(
@@ -534,7 +555,31 @@ export default function IncomeSection() {
             "error"
           );
         } else {
-          showToast("Income Updated", `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`, "success");
+          let ruleLearned = false;
+          if (rememberRule && editingRuleSuggestion) {
+            try {
+              const ruleRes = await fetch("/api/v1/transactions/rules", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  match_field: editingRuleSuggestion.matchField,
+                  match_pattern: editingRuleSuggestion.matchPattern,
+                  assigned_category: category,
+                  assigned_type: "INCOME",
+                }),
+              });
+              ruleLearned = ruleRes.ok;
+            } catch {
+              // Non-fatal: transaction update already succeeded
+            }
+          }
+          showToast(
+            ruleLearned ? "Income Updated & Rule Learned" : "Income Updated",
+            ruleLearned && editingRuleSuggestion
+              ? `${title.trim()} updated and future "${editingRuleSuggestion.displayLabel}" inflows will auto-classify as ${category}.`
+              : `${title.trim()} (${formatINR(parsedAmount)}) atomically updated and balances reconciled.`,
+            "success"
+          );
           setIsModalOpen(false);
           await invalidateAllFinancialCache(user.id, { monthPrefixes: [affectedMonth] });
           await fetchIncome(true);
@@ -1026,6 +1071,14 @@ export default function IncomeSection() {
               const catColor = getCategoryColor(item.category, resolvedCategoryColors);
               const account = accounts.find((a) => a.id === item.account_id);
               const dateInfo = getDateDetails(item.received_date);
+              const display = formatTransactionDisplay({
+                title: item.title,
+                notes: item.notes,
+                category: item.category,
+                frequency: item.frequency,
+                tags: item.tags,
+                direction: "CREDIT",
+              });
 
               return (
                 <div
@@ -1036,21 +1089,21 @@ export default function IncomeSection() {
                   <div className="hidden md:grid grid-cols-12 items-center gap-4 py-3.5 px-5">
                     {/* Col 1: Logo + Title + Subtitle */}
                     <div className="col-span-3 flex items-center gap-3.5 min-w-0 pr-2">
-                      <EntityLogo name={item.title} category={item.category} size={40} />
+                      <EntityLogo name={display.displayTitle} category={item.category} size={40} />
                       <div className="min-w-0">
                         <span
                           onClick={() => openEditModal(item)}
                           className="font-bold text-sm tracking-tight truncate hover:text-emerald-400 transition-colors cursor-pointer block text-[var(--app-fg)]"
-                          title={item.title}
+                          title={display.rawTooltip}
                         >
-                          {item.title}
+                          {display.displayTitle}
                         </span>
-                        <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5">
-                          {item.notes || `${item.category} Inflow`}
+                        <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+                          {display.displaySubtitle}
                         </p>
-                        {item.tags && item.tags.length > 0 && (
+                        {display.visibleTags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1 mt-1">
-                            {item.tags.slice(0, 3).map((t) => (
+                            {display.visibleTags.slice(0, 3).map((t) => (
                               <span
                                 key={t}
                                 className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-[var(--app-card-subtle)] text-[var(--app-muted)] border border-[var(--app-border-subtle)]"
@@ -1076,9 +1129,11 @@ export default function IncomeSection() {
                         <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: catColor }} />
                         {item.category}
                       </span>
-                      <span className="text-[10px] font-mono text-[var(--app-muted)] px-2 py-0.5 rounded-md border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] shrink-0">
-                        {item.frequency || "Monthly"}
-                      </span>
+                      {display.displayFrequency && (
+                        <span className="text-[10px] font-mono text-[var(--app-muted)] px-2 py-0.5 rounded-md border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] shrink-0">
+                          {display.displayFrequency}
+                        </span>
+                      )}
                     </div>
 
                     {/* Col 3: Destination Account */}
@@ -1170,16 +1225,17 @@ export default function IncomeSection() {
                   <div className="md:hidden p-4 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-3 min-w-0 pr-2">
-                        <EntityLogo name={item.title} category={item.category} size={38} />
+                        <EntityLogo name={display.displayTitle} category={item.category} size={38} />
                         <div className="min-w-0">
                           <h4
                             onClick={() => openEditModal(item)}
                             className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)]"
+                            title={display.rawTooltip}
                           >
-                            {item.title}
+                            {display.displayTitle}
                           </h4>
-                          <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5">
-                            {item.notes || `${item.category} Inflow`}
+                          <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
+                            {display.displaySubtitle}
                           </p>
                         </div>
                       </div>
@@ -1337,6 +1393,25 @@ export default function IncomeSection() {
               onChange={(e) => setTagsInput(e.target.value)}
             />
           </div>
+
+          {editingIncome && editingRuleSuggestion && (
+            <label className="flex items-start gap-2.5 p-2.5 rounded-xl border border-indigo-500/20 bg-indigo-500/[0.06] text-[11px] cursor-pointer hover:border-indigo-500/35 transition-colors">
+              <input
+                type="checkbox"
+                checked={rememberRule}
+                onChange={(e) => setRememberRule(e.target.checked)}
+                className="mt-0.5 rounded accent-indigo-500 cursor-pointer"
+              />
+              <div className="min-w-0">
+                <p className="font-semibold text-[var(--app-fg)]">
+                  Auto-learn rule for &ldquo;{editingRuleSuggestion.displayLabel}&rdquo;
+                </p>
+                <p className="text-[10px] text-[var(--app-muted)] mt-0.5 leading-relaxed">
+                  Automatically classify future synced inflows & matching uncategorized entries as <span className="text-indigo-400 font-semibold">{category}</span>.
+                </p>
+              </div>
+            </label>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button

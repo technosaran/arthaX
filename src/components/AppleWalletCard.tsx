@@ -559,7 +559,7 @@ export default function AppleWalletCard({
           : "hover:-translate-y-1.5 hover:shadow-2xl"
       } ${
         isSelected
-          ? "ring-2 ring-emerald-400 ring-offset-2 ring-offset-[#0b0f19] shadow-[0_0_30px_rgba(16,185,129,0.35)] -translate-y-1"
+          ? "ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--app-bg)] -translate-y-0.5"
           : ""
       } ${className}`}
       style={{

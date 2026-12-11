@@ -33,6 +33,7 @@ _TAX_RE = re.compile(
     r"GST\s*PAYMENT|CGST|SGST|IGST|TDS\s*PAYMENT|TRACES|OLTAS)\b"
 )
 _ATM_WDL_RE = re.compile(r"\b(ATM\s*WDL|ATM\s*CASH|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS/ATM|ATM/)\b|\bATM\b")
+_CASH_DEP_RE = re.compile(r"\b(CSH\s*DEP|CASH\s*DEP|CASH\s*DEPOSIT|CDM)\b")
 _SALARY_RE = re.compile(r"\b(SALARY|PAYROLL|SAL\s*CR|STIPEND|WAGES|SALARY\s*CREDIT)\b")
 _INTEREST_RE = re.compile(
     r"\b(INT\.?\s*PD|INTEREST\s*PAID|INTEREST\s*CREDIT|CR\s*INTEREST|SAVINGS\s*INT|FD\s*INT|QTRLY\s*INT)\b"
@@ -489,7 +490,7 @@ class TransactionClassifier:
                 normalized_narration=narration,
             )
 
-        # 4. ATM Cash Withdrawals
+        # 4. ATM Cash Withdrawals & CDM Cash Deposits
         if direction == "DEBIT" and _ATM_WDL_RE.search(upper):
             return ClassificationResult(
                 category="Cash & ATM",
@@ -498,6 +499,21 @@ class TransactionClassifier:
                 reason="RULE:ATM_CASH_WITHDRAWAL",
                 merchant_name="ATM Withdrawal",
                 merchant_category="Cash & ATM",
+                channel="ATM",
+                normalized_narration=narration,
+            )
+
+        if direction == "CREDIT" and _CASH_DEP_RE.search(upper):
+            cash_label = "Cash Deposit (CDM)" if "CDM" in upper else "Cash Deposit"
+            return ClassificationResult(
+                category="Other Inflow",
+                transaction_type="CASH_DEPOSIT",
+                confidence=Decimal("0.9500"),
+                reason="RULE:CASH_DEPOSIT",
+                merchant_name=cash_label,
+                merchant_category="Other Inflow",
+                counterparty_name=cash_label,
+                counterparty_type="BANK",
                 channel="ATM",
                 normalized_narration=narration,
             )
@@ -715,7 +731,7 @@ class TransactionClassifier:
                         if (upi_meta and (is_p2m or is_p2p))
                         else ("UPI:AMBIGUOUS_COUNTERPARTY_CREDIT" if upi_meta else "BANK:COUNTERPARTY_CREDIT")
                     ),
-                    merchant_name=display_cp if is_p2m or is_p2p else None,
+                    merchant_name=display_cp,
                     counterparty_name=display_cp,
                     counterparty_identifier=vpa,
                     counterparty_type=resolved_cp_type,
@@ -732,7 +748,7 @@ class TransactionClassifier:
                     if (upi_meta and (is_p2m or is_p2p))
                     else ("UPI:AMBIGUOUS_COUNTERPARTY_DEBIT" if upi_meta else "BANK:COUNTERPARTY_DEBIT")
                 ),
-                merchant_name=display_cp if is_p2m or is_p2p else None,
+                merchant_name=display_cp,
                 counterparty_name=display_cp,
                 counterparty_identifier=vpa,
                 counterparty_type=resolved_cp_type,

@@ -187,12 +187,16 @@ export async function syncCanonicalRowsToLedger({
         canonical_transaction_id: canonicalId,
       });
     } else if (dir === "CREDIT") {
+      const resolvedCategory =
+        row.category && String(row.category).trim() ? String(row.category).trim() : "Other Income";
+      const isRecurringIncome = /^(salary|payroll|rental|rent)$/i.test(resolvedCategory);
       incomeCanonicalIds.push(canonicalId);
       candidateIncomeRows.push({
         user_id: userId,
         account_id: accountId,
         amount: row.amount,
-        category: row.category && String(row.category).trim() ? String(row.category).trim() : "Other Income",
+        category: resolvedCategory,
+        frequency: isRecurringIncome ? "Monthly" : "One-time",
         received_date: row.transaction_date,
         title: row.counterparty_name || row.normalized_narration || "Bank Credit",
         notes: `${notePrefix}: ${row.original_narration || row.normalized_narration || ""}`,

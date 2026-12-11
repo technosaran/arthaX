@@ -266,18 +266,8 @@ export default function InteractiveDonutChart({
 
   return (
     <div className={`flex flex-col ${alignmentClass} w-full ${className}`.trim()}>
-      {/* Donut SVG Ring Container with Luminescent Bloom */}
+      {/* Donut SVG Ring Container */}
       <div className="flex justify-center items-center relative flex-shrink-0 select-none group">
-        {/* Ambient radial blur halo matching active segment color */}
-        <div
-          className="absolute inset-0 rounded-full blur-2xl pointer-events-none transition-all duration-300 -z-10"
-          style={{
-            backgroundColor: activeSegment ? activeSegment.color : "transparent",
-            opacity: activeSegment ? 0.22 : 0,
-            transform: "scale(1.2)",
-          }}
-        />
-
         <svg
           width={size}
           height={size}
