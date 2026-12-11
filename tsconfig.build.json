@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./.next/cache/tsconfig.build.tsbuildinfo",
+    "assumeChangesOnlyAffectDirectDependencies": true,
+    "types": ["node"]
+  },
+  "include": [
+    "next-env.d.ts",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    ".next/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "mobile",
+    "tests",
+    "scripts",
+    ".next/dev"
+  ]
+}

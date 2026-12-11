@@ -6,6 +6,9 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
+  typescript: {
+    tsconfigPath: "tsconfig.build.json",
+  },
   compiler: {
     removeConsole: process.env.NODE_ENV === "production" ? { exclude: ["error", "warn"] } : false,
   },
