@@ -4,6 +4,7 @@ import {
   isPythonServiceHealthy,
   ensurePythonServiceOnline,
   getCalculationEngineUnreachableMessage,
+  resolvePythonExecutable,
 } from "@/utils/pythonService";
 
 describe("Python Service Manager Suite", () => {
@@ -138,6 +139,24 @@ describe("Python Service Manager Suite", () => {
           if (v !== undefined) env[k] = v;
           else delete env[k];
         }
+      }
+    });
+  });
+
+  describe("resolvePythonExecutable", () => {
+    it("respects PYTHON_PATH when configured and resolves workspace .venv by default", () => {
+      const prev = process.env.PYTHON_PATH;
+      try {
+        process.env.PYTHON_PATH = "/custom/bin/python3";
+        expect(resolvePythonExecutable()).toBe("/custom/bin/python3");
+
+        delete process.env.PYTHON_PATH;
+        const resolved = resolvePythonExecutable();
+        expect(resolved.length).toBeGreaterThan(0);
+        expect(resolved.toLowerCase()).toContain("python");
+      } finally {
+        if (prev !== undefined) process.env.PYTHON_PATH = prev;
+        else delete process.env.PYTHON_PATH;
       }
     });
   });

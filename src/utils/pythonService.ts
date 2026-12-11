@@ -1,8 +1,39 @@
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
+import { existsSync } from "fs";
+import path from "path";
 import { logger } from "./logger";
 
 let isSpawning = false;
 let lastSpawnAttempt = 0;
+
+export function resolvePythonExecutable(rootDir: string = process.cwd()): string {
+  const explicit = (process.env.PYTHON_PATH || "").trim();
+  if (explicit) return explicit;
+
+  const isWin = process.platform === "win32";
+  const venvCandidates = isWin
+    ? [
+        path.join(rootDir, ".venv", "Scripts", "python.exe"),
+        path.join(rootDir, "venv", "Scripts", "python.exe"),
+      ]
+    : [
+        path.join(rootDir, ".venv", "bin", "python"),
+        path.join(rootDir, ".venv", "bin", "python3"),
+        path.join(rootDir, "venv", "bin", "python"),
+        path.join(rootDir, "venv", "bin", "python3"),
+      ];
+
+  for (const candidate of venvCandidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  for (const cmd of isWin ? ["python", "py", "python3"] : ["python3", "python"]) {
+    const check = spawnSync(cmd, ["--version"], { stdio: "ignore", shell: isWin });
+    if (check.status === 0) return cmd;
+  }
+
+  return isWin ? "python" : "python3";
+}
 
 function isTrustedOriginFallback(raw: string): string | null {
   try {
@@ -118,13 +149,17 @@ export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolea
     logger.info("Attempting to auto-start Python calculation engine service...", "PythonServiceManager");
 
     const rootDir = process.cwd();
-    const pythonExe = process.env.PYTHON_PATH || "python";
+    const pythonExe = resolvePythonExecutable(rootDir);
 
     const child = spawn(pythonExe, ["python_service/main.py"], {
       cwd: rootDir,
       detached: true,
       stdio: "ignore",
       shell: process.platform === "win32",
+      env: {
+        ...process.env,
+        PYTHON_SERVICE_RELOAD: process.env.PYTHON_SERVICE_RELOAD || "0",
+      },
     });
 
     child.unref();

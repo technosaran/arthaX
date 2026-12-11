@@ -24,6 +24,16 @@ try:
 except ImportError:
     pass
 
+# Ensure stdlib urllib HTTPS requests have a valid CA bundle on macOS Python builds
+if not os.getenv("SSL_CERT_FILE"):
+    try:
+        import ssl
+        if not ssl.get_default_verify_paths().cafile:
+            import certifi
+            os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+    except Exception:
+        pass
+
 # High-Performance Mathematical & Statistical Libraries
 try:
     import numpy as np
@@ -291,10 +301,6 @@ def categorize_transaction_logic(title: str, amount: Optional[float] = None) -> 
     Delegates single-transaction categorization to the hybrid Indian banking
     TransactionClassifier so merchant DB, UPI P2P/P2M, EMIs, refunds, and statutory rules stay unified.
     """
-    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if base_dir not in sys.path:
-        sys.path.insert(0, base_dir)
-
     t = title.lower().strip()
     inflow_hints = ("salary", "payroll", "dividend", "interest credit", "int.pd", "bonus")
     direction = "CREDIT" if any(k in t for k in inflow_hints) else "DEBIT"
@@ -415,10 +421,6 @@ def detect_anomalies_logic(transactions: List[Any]):
         "threshold_z_score": threshold,
         "items": [r for r in results if r["is_anomaly"]],
     }
-
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
 
 def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Optional[str] = None):
     """

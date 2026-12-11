@@ -21,11 +21,12 @@ from api.index import app
 
 if __name__ == "__main__":
     host = os.getenv("PYTHON_SERVICE_HOST", "127.0.0.1")
+    port = int(os.getenv("PYTHON_SERVICE_PORT", "8000"))
     reload_enabled = os.getenv("PYTHON_SERVICE_RELOAD", "1") == "1"
     uvicorn.run(
         "api.index:app",
         host=host,
-        port=8000,
+        port=port,
         reload=reload_enabled,
         reload_dirs=[
             os.path.join(BASE_DIR, "api"),
