@@ -102,6 +102,8 @@ app.add_middleware(
 class RunwayRequest(BaseModel):
     liquid_cash: float = Field(..., ge=0, le=1e12, description="Total liquid assets in bank accounts and cash")
     monthly_expenses: List[float] = Field(..., min_length=1, max_length=120, description="List of monthly total expenses")
+    monthly_income: Optional[List[float]] = Field(None, max_length=120, description="Optional list of monthly total income")
+    recurring_monthly_commitments: Optional[float] = Field(None, ge=0, le=1e11, description="Known monthly recurring obligations")
 
 class MonteCarloMetrics(BaseModel):
     p10_conservative_months: float
@@ -113,16 +115,21 @@ class MonteCarloMetrics(BaseModel):
 class RunwayResponse(BaseModel):
     average_monthly_burn: float
     median_monthly_burn: Optional[float] = None
+    ewma_monthly_burn: Optional[float] = None
     burn_volatility_std: Optional[float] = None
+    net_monthly_burn: Optional[float] = None
+    committed_burn_ratio: Optional[float] = None
     runway_months: float
     status: str
     burn_trend: str
     trend_slope: Optional[float] = None
+    forecast_insight: Optional[str] = None
     monte_carlo: Optional[MonteCarloMetrics] = None
 
 class TransactionToCategorize(BaseModel):
     title: str = Field(..., min_length=1, max_length=250)
     amount: Optional[float] = Field(None, ge=0, le=1e11)
+    labeled_examples: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
 
 class CategorizationResponse(BaseModel):
     category: str
@@ -135,11 +142,20 @@ class TransactionItem(BaseModel):
     title: Optional[str] = Field("", max_length=250)
     amount: float = Field(..., ge=0, le=1e11)
     date: Optional[str] = Field(None, max_length=50)
+    category: Optional[str] = Field(None, max_length=100)
+    is_recurring: Optional[bool] = None
 
 class AnomalyDetectionRequest(BaseModel):
     transactions: List[TransactionItem] = Field(
         ..., min_length=1, max_length=1000, description="Transactions to analyze for spending anomalies"
     )
+
+class RecurringPredictRequest(BaseModel):
+    transactions: List[TransactionItem] = Field(
+        default_factory=list, max_length=5000, description="Historical expense transactions"
+    )
+    horizon_days: int = Field(30, ge=1, le=365)
+    reference_date: Optional[str] = Field(None, max_length=20)
 
 class RealizedTradeInput(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -189,6 +205,8 @@ def calculate_runway_logic(
     liquid_cash: float,
     monthly_expenses: List[float],
     random_seed: Optional[int] = None,
+    monthly_income: Optional[List[float]] = None,
+    recurring_monthly_commitments: Optional[float] = None,
 ) -> RunwayResponse:
     if not monthly_expenses:
         raise HTTPException(status_code=400, detail="At least one monthly expense figure is required.")
@@ -196,6 +214,12 @@ def calculate_runway_logic(
     valid_expenses = [x for x in monthly_expenses if not math.isnan(x) and not math.isinf(x) and x >= 0]
     if not valid_expenses:
         raise HTTPException(status_code=400, detail="Valid non-negative monthly expenses required.")
+
+    # Compute Exponentially Weighted Moving Average (alpha=0.40) so recent months weigh more
+    alpha = 0.40
+    ewma_burn = valid_expenses[0]
+    for val in valid_expenses[1:]:
+        ewma_burn = alpha * val + (1.0 - alpha) * ewma_burn
 
     if NUMPY_AVAILABLE:
         arr = np.array(valid_expenses, dtype=np.float64)
@@ -228,9 +252,11 @@ def calculate_runway_logic(
             rng = np.random.default_rng(random_seed)
             n_sims = 500
             max_horizon = 120
-            # Generate simulated monthly burn samples from normal distribution truncated at 0
-            simulated_burns = rng.normal(loc=burn_rate, scale=max(std_dev, 1.0), size=(n_sims, max_horizon))
-            simulated_burns = np.clip(simulated_burns, a_min=1.0, a_max=None)
+            # Center simulation on blended mean + EWMA burn for trend responsiveness
+            sim_center = 0.5 * burn_rate + 0.5 * ewma_burn if len(arr) >= 3 else burn_rate
+            simulated_burns = rng.normal(loc=sim_center, scale=max(std_dev, 1.0), size=(n_sims, max_horizon))
+            floor_burn = max(1.0, float(recurring_monthly_commitments or 0.0) * 0.85)
+            simulated_burns = np.clip(simulated_burns, a_min=floor_burn, a_max=None)
             cumulative_burn = np.cumsum(simulated_burns, axis=1)
 
             # Find first month where cumulative burn exceeds liquid_cash
@@ -265,15 +291,32 @@ def calculate_runway_logic(
                 trend = "decreasing_burn"
         monte_carlo_res = None
 
+    valid_income = [
+        x for x in (monthly_income or [])
+        if not math.isnan(x) and not math.isinf(x) and x >= 0
+    ]
+    avg_income = (sum(valid_income) / len(valid_income)) if valid_income else None
+    effective_burn = ewma_burn if len(valid_expenses) >= 3 else burn_rate
+    net_burn = round(effective_burn - avg_income, 2) if avg_income is not None else None
+    committed_ratio = (
+        round(min(1.0, float(recurring_monthly_commitments) / max(burn_rate, 1.0)), 3)
+        if recurring_monthly_commitments is not None and burn_rate > 0
+        else None
+    )
+
     if burn_rate <= 0:
         return RunwayResponse(
             average_monthly_burn=0.0,
             median_monthly_burn=0.0,
+            ewma_monthly_burn=0.0,
             burn_volatility_std=0.0,
+            net_monthly_burn=net_burn,
+            committed_burn_ratio=committed_ratio,
             runway_months=999.0,
             status="infinite",
             burn_trend="stable",
             trend_slope=0.0,
+            forecast_insight="Zero average burn detected; liquid runway is unconstrained.",
             monte_carlo=None,
         )
 
@@ -285,21 +328,39 @@ def calculate_runway_logic(
     else:
         status = "healthy"
 
+    if net_burn is not None and net_burn <= 0:
+        insight = f"Cashflow-positive by ₹{abs(net_burn):,.0f}/mo; liquid buffer ({runway:.1f}m gross) is compounding."
+    elif trend == "increasing_burn":
+        insight = f"Recent burn (EWMA ₹{ewma_burn:,.0f}/mo) is trending upward; target 6+ months liquid buffer."
+    elif committed_ratio is not None and committed_ratio >= 0.6:
+        insight = f"{committed_ratio * 100:.0f}% of burn is fixed recurring commitments; discretionary flexibility is low."
+    else:
+        insight = f"Liquid buffer covers ~{runway:.1f} months at ₹{burn_rate:,.0f}/mo average burn."
+
     return RunwayResponse(
         average_monthly_burn=round(burn_rate, 2),
         median_monthly_burn=round(median_burn, 2) if median_burn is not None else None,
+        ewma_monthly_burn=round(ewma_burn, 2),
         burn_volatility_std=round(std_dev, 2) if std_dev is not None else None,
+        net_monthly_burn=net_burn,
+        committed_burn_ratio=committed_ratio,
         runway_months=runway,
         status=status,
         burn_trend=trend,
         trend_slope=trend_slope,
+        forecast_insight=insight,
         monte_carlo=monte_carlo_res,
     )
 
-def categorize_transaction_logic(title: str, amount: Optional[float] = None) -> CategorizationResponse:
+def categorize_transaction_logic(
+    title: str,
+    amount: Optional[float] = None,
+    labeled_examples: Optional[List[Dict[str, Any]]] = None,
+) -> CategorizationResponse:
     """
     Delegates single-transaction categorization to the hybrid Indian banking
-    TransactionClassifier so merchant DB, UPI P2P/P2M, EMIs, refunds, and statutory rules stay unified.
+    TransactionClassifier so merchant DB, UPI P2P/P2M, EMIs, refunds, statutory rules,
+    and TF-IDF/Naive Bayes ML adaptation stay unified.
     """
     t = title.lower().strip()
     inflow_hints = ("salary", "payroll", "dividend", "interest credit", "int.pd", "bonus")
@@ -317,6 +378,7 @@ def categorize_transaction_logic(title: str, amount: Optional[float] = None) -> 
                 direction=direction,
                 original_narration=title,
                 transaction_date=today_ist(),
+                labeled_examples=labeled_examples,
             )
         )
         return CategorizationResponse(
@@ -332,12 +394,43 @@ def get_field_val(item: Any, name: str, default: Any = "") -> Any:
         return item.get(name, default)
     return getattr(item, name, default)
 
+def _compute_stats_baseline(vals: List[float]) -> Dict[str, float]:
+    n = len(vals)
+    if NUMPY_AVAILABLE:
+        arr = np.array(vals, dtype=np.float64)
+        mean = float(np.mean(arr))
+        std = float(np.std(arr))
+        median = float(np.median(arr))
+        mad = float(np.median(np.abs(arr - median)))
+        q1 = float(np.percentile(arr, 25))
+        q3 = float(np.percentile(arr, 75))
+    else:
+        mean = sum(vals) / n
+        std = math.sqrt(sum((x - mean) ** 2 for x in vals) / n)
+        s = sorted(vals)
+        mid = n // 2
+        median = (s[mid - 1] + s[mid]) / 2.0 if n % 2 == 0 else s[mid]
+        devs = sorted(abs(x - median) for x in vals)
+        mad = (devs[mid - 1] + devs[mid]) / 2.0 if n % 2 == 0 else devs[mid]
+        q1 = s[n // 4]
+        q3 = s[(3 * n) // 4]
+    return {
+        "mean": mean,
+        "std": std,
+        "median": median,
+        "mad": mad,
+        "q1": q1,
+        "q3": q3,
+        "iqr": max(0.0, q3 - q1),
+    }
+
 def detect_anomalies_logic(transactions: List[Any]):
     if not transactions or len(transactions) < 4:
         return {
             "total_analyzed": len(transactions),
             "anomalies_found": 0,
             "threshold_z_score": 2.5,
+            "detection_mode": "insufficient_samples",
             "items": [],
         }
 
@@ -353,65 +446,104 @@ def detect_anomalies_logic(transactions: List[Any]):
             continue
 
     if len(amounts_list) < 4:
-        return {"total_analyzed": len(transactions), "anomalies_found": 0, "threshold_z_score": 2.5, "items": []}
+        return {
+            "total_analyzed": len(transactions),
+            "anomalies_found": 0,
+            "threshold_z_score": 2.5,
+            "detection_mode": "insufficient_samples",
+            "items": [],
+        }
 
     threshold = 2.5
+    global_stats = _compute_stats_baseline(amounts_list)
+    mean = global_stats["mean"]
+    std_dev = global_stats["std"]
+
+    # Group by category for stratified robust anomaly detection (prevents rent/EMI from masking food spikes)
+    cat_groups: Dict[str, List[float]] = {}
+    for i, tx in enumerate(valid_items):
+        raw_cat = str(get_field_val(tx, "category", "") or "").strip()
+        norm_cat = raw_cat.lower()
+        if norm_cat and norm_cat not in ("other", "uncategorized", "unknown"):
+            cat_groups.setdefault(norm_cat, []).append(amounts_list[i])
+
+    cat_baselines: Dict[str, Dict[str, float]] = {
+        c: _compute_stats_baseline(vals)
+        for c, vals in cat_groups.items()
+        if len(vals) >= 4
+    }
+
+    # Track potential duplicate non-recurring charges on the same day
+    seen_dup_keys: Dict[tuple, int] = {}
+    dup_indices = set()
+    for i, tx in enumerate(valid_items):
+        title_norm = " ".join(str(get_field_val(tx, "title", "") or "").lower().split())
+        date_val = str(get_field_val(tx, "date", get_field_val(tx, "expense_date", "")) or "")[:10]
+        is_rec = bool(get_field_val(tx, "is_recurring", False))
+        amt = round(amounts_list[i], 2)
+        if not is_rec and title_norm and len(title_norm) >= 3 and date_val and amt >= 50.0:
+            key = (title_norm, amt, date_val)
+            if key in seen_dup_keys:
+                dup_indices.add(i)
+            else:
+                seen_dup_keys[key] = i
+
     results = []
     anomalies_count = 0
 
-    if NUMPY_AVAILABLE:
-        amounts = np.array(amounts_list, dtype=np.float64)
-        mean = float(np.mean(amounts))
-        std_dev = float(np.std(amounts))
-        median = float(np.median(amounts))
+    for i, tx in enumerate(valid_items):
+        amt = amounts_list[i]
+        raw_cat = str(get_field_val(tx, "category", "") or "").strip()
+        norm_cat = raw_cat.lower()
+        used_cat_baseline = norm_cat in cat_baselines
+        base = cat_baselines[norm_cat] if used_cat_baseline else global_stats
 
-        # Vectorized Standard Z-Score
-        z_scores = (amounts - mean) / std_dev if std_dev > 0 else np.zeros_like(amounts)
+        z_score = round((amt - base["mean"]) / base["std"], 2) if base["std"] > 0 else 0.0
+        mod_z = round((0.6745 * abs(amt - base["median"])) / base["mad"], 2) if base["mad"] > 0 else 0.0
+        iqr_fence = base["q3"] + 1.5 * base["iqr"] if base["iqr"] > 0 else float("inf")
 
-        # Robust Modified Z-Score using Median Absolute Deviation (MAD)
-        # Boris Iglewicz & David Hoaglin (1993): M_i = 0.6745 * |x_i - median| / raw_mad
-        raw_mad = float(np.median(np.abs(amounts - median)))
-        if raw_mad > 0:
-            modified_z = 0.6745 * np.abs(amounts - median) / raw_mad
-        else:
-            modified_z = np.zeros_like(amounts)
+        is_spike = bool(
+            z_score >= threshold
+            or mod_z >= 3.5
+            or (base["iqr"] > 0 and amt > iqr_fence and amt > base["median"] * 2.0)
+        )
+        is_dup = i in dup_indices
+        is_anomaly = is_spike or is_dup
 
-        for i, tx in enumerate(valid_items):
-            amt = amounts_list[i]
-            z_score = round(float(z_scores[i]), 2)
-            mod_z = round(float(modified_z[i]), 2)
-            is_anomaly = bool(z_score >= threshold or mod_z >= 3.5)
-            if is_anomaly:
-                anomalies_count += 1
+        if is_anomaly:
+            anomalies_count += 1
+            if is_dup and not is_spike:
+                anomaly_type = "duplicate_charge"
+                reason = f"Possible duplicate charge: identical ₹{amt:,.0f} transaction on {str(get_field_val(tx, 'date', get_field_val(tx, 'expense_date', '')))[:10]}"
+                score = 0.82
+            elif used_cat_baseline:
+                anomaly_type = "category_spike"
+                ratio = round(amt / max(base["median"], 1.0), 1)
+                reason = f"{ratio}x higher than typical {raw_cat} spend (median ₹{base['median']:,.0f})"
+                score = round(min(0.99, max(0.55, max(z_score / 4.0, mod_z / 6.0))), 2)
+            else:
+                anomaly_type = "global_spike"
+                ratio = round(amt / max(base["median"], 1.0), 1)
+                reason = f"{ratio}x higher than overall median spend (₹{base['median']:,.0f})"
+                score = round(min(0.99, max(0.55, max(z_score / 4.0, mod_z / 6.0))), 2)
+
             date_val = str(get_field_val(tx, "date", get_field_val(tx, "expense_date", "")))
             results.append({
                 "id": str(get_field_val(tx, "id", "")),
                 "title": str(get_field_val(tx, "title", "")),
+                "category": raw_cat or None,
                 "amount": amt,
                 "date": date_val,
                 "z_score": z_score,
                 "modified_z_score": mod_z,
-                "is_anomaly": is_anomaly,
+                "is_anomaly": True,
+                "anomaly_type": anomaly_type,
+                "anomaly_score": score,
+                "baseline_median": round(base["median"], 2),
+                "anomaly_reason": reason,
             })
-    else:
-        mean = sum(amounts_list) / len(amounts_list)
-        variance = sum((x - mean) ** 2 for x in amounts_list) / len(amounts_list)
-        std_dev = math.sqrt(variance)
-        for tx in valid_items:
-            amt = float(get_field_val(tx, "amount", 0))
-            z_score = round((amt - mean) / std_dev, 2) if std_dev > 0 else 0.0
-            is_anomaly = z_score >= threshold
-            if is_anomaly:
-                anomalies_count += 1
-            date_val = str(get_field_val(tx, "date", get_field_val(tx, "expense_date", "")))
-            results.append({
-                "id": str(get_field_val(tx, "id", "")),
-                "title": str(get_field_val(tx, "title", "")),
-                "amount": amt,
-                "date": date_val,
-                "z_score": z_score,
-                "is_anomaly": is_anomaly,
-            })
+
+    results.sort(key=lambda r: (r["anomaly_score"], r["amount"]), reverse=True)
 
     return {
         "total_analyzed": len(transactions),
@@ -419,7 +551,8 @@ def detect_anomalies_logic(transactions: List[Any]):
         "mean_amount": round(mean, 2),
         "std_deviation": round(std_dev, 2),
         "threshold_z_score": threshold,
-        "items": [r for r in results if r["is_anomaly"]],
+        "detection_mode": "category_stratified_mad" if cat_baselines else "global_mad",
+        "items": results,
     }
 
 def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Optional[str] = None):
@@ -469,7 +602,12 @@ def calculate_runway(
     auth=Depends(verify_auth_dependency),
 ):
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
-    return calculate_runway_logic(payload.liquid_cash, payload.monthly_expenses)
+    return calculate_runway_logic(
+        payload.liquid_cash,
+        payload.monthly_expenses,
+        monthly_income=payload.monthly_income,
+        recurring_monthly_commitments=payload.recurring_monthly_commitments,
+    )
 
 @app.post("/api/py/categorize", response_model=CategorizationResponse)
 @app.post("/categorize", response_model=CategorizationResponse)
@@ -479,7 +617,11 @@ def categorize_transaction(
     auth=Depends(verify_auth_dependency),
 ):
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
-    return categorize_transaction_logic(payload.title, payload.amount)
+    return categorize_transaction_logic(
+        payload.title,
+        payload.amount,
+        labeled_examples=payload.labeled_examples,
+    )
 
 @app.post("/api/py/analytics/anomalies")
 @app.post("/analytics/anomalies")
@@ -490,6 +632,23 @@ def detect_anomalies(
 ):
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return detect_anomalies_logic(payload.transactions)
+
+@app.post("/api/py/analytics/recurring-predict")
+@app.post("/analytics/recurring-predict")
+def predict_recurring_bills(
+    payload: RecurringPredictRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth=Depends(verify_auth_dependency),
+):
+    resolve_authorized_user_id(auth, x_user_id=x_user_id)
+    from calculation_engine.core.validators import parse_iso_date
+    from calculation_engine.intelligence.recurring_predictor import predict_recurring_subscriptions
+    ref_d = parse_iso_date(payload.reference_date) if payload.reference_date else None
+    return predict_recurring_subscriptions(
+        [t.model_dump() for t in payload.transactions],
+        reference_date=ref_d,
+        horizon_days=payload.horizon_days,
+    )
 
 @app.post("/api/py/analytics/tax")
 @app.post("/analytics/tax")

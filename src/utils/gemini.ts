@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { inferExpenseCategory } from "@/utils/expenseParser";
+import { retrieveFinancialRagContext } from "@/utils/financialRag";
 import {
   MASTER_EXPENSE_CATEGORIES,
   MASTER_EXPENSE_CATEGORY_SET,
@@ -130,12 +131,14 @@ export async function generateFinancialAnswer({
   prompt: userPrompt,
   question,
   financialContext,
+  ragContext,
   accountsSummary,
   userName,
 }: {
   prompt?: string;
   question?: string;
   financialContext?: string;
+  ragContext?: string;
   accountsSummary?: { name: string; balance: number; type: string }[];
   userName?: string;
 }): Promise<{ success: boolean; text: string; answer: string | null; error?: string }> {
@@ -145,11 +148,17 @@ export async function generateFinancialAnswer({
   }
 
   const effectiveQuery = (userPrompt || question || "").trim();
-  const contextSummary =
-    financialContext ||
-    (accountsSummary && accountsSummary.length > 0
+  const accountText =
+    accountsSummary && accountsSummary.length > 0
       ? `Linked Accounts: ${accountsSummary.map((a) => `${a.name} (${a.type}: ₹${a.balance})`).join(", ")}`
-      : "No pre-loaded summary.");
+      : "";
+  const contextSummary =
+    [accountText, financialContext].filter(Boolean).join("\n") || "No pre-loaded summary.";
+
+  const effectiveRag =
+    ragContext !== undefined
+      ? ragContext
+      : retrieveFinancialRagContext(effectiveQuery, [], 3).formattedContext;
 
   const fullPrompt = `${SYSTEM_INSTRUCTIONS}
 
@@ -157,6 +166,11 @@ ${userName ? `User Name: ${userName}` : ""}
 === USER LIVE FINANCIAL SUMMARY ===
 ${contextSummary}
 ====================================
+${
+  effectiveRag
+    ? `\n=== VERIFIED KNOWLEDGE & RETRIEVED CONTEXT ===\n${effectiveRag}\n===============================================\nGround tax rates, slabs, and numbers in the retrieved context above when applicable.`
+    : ""
+}
 
 User Question: "${effectiveQuery}"
 

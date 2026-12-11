@@ -44,6 +44,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
+import { buildLiveUserRagContext } from "@/utils/financialRag";
 import { fetchStockQuote } from "@/utils/stockQuote";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { ensureFamilyMemberCard } from "@/lib/backend/familyAutoCreate";
@@ -1600,9 +1601,12 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, status: "ai_answered" });
       }
 
+      const ragData = await buildLiveUserRagContext(userId, queryPrompt);
       const geminiRes = await generateFinancialAnswer({
         prompt: queryPrompt,
         userName,
+        financialContext: ragData.liveSummary || undefined,
+        ragContext: ragData.ragContext,
         accountsSummary: userAccounts.map((a) => ({ name: a.name, balance: a.balance, type: a.type })),
       });
 
@@ -2017,11 +2021,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Case D: General Conversational Query -> Gemini AI
+    // Case D: General Conversational Query -> Hybrid RAG + Gemini AI
     if (process.env.GEMINI_API_KEY) {
+      const ragData = await buildLiveUserRagContext(userId, rawText);
       const geminiRes = await generateFinancialAnswer({
         prompt: rawText,
         userName,
+        financialContext: ragData.liveSummary || undefined,
+        ragContext: ragData.ragContext,
         accountsSummary: userAccounts.map((a) => ({
           name: a.name,
           balance: a.balance,

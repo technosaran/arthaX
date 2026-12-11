@@ -147,7 +147,7 @@ export const POST = createApiRoute({
       const base64Content = buffer.toString("base64");
       const [defaultCandidates, classificationContext] = await Promise.all([
         fetchUserPasswordCandidates(userId!).catch(() => []),
-        fetchUserClassificationContext(userId!).catch(() => ({ familyMembers: [], userRules: [] })),
+        fetchUserClassificationContext(userId!).catch(() => ({ familyMembers: [], userRules: [], labeledExamples: [] })),
       ]);
       const candidatePasswords = password ? [password.trim(), ...defaultCandidates] : defaultCandidates;
 
@@ -159,6 +159,9 @@ export const POST = createApiRoute({
         account_id: accountId || undefined,
         family_members: classificationContext.familyMembers,
         user_rules: classificationContext.userRules,
+        ...(classificationContext.labeledExamples && classificationContext.labeledExamples.length > 0
+          ? { labeled_examples: classificationContext.labeledExamples }
+          : {}),
       };
 
       const pyServiceUrl = getPythonServiceUrl();

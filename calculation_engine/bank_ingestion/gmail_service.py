@@ -807,6 +807,7 @@ class GmailStatementIngestor:
         skip_message_ids: Optional[List[str]] = None,
         skip_attachment_keys: Optional[List[str]] = None,
         owner_names: Optional[List[str]] = None,
+        labeled_examples: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
@@ -1151,6 +1152,7 @@ class GmailStatementIngestor:
                                 bank_name=parse_res.bank_name or detected_bank,
                                 family_members=family_members,
                                 user_rules=user_rules,
+                                labeled_examples=labeled_examples,
                             )
                         )
                         tx_dict = tx.model_dump()

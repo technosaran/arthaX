@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Optional, Dict, Any, List, Tuple
 from .models import TransactionClassificationInput, ClassificationResult
 from .entity_database import lookup_merchant_by_name, lookup_merchant_by_vpa, is_merchant_qr_vpa
+from .ml_classifier import ml_classifier
 from .upi_parser import parse_upi_narration, parse_bank_transfer_narration, clean_upi_counterparty
 
 
@@ -721,6 +722,51 @@ class TransactionClassifier:
                 resolved_cp_type = "UNKNOWN"
                 resolved_conf = Decimal("0.6000")
 
+            # 13a. Hybrid ML / User-Adapted Counterparty Classification before falling back to "Other Expense"
+            if direction == "DEBIT" and not is_p2p:
+                ml_query = f"{display_cp} {vpa or ''} {narration}".strip()
+                ml_pred = ml_classifier.predict(
+                    ml_query,
+                    amount=float(tx.amount),
+                    labeled_examples=tx.labeled_examples,
+                )
+                if ml_pred is not None:
+                    return ClassificationResult(
+                        category=ml_pred.category,
+                        transaction_type=ml_pred.transaction_type,
+                        confidence=Decimal(f"{ml_pred.confidence:.4f}"),
+                        reason=f"ML_HYBRID:{ml_pred.method}",
+                        merchant_name=display_cp,
+                        merchant_category=ml_pred.category,
+                        counterparty_name=display_cp,
+                        counterparty_identifier=vpa,
+                        counterparty_type="MERCHANT" if resolved_cp_type != "INDIVIDUAL" else "INDIVIDUAL",
+                        channel=channel_resolved,
+                        needs_review=ml_pred.confidence < 0.78,
+                        normalized_narration=narration,
+                    )
+            elif is_p2p and tx.labeled_examples:
+                ml_pred = ml_classifier.predict(
+                    f"{display_cp} {vpa or ''} {narration}".strip(),
+                    amount=float(tx.amount),
+                    labeled_examples=tx.labeled_examples,
+                )
+                if ml_pred is not None and ml_pred.method == "NB_TFIDF_USER_ADAPTED":
+                    return ClassificationResult(
+                        category=ml_pred.category,
+                        transaction_type=ml_pred.transaction_type,
+                        confidence=Decimal(f"{ml_pred.confidence:.4f}"),
+                        reason=f"ML_HYBRID:{ml_pred.method}",
+                        merchant_name=display_cp,
+                        merchant_category=ml_pred.category,
+                        counterparty_name=display_cp,
+                        counterparty_identifier=vpa,
+                        counterparty_type="INDIVIDUAL",
+                        channel=channel_resolved,
+                        needs_review=False,
+                        normalized_narration=narration,
+                    )
+
             if direction == "CREDIT":
                 return ClassificationResult(
                     category="Other Inflow",
@@ -756,6 +802,28 @@ class TransactionClassifier:
                 needs_review=not (is_p2m or is_p2p),
                 normalized_narration=narration,
             )
+
+        # 13b. Hybrid ML Fallback for non-UPI / POS / NACH / Card narrations
+        if direction == "DEBIT":
+            ml_pred = ml_classifier.predict(
+                narration,
+                amount=float(tx.amount),
+                labeled_examples=tx.labeled_examples,
+            )
+            if ml_pred is not None:
+                return ClassificationResult(
+                    category=ml_pred.category,
+                    transaction_type=ml_pred.transaction_type,
+                    confidence=Decimal(f"{ml_pred.confidence:.4f}"),
+                    reason=f"ML_HYBRID:{ml_pred.method}",
+                    merchant_name=cp_name,
+                    merchant_category=ml_pred.category,
+                    counterparty_name=cp_name,
+                    counterparty_identifier=vpa,
+                    channel=channel_resolved,
+                    needs_review=ml_pred.confidence < 0.78,
+                    normalized_narration=narration,
+                )
 
         # 14. Clean Direction Fallback
         if direction == "DEBIT":

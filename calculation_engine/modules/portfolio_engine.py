@@ -350,6 +350,7 @@ class PortfolioEngine(BaseCalculator):
 
             holding_summaries.append({
                 "symbol": str(h.get("symbol") or h.get("name") or ""),
+                "asset_class": str(h.get("asset_class") or h.get("type") or "equity").strip().lower(),
                 "quantity": str(quantize_units(qty)),
                 "weighted_avg_price": str(quantize_currency(avg_p)),
                 "current_price": str(quantize_currency(cur_p)),
@@ -493,10 +494,14 @@ class PortfolioEngine(BaseCalculator):
         top_winners = [h for h in sorted_by_pnl if Decimal(h["unrealized_pnl"]) > Decimal("0.00")][:3]
         top_laggards = [h for h in reversed(sorted_by_pnl) if Decimal(h["unrealized_pnl"]) < Decimal("0.00")][:3]
 
-        # 6. Concentration Analysis (Herfindahl-Hirschman Index)
+        # 6. Concentration Analysis (Herfindahl-Hirschman Index), Asset Allocation & Tax Harvesting Signals
         hhi_score = Decimal("0.00")
         effective_bets = Decimal("0.00")
         concentration_tier = "WELL_DIVERSIFIED"
+        single_position_risk_alerts: List[Dict[str, Any]] = []
+        asset_class_map: Dict[str, Dict[str, Decimal]] = defaultdict(
+            lambda: {"invested": Decimal("0.00"), "current_value": Decimal("0.00"), "pnl": Decimal("0.00")}
+        )
 
         holdings_total_value = sum((Decimal(h["current_value"]) for h in holding_summaries), Decimal("0.00"))
         denom_value = holdings_total_value if holdings_total_value > Decimal("0.00") else final_portfolio_value
@@ -510,6 +515,69 @@ class PortfolioEngine(BaseCalculator):
                 concentration_tier = "HEAVILY_CONCENTRATED"
             elif hhi_score >= Decimal("1500.00"):
                 concentration_tier = "MODERATELY_CONCENTRATED"
+
+            for h, w in zip(holding_summaries, weights):
+                ac = str(h.get("asset_class") or "equity")
+                asset_class_map[ac]["invested"] += Decimal(h["invested_amount"])
+                asset_class_map[ac]["current_value"] += Decimal(h["current_value"])
+                asset_class_map[ac]["pnl"] += Decimal(h["unrealized_pnl"])
+                if len(holding_summaries) >= 2 and w >= Decimal("25.00"):
+                    single_position_risk_alerts.append({
+                        "symbol": h["symbol"],
+                        "weight_percent": float(quantize_currency(w)),
+                        "severity": "HIGH" if w >= Decimal("40.00") else "MEDIUM",
+                        "recommendation": f"Consider trimming {h['symbol']} ({float(quantize_currency(w)):.1f}% weight) below 25% to reduce single-asset concentration risk.",
+                    })
+
+        asset_class_allocation = []
+        for ac, totals in sorted(asset_class_map.items(), key=lambda kv: kv[1]["current_value"], reverse=True):
+            wt = safe_percentage(totals["current_value"], denom_value) if denom_value > Decimal("0.00") else Decimal("0.00")
+            asset_class_allocation.append({
+                "asset_class": ac,
+                "invested_amount": str(quantize_currency(totals["invested"])),
+                "current_value": str(quantize_currency(totals["current_value"])),
+                "unrealized_pnl": str(quantize_currency(totals["pnl"])),
+                "weight_percent": float(wt),
+            })
+
+        # Tax-Loss & ₹1.25L Annual LTCG Exemption Harvesting Signals
+        ltcg_gains = Decimal("0.00")
+        stcl_losses = Decimal("0.00")
+        ltcl_losses = Decimal("0.00")
+        harvest_candidates: List[Dict[str, Any]] = []
+        for h in holding_summaries:
+            upnl = Decimal(h["unrealized_pnl"])
+            status = str(h.get("tax_holding_status") or "UNKNOWN")
+            if status in ("LTCG_QUALIFIED", "LTCG") and upnl > Decimal("0.00"):
+                ltcg_gains += upnl
+                harvest_candidates.append({
+                    "symbol": h["symbol"],
+                    "action": "HARVEST_LTCG_EXEMPTION",
+                    "unrealized_pnl": str(quantize_currency(upnl)),
+                    "tax_holding_status": status,
+                    "rationale": "Eligible for ₹1.25L annual Section 112A LTCG tax-free step-up.",
+                })
+            elif status in ("STCG_ACTIVE", "STCG") and upnl < Decimal("0.00"):
+                stcl_losses += abs(upnl)
+                harvest_candidates.append({
+                    "symbol": h["symbol"],
+                    "action": "HARVEST_STCL_OFFSET",
+                    "unrealized_pnl": str(quantize_currency(upnl)),
+                    "tax_holding_status": status,
+                    "rationale": "Short-term loss can offset both STCG (20%) and LTCG (12.5%).",
+                })
+            elif status in ("LTCG_QUALIFIED", "LTCG") and upnl < Decimal("0.00"):
+                ltcl_losses += abs(upnl)
+                harvest_candidates.append({
+                    "symbol": h["symbol"],
+                    "action": "HARVEST_LTCL_OFFSET",
+                    "unrealized_pnl": str(quantize_currency(upnl)),
+                    "tax_holding_status": status,
+                    "rationale": "Long-term loss can offset taxable LTCG (12.5%).",
+                })
+
+        harvest_candidates.sort(key=lambda c: abs(Decimal(c["unrealized_pnl"])), reverse=True)
+        ltcg_free_headroom = min(ltcg_gains, Decimal("125000.00"))
 
         return {
             "currency": preferred_currency,
@@ -543,6 +611,15 @@ class PortfolioEngine(BaseCalculator):
                 "herfindahl_index_hhi": float(hhi_score),
                 "effective_number_of_bets": float(effective_bets),
                 "concentration_tier": concentration_tier,
+                "single_position_risk_alerts": single_position_risk_alerts,
+            },
+            "asset_class_allocation": asset_class_allocation,
+            "tax_harvesting_signals": {
+                "ltcg_unrealized_gains": str(quantize_currency(ltcg_gains)),
+                "ltcg_125k_exemption_harvestable": str(quantize_currency(ltcg_free_headroom)),
+                "stcl_harvestable_losses": str(quantize_currency(stcl_losses)),
+                "ltcl_harvestable_losses": str(quantize_currency(ltcl_losses)),
+                "candidate_holdings": harvest_candidates[:8],
             },
             "holdings": holding_summaries,
             "cash_flows_count": len(cash_flows),

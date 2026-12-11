@@ -20,6 +20,7 @@ class TransactionClassificationInput(BaseModel):
     user_accounts: Optional[List[Dict[str, Any]]] = None
     family_members: Optional[List[Dict[str, Any]]] = None
     user_rules: Optional[List[Dict[str, Any]]] = None
+    labeled_examples: Optional[List[Dict[str, Any]]] = None
 
 
 class ClassificationResult(BaseModel):

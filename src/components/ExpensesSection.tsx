@@ -150,6 +150,7 @@ export default function ExpensesSection() {
   const [candidateCategoryOverrides, setCandidateCategoryOverrides] = useState<Record<string, string>>({});
   const [applyingCandidateKey, setApplyingCandidateKey] = useState<string | null>(null);
   const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
+  const [anomalousReasons, setAnomalousReasons] = useState<Record<string, { reason?: string; type?: string }>>({});
   const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [isRulesOpen, setIsRulesOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
@@ -170,6 +171,7 @@ export default function ExpensesSection() {
       setExpenses([]);
       setAccounts([]);
       setAnomalousIds(new Set());
+      setAnomalousReasons({});
     }
   }, [user]);
 
@@ -872,6 +874,7 @@ export default function ExpensesSection() {
   useEffect(() => {
     if (expenses.length < 4) {
       setAnomalousIds(new Set());
+      setAnomalousReasons({});
       return;
     }
     const controller = new AbortController();
@@ -885,16 +888,25 @@ export default function ExpensesSection() {
           title: e.title,
           amount: e.amount,
           date: e.expense_date,
+          category: e.category,
         })),
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
         const items = j?.items || j?.result?.items || [];
-        const ids = new Set<string>(
-          Array.isArray(items) ? items.map((x: { id?: string }) => String(x.id || "")).filter(Boolean) : []
-        );
+        const ids = new Set<string>();
+        const reasons: Record<string, { reason?: string; type?: string }> = {};
+        if (Array.isArray(items)) {
+          for (const x of items as Array<{ id?: string; anomaly_reason?: string; anomaly_type?: string }>) {
+            const id = String(x.id || "");
+            if (!id) continue;
+            ids.add(id);
+            reasons[id] = { reason: x.anomaly_reason, type: x.anomaly_type };
+          }
+        }
         setAnomalousIds(ids);
+        setAnomalousReasons(reasons);
       })
       .catch(() => {});
     return () => controller.abort();
@@ -1354,9 +1366,12 @@ export default function ExpensesSection() {
                               </span>
                             )}
                             {anomalousIds.has(item.id) && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase">
+                              <span
+                                title={anomalousReasons[item.id]?.reason || "Unusual spending spike detected"}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[9px] font-bold uppercase"
+                              >
                                 <AlertTriangle size={9} />
-                                Spike
+                                {anomalousReasons[item.id]?.type === "duplicate_charge" ? "Duplicate" : "Spike"}
                               </span>
                             )}
                             {display.visibleTags.slice(0, 3).map((t) => (

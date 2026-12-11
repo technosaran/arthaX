@@ -232,14 +232,14 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                 mapped.setdefault("ref", idx)
             elif u in ("DR/CR", "CR/DR", "DR / CR", "CR / DR", "TYPE") or "DR/CR" in u or "CR/DR" in u:
                 mapped.setdefault("type", idx)
+            elif any(k in u for k in ("BALANCE", "CLOSING BAL", "RUNNING BAL")):
+                mapped.setdefault("balance", idx)
             elif ("DEBIT" in u and "CREDIT" in u) or ("WITHDRAWAL" in u and "DEPOSIT" in u):
                 mapped.setdefault("amount", idx)
             elif any(k in u for k in ("WITHDRAWAL", "DEBIT", "DR AMT", "DR AMOUNT")) or re.search(r"\bDR\.?\b", u):
                 mapped.setdefault("debit", idx)
             elif any(k in u for k in ("DEPOSIT", "CREDIT", "CR AMT", "CR AMOUNT")) or re.search(r"\bCR\.?\b", u):
                 mapped.setdefault("credit", idx)
-            elif any(k in u for k in ("BALANCE", "CLOSING BAL", "RUNNING BAL")):
-                mapped.setdefault("balance", idx)
             elif "AMOUNT" in u or u == "AMT":
                 mapped.setdefault("amount", idx)
 
@@ -294,7 +294,9 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                     continue
 
                 if expected_cols and len(cleaned_cells) != expected_cols:
-                    # Tolerate minor trailing empty columns if mapped indices still fit
+                    # Reject collapsed rows (fewer cells than header) so missing middle columns never shift Balance into Credit/Debit
+                    if len(cleaned_cells) < expected_cols:
+                        continue
                     max_idx = max(col_map.values())
                     if max_idx >= len(cleaned_cells):
                         continue
@@ -411,14 +413,15 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                 if not ref_no and narration:
                     ref_no = extract_transaction_reference(narration)
 
+                fallback_label = "Bank Credit" if direction == "CREDIT" else "Bank Debit"
                 transactions.append(
                     ParsedTransactionItem(
                         transaction_date=parsed_d,
                         value_date=val_d,
                         amount=amount,
                         direction=direction,
-                        original_narration=narration or f"{direction} {amount}",
-                        normalized_narration=narration or f"{direction} {amount}",
+                        original_narration=narration or fallback_label,
+                        normalized_narration=narration or fallback_label,
                         transaction_reference=ref_no,
                         balance_after_transaction=bal_amt,
                         raw_row_index=raw_idx,

@@ -644,14 +644,16 @@ async function executeSyncUserGmailStatements(
   };
 
   try {
-    const [{ familyMembers, userRules }, { skipMessageIds, skipAttachmentKeys }] = await Promise.all([
+    const [classificationCtx, { skipMessageIds, skipAttachmentKeys }] = await Promise.all([
       fetchUserClassificationContext(userId).catch(() => ({
         familyMembers: [],
         userRules: [],
+        labeledExamples: [],
       })),
       loadProcessedGmailSkips(userId),
     ]);
-    const classificationContext = { familyMembers, userRules };
+    const { familyMembers, userRules, labeledExamples } = classificationCtx;
+    const classificationContext = { familyMembers, userRules, labeledExamples };
 
     const pyPayload = {
       user_id: userId,
@@ -662,6 +664,9 @@ async function executeSyncUserGmailStatements(
       custom_query: options?.customQuery,
       family_members: classificationContext.familyMembers,
       user_rules: classificationContext.userRules,
+      ...(classificationContext.labeledExamples && classificationContext.labeledExamples.length > 0
+        ? { labeled_examples: classificationContext.labeledExamples }
+        : {}),
       include_cas: !options?.customQuery,
       cas_after_date: casAfterDateStr,
       saved_pan: savedPan,

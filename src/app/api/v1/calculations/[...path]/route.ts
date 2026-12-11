@@ -12,12 +12,14 @@ import {
   executeCashRunwayTS,
   executeNetWorthTS,
   executePortfolioMetricsTS,
+  executeRecurringPredictionTS,
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
 
 const DIRECT_PYTHON_ROUTES = new Set([
   "forecast/runway",
   "analytics/anomalies",
+  "analytics/recurring-predict",
   "categorize",
   "transactions/classify",
   "statements/parse",
@@ -46,6 +48,9 @@ function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>)
     case "analytics/anomalies":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeAnomalyDetectionTS(body as any);
+    case "analytics/recurring-predict":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeRecurringPredictionTS(body as any);
     case "budget":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeBudgetAnalysisTS(body as any);

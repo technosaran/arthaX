@@ -574,6 +574,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         setAnomalyCount(0);
       }
 
+      const monthlyIncomeEst = analyticsPayload?.monthlyCashFlow?.totalIncome;
       void Promise.all([
         fetch("/api/v1/calculations/forecast/runway", {
           method: "POST",
@@ -581,6 +582,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           body: JSON.stringify({
             liquid_cash: liquidBalance,
             monthly_expenses: [Math.max(0, monthlyBurnEst)],
+            ...(typeof monthlyIncomeEst === "number" && Number.isFinite(monthlyIncomeEst)
+              ? { monthly_income: [Math.max(0, monthlyIncomeEst)] }
+              : {}),
           }),
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -607,6 +611,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   title: e.title,
                   amount: Number(e.amount || 0),
                   date: e.expense_date,
+                  category: e.category,
                 })),
               }),
             })

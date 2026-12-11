@@ -238,6 +238,22 @@ class StatementParserRegistry:
                 best_candidate.errors = list(best_candidate.validation.errors)
             return _enrich_result(best_candidate)
 
+        # 5b. Optional Gemini Multimodal Vision fallback for scanned/unseen PDFs (gated by validate_statement_math)
+        if is_pdf:
+            try:
+                from .gemini_pdf_fallback import try_gemini_pdf_fallback
+                vision_res = try_gemini_pdf_fallback(
+                    content=content,
+                    filename=filename,
+                    file_hash=file_hash,
+                    passwords=effective_passwords,
+                    bank_hint=bank_hint,
+                )
+                if vision_res is not None and vision_res.transactions:
+                    return _enrich_result(vision_res)
+            except Exception:
+                pass
+
         if diagnostic_failure is not None:
             return _enrich_result(diagnostic_failure)
 

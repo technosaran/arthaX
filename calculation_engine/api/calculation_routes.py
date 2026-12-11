@@ -143,6 +143,7 @@ class StatementParseRequest(CalculationBaseRequest):
     account_id: Optional[str] = None
     family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
 
 
 class InvestmentStatementParseRequest(CalculationBaseRequest):
@@ -160,6 +161,7 @@ class GmailSyncRequest(CalculationBaseRequest):
     custom_query: Optional[str] = None
     family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     include_cas: bool = True
     cas_after_date: Optional[str] = None
     saved_pan: Optional[str] = None
@@ -171,6 +173,7 @@ class TransactionClassifyBatchRequest(CalculationBaseRequest):
     transactions: List[Dict[str, Any]] = Field(default_factory=list)
     family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +495,7 @@ def parse_bank_statement(
                 bank_name=parse_result.bank_name,
                 family_members=payload.family_members or None,
                 user_rules=payload.user_rules or None,
+                labeled_examples=payload.labeled_examples or None,
             )
         )
         tx_dict = tx.model_dump()
@@ -561,6 +565,7 @@ def classify_batch_transactions(
                 transaction_reference=raw.get("transaction_reference") or raw.get("reference"),
                 family_members=payload.family_members or None,
                 user_rules=payload.user_rules or None,
+                labeled_examples=payload.labeled_examples or None,
             )
         )
         res_item = dict(raw)
@@ -679,6 +684,7 @@ def sync_gmail_statements(
             custom_query=payload.custom_query,
             family_members=payload.family_members or None,
             user_rules=payload.user_rules or None,
+            labeled_examples=payload.labeled_examples or None,
             include_cas=payload.include_cas,
             cas_after_date=payload.cas_after_date,
             saved_pan=payload.saved_pan,

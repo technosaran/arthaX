@@ -1,0 +1,173 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+import {
+  executeAnomalyDetectionTS,
+  executeCashRunwayTS,
+  executePortfolioMetricsTS,
+  executeRecurringPredictionTS,
+} from "@/lib/engine/embeddedEngine";
+import { retrieveFinancialRagContext } from "@/utils/financialRag";
+import * as authHelper from "@/utils/auth";
+import * as aiAskRoute from "@/app/api/v1/ai/ask/route";
+
+describe("ML, Hybrid RAG & Analytics Upgrades", () => {
+  it("retrieves Indian statutory tax rules and user chunks via Hybrid RAG", () => {
+    const regimeRag = retrieveFinancialRagContext(
+      "Should I pick new tax regime or old regime with 80C and 87A rebate?"
+    );
+    expect(regimeRag.chunks.length).toBeGreaterThan(0);
+    expect(regimeRag.chunks[0].id).toBe("tax-new-vs-old-regime");
+    expect(regimeRag.formattedContext).toContain("75,000");
+
+    const cgRag = retrieveFinancialRagContext("What is LTCG and STCG tax on equity stocks?");
+    expect(cgRag.chunks.some((c) => c.id === "tax-equity-capital-gains")).toBe(true);
+    expect(cgRag.formattedContext).toContain("1,25,000");
+
+    const ledgerRag = retrieveFinancialRagContext(
+      "How much did I spend on Food & Dining this month?",
+      [
+        {
+          id: "user-recent-expenses",
+          source: "user_ledger",
+          title: "User Expenses (2026-12)",
+          content: "Month-to-date total expense: ₹18,500. Top categories: Food & Dining: ₹6,200.",
+          tags: ["spend", "expense", "food & dining"],
+        },
+      ]
+    );
+    expect(ledgerRag.chunks.some((c) => c.id === "user-recent-expenses")).toBe(true);
+  });
+
+  it("detects category-stratified spikes and duplicate charges in TS fallback", () => {
+    const res = executeAnomalyDetectionTS({
+      transactions: [
+        { id: "r1", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-09-01" },
+        { id: "r2", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-10-01" },
+        { id: "r3", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-11-01" },
+        { id: "r4", title: "Rent", category: "Rent & Housing", amount: 25000, date: "2026-12-01" },
+        { id: "f1", title: "Swiggy", category: "Food & Dining", amount: 210, date: "2026-12-02" },
+        { id: "f2", title: "Zomato", category: "Food & Dining", amount: 230, date: "2026-12-03" },
+        { id: "f3", title: "Chai", category: "Food & Dining", amount: 180, date: "2026-12-04" },
+        { id: "f4", title: "Lunch", category: "Food & Dining", amount: 220, date: "2026-12-05" },
+        { id: "f_spike", title: "Group Dinner", category: "Food & Dining", amount: 3500, date: "2026-12-06" },
+        { id: "d1", title: "Apollo Pharmacy", category: "Health & Medical", amount: 640, date: "2026-12-07" },
+        { id: "d2", title: "Apollo Pharmacy", category: "Health & Medical", amount: 640, date: "2026-12-07" },
+      ],
+    });
+
+    expect(res.detection_mode).toBe("category_stratified_mad");
+    const ids = res.items.map((i) => i.id);
+    expect(ids).toContain("f_spike");
+    expect(ids).toContain("d2");
+    expect(ids).not.toContain("r1");
+  });
+
+  it("computes EWMA burn, net burn, and forecast insight in executeCashRunwayTS", () => {
+    const res = executeCashRunwayTS({
+      liquid_cash: 400000,
+      monthly_expenses: [40000, 45000, 55000, 60000],
+      monthly_income: [80000, 80000, 80000, 80000],
+      recurring_monthly_commitments: 25000,
+    });
+
+    expect(res.average_monthly_burn).toBe(50000);
+    expect(res.ewma_monthly_burn).toBeGreaterThan(50000);
+    expect(res.net_monthly_burn).toBeLessThan(0);
+    expect(res.committed_burn_ratio).toBe(0.5);
+    expect(res.forecast_insight).toContain("Cashflow-positive");
+  });
+
+  it("predicts cadence-based recurring bills and upcoming 30-day commitments in TS fallback", () => {
+    const res = executeRecurringPredictionTS({
+      reference_date: "2026-12-01",
+      horizon_days: 30,
+      transactions: [
+        { id: "n1", title: "UPI/NETFLIX INDIA", amount: 649, date: "2026-09-15", category: "Entertainment" },
+        { id: "n2", title: "UPI/NETFLIX INDIA", amount: 649, date: "2026-10-15", category: "Entertainment" },
+        { id: "n3", title: "UPI/NETFLIX INDIA", amount: 649, date: "2026-11-15", category: "Entertainment" },
+        { id: "j1", title: "JIOFIBER", amount: 1178, date: "2026-10-05", category: "Utilities", is_recurring: true },
+        { id: "j2", title: "JIOFIBER", amount: 1178, date: "2026-11-05", category: "Utilities", is_recurring: true },
+      ],
+    });
+    expect(res.subscriptions_detected).toBe(2);
+    expect(res.untracked_count).toBe(1);
+    expect(res.upcoming_horizon_total).toBe(1827);
+  });
+
+  it("computes portfolio asset allocation, single-position risk alerts, and tax harvesting signals in TS", () => {
+    const res = executePortfolioMetricsTS({
+      valuation_date: "2026-12-11",
+      holdings: [
+        {
+          symbol: "TCS",
+          asset_class: "equity",
+          quantity: 20,
+          avg_buy_price: 3000,
+          current_price: 4500,
+          purchase_date: "2024-06-01",
+        },
+        {
+          symbol: "PAYTM",
+          asset_class: "equity",
+          quantity: 10,
+          avg_buy_price: 1000,
+          current_price: 700,
+          purchase_date: "2026-06-01",
+        },
+      ],
+    });
+
+    expect(res.asset_class_allocation[0].asset_class).toBe("equity");
+    expect(res.concentration_analytics.single_position_risk_alerts.length).toBe(1);
+    expect(res.tax_harvesting_signals.ltcg_125k_exemption_harvestable).toBe("30000.00");
+    expect(res.tax_harvesting_signals.stcl_harvestable_losses).toBe("3000.00");
+  });
+
+  describe("POST /api/v1/ai/ask", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("rejects unauthenticated callers with 401", async () => {
+      vi.spyOn(authHelper, "getAuthenticatedUser").mockResolvedValue({
+        user: null,
+        userId: null,
+        error: "Unauthorized",
+      });
+      const req = new NextRequest("http://localhost:3000/api/v1/ai/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: "What is equity LTCG tax?", includeLiveContext: false }),
+      });
+      const res = await aiAskRoute.POST(req);
+      expect(res.status).toBe(401);
+    });
+
+    it("returns grounded Hybrid RAG fallback answer when authenticated and Gemini key is unset", async () => {
+      const prevKey = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      try {
+        vi.spyOn(authHelper, "getAuthenticatedUser").mockResolvedValue({
+          user: { id: "11111111-1111-4111-8111-111111111111" } as never,
+          userId: "11111111-1111-4111-8111-111111111111",
+          error: null,
+        });
+        const req = new NextRequest("http://localhost:3000/api/v1/ai/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: "Explain equity LTCG and STCG tax rules", includeLiveContext: false }),
+        });
+        const res = await aiAskRoute.POST(req);
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.success).toBe(true);
+        expect(body.data.mode).toBe("rag_fallback");
+        expect(body.data.answer).toContain("1,25,000");
+        expect(Array.isArray(body.data.sources)).toBe(true);
+        expect(body.data.sources.length).toBeGreaterThan(0);
+      } finally {
+        if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+      }
+    });
+  });
+});
