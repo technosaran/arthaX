@@ -101,11 +101,10 @@ const FX_CACHE_TTL_MS = 300_000;
 
 const BULLION_REDIS_KEY = "arthax:cache:system:bullion_rates_v1";
 const FX_REDIS_KEY = "arthax:cache:system:usdinr_rate_v1";
-const DEFAULT_USDINR_FALLBACK = 85.5;
 
 const quoteMemoryCache = new Map<string, { data: StockQuote; expiry: number }>();
 let bullionMemoryCache: { data: BullionRates; expiry: number } | null = null;
-let fxMemoryCache: { rate: number; expiry: number } | null = null;
+let fxMemoryCache: { rate: number; timestamp: string; expiry: number } | null = null;
 
 function isTestEnvironment(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
@@ -481,7 +480,7 @@ function buildEmergencyFallbackBullionRates(): BullionRates {
     silverChange24h: 0.4,
     silverChangePercent24h: 0.42,
     goldToSilverRatio: 83.15,
-    usdinr: DEFAULT_USDINR_FALLBACK,
+    usdinr: null,
     goldUsdPerOz: 2680,
     silverUsdPerOz: 31.5,
     dayHighGold24k: 7980,
@@ -523,8 +522,8 @@ export async function fetchLiveBullionRates(options?: {
       const cached = await withTimeout(redis.get<BullionRates>(BULLION_REDIS_KEY), 1000, null);
       if (cached) {
         bullionMemoryCache = { data: cached, expiry: now + BULLION_CACHE_TTL_MS };
-        if (cached.usdinr > 0) {
-          fxMemoryCache = { rate: cached.usdinr, expiry: now + FX_CACHE_TTL_MS };
+        if (cached.usdinr && cached.usdinr > 0) {
+          fxMemoryCache = { rate: cached.usdinr, timestamp: cached.lastUpdated || new Date(now).toISOString(), expiry: now + FX_CACHE_TTL_MS };
         }
         return {
           rates: cached,
@@ -578,31 +577,65 @@ export async function fetchLiveBullionRates(options?: {
       };
     }
 
-    const usdinr = inrForex?.regularMarketPrice || fxMemoryCache?.rate || DEFAULT_USDINR_FALLBACK;
+    const resolvedUsdinr =
+      inrForex?.regularMarketPrice && inrForex.regularMarketPrice > 0
+        ? +inrForex.regularMarketPrice.toFixed(2)
+        : fxMemoryCache?.rate && fxMemoryCache.rate > 0
+        ? fxMemoryCache.rate
+        : null;
     if (inrForex?.regularMarketPrice && inrForex.regularMarketPrice > 0) {
-      fxMemoryCache = { rate: +inrForex.regularMarketPrice.toFixed(2), expiry: Date.now() + FX_CACHE_TTL_MS };
+      fxMemoryCache = {
+        rate: +inrForex.regularMarketPrice.toFixed(2),
+        timestamp: new Date().toISOString(),
+        expiry: Date.now() + FX_CACHE_TTL_MS,
+      };
     }
 
     const goldUsd = goldComex?.regularMarketPrice || 2680.0;
     const silverUsd = silverComex?.regularMarketPrice || 31.5;
 
-    const rawGoldInrPerGram = (goldUsd * usdinr) / GRAMS_PER_TROY_OUNCE;
-    const rawSilverInrPerGram = (silverUsd * usdinr) / GRAMS_PER_TROY_OUNCE;
+    const rawGoldInrPerGram = resolvedUsdinr ? (goldUsd * resolvedUsdinr) / GRAMS_PER_TROY_OUNCE : 0;
+    const rawSilverInrPerGram = resolvedUsdinr ? (silverUsd * resolvedUsdinr) / GRAMS_PER_TROY_OUNCE : 0;
 
-    let gold24k = +(rawGoldInrPerGram * 1.075).toFixed(2);
+    let gold24k = rawGoldInrPerGram > 0 ? +(rawGoldInrPerGram * 1.075).toFixed(2) : 0;
     if (goldBees?.regularMarketPrice && goldBees.regularMarketPrice > 0) {
       const etfImplied24k = goldBees.regularMarketPrice * 100;
-      gold24k = hasLiveGold && goldComex?.regularMarketPrice
+      gold24k = hasLiveGold && goldComex?.regularMarketPrice && gold24k > 0
         ? +(etfImplied24k * 0.6 + gold24k * 0.4).toFixed(2)
         : +etfImplied24k.toFixed(2);
     }
 
-    let silver999 = +(rawSilverInrPerGram * 1.1).toFixed(2);
+    let silver999 = rawSilverInrPerGram > 0 ? +(rawSilverInrPerGram * 1.1).toFixed(2) : 0;
     if (silverBees?.regularMarketPrice && silverBees.regularMarketPrice > 0) {
       const etfImpliedSilver = silverBees.regularMarketPrice;
-      silver999 = hasLiveSilver && silverComex?.regularMarketPrice
+      silver999 = hasLiveSilver && silverComex?.regularMarketPrice && silver999 > 0
         ? +(etfImpliedSilver * 0.6 + silver999 * 0.4).toFixed(2)
         : +etfImpliedSilver.toFixed(2);
+    }
+
+    if (gold24k <= 0 || silver999 <= 0) {
+      if (bullionMemoryCache) {
+        return {
+          rates: { ...bullionMemoryCache.data, isStale: true },
+          cached: true,
+          source: "stale_fallback",
+          isFallback: true,
+        };
+      }
+      if (options?.allowEmergencyFallback) {
+        return {
+          rates: buildEmergencyFallbackBullionRates(),
+          cached: false,
+          source: "default_fallback",
+          isFallback: true,
+        };
+      }
+      return {
+        rates: null,
+        cached: false,
+        source: "unavailable",
+        isFallback: true,
+      };
     }
 
     const gold22k = +(gold24k * (22 / 24)).toFixed(2);
@@ -634,7 +667,7 @@ export async function fetchLiveBullionRates(options?: {
       silverChange24h: silverChangeInr,
       silverChangePercent24h: silverChangePercent,
       goldToSilverRatio,
-      usdinr: +usdinr.toFixed(2),
+      usdinr: resolvedUsdinr,
       goldUsdPerOz: +goldUsd.toFixed(2),
       silverUsdPerOz: +silverUsd.toFixed(2),
       dayHighGold24k: +(gold24k * 1.01).toFixed(2),
@@ -642,7 +675,7 @@ export async function fetchLiveBullionRates(options?: {
       dayHighSilver999: +(silver999 * 1.015).toFixed(2),
       dayLowSilver999: +(silver999 * 0.985).toFixed(2),
       lastUpdated: new Date().toISOString(),
-      isStale: !hasLiveGold || !hasLiveSilver,
+      isStale: !hasLiveGold || !hasLiveSilver || resolvedUsdinr === null,
       marketStatus: getBullionMarketStatus(),
     };
 
@@ -752,20 +785,47 @@ export function computeBullionHoldingValuation(
   };
 }
 
+export interface UsdInrRateResult {
+  rate: number | null;
+  fxAvailable: boolean;
+  isFallback: boolean;
+  source: "memory" | "redis" | "live" | "unavailable";
+  timestamp: string | null;
+}
+
 /**
- * Resolve live USD/INR FX rate with memory+Redis caching and safe fallback.
+ * Resolve live USD/INR FX rate with memory+Redis caching and explicit unavailable semantics.
+ * Never silently substitutes a hardcoded fallback rate when live & cached FX feeds fail.
  */
 export async function fetchLiveUsdInrRate(options?: {
   forceRefresh?: boolean;
   allowNetworkInTest?: boolean;
-}): Promise<{ rate: number; isFallback: boolean; source: "memory" | "redis" | "live" | "fallback" }> {
+}): Promise<UsdInrRateResult> {
   const now = Date.now();
   if (!options?.forceRefresh && fxMemoryCache && fxMemoryCache.expiry > now) {
-    return { rate: fxMemoryCache.rate, isFallback: false, source: "memory" };
+    return {
+      rate: fxMemoryCache.rate,
+      fxAvailable: true,
+      isFallback: false,
+      source: "memory",
+      timestamp: fxMemoryCache.timestamp,
+    };
   }
 
-  if (!options?.forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now && bullionMemoryCache.data.usdinr > 0) {
-    return { rate: bullionMemoryCache.data.usdinr, isFallback: Boolean(bullionMemoryCache.data.isStale), source: "memory" };
+  if (
+    !options?.forceRefresh &&
+    bullionMemoryCache &&
+    bullionMemoryCache.expiry > now &&
+    bullionMemoryCache.data.usdinr &&
+    bullionMemoryCache.data.usdinr > 0
+  ) {
+    return {
+      rate: bullionMemoryCache.data.usdinr,
+      fxAvailable: true,
+      isFallback: Boolean(bullionMemoryCache.data.isStale),
+      source: "memory",
+      timestamp: bullionMemoryCache.data.lastUpdated || null,
+    };
   }
 
   const redis = getConfiguredRedis();
@@ -773,8 +833,15 @@ export async function fetchLiveUsdInrRate(options?: {
     try {
       const cachedFx = await redis.get<number>(FX_REDIS_KEY);
       if (typeof cachedFx === "number" && cachedFx > 0) {
-        fxMemoryCache = { rate: cachedFx, expiry: now + FX_CACHE_TTL_MS };
-        return { rate: cachedFx, isFallback: false, source: "redis" };
+        const ts = new Date(now).toISOString();
+        fxMemoryCache = { rate: cachedFx, timestamp: ts, expiry: now + FX_CACHE_TTL_MS };
+        return {
+          rate: cachedFx,
+          fxAvailable: true,
+          isFallback: false,
+          source: "redis",
+          timestamp: ts,
+        };
       }
     } catch {
       // Ignore transient Redis error
@@ -784,16 +851,25 @@ export async function fetchLiveUsdInrRate(options?: {
   const meta = await fetchYahooChartMeta("INR=X", options);
   if (meta?.regularMarketPrice && meta.regularMarketPrice > 0) {
     const rate = +meta.regularMarketPrice.toFixed(2);
-    fxMemoryCache = { rate, expiry: Date.now() + FX_CACHE_TTL_MS };
+    const ts = new Date().toISOString();
+    fxMemoryCache = { rate, timestamp: ts, expiry: Date.now() + FX_CACHE_TTL_MS };
     if (redis) {
       redis.set(FX_REDIS_KEY, rate, { ex: 300 }).catch(() => {});
     }
-    return { rate, isFallback: false, source: "live" };
+    return {
+      rate,
+      fxAvailable: true,
+      isFallback: false,
+      source: "live",
+      timestamp: ts,
+    };
   }
 
   return {
-    rate: fxMemoryCache?.rate || DEFAULT_USDINR_FALLBACK,
+    rate: null,
+    fxAvailable: false,
     isFallback: true,
-    source: "fallback",
+    source: "unavailable",
+    timestamp: null,
   };
 }

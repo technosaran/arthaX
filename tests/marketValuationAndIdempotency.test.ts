@@ -94,7 +94,9 @@ describe("marketValuation shared pricing & purity service", () => {
 
     const fxRes = await fetchLiveUsdInrRate();
     expect(fxRes.isFallback).toBe(true);
-    expect(fxRes.rate).toBeGreaterThan(70);
+    expect(fxRes.fxAvailable).toBe(false);
+    expect(fxRes.source).toBe("unavailable");
+    expect(fxRes.rate).toBeNull();
   });
 });
 

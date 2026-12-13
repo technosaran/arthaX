@@ -82,7 +82,9 @@ class NetWorthCalculationRequest(CalculationBaseRequest):
     bonds: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     bullion: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     crypto: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    usd_inr_rate: Optional[float] = 84.50
+    usd_inr_rate: Optional[float] = None
+    usd_inr_rate_source: Optional[str] = None
+    usd_inr_rate_timestamp: Optional[str] = None
 
 
 class InvestmentCalculationRequest(CalculationBaseRequest):

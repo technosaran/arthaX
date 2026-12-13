@@ -53,7 +53,7 @@ export interface BullionRates {
   silverChange24h: number;
   silverChangePercent24h: number;
   goldToSilverRatio: number;
-  usdinr: number;
+  usdinr: number | null;
   goldUsdPerOz: number;
   silverUsdPerOz: number;
   dayHighGold24k: number;

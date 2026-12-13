@@ -36,6 +36,7 @@ export async function GET(req: NextRequest) {
       rates: result.rates,
       cached: result.cached,
       source: result.source,
+      fxAvailable: Boolean(result.rates?.usdinr && result.rates.usdinr > 0 && result.source !== "default_fallback"),
     },
     { headers }
   );

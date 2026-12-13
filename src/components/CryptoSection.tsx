@@ -173,13 +173,13 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     }).format(val);
   }, []);
 
-  const formatINR = useCallback((valUsd: number) => {
-    const inrRate = usdInrRate && usdInrRate > 0 ? usdInrRate : 86.5;
+  const formatINR = useCallback((valUsd: number): string | null => {
+    if (!usdInrRate || usdInrRate <= 0) return null;
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
       maximumFractionDigits: 0,
-    }).format(valUsd * inrRate);
+    }).format(valUsd * usdInrRate);
   }, [usdInrRate]);
 
   const formatCryptoQuantity = useCallback((val: number) => {
@@ -257,12 +257,23 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     try {
       const res = await fetch("/api/v1/bullion/rates");
       if (res.ok) {
-        const json = await readJsonSafe<{ rates?: { usdinr?: number } }>(res);
+        const json = await readJsonSafe<{
+          rates?: { usdinr?: number | null };
+          source?: string;
+          fxAvailable?: boolean;
+        }>(res);
         const rate = Number(json?.rates?.usdinr);
-        if (isMountedRef.current && Number.isFinite(rate) && rate > 0) setUsdInrRate(rate);
+        const fxOk =
+          json?.fxAvailable !== false &&
+          json?.source !== "default_fallback" &&
+          Number.isFinite(rate) &&
+          rate > 0;
+        if (isMountedRef.current) {
+          setUsdInrRate(fxOk ? rate : null);
+        }
       }
     } catch {
-      // Non-fatal FX reference lookup
+      // Non-fatal FX reference lookup — leaves usdInrRate null so UI reports FX unavailable
     }
   }, []);
 
@@ -455,7 +466,12 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           iconColor="amber"
           subtitle={
             portfolio.totalPortfolioUsd > 0
-              ? `≈ ${formatINR(portfolio.totalPortfolioUsd)} (${usdInrRate ? `Live ₹${usdInrRate.toFixed(2)}/USD` : "FX ref"})`
+              ? (() => {
+                  const inrVal = formatINR(portfolio.totalPortfolioUsd);
+                  return inrVal && usdInrRate
+                    ? `≈ ${inrVal} (Live ₹${usdInrRate.toFixed(2)}/USD)`
+                    : "FX rate unavailable — showing USD only";
+                })()
               : "Not synced yet"
           }
         />

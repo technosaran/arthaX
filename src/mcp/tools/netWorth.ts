@@ -134,6 +134,8 @@ export async function handleGetNetWorth(
       current_price_usd: Number(c.current_price_usd || 0),
     })),
     usd_inr_rate: fxRateRes.rate,
+    usd_inr_rate_source: fxRateRes.fxAvailable ? fxRateRes.source.toUpperCase() : "UNAVAILABLE",
+    usd_inr_rate_timestamp: fxRateRes.timestamp,
     currency: "INR",
   });
 
@@ -155,7 +157,10 @@ export async function handleGetNetWorth(
   }
   const isUsd = upperCurrency === "USD";
   const rate = fxRateRes.rate;
-  const toCurr = (val: number) => (isUsd ? Number((val / rate).toFixed(2)) : val);
+  if (isUsd && (!rate || rate <= 0)) {
+    throw new Error("USD conversion requested, but live USD/INR FX rate is currently unavailable.");
+  }
+  const toCurr = (val: number) => (isUsd && rate ? Number((val / rate).toFixed(2)) : val);
 
   const allocationPercentages = isUsd
     ? calc.allocation_percentages
@@ -188,6 +193,8 @@ export async function handleGetNetWorth(
     allocationPercentages,
     currency: isUsd ? "USD" : "INR",
     exchangeRate: rate,
-    isPriceFallback: anyPriceFallback || fxRateRes.isFallback,
+    fxAvailable: fxRateRes.fxAvailable,
+    fxSource: fxRateRes.source,
+    isPriceFallback: anyPriceFallback || !fxRateRes.fxAvailable || fxRateRes.isFallback,
   };
 }
