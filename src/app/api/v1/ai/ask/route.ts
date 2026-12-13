@@ -3,7 +3,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { generateFinancialAnswer } from "@/utils/gemini";
-import { buildLiveUserRagContext, retrieveFinancialRagContext } from "@/utils/financialRag";
+import { buildLiveUserRagContext, retrieveFinancialRagHybridAsync } from "@/utils/financialRag";
 
 const AskAiSchema = z.object({
   question: z.string().trim().min(2, "Question must be at least 2 characters").max(1000),
@@ -68,7 +68,7 @@ export const POST = createApiRoute({
       ragContext = ragData.ragContext;
       sources = ragData.sources;
     } else {
-      const staticRag = retrieveFinancialRagContext(question, [], 4);
+      const staticRag = await retrieveFinancialRagHybridAsync(question, [], 4);
       ragContext = staticRag.formattedContext;
       sources = staticRag.chunks.map((c) => ({
         id: c.id,

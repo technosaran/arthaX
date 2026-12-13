@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { enrichAmbiguousTransactions, type EnrichableTransaction } from "@/utils/statementEnricher";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
+import { MultimodalTransactionClassifier } from "@/utils/multimodalClassifier";
 
 export interface ReclassifySummary {
   scanned: number;
@@ -77,10 +78,39 @@ export async function reclassifyUserTransactions(
       category: string;
       notes: string;
       amount: number;
+      expenseDate: string | null;
       tags: string[];
       canonicalId: string | null;
       strippedNotes: string;
+      mlCategory?: string;
+      mlConfidence?: number;
     }> = [];
+
+    const mlTrainingRows: Array<{
+      title: string;
+      narration: string;
+      amount: number;
+      date: string | null;
+      category: string;
+    }> = [];
+
+    for (const rawRow of rows) {
+      const cat = String(rawRow.category || "").trim();
+      if (!cat || GENERIC_EXPENSE_CATEGORIES.has(cat.toLowerCase())) continue;
+      const title = String(rawRow.title || "").trim();
+      const notes = String(rawRow.notes || "").trim();
+      const stripped = notes.replace(STATEMENT_NOTE_PREFIX_RE, "").trim() || title;
+      if (stripped.length < 2) continue;
+      mlTrainingRows.push({
+        title,
+        narration: `${title} ${stripped}`.trim(),
+        amount: Number(rawRow.amount) || 0,
+        date: typeof rawRow.expense_date === "string" ? rawRow.expense_date : null,
+        category: cat,
+      });
+    }
+
+    const mlClassifier = new MultimodalTransactionClassifier(mlTrainingRows);
 
     for (const rawRow of rows) {
       const id = typeof rawRow.id === "string" ? rawRow.id : "";
@@ -96,15 +126,28 @@ export async function reclassifyUserTransactions(
       const strippedNotes = notes.replace(STATEMENT_NOTE_PREFIX_RE, "").trim() || title;
       if (!strippedNotes) continue;
 
+      const expenseDate = typeof rawRow.expense_date === "string" ? rawRow.expense_date : null;
+      const amountNum = Number(rawRow.amount) || 0;
+      const mlPred = GENERIC_EXPENSE_CATEGORIES.has(catLow)
+        ? mlClassifier.predict(`${title} ${strippedNotes}`.trim(), {
+            amount: amountNum,
+            date: expenseDate,
+            minConfidence: 0.72,
+            minMargin: 0.16,
+          })
+        : null;
+
       candidates.push({
         id,
         title,
         category,
         notes,
-        amount: Number(rawRow.amount) || 0,
+        amount: amountNum,
+        expenseDate,
         tags: Array.isArray(rawRow.tags) ? rawRow.tags.map(String) : [],
         canonicalId: typeof rawRow.canonical_transaction_id === "string" ? rawRow.canonical_transaction_id : null,
         strippedNotes,
+        ...(mlPred ? { mlCategory: mlPred.category, mlConfidence: mlPred.confidence } : {}),
       });
     }
 
@@ -114,29 +157,52 @@ export async function reclassifyUserTransactions(
     const nowIso = new Date().toISOString();
 
     if (candidates.length > 0) {
-      const enrichInputs: EnrichableTransaction[] = candidates.map((c) => ({
-        direction: "DEBIT",
-        amount: c.amount,
-        original_narration: c.strippedNotes,
-        normalized_narration: c.strippedNotes,
-        counterparty_name: /^atm\s+(?:cash\s+)?withdrawal$/i.test(c.title) ? null : c.title,
-        merchant_name: /^atm\s+(?:cash\s+)?withdrawal$/i.test(c.title) ? null : c.title,
-        category: c.category,
-        classification_confidence: 0.4,
-      }));
+      // Only send rows to LLM/Search Grounding that still need title healing or weren't resolved by local Multimodal ML
+      const llmCandidatesIndices: number[] = [];
+      const enrichInputs: EnrichableTransaction[] = [];
 
-      const enriched = await enrichAmbiguousTransactions(enrichInputs, {
-        maxBatches: 10,
-        enableWebSearch: true,
-        maxGroundedBatches: 4,
+      candidates.forEach((c, idx) => {
+        const needsTitleHeal = RAW_TITLE_OR_ATM_RE.test(c.title) || /^atm\s+(?:cash\s+)?withdrawal$/i.test(c.title);
+        const solvedLocallyByMl = Boolean(c.mlCategory && !needsTitleHeal);
+        if (!solvedLocallyByMl) {
+          llmCandidatesIndices.push(idx);
+          enrichInputs.push({
+            direction: "DEBIT",
+            amount: c.amount,
+            original_narration: c.strippedNotes,
+            normalized_narration: c.strippedNotes,
+            counterparty_name: /^atm\s+(?:cash\s+)?withdrawal$/i.test(c.title) ? null : c.title,
+            merchant_name: /^atm\s+(?:cash\s+)?withdrawal$/i.test(c.title) ? null : c.title,
+            category: c.mlCategory || c.category,
+            classification_confidence: c.mlConfidence ?? 0.4,
+          });
+        }
+      });
+
+      const enrichedBatch =
+        enrichInputs.length > 0
+          ? await enrichAmbiguousTransactions(enrichInputs, {
+              maxBatches: 10,
+              enableWebSearch: true,
+              maxGroundedBatches: 4,
+            })
+          : [];
+
+      const enrichedByCandidate = new Map<number, EnrichableTransaction>();
+      llmCandidatesIndices.forEach((candIdx, j) => {
+        if (enrichedBatch[j]) {
+          enrichedByCandidate.set(candIdx, enrichedBatch[j]);
+        }
       });
 
       for (let i = 0; i < candidates.length; i += 1) {
         const orig = candidates[i];
-        const next = enriched[i] || {};
+        const next = enrichedByCandidate.get(i) || {};
 
         const candidateCategoryRaw =
-          next.category && String(next.category).trim() ? String(next.category).trim() : orig.category;
+          next.category && String(next.category).trim()
+            ? String(next.category).trim()
+            : orig.mlCategory || orig.category;
         const normalizedNextCat = normalizeCategoryName(candidateCategoryRaw);
         const origWasGenericCat = GENERIC_EXPENSE_CATEGORIES.has(orig.category.toLowerCase());
         const nextIsGenericCat = GENERIC_EXPENSE_CATEGORIES.has(normalizedNextCat.toLowerCase());

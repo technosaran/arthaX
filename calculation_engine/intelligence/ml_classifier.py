@@ -178,9 +178,14 @@ def _clean_text_for_ml(raw: str) -> str:
     return " ".join(tokens)
 
 
-def extract_ml_features(raw: str, amount: Optional[float] = None) -> List[str]:
+def extract_ml_features(
+    raw: str,
+    amount: Optional[float] = None,
+    tx_date: Optional[str] = None,
+) -> List[str]:
     """
-    Extract word unigrams, word bigrams, character 3-4-grams, and coarse amount bucket.
+    Extract word unigrams, word bigrams, character 3-4-grams, coarse amount bucket,
+    calendar window (early-month rent/EMI vs late-month), and payment rail cues.
     Char n-grams handle concatenated Indian merchant names (e.g. 'RAJUCHAI', 'APOLLOPHARM').
     """
     cleaned = _clean_text_for_ml(raw)
@@ -217,6 +222,31 @@ def extract_ml_features(raw: str, amount: Optional[float] = None) -> List[str]:
             feats.append("amt:large")
         else:
             feats.append("amt:xlarge")
+        if amount >= 1000 and int(round(amount)) % 500 == 0:
+            feats.append("amt:round_500")
+
+    # Calendar cycle features (ISO date YYYY-MM-DD)
+    if tx_date and len(tx_date) >= 10:
+        try:
+            day_num = int(tx_date[8:10])
+            if 1 <= day_num <= 10:
+                feats.append("cal:early_month_1_10")
+            elif 11 <= day_num <= 20:
+                feats.append("cal:mid_month_11_20")
+            elif day_num >= 21:
+                feats.append("cal:late_month_21_31")
+        except ValueError:
+            pass
+
+    raw_lower = str(raw or "").lower()
+    if any(k in raw_lower for k in ("pos ", "pos/", "swipe", "card purchase")):
+        feats.append("ch:pos")
+    elif any(k in raw_lower for k in ("neft", "imps", "rtgs", "nach", "ecs")):
+        feats.append("ch:bank_rail")
+    elif any(k in raw_lower for k in ("atw", "atm wdl", "atm withdrawal")):
+        feats.append("ch:atm")
+    elif "upi" in raw_lower or "@" in raw_lower:
+        feats.append("ch:upi")
 
     return feats
 
@@ -278,13 +308,14 @@ class TransactionMLClassifier:
         min_confidence: float = 0.72,
         min_margin: float = 0.18,
         min_matched_features: int = 3,
+        tx_date: Optional[str] = None,
     ) -> Optional[MLPrediction]:
         """
         Predict category for an unseen transaction narration.
         Returns None when evidence is too weak or ambiguous (abstains safely).
         """
-        feats = extract_ml_features(narration, amount=amount)
-        text_feats = [f for f in feats if not f.startswith("amt:")]
+        feats = extract_ml_features(narration, amount=amount, tx_date=tx_date)
+        text_feats = [f for f in feats if not f.startswith(("amt:", "cal:", "ch:"))]
         if len(text_feats) < 2:
             return None
 
@@ -307,7 +338,9 @@ class TransactionMLClassifier:
                     ex_amt_f = float(ex_amt) if ex_amt is not None else None
                 except (TypeError, ValueError):
                     ex_amt_f = None
-                ex_feats = extract_ml_features(ex_text, amount=ex_amt_f)
+                ex_date = ex.get("date") or ex.get("expense_date") or ex.get("transaction_date")
+                ex_date_str = str(ex_date).strip() if ex_date else None
+                ex_feats = extract_ml_features(ex_text, amount=ex_amt_f, tx_date=ex_date_str)
                 if not ex_feats:
                     continue
                 # User corrections carry strong signal (3x seed weight)

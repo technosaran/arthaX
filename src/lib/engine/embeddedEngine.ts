@@ -567,6 +567,21 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
     ewmaBurn = 0.4 * validExpenses[i] + 0.6 * ewmaBurn;
   }
 
+  // Holt's Double Exponential Smoothing (level + trend forecast for next month)
+  let holtProjectedBurn = ewmaBurn;
+  if (validExpenses.length >= 2) {
+    const alpha = 0.45;
+    const beta = 0.25;
+    let level = validExpenses[0];
+    let holtTrend = validExpenses[1] - validExpenses[0];
+    for (let i = 1; i < validExpenses.length; i++) {
+      const prevLevel = level;
+      level = alpha * validExpenses[i] + (1 - alpha) * (level + holtTrend);
+      holtTrend = beta * (level - prevLevel) + (1 - beta) * holtTrend;
+    }
+    holtProjectedBurn = Math.max(0, roundMoney(level + holtTrend));
+  }
+
   const burnRate = validExpenses.reduce((acc, v) => acc + v, 0) / validExpenses.length;
   const sorted = [...validExpenses].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
@@ -659,6 +674,7 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
     average_monthly_burn: roundMoney(burnRate),
     median_monthly_burn: roundMoney(medianBurn),
     ewma_monthly_burn: roundMoney(ewmaBurn),
+    holt_projected_burn: roundMoney(holtProjectedBurn),
     burn_volatility_std: roundMoney(stdDev),
     net_monthly_burn: netBurn,
     committed_burn_ratio: committedRatio,
@@ -724,6 +740,7 @@ export function executeAnomalyDetectionTS(inputs: {
   const globalStats = computeBaselineStatsTS(amounts);
 
   const catGroups = new Map<string, number[]>();
+  const merchantGroups = new Map<string, { display: string; vals: number[] }>();
   for (const { tx, amt } of valid) {
     const rawCat = String(tx.category ?? "").trim().toLowerCase();
     if (rawCat && rawCat !== "other" && rawCat !== "uncategorized" && rawCat !== "unknown") {
@@ -731,12 +748,30 @@ export function executeAnomalyDetectionTS(inputs: {
       arr.push(amt);
       catGroups.set(rawCat, arr);
     }
+
+    const rawTitle = String(tx.title ?? "").trim();
+    const normMerch = rawTitle.toLowerCase().replace(/\d{3,}/g, " ").replace(/\s+/g, " ").trim();
+    if (normMerch.length >= 3) {
+      const mGroup = merchantGroups.get(normMerch) || { display: rawTitle, vals: [] };
+      mGroup.vals.push(amt);
+      merchantGroups.set(normMerch, mGroup);
+    }
   }
 
   const catBaselines = new Map<string, ReturnType<typeof computeBaselineStatsTS>>();
   for (const [cat, vals] of catGroups.entries()) {
     if (vals.length >= 4) {
       catBaselines.set(cat, computeBaselineStatsTS(vals));
+    }
+  }
+
+  const merchantBaselines = new Map<string, { display: string; stats: ReturnType<typeof computeBaselineStatsTS> }>();
+  for (const [mKey, info] of merchantGroups.entries()) {
+    if (info.vals.length >= 3) {
+      merchantBaselines.set(mKey, {
+        display: info.display,
+        stats: computeBaselineStatsTS(info.vals),
+      });
     }
   }
 
@@ -764,16 +799,32 @@ export function executeAnomalyDetectionTS(inputs: {
   valid.forEach(({ tx, amt }, idx) => {
     const rawCat = String(tx.category ?? "").trim();
     const normCat = rawCat.toLowerCase();
+    const rawTitle = String(tx.title ?? "").trim();
+    const normMerch = rawTitle.toLowerCase().replace(/\d{3,}/g, " ").replace(/\s+/g, " ").trim();
+    const merchantBaseEntry = merchantBaselines.get(normMerch);
+
     const usedCat = catBaselines.has(normCat);
     const base = usedCat ? catBaselines.get(normCat)! : globalStats;
 
     const zScore = base.std > 0 ? +((amt - base.mean) / base.std).toFixed(2) : 0;
     const modZ = base.mad > 0 ? +((0.6745 * Math.abs(amt - base.median)) / base.mad).toFixed(2) : 0;
     const iqrFence = base.iqr > 0 ? base.q3 + 1.5 * base.iqr : Infinity;
-    const isSpike =
+    const isCatOrGlobalSpike =
       zScore >= threshold ||
       modZ >= 3.5 ||
       (base.iqr > 0 && amt > iqrFence && amt > base.median * 2.0);
+
+    let isMerchantSpike = false;
+    let merchantModZ = 0;
+    if (merchantBaseEntry && merchantBaseEntry.stats.median > 0) {
+      const mStats = merchantBaseEntry.stats;
+      merchantModZ = mStats.mad > 0 ? +((0.6745 * Math.abs(amt - mStats.median)) / mStats.mad).toFixed(2) : 0;
+      if (amt >= mStats.median * 2.5 && (mStats.mad === 0 || merchantModZ >= 3.0)) {
+        isMerchantSpike = true;
+      }
+    }
+
+    const isSpike = isCatOrGlobalSpike || isMerchantSpike;
     const isDup = dupIndices.has(idx);
     if (!isSpike && !isDup) return;
 
@@ -786,6 +837,11 @@ export function executeAnomalyDetectionTS(inputs: {
       anomalyType = "duplicate_charge";
       reason = `Possible duplicate charge: identical ₹${Math.round(amt).toLocaleString("en-IN")} transaction on ${dateVal.slice(0, 10)}`;
       score = 0.82;
+    } else if (isMerchantSpike && !isCatOrGlobalSpike && merchantBaseEntry) {
+      anomalyType = "merchant_spike";
+      const ratio = +(amt / Math.max(merchantBaseEntry.stats.median, 1)).toFixed(1);
+      reason = `${ratio}x higher than your usual ${merchantBaseEntry.display} spend (median ₹${Math.round(merchantBaseEntry.stats.median).toLocaleString("en-IN")})`;
+      score = +Math.min(0.97, Math.max(0.68, merchantModZ / 6.0)).toFixed(2);
     } else {
       anomalyType = usedCat ? "category_spike" : "global_spike";
       const ratio = +(amt / Math.max(base.median, 1)).toFixed(1);
