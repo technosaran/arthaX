@@ -283,6 +283,12 @@ function getSeedState(): ModelState {
   return s;
 }
 
+function getFeatureBoost(feat: string): number {
+  if (feat.startsWith("w:") || feat.startsWith("b:")) return 1.15;
+  if (feat.startsWith("amt:") || feat.startsWith("cal:")) return 0.9;
+  return 0.7;
+}
+
 /**
  * Multimodal Online Hybrid ML Classifier (Word + Bigram + Char N-gram + Amount + Calendar + Channel)
  * Combines seeded Indian fintech priors with per-user online personalization learned from history.
@@ -362,12 +368,7 @@ export class MultimodalTransactionClassifier {
         (this.seedState.docFreq.get(feat) || 0) +
         (this.userState.docFreq.get(feat) || 0);
       const idf = Math.min(3.5, Math.log((1 + totalDocs) / (1 + df)) + 1.0);
-      const featBoost =
-        feat.startsWith("w:") || feat.startsWith("b:")
-          ? 1.15
-          : feat.startsWith("amt:") || feat.startsWith("cal:")
-            ? 0.9
-            : 0.7;
+      const featBoost = getFeatureBoost(feat);
       const wq = (1 + Math.log(qTf)) * idf * featBoost;
       qTfidf.set(feat, wq);
       qNormSq += wq * wq;
@@ -392,7 +393,14 @@ export class MultimodalTransactionClassifier {
       globalFeatTotals.set(feat, sum);
     }
 
-    const logScores: Array<{ category: string; logScore: number; hits: number; userHits: number }> = [];
+    const logScores: Array<{
+      category: string;
+      logScore: number;
+      hits: number;
+      textHits: number;
+      wordHits: number;
+      userHits: number;
+    }> = [];
 
     for (const cat of categories) {
       const priorCount =
@@ -425,12 +433,7 @@ export class MultimodalTransactionClassifier {
           (this.seedState.docFreq.get(pFeat) || 0) +
           (this.userState.docFreq.get(pFeat) || 0);
         const pIdf = Math.min(3.5, Math.log((1 + totalDocs) / (1 + pDf)) + 1.0);
-        const pBoost =
-          pFeat.startsWith("w:") || pFeat.startsWith("b:")
-            ? 1.15
-            : pFeat.startsWith("amt:") || pFeat.startsWith("cal:")
-              ? 0.9
-              : 0.7;
+        const pBoost = getFeatureBoost(pFeat);
         const pW = pTok * pIdf * pBoost;
         protoNormSq += pW * pW;
         const qW = qTfidf.get(pFeat);
@@ -440,6 +443,8 @@ export class MultimodalTransactionClassifier {
       const cosineSim = dotProd / (qNorm * protoNorm);
 
       let catHits = 0;
+      let catTextHits = 0;
+      let catWordHits = 0;
       let userHits = 0;
 
       for (const [feat, qTf] of featCounts.entries()) {
@@ -455,13 +460,21 @@ export class MultimodalTransactionClassifier {
         const count = seedCount + userCount;
 
         if (userCount > 0) userHits += 1;
-        if (count > 0) catHits += 1;
+        if (count > 0) {
+          catHits += 1;
+          if (!feat.startsWith("amt:") && !feat.startsWith("cal:") && !feat.startsWith("ch:")) {
+            catTextHits += 1;
+            if (feat.startsWith("w:") || feat.startsWith("b:")) {
+              catWordHits += 1;
+            }
+          }
+        }
 
         const likelihood = (count + this.alpha) / denom;
         const compCount = Math.max(0, (globalFeatTotals.get(feat) || 0) - count);
         const compLikelihood = (compCount + this.alpha) / compDenom;
         const qWeight = Math.min(2.0, 1 + 0.5 * Math.log(qTf));
-        const featBoost = feat.startsWith("w:") || feat.startsWith("b:") ? 1.15 : feat.startsWith("amt:") || feat.startsWith("cal:") ? 0.9 : 0.7;
+        const featBoost = getFeatureBoost(feat);
 
         const wF = qWeight * idf * featBoost;
         logProb += wF * Math.log(likelihood);
@@ -469,7 +482,14 @@ export class MultimodalTransactionClassifier {
       }
 
       const hybridScore = 0.75 * logProb - 0.25 * compLogPenalty + 4.0 * cosineSim;
-      logScores.push({ category: cat, logScore: hybridScore, hits: catHits, userHits });
+      logScores.push({
+        category: cat,
+        logScore: hybridScore,
+        hits: catHits,
+        textHits: catTextHits,
+        wordHits: catWordHits,
+        userHits,
+      });
     }
 
     const maxLog = Math.max(...logScores.map((s) => s.logScore));
@@ -490,7 +510,13 @@ export class MultimodalTransactionClassifier {
     const rawEntropy = ranked.reduce((acc, r) => (r.prob > 1e-12 ? acc - r.prob * Math.log(r.prob) : acc), 0);
     const normEntropy = ranked.length > 1 ? rawEntropy / Math.log(ranked.length) : 0;
 
-    if (best.hits < 2 || best.prob < minConfidence || margin < minMargin) {
+    // Prevent accidental char n-gram collisions on unknown merchants (parity with ml_classifier.py)
+    if (
+      best.textHits < minMatchedFeatures ||
+      (best.wordHits === 0 && best.textHits < 5) ||
+      best.prob < minConfidence ||
+      margin < minMargin
+    ) {
       return null;
     }
 
