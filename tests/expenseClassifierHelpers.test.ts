@@ -6,6 +6,9 @@ import {
   extractRuleSuggestionFromExpense,
   extractRuleSuggestionFromTransaction,
   detectRecurringReviewCandidates,
+  buildNarrationIlikePattern,
+  matchesNarrationPattern,
+  matchesRuleOnLedgerRow,
 } from "../src/utils/expenseClassifierHelpers";
 import {
   isAmbiguousTransaction,
@@ -88,6 +91,37 @@ describe("expenseClassifierHelpers", () => {
     expect(candidates[0].suggestedCategory).toBe("Housing & Rent");
     expect(candidates[0].monthsCount).toBe(2);
     expect(candidates[0].typicalAmount).toBe(18000);
+  });
+
+  it("never suggests broken // or trailing 'UPI -' patterns from raw SBI narrations", () => {
+    const sug = extractRuleSuggestionFromExpense({
+      title: "UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI -",
+      notes: "Statement import: TO TRANSFER-UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI -",
+    });
+    expect(sug).not.toBeNull();
+    expect(sug?.matchField).toBe("NARATION_CONTAINS");
+    expect(sug?.matchPattern).not.toContain("//");
+    expect(sug?.matchPattern).not.toBe("UPI -");
+    expect(sug?.matchPattern).not.toBe("KVBL");
+    expect(["devanmeera", "MEERA D"]).toContain(sug?.matchPattern);
+  });
+
+  it("matches collapsed-RRN // narration patterns consistently in SQL ILIKE and JS", () => {
+    const pat = "UPI/DR//MEERA D/KVBL/devanmeera/UPI -";
+    const ilike = buildNarrationIlikePattern(pat);
+    expect(ilike).toBe("%UPI/DR/%/MEERA D/KVBL/devanmeera/UPI%");
+    expect(buildNarrationIlikePattern("SWIGGY")).toBe("%SWIGGY%");
+
+    const realNarration = "Statement import: TO TRANSFER-UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI";
+    expect(matchesNarrationPattern(pat, realNarration)).toBe(true);
+    expect(
+      matchesRuleOnLedgerRow({
+        matchField: "NARATION_CONTAINS",
+        matchPattern: pat,
+        title: "Meera D",
+        notes: realNarration,
+      })
+    ).toBe(true);
   });
 });
 
@@ -301,5 +335,117 @@ describe("parser and sync bug fixes", () => {
       matchPattern: "NAVI",
       displayLabel: "Dividend Payout",
     });
+  });
+
+  it("enriches POS-truncated hospital swipes and local South Indian merchants without calling Gemini", async () => {
+    process.env.GEMINI_API_KEY = "test-key";
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const enriched = await enrichAmbiguousTransactions<Record<string, unknown> & {
+      amount: number;
+      direction: string;
+      original_narration: string;
+      normalized_narration: string;
+      counterparty_name: string;
+      category: string;
+      classification_confidence: number;
+      merchant_name?: string | null;
+    }>([
+      {
+        amount: 8324,
+        direction: "DEBIT",
+        original_narration: "WDL TFR POS 634513793001 M S SRI SAKTHI AMMA HEA",
+        normalized_narration: "M S SRI SAKTHI AMMA HEA",
+        counterparty_name: "M S SRI SAKTHI AMMA HEA",
+        category: "Other & Contingency",
+        classification_confidence: 0.4,
+      },
+      {
+        amount: 180,
+        direction: "DEBIT",
+        original_narration: "TO TRANSFER-UPI/DR/634410001122/MURUGAN BHAVAN/SBIN/murugan@oksbi/UPI",
+        normalized_narration: "MURUGAN BHAVAN",
+        counterparty_name: "MURUGAN BHAVAN",
+        category: "Other Expense",
+        classification_confidence: 0.4,
+      },
+    ]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(enriched[0].category).toBe("Health & Medical");
+    expect(enriched[0].merchant_name).toBe("Sri Sakthi Amma Health");
+    expect(enriched[1].category).toBe("Food & Dining");
+    expect(enriched[1].merchant_name).toBe("Murugan Bhavan");
+  });
+
+  it("reclassifies previously mislabeled ATM Withdrawal hospital POS rows in database", async () => {
+    const { reclassifyUserTransactions } = await import("@/lib/backend/reclassifyTransactions");
+    const updatedRows: Array<Record<string, unknown>> = [];
+    const updatedCanonical: Array<Record<string, unknown>> = [];
+
+    const mockSupabase = {
+      from: vi.fn((table: string) => {
+        if (table === "expenses") {
+          const chain: any = {
+            select: vi.fn(() => chain),
+            eq: vi.fn(() => chain),
+            order: vi.fn(() => chain),
+            limit: vi.fn(async () => ({
+              data: [
+                {
+                  id: "exp-1",
+                  title: "ATM Withdrawal",
+                  category: "Other & Contingency",
+                  notes: "Bank statement import: WDL TFR ATM POS 634509070001 M S SRI SAKTHI AMMA HEA",
+                  amount: 21062,
+                  expense_date: "2026-12-11",
+                  tags: ["statement_import"],
+                  canonical_transaction_id: "ct-1",
+                },
+                {
+                  id: "exp-2",
+                  title: "ATM Withdrawal",
+                  category: "Other & Contingency",
+                  notes: "Bank statement import: ATM WDL NFS/ATM/S1NB00123/BANGALORE",
+                  amount: 5000,
+                  expense_date: "2026-12-10",
+                  tags: ["statement_import"],
+                  canonical_transaction_id: "ct-2",
+                },
+              ],
+              error: null,
+            })),
+            update: vi.fn((payload: Record<string, unknown>) => ({
+              eq: vi.fn(() => ({
+                eq: vi.fn(async () => {
+                  updatedRows.push(payload);
+                  return { error: null };
+                }),
+              })),
+            })),
+          };
+          return chain;
+        }
+        return {
+          update: vi.fn((payload: Record<string, unknown>) => ({
+            eq: vi.fn(() => ({
+              eq: vi.fn(async () => {
+                updatedCanonical.push(payload);
+                return { error: null };
+              }),
+            })),
+          })),
+        };
+      }),
+    } as any;
+
+    const summary = await reclassifyUserTransactions(mockSupabase, "usr-test-1");
+    expect(summary.updated).toBe(1);
+    expect(updatedRows).toHaveLength(1);
+    expect(updatedRows[0].title).toBe("Sri Sakthi Amma Health");
+    expect(updatedRows[0].category).toBe("Health & Medical");
+    expect(updatedCanonical).toHaveLength(1);
+    expect(updatedCanonical[0].category).toBe("Health & Medical");
   });
 });

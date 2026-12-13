@@ -23,13 +23,13 @@ export const PageHeader: React.FC<PageHeaderProps> = ({
     >
       <div className="space-y-1 min-w-0 flex-1 lg:min-w-[260px]">
         <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--app-fg)] flex items-center gap-2 flex-wrap">
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[var(--app-fg)] flex items-center gap-2 flex-wrap text-balance">
             {icon && <span className="flex-shrink-0">{icon}</span>}
             {title}
           </h1>
         </div>
         {description && (
-          <p className="text-xs sm:text-sm text-[var(--app-muted)] font-normal max-w-2xl">
+          <p className="text-xs sm:text-sm text-[var(--app-muted)] font-normal max-w-2xl text-pretty">
             {description}
           </p>
         )}

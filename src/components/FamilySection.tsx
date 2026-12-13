@@ -979,7 +979,7 @@ export default function FamilySection() {
   // Loading state with Skeletons
   if (loading) {
     return (
-      <div className="flex-1 h-full p-4 sm:p-6 md:p-8 space-y-6 overflow-y-auto">
+      <div className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 space-y-6 overflow-y-auto">
         <div className="flex items-center justify-between pb-6 border-b border-[var(--app-border)]">
           <div className="space-y-2">
             <Skeleton className="h-7 w-48 rounded-lg" />

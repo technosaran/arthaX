@@ -481,6 +481,21 @@ class SbiBankAdapter(BaseBankAdapter):
                         f"Document '{filename}' appears to be a non-financial document (terms & conditions, schedule of charges, or brochure) rather than an account statement.",
                         error_code="NON_FINANCIAL_DOCUMENT",
                     )
+                # Try PyMuPDF structured table extractor first (handles bordered YONO SBI PDFs reliably)
+                from .base_adapter import extract_pdf_table_transactions
+                table_txs = extract_pdf_table_transactions(doc, parse_date, parse_amount, InvalidAmountError)
+                if table_txs:
+                    return self.finalize_statement_parse(
+                        filename=filename,
+                        file_hash=file_hash,
+                        bank_name=self.BANK_NAME,
+                        account_number_masked=f"******{account_number[-4:]}" if account_number else None,
+                        account_type=detect_account_type_from_text(full_text),
+                        transactions=table_txs,
+                        explicit_opening_balance=None,
+                        explicit_closing_balance=None,
+                        ifsc_code=ifsc,
+                    )
                 # Fall back to vertical cell layout (standard in SBI YONO e-statements)
                 return self._parse_vertical_pdf(doc, filename, file_hash, account_number, ifsc)
 
@@ -654,8 +669,13 @@ class SbiBankAdapter(BaseBankAdapter):
             if m_ifsc:
                 ifsc = m_ifsc.group(1).upper()
 
-        date_re = re.compile(r"^(\d{2}/\d{2}/\d{4})$")
-        num_re = re.compile(r"^-?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)\.\d{2}$")
+        date_re = re.compile(
+            r"^(?:\d{2}[/\-]\d{2}[/\-]\d{2,4}|\d{2}[/\-\s][A-Za-z]{3}[/\-\s]\d{2,4})$"
+        )
+        num_re = re.compile(
+            r"^-?(?:₹|RS\.?|INR)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d{1,2})?(?:\s*(?:CR|DR)\.?)?$",
+            re.IGNORECASE,
+        )
 
         transactions: List[ParsedTransactionItem] = []
         raw_row_idx = 0
@@ -705,42 +725,93 @@ class SbiBankAdapter(BaseBankAdapter):
                             bal = parse_amount(clean_tokens[idx])
                             break
 
-                    if bal_idx != -1 and bal_idx >= 2:
-                        cr_tok = clean_tokens[bal_idx - 1]
-                        dr_tok = clean_tokens[bal_idx - 2]
-
-                        credit = parse_amount(cr_tok) if num_re.match(cr_tok) else Decimal("0.00")
-                        debit = parse_amount(dr_tok) if num_re.match(dr_tok) else Decimal("0.00")
-
-                        ref_no = None
-                        if bal_idx >= 3 and clean_tokens[bal_idx - 3] != '-':
-                            ref_no = clean_tokens[bal_idx - 3]
-
-                        narration_tokens = clean_tokens[:bal_idx - 2]
-                        if bal_idx >= 3 and clean_tokens[bal_idx - 3] == '-':
-                            narration_tokens = clean_tokens[:bal_idx - 3]
-
-                        narration = " ".join(narration_tokens).strip()
-
+                    if bal_idx != -1 and bal_idx >= 1:
+                        amt_indices = [k for k in range(bal_idx) if num_re.match(clean_tokens[k])]
                         dir_ambig = False
                         dir_conf = 1.0
                         dir_reason = "EXPLICIT"
-                        if credit > Decimal("0.00") and debit == Decimal("0.00"):
-                            direction = "CREDIT"
-                            amt = credit
-                            dir_reason = "EXPLICIT_CREDIT_COLUMN"
-                        elif debit > Decimal("0.00") and credit == Decimal("0.00"):
-                            direction = "DEBIT"
-                            amt = debit
-                            dir_reason = "EXPLICIT_DEBIT_COLUMN"
-                        elif credit > Decimal("0.00") and debit > Decimal("0.00"):
-                            direction = "CREDIT" if credit >= debit else "DEBIT"
-                            amt = credit if credit >= debit else debit
-                            dir_ambig = True
-                            dir_conf = 0.0
-                            dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
-                        else:
-                            amt = Decimal("0.00")
+                        amt = Decimal("0.00")
+                        direction = "DEBIT"
+                        narration_end = bal_idx
+
+                        if len(amt_indices) >= 2 and amt_indices[-1] == bal_idx - 1 and amt_indices[-2] == bal_idx - 2:
+                            # Classic 3-numeric layout: [..., debit, credit, balance]
+                            cr_tok = clean_tokens[bal_idx - 1]
+                            dr_tok = clean_tokens[bal_idx - 2]
+                            credit = parse_amount(cr_tok)
+                            debit = parse_amount(dr_tok)
+                            narration_end = bal_idx - 2
+                            if credit > Decimal("0.00") and debit == Decimal("0.00"):
+                                direction = "CREDIT"
+                                amt = credit
+                                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+                            elif debit > Decimal("0.00") and credit == Decimal("0.00"):
+                                direction = "DEBIT"
+                                amt = debit
+                                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+                            elif credit > Decimal("0.00") and debit > Decimal("0.00"):
+                                direction = "CREDIT" if credit >= debit else "DEBIT"
+                                amt = credit if credit >= debit else debit
+                                dir_ambig = True
+                                dir_conf = 0.0
+                                dir_reason = "BOTH_DEBIT_AND_CREDIT_POSITIVE"
+                        elif len(amt_indices) >= 1 and amt_indices[-1] >= bal_idx - 2:
+                            # Single numeric amount before balance (dash placeholder '-' or omitted blank cell)
+                            idx_a = amt_indices[-1]
+                            amt = parse_amount(clean_tokens[idx_a])
+                            upper_cell = clean_tokens[idx_a].upper()
+                            narration_end = idx_a
+                            if idx_a == bal_idx - 1 and bal_idx >= 2 and clean_tokens[bal_idx - 2] in ("-", "--", "NIL"):
+                                direction = "CREDIT"
+                                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+                                narration_end = bal_idx - 2
+                            elif idx_a == bal_idx - 2 and clean_tokens[bal_idx - 1] in ("-", "--", "NIL"):
+                                direction = "DEBIT"
+                                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+                                narration_end = bal_idx - 2
+                            elif "DR" in upper_cell:
+                                direction = "DEBIT"
+                                dir_reason = "EXPLICIT_DR_TOKEN"
+                            elif "CR" in upper_cell:
+                                direction = "CREDIT"
+                                dir_reason = "EXPLICIT_CR_TOKEN"
+                            else:
+                                narr_upper = " ".join(clean_tokens[:idx_a]).upper()
+                                if any(k in narr_upper for k in ("UPI/DR", "WDL TFR", "TO TRANSFER", "WITHDRAWAL", "POS ", "POS/", "ATM ", "DEBIT")):
+                                    direction = "DEBIT"
+                                    dir_conf = 0.96
+                                    dir_reason = "NARRATION_DEBIT_CUE"
+                                elif any(k in narr_upper for k in ("UPI/CR", "DEP TFR", "BY TRANSFER", "SALARY", "DIVIDEND", "INTEREST", "REFUND", "DEPOSIT")) or (
+                                    "CREDIT" in narr_upper and "CREDIT CARD" not in narr_upper
+                                ):
+                                    direction = "CREDIT"
+                                    dir_conf = 0.96
+                                    dir_reason = "NARRATION_CREDIT_CUE"
+                                elif idx_a == bal_idx - 1:
+                                    # When balance == amount on single-amount vertical rows without '-' placeholder,
+                                    # treat as implicit Credit unless running balance math overrides it.
+                                    direction = "CREDIT"
+                                    dir_ambig = bal != amt
+                                    dir_conf = 1.0 if bal == amt else 0.0
+                                    dir_reason = "EXPLICIT_CREDIT_COLUMN" if bal == amt else "AMBIGUOUS_SINGLE_AMOUNT_COLUMN"
+                                else:
+                                    dir_ambig = True
+                                    dir_conf = 0.0
+                                    dir_reason = "AMBIGUOUS_SINGLE_AMOUNT_COLUMN"
+
+                        ref_no = None
+                        if narration_end >= 1 and clean_tokens[narration_end - 1] not in ("-", "--"):
+                            cand_ref = clean_tokens[narration_end - 1]
+                            if re.match(r"^(?:[A-Z0-9]{6,24}|\d{6,20})$", cand_ref):
+                                ref_no = cand_ref
+
+                        narration_tokens = clean_tokens[:narration_end]
+                        if narration_end >= 1 and clean_tokens[narration_end - 1] in ("-", "--"):
+                            narration_tokens = clean_tokens[:narration_end - 1]
+
+                        narration = " ".join(narration_tokens).strip()
+                        if not ref_no and narration:
+                            ref_no = extract_transaction_reference(narration)
 
                         if amt > Decimal("0.00"):
                             raw_row_idx += 1

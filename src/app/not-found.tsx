@@ -16,7 +16,7 @@ export const metadata: Metadata = {
 
 export default function NotFound() {
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--app-bg)] text-[var(--app-fg)]">
+    <div className="min-h-dvh flex flex-col bg-[var(--app-bg)] text-[var(--app-fg)]">
       <PublicHeader currentPath="/404" />
 
       <main className="flex-1 flex items-center justify-center px-4 sm:px-8 py-16 sm:py-24">

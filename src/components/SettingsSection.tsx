@@ -2473,7 +2473,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   return (
     <div
-      className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
+      className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       <div className="w-full space-y-6 sm:space-y-8 pb-16">

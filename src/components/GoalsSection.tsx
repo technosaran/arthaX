@@ -753,7 +753,7 @@ export default function GoalsSection() {
 
   return (
     <div
-      className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-5 sm:space-y-6"
+      className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-5 sm:space-y-6"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* 1. Universal Page Header */}
@@ -1177,7 +1177,7 @@ export default function GoalsSection() {
                     <button
                       type="button"
                       onClick={() => openDepositModal(goal, "add")}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 shadow-xs hover:shadow-md transition-all duration-200 cursor-pointer active:scale-95"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 shadow-xs hover:shadow-md transition-[background-color,box-shadow,transform] duration-200 cursor-pointer active:scale-95 fintech-focus"
                     >
                       <Plus size={14} />
                       <span>Add Funds</span>
@@ -1186,7 +1186,7 @@ export default function GoalsSection() {
                       <button
                         type="button"
                         onClick={() => openDepositModal(goal, "withdraw")}
-                        className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--app-border)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer shadow-xs active:scale-95"
+                        className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--app-border)] bg-[var(--app-card-subtle)] hover:bg-[var(--app-card-hover)] text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-[background-color,color,transform] cursor-pointer shadow-xs active:scale-95 fintech-focus"
                         title="Withdraw or adjust saved funds"
                       >
                         Adjust
@@ -1203,7 +1203,8 @@ export default function GoalsSection() {
                           onClick={() => handleToggleStatus(goal)}
                           disabled={togglingId === goal.id || submitting}
                           title={isPaused ? "Resume Goal tracking" : "Pause Goal tracking"}
-                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                          aria-label={isPaused ? "Resume goal tracking" : "Pause goal tracking"}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-[background-color,color,transform] cursor-pointer active:scale-95 disabled:opacity-50 fintech-focus"
                         >
                           {isPaused ? <Play size={14} className="text-emerald-400" /> : <Pause size={14} />}
                         </button>
@@ -1214,7 +1215,8 @@ export default function GoalsSection() {
                       type="button"
                       onClick={() => openEditModal(goal)}
                       title="Edit Goal milestones & details"
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-all cursor-pointer active:scale-95"
+                      aria-label="Edit goal"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] transition-[background-color,color,transform] cursor-pointer active:scale-95 fintech-focus"
                     >
                       <Pencil size={14} />
                     </button>
@@ -1223,7 +1225,8 @@ export default function GoalsSection() {
                       type="button"
                       onClick={() => setDeleteConfirmationId(goal.id)}
                       title="Delete Goal"
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-all cursor-pointer active:scale-95"
+                      aria-label="Delete goal"
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:bg-rose-500/10 transition-[background-color,color,transform] cursor-pointer active:scale-95 fintech-focus"
                     >
                       <Trash2 size={14} />
                     </button>

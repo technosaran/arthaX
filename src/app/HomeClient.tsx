@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -98,7 +98,7 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
 
 const TabLoadingFallback = () => (
   <div
-    className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
+    className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto select-none space-y-6 sm:space-y-8"
     style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
   >
     {/* Header Skeleton */}
@@ -210,17 +210,30 @@ export default function HomeClient() {
   const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
   const [activeTab, setActiveTab] = useState("dashboard");
   const [collapsed, setCollapsed] = useState(false);
+  const [sidebarReady, setSidebarReady] = useState(false);
+  const desktopCollapsedRef = useRef(false);
   const lastVisibilityCheckRef = useRef<number>(0);
+
+  const updateCollapsed = useCallback((value: React.SetStateAction<boolean>) => {
+    setCollapsed((prev) => {
+      const next = typeof value === "function" ? value(prev) : value;
+      if (typeof window !== "undefined" && window.innerWidth >= 768) {
+        desktopCollapsedRef.current = next;
+      }
+      return next;
+    });
+  }, []);
 
   // Lazy-mount and keep visited tabs alive for 0ms instant switching without re-renders
   const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const urlTab = normalizeTab(params.get("tab"));
     setActiveTab(urlTab);
     setCollapsed(window.innerWidth < 768);
+    setSidebarReady(true);
     setVisitedTabs((prev) => {
       const next: Record<string, boolean> = { ...prev, dashboard: true, [urlTab]: true };
       if (urlTab === "tax" || urlTab === "tax-harvesting") {
@@ -294,6 +307,8 @@ export default function HomeClient() {
     const handleResize = () => {
       if (window.innerWidth < 768) {
         setCollapsed(true);
+      } else {
+        setCollapsed(desktopCollapsedRef.current);
       }
     };
     window.addEventListener("popstate", handlePopState);
@@ -392,7 +407,7 @@ export default function HomeClient() {
   if (loading) {
     return (
       <div
-        className="min-h-screen w-full flex flex-col items-center justify-center p-4 space-y-4 select-none transition-colors"
+        className="min-h-dvh w-full flex flex-col items-center justify-center p-4 space-y-4 select-none transition-colors"
         style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
       >
         <Logo size={52} showText={false} />
@@ -411,7 +426,7 @@ export default function HomeClient() {
 
   return (
     <div
-      className="flex h-screen w-full overflow-hidden transition-colors"
+      className="flex h-dvh w-full overflow-hidden transition-colors"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Accessible Skip Link for Keyboard Navigation (WCAG 2.4.1) */}
@@ -424,17 +439,18 @@ export default function HomeClient() {
         activeTab={activeTab}
         setActiveTab={handleTabChange}
         collapsed={collapsed}
-        setCollapsed={setCollapsed}
+        setCollapsed={updateCollapsed}
+        sidebarReady={sidebarReady}
       />
 
       {/* Main Viewport Container with 0ms Instant Tab Switching */}
-      <div className="flex-1 h-screen flex flex-col overflow-hidden relative w-full min-w-0">
+      <div className="flex-1 h-dvh flex flex-col overflow-hidden relative w-full min-w-0">
         {/* Universal Top Header Bar with Theme Switcher & Profile Avatar */}
         <TopNav
           activeTab={activeTab}
           setActiveTab={handleTabChange}
           collapsed={collapsed}
-          setCollapsed={setCollapsed}
+          setCollapsed={updateCollapsed}
         />
 
         {/* Content Viewport Landmark */}
@@ -443,76 +459,76 @@ export default function HomeClient() {
           tabIndex={-1}
           className="flex-1 h-full overflow-hidden relative w-full min-w-0 outline-hidden touch-smooth-scroll"
         >
-          <div className={`h-full w-full ${activeTab === "dashboard" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+          <div className={`h-full w-full ${activeTab === "dashboard" ? "block tab-content-enter" : "hidden"}`}>
             <DashboardSection onNavigate={handleTabChange} />
           </div>
           {visitedTabs.accounts && (
-            <div className={`h-full w-full ${activeTab === "accounts" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "accounts" ? "block tab-content-enter" : "hidden"}`}>
               <AccountsSection />
             </div>
           )}
           {visitedTabs.stocks && (
-            <div className={`h-full w-full ${activeTab === "stocks" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "stocks" ? "block tab-content-enter" : "hidden"}`}>
               <StocksSection />
             </div>
           )}
           {visitedTabs.bonds && (
-            <div className={`h-full w-full ${activeTab === "bonds" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "bonds" ? "block tab-content-enter" : "hidden"}`}>
               <BondsSection />
             </div>
           )}
           {visitedTabs["mutual-funds"] && (
-            <div className={`h-full w-full ${activeTab === "mutual-funds" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "mutual-funds" ? "block tab-content-enter" : "hidden"}`}>
               <MutualFundsSection />
             </div>
           )}
           {visitedTabs["gold-silver"] && (
-            <div className={`h-full w-full ${activeTab === "gold-silver" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "gold-silver" ? "block tab-content-enter" : "hidden"}`}>
               <GoldSilverSection />
             </div>
           )}
           {visitedTabs.fno && (
-            <div className={`h-full w-full ${activeTab === "fno" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "fno" ? "block tab-content-enter" : "hidden"}`}>
               <FnoSection />
             </div>
           )}
           {visitedTabs.crypto && (
-            <div className={`h-full w-full ${activeTab === "crypto" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "crypto" ? "block tab-content-enter" : "hidden"}`}>
               <CryptoSection onNavigate={handleTabChange} />
             </div>
           )}
           {visitedTabs.income && (
-            <div className={`h-full w-full ${activeTab === "income" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "income" ? "block tab-content-enter" : "hidden"}`}>
               <IncomeSection />
             </div>
           )}
           {visitedTabs.expenses && (
-            <div className={`h-full w-full ${activeTab === "expenses" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "expenses" ? "block tab-content-enter" : "hidden"}`}>
               <ExpensesSection />
             </div>
           )}
           {visitedTabs.budgets && (
-            <div className={`h-full w-full ${activeTab === "budgets" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "budgets" ? "block tab-content-enter" : "hidden"}`}>
               <BudgetsSection />
             </div>
           )}
           {visitedTabs.goals && (
-            <div className={`h-full w-full ${activeTab === "goals" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "goals" ? "block tab-content-enter" : "hidden"}`}>
               <GoalsSection />
             </div>
           )}
           {visitedTabs.family && (
-            <div className={`h-full w-full ${activeTab === "family" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "family" ? "block tab-content-enter" : "hidden"}`}>
               <FamilySection />
             </div>
           )}
           {visitedTabs.ledger && (
-            <div className={`h-full w-full ${activeTab === "ledger" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "ledger" ? "block tab-content-enter" : "hidden"}`}>
               <LedgerSection />
             </div>
           )}
           {(visitedTabs.tax || visitedTabs["tax-harvesting"]) && (
-            <div className={`h-full w-full ${activeTab === "tax" || activeTab === "tax-harvesting" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "tax" || activeTab === "tax-harvesting" ? "block tab-content-enter" : "hidden"}`}>
               <TaxSection
                 initialTab={activeTab === "tax" ? "overview" : "harvesting"}
                 navigationSeq={tabNavigationSeq}
@@ -521,7 +537,7 @@ export default function HomeClient() {
             </div>
           )}
           {(visitedTabs.settings || visitedTabs.profile) && (
-            <div className={`h-full w-full ${activeTab === "settings" || activeTab === "profile" ? "block tab-content-enter pb-28 md:pb-0" : "hidden"}`}>
+            <div className={`h-full w-full ${activeTab === "settings" || activeTab === "profile" ? "block tab-content-enter" : "hidden"}`}>
               <SettingsSection
                 initialTab={activeTab === "profile" ? "profile" : "statements"}
                 navigationSeq={tabNavigationSeq}

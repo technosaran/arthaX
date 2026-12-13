@@ -9,7 +9,7 @@ import { safeServerErrorMessage } from "@/utils/apiResponse";
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-const MIN_GMAIL_CRON_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MIN_GMAIL_CRON_INTERVAL_MS = 45 * 60 * 1000; // 45 minutes
 const CRON_TIME_BUDGET_MS = 45_000;
 const GMAIL_BATCH_CONCURRENCY = 2;
 const GMAIL_INLINE_MAX_USERS = 6;

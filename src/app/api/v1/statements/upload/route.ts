@@ -9,7 +9,7 @@ import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
-import { fetchUserPasswordCandidates, normalizeBankName } from "@/utils/gmail";
+import { fetchUserPasswordCandidates, isGenericBankIdentifier, normalizeBankName } from "@/utils/gmail";
 import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { createServiceDelegationToken } from "@/utils/crypto";
@@ -402,6 +402,18 @@ export const POST = createApiRoute({
       } | null = null;
 
       if (!targetAccountId) {
+        if (isGenericBankIdentifier(parseResult.bank_name)) {
+          return apiError(
+            "We could not identify the specific bank from this document. Please select the target bank account card before uploading so a generic 'Bank Account' card is not created.",
+            "BANK_UNIDENTIFIED",
+            422,
+            {
+              detected_bank: parseResult.bank_name || "BANK",
+              file_name: file.name,
+            }
+          );
+        }
+
         const { data: accounts } = await supabaseAdmin
           .from("accounts")
           .select("id, name, type, last_four")
@@ -842,6 +854,15 @@ export const POST = createApiRoute({
               await supabaseAdmin.from("accounts").delete().eq("id", createdAutoAccountId).eq("user_id", userId!);
             }
             return apiError("Statement ledger synchronization failed. Rolled back partial import.", "DATABASE_ERROR", 500, undefined, req);
+          }
+
+          if (importedCount > 0) {
+            await deduplicateUnlinkedExpensesAfterStatementImport({
+              supabaseAdmin,
+              userId: userId!,
+              accountId: targetAccountId || null,
+              transactions: transactions as StatementTxInput[],
+            });
           }
         }
 

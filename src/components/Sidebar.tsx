@@ -33,6 +33,7 @@ interface SidebarProps {
   setActiveTab: (tab: string) => void;
   collapsed: boolean;
   setCollapsed: (collapsed: boolean) => void;
+  sidebarReady?: boolean;
 }
 
 export interface NavItemDef {
@@ -79,6 +80,7 @@ export default function Sidebar({
   setActiveTab,
   collapsed,
   setCollapsed,
+  sidebarReady = false,
 }: SidebarProps) {
   const { signOut } = useAuth();
   const { showToast } = useToast();
@@ -172,7 +174,10 @@ export default function Sidebar({
       )}
 
       <aside
-        className={`fixed md:relative inset-y-0 left-0 z-50 flex flex-col h-screen transition-all duration-300 ease-in-out select-none border-r ${
+        data-sidebar-ready={sidebarReady ? "true" : "false"}
+        className={`app-sidebar fixed md:relative inset-y-0 left-0 z-50 flex flex-col h-dvh select-none border-r ${
+          sidebarReady ? "transition-[transform,width] duration-300 ease-in-out" : ""
+        } ${
           collapsed
             ? "-translate-x-full invisible md:visible md:translate-x-0 md:w-16"
             : "translate-x-0 visible w-56 md:w-48 shadow-2xl md:shadow-none"

@@ -207,4 +207,62 @@ describe("syncCanonicalRowsToLedger", () => {
       expect.arrayContaining(["statement_import", "verified", "family", "family_support"])
     );
   });
+
+  it("removes earlier gmail_alert unlinked expenses when matching statement debit arrives", async () => {
+    const deletedBatches: string[][] = [];
+    const { deduplicateUnlinkedExpensesAfterStatementImport } = await import("@/utils/canonicalLedgerSync");
+
+    const mockSupabase = {
+      from: vi.fn(() => {
+        const b: Record<string, any> = {
+          select: vi.fn(() => b),
+          eq: vi.fn(() => b),
+          gte: vi.fn(() => b),
+          lte: vi.fn(() => b),
+          is: vi.fn(async () => ({
+            data: [
+              {
+                id: "exp-alert-1",
+                amount: 8324,
+                expense_date: "2026-12-11",
+                account_id: "acc-sbi-1",
+                notes: "Gmail alert import: POS/634513793001/M S SRI SAKTHI AMMA HEA/VELLORE",
+                tags: ["gmail_alert", "debit_card"],
+              },
+            ],
+            error: null,
+          })),
+          delete: vi.fn(() => ({
+            eq: vi.fn(() => ({
+              is: vi.fn(() => ({
+                in: vi.fn(async (_col: string, ids: string[]) => {
+                  deletedBatches.push(ids);
+                  return { error: null };
+                }),
+              })),
+            })),
+          })),
+        };
+        return b;
+      }),
+    } as unknown as Parameters<typeof deduplicateUnlinkedExpensesAfterStatementImport>[0]["supabaseAdmin"];
+
+    const removed = await deduplicateUnlinkedExpensesAfterStatementImport({
+      supabaseAdmin: mockSupabase,
+      userId: "user-1",
+      accountId: "acc-sbi-1",
+      transactions: [
+        {
+          amount: 8324,
+          direction: "DEBIT",
+          transaction_date: "2026-12-11",
+          transaction_reference: "",
+          is_transfer: false,
+        },
+      ],
+    });
+
+    expect(removed).toBe(1);
+    expect(deletedBatches).toEqual([["exp-alert-1"]]);
+  });
 });

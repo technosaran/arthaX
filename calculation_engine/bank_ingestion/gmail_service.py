@@ -53,6 +53,9 @@ NON_STATEMENT_KEYWORDS = [
     "circular",
     "leaflet",
     "notice",
+    "nominee",
+    "emailer",
+    "newsletter",
 ]
 
 
@@ -116,7 +119,9 @@ def extract_email_body(payload: Dict[str, Any]) -> str:
             elif "text/html" in mime_type:
                 decoded = _decode_body_data(raw_data)
                 if decoded.strip():
-                    cleaned = re.sub(r'<[^>]+>', ' ', decoded)
+                    cleaned = re.sub(r'(?is)<(style|script|head)[^>]*>.*?</\1>', ' ', decoded)
+                    cleaned = re.sub(r'(?s)<!--.*?-->', ' ', cleaned)
+                    cleaned = re.sub(r'<[^>]+>', ' ', cleaned)
                     cleaned = html.unescape(cleaned)
                     cleaned = re.sub(r'\s+', ' ', cleaned).strip()
                     if cleaned:
@@ -334,7 +339,7 @@ DEFAULT_GMAIL_STATEMENT_QUERY = (
     "OR from:yesbank.in OR from:yes.bank.in OR from:rblbank.com OR from:aubank.in "
     "OR from:sc.com OR from:hsbc.co.in OR from:citibank.co.in OR from:americanexpress.com "
     "OR from:camsonline.com OR from:kfintech.com) "
-    "-from:reportsmailer.zerodha.net -from:zerodha.com -from:cdslstatement.com -from:nsdl.co.in "
+    "-from:reportsmailer.zerodha.net -from:zerodha.com -from:cdslstatement.com -from:cdslindia.com -from:cdslindia.co.in -from:nsdl.co.in -from:nsdl.com -from:bseindia.in -from:nseindia.com "
     "has:attachment (filename:pdf OR filename:csv)"
 )
 
@@ -347,6 +352,301 @@ DEFAULT_GMAIL_CAS_QUERY = (
     "OR subject:\"NSDL CAS\" OR subject:\"CDSL CAS\" OR subject:tradebook OR subject:\"Holdings Statement\") "
     "has:attachment (filename:pdf OR filename:csv)"
 )
+
+DEFAULT_GMAIL_ALERT_QUERY = (
+    "(from:alerts.sbi.co.in OR from:alerts.sbi.bank.in OR from:alerts@sbi.co.in OR from:sbicard.com "
+    "OR from:hdfcbank.net OR from:hdfcbank.com OR from:hdfcbank.bank.in "
+    "OR from:icicibank.com OR from:icicibank.bank.in "
+    "OR from:axisbank.com OR from:axis.bank.in "
+    "OR from:kotak.com OR from:kotakbank.com "
+    "OR from:alerts.indianbank.co.in OR from:indianbank.bank.in "
+    "OR from:payments-noreply@google.com OR from:noreply@phonepe.com OR from:alerts@paytm.com) "
+    "(subject:\"Transaction alert\" OR subject:\"CBSSBI\" OR subject:\"InstaAlert\" "
+    "OR subject:\"Debit Card\" OR subject:\"Credit Card\" OR subject:\"Transaction Alert\" "
+    "OR subject:\"Account Alert\" OR subject:\"UPI\" OR subject:debited OR subject:credited "
+    "OR subject:Paid OR subject:Payment OR subject:Alert) "
+    "-has:attachment"
+)
+
+_ALERT_NON_TX_SUBJECT_RE = re.compile(
+    r"\b(otp|verification|limit\s+has\s+been\s+set|pin\s+set|password|statement|e-?statement|welcome|offer|earn\s+up\s+to|smarter\s+banking)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_alert_date_str(raw_date: Optional[str], fallback_email_date: Optional[str] = None) -> str:
+    from datetime import timedelta
+    from email.utils import parsedate_to_datetime
+    from .sbi_adapter import parse_date
+
+    if raw_date:
+        clean = re.sub(r",\s*\d{1,2}:\d{2}(?::\d{2})?$", "", str(raw_date).strip())
+        parsed = parse_date(clean)
+        if parsed:
+            return parsed.isoformat()
+
+    if fallback_email_date:
+        try:
+            dt = parsedate_to_datetime(fallback_email_date)
+            ist_dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30)))
+            return ist_dt.date().isoformat()
+        except Exception:
+            pass
+
+    ist_now = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+    return ist_now.date().isoformat()
+
+
+def parse_transaction_alert_email(
+    sender: str,
+    subject: str,
+    email_date: str = "",
+    body: str = "",
+    snippet: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Parses real-time bank transaction alert emails (e.g. SBI Debit Card POS swipe alerts,
+    CBSSBI account alerts, HDFC/ICICI/Axis/Indian Bank debit/credit/UPI alerts) into a
+    normalized transaction dict ready for classification. Returns None for OTP/limit/promo emails.
+    """
+    subj_str = (subject or "").strip()
+    if _ALERT_NON_TX_SUBJECT_RE.search(subj_str):
+        return None
+
+    raw_body = str(body or snippet or "")
+    if "<" in raw_body and ">" in raw_body:
+        raw_body = re.sub(r"<(style|script|head)\b[^>]*>.*?</\1>", " ", raw_body, flags=re.IGNORECASE | re.DOTALL)
+        raw_body = html.unescape(re.sub(r"<[^>]+>", " ", raw_body))
+    text = " ".join(raw_body.split())
+    if not text:
+        return None
+
+    bank_name = detect_bank_from_metadata(sender, subj_str, body=text, snippet=snippet)
+    if bank_name == "GENERIC":
+        return None
+
+    lower_subj = subj_str.lower()
+    lower_text = text.lower()
+
+    # 1. Structured Debit / Credit Card Table Alert (SBI & similar banks)
+    is_structured_card_alert = (
+        ("terminal owner name" in lower_text and "amount" in lower_text)
+        or (
+            ("merchant name" in lower_text or "terminal owner name" in lower_text)
+            and ("transaction amount" in lower_text or "amount" in lower_text)
+            and ("card number" in lower_text or "last 4 digit" in lower_text)
+        )
+    )
+    if is_structured_card_alert:
+        amt_m = re.search(
+            r"(?:Transaction\s+)?Amount\s*\(?(?:INR|Rs\.?|₹)?\)?\s*[:\-]?\s*(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+            text,
+            re.IGNORECASE,
+        )
+        if not amt_m:
+            return None
+        try:
+            amount_val = float(amt_m.group(1).replace(",", ""))
+        except ValueError:
+            return None
+        if amount_val <= 0:
+            return None
+
+        owner_m = (
+            re.search(
+                r"Terminal\s+Owner\s+Name\s*[:\-]?\s*(.+?)(?=\s+Terminal\s+Id\b|\s+Date\s*&|\s+City\b|$)",
+                text,
+                re.IGNORECASE,
+            )
+            or re.search(
+                r"Merchant\s+Name\s*[:\-]?\s*(.+?)(?=\s+City\b|\s+Reference\s+Number\b|\s+Transaction\s+Type\b|\s+Channel\b|$)",
+                text,
+                re.IGNORECASE,
+            )
+        )
+        loc_m = re.search(
+            r"Location\s*[:\-]?\s*(.+?)(?=\s+If\s+not\s+done\s+by\s+you|\s+Warm\s+regards|$)",
+            text,
+            re.IGNORECASE,
+        )
+        city_m = re.search(
+            r"City\s*[:\-]?\s*([A-Za-z][A-Za-z\s]{1,35}?)(?=\s+Location\b|\s+Reference\b|\s+Transaction\b|\s+Channel\b|$)",
+            text,
+            re.IGNORECASE,
+        )
+        ref_m = re.search(
+            r"(?:Transaction|Reference)\s+Number\s*[:\-]?\s*([A-Za-z0-9]{6,24})",
+            text,
+            re.IGNORECASE,
+        )
+        card_m = re.search(
+            r"(?:Last\s+4\s+Digit(?:s)?\s+of\s+Card|Card\s+Number)\s*[:\-]?\s*[xX*]*(\d{4})",
+            text,
+            re.IGNORECASE,
+        )
+        dt_m = re.search(
+            r"(?:Date\s*(?:&|and)\s*Time|Date)\s*[:\-]?\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}(?:,?\s+\d{1,2}:\d{2})?|\d{1,2}[-/][A-Za-z0-9]{2,3}[-/]\d{2,4})",
+            text,
+            re.IGNORECASE,
+        )
+        ttype_m = re.search(
+            r"Transaction\s+Type\s*[:\-]?\s*([A-Za-z\s/]{2,30}?)(?=\s+Channel\b|$)",
+            text,
+            re.IGNORECASE,
+        )
+
+        owner_raw = (owner_m.group(1).strip() if owner_m else "")
+        loc_raw = (loc_m.group(1).strip() if loc_m else "")
+        merchant_raw = loc_raw if len(loc_raw) >= len(owner_raw) else owner_raw
+        city_raw = city_m.group(1).strip() if city_m else ""
+        tx_ref = ref_m.group(1).strip() if ref_m else None
+        last_four = card_m.group(1).strip() if card_m else None
+        tx_type_raw = (ttype_m.group(1).strip().upper() if ttype_m else "PURCHASE")
+        direction = "CREDIT" if any(k in tx_type_raw for k in ("REFUND", "REVERSAL", "CREDIT")) else "DEBIT"
+        tx_date = _parse_alert_date_str(dt_m.group(1) if dt_m else None, email_date)
+
+        is_credit_card = "credit card" in lower_subj or "credit card" in lower_text
+        card_type = "CREDIT_CARD" if is_credit_card else "DEBIT_CARD"
+
+        narr_parts = ["POS"]
+        if tx_ref:
+            narr_parts.append(tx_ref)
+        if merchant_raw:
+            narr_parts.append(merchant_raw)
+        if city_raw and city_raw.upper() not in merchant_raw.upper():
+            narr_parts.append(city_raw)
+        original_narration = "/".join(narr_parts)
+
+        return {
+            "bank_name": bank_name,
+            "account_last_four": last_four,
+            "is_card": True,
+            "card_type": card_type,
+            "transaction_date": tx_date,
+            "amount": round(amount_val, 2),
+            "direction": direction,
+            "original_narration": original_narration,
+            "transaction_reference": tx_ref,
+            "city": city_raw or None,
+        }
+
+    # 2. General Indian Bank Account / UPI / Card Alert Text
+    if re.search(r"\b(?:otp|one\s+time\s+password|cvv|limit\s+has\s+been\s+set)\b", lower_text):
+        return None
+
+    # Strip trailing balance & advisory text to prevent balance numbers from matching amount
+    pre_bal = re.split(
+        r"\b(?:Avl\s*Bal|Available\s*Bal(?:ance)?|Clear\s*Bal|Please\s+do\s+not\s+reply|If\s+not\s+done\s+by\s+you)\b",
+        text,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0].strip()
+
+    has_own_credit = bool(
+        re.search(r"(?:your\s+)?(?:a/c|ac\b|acct|account|card)\s+[^.;]{0,45}\bcredited\b", pre_bal, re.IGNORECASE)
+        or re.search(r"\bcredited\s+(?:to|with|by|in)\s+(?:your\s+)?(?:a/c|ac\b|acct|account)", pre_bal, re.IGNORECASE)
+    )
+    has_debit = bool(
+        re.search(r"\b(?:debited|spent|withdrawn|charged|purchase\s+of|used\s+for|paid)\b", pre_bal, re.IGNORECASE)
+    )
+    if has_debit and not has_own_credit:
+        direction = "DEBIT"
+    elif has_own_credit or re.search(r"\b(?:credited|deposited)\b", pre_bal, re.IGNORECASE):
+        direction = "CREDIT"
+    else:
+        return None
+
+    amt_match = (
+        re.search(
+            r"(?:debited|credited|spent|withdrawn|charged|used\s+for|purchase\s+of|txn\s+of|paid|sent|received)\s*(?:by|with|for|of)?\s*(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+            pre_bal,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)\s+(?:has\s+been\s+|was\s+)?(?:debited|credited|spent|withdrawn|charged)",
+            pre_bal,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.\d{1,2})?)",
+            pre_bal,
+            re.IGNORECASE,
+        )
+    )
+    if not amt_match:
+        return None
+    try:
+        amount_val = float(amt_match.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    if amount_val <= 0:
+        return None
+
+    date_m = re.search(
+        r"\b(?:on\s+(?:date\s+)?|date\s*[:\-]?\s*)(\d{1,2}[-/\s]?[A-Za-z0-9]{2,9}[-/\s]?\d{2,4})\b",
+        pre_bal,
+        re.IGNORECASE,
+    )
+    tx_date = _parse_alert_date_str(date_m.group(1) if date_m else None, email_date)
+
+    acc_m = re.search(
+        r"\b(?:a/c|acct?|account|card)\s*(?:no\.?|ending|number)?\s*[:\-]?\s*[xX*]*(\d{4,16})\b",
+        pre_bal,
+        re.IGNORECASE,
+    )
+    last_four = acc_m.group(1)[-4:] if acc_m and len(acc_m.group(1)) >= 4 else None
+    is_card = bool(
+        re.search(r"\b(?:debit\s+card|credit\s+card)\b", f"{subj_str} {pre_bal}", re.IGNORECASE)
+    )
+    card_type = (
+        "CREDIT_CARD"
+        if re.search(r"\bcredit\s+card\b", f"{subj_str} {pre_bal}", re.IGNORECASE)
+        else ("DEBIT_CARD" if is_card else None)
+    )
+
+    ref_m = re.search(
+        r"\b(?:upi\s*)?(?:ref\s*no\.?|refno|utr|rrn|txn\s*(?:no|id))[:\s#-]*([A-Za-z0-9]{6,22})\b",
+        pre_bal,
+        re.IGNORECASE,
+    ) or re.search(r"\b(?:UPI|IMPS)[/:](?:(?:P2M|P2P|DR|CR)[/:])?(\d{8,16})\b", pre_bal, re.IGNORECASE)
+    tx_ref = ref_m.group(1) if ref_m else None
+
+    is_upi_alert = bool(
+        re.search(r"\b(?:upi|trf\s+to|transfer\s+to|google\s*pay|gpay|phonepe|paytm)\b|@", f"{subj_str} {pre_bal}", re.IGNORECASE)
+    )
+    payee_m = re.search(
+        r"(?:\b(?:trf\s+to|transfer\s+to|paid\s+to|sent\s+to|towards|info[:\s-]+|to)\s+)(.+?)(?=\s+(?:ref\s*no|refno|utr|rrn|via\s+|if\s+not|not\s+u\b|call\s*\d|-sbi\b|$)|\.|$)",
+        pre_bal,
+        re.IGNORECASE,
+    )
+    if payee_m and is_upi_alert:
+        payee_raw = " ".join(payee_m.group(1).strip(" -:/.").split())
+        if tx_ref:
+            original_narration = f"TO TRANSFER-UPI/{'DR' if direction == 'DEBIT' else 'CR'}/{tx_ref}/{payee_raw}/UPI"[:180]
+        else:
+            original_narration = f"UPI/{'DR' if direction == 'DEBIT' else 'CR'}/{payee_raw}/UPI"[:180]
+    else:
+        narr_m = re.search(
+            r"(?:\bon\s+\d{1,2}[-/\s]?[A-Za-z0-9]{2,9}[-/\s]?\d{2,4}\s*[-:]\s*|\b(?:at|to|towards|info[:\s-]+)\s+)([^.]{3,120})",
+            pre_bal,
+            re.IGNORECASE,
+        )
+        raw_seg = (narr_m.group(1).strip() if narr_m else pre_bal)
+        raw_seg = re.split(r"\b(?:if\s+not\s+u\b|not\s+done\s+by\s+you|call\s*1\d{5,})\b", raw_seg, maxsplit=1, flags=re.IGNORECASE)[0].strip(" -.")
+        original_narration = raw_seg[:180]
+
+    return {
+        "bank_name": bank_name,
+        "account_last_four": last_four,
+        "is_card": is_card,
+        "card_type": card_type,
+        "transaction_date": tx_date,
+        "amount": round(amount_val, 2),
+        "direction": direction,
+        "original_narration": original_narration,
+        "transaction_reference": tx_ref,
+        "city": None,
+    }
 
 
 def evaluate_pan_match(saved_pan: Optional[str], cas_pan_masked: Optional[str]) -> str:
@@ -475,6 +775,15 @@ class GmailStatementIngestor:
             clean_date = str(after_date).strip()
             if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
                 raise ValueError("Invalid cas_after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            q += f" after:{clean_date}"
+        return q
+
+    def build_alert_query(self, after_date: Optional[str] = None) -> str:
+        q = DEFAULT_GMAIL_ALERT_QUERY
+        if after_date:
+            clean_date = str(after_date).strip()
+            if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
+                raise ValueError("Invalid after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
             q += f" after:{clean_date}"
         return q
 
@@ -808,11 +1117,13 @@ class GmailStatementIngestor:
         skip_attachment_keys: Optional[List[str]] = None,
         owner_names: Optional[List[str]] = None,
         labeled_examples: Optional[List[Dict[str, Any]]] = None,
+        include_alerts: bool = True,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
         Gmail search (paginated) -> message detail -> attachment extract -> download -> parse -> classify -> transfer match.
         When include_cas=True, also discovers and parses CAMS/KFintech/NSDL/CDSL CAS PDFs with PAN-mismatch guard.
+        When include_alerts=True, also discovers and parses bank transaction alert emails (e.g. debit card swipes).
         Never marks sync successful if individual statements failed.
         """
         messages = self.search_all_messages(
@@ -825,13 +1136,19 @@ class GmailStatementIngestor:
                 max_total_messages=max_messages,
                 query=self.build_cas_query(cas_after_date or after_date),
             )
+        alert_messages: List[Dict[str, Any]] = []
+        if include_alerts and not custom_query:
+            alert_messages = self.search_all_messages(
+                max_total_messages=max_messages,
+                query=self.build_alert_query(after_date),
+            )
 
         skip_msg_set = {str(x) for x in (skip_message_ids or []) if x}
         skip_att_set = {str(x) for x in (skip_attachment_keys or []) if x}
 
-        # Merge messages deduplicated by id, tagging CAS discovery
+        # Merge messages deduplicated by id, tagging CAS / Alert discovery
         seen_msg_ids = set()
-        combined_messages: List[Tuple[Dict[str, Any], bool]] = []
+        combined_messages: List[Tuple[Dict[str, Any], bool, bool]] = []
         messages_skipped_cached = 0
         for m in messages:
             mid = m.get("id")
@@ -840,7 +1157,7 @@ class GmailStatementIngestor:
                 if mid in skip_msg_set:
                     messages_skipped_cached += 1
                     continue
-                combined_messages.append((m, False))
+                combined_messages.append((m, False, False))
         for m in cas_messages:
             mid = m.get("id")
             if mid and mid not in seen_msg_ids:
@@ -848,7 +1165,15 @@ class GmailStatementIngestor:
                 if mid in skip_msg_set:
                     messages_skipped_cached += 1
                     continue
-                combined_messages.append((m, True))
+                combined_messages.append((m, True, False))
+        for m in alert_messages:
+            mid = m.get("id")
+            if mid and mid not in seen_msg_ids:
+                seen_msg_ids.add(mid)
+                if mid in skip_msg_set:
+                    messages_skipped_cached += 1
+                    continue
+                combined_messages.append((m, False, True))
 
         if not combined_messages:
             return {
@@ -863,6 +1188,7 @@ class GmailStatementIngestor:
                 "total_transactions_extracted": 0,
                 "transfers_matched": 0,
                 "statements": [],
+                "alert_transactions": [],
                 "investment_statements": [],
                 "skipped_pan_mismatch": [],
                 "review_required_cas": [],
@@ -871,6 +1197,7 @@ class GmailStatementIngestor:
             }
 
         parsed_statements: List[Dict[str, Any]] = []
+        alert_transactions: List[Dict[str, Any]] = []
         investment_statements: List[Dict[str, Any]] = []
         skipped_pan_mismatch: List[Dict[str, Any]] = []
         review_required_cas: List[Dict[str, Any]] = []
@@ -885,7 +1212,7 @@ class GmailStatementIngestor:
         rate_limit_error: Optional[str] = None
 
         # Fetch full MIME details with bounded concurrency (max 2 workers + request pacing)
-        msg_ids = [m["id"] for m, _ in combined_messages if m.get("id")]
+        msg_ids = [m["id"] for m, _, _ in combined_messages if m.get("id")]
         fetched_details: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]] = {}
 
         def _fetch_one(mid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]:
@@ -913,7 +1240,7 @@ class GmailStatementIngestor:
                 retry_after_seconds = rl_exc.retry_after_seconds
                 rate_limit_error = str(rl_exc)
 
-        for msg_summary, from_cas_query in combined_messages:
+        for msg_summary, from_cas_query, from_alert_query in combined_messages:
             msg_id = msg_summary.get("id")
             if not msg_id:
                 continue
@@ -944,7 +1271,10 @@ class GmailStatementIngestor:
 
             sender_lower = sender.lower()
             is_cas_msg = from_cas_query or is_investment_cas_email(sender, subject, "")
-            if not is_cas_msg and any(b in sender_lower for b in ("zerodha", "reportsmailer", "cdslstatement", "nsdl.co")):
+            if not is_cas_msg and any(
+                b in sender_lower
+                for b in ("zerodha", "reportsmailer", "cdslstatement", "cdslindia", "nsdl.co", "bseindia", "nseindia", "icclindia")
+            ):
                 logger.info(f"Skipping non-bank broker/depository message {msg_id} from {sender}")
                 continue
 
@@ -967,6 +1297,82 @@ class GmailStatementIngestor:
             }
 
             attachments = self.extract_attachment_parts(msg_detail)
+            if not attachments and (from_alert_query or include_alerts):
+                parsed_alert = parse_transaction_alert_email(
+                    sender=sender,
+                    subject=subject,
+                    email_date=email_date,
+                    body=email_body,
+                    snippet=snippet,
+                )
+                if parsed_alert:
+                    from decimal import Decimal
+                    from datetime import date as _dt_date
+                    try:
+                        parsed_alert_date = _dt_date.fromisoformat(str(parsed_alert["transaction_date"]))
+                    except ValueError:
+                        parsed_alert_date = _dt_date.today()
+
+                    classification = classifier.classify(
+                        TransactionClassificationInput(
+                            amount=Decimal(str(parsed_alert["amount"])),
+                            direction=parsed_alert["direction"],
+                            original_narration=parsed_alert["original_narration"],
+                            transaction_date=parsed_alert_date,
+                            transaction_reference=parsed_alert.get("transaction_reference"),
+                            bank_name=parsed_alert["bank_name"],
+                            family_members=family_members,
+                            user_rules=user_rules,
+                            labeled_examples=labeled_examples,
+                        )
+                    )
+                    alert_tx_uid = f"{msg_id}:email_alert:0"
+                    alert_dict: Dict[str, Any] = {
+                        "id": alert_tx_uid,
+                        "message_id": msg_id,
+                        "email_date": email_date,
+                        "subject": subject,
+                        "sender": sender,
+                        "bank_name": parsed_alert["bank_name"],
+                        "account_last_four": parsed_alert.get("account_last_four"),
+                        "is_card": bool(parsed_alert.get("is_card")),
+                        "card_type": parsed_alert.get("card_type"),
+                        "transaction_date": parsed_alert_date.isoformat(),
+                        "value_date": parsed_alert_date.isoformat(),
+                        "amount": parsed_alert["amount"],
+                        "direction": parsed_alert["direction"],
+                        "original_narration": parsed_alert["original_narration"],
+                        "normalized_narration": classification.normalized_narration or parsed_alert["original_narration"],
+                        "transaction_reference": parsed_alert.get("transaction_reference"),
+                        "category": classification.category,
+                        "transaction_type": classification.transaction_type,
+                        "classification_confidence": float(classification.confidence),
+                        "classification_reason": classification.reason,
+                        "merchant_name": classification.merchant_name,
+                        "merchant_category": classification.merchant_category,
+                        "counterparty_name": classification.counterparty_name,
+                        "counterparty_identifier": classification.counterparty_identifier,
+                        "counterparty_type": classification.counterparty_type,
+                        "channel": "CARD" if parsed_alert.get("is_card") else classification.channel,
+                        "is_refund": classification.is_refund,
+                        "is_transfer": classification.is_transfer,
+                        "matched_family_member_id": classification.matched_family_member_id,
+                        "matched_family_member_name": classification.matched_family_member_name,
+                        "tags": list(dict.fromkeys([*(classification.tags or []), "gmail_alert"])),
+                        "raw_metadata": {
+                            "source": "GMAIL_TRANSACTION_ALERT",
+                            "message_id": msg_id,
+                            "subject": subject,
+                            "sender": sender,
+                            "email_date": email_date,
+                            "card_last_four": parsed_alert.get("account_last_four"),
+                            "city": parsed_alert.get("city"),
+                        },
+                    }
+                    alert_transactions.append(alert_dict)
+                    total_transactions += 1
+                    continue
+
             for att_idx, att_meta in enumerate(attachments):
                 att_id = att_meta.get("attachmentId")
                 fn = att_meta.get("filename", "statement.pdf")
@@ -984,16 +1390,35 @@ class GmailStatementIngestor:
                     logger.info(f"Skipping already processed attachment {fn} ({att_id}) from msg {msg_id}")
                     continue
 
-                # Broker retention / margin / securities PDFs (e.g. HXH648-funds.pdf) are not parseable statements
+                # Broker / depository retention, margin, SoT, P&L, and securities PDFs are not bank statements
                 if (
                     fn_lower.endswith("-funds.pdf")
                     or fn_lower.endswith("-securities.pdf")
-                    or any(nb in fn_lower for nb in ("margin-statement", "retention-statement", "quarterly-retention"))
+                    or fn_lower.endswith("-sot.pdf")
+                    or fn_lower.endswith("-account.pdf")
+                    or fn_lower.endswith("-pnl.pdf")
+                    or fn_lower.endswith("-taxpnl.pdf")
+                    or bool(
+                        re.search(
+                            r"^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\d{4}_[a-z0-9]+_txn\.pdf$",
+                            fn_lower,
+                        )
+                    )
+                    or bool(re.search(r"(?:^|[-_])120\d{13}(?:[-_.]|$)", fn_lower))
+                    or any(
+                        nb in fn_lower
+                        for nb in ("margin-statement", "retention-statement", "quarterly-retention", "contract_note", "contractnote")
+                    )
                 ):
-                    logger.info(f"Skipping non-statement broker retention/margin attachment {fn} from msg {msg_id}")
+                    logger.info(f"Skipping non-statement broker retention/demat attachment {fn} from msg {msg_id}")
                     continue
 
                 att_is_cas = is_cas_msg or is_investment_cas_email(sender, subject, fn)
+                if att_is_cas and (fn_lower.endswith("_txn.pdf") or fn_lower.endswith("-txn.pdf")) and not any(
+                    k in fn_lower for k in ("ecas", "e-cas", "cas")
+                ):
+                    logger.info(f"Skipping non-CAS broker/depository transaction PDF {fn} from msg {msg_id}")
+                    continue
                 if not att_is_cas and "cas_statement" in fn_lower:
                     logger.info(f"Skipping non-bank broker attachment {fn} from msg {msg_id}")
                     continue
@@ -1263,6 +1688,7 @@ class GmailStatementIngestor:
             "total_transactions_extracted": total_transactions,
             "transfers_matched": len(transfer_matches),
             "statements": parsed_statements,
+            "alert_transactions": alert_transactions,
             "investment_statements": investment_statements,
             "skipped_pan_mismatch": skipped_pan_mismatch,
             "review_required_cas": review_required_cas,

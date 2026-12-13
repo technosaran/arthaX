@@ -154,7 +154,9 @@ export const GET = createApiRoute({
           bank.includes("BROKER") ||
           fn.includes("ECAS") ||
           fn.includes("E-CAS") ||
-          fn.includes("_CAS")
+          fn.includes("_CAS") ||
+          fn.endsWith("_TXN.PDF") ||
+          fn.endsWith("-TXN.PDF")
         );
       };
 
@@ -168,10 +170,30 @@ export const GET = createApiRoute({
         return u;
       };
 
+      const NON_ACTIONABLE_ATTACHMENT_ERROR_CODES = new Set([
+        "NON_FINANCIAL_DOCUMENT",
+        "PAN_MISMATCH",
+        "SKIPPED_PAN_MISMATCH",
+        "EMPTY_DOCUMENT_TEXT",
+        "DISMISSED",
+      ]);
+
       const attachmentList = (attachmentsRes.data || []) as Array<Record<string, unknown>>;
-      const pendingAttachments = attachmentList.filter(
-        (a) => a.status !== "RECONCILED" && a.status !== "COMPLETED"
-      );
+      const pendingAttachments = attachmentList.filter((a) => {
+        const status = String(a.status || "").toUpperCase();
+        if (status === "RECONCILED" || status === "COMPLETED" || status === "IMPORTED" || status === "PARSED") {
+          return false;
+        }
+        const meta = (a.metadata && typeof a.metadata === "object" ? a.metadata : {}) as Record<string, unknown>;
+        if (meta.dismissed === true) {
+          return false;
+        }
+        const errCode = String(a.error_code || "").toUpperCase();
+        if (NON_ACTIONABLE_ATTACHMENT_ERROR_CODES.has(errCode)) {
+          return false;
+        }
+        return true;
+      });
       const passwordRequiredJobs = pendingAttachments.filter(
         (a) =>
           a.error_code === "PASSWORD_REQUIRED" ||
@@ -277,6 +299,64 @@ export const GET = createApiRoute({
     } catch (err: unknown) {
       logger.error("Failed to fetch automation status", "AutomationStatus", err);
       return apiError("Failed to fetch automation status", "INTERNAL_ERROR", 500, undefined, req);
+    }
+  },
+});
+
+export const POST = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 60, windowSeconds: 60 },
+  handler: async ({ userId, req }) => {
+    try {
+      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+      const action = typeof body?.action === "string" ? body.action.trim() : "";
+      const jobId = typeof body?.jobId === "string" ? body.jobId.trim() : "";
+
+      if (action !== "dismiss_attachment" || !jobId) {
+        return apiError("Valid action and jobId are required.", "INVALID_INPUT", 400, undefined, req);
+      }
+
+      const { data: existing, error: fetchErr } = await supabaseAdmin
+        .from("statement_attachment_jobs")
+        .select("id, metadata")
+        .eq("id", jobId)
+        .eq("user_id", userId!)
+        .maybeSingle();
+
+      if (fetchErr) {
+        return apiError("Failed to look up statement attachment job.", "DATABASE_ERROR", 500, undefined, req);
+      }
+      if (!existing) {
+        return apiError("Attachment job not found.", "NOT_FOUND", 404, undefined, req);
+      }
+
+      const existingMeta =
+        existing.metadata && typeof existing.metadata === "object"
+          ? (existing.metadata as Record<string, unknown>)
+          : {};
+
+      const { error: updateErr } = await supabaseAdmin
+        .from("statement_attachment_jobs")
+        .update({
+          error_code: "DISMISSED",
+          metadata: {
+            ...existingMeta,
+            dismissed: true,
+            dismissed_at: new Date().toISOString(),
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", jobId)
+        .eq("user_id", userId!);
+
+      if (updateErr) {
+        return apiError("Failed to dismiss attachment notice.", "DATABASE_ERROR", 500, undefined, req);
+      }
+
+      return apiSuccess({ dismissed: true, jobId }, undefined, 200, req);
+    } catch (err: unknown) {
+      logger.error("Failed to update automation status", "AutomationStatus", err);
+      return apiError("Failed to update automation status", "INTERNAL_ERROR", 500, undefined, req);
     }
   },
 });

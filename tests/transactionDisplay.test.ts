@@ -91,4 +91,31 @@ describe("Transaction Row Display Formatting", () => {
     expect(vpaOnlyRes.displaySubtitle).toContain("UPI");
     expect(vpaOnlyRes.displaySubtitle).toContain("SBIN0014619");
   });
+
+  it("formats SBI POS debit card hospital alert & truncated merchant titles cleanly", () => {
+    const posRes = formatTransactionDisplay({
+      title: "M S SRI SAKTHI AMMA HEA",
+      notes: "Gmail alert import: POS/634513793001/M S SRI SAKTHI AMMA HEA/VELLORE",
+      category: "Health & Medical",
+      tags: ["gmail_alert", "debit_card"],
+      direction: "DEBIT",
+    });
+
+    expect(posRes.displayTitle).toBe("Sri Sakthi Amma Health");
+    expect(posRes.displaySubtitle).toContain("Card (POS)");
+    expect(posRes.displaySubtitle).toContain("••793001");
+    expect(posRes.visibleTags).toEqual(["debit_card"]);
+
+    const healedAtmPosRes = formatTransactionDisplay({
+      title: "ATM Withdrawal",
+      notes: "Bank statement import: WDL TFR ATM POS 634509070001 M S SRI SAKTHI AMMA HEA",
+      category: "Other & Contingency",
+      tags: ["statement_import"],
+      direction: "DEBIT",
+    });
+
+    expect(healedAtmPosRes.displayTitle).toBe("Sri Sakthi Amma Health");
+    expect(healedAtmPosRes.displaySubtitle).toContain("Card (POS)");
+    expect(healedAtmPosRes.displaySubtitle).toContain("••070001");
+  });
 });

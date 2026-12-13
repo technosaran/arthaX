@@ -27,7 +27,7 @@ export const metadata: Metadata = {
 export default function PrivacyPolicyPage() {
   return (
     <div
-      className="min-h-screen w-full flex flex-col justify-between select-text"
+      className="min-h-dvh w-full flex flex-col justify-between select-text"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       <PublicHeader currentPath="/privacy" />

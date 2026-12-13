@@ -319,6 +319,135 @@ describe("Audit Remediation 2026-12 Regressions", () => {
       expect(lookupFilterSawUnoverridden).toBe(true);
       expect(callOrder.slice(0, 2)).toEqual(["canonical:select", "canonical:update"]);
     });
+
+    it("supports collapsed-RRN // patterns, restores is_transfer rows into expenses, and updates unlinked expenses", async () => {
+      let seenIlikePattern: string | null = null;
+      let insertedExpenses: Array<Record<string, unknown>> = [];
+      let updatedUnlinkedId: string | null = null;
+      const updatedUnlinkedPayloads: Array<Record<string, unknown>> = [];
+
+      mockFrom.mockImplementation((table: string) => {
+        if (table === "user_classification_rules") {
+          return {
+            upsert: vi.fn().mockReturnThis(),
+            select: vi.fn().mockReturnThis(),
+            single: vi.fn().mockResolvedValue({
+              data: {
+                id: "rule-rent",
+                user_id: userId,
+                match_field: "NARATION_CONTAINS",
+                match_pattern: "UPI/DR//MEERA D/KVBL/devanmeera/UPI -",
+                assigned_category: "Housing & Rent",
+                assigned_type: "EXPENSE",
+              },
+              error: null,
+            }),
+          };
+        }
+        if (table === "canonical_transactions") {
+          let mode: "select" | "update" = "select";
+          const qb: Record<string, unknown> = {
+            select: vi.fn().mockImplementation(() => {
+              mode = "select";
+              return qb;
+            }),
+            update: vi.fn().mockImplementation(() => {
+              mode = "update";
+              return qb;
+            }),
+            eq: vi.fn().mockImplementation(() => qb),
+            ilike: vi.fn().mockImplementation((_col: string, pattern: string) => {
+              seenIlikePattern = pattern;
+              return Promise.resolve(
+                mode === "select"
+                  ? {
+                      data: [
+                        {
+                          id: "ctx-rent-transfer",
+                          account_id: "acc-1",
+                          transaction_date: "2026-12-05",
+                          amount: 18000,
+                          direction: "DEBIT",
+                          original_narration: "TO TRANSFER-UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI -",
+                          normalized_narration: "UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI",
+                          counterparty_name: "MEERA D",
+                          merchant_name: "Meera D",
+                          is_transfer: true,
+                        },
+                      ],
+                      error: null,
+                    }
+                  : { error: null }
+              );
+            }),
+          };
+          return qb;
+        }
+        if (table === "expenses") {
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockImplementation((col: string, val: string) => {
+              if (col === "id") {
+                updatedUnlinkedId = val;
+                return {
+                  eq: vi.fn().mockResolvedValue({ error: null }),
+                };
+              }
+              return {
+                in: vi.fn().mockResolvedValue({ data: [], error: null }),
+                is: vi.fn().mockResolvedValue({
+                  data: [
+                    {
+                      id: "exp-unlinked-rent",
+                      title: "Meera D",
+                      notes: "Statement import: TO TRANSFER-UPI/DR/634400001111/MEERA D/KVBL/devanmeera/UPI",
+                      tags: ["statement_import"],
+                    },
+                  ],
+                  error: null,
+                }),
+              };
+            }),
+            insert: vi.fn().mockImplementation((rows: Array<Record<string, unknown>>) => {
+              insertedExpenses = rows;
+              return Promise.resolve({ error: null });
+            }),
+            update: vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+              updatedUnlinkedPayloads.push(payload);
+              return {
+                eq: vi.fn().mockImplementation((col: string, val: string) => {
+                  if (col === "id") updatedUnlinkedId = val;
+                  return {
+                    eq: vi.fn().mockResolvedValue({ error: null }),
+                  };
+                }),
+              };
+            }),
+          };
+        }
+        return {};
+      });
+
+      const req = new NextRequest("https://arthax.vercel.app/api/v1/transactions/rules", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          match_field: "NARATION_CONTAINS",
+          match_pattern: "UPI/DR//MEERA D/KVBL/devanmeera/UPI -",
+          assigned_category: "Housing & Rent",
+          assigned_type: "EXPENSE",
+        }),
+      });
+
+      const res = await rulesPost(req);
+      expect(res.status).toBe(201);
+      expect(seenIlikePattern).toBe("%UPI/DR/%/MEERA D/KVBL/devanmeera/UPI%");
+      expect(insertedExpenses).toHaveLength(1);
+      expect(insertedExpenses[0].canonical_transaction_id).toBe("ctx-rent-transfer");
+      expect(insertedExpenses[0].category).toBe("Housing & Rent");
+      expect(updatedUnlinkedId).toBe("exp-unlinked-rent");
+      expect(updatedUnlinkedPayloads[0]?.category).toBe("Housing & Rent");
+    });
   });
 
   describe("Mutual Funds Explicit Invested Amount Averaging", () => {

@@ -92,12 +92,79 @@ STATEMENT_INDICATORS = [
 ]
 
 
+_DEMAT_BROKER_FILENAME_RE = re.compile(
+    r"(?:^|[-_])(?:sot|funds|securities|pnl|taxpnl|tradebook|holdings)\.pdf$"
+    r"|(?:^|[-_])120\d{13}(?:[-_.]|$)"
+    r"|^[a-z]{2,3}\d{3,5}-(?:account|ledger|contract)\.pdf$",
+    re.IGNORECASE,
+)
+
+_STRONG_DEMAT_PHRASES = (
+    "CENTRAL DEPOSITORY SERVICES",
+    "NATIONAL SECURITIES DEPOSITORY",
+    "MONTHLY DEMAT TRANSACTION WITH HOLDING",
+    "IRREVERSIBLE DELIVERY OUT INSTRUCTION",
+    "EARLY PAY-IN",
+    "SEGREGATION AND MONITORING OF COLLATERAL",
+    "CONSOLIDATED ACCOUNT STATEMENT",
+)
+
+_BROKER_BRANDS = (
+    "ZERODHA BROKING",
+    "REPORTSMAILER.ZERODHA",
+    "GROWW INVEST TECH",
+    "ANGEL ONE",
+    "UPSTOX",
+    "RKSV SECURITIES",
+    "ICICI SECURITIES",
+    "HDFC SECURITIES",
+    "KOTAK SECURITIES",
+)
+
+
+def is_demat_or_broker_document(text: Optional[str], filename: str = "") -> bool:
+    """
+    Returns True when a document/filename is a Demat, Depository (CDSL/NSDL),
+    or Stockbroker (Zerodha/BSE/NSE) statement rather than a bank cash ledger.
+    Requires structural depository/broker evidence so normal bank UPI/NEFT narrations
+    mentioning a broker name are never misclassified.
+    """
+    fn = str(filename or "").strip()
+    if fn and _DEMAT_BROKER_FILENAME_RE.search(fn):
+        return True
+
+    if not text or len(str(text).strip()) < 20:
+        return False
+
+    upper = str(text).upper()
+    if any(phrase in upper for phrase in _STRONG_DEMAT_PHRASES):
+        return True
+
+    has_bo_dp = ("BO ID" in upper and "DP ID" in upper) or bool(re.search(r"\b1208\d{12}\b", upper))
+    has_isin = bool(re.search(r"\bIN[EF][0-9A-Z]{9}\b", upper))
+    has_demat_terms = any(
+        k in upper
+        for k in ("DEMAT TRANSACTION", "HOLDING STATEMENT", "STATEMENT OF TRANSACTIONS", "FUNDS STATEMENT", "SECURITIES BALANCE")
+    )
+    if has_bo_dp and (has_isin or has_demat_terms or "ISIN" in upper):
+        return True
+    if has_isin and has_demat_terms:
+        return True
+    if any(b in upper for b in _BROKER_BRANDS) and (has_bo_dp or has_isin or has_demat_terms or "UCC" in upper):
+        return True
+
+    return False
+
+
 def is_non_financial_document(text: Optional[str]) -> bool:
     """
     Checks if a document text contains terms/charges/brochures or general
     non-statement documentation rather than bank statement transaction data.
-    Never discards statements that carry actual dated ledger rows and column headers.
+    Never discards statements that carry actual dated ledger rows and column headers,
+    except when structural Demat/Broker markers prove the document is not a bank ledger.
     """
+    if is_demat_or_broker_document(text):
+        return True
     if not text or len(str(text).strip()) < 10:
         return False
     upper = str(text).upper()

@@ -195,3 +195,38 @@ def test_sync_statements_skips_cached_ids_broker_funds_pdfs_and_halts_on_quota()
     assert res["rate_limited"] is True
     assert res["retry_after_seconds"] == 65
     assert res["success"] is False
+
+
+def test_skips_monthly_broker_txn_pdf_without_failing():
+    ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
+    downloaded_atts = []
+
+    with (
+        patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_txn_1"}]),
+        patch.object(
+            ingestor,
+            "fetch_message_detail",
+            return_value={
+                "payload": {
+                    "headers": [
+                        {"name": "From", "value": "noreply@groww.in"},
+                        {"name": "Subject", "value": "Monthly Demat Transaction Statement"},
+                    ],
+                    "parts": [
+                        {
+                            "filename": "MAR2026_AA60899868_TXN.pdf",
+                            "mimeType": "application/pdf",
+                            "body": {"attachmentId": "att_txn_1", "size": 25000},
+                        }
+                    ],
+                }
+            },
+        ),
+        patch.object(ingestor, "download_attachment", side_effect=lambda mid, aid: downloaded_atts.append((mid, aid))),
+    ):
+        res = ingestor.sync_statements(include_cas=True)
+
+    assert downloaded_atts == []
+    assert res["failed_count"] == 0
+    assert res["failed_statements"] == []
+    assert res["success"] is True

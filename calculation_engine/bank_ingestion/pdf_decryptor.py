@@ -125,6 +125,9 @@ def prioritize_candidates_by_bank(candidates: List[str], bank_hint: Optional[str
             # 0: YONO '@' format (e.g. 1508@4321, 0101@9876)
             if "@" in c:
                 return 0
+            # 1: YONO 2.0 11-digit combo (last 5 mobile digits + DDMMYY, e.g. 12345160982)
+            if len(c) == 11 and c.isdigit():
+                return 1
             # 1: 9-digit combos (DDMM + 5 mobile digits, or 5 mobile digits + DDMM)
             if len(c) == 9 and c.isdigit():
                 return 1
@@ -355,12 +358,16 @@ def generate_candidate_passwords(
             _add(f"{ddmm}@{mobile_last5}")
             _add(f"{mobile_last5}@{ddmm}")
 
-        # SBI standard: DDMM + MobileLast5
+        # SBI standard: DDMM + MobileLast5, and YONO 2.0: MobileLast5 + DDMMYY
         if len(mobile_last5) >= 5:
             _add(f"{ddmm}{mobile_last5}")
             _add(f"{ddmm}{mobile_last5}".lower())
             _add(f"{ddmm}{mobile_last5}".upper())
             _add(f"{mobile_last5}{ddmm}")
+            if len(dob_ddmmyyyy) == 8:
+                ddmmyy = f"{dob_ddmmyyyy[:4]}{dob_ddmmyyyy[6:8]}"
+                _add(f"{mobile_last5}{ddmmyy}")
+                _add(f"{ddmmyy}{mobile_last5}")
 
         if mobile_last4:
             _add(f"{ddmm}{mobile_last4}")
@@ -414,6 +421,7 @@ def prioritize_passwords_by_hint(
     if not passwords or not password_hints:
         return passwords
 
+    top_priority: List[str] = []
     high_priority: List[str] = []
     normal_priority: List[str] = []
 
@@ -422,17 +430,25 @@ def prioritize_passwords_by_hint(
     is_pan = password_hints.get("is_pan", False)
     is_acc = password_hints.get("is_account_number", False)
     is_name = password_hints.get("is_name", False)
+    hint_low = str(password_hints.get("hint_text") or "").lower()
+    prefers_11_digit = bool("11 digit" in hint_low or "ddmmyy" in hint_low or "last 5" in hint_low)
 
     for pwd in passwords:
         if not pwd or not isinstance(pwd, str):
             continue
         p = pwd.strip()
+        is_top = False
         matched = False
 
         if is_yono and "@" in p:
+            is_top = True
             matched = True
-        elif is_dob_mob and "@" not in p and p.isdigit() and len(p) in (8, 9, 12):
+        elif is_dob_mob and "@" not in p and p.isdigit() and len(p) in (8, 9, 11, 12):
             matched = True
+            if prefers_11_digit and len(p) == 11:
+                is_top = True
+            elif not prefers_11_digit and len(p) in (9, 11, 12):
+                is_top = True
         elif is_pan and len(p) == 10 and re.match(r'^[A-Za-z]{5}[0-9]{4}[A-Za-z]$', p):
             matched = True
         elif is_acc and p.isdigit() and 9 <= len(p) <= 18:
@@ -440,9 +456,11 @@ def prioritize_passwords_by_hint(
         elif is_name and re.match(r'^[A-Za-z]{3,5}\d+', p):
             matched = True
 
-        if matched:
+        if is_top:
+            top_priority.append(pwd)
+        elif matched:
             high_priority.append(pwd)
         else:
             normal_priority.append(pwd)
 
-    return high_priority + normal_priority
+    return top_priority + high_priority + normal_priority

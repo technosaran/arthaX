@@ -265,6 +265,105 @@ export async function syncCanonicalRowsToLedger({
  * that duplicate an imported bank statement DEBIT row (matched strictly by exact amount +
  * UTR/RRN reference or exact amount + date + account + family_member:<id> tag).
  */
+async function deduplicateUnlinkedDirectionAlerts(params: {
+  supabaseAdmin: SupabaseClient;
+  userId: string;
+  accountId: string | null;
+  table: "expenses" | "income";
+  dateColumn: "expense_date" | "received_date";
+  rows: Array<{
+    amount: unknown;
+    transaction_date: string;
+    direction?: string | null;
+    transaction_reference?: string | null;
+    matched_family_member_id?: string | null;
+    is_transfer?: boolean | null;
+  }>;
+  gmailAlertOnly: boolean;
+}): Promise<number> {
+  const { supabaseAdmin, userId, accountId, table, dateColumn, rows, gmailAlertOnly } = params;
+  if (rows.length === 0) return 0;
+
+  const dates = rows.map((d) => d.transaction_date).sort();
+  const minDate = new Date(`${dates[0]}T00:00:00Z`);
+  minDate.setUTCDate(minDate.getUTCDate() - 1);
+  const maxDate = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
+  maxDate.setUTCDate(maxDate.getUTCDate() + 1);
+
+  const query = supabaseAdmin
+    .from(table)
+    .select(`id, amount, ${dateColumn}, account_id, notes, tags`)
+    .eq("user_id", userId)
+    .gte(dateColumn, minDate.toISOString().slice(0, 10))
+    .lte(dateColumn, maxDate.toISOString().slice(0, 10));
+
+  if (typeof (query as unknown as { is?: unknown }).is !== "function") {
+    return 0;
+  }
+
+  const { data: unlinkedRows, error } = await query.is("canonical_transaction_id", null);
+  if (error || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
+    return 0;
+  }
+
+  const duplicateIds = new Set<string>();
+  const consumedTxIndices = new Set<number>();
+  for (const row of unlinkedRows as unknown as Array<Record<string, unknown>>) {
+    const rowAmt = Math.round((Number(row.amount) || 0) * 100);
+    const rowNotes = String(row.notes || "").toLowerCase();
+    const rowTags = Array.isArray(row.tags) ? (row.tags as string[]) : null;
+    const hasGmailAlertTag = Boolean(rowTags && rowTags.includes("gmail_alert"));
+    if (gmailAlertOnly && !hasGmailAlertTag) continue;
+
+    const rowFamId = extractFamilyMemberIdFromTags(rowTags);
+    const rowDateStr = String(row[dateColumn] || "");
+    const rowDateMs = rowDateStr ? Date.parse(`${rowDateStr}T00:00:00Z`) : NaN;
+    const rowAccountId = typeof row.account_id === "string" ? row.account_id : null;
+
+    for (let txIdx = 0; txIdx < rows.length; txIdx += 1) {
+      if (consumedTxIndices.has(txIdx)) continue;
+      const tx = rows[txIdx];
+      const txAmt = Math.round((Number(tx.amount) || 0) * 100);
+      if (rowAmt <= 0 || rowAmt !== txAmt) continue;
+
+      const ref = (tx.transaction_reference || "").trim().toLowerCase();
+      const refMatch = ref.length >= 8 && rowNotes.includes(ref);
+
+      const sameDate = rowDateStr === tx.transaction_date;
+      const txDateMs = tx.transaction_date ? Date.parse(`${tx.transaction_date}T00:00:00Z`) : NaN;
+      const dayDiff =
+        Number.isFinite(rowDateMs) && Number.isFinite(txDateMs)
+          ? Math.abs(rowDateMs - txDateMs) / 86_400_000
+          : Infinity;
+      const accountMatch = !rowAccountId || !accountId || rowAccountId === accountId;
+      const famMatch =
+        !gmailAlertOnly &&
+        Boolean(tx.matched_family_member_id) &&
+        rowFamId === tx.matched_family_member_id &&
+        sameDate &&
+        accountMatch;
+      const gmailAlertMatch = hasGmailAlertTag && dayDiff <= 1 && accountMatch;
+
+      if (refMatch || famMatch || gmailAlertMatch) {
+        duplicateIds.add(String(row.id));
+        consumedTxIndices.add(txIdx);
+        break;
+      }
+    }
+  }
+
+  if (duplicateIds.size === 0) return 0;
+
+  const { error: delErr } = await supabaseAdmin
+    .from(table)
+    .delete()
+    .eq("user_id", userId)
+    .is("canonical_transaction_id", null)
+    .in("id", Array.from(duplicateIds));
+
+  return delErr ? 0 : duplicateIds.size;
+}
+
 export async function deduplicateUnlinkedExpensesAfterStatementImport(params: {
   supabaseAdmin: SupabaseClient;
   userId: string;
@@ -283,80 +382,41 @@ export async function deduplicateUnlinkedExpensesAfterStatementImport(params: {
     (t) =>
       String(t.direction || "").toUpperCase() === "DEBIT" &&
       !t.is_transfer &&
-      t.transaction_date &&
-      (Boolean(t.transaction_reference && t.transaction_reference.trim().length >= 8) ||
-        Boolean(t.matched_family_member_id))
+      Boolean(t.transaction_date)
   );
-  if (debits.length === 0) return 0;
+  const credits = transactions.filter(
+    (t) =>
+      String(t.direction || "").toUpperCase() === "CREDIT" &&
+      !t.is_transfer &&
+      Boolean(t.transaction_date)
+  );
+  if (debits.length === 0 && credits.length === 0) return 0;
 
   try {
-    const dates = debits.map((d) => d.transaction_date).sort();
-    const minDate = new Date(`${dates[0]}T00:00:00Z`);
-    minDate.setUTCDate(minDate.getUTCDate() - 1);
-    const maxDate = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-    maxDate.setUTCDate(maxDate.getUTCDate() + 1);
-
-    const query = supabaseAdmin
-      .from("expenses")
-      .select("id, amount, expense_date, account_id, notes, tags")
-      .eq("user_id", userId)
-      .gte("expense_date", minDate.toISOString().slice(0, 10))
-      .lte("expense_date", maxDate.toISOString().slice(0, 10));
-
-    if (typeof (query as unknown as { is?: unknown }).is !== "function") {
-      return 0;
+    let removed = 0;
+    if (debits.length > 0) {
+      removed += await deduplicateUnlinkedDirectionAlerts({
+        supabaseAdmin,
+        userId,
+        accountId,
+        table: "expenses",
+        dateColumn: "expense_date",
+        rows: debits,
+        gmailAlertOnly: false,
+      });
     }
-
-    const { data: unlinkedRows, error } = await query.is("canonical_transaction_id", null);
-    if (error || !Array.isArray(unlinkedRows) || unlinkedRows.length === 0) {
-      return 0;
+    if (credits.length > 0) {
+      removed += await deduplicateUnlinkedDirectionAlerts({
+        supabaseAdmin,
+        userId,
+        accountId,
+        table: "income",
+        dateColumn: "received_date",
+        rows: credits,
+        gmailAlertOnly: true,
+      });
     }
-
-    const duplicateIds = new Set<string>();
-    for (const row of unlinkedRows as Array<{
-      id: string;
-      amount: number | string;
-      expense_date: string;
-      account_id?: string | null;
-      notes?: string | null;
-      tags?: string[] | null;
-    }>) {
-      const rowAmt = Math.round((Number(row.amount) || 0) * 100);
-      const rowNotes = String(row.notes || "").toLowerCase();
-      const rowFamId = extractFamilyMemberIdFromTags(row.tags);
-
-      for (const tx of debits) {
-        const txAmt = Math.round((Number(tx.amount) || 0) * 100);
-        if (rowAmt <= 0 || rowAmt !== txAmt) continue;
-
-        const ref = (tx.transaction_reference || "").trim().toLowerCase();
-        const refMatch = ref.length >= 8 && rowNotes.includes(ref);
-
-        const sameDate = row.expense_date === tx.transaction_date;
-        const accountMatch = !row.account_id || !accountId || row.account_id === accountId;
-        const famMatch =
-          Boolean(tx.matched_family_member_id) &&
-          rowFamId === tx.matched_family_member_id &&
-          sameDate &&
-          accountMatch;
-
-        if (refMatch || famMatch) {
-          duplicateIds.add(row.id);
-          break;
-        }
-      }
-    }
-
-    if (duplicateIds.size === 0) return 0;
-
-    const { error: delErr } = await supabaseAdmin
-      .from("expenses")
-      .delete()
-      .eq("user_id", userId)
-      .is("canonical_transaction_id", null)
-      .in("id", Array.from(duplicateIds));
-
-    return delErr ? 0 : duplicateIds.size;
+    return removed;
   } catch {
     return 0;
   }

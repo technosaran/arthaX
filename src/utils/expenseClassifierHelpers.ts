@@ -84,12 +84,27 @@ export function extractUpiVpaFromText(text: string | null | undefined): string |
   return null;
 }
 
+function isRawNarrationLike(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.split("/").filter((s) => s.trim().length > 0).length >= 2) {
+    return true;
+  }
+  return /\b(?:UPI|NEFT|IMPS|RTGS)\s*[/\-]|^(?:TO|BY)\s+TRANSFER|^(?:WDL|DEP)\s+TFR/i.test(trimmed);
+}
+
 function cleanPayeeLabel(rawTitle: string): string {
+  if (isRawNarrationLike(rawTitle)) {
+    const seg = extractNarrationSegmentFallback(rawTitle);
+    if (seg) return seg;
+  }
   return rawTitle
     .replace(/^money sent to\s+/i, "")
     .replace(/^via\s+/i, "")
     .replace(/[\s,]+(?:cr|dr)\.?$/i, "")
     .replace(/\b\d{6,}\b/g, "")
+    .replace(/\/{2,}/g, "/")
+    .replace(/[\s-]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -98,25 +113,46 @@ const RAW_NARRATION_BOILERPLATE = new Set([
   "WDL", "TFR", "DEP", "UPI", "DR", "CR", "NEFT", "IMPS", "RTGS", "ACH", "NACH",
   "ECS", "POS", "ATM", "CHQ", "CLG", "INT", "BY", "TO", "FROM", "TRANSFER",
   "SELF", "PAYMENT", "BANK", "STATEMENT", "IMPORT", "VIA", "INB", "P2P", "P2M",
-  "P2A", "CASH", "CSH", "CDM",
+  "P2A", "CASH", "CSH", "CDM", "MB", "MOB", "IB", "NA", "RRN", "UTR", "REF", "TXN",
+]);
+
+const KNOWN_BANK_CODES = new Set([
+  "SBIN", "HDFC", "ICIC", "UTIB", "KKBK", "IDIB", "PUNB", "BARB", "CNRB", "UBIN",
+  "INDB", "IDFB", "YESB", "FDRL", "RATN", "SCBL", "HSBC", "CITI", "AMEX", "AIRP",
+  "PYTM", "KVBL", "IOBA", "TMBL", "CSBK", "KARB", "JSFB", "ESFB", "AUBL", "UTKS",
+  "SURY", "SBI", "ICICI", "AXIS", "KOTAK",
 ]);
 
 function extractNarrationSegmentFallback(notes: string): string | null {
-  const strippedPrefix = notes.replace(/^(?:bank\s+)?statement\s+import:\s*/i, "").trim();
+  const strippedPrefix = notes
+    .replace(/^(?:(?:bank\s+)?statement\s+import|gmail\s+alert\s+import):\s*/i, "")
+    .trim();
   if (!strippedPrefix) return null;
   const parts = strippedPrefix
     .split(/[\/|]+/)
-    .map((p) => p.replace(/[\s,]+(?:cr|dr)\.?$/i, "").trim())
+    .map((p) =>
+      p
+        .replace(/[\s,]+(?:cr|dr)\.?$/i, "")
+        .replace(/^[\s.,:/-]+|[\s.,:/-]+$/g, "")
+        .trim()
+    )
     .filter(Boolean);
 
   for (let i = parts.length - 1; i >= 0; i--) {
     const seg = parts[i];
     if (/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(seg)) continue; // IFSC
+    if (KNOWN_BANK_CODES.has(seg.toUpperCase())) continue; // 4-letter bank code (e.g., KVBL, SBIN)
     if (/^\d+$/.test(seg)) continue; // pure RRN/numeric ref
     if (seg.includes("@")) continue;
     const cleaned = seg.replace(/\s+/g, " ").trim();
-    const upperTokens = cleaned.toUpperCase().split(/\s+/).filter(Boolean);
-    const nonBoilerplate = upperTokens.filter((t) => !RAW_NARRATION_BOILERPLATE.has(t));
+    const upperTokens = cleaned
+      .toUpperCase()
+      .replace(/[^A-Z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean);
+    const nonBoilerplate = upperTokens.filter(
+      (t) => !RAW_NARRATION_BOILERPLATE.has(t) && !KNOWN_BANK_CODES.has(t) && !/^\d+$/.test(t)
+    );
     if (cleaned.length >= 3 && cleaned.length <= 60 && nonBoilerplate.length > 0) {
       return cleaned;
     }
@@ -128,10 +164,12 @@ export function extractRuleSuggestionFromExpense(expense: {
   title?: string | null;
   notes?: string | null;
 }): RuleSuggestion | null {
+  const rawTitle = String(expense.title || "").trim();
   const rawNotes = String(expense.notes || "");
-  const combinedText = `${rawNotes} ${expense.title || ""}`;
+  const combinedText = `${rawNotes} ${rawTitle}`;
   const vpa = extractUpiVpaFromText(combinedText);
-  const cleanedTitle = cleanPayeeLabel(String(expense.title || ""));
+  const titleIsRawNarration = isRawNarrationLike(rawTitle);
+  const cleanedTitle = cleanPayeeLabel(rawTitle);
 
   if (vpa) {
     const label =
@@ -146,12 +184,13 @@ export function extractRuleSuggestionFromExpense(expense: {
   }
 
   const hasValidCleanedTitle =
+    !titleIsRawNarration &&
     cleanedTitle.length >= 3 &&
     cleanedTitle.length <= 80 &&
     !GENERIC_TITLES.has(cleanedTitle.toLowerCase());
 
   if (hasValidCleanedTitle) {
-    const isStatementNotes = /^(?:bank\s+)?statement\s+import:/i.test(rawNotes.trim());
+    const isStatementNotes = /^(?:(?:bank\s+)?statement\s+import|gmail\s+alert\s+import):/i.test(rawNotes.trim());
     if (!isStatementNotes || rawNotes.toLowerCase().includes(cleanedTitle.toLowerCase())) {
       return {
         matchField: "NARATION_CONTAINS",
@@ -161,7 +200,9 @@ export function extractRuleSuggestionFromExpense(expense: {
     }
   }
 
-  const narrationSegment = rawNotes ? extractNarrationSegmentFallback(rawNotes) : null;
+  const narrationSegment =
+    (rawNotes ? extractNarrationSegmentFallback(rawNotes) : null) ||
+    (titleIsRawNarration ? extractNarrationSegmentFallback(rawTitle) : null);
   if (narrationSegment) {
     return {
       matchField: "NARATION_CONTAINS",
@@ -182,6 +223,92 @@ export function extractRuleSuggestionFromExpense(expense: {
 }
 
 export const extractRuleSuggestionFromTransaction = extractRuleSuggestionFromExpense;
+
+/**
+ * Builds a PostgreSQL ILIKE pattern for NARATION_CONTAINS rules.
+ * Converts collapsed-RRN double slashes (e.g. "UPI/DR//MEERA D/...") into "/%/"
+ * and strips trailing separator dashes after slash narrations so rules still match
+ * real bank narrations that carry a variable reference number.
+ */
+export function buildNarrationIlikePattern(rawPattern: string): string {
+  const trimmed = rawPattern.trim();
+  let escaped = trimmed.replace(/[\\%_]/g, "\\$&");
+  if (escaped.includes("//")) {
+    escaped = escaped.replace(/\/{2,}/g, "/%/");
+  }
+  if (escaped.includes("/") && /\s+-+$/.test(escaped)) {
+    escaped = escaped.replace(/\s+-+$/, "");
+  }
+  return `%${escaped}%`.replace(/%{2,}/g, "%");
+}
+
+/**
+ * Evaluates a NARATION_CONTAINS pattern in JS, supporting collapsed-RRN "//"
+ * segments and trailing " -" separators consistently with buildNarrationIlikePattern.
+ */
+export function matchesNarrationPattern(
+  rawPattern: string,
+  candidateText: string | null | undefined
+): boolean {
+  const pat = rawPattern.trim().toLowerCase();
+  const text = String(candidateText || "").toLowerCase();
+  if (!pat || !text) return false;
+
+  const hasCollapsedSlash = pat.includes("//");
+  const normalizedPat = pat.includes("/") ? pat.replace(/\s+-+$/, "") : pat;
+  if (!hasCollapsedSlash) {
+    return text.includes(normalizedPat);
+  }
+
+  const parts = normalizedPat
+    .split(/\/{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return false;
+
+  let cursor = 0;
+  for (const part of parts) {
+    const idx = text.indexOf(part, cursor);
+    if (idx === -1) return false;
+    cursor = idx + part.length;
+  }
+  return true;
+}
+
+export function matchesRuleOnLedgerRow(params: {
+  matchField: string;
+  matchPattern: string;
+  title?: string | null;
+  notes?: string | null;
+}): boolean {
+  const field = params.matchField.toUpperCase();
+  const pattern = params.matchPattern.trim();
+  if (pattern.length < 2) return false;
+
+  if (field === "NARATION_CONTAINS" || field === "NARRATION_CONTAINS") {
+    return (
+      matchesNarrationPattern(pattern, params.notes) ||
+      matchesNarrationPattern(pattern, params.title)
+    );
+  }
+
+  if (field === "COUNTERPARTY") {
+    const patLow = pattern.toLowerCase();
+    return (
+      String(params.title || "").toLowerCase().includes(patLow) ||
+      String(params.notes || "").toLowerCase().includes(patLow)
+    );
+  }
+
+  if (field === "UPI_VPA") {
+    const patLow = pattern.toLowerCase();
+    const vpa = extractUpiVpaFromText(`${params.notes || ""} ${params.title || ""}`);
+    if (!vpa) return false;
+    return patLow.includes("@") ? vpa === patLow : vpa.split("@")[0] === patLow;
+  }
+
+  return false;
+}
 
 function inferRecurringCategory(
   items: ClassifiableExpenseLike[],

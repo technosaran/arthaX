@@ -234,8 +234,9 @@ const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
       "cafe", "starbucks", "chaayos", "chai point", "third wave", "blue tokai",
       "cafe coffee day", "theobroma", "restaurant", "dhaba", "hotel", "food",
       "pizza", "burger", "mcdonalds", "mcdonald", "kfc", "dominos", "subway",
-      "taco bell", "biryani", "dosa", "idli", "tiffin", "canteen", "bakery", "snacks",
+      "taco bell", "biryani", "dosa", "idli", "tiffin", "canteen", "bakery", "bakes", "snacks",
       "drinks", "dining", "eats", "haldiram", "bikanervala", "barbeque nation",
+      "mess", "bhavan", "darshini", "udupi", "sweets", "juices", "fast food",
     ],
   },
   {
@@ -252,9 +253,9 @@ const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
       "country delight", "licious", "freshtohome", "dmart", "d-mart", "jiomart",
       "flipkart minutes", "nature basket", "spencers", "reliance smart", "reliance fresh",
       "more supermarket", "ratnadeep", "vijetha", "spar hypermarket", "mother dairy",
-      "amul", "nandini", "grocery", "groceries", "supermarket", "vegetables", "veggies",
+      "amul", "nandini", "grocery", "groceries", "supermarket", "bazaar", "vegetables", "veggies",
       "fruits", "milk", "dairy", "bread", "provisions", "kirana", "ration", "eggs",
-      "meat", "chicken", "fish", "mutton", "water can", "bisleri",
+      "meat", "chicken", "poultry", "broilers", "fish", "mutton", "water can", "bisleri",
     ],
   },
   {
@@ -271,7 +272,7 @@ const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
       "auto rickshaw", "autorickshaw", "rickshaw", "metro", "bmrc", "dmrc", "bmtc",
       "maha metro", "bus", "train", "irctc", "petrol", "diesel", "cng", "ev charging",
       "shell", "hpcl", "bpcl", "iocl", "indianoil", "indian oil", "bharat petroleum",
-      "nayara", "jio-bp", "fuel", "gas station", "parking", "toll", "fastag",
+      "nayara", "jio-bp", "fuel", "bunk", "petrol bunk", "gas station", "parking", "toll", "fastag",
     ],
   },
   {
@@ -318,9 +319,10 @@ const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
     keywords: [
       "pharmacy", "chemist", "medical", "medicine", "meds", "apollo", "medplus",
       "1mg", "tata 1mg", "pharmeasy", "netmeds", "truemeds", "doctor", "clinic",
-      "hospital", "fortis", "max hospital", "max healthcare", "manipal", "medanta",
-      "narayana", "health", "dental", "dentist", "lab test", "thyrocare",
-      "lal path", "metropolis", "healthians", "diagnost", "pathology", "checkup",
+      "hospital", "hosp", "hospi", "healthcare", "fortis", "max hospital", "max healthcare", "manipal", "medanta",
+      "narayana", "narayani", "kauvery", "miot", "sakthi amma", "sri sakth", "health", "dental", "dentist", "lab test", "thyrocare",
+      "lal path", "metropolis", "healthians", "diagnost", "pathology", "checkup", "scans", "scan", "mri", "x-ray", "xray",
+      "ultrasound", "medicos", "dispensary", "surgical", "nethralaya", "medicare", "lifecare", "multispeciality", "maternity", "consultation", "opd",
       "lenskart", "opticals", "practo",
     ],
   },
@@ -431,6 +433,7 @@ const RAW_CATEGORY_RULES: Array<{ category: string; keywords: string[] }> = [
       "max fashion", "uniqlo", "h&m", "zara", "decathlon", "nike", "adidas",
       "puma", "bata", "tanishq", "kalyan", "malabar", "shopping",
       "shop", "clothes", "shirt", "shoes", "bag", "apparel", "footwear", "garments",
+      "silks", "textiles", "tailor", "jewellers",
     ],
   },
 ];

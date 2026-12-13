@@ -79,6 +79,9 @@ describe("Automated Bank Password Permutations Generator", () => {
     expect(permutations).toContain("150819953210");
     // Reverse: last 4 of phone + DDMMYYYY
     expect(permutations).toContain("321015081995");
+    // YONO SBI 2.0: last 5 digits of phone + DDMMYY (11 digits) in high priority section
+    expect(permutations).toContain("43210150895");
+    expect(permutations.slice(0, 12)).toContain("43210150895");
     // SBI standard permutations
     expect(permutations).toContain("150843210");
     expect(permutations).toContain("432101508");

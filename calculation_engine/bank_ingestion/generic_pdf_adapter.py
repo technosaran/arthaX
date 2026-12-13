@@ -15,6 +15,7 @@ from typing import Optional, List, Dict, Any
 from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
+    is_demat_or_broker_document,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
@@ -118,11 +119,21 @@ class GenericPdfBankAdapter(BaseBankAdapter):
                     )
 
             if len(full_text.strip()) < 30:
+                doc.close()
                 return self._build_empty_failure(
                     filename=filename,
                     file_hash=file_hash,
                     error_msg="Document contains no readable text or transaction data.",
                     error_code="EMPTY_DOCUMENT_TEXT",
+                )
+
+            if is_demat_or_broker_document(full_text, filename):
+                doc.close()
+                return self._build_empty_failure(
+                    filename=filename,
+                    file_hash=file_hash,
+                    error_msg="Document appears to be a non-bank demat, depository, or broker statement.",
+                    error_code="NON_BANK_INVESTMENT_DOCUMENT",
                 )
 
             detected_bank = detect_bank_name_from_text(full_text)

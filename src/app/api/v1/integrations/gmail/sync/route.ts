@@ -141,7 +141,12 @@ export const POST = createApiRoute({
 
     const syncResult = await syncUserGmailStatements(userId!, syncOptions);
 
-    if (syncResult.statementsCount > 0 || (syncResult.casStatementsCount ?? 0) > 0) {
+    if (
+      syncResult.statementsCount > 0 ||
+      (syncResult.casStatementsCount ?? 0) > 0 ||
+      (syncResult.transactionsImported ?? 0) > 0 ||
+      (syncResult.reclassifiedCount ?? 0) > 0
+    ) {
       await invalidateUserCaches(userId, [
         "ACCOUNTS",
         "EXPENSES",

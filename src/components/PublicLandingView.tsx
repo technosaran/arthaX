@@ -23,7 +23,7 @@ import { Card } from "@/components/ui/Card";
 export default function PublicLandingView() {
   return (
     <div
-      className="min-h-screen w-full flex flex-col justify-between selection:bg-emerald-500/20 selection:text-emerald-300"
+      className="min-h-dvh w-full flex flex-col justify-between selection:bg-[var(--app-accent-subtle)] selection:text-[var(--app-fg)]"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* 1. Header & Navigation */}

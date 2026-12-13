@@ -164,6 +164,7 @@ class GmailSyncRequest(CalculationBaseRequest):
     labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     include_cas: bool = True
     cas_after_date: Optional[str] = None
+    include_alerts: bool = True
     saved_pan: Optional[str] = None
     skip_message_ids: Optional[List[str]] = Field(default_factory=list, max_length=500)
     skip_attachment_keys: Optional[List[str]] = Field(default_factory=list, max_length=1000)
@@ -687,6 +688,7 @@ def sync_gmail_statements(
             labeled_examples=payload.labeled_examples or None,
             include_cas=payload.include_cas,
             cas_after_date=payload.cas_after_date,
+            include_alerts=payload.include_alerts,
             saved_pan=payload.saved_pan,
             skip_message_ids=payload.skip_message_ids or None,
             skip_attachment_keys=payload.skip_attachment_keys or None,

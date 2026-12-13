@@ -83,6 +83,7 @@ export function generateBankPasswordPermutations(identity: BankingIdentityDetail
   }
   if (dob) {
     const ddmm = `${dob.dd}${dob.mm}`;
+    const ddmmyy = `${dob.dd}${dob.mm}${dob.yy}`;
     const ddmmyyyy = `${dob.dd}${dob.mm}${dob.yyyy}`;
     if (phoneLast4) {
       candidates.add(`${ddmm}@${phoneLast4}`);
@@ -90,6 +91,7 @@ export function generateBankPasswordPermutations(identity: BankingIdentityDetail
       candidates.add(`${phoneLast4}${ddmmyyyy}`);
     }
     if (phoneLast5) {
+      candidates.add(`${phoneLast5}${ddmmyy}`);
       candidates.add(`${ddmm}${phoneLast5}`);
       candidates.add(`${phoneLast5}${ddmm}`);
     }

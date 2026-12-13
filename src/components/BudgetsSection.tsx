@@ -707,7 +707,7 @@ export default function BudgetsSection() {
 
   return (
     <div
-      className="flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 transition-colors select-none"
+      className="app-section-scroll flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Universal Page Header */}

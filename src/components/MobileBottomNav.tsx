@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   LayoutDashboard,
   PieChart,
@@ -79,6 +79,7 @@ interface MobileBottomNavProps {
 export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottomNavProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [isStandalone, setIsStandalone] = useState(false);
+  const closeSheetRef = useRef<HTMLButtonElement>(null);
   const currentGroup = getMobileNavGroup(activeTab);
 
   useEffect(() => {
@@ -97,9 +98,13 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
       if (e.key === "Escape") setSheetOpen(false);
     };
     const handlePop = () => setSheetOpen(false);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeSheetRef.current?.focus();
     window.addEventListener("keydown", handleKey);
     window.addEventListener("popstate", handlePop);
     return () => {
+      document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", handleKey);
       window.removeEventListener("popstate", handlePop);
     };
@@ -141,7 +146,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 type="button"
                 onClick={() => handleDestinationClick(dest)}
                 aria-current={isGroupActive ? "page" : undefined}
-                className={`flex flex-col items-center justify-center flex-1 py-1 px-2 rounded-xl transition-all duration-150 cursor-pointer active:scale-95 ${
+                className={`flex flex-col items-center justify-center flex-1 min-h-11 py-1 px-2 rounded-xl transition-[color,transform] duration-150 cursor-pointer active:scale-95 fintech-focus ${
                   isGroupActive
                     ? "text-[var(--app-accent)] font-bold"
                     : "text-[var(--app-muted)] hover:text-[var(--app-fg)] opacity-85"
@@ -177,7 +182,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
 
           {/* Sheet Modal Container */}
           <div
-            className="relative z-10 w-full max-h-[85vh] rounded-t-3xl border-t p-5 safe-bottom-nav overflow-y-auto sheet-slide-up shadow-2xl"
+            className="relative z-10 w-full max-h-[85vh] rounded-t-3xl border-t p-5 safe-bottom-nav overflow-y-auto overscroll-contain sheet-slide-up shadow-2xl"
             style={{
               backgroundColor: "var(--app-card-elevated)",
               borderColor: "var(--app-border)",
@@ -194,12 +199,13 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 <p className="text-xs opacity-60 font-mono">Select a module to view</p>
               </div>
               <button
+                ref={closeSheetRef}
                 type="button"
                 onClick={() => setSheetOpen(false)}
-                className="w-8 h-8 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer"
+                className="w-8 h-8 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer fintech-focus"
                 aria-label="Close sheet"
               >
-                <X size={16} />
+                <X size={16} aria-hidden="true" />
               </button>
             </div>
 
@@ -375,7 +381,7 @@ function ModuleItem({
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs transition-all cursor-pointer active:scale-98 ${
+      className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs transition-[background-color,border-color,color,transform] cursor-pointer active:scale-98 fintech-focus ${
         active
           ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-bold shadow-xs"
           : "border-[var(--app-border-subtle)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)]"

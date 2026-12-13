@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
-import { GET as getAutomationStatus } from "@/app/api/v1/automation/status/route";
+import { GET as getAutomationStatus, POST as postAutomationStatus } from "@/app/api/v1/automation/status/route";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 
@@ -60,11 +60,15 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     singleData?: any;
     queryData?: any[];
     onUpsert?: (payload: any) => void;
+    onUpdate?: (payload: any) => void;
   }) {
     const chain: any = {
       select: vi.fn().mockReturnThis(),
       insert: vi.fn().mockReturnThis(),
-      update: vi.fn().mockReturnThis(),
+      update: vi.fn().mockImplementation((payload: any) => {
+        if (options?.onUpdate) options.onUpdate(payload);
+        return chain;
+      }),
       upsert: vi.fn().mockImplementation((payload: any) => {
         if (options?.onUpsert) options.onUpsert(payload);
         return Promise.resolve({ data: null, error: null });
@@ -74,6 +78,8 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
       limit: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.queryData ?? [], error: null })),
       maybeSingle: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.maybeSingleData ?? null, error: null })),
       single: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.singleData ?? { id: "job-1" }, error: null })),
+      then: (resolve: (value: { data: any[]; error: null }) => void) =>
+        resolve({ data: options?.queryData ?? [], error: null }),
     };
     return chain;
   }
@@ -280,5 +286,73 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     expect(pending.items[0].is_cas).toBe(true);
     expect(pending.quarantinedInvestments).toHaveLength(1);
     expect(pending.quarantinedInvestments[0].id).toBe("inv-q-1");
+  });
+
+  it("excludes EMPTY_DOCUMENT_TEXT and dismissed attachment jobs from pendingAttachments and supports dismiss action", async () => {
+    vi.mocked(getAuthenticatedUser).mockResolvedValue({
+      user: { id: userId } as any,
+      userId,
+      error: null,
+    });
+
+    const updatedPayloads: any[] = [];
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "statement_attachment_jobs") {
+        return createChain({
+          maybeSingleData: { id: "job-other-fail", metadata: { is_cas: false } },
+          queryData: [
+            {
+              id: "job-empty-txt",
+              filename: "MAR2026_AA60899868_TXN.pdf",
+              bank_name: "CAS Statement",
+              status: "FAILED",
+              error_code: "EMPTY_DOCUMENT_TEXT",
+              error_message: "PDF contains no extractable text (scanned/image-only PDFs are not supported).",
+              metadata: { is_cas: true },
+              updated_at: "2026-12-13T05:00:00Z",
+            },
+            {
+              id: "job-dismissed",
+              filename: "old_failed.pdf",
+              bank_name: "SBI",
+              status: "FAILED",
+              error_code: "DISMISSED",
+              error_message: "Old failure",
+              metadata: { dismissed: true },
+              updated_at: "2026-12-13T04:00:00Z",
+            },
+            {
+              id: "job-other-fail",
+              filename: "mystery.pdf",
+              bank_name: "HDFC",
+              status: "FAILED",
+              error_code: "UNSUPPORTED_FORMAT",
+              error_message: "Unsupported format",
+              metadata: {},
+              updated_at: "2026-12-13T03:00:00Z",
+            },
+          ],
+          onUpdate: (payload) => updatedPayloads.push(payload),
+        });
+      }
+      return createChain();
+    });
+
+    const getReq = new NextRequest("http://localhost:3000/api/v1/automation/status");
+    const getRes = await getAutomationStatus(getReq);
+    expect(getRes.status).toBe(200);
+    const getJson = await getRes.json();
+    expect(getJson.automation.pendingAttachments.items).toHaveLength(1);
+    expect(getJson.automation.pendingAttachments.items[0].id).toBe("job-other-fail");
+
+    const postReq = new NextRequest("http://localhost:3000/api/v1/automation/status", {
+      method: "POST",
+      body: JSON.stringify({ action: "dismiss_attachment", jobId: "job-other-fail" }),
+    });
+    const postRes = await postAutomationStatus(postReq);
+    expect(postRes.status).toBe(200);
+    expect(updatedPayloads).toHaveLength(1);
+    expect(updatedPayloads[0].error_code).toBe("DISMISSED");
+    expect(updatedPayloads[0].metadata.dismissed).toBe(true);
   });
 });

@@ -10,6 +10,7 @@ import {
   RefreshCw,
   FileText,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
@@ -93,9 +94,10 @@ function getSourceKey(item: PendingEmailAttachmentItem): string {
 export interface UseEmailStatementSyncOptions {
   scope: "investments" | "accounts";
   onSynced?: () => void | Promise<void>;
+  autoSyncIfStale?: boolean;
 }
 
-export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSyncOptions) {
+export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false }: UseEmailStatementSyncOptions) {
   const { user } = useAuth();
   const { showToast } = useToast();
   const userId = user?.id;
@@ -104,6 +106,7 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [dismissingId, setDismissingId] = useState<string | null>(null);
   const [showConnectPrompt, setShowConnectPrompt] = useState(false);
   const [decryptingModal, setDecryptingModal] = useState(false);
   const [passwordModalState, setPasswordModalState] = useState<{
@@ -249,14 +252,17 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
   }, [state.passwordRequiredJobs, state.passwordHints, scope]);
 
   const syncEmail = useCallback(
-    async (overrideOptions?: { bankPasswords?: Record<string, string>; storePasswords?: boolean }) => {
+    async (overrideOptions?: { bankPasswords?: Record<string, string>; storePasswords?: boolean; silent?: boolean }) => {
+      const isSilent = Boolean(overrideOptions?.silent);
       if (!state.gmailConnected && !loadingStatus) {
-        setShowConnectPrompt(true);
-        showToast(
-          "Connect Gmail First",
-          "Connect your Gmail account to auto-discover and parse CAS, broker CSV, and bank statements.",
-          "info"
-        );
+        if (!isSilent) {
+          setShowConnectPrompt(true);
+          showToast(
+            "Connect Gmail First",
+            "Connect your Gmail account to auto-discover and parse CAS, broker CSV, and bank statements.",
+            "info"
+          );
+        }
         return;
       }
 
@@ -296,7 +302,16 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
 
         const casImportedCount = Number(syncData?.casStatementsCount || 0);
         const bankImportedCount = Number(syncData?.statementsCount || 0);
-        if (casImportedCount > 0 || bankImportedCount > 0) {
+        const bankTxCount = Number(syncData?.transactionsImported || 0);
+        const alertTxCount = Number(syncData?.alertTransactionsImported || 0);
+        const reclassifiedCount = Number(syncData?.reclassifiedCount || 0);
+        if (
+          casImportedCount > 0 ||
+          bankImportedCount > 0 ||
+          bankTxCount > 0 ||
+          alertTxCount > 0 ||
+          reclassifiedCount > 0
+        ) {
           await invalidateAllFinancialCache(userId);
           if (typeof window !== "undefined") {
             window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -305,6 +320,10 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
         }
 
         if (isPasswordRequired) {
+          if (isSilent) {
+            await fetchStatus();
+            return;
+          }
           const detectedBanksRaw: string[] =
             syncData?.passwordBanks ||
             json.error?.details?.passwordBanks ||
@@ -342,7 +361,9 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
         }
 
         if (!res.ok || !json.success) {
-          showToast("Email Sync Notice", rawErrMsg || "Failed to parse statements from email.", "error");
+          if (!isSilent) {
+            showToast("Email Sync Notice", rawErrMsg || "Failed to parse statements from email.", "error");
+          }
           await fetchStatus();
           return;
         }
@@ -351,7 +372,6 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
         await fetchStatus();
 
         const invTxCount = Number(syncData?.investmentTransactionsImported || 0);
-        const bankTxCount = Number(syncData?.transactionsImported || 0);
         const skippedMismatch = Number(syncData?.skippedPanMismatchCount || 0);
 
         if (scope === "investments") {
@@ -361,13 +381,13 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
               `Auto-parsed ${casImportedCount} investment statement(s) (${invTxCount} transaction(s)).`,
               "success"
             );
-          } else if (skippedMismatch > 0) {
+          } else if (skippedMismatch > 0 && !isSilent) {
             showToast(
               "CAS Skipped (PAN Mismatch)",
               `Skipped ${skippedMismatch} CAS statement(s) whose PAN did not match your profile PAN.`,
               "warning"
             );
-          } else {
+          } else if (!isSilent) {
             showToast(
               "Email Scan Complete",
               "Scanned your connected Gmail for CAMS, KFintech, NSDL, CDSL, and broker statements.",
@@ -375,24 +395,65 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
             );
           }
         } else {
-          if (bankImportedCount > 0 || bankTxCount > 0) {
+          if (bankImportedCount > 0 || bankTxCount > 0 || alertTxCount > 0 || reclassifiedCount > 0) {
+            const detailParts: string[] = [];
+            if (alertTxCount > 0) detailParts.push(`${alertTxCount} card/UPI alert(s)`);
+            if (bankImportedCount > 0) detailParts.push(`${bankImportedCount} statement(s)`);
+            if (bankTxCount > 0 && alertTxCount === 0) detailParts.push(`${bankTxCount} transaction(s)`);
+            if (reclassifiedCount > 0) detailParts.push(`${reclassifiedCount} updated category fix(es)`);
             showToast(
-              "Email Statements Parsed",
-              `Processed ${bankImportedCount} statement(s), imported ${bankTxCount} transaction(s).`,
+              "Email Sync Complete",
+              `Synced ${detailParts.join(", ")} from your Gmail.`,
               "success"
             );
-          } else {
-            showToast("Email Scan Complete", "No new bank statements found in your connected Gmail.", "info");
+          } else if (!isSilent) {
+            showToast("Email Scan Complete", "No new bank statements or transaction alerts found in your Gmail.", "info");
           }
         }
       } catch (err) {
-        showToast("Sync Error", err instanceof Error ? err.message : "Failed to sync Gmail statements.", "error");
+        if (!isSilent) {
+          showToast("Sync Error", err instanceof Error ? err.message : "Failed to sync Gmail statements.", "error");
+        }
       } finally {
         if (isMountedRef.current) setSyncing(false);
       }
     },
     [state.gmailConnected, loadingStatus, getAuthHeaders, userId, onSynced, scope, showToast, fetchStatus]
   );
+
+  // Silently sync latest bank transaction alerts when opening Expenses/Accounts after >15m idle
+  useEffect(() => {
+    if (!autoSyncIfStale || !userId || !state.gmailConnected || loadingStatus || syncing) return;
+    if (state.gmailSyncStatus === "EXPIRED" || state.passwordRequiredJobs.length > 0) return;
+    const lastMs = state.lastSyncAt ? Date.parse(state.lastSyncAt) : 0;
+    const isStale = !Number.isFinite(lastMs) || Date.now() - lastMs >= 15 * 60 * 1000;
+    if (!isStale) return;
+
+    const sessionKey = `arthax_gmail_autosync_${scope}_${userId}`;
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage.getItem(sessionKey)) {
+        return;
+      }
+      if (typeof window !== "undefined") {
+        window.sessionStorage.setItem(sessionKey, String(Date.now()));
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+
+    void syncEmail({ silent: true });
+  }, [
+    autoSyncIfStale,
+    userId,
+    scope,
+    state.gmailConnected,
+    state.gmailSyncStatus,
+    state.lastSyncAt,
+    state.passwordRequiredJobs.length,
+    loadingStatus,
+    syncing,
+    syncEmail,
+  ]);
 
   const handleDecryptSubmit = useCallback(
     async (passwords: Record<string, string>, storeForFuture: boolean) => {
@@ -449,16 +510,54 @@ export function useEmailStatementSync({ scope, onSynced }: UseEmailStatementSync
     [getAuthHeaders, userId, onSynced, fetchStatus, showToast]
   );
 
+  const dismissPendingJob = useCallback(
+    async (jobId: string) => {
+      if (!userId || !jobId) return;
+      setDismissingId(jobId);
+      try {
+        const headers = await getAuthHeaders(true);
+        const res = await fetch("/api/v1/automation/status", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ action: "dismiss_attachment", jobId }),
+        });
+        if (!res.ok) {
+          const json = await res.json().catch(() => null);
+          showToast(
+            "Dismiss Failed",
+            json?.error?.message || "Could not dismiss email statement notice.",
+            "error"
+          );
+          return;
+        }
+        if (isMountedRef.current) {
+          setState((prev) => ({
+            ...prev,
+            otherPendingJobs: prev.otherPendingJobs.filter((j) => j.id !== jobId),
+          }));
+        }
+        await fetchStatus();
+      } catch {
+        showToast("Dismiss Failed", "Could not dismiss email statement notice.", "error");
+      } finally {
+        if (isMountedRef.current) setDismissingId(null);
+      }
+    },
+    [getAuthHeaders, userId, fetchStatus, showToast]
+  );
+
   return {
     ...state,
     loadingStatus,
     syncing,
     approvingId,
+    dismissingId,
     showConnectPrompt,
     setShowConnectPrompt,
     syncEmail,
     openPasswordPrompt,
     approveQuarantined,
+    dismissPendingJob,
     handleConnectGoogle,
     passwordModalProps: {
       isOpen: passwordModalState.isOpen,
@@ -497,9 +596,11 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
     setShowConnectPrompt,
     syncing,
     approvingId,
+    dismissingId,
     syncEmail,
     openPasswordPrompt,
     approveQuarantined,
+    dismissPendingJob,
     handleConnectGoogle,
     passwordModalProps,
   } = automation;
@@ -629,16 +730,28 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               {otherPendingJobs[0].error_message || otherPendingJobs[0].error_code || "Could not parse automatically"}
             </p>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<RefreshCw size={12} className={syncing ? "animate-spin" : ""} />}
-            disabled={syncing}
-            onClick={() => void syncEmail()}
-            className="flex-shrink-0"
-          >
-            Retry Email Sync
-          </Button>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<X size={12} />}
+              loading={dismissingId === otherPendingJobs[0].id}
+              disabled={syncing || dismissingId !== null}
+              onClick={() => void dismissPendingJob(otherPendingJobs[0].id)}
+              title="Dismiss this notice"
+            >
+              Dismiss
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<RefreshCw size={12} className={syncing ? "animate-spin" : ""} />}
+              disabled={syncing || dismissingId !== null}
+              onClick={() => void syncEmail()}
+            >
+              Retry Email Sync
+            </Button>
+          </div>
         </div>
       )}
 

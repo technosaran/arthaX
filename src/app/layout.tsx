@@ -155,7 +155,7 @@ export default function RootLayout({
         />
       </head>
       <body
-        className={`${plusJakartaSans.variable} ${inter.variable} min-h-screen antialiased`}
+        className={`${plusJakartaSans.variable} ${inter.variable} min-h-dvh antialiased`}
         style={{
           backgroundColor: "var(--app-bg)",
           color: "var(--app-fg)",

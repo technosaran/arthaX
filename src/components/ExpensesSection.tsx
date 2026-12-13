@@ -21,8 +21,11 @@ import {
   CalendarClock,
   Sparkles,
   AlertTriangle,
+  Mail,
+  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -120,6 +123,7 @@ export default function ExpensesSection() {
   const inFlightRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const pendingRefetchRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const [submitting, setSubmitting] = useState(false);
+  const [reclassifying, setReclassifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Month navigation & Filter states
@@ -461,6 +465,50 @@ export default function ExpensesSection() {
       }
     };
   }, [fetchExpenses, fetchAccounts]);
+
+  const emailSync = useEmailStatementSync({
+    scope: "accounts",
+    autoSyncIfStale: true,
+    onSynced: async () => {
+      await fetchExpenses(true);
+      await fetchAccounts(true);
+    },
+  });
+
+  const handleReclassifyAll = async () => {
+    if (!user || reclassifying) return;
+    setReclassifying(true);
+    try {
+      const supabase = createClient();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch("/api/v1/transactions/reclassify", {
+        method: "POST",
+        headers,
+      });
+      const json = await res.json().catch(() => ({}));
+      const updated = Number(json?.data?.updated ?? json?.updated ?? 0);
+      if (updated > 0) {
+        await invalidateAllFinancialCache(user.id);
+        await fetchExpenses(true);
+        showToast(
+          "Categories Updated",
+          `Smart-classified ${updated} transaction${updated === 1 ? "" : "s"} using latest rules.`,
+          "success"
+        );
+      } else {
+        showToast("All Clear", "No misclassified or generic transactions needed updates.", "info");
+      }
+    } catch {
+      showToast("Re-classify Notice", "Could not refresh categories right now.", "error");
+    } finally {
+      setReclassifying(false);
+    }
+  };
 
   const openAddModal = () => {
     setEditingExpense(null);
@@ -914,7 +962,7 @@ export default function ExpensesSection() {
 
   return (
     <div
-      className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
+      className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Universal Page Header */}
@@ -988,6 +1036,17 @@ export default function ExpensesSection() {
             <Button
               size="sm"
               variant="outline"
+              icon={emailSync.syncing ? <RefreshCw size={13} className="animate-spin" /> : <Mail size={13} />}
+              title="Pull latest bank alerts and email statements from Gmail"
+              loading={emailSync.syncing}
+              onClick={() => void emailSync.syncEmail()}
+            >
+              Sync Mail
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
               icon={<Sparkles size={13} />}
               title="Auto-categorize imported bank statement and Gmail transactions by UPI ID or payee"
               onClick={() => setIsRulesOpen(true)}
@@ -1006,6 +1065,10 @@ export default function ExpensesSection() {
           </div>
         }
       />
+
+      <div className="mb-4">
+        <EmailStatementStatusBanner automation={emailSync} scope="accounts" />
+      </div>
 
       {errorMsg && (
         <div className="mb-6 p-4 rounded-xl text-xs border border-rose-500/30 bg-rose-500/10 text-rose-400 flex items-center justify-between gap-2">
@@ -1239,19 +1302,31 @@ export default function ExpensesSection() {
 
         <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
           {(needsReviewCount > 0 || reviewOnly) && (
-            <button
-              type="button"
-              onClick={() => setReviewOnly((prev) => !prev)}
-              className={`px-3 py-2 text-xs rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                reviewOnly
-                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                  : "border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-              }`}
-              title="Show only uncategorized, Other Expense, or Person-to-Person transactions"
-            >
-              <AlertTriangle size={12} className="text-amber-400" />
-              <span>Needs Review ({needsReviewCount})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setReviewOnly((prev) => !prev)}
+                className={`px-3 py-2 text-xs rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  reviewOnly
+                    ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                    : "border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                }`}
+                title="Show only uncategorized, Other Expense, or Person-to-Person transactions"
+              >
+                <AlertTriangle size={12} className="text-amber-400" />
+                <span>Needs Review ({needsReviewCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReclassifyAll()}
+                disabled={reclassifying}
+                className="px-3 py-2 text-xs rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                title="Re-classify mislabeled or generic expenses using latest merchant & hospital rules"
+              >
+                <RefreshCw size={12} className={reclassifying ? "animate-spin" : ""} />
+                <span>{reclassifying ? "Fixing..." : "Smart Fix"}</span>
+              </button>
+            </>
           )}
           <CategoryFilterDropdown
             value={categoryFilter}
@@ -1735,8 +1810,9 @@ export default function ExpensesSection() {
       <ClassificationRulesModal
         isOpen={isRulesOpen}
         onClose={() => setIsRulesOpen(false)}
-        onRulesChanged={() => {
-          void fetchExpenses(true);
+        onRulesChanged={async () => {
+          await invalidateAllFinancialCache(user?.id);
+          await fetchExpenses(true);
         }}
       />
 

@@ -44,7 +44,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
     // Base layout & interaction
     const baseStyles =
-      "inline-flex items-center justify-center font-medium tracking-tight rounded-xl transition-all duration-150 select-none cursor-pointer border fintech-focus disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none active:scale-[0.98]";
+      "inline-flex items-center justify-center font-medium tracking-tight rounded-xl transition-[background-color,border-color,color,box-shadow,transform] duration-150 select-none cursor-pointer border fintech-focus disabled:opacity-50 disabled:cursor-not-allowed disabled:pointer-events-none active:scale-[0.98]";
 
     // Size variants
     const sizeStyles: Record<ButtonSize, string> = {
@@ -101,12 +101,12 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         {...props}
       >
         {loading ? (
-          <Loader2 size={size === "xs" || size === "icon-sm" ? 13 : 15} className="animate-spin" />
+          <Loader2 aria-hidden="true" size={size === "xs" || size === "icon-sm" ? 13 : 15} className="animate-spin" />
         ) : (
-          effectiveIcon && <span className="flex-shrink-0">{effectiveIcon}</span>
+          effectiveIcon && <span aria-hidden="true" className="flex-shrink-0">{effectiveIcon}</span>
         )}
         {children}
-        {!loading && iconRight && <span className="flex-shrink-0">{iconRight}</span>}
+        {!loading && iconRight && <span aria-hidden="true" className="flex-shrink-0">{iconRight}</span>}
       </button>
     );
   }

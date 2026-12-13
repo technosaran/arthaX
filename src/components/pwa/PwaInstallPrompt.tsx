@@ -148,7 +148,7 @@ export default function PwaInstallPrompt() {
       {!isInstalled && showBanner && !showInstallModal && (
         <aside
           aria-label="Install ArthaX Mobile App"
-          className="fixed bottom-20 md:bottom-6 left-3 right-3 md:left-auto md:right-6 md:w-96 z-50 rounded-2xl border p-4 shadow-xl animate-in slide-in-from-bottom duration-300 transition-all select-none"
+          className="above-mobile-dock fixed left-3 right-3 md:left-auto md:right-6 md:w-96 z-50 rounded-2xl border p-4 shadow-xl animate-in slide-in-from-bottom duration-300 transition-[transform,opacity] select-none"
           style={{
             backgroundColor: "var(--app-card-elevated)",
             borderColor: "var(--app-border)",
@@ -302,7 +302,7 @@ export default function PwaInstallPrompt() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-5 right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-2xl flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 backdrop-blur-xl"
+          className="above-mobile-dock fixed right-4 z-50 max-w-sm w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-2xl flex items-center justify-between gap-3 animate-in fade-in slide-in-from-bottom-4 duration-200 backdrop-blur-xl"
           style={{
             backgroundColor: "var(--app-card-elevated)",
             borderColor: "var(--app-border)",

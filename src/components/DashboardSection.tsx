@@ -1017,7 +1017,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   return (
     <div
-      className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
+      className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Header Bar */}

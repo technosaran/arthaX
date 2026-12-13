@@ -737,7 +737,7 @@ export default function BondsSection() {
 
   return (
     <div
-      className="flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 space-y-6 sm:space-y-8 select-none transition-colors"
+      className="app-section-scroll flex-1 h-full overflow-y-auto p-4 sm:p-6 md:p-8 space-y-6 sm:space-y-8 select-none transition-colors"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* 1. Header with PageHeader & Automated Actions (No Manual Add Button) */}

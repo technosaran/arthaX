@@ -552,4 +552,239 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       resetGmailSyncGuardsForTests();
     }
   });
+
+  it("persists real-time alert_transactions into expenses and records email_alert job checkpoints", async () => {
+    const alertUserId = "usr-alert-persist-test";
+    resetGmailSyncGuardsForTests();
+
+    const insertedExpenses: Array<Record<string, unknown>> = [];
+    const recordedAlertJobs: Array<Record<string, unknown>> = [];
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [],
+        investment_statements: [],
+        failed_statements: [],
+        messages_scanned: 1,
+        alert_transactions: [
+          {
+            message_id: "msg_sbi_hosp_1",
+            bank_name: "SBI",
+            direction: "DEBIT",
+            amount: 8324,
+            transaction_date: "2026-12-11",
+            transaction_reference: "634513793001",
+            original_narration: "POS/634513793001/M S SRI SAKTHI AMMA HEA/VELLORE",
+            normalized_narration: "M S SRI SAKTHI AMMA HEA",
+            counterparty_name: "Sri Sakthi Amma Health",
+            merchant_name: "Sri Sakthi Amma Health",
+            category: "Healthcare & Fitness",
+            channel: "CARD",
+            account_last_four: "3028",
+            is_card: true,
+            card_type: "DEBIT_CARD",
+            tags: ["gmail_alert", "debit_card"],
+            is_transfer: false,
+            subject: "Transaction alert for your State Bank of India Debit Card",
+            raw_metadata: {
+              source: "GMAIL_TRANSACTION_ALERT",
+              message_id: "msg_sbi_hosp_1",
+              subject: "Transaction alert for your State Bank of India Debit Card",
+            },
+          },
+        ],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-alert-1",
+            user_id: alertUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "accounts") {
+        const chain = createChainedMock();
+        chain.eq = vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: "acc-sbi-savings",
+              name: "SBI Savings",
+              type: "Savings Account",
+              last_four: "3722",
+              classification: "asset",
+            },
+          ],
+          error: null,
+        });
+        return chain;
+      }
+      if (table === "expenses") {
+        const chain = createChainedMock({ queryData: [] });
+        chain.insert = vi.fn(async (row: Record<string, unknown>) => {
+          insertedExpenses.push(row);
+          return { data: null, error: null };
+        });
+        return chain;
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          onUpsert: (data) => recordedAlertJobs.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(alertUserId);
+
+    expect(result.success).toBe(true);
+    expect(result.alertTransactionsImported).toBe(1);
+    expect(result.transactionsImported).toBe(1);
+    expect(insertedExpenses).toHaveLength(1);
+    expect(insertedExpenses[0].title).toBe("Sri Sakthi Amma Health");
+    expect(insertedExpenses[0].category).toBe("Health & Medical");
+    expect(insertedExpenses[0].account_id).toBe("acc-sbi-savings");
+    expect(insertedExpenses[0].amount).toBe(8324);
+    expect(recordedAlertJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          user_id: alertUserId,
+          message_id: "msg_sbi_hosp_1",
+          attachment_id: "email_alert",
+          status: "RECONCILED",
+        }),
+      ])
+    );
+  });
+
+  it("never auto-creates a generic Bank Account card or hijacks existing bank cards for unidentified BANK statements", async () => {
+    const genericUserId = "usr-generic-bank-guard";
+    resetGmailSyncGuardsForTests();
+
+    const insertedAccounts: Array<Record<string, unknown>> = [];
+    const upsertedStatements: Array<Record<string, unknown>> = [];
+    const recordedJobs: Array<Record<string, unknown>> = [];
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [
+          {
+            success: true,
+            import_eligible: true,
+            reconciliation_status: "RECONCILED",
+            file_name: "unknown_doc_7346.pdf",
+            file_hash: "hash-unknown-7346",
+            message_id: "msg_unknown_7346",
+            attachment_id: "att_unknown_7346",
+            bank_name: "BANK",
+            detected_bank: "GENERIC",
+            email_metadata: { message_id: "msg_unknown_7346", date: "2026-12-11T05:45:00.000Z" },
+            metadata: {
+              bank_name: "BANK",
+              account_number_masked: "******7346",
+              statement_period_start: "2026-10-01",
+              statement_period_end: "2026-10-31",
+              opening_balance: 0,
+              closing_balance: 0,
+            },
+            validation: {
+              is_valid: true,
+              reconciliation_tier: "RECONCILED",
+              ambiguous_rows_count: 0,
+              total_credits: 25,
+              total_debits: 25,
+              errors: [],
+            },
+            transactions: [
+              {
+                transaction_date: "2026-10-22",
+                value_date: "2026-10-22",
+                amount: 25,
+                direction: "CREDIT",
+                original_narration: "IPO 1208160146717346",
+                normalized_narration: "IPO 1208160146717346",
+                category: "Other Inflow",
+                transaction_type: "INCOME",
+                is_transfer: false,
+              },
+            ],
+          },
+        ],
+        investment_statements: [],
+        alert_transactions: [],
+        failed_statements: [],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-generic-1",
+            user_id: genericUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "accounts") {
+        const chain = createChainedMock({
+          singleData: { id: "should-not-create", name: "BANK Account" },
+        });
+        chain.eq = vi.fn().mockResolvedValue({
+          data: [
+            {
+              id: "acc-indian-4333",
+              name: "Indian Bank Account",
+              type: "Savings Account",
+              last_four: "4333",
+              classification: "asset",
+            },
+          ],
+          error: null,
+        });
+        chain.insert = vi.fn().mockImplementation((payload: Record<string, unknown>) => {
+          insertedAccounts.push(payload);
+          return chain;
+        });
+        return chain;
+      }
+      if (table === "bank_statements") {
+        return createChainedMock({
+          onUpsert: (data) => upsertedStatements.push(data),
+        });
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          onUpsert: (data) => recordedJobs.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(genericUserId);
+
+    expect(result.accountsCreated).toHaveLength(0);
+    expect(insertedAccounts).toHaveLength(0);
+    expect(upsertedStatements).toHaveLength(0);
+    expect(recordedJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          user_id: genericUserId,
+          message_id: "msg_unknown_7346",
+          attachment_id: "att_unknown_7346",
+          status: "FAILED",
+          error_code: "BANK_UNIDENTIFIED",
+        }),
+      ])
+    );
+  });
 });

@@ -32,7 +32,7 @@
       "requestMethod": "GET"
     },
     "gmail-periodic-sync": {
-      "schedule": "0 */3 * * *",
+      "schedule": "0 * * * *",
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/integrations/gmail/cron",
       "requestMethod": "GET"

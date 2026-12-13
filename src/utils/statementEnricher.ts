@@ -53,19 +53,19 @@ const GATEWAY_PREFIX_RE =
 const LOCAL_BUSINESS_PATTERNS: Array<{ pattern: RegExp; category: string }> = [
   {
     category: "Health & Medical",
-    pattern: /\b(PHARMACY|CHEMIST|MEDICALS?|MEDICINE|HOSPITAL|CLINIC|DIAGNOSTIC|PATHOLOGY|LABS?|DENTAL|OPTICALS?|DOCTOR|HEALTHCARE|LAB\s*TEST)\b/i,
+    pattern: /(?:\b(PHARMACY|CHEMIST|CHEMISTS|MEDICALS?|MEDICOS|MEDICINE|DISPENSARY|HOSPITAL|HOSP|HOSPI|CLINIC|DIAGNOSTIC|PATHOLOGY|LABS?|DENTAL|OPTICALS?|DOCTOR|HEALTHCARE|LAB\s*TEST|SAKTHI\s+AMMA|SRI\s+SAKTH|NARAYANI|KAUVERY|NETHRALAYA|SCANS?|MRI|X[-\s]?RAY|ULTRASOUND|SURGICALS?|MEDICARE|LIFECARE|CONSULTATION|OPD)\b|\bM\s*\/?\s*S\.?\s+[A-Z0-9\s]{3,}\b(?:HEA|HEAL|HOSP)\b)/i,
   },
   {
     category: "Groceries & Essentials",
-    pattern: /\b(KIRANA|SUPERMARKET|SUPER\s*MART|SUPER\s*STORE|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|DAIRY|MILK|VEGETABLE|VEGGIES|FRUITS|BAKERY\s*MART|CHICKEN|MUTTON|MEAT|FISH|RATION)\b/i,
+    pattern: /\b(KIRANA|SUPERMARKET|SUPER\s*MART|SUPER\s*STORE|SUPMKT|PROVISION|GENERAL\s*STORE|DEPARTMENTAL|DAIRY|MILK|VEGETABLE|VEGGIES|FRUITS|BAKERY\s*MART|CHICKEN|POULTRY|BROILERS|MUTTON|MEAT|FISH|RATION|BAZAAR)\b/i,
   },
   {
     category: "Food & Dining",
-    pattern: /\b(RESTAURANT|CAFE|COFFEE|BAKERY|SWEETS|DHABA|CANTEEN|CATERERS|BIRYANI|PIZZA|HOTEL|DINING|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI|FOOD\s*COURT|ICE\s*CREAM)\b/i,
+    pattern: /\b(RESTAURANT|CAFE|COFFEE|BAKERY|BAKES|SWEETS|DHABA|CANTEEN|CATERERS|BIRYANI|PIZZA|HOTEL|DINING|TIFFIN|SNACKS|JUICE|TEA\s*STALL|CHAI|FOOD\s*COURT|ICE\s*CREAM|MESS|BHAVAN|DARSHINI|UDUPI)\b/i,
   },
   {
     category: "Transport & Fuel",
-    pattern: /\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|CNG|EV\s*CHARGING|FASTAG|TOLL|PARKING)\b/i,
+    pattern: /\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|BUNK|CNG|EV\s*CHARGING|FASTAG|TOLL|PARKING)\b/i,
   },
   {
     category: "Vehicle & Servicing",
@@ -157,6 +157,14 @@ export function isAmbiguousTransaction(tx: EnrichableTransaction): boolean {
   if (String(tx.classification_reason || "").startsWith("USER_RULE:")) return false;
 
   const cat = String(tx.category || "").trim().toLowerCase();
+  const titleOrMerchant = `${tx.merchant_name || ""} ${tx.counterparty_name || ""}`.trim();
+  const rawNarr = `${tx.original_narration || ""} ${tx.normalized_narration || ""}`.trim();
+  if (
+    (/atm\s+withdrawal/i.test(titleOrMerchant) || cat === "cash & atm") &&
+    /\b(?:POS|ECOM|PURCHASE|SWIPE|DEBIT\s*CARD|HOSPITAL|HOSP|HEALTH|PHARM|CLINIC|DIAG|M\s*\/?\s*S\b)\b/i.test(rawNarr)
+  ) {
+    return true;
+  }
   const conf = Number(tx.classification_confidence ?? 0.5);
   return AMBIGUOUS_CATEGORIES.has(cat) || conf < 0.72;
 }
@@ -167,15 +175,47 @@ const TITLE_ACRONYMS = new Set([
   "RO", "EV", "OTT", "AI", "IT", "HP", "LG", "HP", "MTR", "CCD",
 ]);
 
+const TRANSFER_OR_POS_PREFIX_RE =
+  /^(?:(?:TO|BY)\s+TRANSFER|WDL\s+TFR|DEP\s+TFR|BY\s+ATM\s+CARD|ATM\s*[-/\s]*(?:POS|WDL|CARD)?|ATW|POS\s+PURCHASE|POS|ECOM|DEBIT\s*CARD|CARD\s+PURCHASE|PURCHASE|UPI|\d{6,20})(?:[-\s/]+|$)/i;
+
+const POS_SUFFIX_EXPANSIONS: Record<string, string> = {
+  HEA: "Health",
+  HEAL: "Health",
+  HOSP: "Hospital",
+  HOSPI: "Hospital",
+  PHARM: "Pharmacy",
+  DIAG: "Diagnostics",
+  SUPMKT: "Supermarket",
+  RESTR: "Restaurant",
+  TRVL: "Travels",
+};
+
 function formatCleanBusinessTitle(raw: string): string | undefined {
-  const stripped = raw.replace(GATEWAY_PREFIX_RE, "").replace(/\b\d{6,}\b/g, "").trim();
+  let stripped = raw
+    .replace(GATEWAY_PREFIX_RE, "")
+    .replace(/\b\d{6,}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  while (TRANSFER_OR_POS_PREFIX_RE.test(stripped)) {
+    stripped = stripped.replace(TRANSFER_OR_POS_PREFIX_RE, "").trim();
+  }
+  stripped = stripped
+    .replace(/\b(?:POS|ECOM|PURCHASE|ATM\s+POS|ATM\s+WDL|BY\s+ATM\s+CARD|ATM)\b(?=\s+(?:\d{6,}|M\s*\/?\s*S\.?|[A-Z]{2,}))/gi, " ")
+    .replace(/^M\s*\/?\s*S\.?\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
   if (!stripped || stripped.length < 2) return undefined;
-  if (/^(?:razorpay|payu|cashfree|paytm|phonepe|gpay|bharatpe|billdesk)$/i.test(stripped)) {
+  if (/^(?:razorpay|payu|cashfree|paytm|phonepe|gpay|bharatpe|billdesk|atm\s+withdrawal)$/i.test(stripped)) {
     return undefined;
   }
-  return stripped
-    .replace(/\s+/g, " ")
-    .split(" ")
+  const words = stripped.replace(/\s+/g, " ").split(" ").filter(Boolean);
+  if (words.length >= 2) {
+    const tail = words[words.length - 1].toUpperCase().replace(/[^A-Z]/g, "");
+    if (POS_SUFFIX_EXPANSIONS[tail]) {
+      words[words.length - 1] = POS_SUFFIX_EXPANSIONS[tail];
+    }
+  }
+  return words
     .map((w) => {
       const up = w.toUpperCase();
       if (TITLE_ACRONYMS.has(up)) return up;
@@ -192,18 +232,20 @@ function resolveDeterministicLocalEnrichment(
   tx: EnrichableTransaction
 ): { category: string; merchant_name?: string; confidence: number } | null {
   const narr = String(tx.normalized_narration || tx.original_narration || "").trim();
-  const cp = String(tx.counterparty_name || tx.merchant_name || "").trim();
+  const rawCp = String(tx.counterparty_name || tx.merchant_name || "").trim();
+  const cp = /^atm\s+(?:cash\s+)?withdrawal$/i.test(rawCp) ? "" : rawCp;
   const vpa = String(tx.counterparty_identifier || "").trim();
   const combined = `${cp} ${narr}`.trim();
   if (!combined) return null;
 
   // Never override plain P2P people unless explicit business keyword exists
   const cleanCp = cp.replace(GATEWAY_PREFIX_RE, "").trim();
+  const titleCandidate = cp && !/^(?:TO|BY)\s+TRANSFER|^(?:WDL|DEP)\s+TFR|\b(?:POS|ATM)\b/i.test(cp) ? cp : (narr || cp);
   const inferred = inferExpenseCategory(`${cleanCp} ${narr.replace(GATEWAY_PREFIX_RE, " ")}`);
   if (inferred !== "Other & Contingency") {
     return {
       category: inferred,
-      merchant_name: formatCleanBusinessTitle(cp || narr),
+      merchant_name: formatCleanBusinessTitle(titleCandidate),
       confidence: 0.87,
     };
   }
@@ -212,7 +254,7 @@ function resolveDeterministicLocalEnrichment(
     if (rule.pattern.test(combined) || (vpa && rule.pattern.test(vpa.replace(/[._@-]/g, " ")))) {
       return {
         category: rule.category,
-        merchant_name: formatCleanBusinessTitle(cp || narr),
+        merchant_name: formatCleanBusinessTitle(titleCandidate),
         confidence: 0.86,
       };
     }
@@ -264,7 +306,7 @@ Classify ONLY items where the Indian shop/merchant/brand/utility/rent context is
 STRICT RULES:
 1. Allowed categories ONLY: ${Array.from(ALLOWED_AI_CATEGORIES).join(", ")}.
 2. ZERO GUESSING ON PLAIN PEOPLE: If a transaction is only a personal name + P2P UPI handle (e.g. "Suresh Sharma" / "rahul@okicici") with NO shop/business/medical/rent/utility cue, keep category as "Person-to-Person" with low confidence (<= 0.65).
-3. If the narration/VPA shows an Indian local business, retail store, medical store, fuel bunk, cafe, salon, hardware, utility, or recognizable brand abbreviation, pick the exact category and provide a clean title in "merchant_name" (e.g. "Sri Balaji Medicals", "Shell Fuel").
+3. If the narration/VPA shows an Indian local business, retail store, medical store, hospital (including truncated POS names like "M S SRI SAKTHI AMMA HEA"), fuel bunk, cafe, salon, hardware, utility, or recognizable brand abbreviation, pick the exact category and provide a clean expanded title in "merchant_name" (e.g. "Sri Sakthi Amma Health", "Sri Balaji Medicals", "Shell Fuel").
 4. Return strict JSON: {"items":[{"id":0,"category":"...","merchant_name":"...","confidence":0.85}]}.
 
 Transactions:

@@ -7,6 +7,7 @@ import {
   Loader2,
   PieChart as PieChartIcon,
   ArrowRightLeft,
+  ArrowRight,
   AlertCircle,
   AlertTriangle,
   Landmark,
@@ -33,11 +34,13 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 interface Account {
@@ -64,6 +67,22 @@ export interface AccountActivity {
   toAccountId: string;
   toAccountName: string;
   created_at?: string;
+}
+
+function parseTransferNote(notes?: string | null): {
+  reconciledConfidence: string | null;
+  detail: string | null;
+} {
+  if (!notes) return { reconciledConfidence: null, detail: null };
+  const trimmed = notes.trim();
+  const match = trimmed.match(/^Reconciled transfer \([^,]+,\s*confidence\s+([^)]+)\):\s*(.+)$/i);
+  if (match) {
+    return {
+      reconciledConfidence: match[1].trim(),
+      detail: match[2].trim(),
+    };
+  }
+  return { reconciledConfidence: null, detail: trimmed };
 }
 
 export default function AccountsSection() {
@@ -142,16 +161,19 @@ export default function AccountsSection() {
   const [transferNotes, setTransferNotes] = useState("");
   const [transferSubmitting, setTransferSubmitting] = useState(false);
 
-  // Edit Account Modal state (PATCH /api/v1/accounts/[id])
-  const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editType, setEditType] = useState("Savings Account");
-  const [editClassification, setEditClassification] = useState<"asset" | "liability">("asset");
-  const [editBalance, setEditBalance] = useState("");
-  const [editLastFour, setEditLastFour] = useState("");
-  const [editSubmitting, setEditSubmitting] = useState(false);
-
   const [deletingTransferId, setDeletingTransferId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"accounts" | "transfers">("accounts");
+  const [showAllTransfers, setShowAllTransfers] = useState(false);
+
+  const handleOpenTransferModal = useCallback(() => {
+    if (accounts.length < 2) {
+      showToast("Need 2 Accounts", "Please create at least 2 accounts to transfer funds.", "info");
+      return;
+    }
+    setTransferFromId(accounts[0]?.id || "");
+    setTransferToId(accounts[1]?.id || "");
+    setIsTransferModalOpen(true);
+  }, [accounts, showToast]);
 
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
 
@@ -474,72 +496,6 @@ export default function AccountsSection() {
     }
   };
 
-  const handleOpenEditAccount = (acc: {
-    id: string;
-    name: string;
-    type: string;
-    balance: number;
-    last_four?: string;
-    classification?: "asset" | "liability";
-  }) => {
-    const full = accounts.find((a) => a.id === acc.id);
-    const target: Account = full || {
-      id: acc.id,
-      name: acc.name,
-      type: acc.type,
-      balance: acc.balance,
-      last_four: acc.last_four,
-      classification: acc.classification || "asset",
-    };
-    setEditingAccount(target);
-    setEditName(target.name);
-    setEditType(target.type);
-    setEditClassification(target.classification === "liability" ? "liability" : "asset");
-    setEditBalance(String(target.balance));
-    setEditLastFour(target.last_four || "");
-  };
-
-  const handleSaveEditAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!user || !editingAccount || editSubmitting) return;
-    const balNum = parseFloat(editBalance);
-    if (!editName.trim() || !Number.isFinite(balNum)) {
-      showToast("Invalid Inputs", "Please provide a valid account name and balance.", "warning");
-      return;
-    }
-
-    setEditSubmitting(true);
-    try {
-      const headers = await getAuthHeaders();
-      const res = await fetch(`/api/v1/accounts/${encodeURIComponent(editingAccount.id)}`, {
-        method: "PATCH",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: editName.trim(),
-          type: editType.trim(),
-          classification: editClassification,
-          balance: balNum,
-          last_four: editLastFour.trim() ? editLastFour.trim().slice(-4) : null,
-        }),
-      });
-      const json = await readJsonSafe(res);
-      if (!res.ok || !json?.success) {
-        showToast("Update Failed", extractApiErrorMessage(json, "Could not update account."), "error");
-        return;
-      }
-
-      setEditingAccount(null);
-      showToast("Account Updated", `"${editName.trim()}" changes saved.`, "success");
-      await invalidateAllFinancialCache(user.id);
-      await fetchAccounts(true);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Could not update account.";
-      showToast("Update Failed", msg, "error");
-    } finally {
-      setEditSubmitting(false);
-    }
-  };
-
   const handleReverseTransfer = async (trId: string) => {
     if (!user || deletingTransferId) return;
     setDeletingTransferId(trId);
@@ -826,7 +782,7 @@ export default function AccountsSection() {
 
   return (
     <div
-      className="flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
+      className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Universal Page Header */}
@@ -862,15 +818,7 @@ export default function AccountsSection() {
               variant="secondary"
               size="sm"
               icon={<ArrowRightLeft size={14} className="text-sky-400" />}
-              onClick={() => {
-                if (accounts.length < 2) {
-                  showToast("Need 2 Accounts", "Please create at least 2 accounts to transfer funds.", "info");
-                  return;
-                }
-                setTransferFromId(accounts[0]?.id || "");
-                setTransferToId(accounts[1]?.id || "");
-                setIsTransferModalOpen(true);
-              }}
+              onClick={handleOpenTransferModal}
             >
               Transfer Funds
             </Button>
@@ -1008,102 +956,246 @@ export default function AccountsSection() {
         </div>
       </div>
 
-      {/* HOLDINGS & ACCOUNTS GRID VIEW */}
-      <div className="space-y-4 animate-in fade-in duration-200">
-          {loading ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-              <Skeleton className="h-48 rounded-2xl" />
-              <Skeleton className="h-48 rounded-2xl" />
-              <Skeleton className="h-48 rounded-2xl" />
-            </div>
-          ) : accounts.length === 0 ? (
-            <EmptyState
-              icon={<Landmark size={28} />}
-              title="No accounts linked"
-              description="Add bank accounts, debit/credit cards, or your cash holding to start tracking your financial assets."
-              action={
-                <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<Plus size={14} />}
-                  onClick={() => setIsModalOpen(true)}
-                >
-                  Add First Account
-                </Button>
-              }
-            />
-          ) : (
-            /* Apple Wallet Grid View */
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-              {accounts.map((acc) => (
-                <AppleWalletCard
-                  key={acc.id}
-                  account={acc}
-                  isCash={isCashAccount(acc)}
-                  isDemat={isDematAccount(acc)}
-                  isZerodha={isZerodhaAccount(acc)}
-                  onEditCash={handleOpenEditCash}
-                  onEdit={handleOpenEditAccount}
-                  onAdjust={handleOpenAdjust}
-                  onSyncZerodha={handleSyncZerodha}
-                  isSyncing={syncingZerodha}
-                  onDelete={handleRequestDeleteAccount}
-                  isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
-                  formatCurrency={formatINR}
-                />
-              ))}
-            </div>
-          )}
+      {/* ACCOUNT CARDS & INTERNAL TRANSFERS TABS */}
+      <div className="space-y-5 animate-in fade-in duration-200">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[var(--app-border)]">
+          <SegmentedControl
+            value={activeTab}
+            onChange={(val) => setActiveTab(val)}
+            options={[
+              {
+                value: "accounts",
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    <Landmark size={14} />
+                    <span>Account Cards</span>
+                    <Badge variant="neutral" size="xs" className="ml-0.5">
+                      {accounts.length}
+                    </Badge>
+                  </span>
+                ),
+              },
+              {
+                value: "transfers",
+                label: (
+                  <span className="flex items-center gap-1.5">
+                    <ArrowRightLeft size={14} />
+                    <span>Internal Transfers</span>
+                    {activityHistory.length > 0 && (
+                      <Badge variant="sky" size="xs" className="ml-0.5">
+                        {activityHistory.length}
+                      </Badge>
+                    )}
+                  </span>
+                ),
+              },
+            ]}
+          />
 
-          {/* RECENT INTERNAL TRANSFERS HISTORY */}
-          {activityHistory.length > 0 && (
-            <div
-              className="rounded-2xl p-5 border border-[var(--app-border)] mt-6"
-              style={{ backgroundColor: "var(--app-card)" }}
-            >
-              <div className="flex items-center justify-between mb-3">
-                <div>
-                  <h3 className="text-sm font-bold text-[var(--app-fg)]">Recent Internal Transfers</h3>
-                  <p className="text-xs text-[var(--app-muted)]">
-                    Account-to-account movements (atomic dual-balance updates)
-                  </p>
-                </div>
+          <div className="text-xs font-mono text-[var(--app-muted)] flex items-center gap-2">
+            {activeTab === "accounts" ? (
+              <span>
+                {accounts.length} {accounts.length === 1 ? "linked account" : "linked accounts"}
+              </span>
+            ) : (
+              <span>
+                {activityHistory.length} {activityHistory.length === 1 ? "movement" : "movements"} recorded
+              </span>
+            )}
+          </div>
+        </div>
+
+        {activeTab === "accounts" ? (
+          <section aria-label="Account Cards">
+            {loading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                <Skeleton className="h-48 rounded-2xl" />
+                <Skeleton className="h-48 rounded-2xl" />
+                <Skeleton className="h-48 rounded-2xl" />
               </div>
-              <div className="divide-y divide-[var(--app-border-subtle)]">
-                {activityHistory.slice(0, 10).map((tr) => (
-                  <div key={tr.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[var(--app-fg)] truncate">{tr.title}</div>
-                      <div className="text-[11px] text-[var(--app-muted)] font-mono">
-                        {tr.date}
-                        {tr.notes ? ` · ${tr.notes}` : ""}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <span className="font-mono font-bold text-sky-400 tabular-nums">
-                        {formatINR(tr.amount)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setReverseConfirmTransfer(tr)}
-                        disabled={Boolean(deletingTransferId)}
-                        aria-label={`Reverse transfer ${tr.title}`}
-                        title="Reverse transfer and restore balances"
-                        className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
-                      >
-                        {deletingTransferId === tr.id ? (
-                          <Loader2 size={12} className="animate-spin" />
-                        ) : (
-                          <Trash2 size={12} />
-                        )}
-                      </button>
-                    </div>
-                  </div>
+            ) : accounts.length === 0 ? (
+              <EmptyState
+                icon={<Landmark size={28} />}
+                title="No accounts linked"
+                description="Add bank accounts, debit/credit cards, or your cash holding to start tracking your financial assets."
+                action={
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Plus size={14} />}
+                    onClick={() => setIsModalOpen(true)}
+                  >
+                    Add First Account
+                  </Button>
+                }
+              />
+            ) : (
+              /* Apple Wallet Grid View */
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                {accounts.map((acc) => (
+                  <AppleWalletCard
+                    key={acc.id}
+                    account={acc}
+                    isCash={isCashAccount(acc)}
+                    isDemat={isDematAccount(acc)}
+                    isZerodha={isZerodhaAccount(acc)}
+                    onEditCash={handleOpenEditCash}
+                    onAdjust={handleOpenAdjust}
+                    onSyncZerodha={handleSyncZerodha}
+                    isSyncing={syncingZerodha}
+                    onDelete={handleRequestDeleteAccount}
+                    isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
+                    formatCurrency={formatINR}
+                  />
                 ))}
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </section>
+        ) : (
+          <section aria-label="Recent Internal Transfers">
+            {loading && activityHistory.length === 0 ? (
+              <div className="space-y-3">
+                <Skeleton className="h-14 w-full rounded-2xl" />
+                <Skeleton className="h-14 w-full rounded-2xl" />
+                <Skeleton className="h-14 w-full rounded-2xl" />
+              </div>
+            ) : activityHistory.length === 0 ? (
+              <EmptyState
+                icon={<ArrowRightLeft size={28} />}
+                title="No internal transfers yet"
+                description="Account-to-account movements (atomic dual-balance updates) will appear here when you transfer funds or reconcile statements."
+                action={
+                  accounts.length >= 2 ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<ArrowRightLeft size={14} />}
+                      onClick={handleOpenTransferModal}
+                    >
+                      Transfer Funds
+                    </Button>
+                  ) : undefined
+                }
+              />
+            ) : (
+              <div
+                className="rounded-2xl border border-[var(--app-border)] shadow-xs overflow-hidden transition-colors"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="px-4 sm:px-5 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--app-border-subtle)]">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500/10 border border-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
+                      <ArrowRightLeft size={16} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+                          Recent Internal Transfers
+                        </h3>
+                        <Badge variant="sky" size="xs">
+                          {activityHistory.length}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-[var(--app-muted)] mt-0.5">
+                        Account-to-account movements (atomic dual-balance updates)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {accounts.length >= 2 && (
+                      <Button
+                        variant="subtle"
+                        size="xs"
+                        icon={<Plus size={12} />}
+                        onClick={handleOpenTransferModal}
+                      >
+                        New Transfer
+                      </Button>
+                    )}
+                    {activityHistory.length > 10 && (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setShowAllTransfers((prev) => !prev)}
+                      >
+                        {showAllTransfers
+                          ? "Show recent (10)"
+                          : `Show all (${activityHistory.length})`}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="divide-y divide-[var(--app-border-subtle)]">
+                  {(showAllTransfers ? activityHistory : activityHistory.slice(0, 10)).map((tr) => {
+                    const { reconciledConfidence, detail } = parseTransferNote(tr.notes);
+                    return (
+                      <div
+                        key={tr.id}
+                        className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-[var(--app-card-hover)]/40 transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400 hidden sm:flex items-center justify-center shrink-0">
+                            <ArrowRightLeft size={13} />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-[var(--app-fg)] truncate max-w-[180px] sm:max-w-none">
+                                {tr.fromAccountName}
+                              </span>
+                              <ArrowRight size={12} className="text-sky-400 shrink-0" />
+                              <span className="font-semibold text-[var(--app-fg)] truncate max-w-[180px] sm:max-w-none">
+                                {tr.toAccountName}
+                              </span>
+                              {reconciledConfidence && (
+                                <Badge variant="emerald" size="xs">
+                                  Reconciled · {reconciledConfidence}
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 min-w-0 mt-0.5">
+                              <span className="shrink-0">{tr.date}</span>
+                              {detail && (
+                                <>
+                                  <span className="text-[var(--app-border)] shrink-0">·</span>
+                                  <span className="truncate" title={tr.notes || undefined}>
+                                    {detail}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          <span className="font-mono text-xs sm:text-sm font-bold text-sky-400 tabular-nums">
+                            {formatINR(tr.amount)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setReverseConfirmTransfer(tr)}
+                            disabled={Boolean(deletingTransferId)}
+                            aria-label={`Reverse transfer ${tr.title}`}
+                            title="Reverse transfer and restore balances"
+                            className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center text-[var(--app-muted)] hover:text-rose-400 hover:border-rose-500/30 hover:bg-rose-500/10 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingTransferId === tr.id ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
 
       {/* POPUP MODAL: Add New Account */}
       <Modal
@@ -1469,65 +1561,6 @@ export default function AccountsSection() {
             </div>
           </div>
         )}
-      </Modal>
-
-      {/* POPUP MODAL: Edit Account Details (PATCH /api/v1/accounts/[id]) */}
-      <Modal
-        isOpen={Boolean(editingAccount)}
-        onClose={() => !editSubmitting && setEditingAccount(null)}
-        title={editingAccount ? `Edit ${editingAccount.name}` : "Edit Account"}
-        size="md"
-      >
-        <form onSubmit={handleSaveEditAccount} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <Input
-              label="Account Name *"
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              required
-            />
-            <Input
-              label="Account Type *"
-              value={editType}
-              onChange={(e) => setEditType(e.target.value)}
-              required
-            />
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <Select
-              label="Classification"
-              value={editClassification}
-              onChange={(e) => setEditClassification(e.target.value as "asset" | "liability")}
-              options={[
-                { value: "asset", label: "Asset" },
-                { value: "liability", label: "Liability" },
-              ]}
-            />
-            <Input
-              label="Current Balance (INR)"
-              type="number"
-              step="0.01"
-              value={editBalance}
-              onChange={(e) => setEditBalance(e.target.value)}
-              required
-            />
-            <Input
-              label="Last 4 Digits"
-              maxLength={4}
-              placeholder="e.g. 4242"
-              value={editLastFour}
-              onChange={(e) => setEditLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button type="button" variant="ghost" size="sm" onClick={() => setEditingAccount(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" loading={editSubmitting}>
-              Save Changes
-            </Button>
-          </div>
-        </form>
       </Modal>
     </div>
   );

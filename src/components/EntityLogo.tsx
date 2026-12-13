@@ -366,8 +366,13 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanName.includes("burger") ||
     cleanName.includes("biryani") ||
     cleanName.includes("bakery") ||
+    cleanName.includes("bakes") ||
     cleanName.includes("sweet") ||
-    cleanName.includes("hotel")
+    cleanName.includes("hotel") ||
+    cleanName.includes("bhavan") ||
+    cleanName.includes("darshini") ||
+    cleanName.includes("tiffin") ||
+    /\bmess\b/.test(cleanName)
   ) {
     return {
       icon: <Utensils size={iconSize} className="text-amber-500" />,
@@ -381,6 +386,10 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanCat.includes("grocer") ||
     cleanName.includes("grocer") ||
     cleanName.includes("supermarket") ||
+    cleanName.includes("kirana") ||
+    cleanName.includes("provision") ||
+    cleanName.includes("bazaar") ||
+    cleanName.includes("poultry") ||
     cleanName.includes("vegetable") ||
     cleanName.includes("veggie") ||
     cleanName.includes("fruit") ||
@@ -399,6 +408,11 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanName.includes("petrol") ||
     cleanName.includes("diesel") ||
     cleanName.includes("fuel") ||
+    cleanName.includes("bunk") ||
+    cleanName.includes("hpcl") ||
+    cleanName.includes("bpcl") ||
+    cleanName.includes("iocl") ||
+    cleanName.includes("nayara") ||
     cleanName.includes("cng") ||
     cleanName.includes("gas")
   ) {
@@ -526,13 +540,19 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanCat.includes("medical") ||
     cleanName.includes("doctor") ||
     cleanName.includes("hospital") ||
+    /\bhosp(?:i)?\b/.test(cleanName) ||
     cleanName.includes("clinic") ||
     cleanName.includes("pharmacy") ||
+    cleanName.includes("pharm") ||
+    cleanName.includes("diagnostic") ||
+    cleanName.includes("optical") ||
     cleanName.includes("medicine") ||
     cleanName.includes("meds") ||
+    cleanName.includes("sakthi amma") ||
     cleanName.includes("gym") ||
     cleanName.includes("fitness") ||
-    cleanName.includes("dentist")
+    cleanName.includes("dentist") ||
+    cleanName.includes("dental")
   ) {
     return {
       icon: <HeartPulse size={iconSize} className="text-emerald-400" />,
@@ -583,7 +603,11 @@ function getEntityVisual(name: string, category: string, size: number): VisualMa
     cleanName.includes("shopping") ||
     cleanName.includes("clothes") ||
     cleanName.includes("mall") ||
-    cleanName.includes("store")
+    cleanName.includes("store") ||
+    cleanName.includes("silks") ||
+    cleanName.includes("textile") ||
+    cleanName.includes("garment") ||
+    cleanName.includes("hardware")
   ) {
     return {
       icon: <ShoppingCart size={iconSize} className="text-pink-400" />,

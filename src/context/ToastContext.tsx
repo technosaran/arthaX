@@ -258,7 +258,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 
       {/* Floating Notifications Hub - Bottom Right on Desktop, Bottom Above Nav on Mobile */}
       <div
-        className="fixed bottom-24 sm:bottom-6 inset-x-0 sm:inset-x-auto sm:right-6 mx-auto sm:mx-0 max-w-sm w-[calc(100%-2rem)] z-50 flex flex-col items-center sm:items-end gap-2.5 pointer-events-none px-2 sm:px-0"
+        className="above-mobile-dock fixed inset-x-0 md:inset-x-auto md:right-6 mx-auto md:mx-0 max-w-sm w-[calc(100%-2rem)] z-50 flex flex-col items-center md:items-end gap-2.5 pointer-events-none px-2 md:px-0"
         aria-live="polite"
         role="region"
         aria-label="Notifications"

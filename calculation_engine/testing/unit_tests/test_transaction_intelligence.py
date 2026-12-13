@@ -411,6 +411,29 @@ def test_classifier_applies_user_classification_rules():
     assert res.reason.startswith("USER_RULE:")
 
 
+def test_user_rule_matches_collapsed_rrn_narration_pattern():
+    rules = [
+        {
+            "match_field": "NARATION_CONTAINS",
+            "match_pattern": "UPI/DR//MEERA D/KVBL/devanmeera/UPI -",
+            "assigned_category": "Housing & Rent",
+            "assigned_type": "EXPENSE",
+        }
+    ]
+    res = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("18000.00"),
+            direction="DEBIT",
+            original_narration="TO TRANSFER-UPI/DR/634412345678/MEERA D/KVBL/devanmeera/UPI",
+            transaction_date=date(2026, 12, 5),
+            user_rules=rules,
+        )
+    )
+    assert res.category == "Housing & Rent"
+    assert res.confidence == Decimal("0.9900")
+    assert res.reason.startswith("USER_RULE:")
+
+
 def test_classifier_handles_indian_local_shop_heuristics():
     kirana = classifier.classify(
         TransactionClassificationInput(
@@ -610,4 +633,70 @@ def test_transfer_matcher_matches_cross_bank_ifsc_and_owner_vpa_and_rejects_stra
     assert ("tx_ib_deb_5k", "tx_sbi_cred_5k") in matched_pairs
     assert ("tx_sbi_deb_landlord", "tx_ib_cred_friend") not in matched_pairs
     assert len(matches) == 2
+
+
+def test_card_pos_hospital_and_local_merchants_classify_cleanly():
+    from calculation_engine.intelligence.upi_parser import parse_card_pos_narration
+
+    # Real SBI Debit Card POS hospital narration & alert narration (including ATM-tagged POS rows)
+    for narr, expected_ref in [
+        ("WDL TFR POS 634513793001 M S SRI SAKTHI AMMA HEA", "634513793001"),
+        ("WDL TFR ATM POS 634509070001 M S SRI SAKTHI AMMA HEA", "634509070001"),
+        ("BY ATM CARD 634513793001 M S SRI SAKTHI AMMA HEA", "634513793001"),
+        ("POS/634513793001/M S SRI SAKTHI AMMA HEA/VELLORE", "634513793001"),
+    ]:
+        parsed_pos = parse_card_pos_narration(narr)
+        assert parsed_pos is not None
+        assert parsed_pos["reference_number"] == expected_ref
+        assert parsed_pos["counterparty_name"] == "Sri Sakthi Amma Health"
+
+        res = classifier.classify(
+            TransactionClassificationInput(
+                amount=Decimal("8324.00"),
+                direction="DEBIT",
+                original_narration=narr,
+                transaction_date=date(2026, 12, 11),
+            )
+        )
+        assert res.counterparty_type == "MERCHANT"
+        assert res.merchant_name == "Sri Sakthi Amma Health"
+        assert res.category == "Healthcare & Fitness"
+
+    # Local neighbourhood Indian businesses should never collapse into vague 'Other Expense'
+    local_eatery = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("180.00"),
+            direction="DEBIT",
+            original_narration="TO TRANSFER-UPI/DR/634410001122/M S MURUGAN BHAVAN/SBIN/murugan@oksbi/UPI",
+            transaction_date=date(2026, 12, 10),
+        )
+    )
+    assert local_eatery.counterparty_type == "MERCHANT"
+    assert local_eatery.merchant_name == "Murugan Bhavan"
+    assert local_eatery.category == "Food & Dining"
+
+    local_kirana = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("420.00"),
+            direction="DEBIT",
+            original_narration="TO TRANSFER-UPI/DR/634420001133/SRI LAKSHMI PROVISION/IDIB/slp@okicici/UPI",
+            transaction_date=date(2026, 12, 10),
+        )
+    )
+    assert local_kirana.counterparty_type == "MERCHANT"
+    assert "Grocer" in local_kirana.category
+
+    # SBI 9-char truncated UPI hospital narration + generic UPI with hospital remarks
+    hosp_upi = classifier.classify(
+        TransactionClassificationInput(
+            amount=Decimal("1500.00"),
+            direction="DEBIT",
+            original_narration="TO TRANSFER-UPI/DR/634412345678/SRI SAKTH/UTIB/sakthi@okaxis/OPD",
+            transaction_date=date(2026, 12, 10),
+        )
+    )
+    assert hosp_upi.channel == "UPI"
+    assert hosp_upi.category == "Healthcare & Fitness"
+    assert hosp_upi.merchant_name == "Sri Sakthi Amma Health"
+
 

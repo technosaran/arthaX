@@ -1,8 +1,8 @@
-const INTERNAL_SYSTEM_TAGS = new Set(["statement_import", "verified", "family", "family_support"]);
+const INTERNAL_SYSTEM_TAGS = new Set(["statement_import", "gmail_alert", "verified", "family", "family_support"]);
 
-const STATEMENT_PREFIX_RE = /^(?:Bank\s+)?Statement\s+import:\s*/i;
+const STATEMENT_PREFIX_RE = /^(?:(?:Bank\s+)?Statement\s+import|Gmail\s+alert\s+import):\s*/i;
 const TRAILING_DR_CR_RE = /(?:[\s,./|()-]+)(?:DR|CR)\.?$/i;
-const ONLY_DR_CR_NOISE_RE = /^[\s,./|()-]*(?:DR|CR|NA|UPI|TFR|DEP|WDL|MB|MOB|INB|IB|POS|P2P|P2M|P2A)[\s,./|()-]*$/i;
+const ONLY_DR_CR_NOISE_RE = /^[\s,./|()-]*(?:DR|CR|NA|UPI|TFR|DEP|WDL|MB|MOB|INB|IB|POS|ECOM|PURCHASE|P2P|P2M|P2A)[\s,./|()-]*$/i;
 const VIA_APP_RE = /^via\s+([a-z0-9\s._-]{2,28})$/i;
 const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 const KNOWN_BANK_CODES = new Set([
@@ -13,10 +13,27 @@ const KNOWN_BANK_CODES = new Set([
 const PURE_DIGITS_RE = /^\d{6,20}$/;
 const NOISE_SEGMENT_SET = new Set([
   "UPI", "DR", "CR", "P2M", "P2P", "P2A", "NA", "MB", "MOB",
-  "TFR", "DEP", "DEP TFR", "DEP TFR UPI", "WDL", "WDL TFR", "WDL TFR UPI",
-  "TRANSFER", "TRANSFER FROM", "TRANSFER TO",
-  "TO TRANSFER", "BY TRANSFER", "NEFT", "IMPS", "RTGS", "ACH", "NACH", "INB", "IB", "POS",
+  "TFR", "DEP", "DEP TFR", "DEP TFR UPI", "WDL", "WDL TFR", "WDL TFR UPI", "WDL TFR POS",
+  "TRANSFER", "TRANSFER FROM", "TRANSFER TO", "TO TRANSFER UPI", "BY TRANSFER UPI", "TO TRANSFER POS",
+  "TO TRANSFER", "BY TRANSFER", "NEFT", "IMPS", "RTGS", "ACH", "NACH", "INB", "IB",
+  "POS", "POS PURCHASE", "ECOM", "POS ECOM", "DEBIT CARD", "PURCHASE",
+  "ATM", "ATM WDL", "WDL TFR ATM", "ATM POS", "BY ATM CARD", "ATM CARD", "ATW",
 ]);
+const POS_TRUNCATION_MAP: Record<string, string> = {
+  HEA: "Health",
+  HEAL: "Health",
+  HEALT: "Health",
+  HOSP: "Hospital",
+  HOSPI: "Hospital",
+  HOSPIT: "Hospital",
+  PHARM: "Pharmacy",
+  DIAG: "Diagnostics",
+  DIAGN: "Diagnostics",
+  SUPMKT: "Supermarket",
+  RESTR: "Restaurant",
+  TRVL: "Travels",
+  ENTR: "Enterprises",
+};
 
 function stripTrailingDrCr(value: string): string {
   return value.trim().replace(TRAILING_DR_CR_RE, "").replace(/^[\s,./-]+|[\s,./-]+$/g, "").trim();
@@ -39,15 +56,54 @@ function toReadableCase(value: string): string {
   return clean;
 }
 
+const LEADING_CHANNEL_PREFIX_RE =
+  /^(?:(?:TO|BY)\s+TRANSFER|WDL\s+TFR|DEP\s+TFR|BY\s+ATM\s+CARD|ATM\s*[-/]?\s*(?:POS|WDL|CARD)|ATM|ATW|POS\s+PURCHASE|POS|ECOM|DEBIT\s*CARD|CARD\s+PURCHASE|PURCHASE|\d{6,20})(?:[-\s]+|$)/i;
+
+function cleanMerchantDisplaySegment(value: string): string {
+  let stripped = value
+    .replace(/\[?\b(?:Ref|RRN|UTR)\s*[:#]?\s*\d{6,20}\]?/gi, " ")
+    .replace(/\b\d{6,20}\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  while (LEADING_CHANNEL_PREFIX_RE.test(stripped)) {
+    stripped = stripped.replace(LEADING_CHANNEL_PREFIX_RE, "").trim();
+  }
+  stripped = stripped
+    .replace(/\b(?:POS|ECOM|PURCHASE|BY\s+ATM\s+CARD|ATM\s+CARD|ATM\s+POS|ATM)\b(?=\s+(?:M\s*\/?\s*S\.?|[A-Z]{2,}))/gi, " ")
+    .replace(/^M\s*\/?\s*S\.?\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!stripped) return "";
+
+  const readableWords = toReadableCase(stripped).split(" ").filter(Boolean);
+  if (readableWords.length >= 2) {
+    const lastUpper = readableWords[readableWords.length - 1].toUpperCase().replace(/[^A-Z]/g, "");
+    const expanded = POS_TRUNCATION_MAP[lastUpper];
+    if (expanded) {
+      readableWords[readableWords.length - 1] = expanded;
+    }
+  }
+  return readableWords.join(" ");
+}
+
+const NON_ATM_MERCHANT_CUE_RE =
+  /\b(?:POS|ECOM|PURCHASE|SWIPE|DEBIT\s*CARD|HOSPITAL|HOSP|HOSPI|HEALTH|HEALTHCARE|PHARM|CLINIC|DIAG|MEDICAL|RESTAURANT|HOTEL|CAFE|BAKERY|BAKES|BHAVAN|DARSHINI|SUPERMARKET|KIRANA|PROVISION|PETROL|BUNK|STORE|MART|SHOP|MALL)\b|\bM\s*\/?\s*S\.?\s+[A-Z]/i;
+
 function isGarbledOrGenericTitle(title: string, narration: string): boolean {
   const trimmed = title.trim();
   if (!trimmed) return true;
   if (ONLY_DR_CR_NOISE_RE.test(trimmed)) return true;
   if (VIA_APP_RE.test(stripTrailingDrCr(trimmed))) return true;
-  if (/^(?:Bank\s+(?:Credit|Debit)|Other\s+(?:Inflow|Income|Expense))$/i.test(trimmed) && narration.length > 0) {
+  if (/^(?:Bank\s+(?:Credit|Debit)|Other\s+(?:Inflow|Income|Expense)|Card\s+Purchase)$/i.test(trimmed) && narration.length > 0) {
     return true;
   }
-  if (/^(?:CSH\s*DEP|CASH\s*DEP|DEP\s*TFR|WDL\s*TFR|TO\s*TRANSFER|BY\s*TRANSFER|UPI[-/]|NEFT[-/]|IMPS[-/]|[A-Z]{4}0[A-Z0-9]{6}\/)/i.test(trimmed)) {
+  if (/^ATM\s+(?:Cash\s+)?Withdrawal$/i.test(trimmed) && NON_ATM_MERCHANT_CUE_RE.test(narration)) {
+    return true;
+  }
+  if (/^(?:CSH\s*DEP|CASH\s*DEP|DEP\s*TFR|WDL\s*TFR|TO\s*TRANSFER|BY\s*TRANSFER|POS[-/\s]|ECOM[-/\s]|ATM[-/\s]|ATW[-/\s]|M\s*\/?\s*S\.?\s+|UPI[-/]|NEFT[-/]|IMPS[-/]|[A-Z]{4}0[A-Z0-9]{6}\/)/i.test(trimmed)) {
+    return true;
+  }
+  if (/\s+(?:HEA|HEAL|HOSP|HOSPI|PHARM|DIAG|SUPMKT|RESTR|TRVL)$/i.test(trimmed)) {
     return true;
   }
   if (trimmed.includes("@") && (trimmed.includes("/") || trimmed.includes("-"))) {
@@ -74,6 +130,10 @@ function parseStatementNarration(raw: string): ParsedNarrationSummary {
   let channel: string | null = null;
   if (/\b(?:CSH\s*DEP|CASH\s*DEP|CASH\s*DEPOSIT)\b/.test(upper) || /\bCDM\b/.test(upper)) {
     channel = /\bCDM\b/.test(upper) ? "CDM Cash Deposit" : "Cash Deposit";
+  } else if (/\bCREDIT\s*CARD\b/.test(upper)) {
+    channel = "Credit Card";
+  } else if (/\b(?:POS|DEBIT\s*CARD|ECOM|PURCHASE)\b/.test(upper) || NON_ATM_MERCHANT_CUE_RE.test(upper)) {
+    channel = "Card (POS)";
   } else if (/\bATM\b|\bNFS\b/.test(upper)) {
     channel = "ATM";
   } else if (/\bUPI\b|@/.test(upper)) {
@@ -96,30 +156,42 @@ function parseStatementNarration(raw: string): ParsedNarrationSummary {
   let vpaHandle: string | null = null;
   const candidateNames: string[] = [];
 
-  if (/\b(?:CSH\s*DEP|CASH\s*DEP|CASH\s*DEPOSIT)\b/.test(upper)) {
-    const bankMatch = upper.match(/\b(SBI|HDFC|ICICI|AXIS|KOTAK|INDIAN\s*BANK|PNB|BOB|CANARA)\b/);
+  const bracketRefMatch = clean.match(/\[?\b(?:Ref|RRN|UTR)\s*[:#]?\s*(\d{6,20})\]?/i);
+  if (bracketRefMatch) {
+    refNumber = bracketRefMatch[1];
+  } else if (!clean.includes("/")) {
+    const inlineRefMatch = clean.match(/\b(\d{8,18})\b/);
+    if (inlineRefMatch) {
+      refNumber = inlineRefMatch[1];
+    }
+  }
+  const cleanWithoutRefTag = clean.replace(/\[?\b(?:Ref|RRN|UTR)\s*[:#]?\s*\d{6,20}\]?/gi, " ").replace(/\s+/g, " ").trim();
+  const upperWithoutRefTag = cleanWithoutRefTag.toUpperCase();
+
+  if (/\b(?:CSH\s*DEP|CASH\s*DEP|CASH\s*DEPOSIT)\b/.test(upperWithoutRefTag)) {
+    const bankMatch = upperWithoutRefTag.match(/\b(SBI|HDFC|ICICI|AXIS|KOTAK|INDIAN\s*BANK|PNB|BOB|CANARA)\b/);
     const bankLabel = bankMatch ? bankMatch[1].replace(/\s+/g, " ") : null;
-    const isSelf = /\bSELF\b/.test(upper);
+    const isSelf = /\bSELF\b/.test(upperWithoutRefTag);
     const title = bankLabel
-      ? `Cash Deposit (${bankLabel}${upper.includes("CDM") ? " CDM" : ""})`
-      : upper.includes("CDM")
+      ? `Cash Deposit (${bankLabel}${upperWithoutRefTag.includes("CDM") ? " CDM" : ""})`
+      : upperWithoutRefTag.includes("CDM")
       ? "Cash Deposit (CDM)"
       : "Cash Deposit";
     if (isSelf) {
       ifscOrBank = "Self";
     }
-    return { cleanTitle: title, channel: channel || "Cash Deposit", viaApp: null, ifscOrBank, refNumber: null };
+    return { cleanTitle: title, channel: channel || "Cash Deposit", viaApp: null, ifscOrBank, refNumber };
   }
 
-  if (/\b(?:ATM\s*WDL|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS\/ATM)\b/.test(upper)) {
-    return { cleanTitle: "ATM Cash Withdrawal", channel: "ATM", viaApp: null, ifscOrBank: null, refNumber: null };
+  if (/\b(?:ATM\s*WDL|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS\/ATM)\b/.test(upperWithoutRefTag) && !NON_ATM_MERCHANT_CUE_RE.test(upperWithoutRefTag)) {
+    return { cleanTitle: "ATM Cash Withdrawal", channel: "ATM", viaApp: null, ifscOrBank: null, refNumber };
   }
 
-  const rawSegments = clean.includes("/")
-    ? clean.split("/")
-    : clean.includes("-")
-    ? clean.split("-")
-    : [clean];
+  const rawSegments = cleanWithoutRefTag.includes("/")
+    ? cleanWithoutRefTag.split("/")
+    : cleanWithoutRefTag.includes("-")
+    ? cleanWithoutRefTag.split("-")
+    : [cleanWithoutRefTag];
 
   for (const seg of rawSegments) {
     const stripped = stripTrailingDrCr(seg);
@@ -166,7 +238,10 @@ function parseStatementNarration(raw: string): ParsedNarrationSummary {
       viaApp = toReadableCase(inlineVia[1]);
     }
     if (withoutInlineVia && !ONLY_DR_CR_NOISE_RE.test(withoutInlineVia)) {
-      candidateNames.push(toReadableCase(withoutInlineVia));
+      const cleanedCandidate = cleanMerchantDisplaySegment(withoutInlineVia);
+      if (cleanedCandidate) {
+        candidateNames.push(cleanedCandidate);
+      }
     }
   }
 
@@ -205,17 +280,19 @@ export function formatTransactionDisplay(params: {
   const rawTitle = (title || "").trim();
   const rawNotes = (notes || "").trim();
   const isStatementImport =
-    Boolean(Array.isArray(tags) && tags.includes("statement_import")) ||
+    Boolean(Array.isArray(tags) && (tags.includes("statement_import") || tags.includes("gmail_alert"))) ||
     STATEMENT_PREFIX_RE.test(rawNotes);
 
   const strippedNarration = rawNotes.replace(STATEMENT_PREFIX_RE, "").trim();
   const primarySource = strippedNarration || rawTitle;
   const parsed = parseStatementNarration(primarySource);
+  const titleParsed = isGarbledOrGenericTitle(rawTitle, primarySource) ? parseStatementNarration(rawTitle) : null;
 
   let displayTitle = rawTitle;
   if (isGarbledOrGenericTitle(rawTitle, primarySource)) {
     displayTitle =
       parsed.cleanTitle ||
+      titleParsed?.cleanTitle ||
       (parsed.channel && parsed.channel !== "Bank Transfer" ? `${parsed.channel} Payment` : null) ||
       stripTrailingDrCr(rawTitle) ||
       (direction === "CREDIT" ? `${category} Credit` : `${category} Expense`);

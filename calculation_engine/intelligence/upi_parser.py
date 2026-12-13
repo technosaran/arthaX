@@ -52,7 +52,17 @@ KNOWN_MERCHANTS = {
 KNOWN_ACRONYMS = {
     "KFC", "PVR", "SBI", "HDFC", "ICICI", "LIC", "ATM", "DTH", "EMI", "ACT",
     "LPG", "SMS", "GST", "BSNL", "MTNL", "BPCL", "HPCL", "IOCL", "IRCTC",
+    "CMC", "MIOT", "SIMS", "KIMS", "AIIMS", "JIPMER", "MRI", "CT",
 }
+
+_POS_TRUNCATION_EXPANSIONS = [
+    (re.compile(r"\bHEA(?:L(?:TH?)?)?$", re.IGNORECASE), "Health"),
+    (re.compile(r"\bHOSP(?:IT(?:AL?)?|I)?$", re.IGNORECASE), "Hospital"),
+    (re.compile(r"\bPHARM(?:AC(?:Y)?)?$", re.IGNORECASE), "Pharmacy"),
+    (re.compile(r"\bDIAG(?:NOST(?:ICS?)?)?$", re.IGNORECASE), "Diagnostics"),
+    (re.compile(r"\bMED(?:ICALS?|IC)?$", re.IGNORECASE), "Medicals"),
+    (re.compile(r"\bSUPMKT$", re.IGNORECASE), "Supermarket"),
+]
 
 KNOWN_BANK_CODES = {
     "SBIN", "HDFC", "ICIC", "UTIB", "KKBK", "IDIB", "PUNB", "BARB",
@@ -65,16 +75,22 @@ _GATEWAY_PREFIX_RE = re.compile(
     r"^(?:RAZORPAY|RZPX|RZP|PAYU|PYU|PAYTM|CASHFREE|CF|BHARATPE|PINELABS|INSTAMOJO|INM|JUSPAY|STRIPE|GPAY|PP)\s*[*:/-]\s*",
     re.IGNORECASE,
 )
+_TRANSFER_ACTION_PREFIX_RE = re.compile(
+    r"^(?:(?:TO|BY)\s+TRANSFER|(?:WDL|DEP)\s+TFR)\s*(?:[-:/]?\s*(?:ATM\s*(?:WDL|CARD|POS)?))?\s*[-:/]?\s*",
+    re.IGNORECASE,
+)
 _NOISE_WORDS_RE = re.compile(
-    r"\b(PAY\s*TO|PAID\s*TO|TRANSFER\s*TO|SENT\s*TO|PAID|UPI|NONE|INET|POS)\b",
+    r"\b(PAY\s*TO|PAID\s*TO|TRANSFER\s*TO|SENT\s*TO|PAYMENT\s+FROM|PAID|UPI|NONE|INET|POS|ECOM|PURCHASE|BY\s+ATM\s+CARD|ATM\s+CARD|ATM\s+WDL)\b",
     re.IGNORECASE,
 )
 _TRAILING_DR_CR_RE = re.compile(r"(?:[\s,./|()-]+)(?:DR|CR)\.?$", re.IGNORECASE)
 _NOISE_SEGMENT_TOKENS = {
     "UPI", "DR", "CR", "P2M", "P2P", "P2A", "NA", "MB", "MOB",
     "TFR", "DEP", "DEP TFR", "DEP TFR UPI", "WDL", "WDL TFR", "WDL TFR UPI",
-    "TRANSFER", "TRANSFER FROM", "TRANSFER TO",
-    "TO TRANSFER", "BY TRANSFER", "NEFT", "IMPS", "RTGS", "ACH", "NACH", "INB", "IB", "POS",
+    "TRANSFER", "TRANSFER FROM", "TRANSFER TO", "TO TRANSFER UPI", "BY TRANSFER UPI",
+    "TO TRANSFER POS", "WDL TFR POS", "POS PURCHASE", "DEBIT CARD", "CREDIT CARD",
+    "ECOM", "PURCHASE", "NEFT", "IMPS", "RTGS", "ACH", "NACH", "INB", "IB", "POS",
+    "ATM", "ATM WDL", "WDL TFR ATM", "ATM POS", "BY ATM CARD", "ATM CARD", "ATW",
 }
 _VIA_APP_RE = re.compile(r"^via\s+[a-z0-9\s._-]{2,32}$", re.IGNORECASE)
 _LONG_DIGITS_RE = re.compile(r"\b\d{8,}\b")
@@ -107,17 +123,38 @@ _ACH_NACH_RE = re.compile(
     r"^(?:NACH|ACH|ECS)\s*(?:DR|CR|D|C)?\s*[-/:]\s*([A-Za-z0-9\s.&'()-]{2,60}?)(?:[-/]\s*\d{4,})?$",
     re.IGNORECASE,
 )
+_CARD_POS_CUE_RE = re.compile(
+    r"\b(?:POS|ECOM|DEBIT\s*CARD|CREDIT\s*CARD|ATM\s*[-/]?\s*POS|BY\s+ATM\s+CARD|ATM\s*CARD|ATM\s*PURCHASE|CARD\s*(?:PURCHASE|SWIPE|TXN|ENDING|[xX*]+\d{4})|PURCHASE)\b|\b(?:ATW|ATM)[/-](?=.*\b(?:POS|M\s*/?\s*S|HOSP|HEA|HEALTH|PHARM|CLINIC|HOTEL|RESTAURANT|MART|STORE)\b)",
+    re.IGNORECASE,
+)
+_MESSRS_PREFIX_RE = re.compile(r"^(?:M\s*/\s*S|M\s+S)\s+", re.IGNORECASE)
+
+
+def _expand_pos_truncation(text: str) -> str:
+    s = text.strip()
+    if not s:
+        return s
+    for pat, replacement in _POS_TRUNCATION_EXPANSIONS:
+        if pat.search(s):
+            s = pat.sub(replacement, s)
+            break
+    return s
 
 
 def clean_upi_counterparty(raw: str) -> str:
     """Cleans counterparty name by stripping payment-gateway prefixes, noisy suffixes, and numeric codes."""
     if not raw:
         return ""
-    s = _GATEWAY_PREFIX_RE.sub("", raw.strip())
+    s = _TRANSFER_ACTION_PREFIX_RE.sub("", raw.strip())
+    s = _GATEWAY_PREFIX_RE.sub("", s)
     s = _NOISE_WORDS_RE.sub("", s)
     s = _TRAILING_DR_CR_RE.sub("", s)
     s = _LONG_DIGITS_RE.sub("", s)
+    s = re.sub(r"\b(?:XX+|X{2,}|\*{2,})\d{2,6}\b", " ", s, flags=re.IGNORECASE)
     s = " ".join(s.replace("_", " ").split()).strip(" -,/*.")
+    if not s or _is_noise_upi_segment(s):
+        return ""
+    s = _MESSRS_PREFIX_RE.sub("", s).strip()
     if not s or _is_noise_upi_segment(s):
         return ""
     s_up = s.upper()
@@ -125,11 +162,12 @@ def clean_upi_counterparty(raw: str) -> str:
         if pat.search(s_up):
             return formatted
     if s.isupper():
-        words = s.split()
-        if len(words) == 1 and words[0] in KNOWN_ACRONYMS:
-            return words[0]
-        return " ".join(w if w in KNOWN_ACRONYMS else w.title() for w in words)
-    return s
+        s_expanded = _expand_pos_truncation(s)
+        words = s_expanded.split()
+        if len(words) == 1 and words[0].upper() in KNOWN_ACRONYMS:
+            return words[0].upper()
+        return " ".join(w.upper() if w.upper() in KNOWN_ACRONYMS else w.title() for w in words)
+    return _expand_pos_truncation(s)
 
 
 def _strip_seg_noise(seg: str) -> str:
@@ -224,6 +262,68 @@ def parse_bank_transfer_narration(narration: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def parse_card_pos_narration(narration: str) -> Optional[Dict[str, Any]]:
+    """
+    Extracts channel, reference number, and cleaned merchant name from POS / Debit Card /
+    Credit Card / ECOM bank statement narrations (e.g. SBI 'WDL TFR POS 634513793001 M S SRI SAKTHI AMMA HEA',
+    HDFC 'POS 432100XXXXXX3028 SRI SAKTHI AMMA HEA VELLORE', ICICI 'VPS/M S SRI SAKTHI/20261211/634513').
+    """
+    if not narration:
+        return None
+    clean_narr = " ".join(str(narration).strip().split())
+    upper = clean_narr.upper()
+    if "UPI" in upper or "@" in upper:
+        return None
+    if not _CARD_POS_CUE_RE.search(clean_narr) and not upper.startswith(("VPS/", "IPS/", "POS/", "POS-", "ECOM/", "ATW/", "ATM/POS", "ATM-POS")):
+        return None
+
+    ref_num: Optional[str] = None
+    rrn_m = _RRN_12_RE.search(clean_narr) or re.search(r"\b(\d{6,16})\b", clean_narr)
+    if rrn_m:
+        ref_num = rrn_m.group(1)
+
+    working = _TRANSFER_ACTION_PREFIX_RE.sub("", clean_narr).strip()
+    if "/" in working:
+        parts = [_strip_seg_noise(p) for p in working.split("/") if _strip_seg_noise(p)]
+        cp_candidates: list[str] = []
+        for p in parts:
+            p_up = p.upper()
+            if p_up in ("POS", "VPS", "IPS", "ECOM", "PURCHASE", "CARD", "DEBIT", "CREDIT", "DR", "CR", "ATM", "ATW", "ATM CARD", "BY ATM CARD", "ATM WDL"):
+                continue
+            if _DIGITS_6_18_RE.match(p) or re.match(r"^[xX*\d]{6,20}$", p):
+                continue
+            if _looks_like_bank_code(p) or _is_noise_upi_segment(p):
+                continue
+            cleaned = clean_upi_counterparty(p)
+            if cleaned:
+                cp_candidates.append(cleaned)
+        if cp_candidates:
+            return {
+                "channel": "CARD",
+                "reference_number": ref_num,
+                "counterparty_name": cp_candidates[0],
+            }
+
+    # Space or hyphen-delimited POS narration: strip POS/ECOM/ATM-card/card mask/ref digits
+    stripped = re.sub(
+        r"\b(?:POS|VPS|IPS|ECOM|DEBIT\s*CARD|CREDIT\s*CARD|CARD\s*PURCHASE|PURCHASE|SWIPE|BY\s+ATM\s+CARD|ATM\s*CARD|ATM\s*[-/]?\s*POS|ATM\s*WDL|ATM|ATW)\b",
+        " ",
+        working,
+        flags=re.IGNORECASE,
+    )
+    stripped = re.sub(r"\b[xX*\d]{4,}[xX*]+\d{2,4}\b", " ", stripped)
+    stripped = re.sub(r"\b\d{6,18}\b", " ", stripped)
+    stripped = re.sub(r"\b\d{2}[-/]\d{2}(?:[-/]\d{2,4})?\b", " ", stripped)
+    cleaned_cp = clean_upi_counterparty(stripped)
+    if cleaned_cp:
+        return {
+            "channel": "CARD",
+            "reference_number": ref_num,
+            "counterparty_name": cleaned_cp,
+        }
+    return None
+
+
 def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
     """
     Parses multi-dialect Indian bank UPI narrations.
@@ -301,7 +401,8 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
                 and not _looks_like_bank_code(raw_cp)
             ):
                 stripped_gw = _GATEWAY_PREFIX_RE.sub("", raw_cp).strip()
-                counterparty_name = stripped_gw or raw_cp
+                base_cp = stripped_gw or raw_cp
+                counterparty_name = clean_upi_counterparty(base_cp) if _MESSRS_PREFIX_RE.match(base_cp) else base_cp
             if len(parts) >= 5 and "@" in parts[4] and not vpa:
                 vpa = parts[4].lower()
             if len(parts) >= 6:

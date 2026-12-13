@@ -12,6 +12,7 @@ import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getP
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
+import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions";
 import crypto from "crypto";
 
 export interface GoogleTokenRefreshResult {
@@ -201,6 +202,8 @@ export interface GmailSyncResult {
   statementsCount: number;
   casStatementsCount?: number;
   investmentTransactionsImported?: number;
+  alertTransactionsImported?: number;
+  reclassifiedCount?: number;
   skippedPanMismatchCount?: number;
   messagesScanned?: number;
   skippedNonFinancial?: number;
@@ -263,7 +266,7 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
       return { skipMessageIds: [], skipAttachmentKeys: [] };
     }
     let query: any = table
-      .select("message_id, attachment_id, status, error_code")
+      .select("message_id, attachment_id, status, error_code, metadata")
       .eq("user_id", userId);
     if (typeof query?.order === "function") {
       query = query.order("updated_at", { ascending: false });
@@ -278,13 +281,20 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
       const attId = String(row?.attachment_id || "").trim();
       const status = String(row?.status || "").toUpperCase();
       const errCode = String(row?.error_code || "").toUpperCase();
+      const isDismissed = Boolean(
+        row?.metadata && typeof row.metadata === "object" && (row.metadata as Record<string, unknown>).dismissed === true
+      );
       const isSettled =
         status === "RECONCILED" ||
+        status === "COMPLETED" ||
         status === "IMPORTED" ||
         status === "PARSED" ||
+        isDismissed ||
         errCode === "NON_FINANCIAL_DOCUMENT" ||
         errCode === "PAN_MISMATCH" ||
-        errCode === "SKIPPED_PAN_MISMATCH";
+        errCode === "SKIPPED_PAN_MISMATCH" ||
+        errCode === "EMPTY_DOCUMENT_TEXT" ||
+        errCode === "DISMISSED";
 
       if (msgId && attId && isSettled) {
         const key = `${msgId}:${attId}`;
@@ -315,6 +325,23 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
     skipMessageIds,
     skipAttachmentKeys: skipAttachmentKeys.slice(0, 1000),
   };
+}
+
+export function isGenericBankIdentifier(bankName?: string | null): boolean {
+  const normalized = String(bankName || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  return (
+    !normalized ||
+    normalized === "BANK" ||
+    normalized === "GENERIC" ||
+    normalized === "GENERIC_PDF" ||
+    normalized === "GENERIC_CSV" ||
+    normalized === "UNKNOWN" ||
+    normalized === "UNKNOWN_BANK" ||
+    normalized === "MUTUAL_FUND_CAS"
+  );
 }
 
 export function normalizeBankName(bankName: string): { key: string; displayName: string } {
@@ -668,6 +695,7 @@ async function executeSyncUserGmailStatements(
         ? { labeled_examples: classificationContext.labeledExamples }
         : {}),
       include_cas: !options?.customQuery,
+      include_alerts: !options?.customQuery,
       cas_after_date: casAfterDateStr,
       saved_pan: savedPan,
       ...(skipMessageIds.length > 0 ? { skip_message_ids: skipMessageIds } : {}),
@@ -833,6 +861,7 @@ async function executeSyncUserGmailStatements(
 
     const statements: any[] = pyData?.statements || [];
     const pyInvestmentStatements: any[] = pyData?.investment_statements || [];
+    const pyAlertTransactions: any[] = Array.isArray(pyData?.alert_transactions) ? pyData.alert_transactions : [];
     const pyFailedStatements: any[] = pyData?.failed_statements || [];
     const pySkippedPanMismatch: any[] = pyData?.skipped_pan_mismatch || [];
     const pyReviewRequiredCas: any[] = pyData?.review_required_cas || [];
@@ -1217,6 +1246,48 @@ async function executeSyncUserGmailStatements(
         continue;
       }
 
+      // Guardrail: Never let unidentified/generic statements ("BANK", "GENERIC_PDF", etc.)
+      // silently auto-create a bogus "Bank Account" card or hijack an existing real bank card.
+      if (isGenericBankIdentifier(bankName)) {
+        const unidentifiedMsg = `Could not identify a specific bank for "${fileName}" (${bankName}); skipped automatic import to prevent creating a generic Bank Account card.`;
+        const { error: unidJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
+          {
+            user_id: userId,
+            message_id: messageId,
+            attachment_id: attachmentId,
+            filename: fileName,
+            file_hash: fileHash || null,
+            bank_name: bankName,
+            status: "FAILED",
+            error_code: "BANK_UNIDENTIFIED",
+            error_message: unidentifiedMsg,
+            retry_count: 1,
+            metadata: {
+              ...(stmt.email_metadata || {}),
+              reconciliation_status: "REVIEW_REQUIRED",
+              import_eligible: false,
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,message_id,attachment_id" }
+        );
+        if (unidJobErr) {
+          logger.error("Failed to record unidentified-bank statement attachment job", "GmailService", unidJobErr, {
+            userId,
+            messageId,
+            attachmentId,
+          });
+        }
+        persistenceFailedStatements.push({
+          file_name: fileName,
+          bank_name: bankName,
+          error_code: "BANK_UNIDENTIFIED",
+          errors: [unidentifiedMsg],
+          email_metadata: stmt.email_metadata || {},
+        });
+        continue;
+      }
+
       // Match or resolve user account using preloaded accounts list
       const accounts = await getOrLoadUserAccounts();
 
@@ -1230,6 +1301,7 @@ async function executeSyncUserGmailStatements(
       // Match existing account by last_four & bank keyword, or non-conflicting bank name
       const bankSpaceKey = bankNorm.key.replace(/_/g, " ");
       const matchesBankKeyword = (accName: string) => {
+        if (isGenericBankIdentifier(bankName)) return false;
         const aLower = accName.toLowerCase().trim();
         if (!aLower) return false;
         return (
@@ -1809,6 +1881,13 @@ async function executeSyncUserGmailStatements(
             statementId: stmtId,
             errors: syncResult.errors,
           });
+        } else if (insertedCount > 0) {
+          await deduplicateUnlinkedExpensesAfterStatementImport({
+            supabaseAdmin,
+            userId,
+            accountId: targetAccountId || null,
+            transactions: enrichedTxs,
+          });
         }
       }
 
@@ -1851,6 +1930,367 @@ async function executeSyncUserGmailStatements(
       }
     }
 
+    // Persist real-time bank transaction alert emails (debit/credit card swipes, CDM/UPI alerts)
+    // as immediate ledger entries so POS/local spends appear even before the monthly PDF arrives.
+    let alertTransactionsImported = 0;
+    if (pyAlertTransactions.length > 0) {
+      let enrichedAlerts: any[] = pyAlertTransactions;
+      try {
+        enrichedAlerts = await enrichAmbiguousTransactions(pyAlertTransactions);
+      } catch (enrichAlertErr) {
+        logger.warn("Alert enrichment fallback triggered", "GmailService", { error: String(enrichAlertErr) });
+      }
+
+      const userAccounts = await getOrLoadUserAccounts();
+      const resolveAlertAccountId = (alertTx: any): string | null => {
+        const isCard = Boolean(alertTx.is_card);
+        const cardType = String(alertTx.card_type || alertTx.channel || "").toUpperCase();
+        const acctLast4 = isCard ? "" : String(alertTx.account_last_four || alertTx.account_last4 || "").trim();
+        const cardLast4 = String(
+          alertTx.card_last_four || alertTx.card_last4 || (isCard ? alertTx.account_last_four || "" : "")
+        ).trim();
+        const bankNorm = normalizeBankName(String(alertTx.bank_name || "BANK")).key.toLowerCase();
+        const bankToken = bankNorm.includes("state_bank") || bankNorm === "sbi" ? "sbi" : bankNorm.split(/[_\s]+/)[0];
+
+        if (cardType === "CREDIT_CARD" && cardLast4) {
+          const cardMatch =
+            userAccounts.find(
+              (a) =>
+                a.last_four === cardLast4 &&
+                (String(a.type || "").toUpperCase() === "CREDIT_CARD" ||
+                  String(a.classification || "").toUpperCase() === "LIABILITY")
+            ) || userAccounts.find((a) => a.last_four === cardLast4);
+          if (cardMatch) return cardMatch.id;
+        }
+
+        if (acctLast4) {
+          const acctMatch =
+            userAccounts.find(
+              (a) => a.last_four === acctLast4 && bankToken && a.name.toLowerCase().includes(bankToken)
+            ) || userAccounts.find((a) => a.last_four === acctLast4);
+          if (acctMatch) return acctMatch.id;
+        }
+
+        if (cardLast4) {
+          const exactCardAcc = userAccounts.find((a) => a.last_four === cardLast4);
+          if (exactCardAcc) return exactCardAcc.id;
+        }
+
+        const nonLiabilityAccounts = userAccounts.filter(
+          (a) =>
+            String(a.type || "").toUpperCase() !== "CREDIT_CARD" &&
+            String(a.classification || "").toUpperCase() !== "LIABILITY"
+        );
+        if (bankToken) {
+          const bankMatches = nonLiabilityAccounts.filter((a) => a.name.toLowerCase().includes(bankToken));
+          if (bankMatches.length === 1) return bankMatches[0].id;
+        }
+        if (nonLiabilityAccounts.length === 1) {
+          return nonLiabilityAccounts[0].id;
+        }
+        return null;
+      };
+
+      const validAlertDates = enrichedAlerts
+        .map((t) => String(t.transaction_date || "").slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort();
+
+      let existingExpensesWindow: Array<{
+        id?: string;
+        amount: number | string;
+        expense_date: string;
+        account_id?: string | null;
+        notes?: string | null;
+        canonical_transaction_id?: string | null;
+        tags?: string[] | null;
+      }> = [];
+      let existingIncomeWindow: Array<{
+        id?: string;
+        amount: number | string;
+        received_date: string;
+        account_id?: string | null;
+        notes?: string | null;
+        canonical_transaction_id?: string | null;
+        tags?: string[] | null;
+      }> = [];
+
+      if (validAlertDates.length > 0) {
+        const minDate = new Date(`${validAlertDates[0]}T00:00:00Z`);
+        minDate.setUTCDate(minDate.getUTCDate() - 1);
+        const maxDate = new Date(`${validAlertDates[validAlertDates.length - 1]}T00:00:00Z`);
+        maxDate.setUTCDate(maxDate.getUTCDate() + 1);
+        const minStr = minDate.toISOString().slice(0, 10);
+        const maxStr = maxDate.toISOString().slice(0, 10);
+
+        const expQuery: any = supabaseAdmin
+          .from("expenses")
+          .select("id, amount, expense_date, account_id, notes, canonical_transaction_id, tags")
+          .eq("user_id", userId);
+        const incQuery: any = supabaseAdmin
+          .from("income")
+          .select("id, amount, received_date, account_id, notes, canonical_transaction_id, tags")
+          .eq("user_id", userId);
+
+        const [expRes, incRes] = await Promise.all([
+          typeof expQuery.gte === "function" && typeof expQuery.lte === "function"
+            ? expQuery.gte("expense_date", minStr).lte("expense_date", maxStr)
+            : expQuery,
+          typeof incQuery.gte === "function" && typeof incQuery.lte === "function"
+            ? incQuery.gte("received_date", minStr).lte("received_date", maxStr)
+            : incQuery,
+        ]);
+        if (!expRes?.error && Array.isArray(expRes?.data)) {
+          existingExpensesWindow = expRes.data as typeof existingExpensesWindow;
+        }
+        if (!incRes?.error && Array.isArray(incRes?.data)) {
+          existingIncomeWindow = incRes.data as typeof existingIncomeWindow;
+        }
+      }
+
+      const processedAlertMessages = new Map<string, { bankName: string; subject: string; emailMeta: Record<string, unknown> }>();
+
+      for (const tx of enrichedAlerts) {
+        try {
+          if (tx.is_transfer) continue;
+          const txDate = String(tx.transaction_date || "").slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(txDate)) continue;
+
+          const parsedAmount = validateMonetaryAmount(tx.amount, {
+            fieldName: "Gmail alert amount",
+            allowNegative: false,
+          });
+          if (parsedAmount <= 0) continue;
+
+          const targetAccountId = resolveAlertAccountId(tx);
+          const dir = String(tx.direction || "DEBIT").toUpperCase() === "CREDIT" ? "CREDIT" : "DEBIT";
+          const ref = String(tx.transaction_reference || "").trim().toLowerCase();
+          const txPaise = Math.round(parsedAmount * 100);
+          const msgId = String(
+            tx.message_id || tx.raw_metadata?.message_id || tx.email_metadata?.message_id || ""
+          ).trim();
+          const bankName = String(tx.bank_name || "BANK");
+          const alertSubject = String(
+            tx.subject || tx.raw_metadata?.subject || tx.email_metadata?.subject || `${bankName} Transaction Alert`
+          );
+          const alertMeta = (
+            tx.raw_metadata && typeof tx.raw_metadata === "object"
+              ? tx.raw_metadata
+              : tx.email_metadata && typeof tx.email_metadata === "object"
+              ? tx.email_metadata
+              : {}
+          ) as Record<string, unknown>;
+
+          const txDateMs = Date.parse(`${txDate}T00:00:00Z`);
+          const isDup =
+            dir === "DEBIT"
+              ? existingExpensesWindow.some((row) => {
+                  const rowPaise = Math.round((Number(row.amount) || 0) * 100);
+                  if (rowPaise <= 0 || rowPaise !== txPaise) return false;
+                  const rowNotes = String(row.notes || "").toLowerCase();
+                  if (ref.length >= 8 && rowNotes.includes(ref)) return true;
+                  const acctOk = !row.account_id || !targetAccountId || row.account_id === targetAccountId;
+                  if (!acctOk) return false;
+                  if (row.expense_date === txDate) return true;
+                  const isStmtBacked =
+                    Boolean(row.canonical_transaction_id) ||
+                    (Array.isArray(row.tags) && row.tags.includes("statement_import"));
+                  if (isStmtBacked && row.expense_date) {
+                    const rowDateMs = Date.parse(`${row.expense_date}T00:00:00Z`);
+                    if (Number.isFinite(rowDateMs) && Math.abs(rowDateMs - txDateMs) <= 86_400_000) {
+                      return true;
+                    }
+                  }
+                  return false;
+                })
+              : existingIncomeWindow.some((row) => {
+                  const rowPaise = Math.round((Number(row.amount) || 0) * 100);
+                  if (rowPaise <= 0 || rowPaise !== txPaise) return false;
+                  const rowNotes = String(row.notes || "").toLowerCase();
+                  if (ref.length >= 8 && rowNotes.includes(ref)) return true;
+                  const acctOk = !row.account_id || !targetAccountId || row.account_id === targetAccountId;
+                  if (!acctOk) return false;
+                  if (row.received_date === txDate) return true;
+                  const isStmtBacked =
+                    Boolean(row.canonical_transaction_id) ||
+                    (Array.isArray(row.tags) && row.tags.includes("statement_import"));
+                  if (isStmtBacked && row.received_date) {
+                    const rowDateMs = Date.parse(`${row.received_date}T00:00:00Z`);
+                    if (Number.isFinite(rowDateMs) && Math.abs(rowDateMs - txDateMs) <= 86_400_000) {
+                      return true;
+                    }
+                  }
+                  return false;
+                });
+
+          if (isDup) {
+            totalDuplicates += 1;
+            if (msgId) {
+              processedAlertMessages.set(msgId, {
+                bankName,
+                subject: alertSubject,
+                emailMeta: alertMeta,
+              });
+            }
+            continue;
+          }
+
+          const resolvedTitle =
+            String(tx.merchant_name || tx.counterparty_name || tx.normalized_narration || "").trim() ||
+            (dir === "CREDIT" ? "Bank Credit" : "Card Purchase");
+          const rawNarration = String(tx.original_narration || tx.normalized_narration || "").trim();
+          const refSuffix =
+            tx.transaction_reference && !rawNarration.toLowerCase().includes(ref)
+              ? ` [Ref ${tx.transaction_reference}]`
+              : "";
+          const notes = `Gmail alert import: ${rawNarration}${refSuffix}`.trim();
+
+          const tagSet = new Set<string>(["gmail_alert"]);
+          if (Array.isArray(tx.tags)) {
+            for (const tag of tx.tags) {
+              if (typeof tag === "string" && tag.trim()) tagSet.add(tag.trim());
+            }
+          }
+          if (tx.card_type && typeof tx.card_type === "string") {
+            tagSet.add(tx.card_type.toLowerCase());
+          } else if (tx.channel && typeof tx.channel === "string") {
+            tagSet.add(tx.channel.toLowerCase());
+          }
+          if (tx.matched_family_member_id && String(tx.matched_family_member_id).trim()) {
+            tagSet.add("family");
+            tagSet.add("family_support");
+            tagSet.add(`family_member:${String(tx.matched_family_member_id).trim()}`);
+          }
+          const finalTags = Array.from(tagSet);
+
+          let insertedOk = false;
+          if (dir === "DEBIT") {
+            const resolvedCategory = normalizeCategoryName(String(tx.category || "Other & Contingency"));
+            const rpcRes =
+              typeof supabaseAdmin.rpc === "function"
+                ? await supabaseAdmin.rpc("fn_record_expense_atomic", {
+                    p_user_id: userId,
+                    p_title: resolvedTitle,
+                    p_amount: parsedAmount,
+                    p_category: resolvedCategory,
+                    p_account_id: targetAccountId,
+                    p_expense_date: txDate,
+                    p_notes: notes,
+                    p_tags: finalTags,
+                  })
+                : undefined;
+
+            if (rpcRes && typeof rpcRes === "object" && !rpcRes.error && rpcRes.data) {
+              insertedOk = true;
+            } else {
+              const { error: insErr } = await supabaseAdmin.from("expenses").insert({
+                user_id: userId,
+                account_id: targetAccountId,
+                amount: parsedAmount,
+                category: resolvedCategory,
+                expense_date: txDate,
+                title: resolvedTitle,
+                notes,
+                tags: finalTags,
+              });
+              if (!insErr) {
+                insertedOk = true;
+              } else {
+                logger.error("Failed to insert Gmail alert expense", "GmailService", insErr, { userId, msgId });
+              }
+            }
+
+            if (insertedOk) {
+              existingExpensesWindow.push({
+                amount: parsedAmount,
+                expense_date: txDate,
+                account_id: targetAccountId,
+                notes,
+              });
+            }
+          } else {
+            const resolvedCategory =
+              tx.category && String(tx.category).trim() ? String(tx.category).trim() : "Other Income";
+            const frequency = /^(salary|payroll|rental|rent)$/i.test(resolvedCategory) ? "Monthly" : "One-time";
+            const rpcRes =
+              typeof supabaseAdmin.rpc === "function"
+                ? await supabaseAdmin.rpc("fn_record_income_atomic", {
+                    p_user_id: userId,
+                    p_title: resolvedTitle,
+                    p_amount: parsedAmount,
+                    p_category: resolvedCategory,
+                    p_frequency: frequency,
+                    p_account_id: targetAccountId,
+                    p_received_date: txDate,
+                    p_notes: notes,
+                    p_tags: finalTags,
+                  })
+                : undefined;
+
+            if (rpcRes && typeof rpcRes === "object" && !rpcRes.error && rpcRes.data) {
+              insertedOk = true;
+            } else {
+              const { error: insErr } = await supabaseAdmin.from("income").insert({
+                user_id: userId,
+                account_id: targetAccountId,
+                amount: parsedAmount,
+                category: resolvedCategory,
+                frequency,
+                received_date: txDate,
+                title: resolvedTitle,
+                notes,
+                tags: finalTags,
+              });
+              if (!insErr) {
+                insertedOk = true;
+              } else {
+                logger.error("Failed to insert Gmail alert income", "GmailService", insErr, { userId, msgId });
+              }
+            }
+
+            if (insertedOk) {
+              existingIncomeWindow.push({
+                amount: parsedAmount,
+                received_date: txDate,
+                account_id: targetAccountId,
+                notes,
+              });
+            }
+          }
+
+          if (insertedOk) {
+            totalImported += 1;
+            alertTransactionsImported += 1;
+            if (msgId) {
+              processedAlertMessages.set(msgId, {
+                bankName,
+                subject: alertSubject,
+                emailMeta: alertMeta,
+              });
+            }
+          }
+        } catch (alertErr) {
+          logger.warn("Skipped malformed Gmail alert transaction", "GmailService", { error: String(alertErr) });
+        }
+      }
+
+      for (const [msgId, info] of processedAlertMessages.entries()) {
+        await supabaseAdmin.from("statement_attachment_jobs").upsert(
+          {
+            user_id: userId,
+            message_id: msgId,
+            attachment_id: "email_alert",
+            filename: info.subject,
+            bank_name: info.bankName,
+            status: "RECONCILED",
+            metadata: info.emailMeta,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,message_id,attachment_id" }
+        );
+      }
+    }
+
     // Reconcile internal transfers across accounts (cover ingested statement period)
     let transfersMatchedCount = 0;
     try {
@@ -1877,7 +2317,9 @@ async function executeSyncUserGmailStatements(
       const errsStr = (f.errors || []).join(" ").toLowerCase();
       return (
         f.error_code === "NON_FINANCIAL_DOCUMENT" ||
+        f.error_code === "NON_BANK_INVESTMENT_DOCUMENT" ||
         errsStr.includes("non-financial") ||
+        errsStr.includes("non-bank demat") ||
         errsStr.includes("informational")
       );
     };
@@ -2058,7 +2500,18 @@ async function executeSyncUserGmailStatements(
       ),
     ]);
 
-    const totalExtracted = statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0);
+    // Self-heal any previously imported misclassified rows (e.g. POS purchases labeled ATM Withdrawal)
+    let reclassifiedCount = 0;
+    try {
+      const healRes = await reclassifyUserTransactions(supabaseAdmin, userId);
+      reclassifiedCount = healRes.updated;
+    } catch {
+      reclassifiedCount = 0;
+    }
+
+    const totalExtracted =
+      statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0) +
+      pyAlertTransactions.length;
 
     // Update job record
     if (jobRecord) {
@@ -2072,6 +2525,8 @@ async function executeSyncUserGmailStatements(
             statementsCount: statements.length,
             casStatementsCount,
             investmentTransactionsImported,
+            alertTransactionsImported,
+            reclassifiedCount,
             skippedPanMismatchCount: pySkippedPanMismatch.length,
             skipped_pan_mismatch: pySkippedPanMismatch,
             reviewRequiredCasCount: pyReviewRequiredCas.length,
@@ -2116,6 +2571,8 @@ async function executeSyncUserGmailStatements(
       statementsCount: statements.length,
       casStatementsCount,
       investmentTransactionsImported,
+      alertTransactionsImported,
+      reclassifiedCount,
       skippedPanMismatchCount: pySkippedPanMismatch.length,
       messagesScanned: typeof pyData?.messages_scanned === "number" ? pyData.messages_scanned : statements.length,
       skippedNonFinancial: failedStatements.filter(isNonFinancialFailure).length,

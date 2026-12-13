@@ -15,6 +15,7 @@ import pymupdf
 from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
+    is_demat_or_broker_document,
     is_non_financial_document,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
@@ -66,10 +67,14 @@ class IndianBankAdapter(BaseBankAdapter):
     PARSER_VERSION = "2.0.0"
 
     def can_parse(self, content: bytes, filename: str) -> bool:
+        if is_demat_or_broker_document(None, filename):
+            return False
         fn = filename.lower()
         if fn.endswith(".csv"):
             try:
                 sample = content[:4096].decode("utf-8", errors="ignore").upper()
+                if is_demat_or_broker_document(sample, filename):
+                    return False
                 if "INDIAN BANK" in sample or "IDIB" in sample or "WITHDRAWALS(DR)" in sample:
                     return True
             except Exception:
@@ -80,6 +85,8 @@ class IndianBankAdapter(BaseBankAdapter):
             if is_encrypted:
                 return "indian" in fn or "idib" in fn
             if text:
+                if is_demat_or_broker_document(text, filename):
+                    return False
                 return (
                     "INDIAN BANK" in text
                     or "INDIANBANK" in text
@@ -297,6 +304,14 @@ class IndianBankAdapter(BaseBankAdapter):
                     file_hash,
                     "Indian Bank PDF contains no readable text or transaction data.",
                     error_code="EMPTY_DOCUMENT_TEXT",
+                )
+
+            if is_demat_or_broker_document(full_text, filename):
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    "Document appears to be a non-bank demat, depository, or broker statement.",
+                    error_code="NON_BANK_INVESTMENT_DOCUMENT",
                 )
 
             if is_non_financial_document(full_text):

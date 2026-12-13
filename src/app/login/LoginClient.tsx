@@ -313,7 +313,7 @@ export default function LoginClient() {
   if (authLoading) {
     return (
       <div
-        className="min-h-screen w-full flex flex-col items-center justify-center p-4 space-y-4"
+        className="min-h-dvh w-full flex flex-col items-center justify-center p-4 space-y-4"
         style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
       >
         <Logo size={48} showText={false} />
@@ -327,7 +327,7 @@ export default function LoginClient() {
 
   return (
     <div
-      className="min-h-screen w-full flex items-center justify-center relative overflow-x-hidden px-4 pb-6 pt-16 sm:p-6 lg:p-10 select-none"
+      className="min-h-dvh w-full flex items-center justify-center relative overflow-x-hidden px-4 pb-6 pt-16 sm:p-6 lg:p-10 select-none"
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Background ambient lighting effects */}
@@ -358,7 +358,7 @@ export default function LoginClient() {
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-between space-y-8 pr-4">
           <div className="space-y-6">
             {/* Header Brand */}
-            <Link href="/" className="flex items-center gap-3 w-fit group focus:outline-none">
+            <Link href="/" className="flex items-center gap-3 w-fit group rounded-xl fintech-focus">
               <Logo size={42} showText={true} />
             </Link>
 
@@ -429,7 +429,7 @@ export default function LoginClient() {
           >
             {/* Mobile Header Brand */}
             <div className="flex lg:hidden flex-col items-center text-center space-y-2 pb-2">
-              <Link href="/" className="group focus:outline-none">
+              <Link href="/" className="group rounded-xl fintech-focus">
                 <Logo size={42} showText={true} />
               </Link>
               <p className="text-xs opacity-70 max-w-xs font-medium">
