@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { formatINRFlex } from "@/utils/money";
 import { computeCreditCardMetrics, formatShortCycleDate } from "@/utils/creditCardMetrics";
-import { Banknote, Loader2, RefreshCw, Trash2, TrendingUp, Plus, Minus, Pencil, CalendarClock, Award } from "lucide-react";
+import { Banknote, Loader2, Trash2, TrendingUp, Plus, Minus, Pencil, CalendarClock, Award } from "lucide-react";
 import BankLogo from "@/components/BankLogo";
 
 export interface AccountData {
@@ -28,6 +28,23 @@ export type CardThemeId =
   | "axis-plum"
   | "kotak-ruby"
   | "indian-bank"
+  | "pnb-maroon"
+  | "bob-vermilion"
+  | "canara-azure"
+  | "union-cobalt"
+  | "boi-crimson"
+  | "idbi-emerald"
+  | "indusind-garnet"
+  | "yes-royal"
+  | "idfc-burgundy"
+  | "federal-navy"
+  | "aubank-plum"
+  | "stanchart-sapphire"
+  | "hsbc-obsidian"
+  | "dbs-carbon"
+  | "citi-cobalt"
+  | "onecard-metal"
+  | "slice-violet"
   | "demat-cyan"
   | "credit-matte"
   | "amex-gold"
@@ -168,7 +185,7 @@ export function getAppleWalletTheme(name: string, type: string): AppleWalletCard
   }
 
   // 6b. Indian Bank
-  if (clean.includes("indian bank") || clean.includes("indianbank") || clean.includes("indbank")) {
+  if (!clean.includes("south indian") && (clean.includes("indian bank") || clean.includes("indianbank") || clean.includes("indbank"))) {
     return withNetwork({
       id: "indian-bank",
       name: "Indian Bank Royal Navy",
@@ -180,6 +197,270 @@ export function getAppleWalletTheme(name: string, type: string): AppleWalletCard
       accentColor: "#FEB135",
       badgeText: "DEBIT CARD",
       subLabel: "SAVINGS ACCOUNT",
+    });
+  }
+
+  // 6c. Punjab National Bank
+  if (/\b(pnb|punjab\s*national)\b/i.test(clean)) {
+    return withNetwork({
+      id: "pnb-maroon",
+      name: "PNB Imperial Maroon",
+      bgGradient: "linear-gradient(145deg, #3a050b 0%, #6d0b16 50%, #240307 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 194, 14, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(255, 194, 14, 0.34)",
+      chipVariant: "gold",
+      network: "rupay",
+      accentColor: "#FFC20E",
+      badgeText: "DEBIT CARD",
+      subLabel: "SAVINGS ACCOUNT",
+    });
+  }
+
+  // 6d. Bank of Baroda
+  if (/\b(bob|baroda)\b/i.test(clean)) {
+    return withNetwork({
+      id: "bob-vermilion",
+      name: "Baroda Sun Vermilion",
+      bgGradient: "linear-gradient(145deg, #3b1305 0%, #7a280b 50%, #240a02 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(242, 101, 34, 0.32) 0%, transparent 62%)",
+      borderColor: "rgba(242, 101, 34, 0.38)",
+      chipVariant: "gold",
+      network: "visa",
+      accentColor: "#F26522",
+      badgeText: "DEBIT CARD",
+      subLabel: "BARODA ADVANTAGE",
+    });
+  }
+
+  // 6e. Canara Bank
+  if (/\bcanara\b/i.test(clean)) {
+    return withNetwork({
+      id: "canara-azure",
+      name: "Canara Royal Azure",
+      bgGradient: "linear-gradient(145deg, #06213e 0%, #0b417a 50%, #041528 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 204, 0, 0.26) 0%, transparent 62%)",
+      borderColor: "rgba(56, 189, 248, 0.34)",
+      chipVariant: "gold",
+      network: "rupay",
+      accentColor: "#FFCC00",
+      badgeText: "DEBIT CARD",
+      subLabel: "SAVINGS ACCOUNT",
+    });
+  }
+
+  // 6f. Union Bank of India
+  if (/\bunion\b/i.test(clean)) {
+    return withNetwork({
+      id: "union-cobalt",
+      name: "Union Cobalt",
+      bgGradient: "linear-gradient(145deg, #081c3a 0%, #0e3875 50%, #051126 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(237, 28, 36, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(59, 130, 246, 0.34)",
+      chipVariant: "silver",
+      network: "rupay",
+      accentColor: "#3b82f6",
+      badgeText: "DEBIT CARD",
+      subLabel: "SAVINGS ACCOUNT",
+    });
+  }
+
+  // 6g. Bank of India
+  if (/\b(boi|bank\s*of\s*india)\b/i.test(clean) && !/\bcentral\b/i.test(clean)) {
+    return withNetwork({
+      id: "boi-crimson",
+      name: "BOI Star Crimson",
+      bgGradient: "linear-gradient(145deg, #2d070a 0%, #5e0e14 50%, #1c0406 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 184, 28, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(239, 68, 68, 0.34)",
+      chipVariant: "gold",
+      network: "rupay",
+      accentColor: "#FFB81C",
+      badgeText: "DEBIT CARD",
+      subLabel: "STAR SAVINGS",
+    });
+  }
+
+  // 6h. IDBI Bank
+  if (/\bidbi\b/i.test(clean)) {
+    return withNetwork({
+      id: "idbi-emerald",
+      name: "IDBI Deep Emerald",
+      bgGradient: "linear-gradient(145deg, #042214 0%, #074428 50%, #02150c 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 194, 14, 0.26) 0%, transparent 62%)",
+      borderColor: "rgba(16, 185, 129, 0.34)",
+      chipVariant: "gold",
+      network: "visa",
+      accentColor: "#FFC20E",
+      badgeText: "DEBIT CARD",
+      subLabel: "PREFERRED BANKING",
+    });
+  }
+
+  // 6i. IndusInd Bank
+  if (/\bindusind\b/i.test(clean)) {
+    return withNetwork({
+      id: "indusind-garnet",
+      name: "IndusInd Garnet",
+      bgGradient: "linear-gradient(145deg, #280608 0%, #520d11 50%, #1a0305 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(229, 168, 35, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(229, 168, 35, 0.34)",
+      chipVariant: "gold",
+      network: "mastercard",
+      accentColor: "#E5A823",
+      badgeText: "DEBIT CARD",
+      subLabel: "PIONEER BANKING",
+    });
+  }
+
+  // 6j. Yes Bank
+  if (/\byes\s*bank\b/i.test(clean) || clean === "yes") {
+    return withNetwork({
+      id: "yes-royal",
+      name: "Yes Royal Blue",
+      bgGradient: "linear-gradient(145deg, #061436 0%, #0b3082 50%, #040c22 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(237, 28, 36, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(59, 130, 246, 0.35)",
+      chipVariant: "silver",
+      network: "mastercard",
+      accentColor: "#3b82f6",
+      badgeText: "DEBIT CARD",
+      subLabel: "YES FIRST",
+    });
+  }
+
+  // 6k. IDFC FIRST Bank
+  if (/\bidfc\b/i.test(clean)) {
+    return withNetwork({
+      id: "idfc-burgundy",
+      name: "IDFC FIRST Burgundy",
+      bgGradient: "linear-gradient(145deg, #2b0710 0%, #5d1122 50%, #1b040a 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(243, 168, 59, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(244, 63, 94, 0.34)",
+      chipVariant: "gold",
+      network: "visa",
+      accentColor: "#F3A83B",
+      badgeText: "DEBIT CARD",
+      subLabel: "FIRST WEALTH",
+    });
+  }
+
+  // 6l. Federal Bank
+  if (/\bfederal\b/i.test(clean)) {
+    return withNetwork({
+      id: "federal-navy",
+      name: "Federal Navy",
+      bgGradient: "linear-gradient(145deg, #04182e 0%, #003b70 50%, #020e1c 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 184, 28, 0.26) 0%, transparent 62%)",
+      borderColor: "rgba(255, 184, 28, 0.32)",
+      chipVariant: "gold",
+      network: "visa",
+      accentColor: "#FFB81C",
+      badgeText: "DEBIT CARD",
+      subLabel: "FEDDY SAVINGS",
+    });
+  }
+
+  // 6m. AU Small Finance Bank
+  if (/\b(au\s*bank|au\s*small|aubank)\b/i.test(clean)) {
+    return withNetwork({
+      id: "aubank-plum",
+      name: "AU Royale Plum",
+      bgGradient: "linear-gradient(145deg, #210e2b 0%, #4a1e5e 50%, #14081b 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(230, 126, 34, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(230, 126, 34, 0.34)",
+      chipVariant: "gold",
+      network: "visa",
+      accentColor: "#E67E22",
+      badgeText: "DEBIT CARD",
+      subLabel: "ROYALE SAVINGS",
+    });
+  }
+
+  // 6n. Standard Chartered / HSBC / DBS / Citi
+  if (/\b(standard\s*chartered|stanchart)\b/i.test(clean)) {
+    return withNetwork({
+      id: "stanchart-sapphire",
+      name: "Standard Chartered Sapphire",
+      bgGradient: "linear-gradient(145deg, #041d36 0%, #004d8c 50%, #021121 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(0, 154, 68, 0.3) 0%, transparent 62%)",
+      borderColor: "rgba(16, 185, 129, 0.34)",
+      chipVariant: "silver",
+      network: "visa",
+      accentColor: "#009A44",
+      badgeText: "PRIORITY",
+      subLabel: "PRIORITY BANKING",
+    });
+  }
+  if (/\bhsbc\b/i.test(clean)) {
+    return withNetwork({
+      id: "hsbc-obsidian",
+      name: "HSBC Premier Obsidian",
+      bgGradient: "linear-gradient(145deg, #17171a 0%, #2a1215 50%, #0c0c0e 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(219, 0, 17, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(219, 0, 17, 0.36)",
+      chipVariant: "titanium",
+      network: "mastercard",
+      accentColor: "#DB0011",
+      badgeText: "PREMIER",
+      subLabel: "GLOBAL BANKING",
+    });
+  }
+  if (/\bdbs\b/i.test(clean)) {
+    return withNetwork({
+      id: "dbs-carbon",
+      name: "DBS Carbon Black",
+      bgGradient: "linear-gradient(145deg, #111113 0%, #261012 50%, #09090a 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(255, 51, 51, 0.28) 0%, transparent 62%)",
+      borderColor: "rgba(255, 51, 51, 0.34)",
+      chipVariant: "titanium",
+      network: "visa",
+      accentColor: "#FF3333",
+      badgeText: "DIGIBANK",
+      subLabel: "TREASURES",
+    });
+  }
+  if (/\b(citi|citibank)\b/i.test(clean)) {
+    return withNetwork({
+      id: "citi-cobalt",
+      name: "Citi Cobalt",
+      bgGradient: "linear-gradient(145deg, #041933 0%, #003b70 50%, #020e1e 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(237, 28, 36, 0.26) 0%, transparent 62%)",
+      borderColor: "rgba(59, 130, 246, 0.34)",
+      chipVariant: "silver",
+      network: "mastercard",
+      accentColor: "#3b82f6",
+      badgeText: "CITI CARD",
+      subLabel: "GLOBAL ACCOUNT",
+    });
+  }
+
+  // 6o. OneCard / Slice
+  if (/\b(onecard|one\s*card)\b/i.test(clean)) {
+    return withNetwork({
+      id: "onecard-metal",
+      name: "OneCard Metal",
+      bgGradient: "linear-gradient(145deg, #141417 0%, #27272d 50%, #0a0a0c 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(56, 189, 248, 0.25) 0%, transparent 62%)",
+      borderColor: "rgba(255, 255, 255, 0.28)",
+      chipVariant: "titanium",
+      network: "visa",
+      accentColor: "#38bdf8",
+      badgeText: "METAL CREDIT",
+      subLabel: "ONECARD",
+    });
+  }
+  if (/\bslice\b/i.test(clean)) {
+    return withNetwork({
+      id: "slice-violet",
+      name: "slice Violet",
+      bgGradient: "linear-gradient(145deg, #1f0a45 0%, #43188f 50%, #13052b 100%)",
+      ambientGlow: "radial-gradient(circle at 82% 18%, rgba(167, 139, 250, 0.32) 0%, transparent 62%)",
+      borderColor: "rgba(167, 139, 250, 0.38)",
+      chipVariant: "silver",
+      network: "rupay",
+      accentColor: "#a78bfa",
+      badgeText: "CREDIT / UPI",
+      subLabel: "SLICE ACCOUNT",
     });
   }
 
@@ -450,8 +731,6 @@ export interface AppleWalletCardProps {
   onEditCash?: (acc: AccountData) => void;
   onEditCard?: (acc: AccountData) => void;
   onAdjust?: (acc: AccountData, mode: "deposit" | "withdraw" | "adjust") => void;
-  onSyncZerodha?: (acc: AccountData) => void;
-  isSyncing?: boolean;
   onDelete?: (id: string) => void;
   isDeleting?: boolean;
   formatCurrency?: (val: number) => string;
@@ -472,8 +751,6 @@ export default function AppleWalletCard({
   onEditCash,
   onEditCard,
   onAdjust,
-  onSyncZerodha,
-  isSyncing = false,
   onDelete,
   isDeleting = false,
   formatCurrency,
@@ -629,16 +906,24 @@ export default function AppleWalletCard({
         }}
       />
 
+      {/* 3b. Subtle Embossed Bank Watermark */}
+      <div
+        aria-hidden="true"
+        className="absolute -right-3 -bottom-3 opacity-[0.07] pointer-events-none select-none rotate-[-12deg]"
+      >
+        <BankLogo name={isCash ? "cash" : account.name} size={116} className="rounded-2xl" />
+      </div>
+
       {/* 4. Top Header Row: Logo, Branding & Frosted Action Pills */}
       <div className="relative z-10 flex items-start justify-between gap-2 min-w-0">
         <div className="flex items-center gap-3 min-w-0 flex-1">
           {isCash ? (
-            <div className="w-10 h-10 rounded-xl overflow-hidden shadow-md ring-1 ring-emerald-500/30 flex-shrink-0 flex items-center justify-center bg-[#064E3B]">
-              <BankLogo name="cash" size={32} />
+            <div className="w-10 h-10 rounded-xl overflow-hidden shadow-md ring-1 ring-emerald-500/35 flex-shrink-0 flex items-center justify-center bg-[#064E3B]">
+              <BankLogo name="cash" size={40} className="!rounded-none" />
             </div>
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-white shadow-md flex items-center justify-center flex-shrink-0 overflow-hidden ring-1 ring-white/20 p-1">
-              <BankLogo name={account.name} size={32} />
+            <div className="w-10 h-10 rounded-xl shadow-md flex items-center justify-center flex-shrink-0 overflow-hidden ring-1 ring-white/25 bg-white/10">
+              <BankLogo name={account.name} size={40} className="!rounded-none" />
             </div>
           )}
 
@@ -696,23 +981,6 @@ export default function AppleWalletCard({
           )}
 
           {!isCash && !computedIsDemat && <ContactlessWave className="text-white/60 drop-shadow-sm" />}
-
-          {/* Zerodha Sync (Brokerage Demat only) */}
-          {computedIsZerodha && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onSyncZerodha?.(account);
-              }}
-              title="Sync Zerodha Margins & Holdings"
-              disabled={isSyncing}
-              className="flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/35 active:scale-95 text-cyan-300 backdrop-blur-md border border-cyan-500/30 transition-all shadow-sm cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw size={11} className={isSyncing ? "animate-spin" : ""} />
-              <span>{isSyncing ? "Syncing..." : "Sync"}</span>
-            </button>
-          )}
 
           {!isCash && onEditCard && (
             <button

@@ -270,10 +270,13 @@ function PolkadotMark({ size }: { size: number }) {
     >
       <svg viewBox="0 0 100 100" className="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
         <circle cx="50" cy="50" r="50" fill="#E6007A" />
-        <ellipse cx="50" cy="42" rx="16" ry="18" fill="#FFFFFF" />
-        <circle cx="50" cy="74" r="7" fill="#FFFFFF" />
-        <circle cx="28" cy="58" r="5" fill="#FFFFFF" fillOpacity="0.85" />
-        <circle cx="72" cy="58" r="5" fill="#FFFFFF" fillOpacity="0.85" />
+        {/* Official Polkadot 6-dot hexagonal constellation */}
+        <ellipse cx="50" cy="22" rx="9" ry="6.2" fill="#FFFFFF" />
+        <ellipse cx="50" cy="78" rx="9" ry="6.2" fill="#FFFFFF" />
+        <ellipse cx="26" cy="36" rx="9" ry="6.2" transform="rotate(-60 26 36)" fill="#FFFFFF" />
+        <ellipse cx="74" cy="64" rx="9" ry="6.2" transform="rotate(-60 74 64)" fill="#FFFFFF" />
+        <ellipse cx="74" cy="36" rx="9" ry="6.2" transform="rotate(60 74 36)" fill="#FFFFFF" />
+        <ellipse cx="26" cy="64" rx="9" ry="6.2" transform="rotate(60 26 64)" fill="#FFFFFF" />
       </svg>
     </div>
   );

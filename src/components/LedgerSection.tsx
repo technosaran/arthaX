@@ -810,7 +810,7 @@ export default function LedgerSection() {
       ) : (
         /* RESPONSIVE MOBILE CARDS + DESKTOP JOURNAL TABLE */
         <>
-          <div className="md:hidden space-y-2.5">
+          <div className="xl:hidden space-y-2.5">
             {ledgerEntries.map((entry) => {
               const isCredit = entry.type === "CREDIT";
               const isTransfer = entry.type === "TRANSFER";
@@ -822,16 +822,42 @@ export default function LedgerSection() {
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {isTransfer ? (
-                      <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                        <ArrowRightLeft size={15} />
-                      </div>
+                      entry.account ? (
+                        <div className="flex items-center shrink-0">
+                          <BankLogo
+                            name={entry.account.name}
+                            size={entry.toAccount ? 24 : 32}
+                            className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
+                          />
+                          {entry.toAccount && (
+                            <BankLogo
+                              name={entry.toAccount.name}
+                              size={24}
+                              className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                          <ArrowRightLeft size={15} />
+                        </div>
+                      )
                     ) : (
                       <EntityLogo name={entry.title} category={entry.category} size={36} />
                     )}
                     <div className="min-w-0">
                       <div className="font-semibold text-xs text-[var(--app-fg)] truncate">{entry.title}</div>
-                      <div className="text-[11px] text-[var(--app-muted)] font-mono truncate">
-                        {formatDateDisplay(entry.date)} · {entry.category}
+                      <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">{formatDateDisplay(entry.date)} · {entry.category}</span>
+                        {entry.account && (
+                          <>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1 min-w-0 shrink-0">
+                              <BankLogo name={entry.account.name} size={12} />
+                              <span className="truncate max-w-[90px]">{entry.account.name}</span>
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -853,7 +879,7 @@ export default function LedgerSection() {
             })}
           </div>
 
-          <Card className="hidden md:block overflow-hidden shadow-sm">
+          <Card className="hidden xl:block overflow-hidden shadow-sm">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
@@ -920,9 +946,26 @@ export default function LedgerSection() {
                       <td className="py-3 px-2.5 xl:px-3.5 min-w-[140px] max-w-[180px] xl:max-w-[250px]">
                         <div className="flex items-center gap-2.5 min-w-0">
                           {isTransfer ? (
-                            <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                              <ArrowRightLeft size={14} />
-                            </div>
+                            entry.account ? (
+                              <div className="flex items-center shrink-0">
+                                <BankLogo
+                                  name={entry.account.name}
+                                  size={entry.toAccount ? 22 : 28}
+                                  className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
+                                />
+                                {entry.toAccount && (
+                                  <BankLogo
+                                    name={entry.toAccount.name}
+                                    size={22}
+                                    className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
+                                  />
+                                )}
+                              </div>
+                            ) : (
+                              <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                                <ArrowRightLeft size={14} />
+                              </div>
+                            )
                           ) : (
                             <EntityLogo
                               name={display ? display.displayTitle : entry.title}
@@ -953,14 +996,26 @@ export default function LedgerSection() {
                       <td className="py-3 px-2.5 xl:px-3.5 max-w-[130px] xl:max-w-[175px]">
                         {entry.account ? (
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <BankLogo name={entry.account.name} size={20} className="shrink-0" />
-                            <span
-                              className="font-medium text-xs truncate"
-                              title={`${entry.account.name}${isTransfer && entry.toAccount ? ` → ${entry.toAccount.name}` : ""}`}
-                            >
-                              {entry.account.name}
-                              {isTransfer && entry.toAccount ? ` → ${entry.toAccount.name}` : ""}
-                            </span>
+                            {isTransfer && entry.toAccount ? (
+                              <>
+                                <BankLogo name={entry.account.name} size={16} className="shrink-0" />
+                                <span className="font-medium text-xs truncate" title={entry.account.name}>
+                                  {entry.account.name}
+                                </span>
+                                <span className="text-sky-400 text-xs shrink-0">→</span>
+                                <BankLogo name={entry.toAccount.name} size={16} className="shrink-0" />
+                                <span className="font-medium text-xs truncate" title={entry.toAccount.name}>
+                                  {entry.toAccount.name}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <BankLogo name={entry.account.name} size={20} className="shrink-0" />
+                                <span className="font-medium text-xs truncate" title={entry.account.name}>
+                                  {entry.account.name}
+                                </span>
+                              </>
+                            )}
                             {entry.account.last_four &&
                               entry.account.last_four.toUpperCase() !== "CASH" &&
                               /^\d+$/.test(entry.account.last_four.trim()) && (
@@ -1117,10 +1172,10 @@ export default function LedgerSection() {
                 <Badge variant="outline">{selectedVoucher.category}</Badge>
               </div>
 
-              <div className="flex items-center justify-between py-0.5 border-b border-[var(--app-border-subtle)]">
-                <span className="opacity-60 text-[11px]">Account</span>
+              <div className="flex items-center justify-between py-0.5 border-b border-[var(--app-border-subtle)] gap-2">
+                <span className="opacity-60 text-[11px] shrink-0">Account</span>
                 {selectedVoucher.account ? (
-                  <div className="flex items-center gap-1.5 font-medium text-[11px]">
+                  <div className="flex items-center gap-1.5 font-medium text-[11px] flex-wrap justify-end">
                     <BankLogo name={selectedVoucher.account.name} size={16} />
                     <span>{selectedVoucher.account.name}</span>
                     {selectedVoucher.account.last_four &&
@@ -1128,6 +1183,13 @@ export default function LedgerSection() {
                       /^\d+$/.test(selectedVoucher.account.last_four.trim()) && (
                         <span className="font-mono opacity-60">•••{selectedVoucher.account.last_four}</span>
                       )}
+                    {selectedVoucher.type === "TRANSFER" && selectedVoucher.toAccount && (
+                      <>
+                        <span className="text-sky-400">→</span>
+                        <BankLogo name={selectedVoucher.toAccount.name} size={16} />
+                        <span>{selectedVoucher.toAccount.name}</span>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <span className="opacity-50 italic text-[11px]">None / Unallocated</span>

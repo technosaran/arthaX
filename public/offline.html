@@ -144,12 +144,60 @@
 </head>
 <body>
   <div class="offline-card">
-    <div class="logo-container">
-      <svg width="34" height="34" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M50 14 L84 50 L50 86 L16 50 Z" stroke="#10b981" stroke-width="3" stroke-opacity="0.8" fill="none"/>
-        <path d="M50 20 L24 76 H38 L50 48 L62 76 H76 L50 20 Z" fill="var(--fg)"/>
-        <path d="M78 26 L22 74 H36 L78 38 V26 Z" fill="#10b981"/>
-        <path d="M74 74 L46 48 L56 38 L84 64 V74 H74 Z" fill="#10b981"/>
+    <div class="logo-container" style="background:transparent;border:none;">
+      <svg width="64" height="64" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="axOffBg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#0F141D"/>
+            <stop offset="50%" stop-color="#080C12"/>
+            <stop offset="100%" stop-color="#020407"/>
+          </linearGradient>
+          <radialGradient id="axOffAura" cx="50" cy="48" r="44" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#00F5A0" stop-opacity="0.35"/>
+            <stop offset="45%" stop-color="#00D26A" stop-opacity="0.14"/>
+            <stop offset="75%" stop-color="#0EA5E9" stop-opacity="0.05"/>
+            <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+          </radialGradient>
+          <linearGradient id="axOffRim" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="rgba(255,255,255,0.35)"/>
+            <stop offset="35%" stop-color="rgba(0,245,160,0.4)"/>
+            <stop offset="70%" stop-color="rgba(14,165,233,0.25)"/>
+            <stop offset="100%" stop-color="rgba(255,255,255,0.06)"/>
+          </linearGradient>
+          <linearGradient id="axOffEmerald" x1="18" y1="18" x2="82" y2="82" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#00F5A0"/>
+            <stop offset="30%" stop-color="#10B981"/>
+            <stop offset="70%" stop-color="#059669"/>
+            <stop offset="100%" stop-color="#047857"/>
+          </linearGradient>
+          <linearGradient id="axOffCyan" x1="18" y1="28" x2="82" y2="76" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38BDF8"/>
+            <stop offset="40%" stop-color="#0EA5E9"/>
+            <stop offset="80%" stop-color="#0284C7"/>
+            <stop offset="100%" stop-color="#0369A1"/>
+          </linearGradient>
+          <linearGradient id="axOffFore" x1="82" y1="24" x2="22" y2="78" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="25%" stop-color="#6EE7B7"/>
+            <stop offset="65%" stop-color="#10B981"/>
+            <stop offset="100%" stop-color="#047857"/>
+          </linearGradient>
+          <linearGradient id="axOffApex" x1="50" y1="12" x2="50" y2="26" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#FFFFFF"/>
+            <stop offset="100%" stop-color="#00F5A0"/>
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#axOffBg)" stroke="url(#axOffRim)" stroke-width="1.5"/>
+        <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#axOffAura)"/>
+        <circle cx="50" cy="50" r="32" stroke="rgba(255,255,255,0.06)" stroke-width="1" stroke-dasharray="3 3"/>
+        <path d="M22 30 L78 74" stroke="url(#axOffCyan)" stroke-width="10" stroke-linecap="round"/>
+        <path d="M22 74 L47.5 18.5 C48.8 16 51.2 16 52.5 18.5 L78 74" stroke="url(#axOffEmerald)" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M78 30 L50 52 L22 74" stroke="url(#axOffFore)" stroke-width="10" stroke-linecap="round"/>
+        <rect x="32.75" y="49.75" width="34.5" height="4.5" rx="2.25" fill="#FFFFFF" opacity="0.95"/>
+        <circle cx="50" cy="52" r="3" fill="#00F5A0"/>
+        <circle cx="50" cy="52" r="1.5" fill="#FFFFFF"/>
+        <circle cx="50" cy="18" r="3.2" fill="url(#axOffApex)"/>
+        <circle cx="50" cy="18" r="1.5" fill="#FFFFFF"/>
       </svg>
     </div>
 

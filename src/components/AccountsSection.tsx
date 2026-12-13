@@ -11,9 +11,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Landmark,
-  RefreshCw,
   Trash2,
-  Mail,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
@@ -29,6 +27,7 @@ import {
 import { getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import AppleWalletCard from "@/components/AppleWalletCard";
+import BankLogo from "@/components/BankLogo";
 import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
@@ -73,20 +72,12 @@ export interface AccountActivity {
   created_at?: string;
 }
 
-function parseTransferNote(notes?: string | null): {
-  reconciledConfidence: string | null;
-  detail: string | null;
-} {
-  if (!notes) return { reconciledConfidence: null, detail: null };
+function parseTransferNote(notes?: string | null): string | null {
+  if (!notes) return null;
   const trimmed = notes.trim();
-  const match = trimmed.match(/^Reconciled transfer \([^,]+,\s*confidence\s+([^)]+)\):\s*(.+)$/i);
-  if (match) {
-    return {
-      reconciledConfidence: match[1].trim(),
-      detail: match[2].trim(),
-    };
-  }
-  return { reconciledConfidence: null, detail: trimmed };
+  if (!trimmed) return null;
+  const match = trimmed.match(/^Reconciled transfer \([^,]+,\s*confidence\s+[^)]+\):\s*(.+)$/i);
+  return match ? match[1].trim() : trimmed;
 }
 
 export default function AccountsSection() {
@@ -125,7 +116,6 @@ export default function AccountsSection() {
   const [confirmDeleting, setConfirmDeleting] = useState(false);
   const [reverseConfirmTransfer, setReverseConfirmTransfer] = useState<AccountActivity | null>(null);
 
-  const [syncingZerodha, setSyncingZerodha] = useState(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -835,48 +825,6 @@ export default function AccountsSection() {
     onSynced: () => fetchAccounts(true),
   });
 
-  const handleSyncZerodha = async () => {
-    setSyncingZerodha(true);
-    try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
-
-      const res = await fetch("/api/v1/integrations/zerodha/sync", {
-        method: "POST",
-        headers,
-      });
-
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        const errorMsg =
-          json.error?.message ||
-          (typeof json.error === "string" ? json.error : null) ||
-          "Sync failed";
-        throw new Error(errorMsg);
-      }
-
-      const d = json.data;
-      showToast(
-        "Zerodha Wallet & Portfolio Synced!",
-        `Trading cash margin: ${formatINR(d.walletBalance ?? 0)}. Synced ${d.stocksSynced ?? 0} Stocks, ${d.fnoSynced ?? 0} F&O Positions.`,
-        "success"
-      );
-      if (user?.id) {
-        await invalidateAllFinancialCache(user.id);
-      }
-      await fetchAccounts(true);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Failed to sync Zerodha wallet";
-      showToast("Sync Error", msg, "error");
-    } finally {
-      setSyncingZerodha(false);
-    }
-  };
-
   const totalAssets = accounts
     .filter((a) => a.classification !== "liability")
     .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
@@ -934,29 +882,6 @@ export default function AccountsSection() {
         description="Bank accounts, credit cards, brokerage balances, and physical cash reserves."
         actions={
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Mail size={13} />}
-              loading={emailSync.syncing}
-              disabled={emailSync.syncing}
-              onClick={() => void emailSync.syncEmail()}
-              title="Auto-discover & parse bank e-statements from Gmail"
-            >
-              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<RefreshCw size={13} className={syncingZerodha ? "animate-spin" : ""} />}
-              disabled={syncingZerodha}
-              onClick={handleSyncZerodha}
-              title="Sync Zerodha wallet margin and holdings"
-            >
-              {syncingZerodha ? "Syncing Zerodha..." : "Sync Zerodha"}
-            </Button>
-
             <Button
               variant="secondary"
               size="sm"
@@ -1185,8 +1110,6 @@ export default function AccountsSection() {
                     onEditCash={handleOpenEditCash}
                     onEditCard={handleOpenEditCard}
                     onAdjust={handleOpenAdjust}
-                    onSyncZerodha={handleSyncZerodha}
-                    isSyncing={syncingZerodha}
                     onDelete={handleRequestDeleteAccount}
                     isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
                     formatCurrency={formatINR}
@@ -1273,30 +1196,36 @@ export default function AccountsSection() {
 
                 <div className="divide-y divide-[var(--app-border-subtle)]">
                   {(showAllTransfers ? activityHistory : activityHistory.slice(0, 10)).map((tr) => {
-                    const { reconciledConfidence, detail } = parseTransferNote(tr.notes);
+                    const detail = parseTransferNote(tr.notes);
                     return (
                       <div
                         key={tr.id}
                         className="px-4 sm:px-5 py-3 flex items-center justify-between gap-3 text-xs hover:bg-[var(--app-card-hover)]/40 transition-colors"
                       >
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/20 text-sky-400 hidden sm:flex items-center justify-center shrink-0">
-                            <ArrowRightLeft size={13} />
+                          <div className="flex items-center shrink-0" title={`${tr.fromAccountName} → ${tr.toAccountName}`}>
+                            <BankLogo
+                              name={tr.fromAccountName}
+                              size={24}
+                              className="ring-2 ring-[var(--app-card)] rounded-md relative z-10 shadow-xs"
+                            />
+                            <BankLogo
+                              name={tr.toAccountName}
+                              size={24}
+                              className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md shadow-xs"
+                            />
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-semibold text-[var(--app-fg)] truncate max-w-[180px] sm:max-w-none">
-                                {tr.fromAccountName}
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--app-fg)] min-w-0 max-w-[200px] sm:max-w-none">
+                                <BankLogo name={tr.fromAccountName} size={14} className="shrink-0" />
+                                <span className="truncate">{tr.fromAccountName}</span>
                               </span>
                               <ArrowRight size={12} className="text-sky-400 shrink-0" />
-                              <span className="font-semibold text-[var(--app-fg)] truncate max-w-[180px] sm:max-w-none">
-                                {tr.toAccountName}
+                              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--app-fg)] min-w-0 max-w-[200px] sm:max-w-none">
+                                <BankLogo name={tr.toAccountName} size={14} className="shrink-0" />
+                                <span className="truncate">{tr.toAccountName}</span>
                               </span>
-                              {reconciledConfidence && (
-                                <Badge variant="emerald" size="xs">
-                                  Reconciled · {reconciledConfidence}
-                                </Badge>
-                              )}
                             </div>
                             <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 min-w-0 mt-0.5">
                               <span className="shrink-0">{tr.date}</span>
@@ -1356,7 +1285,7 @@ export default function AccountsSection() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
-              leftIcon={<Landmark size={13} />}
+              leftIcon={name.trim() ? <BankLogo name={name} size={16} /> : <Landmark size={13} />}
             />
 
             <Select
@@ -1379,6 +1308,48 @@ export default function AccountsSection() {
                 { value: "Credit Card", label: "Credit Card" },
               ]}
             />
+          </div>
+
+          {/* Quick-Pick Popular Bank Chips */}
+          <div className="space-y-1.5">
+            <span className="block text-[10px] font-mono uppercase tracking-wider text-[var(--app-muted)]">
+              Quick Select Bank / Broker
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: "HDFC Bank", accType: "Savings Account" },
+                { label: "SBI", accType: "Savings Account" },
+                { label: "ICICI Bank", accType: "Savings Account" },
+                { label: "Axis Bank", accType: "Savings Account" },
+                { label: "Kotak Mahindra Bank", accType: "Savings Account" },
+                { label: "Indian Bank", accType: "Savings Account" },
+                { label: "Bank of Baroda", accType: "Savings Account" },
+                { label: "PNB", accType: "Savings Account" },
+                { label: "IDFC FIRST Bank", accType: "Savings Account" },
+                { label: "Zerodha", accType: "Trading / Demat" },
+              ].map((preset) => {
+                const isActive = name.trim().toLowerCase() === preset.label.toLowerCase();
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setName(preset.label);
+                      setType(preset.accType);
+                      setClassification("asset");
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-medium transition-all cursor-pointer ${
+                      isActive
+                        ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                        : "border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] hover:border-[var(--app-border)] hover:bg-[var(--app-card-hover)]"
+                    }`}
+                  >
+                    <BankLogo name={preset.label} size={15} />
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
@@ -1505,7 +1476,16 @@ export default function AccountsSection() {
       <Modal
         isOpen={Boolean(editingCardAccount)}
         onClose={() => !savingCardEdit && setEditingCardAccount(null)}
-        title={`Card Settings • ${editingCardAccount?.name || ""}`}
+        title={
+          editingCardAccount ? (
+            <div className="flex items-center gap-2">
+              <BankLogo name={editCardName || editingCardAccount.name} size={20} />
+              <span className="truncate">Card Settings • {editingCardAccount.name}</span>
+            </div>
+          ) : (
+            "Card Settings"
+          )
+        }
         size="md"
       >
         <form onSubmit={handleSaveCardEdit} className="space-y-3">
@@ -1654,6 +1634,25 @@ export default function AccountsSection() {
         size="md"
       >
         <form onSubmit={handleExecuteTransfer} className="space-y-2.5">
+          {(() => {
+            const fromAcc = accounts.find((a) => a.id === transferFromId);
+            const toAcc = accounts.find((a) => a.id === transferToId);
+            if (!fromAcc && !toAcc) return null;
+            return (
+              <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-xs">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <BankLogo name={fromAcc?.name || ""} size={18} />
+                  <span className="font-semibold truncate">{fromAcc?.name || "Source"}</span>
+                </div>
+                <ArrowRight size={14} className="text-sky-400 shrink-0" />
+                <div className="flex items-center justify-end gap-2 min-w-0 flex-1">
+                  <BankLogo name={toAcc?.name || ""} size={18} />
+                  <span className="font-semibold truncate">{toAcc?.name || "Destination"}</span>
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-2.5 items-end">
             <Select
               label="From Account"
@@ -1811,7 +1810,16 @@ export default function AccountsSection() {
         onClose={() => {
           if (!confirmDeleting) setDeleteConfirmState(null);
         }}
-        title={deleteConfirmState ? `Delete ${deleteConfirmState.account.name}?` : "Delete Card"}
+        title={
+          deleteConfirmState ? (
+            <div className="flex items-center gap-2">
+              <BankLogo name={deleteConfirmState.account.name} size={20} />
+              <span className="truncate">Delete {deleteConfirmState.account.name}?</span>
+            </div>
+          ) : (
+            "Delete Card"
+          )
+        }
         size="sm"
       >
         {deleteConfirmState && (

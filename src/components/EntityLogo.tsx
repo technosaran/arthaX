@@ -17,6 +17,7 @@ import {
   TrendingUp,
   Receipt,
 } from "lucide-react";
+import BankLogo, { getKnownBankMark } from "@/components/BankLogo";
 import {
   getEntityDomain,
   getEntityVectorLogo,
@@ -218,8 +219,15 @@ function McDonaldsMark({ size }: { size: number }) {
 function AirtelMark({ size }: { size: number }) {
   return (
     <div className="w-full h-full flex items-center justify-center rounded-lg bg-[#E40000] overflow-hidden select-none" style={{ width: size, height: size }}>
-      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M30 68 C22 55 24 38 36 28 C48 18 64 20 72 34 C80 48 76 66 60 72 C48 76 38 72 30 68Z" stroke="#FFFFFF" strokeWidth="8" fill="none" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path
+          d="M64 46 C64 31 54 22 41 24 C29 26 23 36 28 46 C33 56 49 54 61 46 C65 43 68 38 67 32 C66 44 65 62 72 74"
+          stroke="#FFFFFF"
+          strokeWidth="9.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path d="M32 68 C41 75 56 76 68 68" stroke="#FFFFFF" strokeWidth="8" strokeLinecap="round" />
       </svg>
     </div>
   );
@@ -263,8 +271,8 @@ function getKnownEntityMark(name: string): string | null {
   const clean = name.trim().toLowerCase();
 
   if (/\bswiggy\b/i.test(clean) || /\binstamart\b/i.test(clean)) return "swiggy";
-  if (/\bzomato\b/i.test(clean)) return "zomato";
-  if (/\bamazon\b/i.test(clean) || /\bprime\b/i.test(clean) && !/\bprimary\b/i.test(clean)) return "amazon";
+  if (/\bzomato\b/i.test(clean) || /\beternal\b/i.test(clean)) return "zomato";
+  if (/\bamazon\b/i.test(clean) || /\bprime\s*video\b/i.test(clean)) return "amazon";
   if (/\bflipkart\b/i.test(clean)) return "flipkart";
   if (/\bblinkit\b/i.test(clean) || /\bgrofers\b/i.test(clean)) return "blinkit";
   if (/\bzepto\b/i.test(clean)) return "zepto";
@@ -272,13 +280,13 @@ function getKnownEntityMark(name: string): string | null {
   if (/\bola\b/i.test(clean)) return "ola";
   if (/\bnetflix\b/i.test(clean)) return "netflix";
   if (/\bspotify\b/i.test(clean)) return "spotify";
-  if (/\byoutube\b/i.test(clean) || /\byt\b/i.test(clean)) return "youtube";
+  if (/\byoutube\b/i.test(clean) || clean === "yt") return "youtube";
   if (/\bgoogle\b/i.test(clean) || /\bgpay\b/i.test(clean)) return "google";
   if (/\bapple\b/i.test(clean) && !/\bapples\b/i.test(clean) && !/\bpineapple\b/i.test(clean)) return "apple";
   if (/\bstarbucks\b/i.test(clean)) return "starbucks";
   if (/\bmcdonald/i.test(clean) || /\bmcd\b/i.test(clean)) return "mcdonalds";
-  if (/\bairtel\b/i.test(clean)) return "airtel";
-  if (/\bjio\b/i.test(clean)) return "jio";
+  if (/\b(airtel|bhartiartl)\b/i.test(clean)) return "airtel";
+  if (/\b(jio|jiofin)\b/i.test(clean)) return "jio";
   if (/\bphonepe\b/i.test(clean)) return "phonepe";
   if (/\bcred\b/i.test(clean) && !/\bcredit\b/i.test(clean)) return "cred";
 
@@ -665,6 +673,12 @@ export default function EntityLogo({
         {renderKnownEntityMark(knownMark, size)}
       </div>
     );
+  }
+
+  // Priority 1b: Built-in Bank / Brokerage Vector Marks (e.g., HDFC Bank Ltd, SBIN, Zerodha)
+  const bankMark = getKnownBankMark(name);
+  if (bankMark && bankMark !== "cash" && bankMark !== "apple") {
+    return <BankLogo name={name} size={size} className={className} />;
   }
 
   // Priority 2: Verified Domain (curated dictionary only, NEVER guessed .com from title tokens)

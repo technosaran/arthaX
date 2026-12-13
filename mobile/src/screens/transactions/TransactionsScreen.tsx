@@ -30,6 +30,7 @@ import { Header } from '../../components/Header';
 import { CurrencyText } from '../../components/CurrencyText';
 import { Badge } from '../../components/Badge';
 import { Button } from '../../components/Button';
+import { BankLogo } from '../../components/BankLogo';
 import { BottomSheetModal } from '../../components/BottomSheetModal';
 import { CanonicalTransaction } from '../../types';
 import { COMPACT_HIT_SLOP, getScrollBottomPadding, MONO_FONT } from '../../theme/platform';
@@ -246,10 +247,15 @@ export const TransactionsScreen = () => {
                   <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }} numberOfLines={1}>
                     {item.clean_merchant || item.normalized_narration}
                   </Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                    <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-                      {item.account_name}
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                    {item.account_name ? (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                        <BankLogo name={item.account_name} size={15} />
+                        <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                          {item.account_name}
+                        </Text>
+                      </View>
+                    ) : null}
                     {item.category && (
                       <Badge label={item.category} size="sm" variant={item.direction === 'CREDIT' ? 'credit' : 'neutral'} />
                     )}
@@ -318,9 +324,12 @@ export const TransactionsScreen = () => {
 
                 {/* Metadata Breakdown */}
                 <View style={{ marginVertical: 16, gap: 12 }}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontSize: 13, color: colors.textSecondary }}>Account</Text>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>{selectedTx.account_name}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      {selectedTx.account_name ? <BankLogo name={selectedTx.account_name} size={18} /> : null}
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: colors.text }}>{selectedTx.account_name}</Text>
+                    </View>
                   </View>
 
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>

@@ -991,6 +991,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)]" />
               <input
                 type="text"
+                aria-label="Search symbol or fund for tax harvesting"
                 placeholder="Search symbol or fund..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1072,11 +1073,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
                   <CheckCircle2 size={24} />
                 </div>
-                <h3 className="text-base font-bold text-[var(--app-fg)]">
+                <h2 className="text-base font-bold text-[var(--app-fg)]">
                   {searchQuery || assetFilter !== "all" || termFilter !== "all"
                     ? "No Matching Loss Positions"
                     : "Portfolio Tax-Optimized"}
-                </h3>
+                </h2>
                 <p className="text-xs text-[var(--app-muted)] leading-relaxed">
                   {searchQuery || assetFilter !== "all" || termFilter !== "all"
                     ? "No holdings matched your filter criteria. Try resetting the filters above."
@@ -1171,7 +1172,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm sm:text-base font-bold">Section 112A Equity LTCG Exemption Tracker</h3>
+                  <h2 className="text-sm sm:text-base font-bold">Section 112A Equity LTCG Exemption Tracker</h2>
                   <Badge variant="warning" size="xs">{formatLakhs(ltcgExemptionLimit)} Annual Cap</Badge>
                 </div>
                 <p className="text-xs text-[var(--app-muted)]">
@@ -1197,9 +1198,9 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           </Card>
 
           <div className="space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--app-muted)]">
               Capital Gains Breakdown ({activePreset.label})
-            </h4>
+            </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
               {breakdownCards.map((c) => (
                 <Card
@@ -1229,9 +1230,9 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
                   <Calculator size={17} className="text-emerald-400" />
-                  <h3 className="text-sm sm:text-base font-bold">
+                  <h2 className="text-sm sm:text-base font-bold">
                     Old vs New Income Tax Regime Calculator ({activePreset.label})
-                  </h3>
+                  </h2>
                 </div>
                 <p className="text-xs text-[var(--app-muted)]">
                   Uses {activePreset.rulesVersion} slabs (Std. Deduction {formatINRWhole(activeRules.newRegime.standardDeduction)} &amp; Sec 87A zero-tax up to {formatLakhs(activeRules.newRegime.rebate87aMaxIncome)} taxable).
@@ -1337,7 +1338,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
             <div className="space-y-1 max-w-2xl">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={17} className="text-emerald-400" />
-                <h3 className="text-sm sm:text-base font-bold">Automatic Current Tax System Sync</h3>
+                <h2 className="text-sm sm:text-base font-bold">Automatic Current Tax System Sync</h2>
                 <Badge variant="emerald" size="xs">Self-Updating</Badge>
               </div>
               <p className="text-xs text-[var(--app-muted)] leading-relaxed">
@@ -1470,7 +1471,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
             <Card className="p-5 sm:p-6 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold">Manual Override for Current System ({activePreset.label})</h3>
+                  <h2 className="text-sm sm:text-base font-bold">Manual Override for Current System ({activePreset.label})</h2>
                   <p className="text-xs text-[var(--app-muted)]">Optional fine-tuning or JSON import/export for current tax rules.</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

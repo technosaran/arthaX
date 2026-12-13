@@ -26,7 +26,6 @@ import {
   Zap,
   Mail,
   KeyRound,
-  Bitcoin,
   CreditCard,
   Calendar,
   Smartphone,
@@ -66,6 +65,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import BankLogo from "@/components/BankLogo";
 import { McpIntegrationCard } from "@/components/McpIntegrationCard";
+import { EmailAlertsCard } from "@/components/EmailAlertsCard";
 import { StatementPasswordModal } from "@/components/StatementPasswordModal";
 import {
   getDeferredInstallPrompt,
@@ -470,7 +470,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     user?.user_metadata?.picture ||
     user?.identities?.find((i) => i.provider === "google")?.identity_data?.avatar_url ||
     user?.identities?.find((i) => i.provider === "google")?.identity_data?.picture ||
-    (user?.email && !isGoogleUser
+    (user?.email && !isGoogleUser && !/\.(test|local|localhost|invalid)$/i.test(user.email)
       ? `https://unavatar.io/${encodeURIComponent(user.email)}?fallback=false`
       : null) ||
     null;
@@ -2494,6 +2494,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
         {/* SUB-NAV TABS */}
         <SegmentedControl
+          ariaLabel="Settings sections"
+          wrap={true}
+          className="w-full sm:w-auto"
           options={[
             {
               value: "profile",
@@ -2634,6 +2637,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   <div className="relative flex-1">
                     <Input
                       type="text"
+                      name="displayName"
+                      aria-label="Display name"
                       value={greetingName}
                       onChange={handleNameInputChange}
                       onKeyDown={handleNameKeyDown}
@@ -2804,7 +2809,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
                             {gmailStatus.bankingIdentity?.accountNumberMasked || "••••••••••••"}
                           </span>
-                          <span className="text-[10px] opacity-40 font-mono">Indian Bank</span>
+                          <span className="inline-flex items-center gap-1 text-[10px] opacity-75 font-mono">
+                            <BankLogo name="Indian Bank" size={13} />
+                            <span>Indian Bank</span>
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -2898,6 +2906,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       {/* Add Custom Bank Password Form */}
                       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
                         <select
+                          aria-label="Select bank or CAS provider"
                           value={newBankName}
                           onChange={(e) => setNewBankName(e.target.value)}
                           className="text-xs bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] rounded-lg px-2.5 py-1.5 focus:outline-none focus:ring-1 focus:ring-emerald-500/50 cursor-pointer min-w-[140px]"
@@ -2922,18 +2931,21 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         <div className="relative flex-1">
                           <input
                             type={showNewBankPassword ? "text" : "password"}
+                            aria-label="Statement PDF password"
                             value={newBankPassword}
                             onChange={(e) => setNewBankPassword(e.target.value)}
                             placeholder={`Enter ${newBankName.replace(/_/g, " ")} password`}
-                            className="w-full text-xs font-mono px-3 pr-8 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] placeholder:text-[var(--app-muted)] placeholder:font-sans focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                            className="w-full text-xs font-mono px-3 pr-9 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] placeholder:text-[var(--app-muted)] placeholder:font-sans focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
                           />
                           <button
                             type="button"
                             onClick={() => setShowNewBankPassword(!showNewBankPassword)}
-                            className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                            className="absolute inset-y-0 right-0 px-2.5 flex items-center text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
                             title={showNewBankPassword ? "Hide password" : "Show password"}
+                            aria-label={showNewBankPassword ? "Hide password" : "Show password"}
+                            aria-pressed={showNewBankPassword}
                           >
-                            {showNewBankPassword ? <EyeOff size={12} /> : <Eye size={12} />}
+                            {showNewBankPassword ? <EyeOff aria-hidden="true" size={12} /> : <Eye aria-hidden="true" size={12} />}
                           </button>
                         </div>
 
@@ -3074,7 +3086,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             </div>
                           }
                           type="text"
-                          leftIcon={<Landmark size={14} />}
+                          leftIcon={<BankLogo name="Indian Bank" size={14} />}
                           placeholder={gmailStatus.bankingIdentity?.accountNumberMasked ? `Saved: ${gmailStatus.bankingIdentity.accountNumberMasked}` : "e.g. 11-16 digits"}
                           value={accountNumberInput}
                           maxLength={25}
@@ -3387,6 +3399,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           <div className="space-y-6 animate-in fade-in duration-200">
             {/* MODEL CONTEXT PROTOCOL (MCP) CARD */}
             <McpIntegrationCard userId={userId} />
+
+            {/* SMART EMAIL ALERTS & DIGEST (RESEND) */}
+            <EmailAlertsCard />
 
             {/* TELEGRAM BOT CARD */}
             <Card className="p-6 sm:p-7 space-y-6">
@@ -3802,9 +3817,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             <span className="opacity-75 font-normal">({displayResult.transactionsImported} new imported{displayResult.duplicatesSkipped ? `, ${displayResult.duplicatesSkipped} verified duplicates` : ""})</span>
                           )}</div>
                           {displayResult.accountsCreated && displayResult.accountsCreated.length > 0 && (
-                            <div className="text-emerald-300 font-semibold flex items-center gap-1.5 mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+                            <div className="text-emerald-300 font-semibold flex items-center flex-wrap gap-1.5 mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
                               <Landmark size={14} className="text-emerald-400 flex-shrink-0" />
-                              <span>Auto-created account cards: {displayResult.accountsCreated.join(", ")}</span>
+                              <span>Auto-created account cards:</span>
+                              {displayResult.accountsCreated.map((accName: string) => (
+                                <span
+                                  key={accName}
+                                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[11px]"
+                                >
+                                  <BankLogo name={accName} size={14} />
+                                  <span>{accName}</span>
+                                </span>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -3821,9 +3845,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             {automationStatus.pendingAttachments.passwordRequiredCount} encrypted statement(s) waiting for password
                           </span>
                         </div>
-                        <p className="text-[11px] opacity-80">
-                          Detected source(s): {(automationStatus.pendingAttachments.banksRequiringPassword || []).join(", ") || "BANK"}
-                        </p>
+                        <div className="text-[11px] opacity-85 flex items-center flex-wrap gap-1.5">
+                          <span>Detected source(s):</span>
+                          {(automationStatus.pendingAttachments.banksRequiringPassword || []).length > 0 ? (
+                            (automationStatus.pendingAttachments.banksRequiringPassword || []).map((b) => (
+                              <span
+                                key={b}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 font-medium"
+                              >
+                                <BankLogo name={b} size={13} />
+                                <span>{b.replace(/_/g, " ")}</span>
+                              </span>
+                            ))
+                          ) : (
+                            <span>BANK</span>
+                          )}
+                        </div>
                       </div>
                       <Button
                         variant="outline"
@@ -3888,8 +3925,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
 
                   <div className="flex items-center justify-between flex-wrap gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-                    <div className="text-[11px] opacity-60 flex items-center gap-1.5">
-                      <Landmark size={12} className="text-rose-400" />
+                    <div className="text-[11px] opacity-75 flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center -space-x-1.5">
+                        {["SBI", "HDFC", "ICICI", "Axis", "Kotak", "Indian Bank"].map((bankName) => (
+                          <div key={bankName} className="ring-1 ring-[var(--app-card)] rounded-md">
+                            <BankLogo name={bankName} size={18} />
+                          </div>
+                        ))}
+                      </div>
                       <span>Supports SBI, HDFC, ICICI, Axis, Kotak, PNB, Canara &amp; more</span>
                     </div>
 
@@ -3930,7 +3973,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             <Card className="p-6 sm:p-7 space-y-6">
               <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-500/10 text-orange-500 border border-orange-500/25 flex items-center justify-center flex-shrink-0 shadow-sm">
+                  <div className="w-10 h-10 rounded-xl bg-[#387ED1]/10 text-[#387ED1] border border-[#387ED1]/25 flex items-center justify-center flex-shrink-0 shadow-sm">
                     <BankLogo name="zerodha" size={22} />
                   </div>
                   <div>
@@ -4186,7 +4229,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               <div className="flex items-center justify-between pb-4 border-b border-[var(--app-border-subtle)] flex-wrap gap-3">
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-500 border border-amber-500/25 flex items-center justify-center flex-shrink-0 shadow-sm">
-                    <Bitcoin size={22} className="text-amber-400" />
+                    <svg viewBox="0 0 100 100" className="w-5 h-5" fill="#F3BA2F" aria-hidden="true">
+                      <polygon points="50,36 64,50 50,64 36,50" />
+                      <polygon points="50,12 63,25 56,32 50,26 44,32 37,25" />
+                      <polygon points="50,88 37,75 44,68 50,74 56,68 63,75" />
+                      <polygon points="88,50 75,37 68,44 74,50 68,56 75,63" />
+                      <polygon points="12,50 25,63 32,56 26,50 32,44 25,37" />
+                    </svg>
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Binance Spot Integration</h2>
@@ -4314,7 +4363,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         </>
                       ) : (
                         <>
-                          <Bitcoin size={14} />
+                          <svg viewBox="0 0 100 100" className="w-3.5 h-3.5" fill="currentColor" aria-hidden="true">
+                            <polygon points="50,36 64,50 50,64 36,50" />
+                            <polygon points="50,12 63,25 56,32 50,26 44,32 37,25" />
+                            <polygon points="50,88 37,75 44,68 50,74 56,68 63,75" />
+                            <polygon points="88,50 75,37 68,44 74,50 68,56 75,63" />
+                            <polygon points="12,50 25,63 32,56 26,50 32,44 25,37" />
+                          </svg>
                           <span>Connect Binance</span>
                         </>
                       )}

@@ -6,6 +6,8 @@ export interface SegmentOption<T extends string> {
   value: T;
   label: React.ReactNode;
   icon?: React.ReactNode;
+  ariaLabel?: string;
+  title?: string;
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -14,6 +16,8 @@ export interface SegmentedControlProps<T extends string> {
   onChange: (val: T) => void;
   size?: "sm" | "md";
   className?: string;
+  ariaLabel?: string;
+  wrap?: boolean;
 }
 
 export function SegmentedControl<T extends string>({
@@ -22,12 +26,20 @@ export function SegmentedControl<T extends string>({
   onChange,
   size = "md",
   className = "",
+  ariaLabel,
+  wrap = false,
 }: SegmentedControlProps<T>) {
   const isSm = size === "sm";
 
+  const layoutClass = wrap
+    ? "max-w-full flex-wrap gap-1"
+    : "max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
+
   return (
     <div
-      className={`inline-flex max-w-full overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center p-1 rounded-xl border border-[var(--app-border)] select-none ${className}`}
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`inline-flex ${layoutClass} items-center p-1 rounded-xl border border-[var(--app-border)] select-none ${className}`}
       style={{
         backgroundColor: "var(--app-card-subtle)",
       }}
@@ -38,18 +50,22 @@ export function SegmentedControl<T extends string>({
           <button
             key={opt.value}
             type="button"
+            role="tab"
+            aria-selected={isSelected}
+            aria-label={opt.ariaLabel}
+            title={opt.title}
             onClick={() => onChange(opt.value)}
-            className={`flex items-center justify-center gap-1.5 rounded-lg whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer font-semibold ${
+            className={`flex items-center justify-center gap-1.5 rounded-lg whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer font-semibold fintech-focus ${
               isSm
-                ? "px-2.5 py-1 text-[11px]"
-                : "px-3.5 py-1.5 text-xs"
+                ? "px-2.5 py-1.5 text-[11px] min-h-8"
+                : "px-3.5 py-2 text-xs min-h-10"
             } ${
               isSelected
                 ? "bg-[var(--app-card)] text-[var(--app-fg)] shadow-xs border border-[var(--app-border)] font-bold"
-                : "border border-transparent text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                : "border border-transparent text-[var(--app-fg-muted)] hover:text-[var(--app-fg)]"
             }`}
           >
-            {opt.icon && <span className="flex-shrink-0">{opt.icon}</span>}
+            {opt.icon && <span aria-hidden="true" className="flex-shrink-0">{opt.icon}</span>}
             <span>{opt.label}</span>
           </button>
         );

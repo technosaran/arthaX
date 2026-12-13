@@ -202,7 +202,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 ref={closeSheetRef}
                 type="button"
                 onClick={() => setSheetOpen(false)}
-                className="w-8 h-8 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer fintech-focus"
+                className="w-11 h-11 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer fintech-focus"
                 aria-label="Close sheet"
               >
                 <X size={16} aria-hidden="true" />
@@ -213,7 +213,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
             <div className="space-y-4">
               {/* Investments */}
               <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-emerald-400 mb-2">
+                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-emerald-700 dark:text-emerald-400 mb-2">
                   Investments & Assets
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -258,7 +258,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
 
               {/* Cash Flow */}
               <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-sky-400 mb-2">
+                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-sky-700 dark:text-sky-400 mb-2">
                   Cash Flow & Ledger
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -381,17 +381,17 @@ function ModuleItem({
     <button
       type="button"
       onClick={onClick}
-      className={`flex items-center justify-between p-3 rounded-xl border text-left text-xs transition-[background-color,border-color,color,transform] cursor-pointer active:scale-98 fintech-focus ${
+      className={`flex items-center justify-between min-h-11 px-3 py-2.5 rounded-xl border text-left text-xs transition-[background-color,border-color,color,transform] cursor-pointer active:scale-98 fintech-focus ${
         active
-          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-bold shadow-xs"
+          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold shadow-xs"
           : "border-[var(--app-border-subtle)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)]"
       }`}
     >
       <div className="flex items-center gap-2.5 truncate">
-        <Icon size={16} className={active ? "text-emerald-400" : "opacity-70"} />
+        <Icon aria-hidden="true" size={16} className={active ? "text-emerald-700 dark:text-emerald-400" : "opacity-70"} />
         <span className="truncate">{label}</span>
       </div>
-      <ChevronRight size={13} className="opacity-40 flex-shrink-0" />
+      <ChevronRight aria-hidden="true" size={13} className="opacity-40 flex-shrink-0" />
     </button>
   );
 }

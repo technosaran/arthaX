@@ -18,7 +18,6 @@ import {
   Pencil,
   Trash2,
   TrendingUp,
-  Mail,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
@@ -349,6 +348,15 @@ export default function MutualFundsSection() {
       })();
     }
   }, [user, fetchData, supabase]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDataUpdated = () => {
+      void fetchData();
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+  }, [fetchData]);
 
   // Sync Coin DEMAT Mutual Funds directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
@@ -796,17 +804,6 @@ export default function MutualFundsSection() {
               title="Refresh live AMFI Net Asset Values"
             >
               Refresh NAVs
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Mail size={13} />}
-              loading={emailSync.syncing}
-              disabled={emailSync.syncing}
-              onClick={() => void emailSync.syncEmail()}
-              title="Auto-parse CAMS/KFintech/NSDL/CDSL CAS statements from Gmail"
-            >
-              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
             </Button>
             <Button
               variant="primary"

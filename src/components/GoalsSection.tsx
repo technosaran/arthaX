@@ -851,6 +851,7 @@ export default function GoalsSection() {
             />
             <input
               type="text"
+              aria-label="Search goals by title, category, or note"
               placeholder="Search goals by title, category, or note..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -872,6 +873,7 @@ export default function GoalsSection() {
         <div className="flex items-center gap-1.5 self-end md:self-center flex-shrink-0 text-xs text-[var(--app-muted)]">
           <span className="hidden sm:inline">Sort:</span>
           <select
+            aria-label="Sort financial goals"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as any)}
             className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] cursor-pointer focus:outline-hidden focus:border-[var(--app-accent)] h-9"
@@ -966,12 +968,12 @@ export default function GoalsSection() {
                             {goal.category}
                           </span>
                         </div>
-                        <h3
+                        <h2
                           className="text-base sm:text-lg font-bold text-[var(--app-fg)] tracking-tight leading-snug line-clamp-2 break-words"
                           title={goal.title}
                         >
                           {goal.title}
-                        </h3>
+                        </h2>
                       </div>
                     </div>
 

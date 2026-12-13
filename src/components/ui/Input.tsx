@@ -48,7 +48,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
 
         <div className="relative flex items-center">
           {leftIcon && (
-            <div className="absolute left-2.5 flex items-center justify-center text-[var(--app-muted)] pointer-events-none">
+            <div aria-hidden="true" className="absolute left-2.5 flex items-center justify-center text-[var(--app-muted)] pointer-events-none">
               {leftIcon}
             </div>
           )}
@@ -59,9 +59,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             disabled={disabled}
             aria-invalid={error ? true : props["aria-invalid"]}
             aria-describedby={ariaDescribedBy}
-            className={`w-full rounded-xl border px-3 py-1.5 sm:py-2 text-xs font-medium transition-all duration-150 outline-hidden placeholder:text-[var(--app-muted)]/60 disabled:opacity-50 disabled:cursor-not-allowed ${
+            className={`w-full min-h-11 sm:min-h-10 rounded-xl border px-3 py-2 text-sm sm:text-xs font-medium transition-all duration-150 outline-hidden placeholder:text-[var(--app-muted)]/75 disabled:opacity-50 disabled:cursor-not-allowed ${
               leftIcon ? "pl-8.5" : ""
-            } ${rightIcon ? "pr-8.5" : ""} ${
+            } ${rightIcon ? "pr-11" : ""} ${
               error
                 ? "border-rose-500/50 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20"
                 : "border-[var(--app-border)] focus:border-[var(--app-accent)] focus:ring-2 focus:ring-[var(--app-ring)]"
@@ -74,7 +74,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
           />
 
           {rightIcon && (
-            <div className="absolute right-2.5 flex items-center justify-center text-[var(--app-muted)]">
+            <div className="absolute right-1 flex items-center justify-center text-[var(--app-muted)]">
               {rightIcon}
             </div>
           )}

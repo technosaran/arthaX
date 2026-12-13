@@ -1201,7 +1201,7 @@ export default function FamilySection() {
             >
               <div className="flex items-center gap-1.5">
                 <PieChartIcon size={14} className="text-emerald-400" />
-                <h3 className="text-sm font-bold tracking-tight">Support Allocation</h3>
+                <h2 className="text-sm font-bold tracking-tight">Support Allocation</h2>
               </div>
 
               {/* Mode Toggle: Spending vs Allowance */}
@@ -1283,9 +1283,10 @@ export default function FamilySection() {
               <>
                 {/* View Mode Toggle */}
                 <SegmentedControl
+                  ariaLabel="Family members view mode"
                   options={[
-                    { value: "grid", label: <LayoutGrid size={13} /> },
-                    { value: "table", label: <List size={13} /> },
+                    { value: "grid", label: <LayoutGrid size={13} />, ariaLabel: "Grid view", title: "Grid view" },
+                    { value: "table", label: <List size={13} />, ariaLabel: "Table view", title: "Table view" },
                   ]}
                   value={viewMode}
                   onChange={(val) => setViewMode(val as "grid" | "table")}
@@ -1393,12 +1394,12 @@ export default function FamilySection() {
                               {initials}
                             </div>
                             <div className="min-w-0">
-                              <h3
+                              <h2
                                 className="text-base sm:text-lg font-bold tracking-tight truncate capitalize text-[var(--app-fg)]"
                                 title={member.name}
                               >
                                 {displayName}
-                              </h3>
+                              </h2>
                               <div className="flex items-center gap-2 mt-1 flex-wrap">
                                 <Badge variant={relBadge.variant} dot size="xs">
                                   {relBadge.label}

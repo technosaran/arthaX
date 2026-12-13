@@ -602,7 +602,7 @@ export async function buildLiveUserRagContext(
         .eq("user_id", userId),
       getUserAccountCreditMetaMap(userId).catch(() => ({})),
       supabaseAdmin
-        .from("goals")
+        .from("family_goals")
         .select("title, current_amount, target_amount, target_date")
         .eq("user_id", userId)
         .limit(20),

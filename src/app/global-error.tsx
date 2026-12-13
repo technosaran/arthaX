@@ -58,13 +58,13 @@ export default function GlobalError({
                 Try Again
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => window.location.assign("/")}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- global error boundary uses hard document reload to recover root layout */}
+            <a
+              href="/"
               className="w-full sm:w-auto inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-white/15 bg-white/5 hover:bg-white/10 text-white font-medium text-sm transition-colors cursor-pointer"
             >
               Reload Dashboard
-            </button>
+            </a>
           </div>
         </div>
       </body>

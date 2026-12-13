@@ -15,6 +15,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatementPasswordModal } from "@/components/StatementPasswordModal";
+import BankLogo from "@/components/BankLogo";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -636,13 +637,21 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               {gmailEmail || "your email"} — needs password to parse
             </p>
             <div className="space-y-0.5 text-[11px] text-[var(--app-fg)]/85">
-              {passwordRequiredJobs.slice(0, 3).map((job) => (
-                <div key={job.id} className="flex items-center gap-1.5 truncate">
-                  <FileText size={11} className="text-amber-400 flex-shrink-0" />
-                  <span className="font-mono truncate">{job.filename}</span>
-                  <span className="opacity-70">({getSourceKey(job)})</span>
-                </div>
-              ))}
+              {passwordRequiredJobs.slice(0, 3).map((job) => {
+                const sourceKey = getSourceKey(job);
+                const isCas = Boolean(job.is_cas) || /cas|nsdl|cdsl|cams|kfin/i.test(sourceKey);
+                return (
+                  <div key={job.id} className="flex items-center gap-1.5 truncate">
+                    {isCas ? (
+                      <FileText size={11} className="text-amber-400 flex-shrink-0" />
+                    ) : (
+                      <BankLogo name={sourceKey} size={15} />
+                    )}
+                    <span className="font-mono truncate">{job.filename}</span>
+                    <span className="opacity-70">({sourceKey})</span>
+                  </div>
+                );
+              })}
               {passwordRequiredJobs.length > 3 && (
                 <div className="text-[10px] opacity-70">
                   +{passwordRequiredJobs.length - 3} more detected statement(s)

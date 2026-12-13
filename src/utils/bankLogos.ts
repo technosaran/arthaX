@@ -22,7 +22,6 @@ const COMMON_BANKS: Record<string, string> = {
   "canara bank": "canarabank.com",
   "union bank of india": "unionbankofindia.co.in",
   "union bank": "unionbankofindia.co.in",
-  union: "unionbankofindia.co.in",
   "bank of india": "bankofindia.co.in",
   boi: "bankofindia.co.in",
   "indian bank": "indianbank.in",
@@ -33,7 +32,6 @@ const COMMON_BANKS: Record<string, string> = {
   indusind: "indusind.com",
   "indusind bank": "indusind.com",
   "yes bank": "yesbank.in",
-  yes: "yesbank.in",
   "idfc first": "idfcfirstbank.com",
   "idfc first bank": "idfcfirstbank.com",
   idfc: "idfcfirstbank.com",
@@ -50,12 +48,35 @@ const COMMON_BANKS: Record<string, string> = {
   stanchart: "sc.com",
   dbs: "dbs.com",
   "dbs bank": "dbs.com",
+  "bank of maharashtra": "bankofmaharashtra.in",
+  mahabank: "bankofmaharashtra.in",
+  "indian overseas bank": "iob.in",
+  iob: "iob.in",
+  "uco bank": "ucobank.com",
+  uco: "ucobank.com",
+  "south indian bank": "southindianbank.com",
+  sib: "southindianbank.com",
+  "karur vysya bank": "kvb.co.in",
+  "karur vysya": "kvb.co.in",
+  kvb: "kvb.co.in",
+  "karnataka bank": "karnatakabank.com",
+  "city union bank": "cityunionbank.com",
+  cub: "cityunionbank.com",
+  "saraswat bank": "saraswatbank.com",
+  saraswat: "saraswatbank.com",
+  equitas: "equitasbank.com",
+  ujjivan: "ujjivansfb.in",
+  onecard: "getonecard.app",
+  "one card": "getonecard.app",
+  slice: "sliceit.com",
+  airtel: "airtel.in",
+  "airtel payments bank": "airtel.in",
+  jio: "jiopaymentsbank.com",
+  "jio payments bank": "jiopaymentsbank.com",
   // Indian Fintech, Neobanks & Brokerages
   zerodha: "zerodha.com",
   "zerodha kite": "zerodha.com",
   "zerodha coin": "zerodha.com",
-  kite: "zerodha.com",
-  coin: "zerodha.com",
   groww: "groww.in",
   paytm: "paytm.com",
   "paytm payments bank": "paytm.com",
@@ -63,7 +84,7 @@ const COMMON_BANKS: Record<string, string> = {
   jupiter: "jupiter.money",
   "jupiter money": "jupiter.money",
   "fi money": "fi.money",
-  fi: "fi.money",
+  "fi bank": "fi.money",
   upstox: "upstox.com",
   "angel one": "angelone.in",
   angelone: "angelone.in",
@@ -110,7 +131,15 @@ const SORTED_BANKS = Object.entries(COMMON_BANKS).sort(
 
 export function getBankDomain(inputName: string): string | null {
   if (!inputName || !inputName.trim()) return null;
-  const clean = inputName.trim().toLowerCase();
+  const rawClean = inputName.trim().toLowerCase();
+
+  // If input is already an explicit domain (e.g., hdfcbank.com, chase.com)
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(rawClean)) {
+    return rawClean.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  }
+
+  // Normalize underscores/hyphens (e.g., INDIAN_BANK, yes_bank) for dictionary matching
+  const clean = rawClean.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
 
   // Exclude physical cash or generic terms
   if (clean.includes("cash") || clean === "vault" || clean.includes("in hand") || clean.includes("liquid")) return null;
@@ -135,10 +164,11 @@ export function getBankDomain(inputName: string): string | null {
   ];
   if (genericTerms.includes(clean)) return null;
 
-  // If input is already an explicit domain (e.g., hdfcbank.com, chase.com)
-  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(clean)) {
-    return clean.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
-  }
+  // Exact single-token matches for short/ambiguous aliases (avoid false positives like "Gold Coin" or "Wi-Fi")
+  if (clean === "kite") return "zerodha.com";
+  if (clean === "fi") return "fi.money";
+  if (clean === "yes") return "yesbank.in";
+  if (clean === "union") return "unionbankofindia.co.in";
 
   // Look for match in known bank dictionary (longest match first) with word boundary safety
   for (const [key, domain] of SORTED_BANKS) {

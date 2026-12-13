@@ -55,12 +55,17 @@ export function resolveAvatarUrl(user?: ResolvableUser | null): string | null {
   if (!user) return null;
   const isGoogle = isGoogleAccount(user);
 
+  const shouldTryUnavatar =
+    Boolean(user.email) &&
+    !isGoogle &&
+    !/\.(test|local|localhost|invalid)$/i.test(user.email || "");
+
   return (
     user.user_metadata?.avatar_url ||
     user.user_metadata?.picture ||
     user.identities?.find((i) => i.provider === "google")?.identity_data?.avatar_url ||
     user.identities?.find((i) => i.provider === "google")?.identity_data?.picture ||
-    (user.email && !isGoogle
+    (shouldTryUnavatar && user.email
       ? `https://unavatar.io/${encodeURIComponent(user.email)}?fallback=false`
       : null) ||
     null

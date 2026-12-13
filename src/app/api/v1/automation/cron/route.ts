@@ -11,6 +11,7 @@ import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
 import { processOutboxBatch } from "@/utils/outboxWorker";
+import { runScheduledEmailAlertsBatch } from "@/lib/backend/emailAlerts";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -102,14 +103,27 @@ async function handleAutomationCron(req: NextRequest) {
     let zerodhaSync: { success?: boolean; status?: string; [key: string]: unknown } | null = null;
     let taxRules: { success?: boolean; error?: string; [key: string]: unknown } | null = null;
     let outboxSummary: Awaited<ReturnType<typeof processOutboxBatch>> | null = null;
+    let emailAlertsSummary: Awaited<ReturnType<typeof runScheduledEmailAlertsBatch>> | null = null;
 
     if (shouldRunSubCrons) {
-      const [recOutcome, zOutcome, taxOutcome, outboxOutcome] = await Promise.allSettled([
+      const [recOutcome, zOutcome, taxOutcome, outboxOutcome, emailOutcome] = await Promise.allSettled([
         runRecurringJobs(),
         runZerodhaCronSync({ skipLock: true }),
         checkAndAutoUpdateTaxRules(),
         processOutboxBatch(),
+        runScheduledEmailAlertsBatch(),
       ]);
+
+      if (emailOutcome.status === "fulfilled") {
+        emailAlertsSummary = emailOutcome.value;
+      } else {
+        emailAlertsSummary = {
+          success: false,
+          checkedUsers: 0,
+          emailsSent: 0,
+          errors: [emailOutcome.reason instanceof Error ? emailOutcome.reason.message : String(emailOutcome.reason)],
+        };
+      }
 
       if (outboxOutcome.status === "fulfilled") {
         outboxSummary = outboxOutcome.value;
@@ -290,6 +304,7 @@ async function handleAutomationCron(req: NextRequest) {
       ...(zerodhaSync !== null ? { zerodhaSync } : {}),
       ...(taxRules !== null ? { taxRules } : {}),
       ...(outboxSummary !== null ? { outbox: outboxSummary } : {}),
+      ...(emailAlertsSummary !== null ? { emailAlerts: emailAlertsSummary } : {}),
     });
   } catch (err: unknown) {
     logger.error("Unexpected error in automation cron runner", "AutomationCron", err);

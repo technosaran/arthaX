@@ -19,7 +19,6 @@ import {
   RefreshCw,
   Pencil,
   Trash2,
-  Mail,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
@@ -316,6 +315,15 @@ export default function StocksSection() {
       })();
     }
   }, [user, fetchData, supabase]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDataUpdated = () => {
+      void fetchData();
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+  }, [fetchData]);
 
   // Sync holdings directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
@@ -649,17 +657,6 @@ export default function StocksSection() {
               title="Refresh live NSE/BSE prices for active stocks"
             >
               Refresh Quotes
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              icon={<Mail size={13} />}
-              loading={emailSync.syncing}
-              disabled={emailSync.syncing}
-              onClick={() => void emailSync.syncEmail()}
-              title="Auto-parse NSDL/CDSL e-CAS or broker statements from Gmail"
-            >
-              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
             </Button>
             <Button
               variant="primary"

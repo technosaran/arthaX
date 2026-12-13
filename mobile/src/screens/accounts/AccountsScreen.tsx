@@ -19,6 +19,7 @@ import { Header } from '../../components/Header';
 import { CurrencyText } from '../../components/CurrencyText';
 import { Button } from '../../components/Button';
 import { BottomSheetModal } from '../../components/BottomSheetModal';
+import { BankLogo, getKnownBankMark } from '../../components/BankLogo';
 import { AppleWalletAccountCard } from '../../components/AppleWalletAccountCard';
 import { sumMoney } from '../../engine/money';
 import { COMPACT_HIT_SLOP, getScrollBottomPadding, NUMERIC_KEYBOARD } from '../../theme/platform';
@@ -242,11 +243,21 @@ export const AccountsScreen = () => {
                     alignItems: 'center',
                   }}
                 >
-                  <View>
-                    <Text style={{ fontSize: 12, color: colors.textSecondary }}>Institution</Text>
-                    <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text, marginTop: 2 }}>
-                      {account.institution}
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <BankLogo
+                      name={
+                        account.institution && getKnownBankMark(account.institution)
+                          ? account.institution
+                          : account.name || account.institution
+                      }
+                      size={28}
+                    />
+                    <View>
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>Institution</Text>
+                      <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text, marginTop: 2 }}>
+                        {account.institution}
+                      </Text>
+                    </View>
                   </View>
 
                   <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -298,13 +309,28 @@ export const AccountsScreen = () => {
           <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
             Institution
           </Text>
-          <TextInput
-            placeholder="e.g. ICICI Bank, Zerodha, SBI"
-            placeholderTextColor={colors.textMuted}
-            value={institution}
-            onChangeText={setInstitution}
-            style={{ backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: 12, color: colors.text, marginBottom: 14 }}
-          />
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              backgroundColor: colors.background,
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: 12,
+              paddingHorizontal: 10,
+              marginBottom: 14,
+              gap: 10,
+            }}
+          >
+            <BankLogo name={institution.trim() || accName.trim()} size={24} />
+            <TextInput
+              placeholder="e.g. ICICI Bank, Zerodha, SBI"
+              placeholderTextColor={colors.textMuted}
+              value={institution}
+              onChangeText={setInstitution}
+              style={{ flex: 1, paddingVertical: 12, color: colors.text }}
+            />
+          </View>
 
           <Text style={{ fontSize: 12, fontWeight: '600', color: colors.textSecondary, marginBottom: 6 }}>
             Account Type

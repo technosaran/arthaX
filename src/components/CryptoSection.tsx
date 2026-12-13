@@ -601,6 +601,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                   />
                   <input
                     type="text"
+                    aria-label="Search crypto assets"
                     placeholder="Search asset..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}

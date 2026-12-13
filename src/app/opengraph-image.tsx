@@ -60,23 +60,38 @@ export default async function Image() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "16px" }}>
-            <div
-              style={{
-                width: "48px",
-                height: "48px",
-                borderRadius: "14px",
-                backgroundColor: "rgba(16, 185, 129, 0.15)",
-                border: "1.5px solid rgba(16, 185, 129, 0.4)",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "#10b981",
-                fontSize: "24px",
-                fontWeight: "bold",
-              }}
-            >
-              X
-            </div>
+            <svg width="54" height="54" viewBox="0 0 100 100" fill="none">
+              <defs>
+                <linearGradient id="ogBg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#0F141D" />
+                  <stop offset="50%" stopColor="#080C12" />
+                  <stop offset="100%" stopColor="#020407" />
+                </linearGradient>
+                <linearGradient id="ogEmerald" x1="18" y1="18" x2="82" y2="82" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#00F5A0" />
+                  <stop offset="30%" stopColor="#10B981" />
+                  <stop offset="100%" stopColor="#047857" />
+                </linearGradient>
+                <linearGradient id="ogCyan" x1="18" y1="28" x2="82" y2="76" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#38BDF8" />
+                  <stop offset="100%" stopColor="#0369A1" />
+                </linearGradient>
+                <linearGradient id="ogFore" x1="82" y1="24" x2="22" y2="78" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#FFFFFF" />
+                  <stop offset="35%" stopColor="#6EE7B7" />
+                  <stop offset="100%" stopColor="#047857" />
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#ogBg)" stroke="#10B981" strokeOpacity="0.45" strokeWidth="2" />
+              <path d="M22 30 L78 74" stroke="url(#ogCyan)" strokeWidth="10" strokeLinecap="round" />
+              <path d="M22 74 L47.5 18.5 C48.8 16 51.2 16 52.5 18.5 L78 74" stroke="url(#ogEmerald)" strokeWidth="10.5" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M78 30 L50 52 L22 74" stroke="url(#ogFore)" strokeWidth="10" strokeLinecap="round" />
+              <rect x="32.75" y="49.75" width="34.5" height="4.5" rx="2.25" fill="#FFFFFF" opacity="0.95" />
+              <circle cx="50" cy="52" r="3" fill="#00F5A0" />
+              <circle cx="50" cy="52" r="1.5" fill="#FFFFFF" />
+              <circle cx="50" cy="18" r="3.2" fill="#00F5A0" />
+              <circle cx="50" cy="18" r="1.5" fill="#FFFFFF" />
+            </svg>
             <div style={{ display: "flex", flexDirection: "column" }}>
               <span
                 style={{

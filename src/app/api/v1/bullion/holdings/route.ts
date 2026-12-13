@@ -52,31 +52,77 @@ const UpdateBullionSchema = z.object({
   notes: z.string().max(1000).optional().nullable(),
 });
 
-// GET: Fetch all bullion holdings and recent transactions
-export const GET = createApiRoute({
-  rateLimit: { limit: 120, windowSeconds: 60 },
-  handler: async ({ userId, req }) => {
-    const [holdingsRes, transactionsRes] = await Promise.all([
+const TRANSIENT_FETCH_RE = /fetch failed|econnreset|etimedout|enotfound|eai_again|und_err_|socket hang up|network/i;
+
+function isTransientDbError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
+        ? (err as { message: string }).message
+        : String(err ?? "");
+  return TRANSIENT_FETCH_RE.test(msg);
+}
+
+async function fetchBullionDataWithRetry(userId: string) {
+  const queryBoth = () =>
+    Promise.all([
       supabaseAdmin
         .from("bullion_holdings")
         .select("*")
-        .eq("user_id", userId!)
+        .eq("user_id", userId)
         .order("created_at", { ascending: false }),
       supabaseAdmin
         .from("bullion_transactions")
         .select("*")
-        .eq("user_id", userId!)
+        .eq("user_id", userId)
         .order("transaction_date", { ascending: false })
         .limit(100),
     ]);
 
+  try {
+    const results = await queryBoth();
+    const firstErr = results[0].error || results[1].error;
+    if (!firstErr || !isTransientDbError(firstErr)) {
+      return results;
+    }
+  } catch (err) {
+    if (!isTransientDbError(err)) {
+      throw err;
+    }
+  }
+
+  await new Promise((r) => setTimeout(r, 150));
+  return queryBoth();
+}
+
+// GET: Fetch all bullion holdings and recent transactions
+export const GET = createApiRoute({
+  rateLimit: { limit: 120, windowSeconds: 60 },
+  handler: async ({ userId, req }) => {
+    const [holdingsRes, transactionsRes] = await fetchBullionDataWithRetry(userId!);
+
     if (holdingsRes.error) {
       logger.error("Failed to fetch bullion holdings", "BullionHoldingsAPI", { error: holdingsRes.error.message });
-      return apiError("Failed to fetch bullion holdings.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      const isTransient = isTransientDbError(holdingsRes.error);
+      return apiError(
+        isTransient ? "Bullion data service temporarily unreachable." : "Failed to fetch bullion holdings.",
+        isTransient ? "SERVICE_UNAVAILABLE" : "INTERNAL_SERVER_ERROR",
+        isTransient ? 503 : 500,
+        undefined,
+        req
+      );
     }
     if (transactionsRes.error) {
       logger.error("Failed to fetch bullion transactions", "BullionHoldingsAPI", { error: transactionsRes.error.message });
-      return apiError("Failed to fetch bullion transactions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      const isTransient = isTransientDbError(transactionsRes.error);
+      return apiError(
+        isTransient ? "Bullion data service temporarily unreachable." : "Failed to fetch bullion transactions.",
+        isTransient ? "SERVICE_UNAVAILABLE" : "INTERNAL_SERVER_ERROR",
+        isTransient ? 503 : 500,
+        undefined,
+        req
+      );
     }
 
     return {

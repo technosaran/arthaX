@@ -11,12 +11,16 @@ import {
   EyeOff,
   Sun,
   Moon,
+  RefreshCw,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { NAV_ITEMS } from "@/components/Sidebar";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme, ThemeMode } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
+import { createClient } from "@/utils/supabase/client";
+import { invalidateAllFinancialCache } from "@/utils/cacheClient";
+import { runMasterSync } from "@/utils/autoSyncClient";
 import { usePrivacyMode } from "@/utils/privacyMode";
 import {
   isGoogleAccount,
@@ -43,6 +47,7 @@ export default function TopNav({
   const { isPrivacyMasked, togglePrivacyMask: toggleGlobalPrivacy } = usePrivacyMode();
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isMasterSyncing, setIsMasterSyncing] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
@@ -111,6 +116,87 @@ export default function TopNav({
     );
   }, [theme, setTheme, showToast]);
 
+  const handleMasterSync = useCallback(async () => {
+    if (!user?.id || isMasterSyncing) return;
+    setIsMasterSyncing(true);
+    try {
+      const supabase = createClient();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      const outcome = await runMasterSync({
+        userId: user.id,
+        accessToken: session?.access_token,
+      });
+
+      await invalidateAllFinancialCache(user.id);
+
+      const providerLabels = outcome.syncedProviders.map((provider) => {
+        if (provider === "gmail") {
+          const stmtCount = outcome.gmailStatementsCount + outcome.casStatementsCount;
+          if (stmtCount > 0 || outcome.gmailTransactionsImported > 0) {
+            return `Email (${stmtCount} stmt, ${outcome.gmailTransactionsImported} tx)`;
+          }
+          return "Email";
+        }
+        if (provider === "zerodha") {
+          return outcome.zerodhaItemsSynced > 0
+            ? `Zerodha (${outcome.zerodhaItemsSynced} items)`
+            : "Zerodha";
+        }
+        return "Binance";
+      });
+
+      const syncedSummary = providerLabels.join(", ");
+      const errorSummary = outcome.errors
+        .map((err) => `${err.provider.charAt(0).toUpperCase() + err.provider.slice(1)}: ${err.message}`)
+        .join(" · ");
+
+      if (outcome.statusFetchFailed) {
+        showToast(
+          "Workspace Refreshed",
+          "Refreshed local data, but integration sync status could not be checked.",
+          "warning"
+        );
+      } else if (outcome.errors.length > 0 && outcome.syncedProviders.length === 0) {
+        showToast("Master Sync Notice", errorSummary, "warning");
+      } else if (outcome.passwordRequiredDetected) {
+        showToast(
+          "Master Sync Complete — Action Needed",
+          `${syncedSummary ? `Synced ${syncedSummary}. ` : ""}A password-protected statement needs unlocking in Accounts or Investments.`,
+          "warning"
+        );
+      } else if (outcome.errors.length > 0) {
+        showToast(
+          "Master Sync Partial",
+          `Synced ${syncedSummary}. ${errorSummary}`,
+          "warning"
+        );
+      } else if (outcome.syncedProviders.length > 0) {
+        showToast(
+          "Master Sync Complete",
+          `Synced ${syncedSummary} and refreshed all live workspace data.`,
+          "success"
+        );
+      } else {
+        showToast(
+          "Workspace Refreshed",
+          "Refreshed all accounts, balances, and live market valuations.",
+          "success"
+        );
+      }
+    } catch (err) {
+      showToast(
+        "Master Sync Failed",
+        err instanceof Error ? err.message : "Could not complete master sync.",
+        "error"
+      );
+    } finally {
+      setIsMasterSyncing(false);
+    }
+  }, [user?.id, isMasterSyncing, showToast]);
+
   return (
     <header
       className="h-14 px-3.5 sm:px-5 border-b flex items-center justify-between gap-3 flex-shrink-0 select-none z-30 transition-colors backdrop-blur-xl sticky top-0"
@@ -125,10 +211,10 @@ export default function TopNav({
         <button
           type="button"
           onClick={() => setCollapsed((prev) => !prev)}
-          className="md:hidden p-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer opacity-80 hover:opacity-100 active:scale-95 flex-shrink-0 fintech-focus"
+          className="md:hidden w-11 h-11 flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer opacity-90 hover:opacity-100 active:scale-95 flex-shrink-0 fintech-focus"
           aria-label="Toggle navigation menu"
         >
-          <Menu size={16} />
+          <Menu aria-hidden="true" size={16} />
         </button>
 
         <div className="hidden md:flex items-center gap-2 min-w-0 text-xs">
@@ -145,7 +231,7 @@ export default function TopNav({
       {/* Center: Mobile Brand Emblem */}
       <button
         type="button"
-        className="md:hidden flex items-center gap-2 cursor-pointer transition-transform active:scale-95 fintech-focus rounded-xl shrink-0"
+        className="md:hidden min-h-11 px-1.5 flex items-center gap-2 cursor-pointer transition-transform active:scale-95 fintech-focus rounded-xl shrink-0"
         onClick={() => setActiveTab("dashboard")}
         aria-label="Go to Dashboard"
         title="Go to Dashboard"
@@ -155,20 +241,41 @@ export default function TopNav({
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
+        {/* Master Sync / Refresh All Button */}
+        <button
+          type="button"
+          onClick={() => void handleMasterSync()}
+          disabled={isMasterSyncing}
+          className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus disabled:opacity-60 disabled:cursor-wait"
+          title={
+            isMasterSyncing
+              ? "Master Sync in progress..."
+              : "Master Sync: Sync Email, Zerodha, Binance & refresh all data"
+          }
+          aria-label="Master sync all accounts and data"
+        >
+          <RefreshCw
+            aria-hidden="true"
+            size={14}
+            className={isMasterSyncing ? "animate-spin text-[var(--app-accent)]" : "opacity-80"}
+          />
+        </button>
+
         {/* Quick Theme Toggle Button */}
         <button
           type="button"
           onClick={cycleTheme}
-          className="w-8 h-8 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus"
+          className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus"
           title={`Theme: ${
             theme === "dark" ? "Dark Mode" : "Light Mode"
           } (Click to switch)`}
           aria-label="Switch visual theme"
+          aria-pressed={theme === "light"}
         >
           {theme === "dark" ? (
-            <Moon size={14} className="text-sky-400" />
+            <Moon aria-hidden="true" size={14} className="text-sky-400" />
           ) : (
-            <Sun size={14} className="text-amber-500" />
+            <Sun aria-hidden="true" size={14} className="text-amber-500" />
           )}
         </button>
 
@@ -176,10 +283,10 @@ export default function TopNav({
         <button
           type="button"
           onClick={togglePrivacyMask}
-          className={`w-8 h-8 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus ${
+          className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-all cursor-pointer active:scale-95 fintech-focus ${
             isPrivacyMasked
-              ? "ring-2 ring-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30"
-              : "border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] opacity-80"
+              ? "ring-2 ring-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+              : "border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] opacity-90"
           }`}
           title={
             isPrivacyMasked
@@ -187,8 +294,9 @@ export default function TopNav({
               : "Toggle Privacy Mode"
           }
           aria-label="Toggle Privacy Mode"
+          aria-pressed={isPrivacyMasked}
         >
-          {isPrivacyMasked ? <EyeOff size={14} /> : <Eye size={14} />}
+          {isPrivacyMasked ? <EyeOff aria-hidden="true" size={14} /> : <Eye aria-hidden="true" size={14} />}
         </button>
 
         {/* User Profile Avatar with Popover */}

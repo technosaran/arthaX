@@ -187,17 +187,39 @@ export default function GoldSilverSection() {
     }
   }, [user]);
 
+  const fetchWithRetry = useCallback(async (url: string, init?: RequestInit): Promise<Response> => {
+    const transientStatuses = new Set([500, 502, 503, 504]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(url, init);
+        if (res.ok || !transientStatuses.has(res.status) || attempt === 1) {
+          return res;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err ?? "");
+        const isTransient = /fetch failed|failed to fetch|networkerror|load failed|aborted/i.test(msg);
+        if (!isTransient || attempt === 1) {
+          throw err;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return fetch(url, init);
+  }, []);
+
   // 1. Fetch Real-time Bullion Rates
   const fetchRates = useCallback(
     async (force = false) => {
       try {
         setRefreshingRates(true);
         const url = `/api/v1/bullion/rates${force ? "?refresh=true" : ""}`;
-        const res = await fetch(url);
+        const res = await fetchWithRetry(url);
         if (!res.ok) {
+          const errJson = await readJsonSafe(res);
+          const errMsg = extractApiErrorMessage(errJson, `Could not fetch latest spot rates (HTTP ${res.status})`);
+          console.warn("[Bullion Rates] Refresh returned non-OK:", errMsg);
           if (force) {
-            const errJson = await readJsonSafe(res);
-            showToast("Refresh Failed", extractApiErrorMessage(errJson, `Could not fetch latest spot rates (HTTP ${res.status})`), "error");
+            showToast("Refresh Failed", errMsg, "error");
           }
           return;
         }
@@ -210,7 +232,8 @@ export default function GoldSilverSection() {
           showToast("Rates Updated", "Live spot prices refreshed successfully", "success");
         }
       } catch (err) {
-        console.error("[Bullion Rates] Refresh failed:", err);
+        const errMsg = err instanceof Error ? err.message : "Could not fetch latest bullion spot rates";
+        console.warn("[Bullion Rates] Refresh failed:", errMsg);
         if (force) {
           showToast("Refresh Failed", "Could not fetch latest bullion spot rates", "error");
         }
@@ -220,7 +243,7 @@ export default function GoldSilverSection() {
         }
       }
     },
-    [showToast]
+    [fetchWithRetry, showToast]
   );
 
   // 2. Fetch Holdings & Transactions
@@ -231,26 +254,36 @@ export default function GoldSilverSection() {
       if (!background && holdingsRef.current.length === 0) {
         setLoading(true);
       }
-      const holdingsRes = await fetch("/api/v1/bullion/holdings");
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const headers: HeadersInit = session?.access_token
+        ? { Authorization: `Bearer ${session.access_token}` }
+        : {};
+      const holdingsRes = await fetchWithRetry("/api/v1/bullion/holdings", { headers });
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       if (!holdingsRes.ok) {
         const errJson = await readJsonSafe(holdingsRes);
-        throw new Error(extractApiErrorMessage(errJson, `Failed to load bullion holdings (HTTP ${holdingsRes.status})`));
+        const errMsg = extractApiErrorMessage(errJson, `Failed to load bullion holdings (HTTP ${holdingsRes.status})`);
+        console.warn("[Bullion] Failed to fetch portfolio:", errMsg);
+        showToast("Error", errMsg, "error");
+        return;
       }
       const json = await readJsonSafe<{ holdings?: BullionHolding[]; transactions?: typeof transactions }>(holdingsRes);
       setHoldings(json?.holdings || []);
       setTransactions(json?.transactions || []);
     } catch (err) {
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-      console.error("[Bullion] Error fetching portfolio:", err);
-      showToast("Error", err instanceof Error ? err.message : "Failed to load physical bullion holdings", "error");
+      const errMsg = err instanceof Error ? err.message : "Failed to load physical bullion holdings";
+      console.warn("[Bullion] Error fetching portfolio:", errMsg);
+      showToast("Error", errMsg, "error");
     } finally {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
       }
     }
-  }, [user, showToast]);
+  }, [user, supabase, fetchWithRetry, showToast]);
 
   useEffect(() => {
     void fetchRates();
@@ -281,6 +314,16 @@ export default function GoldSilverSection() {
       supabase.removeChannel(channel);
     };
   }, [user?.id, supabase, fetchData]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDataUpdated = () => {
+      void fetchRates(false);
+      void fetchData(true);
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+  }, [fetchRates, fetchData]);
 
   // Portfolio Summary
   const summary = useMemo(() => {
@@ -899,7 +942,7 @@ export default function GoldSilverSection() {
               <CardHeader>
                 <div className="flex items-center justify-between">
                   <div className="space-y-1">
-                    <CardTitle className="text-base flex items-center gap-2">
+                    <CardTitle as="h2" className="text-base flex items-center gap-2">
                       <ShieldCheck size={18} className="text-emerald-400" />
                       <span>Physical Custody & Storage Distribution</span>
                     </CardTitle>
@@ -980,6 +1023,7 @@ export default function GoldSilverSection() {
 
             {/* Storage Filter */}
             <select
+              aria-label="Filter bullion by storage location"
               value={storageFilter}
               onChange={(e) => setStorageFilter(e.target.value)}
               className="px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs text-[var(--app-fg)] focus:outline-hidden cursor-pointer"
@@ -992,6 +1036,7 @@ export default function GoldSilverSection() {
 
             {/* Form Factor Filter */}
             <select
+              aria-label="Filter bullion by asset type"
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
               className="px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs text-[var(--app-fg)] focus:outline-hidden cursor-pointer"
@@ -1016,6 +1061,7 @@ export default function GoldSilverSection() {
               />
               <input
                 type="text"
+                aria-label="Search bullion assets or HUID"
                 placeholder="Search asset, HUID..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -1122,9 +1168,9 @@ export default function GoldSilverSection() {
                           </span>
                         </div>
 
-                        <h3 className="font-bold text-base text-[var(--app-fg)] line-clamp-1" title={item.name}>
+                        <h2 className="font-bold text-base text-[var(--app-fg)] line-clamp-1" title={item.name}>
                           {item.name}
-                        </h3>
+                        </h2>
                       </div>
 
                       {/* Card Actions */}

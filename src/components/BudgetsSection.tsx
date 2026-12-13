@@ -846,7 +846,7 @@ export default function BudgetsSection() {
             iconColor={totalUnbudgeted > 0 ? "amber" : "emerald"}
             subtitle={
               totalUnbudgeted > 0
-                ? `${unbudgetedCategories.length} categories without limits`
+                ? `${unbudgetedCategories.length} ${unbudgetedCategories.length === 1 ? "category" : "categories"} without limits`
                 : "All outflows covered by budgets"
             }
           />
@@ -994,9 +994,9 @@ export default function BudgetsSection() {
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h4 className="text-xs sm:text-sm font-bold text-[var(--app-fg)]">
+                  <h2 className="text-xs sm:text-sm font-bold text-[var(--app-fg)]">
                     Unbudgeted Outflows Detected
-                  </h4>
+                  </h2>
                   <Badge variant="amber">{formatINR(totalUnbudgeted)} total</Badge>
                 </div>
                 <p className="text-xs text-[var(--app-muted)] mt-1">
@@ -1041,6 +1041,7 @@ export default function BudgetsSection() {
             <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
             <input
               type="text"
+              aria-label="Search category limits or notes"
               placeholder="Search category limits or notes..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -1092,6 +1093,7 @@ export default function BudgetsSection() {
           <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-[var(--app-border-subtle)]">
             <ArrowUpDown size={13} className="text-[var(--app-muted)]" />
             <select
+              aria-label="Sort category budgets"
               value={sortMode}
               onChange={(e) => setSortMode(e.target.value as BudgetSortMode)}
               className="text-xs font-mono py-1.5 px-2 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
@@ -1172,7 +1174,7 @@ export default function BudgetsSection() {
                           <Icon size={16} />
                         </div>
                         <div className="min-w-0">
-                          <h4 className="text-xs font-bold tracking-tight truncate text-[var(--app-fg)]">{item.category}</h4>
+                          <h2 className="text-xs font-bold tracking-tight truncate text-[var(--app-fg)]">{item.category}</h2>
                           <button
                             type="button"
                             onClick={() => setDrillDownCategory(item)}
@@ -1286,9 +1288,9 @@ export default function BudgetsSection() {
                         <Icon size={16} />
                       </div>
                       <div className="min-w-0">
-                        <h4 className="text-xs font-bold tracking-tight truncate text-[var(--app-fg)] group-hover:text-amber-400 transition-colors">
+                        <h2 className="text-xs font-bold tracking-tight truncate text-[var(--app-fg)] group-hover:text-amber-400 transition-colors">
                           {item.category}
-                        </h4>
+                        </h2>
                         {item.spentAmount > 0 ? (
                           <button
                             type="button"
@@ -1373,9 +1375,9 @@ export default function BudgetsSection() {
                   <PieChart size={18} />
                 </div>
                 <div>
-                  <h3 className="text-sm sm:text-base font-bold text-[var(--app-fg)]">
+                  <h2 className="text-sm sm:text-base font-bold text-[var(--app-fg)]">
                     Budget Allocation & Outflows Analysis
-                  </h3>
+                  </h2>
                   <p className="text-xs text-[var(--app-muted)]">
                     Visual distribution of monthly ceilings and realized expenditures for {monthDisplayTitle}
                   </p>
@@ -1389,7 +1391,7 @@ export default function BudgetsSection() {
                   onClick={() => setAnalyticsTab("BUDGET")}
                   className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer font-semibold ${
                     analyticsTab === "BUDGET"
-                      ? "bg-[var(--app-accent)] text-black font-bold shadow-xs"
+                      ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] font-bold shadow-xs"
                       : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                   }`}
                 >
@@ -1400,7 +1402,7 @@ export default function BudgetsSection() {
                   onClick={() => setAnalyticsTab("SPENT")}
                   className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer font-semibold ${
                     analyticsTab === "SPENT"
-                      ? "bg-[var(--app-accent)] text-black font-bold shadow-xs"
+                      ? "bg-[var(--app-accent)] text-[var(--app-accent-fg)] font-bold shadow-xs"
                       : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                   }`}
                 >
@@ -1593,7 +1595,7 @@ export default function BudgetsSection() {
           <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] p-5 sm:p-6 shadow-xs overflow-hidden">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-[var(--app-border-subtle)]">
               <div>
-                <h4 className="text-sm font-bold text-[var(--app-fg)]">Category Utilization & Risk Breakdown</h4>
+                <h2 className="text-sm font-bold text-[var(--app-fg)]">Category Utilization & Risk Breakdown</h2>
                 <p className="text-xs text-[var(--app-muted)]">Complete view of budget ceilings, realized spend, and buffer variance</p>
               </div>
               <span className="text-xs font-mono text-[var(--app-muted)]">
@@ -1748,7 +1750,7 @@ export default function BudgetsSection() {
                                       Math.ceil(item.spentAmount / 1000) * 1000 || item.meta.defaultAmount
                                     )
                                   }
-                                  className="px-2 py-1 rounded-md text-[10px] font-semibold bg-[var(--app-accent)] text-black hover:opacity-90 transition-all cursor-pointer flex items-center gap-1"
+                                  className="px-2 py-1 rounded-md text-[10px] font-semibold bg-[var(--app-accent)] text-[var(--app-accent-fg)] hover:opacity-90 transition-all cursor-pointer flex items-center gap-1"
                                 >
                                   <Plus size={11} />
                                   <span>Set Limit</span>
@@ -1801,9 +1803,9 @@ export default function BudgetsSection() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold text-[var(--app-fg)]">
+                      <h2 className="text-sm font-bold text-[var(--app-fg)]">
                         Unbudgeted Spending Leaks ({formatINR(totalUnbudgeted)})
-                      </h4>
+                      </h2>
                       <Badge variant="amber">{unbudgetedCategories.length} categories uncapped</Badge>
                     </div>
                     <p className="text-xs text-[var(--app-muted)] mt-1">

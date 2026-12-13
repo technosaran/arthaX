@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { GET as handleGmailCronGet } from "@/app/api/v1/integrations/gmail/cron/route";
@@ -6,6 +8,7 @@ import {
   isProviderSyncDue,
   markClientAutoSyncNow,
   resetAutoSyncInFlightForTests,
+  runMasterSync,
   runSilentBackgroundAutoSync,
 } from "@/utils/autoSyncClient";
 import { supabaseAdmin } from "@/utils/supabase/admin";
@@ -217,5 +220,106 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
 
     expect(second.syncedProviders).toEqual([]);
     expect(global.fetch).toHaveBeenCalledTimes(1); // Only automation/status check, 0 sync POSTs
+  });
+
+  it("runMasterSync bypasses cooldowns, syncs all active providers concurrently, and isolates partial errors", async () => {
+    const now = 1_700_000_000_000;
+    const recentIso = new Date(now - 30_000).toISOString();
+    markClientAutoSyncNow("usr-master-1", "gmail", now - 10_000);
+    markClientAutoSyncNow("usr-master-1", "zerodha", now - 10_000);
+    markClientAutoSyncNow("usr-master-1", "binance", now - 10_000);
+
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes("/api/v1/automation/status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            automation: {
+              gmail: { connected: true, syncStatus: "ACTIVE", lastSyncAt: recentIso },
+              zerodha: { configured: true, active: true, lastSyncAt: recentIso },
+              binance: { connected: true, lastSyncAt: recentIso },
+              pendingAttachments: { passwordRequiredCount: 0 },
+            },
+          }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/integrations/gmail/sync")) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { statementsCount: 2, casStatementsCount: 1, transactionsImported: 5, investmentTransactionsImported: 3 },
+          }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/integrations/zerodha/sync")) {
+        return {
+          ok: false,
+          status: 400,
+          json: async () => ({
+            success: false,
+            error: { message: "Zerodha session expired. Re-login required." },
+          }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/crypto/binance/sync")) {
+        return {
+          ok: true,
+          json: async () => ({ success: true }),
+        } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    const outcome = await runMasterSync({
+      userId: "usr-master-1",
+      accessToken: "tok",
+      nowMs: now,
+    });
+
+    expect(outcome.statusFetchFailed).toBe(false);
+    expect(outcome.syncedProviders).toEqual(expect.arrayContaining(["gmail", "binance"]));
+    expect(outcome.syncedProviders).not.toContain("zerodha");
+    expect(outcome.gmailStatementsCount).toBe(2);
+    expect(outcome.casStatementsCount).toBe(1);
+    expect(outcome.gmailTransactionsImported).toBe(8);
+    expect(outcome.anyDataChanged).toBe(true);
+    expect(outcome.errors).toEqual([
+      { provider: "zerodha", message: "Zerodha session expired. Re-login required." },
+    ]);
+  });
+
+  it("removes Sync Email & Sync Zerodha buttons from AccountsSection header and places single Master Sync button in TopNav header", () => {
+    const accountsSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/AccountsSection.tsx"),
+      "utf8"
+    );
+    const topNavSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/components/TopNav.tsx"),
+      "utf8"
+    );
+
+    expect(accountsSrc).not.toContain('"Sync Email"');
+    expect(accountsSrc).not.toContain('"Sync Zerodha"');
+    expect(topNavSrc).toContain('aria-label="Master sync all accounts and data"');
+    expect(topNavSrc).toContain("runMasterSync");
+  });
+
+  it("removes Sync Email / Sync Mail buttons from all other section headers", () => {
+    const sections = [
+      "BondsSection.tsx",
+      "ExpensesSection.tsx",
+      "MutualFundsSection.tsx",
+      "StocksSection.tsx",
+    ];
+    for (const file of sections) {
+      const src = fs.readFileSync(
+        path.resolve(process.cwd(), "src/components", file),
+        "utf8"
+      );
+      expect(src).not.toContain('"Sync Email"');
+      expect(src).not.toContain("Sync Mail");
+    }
   });
 });

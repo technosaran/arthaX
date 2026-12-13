@@ -219,7 +219,7 @@ export default function InteractiveLineChart({
       >
         <div>
           {title && (
-            <h3 className="text-sm font-extrabold tracking-tight flex items-center gap-2">
+            <h2 className="text-sm font-extrabold tracking-tight flex items-center gap-2">
               <span>{title}</span>
               <span
                 className="w-2 h-2 rounded-full ring-2 ring-opacity-30"
@@ -228,7 +228,7 @@ export default function InteractiveLineChart({
                   boxShadow: `0 0 8px ${color}`,
                 }}
               />
-            </h3>
+            </h2>
           )}
           {subtitle && (
             <p className="text-[11px] opacity-60 font-mono mt-0.5">{subtitle}</p>

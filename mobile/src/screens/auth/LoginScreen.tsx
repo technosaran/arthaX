@@ -26,6 +26,7 @@ import {
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { GoogleIcon } from '../../components/GoogleIcon';
+import { ArthaXLogo } from '../../components/ArthaXLogo';
 
 export const LoginScreen = () => {
   const insets = useSafeAreaInsets();
@@ -119,14 +120,6 @@ export const LoginScreen = () => {
           {/* Logo Badge */}
           <View
             style={{
-              width: 68,
-              height: 68,
-              borderRadius: 22,
-              backgroundColor: '#111827',
-              borderWidth: 1.5,
-              borderColor: '#10b981',
-              alignItems: 'center',
-              justifyContent: 'center',
               shadowColor: '#10b981',
               shadowOffset: { width: 0, height: 6 },
               shadowOpacity: 0.35,
@@ -135,7 +128,7 @@ export const LoginScreen = () => {
               marginBottom: 14,
             }}
           >
-            <Shield size={34} color="#10b981" />
+            <ArthaXLogo size={68} />
           </View>
 
           <Text style={{ fontSize: 32, fontWeight: '900', color: colors.text, letterSpacing: -1 }}>

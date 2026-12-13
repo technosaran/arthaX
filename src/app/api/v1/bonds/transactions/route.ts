@@ -10,7 +10,7 @@ import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { roundMoney, addMoney, mulMoney, divMoney } from "@/utils/money";
+import { addMoney, mulMoney, divMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 

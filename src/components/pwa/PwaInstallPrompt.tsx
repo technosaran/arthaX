@@ -172,10 +172,10 @@ export default function PwaInstallPrompt() {
             <button
               type="button"
               onClick={handleDismiss}
-              className="w-6 h-6 rounded-lg text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center justify-center cursor-pointer transition-colors -mr-1 -mt-1"
+              className="w-9 h-9 rounded-lg text-[var(--app-muted)] hover:text-[var(--app-fg)] flex items-center justify-center cursor-pointer transition-colors -mr-1 -mt-1"
               aria-label="Dismiss banner"
             >
-              <X size={14} />
+              <X aria-hidden="true" size={14} />
             </button>
           </div>
 
@@ -183,16 +183,16 @@ export default function PwaInstallPrompt() {
             <button
               type="button"
               onClick={handleDismiss}
-              className="px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer transition-colors"
+              className="min-h-10 px-3 py-1.5 rounded-xl text-xs font-medium text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer transition-colors"
             >
               Not now
             </button>
             <button
               type="button"
               onClick={handleInstallClick}
-              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer transition-all active:scale-95"
+              className="min-h-10 flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-[var(--app-accent-fg)] cursor-pointer transition-all active:scale-95"
             >
-              <Download size={13} />
+              <Download aria-hidden="true" size={13} />
               <span>{isIos ? "Add to Home Screen" : "Install App"}</span>
             </button>
           </div>
@@ -213,10 +213,10 @@ export default function PwaInstallPrompt() {
             <button
               type="button"
               onClick={() => setShowInstallModal(false)}
-              className="absolute top-4 right-4 w-7 h-7 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer"
+              className="absolute top-3 right-3 w-9 h-9 rounded-full border border-[var(--app-border)] flex items-center justify-center text-[var(--app-fg)] hover:bg-[var(--app-card-hover)] cursor-pointer"
               aria-label="Close dialog"
             >
-              <X size={14} />
+              <X aria-hidden="true" size={14} />
             </button>
 
             <div className="flex items-center gap-3 mb-4">
@@ -290,7 +290,7 @@ export default function PwaInstallPrompt() {
             <button
               type="button"
               onClick={() => setShowInstallModal(false)}
-              className="w-full py-2.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer transition-all active:scale-95"
+              className="w-full min-h-11 py-2.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-[var(--app-accent-fg)] cursor-pointer transition-all active:scale-95"
             >
               Got it, let&apos;s go
             </button>
@@ -329,7 +329,7 @@ export default function PwaInstallPrompt() {
                 setShowUpdateBanner(false);
                 window.dispatchEvent(new CustomEvent("arthax:apply-pwa-update"));
               }}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white cursor-pointer active:scale-95"
+              className="min-h-9 px-3 py-1.5 rounded-xl text-xs font-bold bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-[var(--app-accent-fg)] cursor-pointer active:scale-95"
             >
               Update Now
             </button>

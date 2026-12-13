@@ -218,6 +218,15 @@ export default function FnoSection() {
     }
   }, [user, fetchData, supabase]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDataUpdated = () => {
+      void fetchData();
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+  }, [fetchData]);
+
   // Sync F&O positions directly from Zerodha Kite API
   const handleSyncZerodha = async () => {
     if (syncingZerodha) return;
@@ -959,10 +968,10 @@ export default function FnoSection() {
             <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] overflow-hidden shadow-xs">
               <div className="p-4 border-b border-[var(--app-border)] flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-[var(--app-fg)] flex items-center gap-2">
+                  <h2 className="text-sm font-bold text-[var(--app-fg)] flex items-center gap-2">
                     <History size={16} className="text-sky-400" />
-                    <span>F&O Execution &amp; Statutory Charges Ledger</span>
-                  </h3>
+                    <span>F&amp;O Execution &amp; Statutory Charges Ledger</span>
+                  </h2>
                   <p className="text-xs text-[var(--app-muted)]">
                     Includes computed Zerodha brokerage cap, STT, exchange fees &amp; GST
                   </p>

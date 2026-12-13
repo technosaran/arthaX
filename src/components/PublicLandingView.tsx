@@ -33,8 +33,8 @@ export default function PublicLandingView() {
       <main className="flex-1 max-w-6xl mx-auto w-full px-4 sm:px-8 py-12 sm:py-20 space-y-20">
         {/* Hero Section */}
         <section className="text-center space-y-6 max-w-3xl mx-auto pt-4 sm:pt-8">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-mono font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-xs">
-            <ShieldCheck size={13} />
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md text-xs font-mono font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 shadow-xs">
+            <ShieldCheck aria-hidden="true" size={13} />
             <span>Personal Wealth &amp; Portfolio Tracker</span>
           </div>
 
@@ -42,43 +42,43 @@ export default function PublicLandingView() {
             Multi-Asset Wealth &amp; Expense Ledger
           </h1>
 
-          <p className="text-sm sm:text-base md:text-lg opacity-75 leading-relaxed">
+          <p className="text-sm sm:text-base md:text-lg text-[var(--app-fg-muted)] leading-relaxed">
             <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives, protected with AES-256 encryption and PostgreSQL Row-Level Security.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             <Link
               href="/login"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-sm px-5 py-3 shadow-sm transition-colors"
+              className="w-full sm:w-auto min-h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-sm px-5 py-3 shadow-sm transition-colors"
             >
               <span>Access Your Portfolio</span>
-              <ChevronRight size={16} />
+              <ChevronRight aria-hidden="true" size={16} />
             </Link>
             <a
               href="#transparency"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:border-emerald-500/40 font-medium text-sm px-5 py-3 transition-colors"
+              className="w-full sm:w-auto min-h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:border-emerald-500/40 font-medium text-sm px-5 py-3 transition-colors"
             >
-              <ShieldCheck size={16} className="text-emerald-400" />
+              <ShieldCheck aria-hidden="true" size={16} className="text-emerald-700 dark:text-emerald-400" />
               <span>Google Data Transparency</span>
             </a>
           </div>
 
           {/* Trust Badges */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono opacity-70">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono text-[var(--app-fg-muted)]">
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 size={14} className="text-emerald-400" />
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
               <span>Free &amp; Private</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 size={14} className="text-emerald-400" />
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
               <span>AES-256 Encrypted</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 size={14} className="text-emerald-400" />
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
               <span>No Ads or Data Selling</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
-              <CheckCircle2 size={14} className="text-emerald-400" />
+              <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
               <span>Row-Level Security</span>
             </div>
           </div>
@@ -97,61 +97,61 @@ export default function PublicLandingView() {
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
                 <TrendingUp size={22} />
               </div>
               <h3 className="text-base font-bold">Multi-Asset Tracking</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 Live valuation for Indian Equities (NSE/BSE), AMFI Mutual Funds, Fixed Income Sovereign Gold Bonds (SGB), Bullion, and F&amp;O positions.
               </p>
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20">
                 <RefreshCw size={22} />
               </div>
               <h3 className="text-base font-bold">Broker &amp; Exchange Auto-Sync</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 Connect your Zerodha Kite account for automated holdings synchronization, executed trade journals, and real-time P&amp;L intelligence.
               </p>
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                 <PieChart size={22} />
               </div>
               <h3 className="text-base font-bold">Family Cashflow &amp; Budgets</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 Manage accounts across family members, tag transactions, monitor monthly budgets, track tax harvesting liabilities, and review unified balance sheets.
               </p>
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                 <FileText size={22} />
               </div>
               <h3 className="text-base font-bold">Email Statement Auto-Parser</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 Automatically discover and parse bank e-statements, broker contract notes, and mutual fund CAS statements directly from Gmail.
               </p>
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20">
                 <Lock size={22} />
               </div>
               <h3 className="text-base font-bold">PostgreSQL Row-Level Security</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 All records are strictly isolated at the database level with Supabase PostgreSQL RLS. Only your verified session can decrypt or access your records.
               </p>
             </Card>
 
             <Card className="p-6 space-y-3 card-hover-dynamic">
-              <div className="p-2.5 w-fit rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
+              <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20">
                 <EyeOff size={22} />
               </div>
               <h3 className="text-base font-bold">Zero Data Monetization</h3>
-              <p className="text-xs sm:text-sm opacity-70 leading-relaxed">
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
                 We believe financial privacy is a fundamental human right. We do not display ads, sell data to brokers, or share records with third parties.
               </p>
             </Card>
@@ -161,14 +161,14 @@ export default function PublicLandingView() {
         {/* Google Data Transparency & Limited Use Section */}
         <section id="transparency" className="space-y-6 scroll-mt-24">
           <div className="text-center space-y-2 max-w-xl mx-auto">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-medium bg-sky-500/10 text-sky-400 border border-sky-500/20">
-              <ShieldCheck size={14} />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-mono font-medium bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20">
+              <ShieldCheck aria-hidden="true" size={14} />
               <span>Google API Compliance</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
               Google Data &amp; OAuth Transparency
             </h2>
-            <p className="text-xs sm:text-sm opacity-70">
+            <p className="text-xs sm:text-sm text-[var(--app-fg-muted)]">
               How arthaX accesses, handles, and protects information requested through Google OAuth services.
             </p>
           </div>
@@ -176,30 +176,30 @@ export default function PublicLandingView() {
           <Card className="p-6 sm:p-8 space-y-6 border-emerald-500/30 bg-emerald-500/[0.02]">
             <div className="space-y-4">
               <h3 className="text-lg font-bold flex items-center gap-2">
-                <Mail size={20} className="text-emerald-400" />
+                <Mail aria-hidden="true" size={20} className="text-emerald-700 dark:text-emerald-400" />
                 <span>Purpose of Requested Google OAuth Scopes</span>
               </h3>
-              <p className="text-xs sm:text-sm opacity-80 leading-relaxed">
-                <strong>arthaX</strong> requests access only to the minimal necessary Google scopes required to deliver secure authentication and optional financial statement extraction:
+              <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
+                <strong className="text-[var(--app-fg)]">arthaX</strong> requests access only to the minimal necessary Google scopes required to deliver secure authentication and optional financial statement extraction:
               </p>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
                 <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2">
-                  <div className="flex items-center gap-2 font-mono text-xs text-emerald-400">
-                    <CheckCircle2 size={16} />
+                  <div className="flex items-center gap-2 font-mono text-xs text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 aria-hidden="true" size={16} />
                     <span>Basic Authentication (email, profile, openid)</span>
                   </div>
-                  <p className="text-xs opacity-75 leading-relaxed">
+                  <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                     Used exclusively to verify your identity, create your private workspace, and authenticate sessions securely without requiring or storing passwords on our servers.
                   </p>
                 </div>
 
                 <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2">
-                  <div className="flex items-center gap-2 font-mono text-xs text-sky-400">
-                    <CheckCircle2 size={16} />
+                  <div className="flex items-center gap-2 font-mono text-xs text-sky-700 dark:text-sky-400">
+                    <CheckCircle2 aria-hidden="true" size={16} />
                     <span>Optional Financial E-Statement Sync (gmail.readonly)</span>
                   </div>
-                  <p className="text-xs opacity-75 leading-relaxed">
+                  <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                     If you explicitly connect Gmail sync in Settings, read-only access is used strictly on-demand to identify financial transaction receipts (mutual fund CAS statements, broker notes). arthaX never reads personal messages, composes, or deletes emails.
                   </p>
                 </div>
@@ -208,7 +208,7 @@ export default function PublicLandingView() {
 
             {/* Canonical Limited Use Disclosure */}
             <div className="p-5 rounded-xl border border-sky-500/20 bg-sky-500/5 space-y-3">
-              <h4 className="text-xs font-bold font-mono uppercase tracking-wider text-sky-400">
+              <h4 className="text-xs font-bold font-mono uppercase tracking-wider text-sky-700 dark:text-sky-400">
                 Google API Services User Data Policy: Limited Use Disclosure
               </h4>
               <p className="text-xs sm:text-sm font-medium leading-relaxed opacity-90">
@@ -217,14 +217,14 @@ export default function PublicLandingView() {
                   href="https://developers.google.com/terms/api-services-user-data-policy"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-emerald-400 hover:underline inline-flex items-center gap-0.5"
+                  className="text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5 py-1"
                 >
                   <span>Google API Services User Data Policy</span>
-                  <ExternalLink size={12} />
+                  <ExternalLink aria-hidden="true" size={12} />
                 </a>
                 , including the Limited Use requirements.
               </p>
-              <ul className="list-disc pl-5 space-y-1 text-xs opacity-75">
+              <ul className="list-disc pl-5 space-y-1 text-xs text-[var(--app-fg-muted)]">
                 <li>Google user data is never used to serve advertisements.</li>
                 <li>Google user data is never transferred to external third parties or data brokers.</li>
                 <li>Google user data is never used for training generalized machine learning or AI models.</li>
@@ -234,14 +234,14 @@ export default function PublicLandingView() {
 
             {/* Quick Links */}
             <div className="flex flex-wrap items-center gap-4 pt-2 text-xs font-medium">
-              <Link href="/privacy" className="text-emerald-400 hover:underline inline-flex items-center gap-1">
+              <Link href="/privacy" className="py-2 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
                 <span>Read Full Privacy Policy</span>
-                <ArrowRight size={13} />
+                <ArrowRight aria-hidden="true" size={13} />
               </Link>
-              <span className="opacity-30">•</span>
-              <Link href="/terms" className="text-emerald-400 hover:underline inline-flex items-center gap-1">
+              <span aria-hidden="true" className="opacity-30">•</span>
+              <Link href="/terms" className="py-2 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
                 <span>View Terms of Service</span>
-                <ArrowRight size={13} />
+                <ArrowRight aria-hidden="true" size={13} />
               </Link>
             </div>
           </Card>
@@ -253,32 +253,32 @@ export default function PublicLandingView() {
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
               Data Ownership &amp; Deletion
             </h2>
-            <p className="text-xs sm:text-sm opacity-70">
+            <p className="text-xs sm:text-sm text-[var(--app-fg-muted)]">
               You control your data at all times. Export or permanently delete your account with one click.
             </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <Card className="p-6 space-y-2">
-              <Database size={20} className="text-emerald-400" />
+              <Database aria-hidden="true" size={20} className="text-emerald-700 dark:text-emerald-400" />
               <h3 className="text-sm font-bold">Complete Portability</h3>
-              <p className="text-xs opacity-70 leading-relaxed">
+              <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                 Export all historical transactions, holdings, and portfolio analytics to standard CSV and JSON formats anytime.
               </p>
             </Card>
 
             <Card className="p-6 space-y-2">
-              <ShieldCheck size={20} className="text-sky-400" />
+              <ShieldCheck aria-hidden="true" size={20} className="text-sky-700 dark:text-sky-400" />
               <h3 className="text-sm font-bold">Right to Erasure</h3>
-              <p className="text-xs opacity-70 leading-relaxed">
+              <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                 Permanently purge your account, database entries, and OAuth credentials with zero lingering backups upon request.
               </p>
             </Card>
 
             <Card className="p-6 space-y-2">
-              <Lock size={20} className="text-amber-400" />
+              <Lock aria-hidden="true" size={20} className="text-amber-700 dark:text-amber-400" />
               <h3 className="text-sm font-bold">Zero Third-Party Trackers</h3>
-              <p className="text-xs opacity-70 leading-relaxed">
+              <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                 No third-party tracking scripts, marketing pixels, or invasive session recorders are deployed on arthaX.
               </p>
             </Card>
@@ -290,16 +290,16 @@ export default function PublicLandingView() {
           <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight">
             Ready to Take Control of Your Wealth?
           </h2>
-          <p className="text-xs sm:text-sm opacity-75 max-w-lg mx-auto leading-relaxed">
+          <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] max-w-lg mx-auto leading-relaxed">
             Join arthaX today. Free forever for personal use, completely open, and private by design.
           </p>
           <div className="pt-2">
             <Link
               href="/login"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-sm sm:text-base px-6 py-3 shadow-md transition-colors"
+              className="min-h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-sm sm:text-base px-6 py-3 shadow-md transition-colors"
             >
               <span>Get Started Now</span>
-              <ArrowRight size={16} />
+              <ArrowRight aria-hidden="true" size={16} />
             </Link>
           </div>
         </section>

@@ -8,9 +8,9 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
-import { Wifi, Building2, CreditCard as CardIcon, ShieldCheck } from 'lucide-react-native';
-import Svg, { Rect, Path } from 'react-native-svg';
+import { Wifi, ShieldCheck } from 'lucide-react-native';
 import { Account } from '../types';
+import { BankLogo, getKnownBankMark } from './BankLogo';
 import { formatIndianCurrency } from './CurrencyText';
 import { MONO_FONT, TABULAR_NUMS_STYLE } from '../theme/platform';
 
@@ -84,12 +84,104 @@ export function getCardTheme(name: string, institution: string, type: string) {
       network: 'RUPAY PLATINUM',
     };
   }
-  if (clean.includes('zerodha') || clean.includes('demat') || type === 'INVESTMENT') {
+  if (clean.includes('indian bank') || clean.includes('indianbank') || clean.includes('indbank')) {
+    return {
+      colors: ['#183883', '#071330'] as const,
+      borderColor: '#FEB135',
+      ambientGlow: 'rgba(254, 177, 53, 0.25)',
+      badge: 'INDIAN BANK',
+      network: 'RUPAY SELECT',
+    };
+  }
+  if (clean.includes('kotak')) {
+    return {
+      colors: ['#7f1d1d', '#2b090d'] as const,
+      borderColor: '#ef4444',
+      ambientGlow: 'rgba(239, 68, 68, 0.3)',
+      badge: 'KOTAK MAHINDRA',
+      network: 'VISA PLATINUM',
+    };
+  }
+  if (clean.includes('pnb') || clean.includes('punjab national')) {
+    return {
+      colors: ['#7f1d1d', '#3b0712'] as const,
+      borderColor: '#facc15',
+      ambientGlow: 'rgba(250, 204, 21, 0.25)',
+      badge: 'PUNJAB NATIONAL',
+      network: 'RUPAY',
+    };
+  }
+  if (clean.includes('baroda') || /\bbob\b/.test(clean)) {
+    return {
+      colors: ['#c2410c', '#431407'] as const,
+      borderColor: '#fb923c',
+      ambientGlow: 'rgba(251, 146, 60, 0.28)',
+      badge: 'BANK OF BARODA',
+      network: 'VISA',
+    };
+  }
+  if (clean.includes('canara')) {
+    return {
+      colors: ['#0369a1', '#0c4a6e'] as const,
+      borderColor: '#facc15',
+      ambientGlow: 'rgba(56, 189, 248, 0.28)',
+      badge: 'CANARA BANK',
+      network: 'RUPAY',
+    };
+  }
+  if (clean.includes('idfc')) {
+    return {
+      colors: ['#881337', '#3b071e'] as const,
+      borderColor: '#f59e0b',
+      ambientGlow: 'rgba(245, 158, 11, 0.25)',
+      badge: 'IDFC FIRST',
+      network: 'VISA SIGNATURE',
+    };
+  }
+  if (clean.includes('indusind')) {
+    return {
+      colors: ['#7f1d1d', '#2d0606'] as const,
+      borderColor: '#eab308',
+      ambientGlow: 'rgba(234, 179, 8, 0.25)',
+      badge: 'INDUSIND BANK',
+      network: 'MASTERCARD',
+    };
+  }
+  if (clean.includes('yes bank') || /\byes\b/.test(clean)) {
+    return {
+      colors: ['#1e3a8a', '#0b1c4d'] as const,
+      borderColor: '#ef4444',
+      ambientGlow: 'rgba(59, 130, 246, 0.28)',
+      badge: 'YES BANK',
+      network: 'MASTERCARD',
+    };
+  }
+  if (clean.includes('cash') || clean.includes('liquid') || type === 'WALLET') {
+    return {
+      colors: ['#065f46', '#022c22'] as const,
+      borderColor: '#10b981',
+      ambientGlow: 'rgba(16, 185, 129, 0.25)',
+      badge: 'LIQUID CASH',
+      network: 'PHYSICAL RESERVE',
+    };
+  }
+  if (clean.includes('zerodha') || clean.includes('groww') || clean.includes('angel') || clean.includes('upstox') || clean.includes('dhan') || clean.includes('kuvera') || clean.includes('demat') || type === 'INVESTMENT') {
+    const brokerBadge = clean.includes('groww')
+      ? 'GROWW'
+      : clean.includes('angel')
+      ? 'ANGEL ONE'
+      : clean.includes('upstox')
+      ? 'UPSTOX'
+      : clean.includes('dhan')
+      ? 'DHAN'
+      : clean.includes('zerodha') || clean.includes('kite') || clean.includes('coin')
+      ? 'ZERODHA DEMAT'
+      : 'INVESTMENT DEMAT';
     return {
       colors: ['#0f766e', '#134e4a'] as const,
       borderColor: '#14b8a6',
       ambientGlow: 'rgba(20, 184, 166, 0.3)',
-      badge: 'ZERODHA DEMAT',
+      badge: brokerBadge,
       network: 'SEBI REGISTERED',
     };
   }
@@ -163,22 +255,46 @@ export const AppleWalletAccountCard: React.FC<AppleWalletAccountCardProps> = ({
       >
         {/* Top Header Row */}
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, marginRight: 8 }}>
             <View
               style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
-                borderRadius: 8,
-                backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                width: 40,
+                height: 40,
+                borderRadius: 11,
+                overflow: 'hidden',
+                borderWidth: 1,
+                borderColor: 'rgba(255, 255, 255, 0.25)',
+                alignItems: 'center',
+                justifyContent: 'center',
               }}
             >
-              <Text style={{ fontSize: 11, fontWeight: '800', color: '#ffffff', letterSpacing: 0.8 }}>
-                {theme.badge}
+              <BankLogo
+                name={
+                  account.institution && getKnownBankMark(account.institution)
+                    ? account.institution
+                    : account.name || account.institution
+                }
+                size={40}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <View
+                style={{
+                  alignSelf: 'flex-start',
+                  paddingHorizontal: 8,
+                  paddingVertical: 2,
+                  borderRadius: 7,
+                  backgroundColor: 'rgba(255, 255, 255, 0.15)',
+                }}
+              >
+                <Text style={{ fontSize: 10, fontWeight: '800', color: '#ffffff', letterSpacing: 0.8 }} numberOfLines={1}>
+                  {theme.badge}
+                </Text>
+              </View>
+              <Text style={{ fontSize: 11, color: 'rgba(255, 255, 255, 0.72)', fontWeight: '600', marginTop: 2 }} numberOfLines={1}>
+                {account.type.replace('_', ' ')}
               </Text>
             </View>
-            <Text style={{ fontSize: 12, color: 'rgba(255, 255, 255, 0.7)', fontWeight: '600' }}>
-              {account.type.replace('_', ' ')}
-            </Text>
           </View>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

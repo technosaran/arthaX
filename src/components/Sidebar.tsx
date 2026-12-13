@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   LayoutDashboard,
   Landmark,
@@ -86,6 +86,17 @@ export default function Sidebar({
   const { showToast } = useToast();
 
   const [hoveredItemId, setHoveredItemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (collapsed || typeof window === "undefined") return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && window.innerWidth < 768) {
+        setCollapsed(true);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [collapsed, setCollapsed]);
 
   const handleTabSelect = (tabId: string) => {
     setActiveTab(tabId);
@@ -218,12 +229,12 @@ export default function Sidebar({
               <button
                 type="button"
                 onClick={() => setCollapsed(true)}
-                className="flex items-center justify-center w-8 h-8 rounded-xl border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer opacity-75 hover:opacity-100 active:scale-95 fintech-focus"
+                className="flex items-center justify-center w-10 h-10 md:w-8 md:h-8 rounded-xl border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer opacity-80 hover:opacity-100 active:scale-95 fintech-focus"
                 aria-label="Collapse sidebar"
                 title="Collapse sidebar"
               >
-                <X size={15} className="md:hidden" />
-                <ChevronLeft size={15} className="hidden md:block" />
+                <X aria-hidden="true" size={15} className="md:hidden" />
+                <ChevronLeft aria-hidden="true" size={15} className="hidden md:block" />
               </button>
             </div>
           )}

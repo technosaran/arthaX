@@ -93,6 +93,7 @@ interface ActivityItem {
   category?: string;
   date: string;
   accountName?: string;
+  toAccountName?: string;
   notes?: string | null;
 }
 
@@ -990,6 +991,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         amount: t.amount,
         category: "Transfer",
         date: t.transfer_date,
+        accountName: fromName,
+        toAccountName: toName,
         notes: t.notes,
       };
     });
@@ -1116,7 +1119,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     }}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
                       currencyView === "USD"
-                        ? "bg-[var(--app-card-elevated)] text-amber-400 border border-[var(--app-border)] shadow-xs"
+                        ? "bg-[var(--app-card-elevated)] text-amber-700 dark:text-amber-400 border border-[var(--app-border)] shadow-xs"
                         : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                     }`}
                   >
@@ -1424,7 +1427,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 <div className="flex items-center justify-between text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)]">
                   <span>
                     {anomalyCount > 0 ? (
-                      <span className="text-amber-400 font-semibold">{anomalyCount} spend spike{anomalyCount > 1 ? "s" : ""} flagged</span>
+                      <span className="text-amber-700 dark:text-amber-400 font-semibold">{anomalyCount} spend spike{anomalyCount > 1 ? "s" : ""} flagged</span>
                     ) : (
                       <span>No unusual burn spikes</span>
                     )}
@@ -1522,9 +1525,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           >
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+                <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
                   Top Spending Categories
-                </h3>
+                </h2>
                 <p className="text-xs text-[var(--app-muted)] mt-0.5">
                   Monthly distribution of outflows
                 </p>
@@ -1606,9 +1609,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           >
             <div className="flex items-center justify-between mb-5">
               <div>
-                <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+                <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
                   Connected Accounts
-                </h3>
+                </h2>
                 <p className="text-xs text-[var(--app-muted)] mt-0.5">
                   {accounts.length} active {accounts.length === 1 ? "holding" : "holdings"}
                 </p>
@@ -1663,7 +1666,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     className="flex items-center justify-between p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] transition-all cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)]"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <BankLogo name={acc.name} size={34} className="flex-shrink-0" />
+                      <div className="w-9 h-9 rounded-xl overflow-hidden flex-shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/15">
+                        <BankLogo name={acc.name} size={36} className="!rounded-none" />
+                      </div>
                       <div className="min-w-0">
                         <div className="font-bold text-xs text-[var(--app-fg)] truncate">
                           {acc.name}
@@ -1685,7 +1690,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     <div className="text-right flex-shrink-0">
                       <div
                         className={`font-mono font-bold text-xs sm:text-sm tabular-nums ${
-                          acc.classification === "liability" ? "text-rose-400" : "text-[var(--app-fg)]"
+                          acc.classification === "liability" ? "text-rose-700 dark:text-rose-400" : "text-[var(--app-fg)]"
                         }`}
                       >
                         {formatCurrency(acc.balance)}
@@ -1693,8 +1698,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                       <span
                         className={`text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-sm ${
                           acc.classification === "liability"
-                            ? "bg-rose-500/10 text-rose-400"
-                            : "bg-emerald-500/10 text-emerald-400"
+                            ? "bg-rose-500/10 text-rose-700 dark:text-rose-400"
+                            : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
                         }`}
                       >
                         {acc.classification === "liability" ? "Liability" : "Asset"}
@@ -1714,9 +1719,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         >
           <div className="flex items-center justify-between mb-5">
             <div>
-              <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
+              <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">
                 Recent Financial Activity
-              </h3>
+              </h2>
               <p className="text-xs text-[var(--app-muted)] mt-0.5">
                 Latest transactions across your active holdings
               </p>
@@ -1773,6 +1778,21 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                           <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center flex-shrink-0">
                             <TrendingUp size={16} />
                           </div>
+                        ) : act.accountName ? (
+                          <div className="flex items-center shrink-0">
+                            <BankLogo
+                              name={act.accountName}
+                              size={act.toAccountName ? 24 : 34}
+                              className="ring-2 ring-[var(--app-card)] rounded-md relative z-10"
+                            />
+                            {act.toAccountName && (
+                              <BankLogo
+                                name={act.toAccountName}
+                                size={24}
+                                className="-ml-2 ring-2 ring-[var(--app-card)] rounded-md"
+                              />
+                            )}
+                          </div>
                         ) : (
                           <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center flex-shrink-0">
                             <ArrowLeftRight size={16} />
@@ -1802,7 +1822,17 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                           {act.accountName && (
                             <>
                               <span>•</span>
-                              <span className="truncate">{act.accountName}</span>
+                              <span className="inline-flex items-center gap-1.5 min-w-0">
+                                <BankLogo name={act.accountName} size={14} />
+                                <span className="truncate">{act.accountName}</span>
+                                {act.toAccountName && (
+                                  <>
+                                    <span className="text-sky-400">→</span>
+                                    <BankLogo name={act.toAccountName} size={14} />
+                                    <span className="truncate">{act.toAccountName}</span>
+                                  </>
+                                )}
+                              </span>
                             </>
                           )}
                         </div>

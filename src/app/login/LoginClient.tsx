@@ -331,34 +331,35 @@ export default function LoginClient() {
       style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
     >
       {/* Background ambient lighting effects */}
-      <div className="absolute top-0 left-1/4 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none -translate-y-1/2" />
-      <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-blue-500/5 rounded-full blur-3xl pointer-events-none translate-y-1/2" />
+      <div aria-hidden="true" className="absolute top-0 left-1/4 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none -translate-y-1/2" />
+      <div aria-hidden="true" className="absolute bottom-0 right-1/4 w-96 h-96 bg-blue-500/5 rounded-full blur-3xl pointer-events-none translate-y-1/2" />
 
       {/* Floating Theme Switcher */}
-      <div className="absolute top-4 right-4 z-20">
+      <header className="absolute top-4 right-4 z-20">
         <button
           type="button"
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          className="p-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer shadow-xs active:scale-95 fintech-focus"
+          className="w-11 h-11 flex items-center justify-center rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] transition-all cursor-pointer shadow-xs active:scale-95 fintech-focus"
           title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-          aria-label="Toggle visual theme"
+          aria-label={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
+          aria-pressed={theme === "light"}
         >
           {theme === "dark" ? (
-            <Moon size={16} className="text-sky-400" />
+            <Moon size={16} aria-hidden="true" className="text-sky-400" />
           ) : (
-            <Sun size={16} className="text-amber-500" />
+            <Sun size={16} aria-hidden="true" className="text-amber-500" />
           )}
         </button>
-      </div>
+      </header>
 
       {/* Main Dual-Panel Container */}
-      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center relative z-10">
+      <main className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center relative z-10">
         
         {/* Left Column: Brand & Security Showcase */}
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-between space-y-8 pr-4">
           <div className="space-y-6">
             {/* Header Brand */}
-            <Link href="/" className="flex items-center gap-3 w-fit group rounded-xl fintech-focus">
+            <Link href="/" aria-label="arthaX Home" className="flex items-center gap-3 w-fit group rounded-xl fintech-focus">
               <Logo size={42} showText={true} />
             </Link>
 
@@ -367,7 +368,7 @@ export default function LoginClient() {
               <h1 className="text-3xl xl:text-4xl font-extrabold tracking-tight leading-tight">
                 Intelligent Personal Finance & Wealth Management
               </h1>
-              <p className="text-sm opacity-70 leading-relaxed font-normal">
+              <p className="text-sm text-[var(--app-fg-muted)] leading-relaxed font-normal">
                 Manage accounts, track liquidity, automate bookkeeping, and monitor cashflow with complete privacy.
               </p>
             </div>
@@ -375,36 +376,36 @@ export default function LoginClient() {
             {/* Core Pillars */}
             <div className="space-y-3 pt-2">
               <Card className="flex items-start gap-3.5 p-3.5">
-                <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex-shrink-0 mt-0.5">
+                <div aria-hidden="true" className="p-2 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 flex-shrink-0 mt-0.5">
                   <ShieldCheck size={18} />
                 </div>
                 <div>
                   <h2 className="text-xs font-bold">Private &amp; Protected</h2>
-                  <p className="text-[11px] opacity-70 leading-relaxed mt-0.5">
+                  <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
                     Your financial data is strictly yours. Every account, transaction, and budget is encrypted and protected by Row-Level Security.
                   </p>
                 </div>
               </Card>
 
               <Card className="flex items-start gap-3.5 p-3.5">
-                <div className="p-2 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20 flex-shrink-0 mt-0.5">
+                <div aria-hidden="true" className="p-2 rounded-xl bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex-shrink-0 mt-0.5">
                   <Zap size={18} />
                 </div>
                 <div>
                   <h2 className="text-xs font-bold">Fast &amp; Responsive</h2>
-                  <p className="text-[11px] opacity-70 leading-relaxed mt-0.5">
+                  <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
                     Fast local cache with live updates synchronized across your devices.
                   </p>
                 </div>
               </Card>
 
               <Card className="flex items-start gap-3.5 p-3.5">
-                <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20 flex-shrink-0 mt-0.5">
+                <div aria-hidden="true" className="p-2 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 flex-shrink-0 mt-0.5">
                   <TrendingUp size={18} />
                 </div>
                 <div>
                   <h2 className="text-xs font-bold">Unified Ledger & Analytics</h2>
-                  <p className="text-[11px] opacity-70 leading-relaxed mt-0.5">
+                  <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
                     Portfolio net worth calculation, liquid balances, category budgets, and detailed exportable statements.
                   </p>
                 </div>
@@ -413,10 +414,10 @@ export default function LoginClient() {
           </div>
 
           {/* Interactive Live Status Indicator */}
-          <div className="flex items-center justify-between text-[11px] font-mono opacity-60 pt-4 border-t border-[var(--app-border-subtle)]">
+          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--app-fg-muted)] pt-4 border-t border-[var(--app-border-subtle)]">
             <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span>Encrypted & Private</span>
+              <span aria-hidden="true" className="w-2 h-2 rounded-full bg-emerald-500" />
+              <span>Encrypted &amp; Private</span>
             </div>
             <span>arthaX</span>
           </div>
@@ -429,12 +430,12 @@ export default function LoginClient() {
           >
             {/* Mobile Header Brand */}
             <div className="flex lg:hidden flex-col items-center text-center space-y-2 pb-2">
-              <Link href="/" className="group rounded-xl fintech-focus">
+              <Link href="/" aria-label="arthaX Home" className="group rounded-xl fintech-focus py-1">
                 <Logo size={42} showText={true} />
               </Link>
-              <p className="text-xs opacity-70 max-w-xs font-medium">
-                Intelligent Personal Finance & Wealth Management
-              </p>
+              <h1 className="text-base font-bold tracking-tight text-[var(--app-fg)] max-w-xs">
+                Intelligent Personal Finance &amp; Wealth Management
+              </h1>
             </div>
 
             {/* Mode Switcher Tabs */}
@@ -454,12 +455,12 @@ export default function LoginClient() {
             ) : (
               <div className="flex items-center justify-between pb-1 border-b border-[var(--app-border-subtle)]">
                 <div className="flex items-center gap-2">
-                  <div className="p-1.5 rounded-lg bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                  <div aria-hidden="true" className="p-1.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                     <KeyRound size={16} />
                   </div>
                   <div>
-                    <h3 className="text-sm font-bold">Password Recovery</h3>
-                    <p className="text-[11px] opacity-70">Enter your email to receive recovery instructions</p>
+                    <h2 className="text-sm font-bold">Password Recovery</h2>
+                    <p className="text-[11px] text-[var(--app-fg-muted)]">Enter your email to receive recovery instructions</p>
                   </div>
                 </div>
                 <button
@@ -469,7 +470,7 @@ export default function LoginClient() {
                     setErrorMessage(null);
                     setSuccessMessage(null);
                   }}
-                  className="text-xs font-bold text-emerald-400 hover:underline cursor-pointer"
+                  className="min-h-10 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-lg fintech-focus"
                 >
                   Cancel
                 </button>
@@ -478,16 +479,16 @@ export default function LoginClient() {
 
             {/* Error Banner */}
             {errorMessage && (
-              <div className="flex items-start gap-2.5 p-3.5 text-xs border border-rose-500/30 rounded-2xl bg-rose-950/20 text-rose-400 animate-in fade-in">
-                <AlertCircle size={16} className="flex-shrink-0 mt-0.5 text-rose-400" />
+              <div role="alert" className="flex items-start gap-2.5 p-3.5 text-xs border border-rose-500/30 rounded-2xl bg-rose-500/10 text-rose-700 dark:text-rose-400 animate-in fade-in">
+                <AlertCircle aria-hidden="true" size={16} className="flex-shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{errorMessage}</span>
               </div>
             )}
 
             {/* Success Banner */}
             {successMessage && (
-              <div className="flex items-start gap-2.5 p-3.5 text-xs border border-emerald-500/30 rounded-2xl bg-emerald-950/20 text-emerald-400 animate-in fade-in">
-                <CheckCircle2 size={16} className="flex-shrink-0 mt-0.5 text-emerald-400" />
+              <div role="status" className="flex items-start gap-2.5 p-3.5 text-xs border border-emerald-500/30 rounded-2xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 animate-in fade-in">
+                <CheckCircle2 aria-hidden="true" size={16} className="flex-shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{successMessage}</span>
               </div>
             )}
@@ -503,7 +504,7 @@ export default function LoginClient() {
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Enter your full name"
-                  leftIcon={<User size={13} className="text-emerald-400" />}
+                  leftIcon={<User size={13} className="text-emerald-700 dark:text-emerald-400" />}
                   required
                 />
               )}
@@ -517,7 +518,7 @@ export default function LoginClient() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Enter your email address"
-                leftIcon={<Mail size={13} className="text-emerald-400" />}
+                leftIcon={<Mail size={13} className="text-emerald-700 dark:text-emerald-400" />}
                 required
               />
 
@@ -539,7 +540,7 @@ export default function LoginClient() {
                           setErrorMessage(null);
                           setSuccessMessage(null);
                         }}
-                        className="text-[11px] font-semibold text-emerald-400 hover:underline cursor-pointer opacity-80 hover:opacity-100"
+                        className="py-1.5 px-1.5 -my-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                       >
                         Forgot password?
                       </button>
@@ -553,15 +554,17 @@ export default function LoginClient() {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    leftIcon={<Lock size={13} className="text-emerald-400" />}
+                    leftIcon={<Lock size={13} className="text-emerald-700 dark:text-emerald-400" />}
                     rightIcon={
                       <button
                         type="button"
                         onClick={() => setShowPassword(!showPassword)}
-                        className="text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer"
+                        className="w-10 h-10 flex items-center justify-center rounded-lg text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer fintech-focus"
                         title={showPassword ? "Hide password" : "Show password"}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showPassword}
                       >
-                        {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        {showPassword ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />}
                       </button>
                     }
                     required
@@ -580,15 +583,17 @@ export default function LoginClient() {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="••••••••"
-                    leftIcon={<Lock size={13} className="text-emerald-400" />}
+                    leftIcon={<Lock size={13} className="text-emerald-700 dark:text-emerald-400" />}
                     rightIcon={
                       <button
                         type="button"
                         onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        className="text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer"
+                        className="w-10 h-10 flex items-center justify-center rounded-lg text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer fintech-focus"
                         title={showConfirmPassword ? "Hide password" : "Show password"}
+                        aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                        aria-pressed={showConfirmPassword}
                       >
-                        {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        {showConfirmPassword ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />}
                       </button>
                     }
                     required
@@ -599,13 +604,13 @@ export default function LoginClient() {
                     <div className="flex items-center gap-3 pt-1 text-[11px] font-mono">
                       <span
                         className={`inline-flex items-center gap-1.5 ${
-                          password.length >= 6 ? "text-emerald-400" : "text-amber-400"
+                          password.length >= 6 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
                         }`}
                       >
                         {password.length >= 6 ? (
-                          <Check size={12} className="text-emerald-400" />
+                          <Check aria-hidden="true" size={12} />
                         ) : (
-                          <Circle size={10} className="opacity-50" />
+                          <Circle aria-hidden="true" size={10} className="opacity-70" />
                         )}
                         6+ characters
                       </span>
@@ -613,14 +618,14 @@ export default function LoginClient() {
                         <span
                           className={`inline-flex items-center gap-1.5 ${
                             password === confirmPassword
-                              ? "text-emerald-400"
-                              : "text-rose-400"
+                              ? "text-emerald-700 dark:text-emerald-400"
+                              : "text-rose-700 dark:text-rose-400"
                           }`}
                         >
                           {password === confirmPassword ? (
-                            <Check size={12} className="text-emerald-400" />
+                            <Check aria-hidden="true" size={12} />
                           ) : (
-                            <XIcon size={12} className="text-rose-400" />
+                            <XIcon aria-hidden="true" size={12} />
                           )}
                           {password === confirmPassword ? "match" : "mismatch"}
                         </span>
@@ -666,7 +671,7 @@ export default function LoginClient() {
                   </div>
                   <div className="relative flex justify-center text-[10px] uppercase font-mono tracking-widest">
                     <span
-                      className="px-3 opacity-60 bg-[var(--app-card)]"
+                      className="px-3 text-[var(--app-fg-muted)] bg-[var(--app-card)]"
                     >
                       or continue with
                     </span>
@@ -681,7 +686,7 @@ export default function LoginClient() {
                   disabled={loading}
                   className="w-full"
                   icon={
-                    <svg className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
+                    <svg aria-hidden="true" focusable="false" className="w-4 h-4 flex-shrink-0" viewBox="0 0 24 24">
                       <path
                         fill="#4285F4"
                         d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -707,7 +712,7 @@ export default function LoginClient() {
             )}
 
             {/* Mode Switcher Alternative Footer Link */}
-            <div className="pt-2 text-center text-xs opacity-70">
+            <div className="pt-2 text-center text-xs text-[var(--app-fg-muted)]">
               {mode === "signin" ? (
                 <p>
                   Don&apos;t have a personal account yet?{" "}
@@ -718,7 +723,7 @@ export default function LoginClient() {
                       setErrorMessage(null);
                       setSuccessMessage(null);
                     }}
-                    className="font-bold text-emerald-400 hover:underline cursor-pointer"
+                    className="py-1.5 px-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                   >
                     Create one now
                   </button>
@@ -733,7 +738,7 @@ export default function LoginClient() {
                       setErrorMessage(null);
                       setSuccessMessage(null);
                     }}
-                    className="font-bold text-emerald-400 hover:underline cursor-pointer"
+                    className="py-1.5 px-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                   >
                     Sign In
                   </button>
@@ -746,7 +751,7 @@ export default function LoginClient() {
                     setErrorMessage(null);
                     setSuccessMessage(null);
                   }}
-                  className="font-bold text-emerald-400 hover:underline cursor-pointer"
+                  className="py-2 px-2 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                 >
                   Return to Sign In
                 </button>
@@ -754,38 +759,38 @@ export default function LoginClient() {
             </div>
 
             {/* Privacy & Tenant Isolation Assurance */}
-            <div
-              className="pt-4 border-t border-[var(--app-border-subtle)] flex flex-col items-center justify-center gap-2 text-[11px] opacity-60 text-center"
+            <footer
+              className="pt-4 border-t border-[var(--app-border-subtle)] flex flex-col items-center justify-center gap-2 text-[11px] text-[var(--app-fg-muted)] text-center"
             >
               <div className="flex items-center gap-1.5">
-                <ShieldCheck size={14} className="text-emerald-400 flex-shrink-0" />
-                <span>Private & Secure • Protected Sessions</span>
+                <ShieldCheck aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
+                <span>Private &amp; Secure • Protected Sessions</span>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] opacity-80">
-                <Link href="/" className="hover:underline hover:text-emerald-400 transition-colors">
+              <nav aria-label="Legal and support links" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px]">
+                <Link href="/" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Home
                 </Link>
-                <span>•</span>
-                <Link href="/privacy" className="hover:underline hover:text-emerald-400 transition-colors">
+                <span aria-hidden="true">•</span>
+                <Link href="/privacy" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Privacy Policy
                 </Link>
-                <span>•</span>
-                <Link href="/terms" className="hover:underline hover:text-emerald-400 transition-colors">
+                <span aria-hidden="true">•</span>
+                <Link href="/terms" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Terms of Service
                 </Link>
-                <span>•</span>
-                <a href={`mailto:${siteConfig.links.supportEmail}`} className="hover:underline hover:text-emerald-400 transition-colors">
+                <span aria-hidden="true">•</span>
+                <a href={`mailto:${siteConfig.links.supportEmail}`} className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Support
                 </a>
-              </div>
-              <div className="text-[10px] opacity-60">
+              </nav>
+              <div className="text-[11px] text-[var(--app-fg-muted)]">
                 © {new Date().getFullYear()} arthaX. All rights reserved.
               </div>
-            </div>
+            </footer>
           </Card>
         </div>
 
-      </div>
+      </main>
     </div>
   );
 }

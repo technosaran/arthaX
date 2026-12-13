@@ -77,16 +77,16 @@ function CashMark({ size, className = "" }: { size: number; className?: string }
 function SbiMark({ size, className = "" }: { size: number; className?: string }) {
   return (
     <div
-      className={`flex items-center justify-center flex-shrink-0 ${className}`}
-      style={{ width: size, height: size }}
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
       title="State Bank of India"
     >
       <svg
         viewBox="0 0 500 500"
-        className="w-full h-full"
+        className="w-full h-full p-[10%]"
         xmlns="http://www.w3.org/2000/svg"
       >
-        <circle cx="250" cy="250" r="45" fill="#FFFFFF" />
+        <circle cx="250" cy="250" r="46" fill="#FFFFFF" />
         <rect x="234" y="250" width="32" height="249" fill="#FFFFFF" />
         <path fill="#0072BC" d="m234,499a249,249 0 1,1 32,0V295a45,45 0 1,0-32,0Z" />
       </svg>
@@ -119,13 +119,13 @@ function HdfcMark({ size, className = "" }: { size: number; className?: string }
 function IciciMark({ size, className = "" }: { size: number; className?: string }) {
   return (
     <div
-      className={`flex items-center justify-center flex-shrink-0 ${className}`}
-      style={{ width: size, height: size }}
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
       title="ICICI Bank"
     >
       <svg
         viewBox="0 0 252 252"
-        className="w-full h-full"
+        className="w-full h-full p-[6%]"
         xmlns="http://www.w3.org/2000/svg"
       >
         <path
@@ -151,13 +151,13 @@ function IciciMark({ size, className = "" }: { size: number; className?: string 
 function AxisMark({ size, className = "" }: { size: number; className?: string }) {
   return (
     <div
-      className={`flex items-center justify-center flex-shrink-0 ${className}`}
-      style={{ width: size, height: size }}
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
       title="Axis Bank"
     >
       <svg
         viewBox="0 0 285 255"
-        className="w-full h-full"
+        className="w-full h-full p-1"
         xmlns="http://www.w3.org/2000/svg"
       >
         <path
@@ -180,20 +180,26 @@ function KotakMark({ size, className = "" }: { size: number; className?: string 
       style={{ width: size, height: size, backgroundColor: "#ED1B24" }}
       title="Kotak Mahindra Bank"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[12%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Iconic Kotak Infinity Loop */}
         <path
-          d="M28 65 C18 52 24 35 38 35 C52 35 58 55 68 62 C78 69 86 62 86 50 C86 38 76 34 66 45"
+          d="M27 32 C17 32 12 41 12 50 C12 59 17 68 27 68 C37 68 44 57 50 50 C56 43 63 32 73 32 C83 32 88 41 88 50 C88 59 83 68 73 68 C63 68 56 57 50 50"
           stroke="#FFFFFF"
-          strokeWidth="9"
+          strokeWidth="10"
           strokeLinecap="round"
-          fill="none"
+          strokeLinejoin="round"
         />
         <path
-          d="M72 35 C82 48 76 65 62 65 C48 65 42 45 32 38 C22 31 14 38 14 50 C14 62 24 66 34 55"
-          stroke="#003366"
-          strokeWidth="6"
+          d="M50 50 C44 43 37 32 27 32"
+          stroke="#003874"
+          strokeWidth="10"
           strokeLinecap="round"
-          fill="none"
+        />
+        <path
+          d="M50 50 C56 57 63 68 73 68"
+          stroke="#003874"
+          strokeWidth="10"
+          strokeLinecap="round"
         />
       </svg>
     </div>
@@ -207,10 +213,12 @@ function PnbMark({ size, className = "" }: { size: number; className?: string })
       style={{ width: size, height: size, backgroundColor: "#A20000" }}
       title="Punjab National Bank"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="50" cy="50" r="32" stroke="#FFC20E" strokeWidth="10" />
-        <rect x="45" y="24" width="10" height="42" rx="3" fill="#FFC20E" />
-        <path d="M45 28 C35 28 32 36 32 40" stroke="#FFC20E" strokeWidth="8" strokeLinecap="round" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[10%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="50" cy="50" r="36" stroke="#FFC20E" strokeWidth="6" />
+        {/* Stylized PNB petal/crest */}
+        <path d="M30 35 H70" stroke="#FFC20E" strokeWidth="7" strokeLinecap="round" />
+        <path d="M39 35 V55 C39 63 45 67 52 67" stroke="#FFC20E" strokeWidth="7" strokeLinecap="round" />
+        <path d="M58 35 V68" stroke="#FFC20E" strokeWidth="7" strokeLinecap="round" />
       </svg>
     </div>
   );
@@ -223,10 +231,12 @@ function BobMark({ size, className = "" }: { size: number; className?: string })
       style={{ width: size, height: size, backgroundColor: "#F26522" }}
       title="Bank of Baroda"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="50" cy="50" r="32" stroke="#FFFFFF" strokeWidth="7" />
-        <circle cx="50" cy="50" r="18" fill="#FFFFFF" />
-        <path d="M22 50 H78 M50 22 V78" stroke="#F26522" strokeWidth="5" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[12%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Baroda Sun dual stylized B arches */}
+        <path d="M22 68 C22 40 36 26 50 26 C64 26 78 40 78 68" stroke="#FFFFFF" strokeWidth="8" strokeLinecap="round" />
+        <path d="M33 68 C33 49 41 40 50 40 C59 40 67 49 67 68" stroke="#FFFFFF" strokeWidth="7" strokeLinecap="round" />
+        <path d="M18 68 H82" stroke="#FFFFFF" strokeWidth="7" strokeLinecap="round" />
+        <circle cx="50" cy="56" r="6" fill="#FFFFFF" />
       </svg>
     </div>
   );
@@ -239,10 +249,10 @@ function CanaraMark({ size, className = "" }: { size: number; className?: string
       style={{ width: size, height: size, backgroundColor: "#0076CE" }}
       title="Canara Bank"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M50 16L78 68H22L50 16Z" fill="#FFCC00" />
-        <path d="M50 84L22 32H78L50 84Z" fill="#005B9E" fillOpacity="0.8" />
-        <path d="M50 36L64 62H36L50 36Z" fill="#0076CE" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[12%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <polygon points="50,14 82,66 18,66" stroke="#FFCC00" strokeWidth="7" strokeLinejoin="round" fill="none" />
+        <polygon points="50,86 18,34 82,34" stroke="#FFFFFF" strokeWidth="7" strokeLinejoin="round" fill="none" />
+        <circle cx="50" cy="50" r="9" fill="#FFCC00" />
       </svg>
     </div>
   );
@@ -279,43 +289,30 @@ function BoiMark({ size, className = "" }: { size: number; className?: string })
 }
 
 function IndianBankMark({ size, className = "" }: { size: number; className?: string }) {
-  const [imgFailed, setImgFailed] = useState(false);
-
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
       style={{ width: size, height: size, backgroundColor: "#183883" }}
       title="Indian Bank"
     >
-      {!imgFailed ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={getLogosDevUrl("indianbank.in", Math.max(size * 2, 128))}
-          alt="Indian Bank"
-          width={size}
-          height={size}
-          className="w-full h-full object-contain"
-          loading="lazy"
-          onError={() => setImgFailed(true)}
-        />
-      ) : (
-        <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
-          {[0, 120, 240].map((angle) => (
-            <g key={angle} transform={`rotate(${angle} 50 50)`}>
-              <path
-                d="M32 33 C42 20, 58 20, 69 31 L73 27 L70 40 L59 41 L62 37 C54 29, 44 31, 38 39 Z"
-                fill="#FFFFFF"
-                transform="translate(1.5, 1.5)"
-                opacity="0.9"
-              />
-              <path
-                d="M32 33 C42 20, 58 20, 69 31 L73 27 L70 40 L59 41 L62 37 C54 29, 44 31, 38 39 Z"
-                fill="#FEB135"
-              />
-            </g>
-          ))}
-        </svg>
-      )}
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[10%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="50" cy="50" r="38" stroke="#FFFFFF" strokeWidth="3" strokeOpacity="0.28" />
+        {[0, 120, 240].map((angle) => (
+          <g key={angle} transform={`rotate(${angle} 50 50)`}>
+            <path
+              d="M30 32 C42 18, 60 18, 72 31 L77 26 L73 42 L59 42 L64 37 C54 28, 43 30, 37 39 Z"
+              fill="#FFFFFF"
+              transform="translate(1.5, 1.5)"
+              opacity="0.85"
+            />
+            <path
+              d="M30 32 C42 18, 60 18, 72 31 L77 26 L73 42 L59 42 L64 37 C54 28, 43 30, 37 39 Z"
+              fill="#FEB135"
+            />
+          </g>
+        ))}
+        <circle cx="50" cy="50" r="6" fill="#FEB135" />
+      </svg>
     </div>
   );
 }
@@ -359,9 +356,10 @@ function YesMark({ size, className = "" }: { size: number; className?: string })
       style={{ width: size, height: size, backgroundColor: "#0B3082" }}
       title="Yes Bank"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <path d="M50 16L78 28V52C78 68 66 80 50 84C34 80 22 68 22 52V28L50 16Z" fill="#0B3082" stroke="#FFFFFF" strokeWidth="4" />
-        <path d="M34 50L45 61L66 38" stroke="#ED1C24" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Dynamic YES Bank Winged Checkmark */}
+        <path d="M18 52 L39 73 L82 28" stroke="#FFFFFF" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M52 59 L82 28" stroke="#ED1C24" strokeWidth="11" strokeLinecap="round" />
       </svg>
     </div>
   );
@@ -512,15 +510,24 @@ function AppleMark({ size, className = "" }: { size: number; className?: string 
 
 
 function GrowwMark({ size, className = "" }: { size: number; className?: string }) {
+  const clipId = `growwClip-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
-      style={{ width: size, height: size, backgroundColor: "#00D09C" }}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
       title="Groww"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="50" cy="50" r="26" stroke="#FFFFFF" strokeWidth="8" fill="none" strokeDasharray="120 40" strokeLinecap="round" />
-        <path d="M48 36 L64 50 L48 64" stroke="#FFFFFF" strokeWidth="8" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[10%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <clipPath id={clipId}>
+            <circle cx="50" cy="50" r="42" />
+          </clipPath>
+        </defs>
+        {/* Official Groww split circle: Mint Teal upper-left & Cobalt Blue rising wave lower-right */}
+        <g clipPath={`url(#${clipId})`}>
+          <circle cx="50" cy="50" r="42" fill="#00D09C" />
+          <path d="M6 68 L36 44 L54 55 L94 26 L94 96 L6 96 Z" fill="#5367FF" />
+        </g>
       </svg>
     </div>
   );
@@ -592,12 +599,14 @@ function AngelOneMark({ size, className = "" }: { size: number; className?: stri
   return (
     <div
       className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
-      style={{ width: size, height: size, backgroundColor: "#3B1E54" }}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
       title="Angel One"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <circle cx="38" cy="50" r="18" fill="#FF5722" />
-        <circle cx="62" cy="50" r="18" fill="#00C49F" fillOpacity="0.85" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-[10%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Stylized Angel One Ascending A-Chevron */}
+        <path d="M50 14 L20 82 H36 L50 48 Z" fill="#FF6B00" />
+        <path d="M50 14 L80 82 H64 L50 48 Z" fill="#2563EB" />
+        <path d="M38 66 H62 L56 54 H44 Z" fill="#00B894" />
       </svg>
     </div>
   );
@@ -706,6 +715,228 @@ function WellsFargoMark({ size, className = "" }: { size: number; className?: st
   );
 }
 
+function ZerodhaMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#FFFFFF", border: "1px solid rgba(0,0,0,0.08)" }}
+      title="Zerodha"
+    >
+      <svg viewBox="0 0 24 24" className="w-full h-full p-[18%]" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path
+          fill="#387ED1"
+          d="M20.378 5.835A27.267 27.267 0 0124 12.169V0H13.666c2.486 1.343 4.763 3.308 6.712 5.835ZM5.48 1.297c-1.914 0-3.755.409-5.48 1.166V24h22.944C22.766 11.44 15 1.297 5.48 1.297z"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function CentralBankMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#004C97" }}
+      title="Central Bank of India"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="50" cy="50" r="34" stroke="#ED1C24" strokeWidth="10" />
+        <circle cx="50" cy="50" r="18" fill="#FFFFFF" />
+        <circle cx="50" cy="50" r="9" fill="#004C97" />
+      </svg>
+    </div>
+  );
+}
+
+function RevolutMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#191C1F" }}
+      title="Revolut"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <text x="50" y="68" fontSize="54" fontWeight="900" fill="#FFFFFF" textAnchor="middle" fontFamily="system-ui, sans-serif">
+          R
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function PaypalMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#003087" }}
+      title="PayPal"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M36 74L42 26H62C72 26 78 32 76 42C74 52 66 56 56 56H48L44 74H36Z" fill="#009CDE" />
+        <path d="M30 68L36 20H56C66 20 72 26 70 36C68 46 60 50 50 50H42L38 68H30Z" fill="#FFFFFF" />
+      </svg>
+    </div>
+  );
+}
+
+function WiseMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#9FE870" }}
+      title="Wise"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M22 30H78L62 50L74 50L44 78L48 54H30L42 38H22V30Z" fill="#163300" />
+      </svg>
+    </div>
+  );
+}
+
+function IobMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#0055A5" }}
+      title="Indian Overseas Bank"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <circle cx="50" cy="50" r="34" stroke="#FFFFFF" strokeWidth="6" />
+        <text x="50" y="59" fontSize="24" fontWeight="900" fill="#FFCC00" textAnchor="middle" fontFamily="system-ui, sans-serif">
+          IOB
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function MahabankMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#0072BC" }}
+      title="Bank of Maharashtra"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M22 72 V34 L50 56 L78 34 V72" stroke="#FFFFFF" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="50" cy="24" r="6" fill="#FFCC00" />
+      </svg>
+    </div>
+  );
+}
+
+function SibMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#C8102E" }}
+      title="South Indian Bank"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect x="16" y="16" width="68" height="68" rx="14" stroke="#FFFFFF" strokeWidth="5" />
+        <text x="50" y="60" fontSize="26" fontWeight="900" fill="#FFFFFF" textAnchor="middle" fontFamily="system-ui, sans-serif">
+          SIB
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function KvbMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#006838" }}
+      title="Karur Vysya Bank"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <polygon points="50,14 86,50 50,86 14,50" stroke="#FDB913" strokeWidth="6" fill="none" />
+        <text x="50" y="58" fontSize="22" fontWeight="900" fill="#FFFFFF" textAnchor="middle" fontFamily="system-ui, sans-serif">
+          KVB
+        </text>
+      </svg>
+    </div>
+  );
+}
+
+function OneCardMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, background: "linear-gradient(135deg, #18181b 0%, #27272a 100%)", border: "1px solid rgba(255,255,255,0.2)" }}
+      title="OneCard"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Sleek Metallic "1" Monogram */}
+        <path d="M38 30 L52 20 V80" stroke="#FFFFFF" strokeWidth="11" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M36 80 H66" stroke="#38BDF8" strokeWidth="9" strokeLinecap="round" />
+      </svg>
+    </div>
+  );
+}
+
+function SliceMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#6C2BD9" }}
+      title="slice"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Bold Stylized 's' for slice */}
+        <path
+          d="M66 34 C60 27 42 26 35 33 C29 39 32 48 50 50 C68 52 71 61 65 67 C58 74 40 73 34 66"
+          stroke="#FFFFFF"
+          strokeWidth="11"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function AirtelMark({ size, className = "" }: { size: number; className?: string }) {
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#E40000" }}
+      title="Airtel Payments Bank"
+    >
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Airtel sweeping 'a' wave */}
+        <path
+          d="M64 46 C64 31 54 22 41 24 C29 26 23 36 28 46 C33 56 49 54 61 46 C65 43 68 38 67 32 C66 44 65 62 72 74"
+          stroke="#FFFFFF"
+          strokeWidth="9.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M32 68 C41 75 56 76 68 68"
+          stroke="#FFFFFF"
+          strokeWidth="8"
+          strokeLinecap="round"
+        />
+      </svg>
+    </div>
+  );
+}
+
+function JioMark({ size, className = "" }: { size: number; className?: string }) {
+  const fontSize = Math.max(10, Math.floor(size * 0.44));
+  return (
+    <div
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden select-none ${className}`}
+      style={{ width: size, height: size, backgroundColor: "#0A2885" }}
+      title="Jio Payments Bank"
+    >
+      <span className="font-black text-white italic tracking-tight leading-none" style={{ fontSize: `${fontSize}px` }}>
+        Jio
+      </span>
+    </div>
+  );
+}
+
 function BarclaysMark({ size, className = "" }: { size: number; className?: string }) {
   return (
     <div
@@ -713,13 +944,25 @@ function BarclaysMark({ size, className = "" }: { size: number; className?: stri
       style={{ width: size, height: size, backgroundColor: "#00AEEF" }}
       title="Barclays"
     >
-      <svg viewBox="0 0 100 100" className="w-full h-full p-2" fill="none" xmlns="http://www.w3.org/2000/svg">
-        <polygon points="50,22 62,42 84,36 72,56 82,78 58,68 50,82 42,68 18,78 28,56 16,36 38,42" fill="#FFFFFF" />
-        <circle cx="50" cy="50" r="6" fill="#00AEEF" />
+      <svg viewBox="0 0 100 100" className="w-full h-full p-1.5" fill="none" xmlns="http://www.w3.org/2000/svg">
+        {/* Stylized Barclays Spread Eagle Emblem */}
+        <path
+          d="M50 22 C54 22 57 25 56 30 L82 32 C76 42 68 46 60 47 L74 62 C64 62 56 60 54 57 L50 80 L46 57 C44 60 36 62 26 62 L40 47 C32 46 24 42 18 32 L44 30 C43 25 46 22 50 22 Z"
+          fill="#FFFFFF"
+        />
       </svg>
     </div>
   );
 }
+
+const GENERIC_GRADIENTS = [
+  "linear-gradient(135deg, #0f766e 0%, #134e4a 100%)",
+  "linear-gradient(135deg, #1d4ed8 0%, #1e3a8a 100%)",
+  "linear-gradient(135deg, #7c3aed 0%, #4c1d95 100%)",
+  "linear-gradient(135deg, #be123c 0%, #881337 100%)",
+  "linear-gradient(135deg, #b45309 0%, #78350f 100%)",
+  "linear-gradient(135deg, #0369a1 0%, #0c4a6e 100%)",
+];
 
 function GenericBankMark({
   name,
@@ -730,26 +973,31 @@ function GenericBankMark({
   size: number;
   className?: string;
 }) {
+  const clean = name.trim();
   const initials =
-    name
-      .trim()
+    clean
       .split(/\s+/)
       .slice(0, 2)
       .map((w) => w[0])
       .join("")
       .toUpperCase() || "BK";
 
+  let hash = 0;
+  for (let i = 0; i < clean.length; i++) {
+    hash = (hash * 31 + clean.charCodeAt(i)) >>> 0;
+  }
+  const bgGradient = GENERIC_GRADIENTS[hash % GENERIC_GRADIENTS.length];
   const fontSize = Math.max(9, Math.floor(size * 0.38));
 
   return (
     <div
-      className={`flex items-center justify-center flex-shrink-0 rounded-lg overflow-hidden select-none border ${className}`}
+      className={`flex items-center justify-center flex-shrink-0 rounded-md overflow-hidden select-none border ${className}`}
       style={{
         width: size,
         height: size,
-        background: "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)",
-        borderColor: "rgba(255, 255, 255, 0.15)",
-        boxShadow: "0 2px 4px rgba(0,0,0,0.2)",
+        background: bgGradient,
+        borderColor: "rgba(255, 255, 255, 0.2)",
+        boxShadow: "inset 0 1px 0 rgba(255,255,255,0.2), 0 2px 4px rgba(0,0,0,0.2)",
       }}
       title={name}
     >
@@ -765,7 +1013,8 @@ function GenericBankMark({
 
 export function getKnownBankMark(name: string): string | null {
   if (!name || !name.trim()) return null;
-  const clean = name.trim().toLowerCase();
+  // Normalize underscores/hyphens so backend codes like "INDIAN_BANK" or "YES_BANK" match reliably
+  const clean = name.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
 
   // 1. Cash / Liquid
   if (
@@ -778,34 +1027,40 @@ export function getKnownBankMark(name: string): string | null {
   }
 
   // 2. SBI
-  if (/\b(sbi|state\s*bank)\b/i.test(clean)) return "sbi";
+  if (/\b(sbi|sbin|state\s*bank)\b/i.test(clean)) return "sbi";
 
   // 3. HDFC
-  if (/\bhdfc\b/i.test(clean)) return "hdfc";
+  if (/\b(hdfc|hdfcbank)\b/i.test(clean)) return "hdfc";
 
   // 4. ICICI
-  if (/\bicici\b/i.test(clean)) return "icici";
+  if (/\b(icici|icicibank)\b/i.test(clean)) return "icici";
 
   // 5. Axis
-  if (/\baxis\b/i.test(clean)) return "axis";
+  if (/\b(axis|axisbank)\b/i.test(clean)) return "axis";
 
   // 6. Kotak
-  if (/\bkotak\b/i.test(clean)) return "kotak";
+  if (/\b(kotak|kotakbank)\b/i.test(clean)) return "kotak";
 
   // 7. PNB
   if (/\b(pnb|punjab\s*national)\b/i.test(clean)) return "pnb";
 
   // 8. Bank of Baroda
-  if (/\b(bob|baroda)\b/i.test(clean)) return "bob";
+  if (/\b(bob|baroda|bankbaroda)\b/i.test(clean)) return "bob";
 
   // 9. Canara
-  if (/\bcanara\b/i.test(clean)) return "canara";
+  if (/\b(canara|canbk)\b/i.test(clean)) return "canara";
 
   // 10. Union Bank
-  if (/\bunion\s*bank\b/i.test(clean) || clean === "union") return "union";
+  if (/\b(union\s*bank|unionbank)\b/i.test(clean) || clean === "union") return "union";
+
+  // 10b. Central Bank of India (must precede Bank of India since "Central Bank of India" contains "Bank of India")
+  if (/\bcentral\s*bank\b/i.test(clean)) return "central";
 
   // 11. Bank of India
   if (/\b(boi|bank\s*of\s*india)\b/i.test(clean)) return "boi";
+
+  // 11b. South Indian Bank (must precede Indian Bank since "South Indian Bank" contains "Indian Bank")
+  if (/\b(sib|south\s*indian\s*bank)\b/i.test(clean)) return "sib";
 
   // 12. Indian Bank
   if (/\b(indian\s*bank|indianbank|indbank)\b/i.test(clean)) return "indianbank";
@@ -814,19 +1069,19 @@ export function getKnownBankMark(name: string): string | null {
   if (/\bidbi\b/i.test(clean)) return "idbi";
 
   // 14. IndusInd
-  if (/\bindusind\b/i.test(clean)) return "indusind";
+  if (/\b(indusind|indusindbk)\b/i.test(clean)) return "indusind";
 
   // 15. Yes Bank
-  if (/\byes\s*bank\b/i.test(clean) || clean === "yes") return "yes";
+  if (/\b(yes\s*bank|yesbank)\b/i.test(clean) || clean === "yes") return "yes";
 
   // 16. IDFC First
-  if (/\b(idfc|idfc\s*first)\b/i.test(clean)) return "idfc";
+  if (/\b(idfc|idfc\s*first|idfcfirstb)\b/i.test(clean)) return "idfc";
 
   // 17. Federal Bank
-  if (/\bfederal\b/i.test(clean)) return "federal";
+  if (/\b(federal|federalbnk)\b/i.test(clean)) return "federal";
 
   // 18. RBL Bank
-  if (/\brbl\b/i.test(clean)) return "rbl";
+  if (/\b(rbl|rblbank)\b/i.test(clean)) return "rbl";
 
   // 19. Bandhan Bank
   if (/\bbandhan\b/i.test(clean)) return "bandhan";
@@ -884,6 +1139,23 @@ export function getKnownBankMark(name: string): string | null {
 
   // 38. Barclays
   if (/\bbarclays\b/i.test(clean)) return "barclays";
+
+  // 39. Zerodha Kite / Coin
+  if (/\b(zerodha|zerodha\s*kite|zerodha\s*coin)\b/i.test(clean) || clean === "kite") return "zerodha";
+
+  // 41. Revolut / PayPal / Wise
+  if (/\brevolut\b/i.test(clean)) return "revolut";
+  if (/\bpaypal\b/i.test(clean)) return "paypal";
+  if (/\b(wise|transferwise)\b/i.test(clean)) return "wise";
+
+  // 42. Additional Indian Banks & Fintechs
+  if (/\b(iob|indian\s*overseas)\b/i.test(clean)) return "iob";
+  if (/\b(mahabank|bank\s*of\s*maharashtra)\b/i.test(clean)) return "mahabank";
+  if (/\b(kvb|karur\s*vysya)\b/i.test(clean)) return "kvb";
+  if (/\b(onecard|one\s*card)\b/i.test(clean)) return "onecard";
+  if (/\bslice\b/i.test(clean)) return "slice";
+  if (/\bairtel\b/i.test(clean)) return "airtel";
+  if (/\bjio(\s*payments)?\b/i.test(clean)) return "jio";
 
   return null;
 }
@@ -964,6 +1236,32 @@ function renderKnownMark(knownMark: string, size: number, className = ""): React
       return <WellsFargoMark size={size} className={className} />;
     case "barclays":
       return <BarclaysMark size={size} className={className} />;
+    case "zerodha":
+      return <ZerodhaMark size={size} className={className} />;
+    case "central":
+      return <CentralBankMark size={size} className={className} />;
+    case "revolut":
+      return <RevolutMark size={size} className={className} />;
+    case "paypal":
+      return <PaypalMark size={size} className={className} />;
+    case "wise":
+      return <WiseMark size={size} className={className} />;
+    case "iob":
+      return <IobMark size={size} className={className} />;
+    case "mahabank":
+      return <MahabankMark size={size} className={className} />;
+    case "sib":
+      return <SibMark size={size} className={className} />;
+    case "kvb":
+      return <KvbMark size={size} className={className} />;
+    case "onecard":
+      return <OneCardMark size={size} className={className} />;
+    case "slice":
+      return <SliceMark size={size} className={className} />;
+    case "airtel":
+      return <AirtelMark size={size} className={className} />;
+    case "jio":
+      return <JioMark size={size} className={className} />;
     default:
       return null;
   }

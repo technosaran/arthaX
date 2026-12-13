@@ -54,6 +54,8 @@ export default function Logo({
           height={size}
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+          focusable="false"
           className="w-full h-full drop-shadow-sm"
         >
           <defs>
@@ -159,7 +161,7 @@ export default function Logo({
             </linearGradient>
 
             {/* Ambient Drop Shadow for Dimensional Layering */}
-            <filter id={`${id}-drop`} x="-25%" y="-25%" width="150%" height="150%">
+            <filter id={`${id}-drop`} x="-10" y="-10" width="120" height="120" filterUnits="userSpaceOnUse">
               <feDropShadow
                 dx="0"
                 dy="5"
@@ -170,7 +172,7 @@ export default function Logo({
             </filter>
 
             {/* Interlacing Weave Shadow */}
-            <filter id={`${id}-weave`} x="-30%" y="-30%" width="160%" height="160%">
+            <filter id={`${id}-weave`} x="-10" y="-10" width="120" height="120" filterUnits="userSpaceOnUse">
               <feDropShadow
                 dx="-1"
                 dy="4"
@@ -239,11 +241,13 @@ export default function Logo({
           />
 
           {/* 4. HORIZONTAL TITANIUM CROSSBAR OF 'A' */}
-          <path
-            d="M35 52 H65"
-            stroke="#FFFFFF"
-            strokeWidth="4.5"
-            strokeLinecap="round"
+          <rect
+            x="32.75"
+            y="49.75"
+            width="34.5"
+            height="4.5"
+            rx="2.25"
+            fill="#FFFFFF"
             opacity="0.95"
             filter={`url(#${id}-drop)`}
           />
@@ -270,9 +274,9 @@ export default function Logo({
             artha
           </span>
           <span
-            className="ml-0.5 font-black bg-gradient-to-tr from-amber-400 via-amber-300 to-yellow-300 bg-clip-text text-transparent"
+            className="ml-0.5 font-black bg-gradient-to-tr from-amber-600 via-amber-500 to-yellow-500 dark:from-amber-400 dark:via-amber-300 dark:to-yellow-300 bg-clip-text text-transparent"
             style={{
-              filter: "drop-shadow(0 0 10px rgba(245, 158, 11, 0.4))",
+              filter: "drop-shadow(0 0 8px rgba(217, 119, 6, 0.25))",
             }}
           >
             X

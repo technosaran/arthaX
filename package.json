@@ -14,6 +14,7 @@
     "test:py": "node scripts/runPython.mjs -m pytest",
     "db:types": "supabase gen types typescript --linked > src/types/database.types.ts",
     "zerodha:sync": "npx tsx --env-file=.env.local scripts/zerodhaAutoSync.ts",
+    "qa:e2e": "npx tsx --env-file=.env.local scripts/qaFullFlowCheck.ts",
     "mcp": "npx tsx src/mcp/server.ts",
     "mcp:http": "npx tsx src/mcp/httpServer.ts"
   },

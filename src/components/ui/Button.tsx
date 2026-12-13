@@ -50,7 +50,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     const sizeStyles: Record<ButtonSize, string> = {
       xs: "text-[11px] px-2.5 py-1 gap-1.5 h-7",
       sm: "text-xs px-3 py-1.5 gap-2 h-8",
-      md: "text-xs sm:text-sm px-4 py-2 gap-2 h-9 sm:h-10",
+      md: "text-xs sm:text-sm px-4 py-2 gap-2 min-h-11 sm:min-h-10",
       lg: "text-sm sm:text-base px-5 py-2.5 gap-2.5 h-11 sm:h-12",
       icon: "w-9 h-9 sm:w-10 sm:h-10 p-0",
       "icon-sm": "w-8 h-8 p-0",
@@ -60,7 +60,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     const variantStyles: Record<ButtonVariant, { className: string; defaultStyle?: React.CSSProperties }> = {
       primary: {
         className:
-          "bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-white border-transparent shadow-sm shadow-[var(--app-accent)]/20 font-semibold",
+          "bg-[var(--app-accent)] hover:bg-[var(--app-accent-hover)] text-[var(--app-accent-fg)] border-transparent shadow-sm shadow-[var(--app-accent)]/20 font-semibold",
       },
       secondary: {
         className:

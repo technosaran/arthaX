@@ -25,7 +25,6 @@ import {
   RotateCw,
   Pencil,
   Trash2,
-  Mail,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { createClient } from "@/utils/supabase/client";
@@ -341,6 +340,15 @@ export default function BondsSection() {
       }
     })();
   }, [user?.id, fetchData, supabase]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleDataUpdated = () => {
+      void fetchData(false);
+    };
+    window.addEventListener("arthax:financial_data_updated", handleDataUpdated);
+    return () => window.removeEventListener("arthax:financial_data_updated", handleDataUpdated);
+  }, [fetchData]);
 
   // Copy ISIN to clipboard
   const handleCopyIsin = (isin: string) => {
@@ -750,19 +758,6 @@ export default function BondsSection() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void emailSync.syncEmail()}
-              loading={emailSync.syncing}
-              disabled={emailSync.syncing}
-              leftIcon={<Mail size={13} />}
-              className="text-xs font-semibold"
-              title="Auto-parse NSDL/CDSL e-CAS & bond statements from Gmail"
-            >
-              {emailSync.syncing ? "Scanning Email..." : "Sync Email"}
-            </Button>
-
-            <Button
-              variant="outline"
-              size="sm"
               onClick={() => void fetchData(true)}
               disabled={loading}
               leftIcon={<RotateCw size={13} className={loading ? "animate-spin" : ""} />}
@@ -950,6 +945,7 @@ export default function BondsSection() {
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)]" />
               <input
                 type="text"
+                aria-label="Search bond holdings by name, issuer, or ISIN"
                 placeholder="Search holdings by name, issuer, or ISIN..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -969,6 +965,7 @@ export default function BondsSection() {
             <div className="flex flex-wrap items-center gap-2">
               {/* Type Filter */}
               <select
+                aria-label="Filter bonds by type"
                 value={selectedType}
                 onChange={(e) => setSelectedType(e.target.value)}
                 className="text-xs px-2.5 py-2 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
@@ -995,6 +992,7 @@ export default function BondsSection() {
 
               {/* Rating Filter */}
               <select
+                aria-label="Filter bonds by credit rating"
                 value={selectedRating}
                 onChange={(e) => setSelectedRating(e.target.value)}
                 className="text-xs px-2.5 py-2 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-none cursor-pointer"
@@ -1006,6 +1004,7 @@ export default function BondsSection() {
 
               {/* Sort By */}
               <select
+                aria-label="Sort bond holdings"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as "value_desc" | "coupon_desc" | "next_payout_asc" | "maturity_asc" | "name_asc")}
                 className="text-xs px-2.5 py-2 rounded-xl bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] focus:outline-none cursor-pointer"

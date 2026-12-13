@@ -16,7 +16,6 @@ import {
   ChevronRight,
   Search,
   AlertCircle,
-  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -150,7 +149,6 @@ export default function IncomeSection() {
   const [rememberRule, setRememberRule] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [reclassifying, setReclassifying] = useState(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -456,41 +454,6 @@ export default function IncomeSection() {
       }
     };
   }, [fetchIncome, fetchAccounts]);
-
-  const handleSmartFixIncome = async () => {
-    if (!user || reclassifying) return;
-    setReclassifying(true);
-    try {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
-
-      const res = await fetch("/api/v1/transactions/reclassify", {
-        method: "POST",
-        headers,
-      });
-      const json = await res.json().catch(() => ({}));
-      const updated = Number(json?.data?.updated ?? json?.updated ?? 0);
-      if (updated > 0) {
-        await invalidateAllFinancialCache(user.id);
-        await fetchIncome(true);
-        showToast(
-          "Names & Categories Updated",
-          `Smart-cleaned ${updated} transaction${updated === 1 ? "" : "s"} across your ledger.`,
-          "success"
-        );
-      } else {
-        showToast("All Clear", "No generic or garbled inflow names needed updates.", "info");
-      }
-    } catch {
-      showToast("Smart Fix Notice", "Could not clean inflow names right now.", "error");
-    } finally {
-      setReclassifying(false);
-    }
-  };
 
   const openAddModal = () => {
     setEditingIncome(null);
@@ -859,17 +822,6 @@ export default function IncomeSection() {
 
             <Button
               size="sm"
-              variant="outline"
-              icon={<RefreshCw size={13} className={reclassifying ? "animate-spin" : ""} />}
-              disabled={reclassifying}
-              title="Clean garbled bank narration titles and classify uncategorized inflows"
-              onClick={() => void handleSmartFixIncome()}
-            >
-              {reclassifying ? "Fixing..." : "Smart Fix"}
-            </Button>
-
-            <Button
-              size="sm"
               variant="primary"
               icon={<Plus size={15} />}
               onClick={openAddModal}
@@ -981,7 +933,7 @@ export default function IncomeSection() {
           <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border-subtle)]">
             <div className="flex items-center gap-1.5">
               <PieChartIcon size={14} className="text-emerald-400" />
-              <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">Source Allocation</h3>
+              <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">Source Allocation</h2>
             </div>
             <span className="text-[10px] font-mono text-[var(--app-muted)]">
               {donutSegments.length} Sources
@@ -1018,6 +970,7 @@ export default function IncomeSection() {
             <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
             <input
               type="text"
+              aria-label="Search income by title or notes"
               placeholder="Search income by title or notes..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -1186,7 +1139,7 @@ export default function IncomeSection() {
                           <span
                             className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium text-[var(--app-muted)] border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]"
                           >
-                            <Wallet size={12} className="text-emerald-400" />
+                            <BankLogo name="Cash in Hand" size={15} />
                             <span className="text-[var(--app-fg)]">Cash in Hand</span>
                           </span>
                         )}
@@ -1263,13 +1216,13 @@ export default function IncomeSection() {
                       <div className="flex items-center gap-3 min-w-0 pr-2">
                         <EntityLogo name={display.displayTitle} category={item.category} size={38} />
                         <div className="min-w-0">
-                          <h4
+                          <h3
                             onClick={() => openEditModal(item)}
                             className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)]"
                             title={display.rawTooltip}
                           >
                             {display.displayTitle}
-                          </h4>
+                          </h3>
                           <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
                             {display.displaySubtitle}
                           </p>
@@ -1404,13 +1357,14 @@ export default function IncomeSection() {
           </div>
 
           {!editingIncome && accountId && (
-            <label className="flex items-center gap-2 py-1.5 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)]">
+            <label className="flex items-center gap-2 py-1.5 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)] min-w-0">
               <input
                 type="checkbox"
                 checked={creditToAccount}
                 onChange={(e) => setCreditToAccount(e.target.checked)}
-                className="rounded accent-emerald-500 cursor-pointer"
+                className="rounded accent-emerald-500 cursor-pointer shrink-0"
               />
+              <BankLogo name={accounts.find((a) => a.id === accountId)?.name || ""} size={15} />
               <span className="truncate">Deposit into {accounts.find((a) => a.id === accountId)?.name} balance</span>
             </label>
           )}

@@ -50,33 +50,33 @@ export function PublicHeader({
 
         <nav
           aria-label="Primary navigation"
-          className="hidden md:flex items-center gap-6 text-xs font-medium opacity-80"
+          className="hidden md:flex items-center gap-5 text-xs font-medium text-[var(--app-fg-muted)]"
         >
           {DEFAULT_NAV_LINKS.map((item) => (
             <Link
               key={item.href}
               href={item.href}
-              className="hover:opacity-100 hover:text-emerald-400 transition-colors"
+              className="py-2 px-1 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
             >
               {item.label}
             </Link>
           ))}
           <Link
             href="/privacy"
-            className={`transition-colors ${
+            className={`py-2 px-1 transition-colors ${
               currentPath === "/privacy"
-                ? "opacity-100 text-emerald-400 font-semibold"
-                : "hover:opacity-100 hover:text-emerald-400"
+                ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+                : "hover:text-emerald-700 dark:hover:text-emerald-400"
             }`}
           >
             Privacy
           </Link>
           <Link
             href="/terms"
-            className={`transition-colors ${
+            className={`py-2 px-1 transition-colors ${
               currentPath === "/terms"
-                ? "opacity-100 text-emerald-400 font-semibold"
-                : "hover:opacity-100 hover:text-emerald-400"
+                ? "text-emerald-700 dark:text-emerald-400 font-semibold"
+                : "hover:text-emerald-700 dark:hover:text-emerald-400"
             }`}
           >
             Terms
@@ -88,22 +88,22 @@ export function PublicHeader({
             <Link
               href="/login"
               onClick={closeMenu}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-xs sm:text-sm px-3.5 py-2 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              className="inline-flex items-center justify-center gap-1.5 min-h-11 sm:min-h-10 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-xs sm:text-sm px-4 py-2 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
             >
               <span>Sign In</span>
-              <ArrowRight size={14} />
+              <ArrowRight aria-hidden="true" size={14} />
             </Link>
           )}
 
           <button
             type="button"
             onClick={() => setMobileMenuOpen((prev) => !prev)}
-            className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] hover:border-emerald-500/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] hover:border-emerald-500/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 cursor-pointer"
             aria-expanded={mobileMenuOpen}
             aria-controls="public-mobile-menu"
             aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
           >
-            {mobileMenuOpen ? <X size={18} /> : <Menu size={18} />}
+            {mobileMenuOpen ? <X aria-hidden="true" size={18} /> : <Menu aria-hidden="true" size={18} />}
           </button>
         </div>
       </div>
@@ -127,8 +127,8 @@ export function PublicHeader({
           <Link
             href="/privacy"
             onClick={closeMenu}
-            className={`px-3 py-2.5 rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors ${
-              currentPath === "/privacy" ? "text-emerald-400 bg-[var(--app-card)]" : ""
+            className={`px-3 py-2.5 min-h-11 flex items-center rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors ${
+              currentPath === "/privacy" ? "text-emerald-700 dark:text-emerald-400 bg-[var(--app-card)]" : ""
             }`}
           >
             Privacy Policy
@@ -136,8 +136,8 @@ export function PublicHeader({
           <Link
             href="/terms"
             onClick={closeMenu}
-            className={`px-3 py-2.5 rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors ${
-              currentPath === "/terms" ? "text-emerald-400 bg-[var(--app-card)]" : ""
+            className={`px-3 py-2.5 min-h-11 flex items-center rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors ${
+              currentPath === "/terms" ? "text-emerald-700 dark:text-emerald-400 bg-[var(--app-card)]" : ""
             }`}
           >
             Terms of Service
@@ -145,9 +145,9 @@ export function PublicHeader({
           <a
             href={`mailto:${siteConfig.links.supportEmail}`}
             onClick={closeMenu}
-            className="px-3 py-2.5 rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors inline-flex items-center gap-2 text-emerald-400"
+            className="px-3 py-2.5 min-h-11 rounded-xl hover:bg-[var(--app-card)] font-medium transition-colors inline-flex items-center gap-2 text-emerald-700 dark:text-emerald-400"
           >
-            <Mail size={15} />
+            <Mail aria-hidden="true" size={15} />
             <span>{siteConfig.links.supportEmail}</span>
           </a>
         </nav>
@@ -161,46 +161,46 @@ export function PublicFooter() {
 
   return (
     <footer className="border-t border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]/50 px-4 sm:px-8 py-10 transition-colors">
-      <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6 text-xs opacity-80">
+      <div className="max-w-6xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6 text-xs text-[var(--app-fg-muted)]">
         <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-center md:text-left">
           <Link
             href="/"
-            className="inline-flex items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+            className="inline-flex items-center py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             aria-label="arthaX Home"
           >
             <Logo size={28} showText={true} />
           </Link>
-          <span className="opacity-40 hidden sm:inline">|</span>
+          <span aria-hidden="true" className="opacity-40 hidden sm:inline">|</span>
           <span>© {currentYear} {siteConfig.name}. All rights reserved.</span>
         </div>
 
         <nav
           aria-label="Footer navigation"
-          className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2.5"
+          className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1"
         >
-          <Link href="/privacy" className="hover:opacity-100 hover:text-emerald-400 transition-colors">
+          <Link href="/privacy" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Privacy Policy
           </Link>
-          <Link href="/terms" className="hover:opacity-100 hover:text-emerald-400 transition-colors">
+          <Link href="/terms" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Terms of Service
           </Link>
-          <Link href="/login" className="hover:opacity-100 hover:text-emerald-400 transition-colors">
+          <Link href="/login" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Sign In
           </Link>
           <a
             href="https://developers.google.com/terms/api-services-user-data-policy"
             target="_blank"
             rel="noopener noreferrer"
-            className="hover:opacity-100 hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="py-2 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
             <span>Google API User Data Policy</span>
-            <ExternalLink size={11} />
+            <ExternalLink aria-hidden="true" size={11} />
           </a>
           <a
             href={`mailto:${siteConfig.links.supportEmail}`}
-            className="hover:opacity-100 hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="py-2 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
-            <Mail size={11} />
+            <Mail aria-hidden="true" size={11} />
             <span>{siteConfig.links.supportEmail}</span>
           </a>
         </nav>

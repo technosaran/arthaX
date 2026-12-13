@@ -14,6 +14,35 @@ export interface AuthResult {
  * Validates the authenticated user from cookies or Bearer Authorization header.
  * Always verifies cryptographically with Supabase Auth (getUser).
  */
+const TRANSIENT_NETWORK_RE = /fetch failed|econnreset|etimedout|enotfound|eai_again|und_err_|socket hang up|network/i;
+
+function isTransientNetworkError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err && typeof (err as { message: unknown }).message === "string"
+        ? (err as { message: string }).message
+        : String(err ?? "");
+  return TRANSIENT_NETWORK_RE.test(msg);
+}
+
+async function resolveUserWithRetry<
+  T extends { data: { user: AuthResult["user"] }; error: { message?: string } | null },
+>(fetcher: () => Promise<T>): Promise<T> {
+  try {
+    const res = await fetcher();
+    if (!res.error || !isTransientNetworkError(res.error)) {
+      return res;
+    }
+  } catch (err) {
+    if (!isTransientNetworkError(err)) {
+      throw err;
+    }
+  }
+  await new Promise((r) => setTimeout(r, 150));
+  return fetcher();
+}
+
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey =
@@ -34,7 +63,10 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
     }
 
     try {
-      const { data: { user }, error: jwtErr } = await supabaseAdmin.auth.getUser(bearerMatch[1]);
+      const {
+        data: { user },
+        error: jwtErr,
+      } = await resolveUserWithRetry(() => supabaseAdmin.auth.getUser(bearerMatch[1]));
       if (user && !jwtErr) {
         return { user, userId: user.id, error: null };
       }
@@ -62,7 +94,7 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
     const {
       data: { user },
       error,
-    } = await supabase.auth.getUser();
+    } = await resolveUserWithRetry(() => supabase.auth.getUser());
 
     if (user && !error) {
       return { user, userId: user.id, error: null };

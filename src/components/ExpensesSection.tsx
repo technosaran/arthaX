@@ -20,8 +20,6 @@ import {
   AlertCircle,
   Sparkles,
   AlertTriangle,
-  Mail,
-  RefreshCw,
   Store,
   Split,
   Undo2,
@@ -133,7 +131,6 @@ export default function ExpensesSection() {
   const inFlightRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const pendingRefetchRef = useRef<{ expenses: boolean; accounts: boolean }>({ expenses: false, accounts: false });
   const [submitting, setSubmitting] = useState(false);
-  const [reclassifying, setReclassifying] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Month navigation & Filter states
@@ -493,41 +490,6 @@ export default function ExpensesSection() {
       await fetchAccounts(true);
     },
   });
-
-  const handleReclassifyAll = async () => {
-    if (!user || reclassifying) return;
-    setReclassifying(true);
-    try {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
-
-      const res = await fetch("/api/v1/transactions/reclassify", {
-        method: "POST",
-        headers,
-      });
-      const json = await res.json().catch(() => ({}));
-      const updated = Number(json?.data?.updated ?? json?.updated ?? 0);
-      if (updated > 0) {
-        await invalidateAllFinancialCache(user.id);
-        await fetchExpenses(true);
-        showToast(
-          "Categories Updated",
-          `Smart-classified ${updated} transaction${updated === 1 ? "" : "s"} using AI & web merchant lookup.`,
-          "success"
-        );
-      } else {
-        showToast("All Clear", "No misclassified or generic transactions needed updates.", "info");
-      }
-    } catch {
-      showToast("Re-classify Notice", "Could not refresh categories right now.", "error");
-    } finally {
-      setReclassifying(false);
-    }
-  };
 
   const loadRecentRefundIncomes = useCallback(async () => {
     if (!user) return;
@@ -1147,17 +1109,6 @@ export default function ExpensesSection() {
             <Button
               size="sm"
               variant="outline"
-              icon={emailSync.syncing ? <RefreshCw size={13} className="animate-spin" /> : <Mail size={13} />}
-              title="Pull latest bank alerts and email statements from Gmail"
-              loading={emailSync.syncing}
-              onClick={() => void emailSync.syncEmail()}
-            >
-              Sync Mail
-            </Button>
-
-            <Button
-              size="sm"
-              variant="outline"
               icon={<Store size={13} />}
               title="Browse merchant directory and merge duplicate payee names"
               onClick={() => setIsMerchantsOpen(true)}
@@ -1297,7 +1248,7 @@ export default function ExpensesSection() {
           <div className="flex items-center justify-between pb-3 border-b border-[var(--app-border-subtle)]">
             <div className="flex items-center gap-1.5">
               <PieChartIcon size={14} className="text-rose-400" />
-              <h3 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">Category Breakdown</h3>
+              <h2 className="text-sm font-bold tracking-tight text-[var(--app-fg)]">Category Breakdown</h2>
             </div>
             <span className="text-[10px] font-mono text-[var(--app-muted)]">
               {donutSegments.length} Categories
@@ -1408,6 +1359,7 @@ export default function ExpensesSection() {
             <Search size={14} className="absolute left-3 top-2.5 text-[var(--app-muted)]" />
             <input
               type="text"
+              aria-label="Search expenses by title or notes"
               placeholder="Search expenses by title or notes..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -1428,31 +1380,19 @@ export default function ExpensesSection() {
 
         <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap justify-end">
           {(needsReviewCount > 0 || reviewOnly) && (
-            <>
-              <button
-                type="button"
-                onClick={() => setReviewOnly((prev) => !prev)}
-                className={`px-3 py-2 text-xs rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  reviewOnly
-                    ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                    : "border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
-                }`}
-                title="Show only uncategorized, Other Expense, or Person-to-Person transactions"
-              >
-                <AlertTriangle size={12} className="text-amber-400" />
-                <span>Needs Review ({needsReviewCount})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleReclassifyAll()}
-                disabled={reclassifying}
-                className="px-3 py-2 text-xs rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20 font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
-                title="Re-classify mislabeled or generic expenses using latest merchant & hospital rules"
-              >
-                <RefreshCw size={12} className={reclassifying ? "animate-spin" : ""} />
-                <span>{reclassifying ? "Fixing..." : "Smart Fix"}</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setReviewOnly((prev) => !prev)}
+              className={`px-3 py-2 text-xs rounded-xl border font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                reviewOnly
+                  ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                  : "border-[var(--app-border)] bg-[var(--app-input-bg)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+              }`}
+              title="Show only uncategorized, Other Expense, or Person-to-Person transactions"
+            >
+              <AlertTriangle size={12} className="text-amber-400" />
+              <span>Needs Review ({needsReviewCount})</span>
+            </button>
           )}
           <CategoryFilterDropdown
             value={categoryFilter}
@@ -1641,7 +1581,7 @@ export default function ExpensesSection() {
                           <span
                             className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border text-[11px] font-medium text-[var(--app-muted)] border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]"
                           >
-                            <Wallet size={12} className="text-rose-400" />
+                            <BankLogo name="Cash in Hand" size={15} />
                             <span className="text-[var(--app-fg)]">Cash in Hand</span>
                           </span>
                         )}
@@ -1730,13 +1670,13 @@ export default function ExpensesSection() {
                       <div className="flex items-center gap-3 min-w-0 pr-2">
                         <EntityLogo name={display.displayTitle} category={item.category} size={38} />
                         <div className="min-w-0">
-                          <h4
+                          <h3
                             onClick={() => openEditModal(item)}
                             className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)]"
                             title={display.rawTooltip}
                           >
                             {display.displayTitle}
-                          </h4>
+                          </h3>
                           <p className="text-[10px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
                             {display.displaySubtitle}
                           </p>
@@ -1876,13 +1816,14 @@ export default function ExpensesSection() {
             />
 
             {!editingExpense && accountId ? (
-              <label className="flex items-center gap-2 py-2 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)]">
+              <label className="flex items-center gap-2 py-2 px-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] text-[var(--app-muted)] cursor-pointer hover:border-[var(--app-border)] min-w-0">
                 <input
                   type="checkbox"
                   checked={deductFromAccount}
                   onChange={(e) => setDeductFromAccount(e.target.checked)}
-                  className="rounded accent-emerald-500 cursor-pointer"
+                  className="rounded accent-emerald-500 cursor-pointer shrink-0"
                 />
+                <BankLogo name={accounts.find((a) => a.id === accountId)?.name || ""} size={15} />
                 <span className="truncate">Deduct from {accounts.find((a) => a.id === accountId)?.name} balance</span>
               </label>
             ) : (

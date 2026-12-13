@@ -23,6 +23,7 @@ import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { CurrencyText } from '../../components/CurrencyText';
 import { Badge } from '../../components/Badge';
+import { BankLogo } from '../../components/BankLogo';
 import { NetWorthSparkline } from '../../components/NetWorthSparkline';
 import { AssetAllocationBar } from '../../components/AssetAllocationBar';
 import { InsightsCarousel } from '../../components/InsightsCarousel';
@@ -232,10 +233,15 @@ export const DashboardScreen = ({ navigation }: any) => {
                 <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }} numberOfLines={1}>
                   {tx.clean_merchant || tx.normalized_narration}
                 </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                  <Text style={{ fontSize: 12, color: colors.textSecondary }}>
-                    {tx.account_name}
-                  </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                  {tx.account_name ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <BankLogo name={tx.account_name} size={15} />
+                      <Text style={{ fontSize: 12, color: colors.textSecondary }}>
+                        {tx.account_name}
+                      </Text>
+                    </View>
+                  ) : null}
                   {tx.category && (
                     <Badge label={tx.category} size="sm" variant={tx.direction === 'CREDIT' ? 'credit' : 'neutral'} />
                   )}
