@@ -17,6 +17,7 @@ from collections import defaultdict, deque
 from ..core.precision import (
     to_decimal,
     quantize_currency,
+    quantize_units,
     safe_percentage,
 )
 from ..core.exceptions import InvalidFinancialDataError
@@ -1492,6 +1493,15 @@ class TaxEngine(BaseCalculator):
         # Sort opportunities by potential tax savings descending
         harvesting_opportunities.sort(key=lambda x: x["potentialTaxSavings"], reverse=True)
 
+        # 5b. Tax-Gain Harvesting Optimizer (Sec 112A LTCG annual exemption reset)
+        tax_gain_harvesting = self.analyze_tax_gain_harvesting(
+            unrealized_holdings=unrealized_holdings,
+            realized_equity_ltcg=adjusted_equity_ltcg,
+            assessment_year=rules["assessment_year"],
+            custom_rules=custom_rules,
+            eval_date=now.date(),
+        )
+
         advice = []
         if taxable_equity_ltcg > Decimal("0.00"):
             advice.append(
@@ -1501,6 +1511,11 @@ class TaxEngine(BaseCalculator):
             rem = ltcg_exemption - adjusted_equity_ltcg
             advice.append(
                 f"You have ₹{rem:,.2f} in remaining tax-free LTCG exemption under Section 112A for AY {rules['assessment_year']}."
+            )
+
+        if tax_gain_harvesting["tax_free_gain_harvestable"] > 0:
+            advice.append(
+                f"Tax-Gain Harvesting Opportunity: You can harvest ₹{tax_gain_harvesting['tax_free_gain_harvestable']:,.2f} in long-term equity gains tax-free under Section 112A before March 31 and immediately rebuy to step up cost basis, saving ~₹{tax_gain_harvesting['future_tax_saved']:,.2f} in future LTCG tax."
             )
 
         if adjusted_equity_stcg > Decimal("0.00") and total_harvestable_loss > Decimal("0.00"):
@@ -1521,6 +1536,7 @@ class TaxEngine(BaseCalculator):
 
         # Optional: Include Income Tax Old vs New Regime Comparison if gross income provided
         regime_comparison = None
+        regime_breakeven = None
         gross_salary = inputs.get("gross_salary") or inputs.get("annual_income")
         if gross_salary is not None and to_decimal(gross_salary) > Decimal("0.00"):
             regime_comparison = self.compare_regimes(
@@ -1528,12 +1544,55 @@ class TaxEngine(BaseCalculator):
                 deductions_80c=to_decimal(inputs.get("deductions_80c", 0)),
                 deductions_80d=to_decimal(inputs.get("deductions_80d", 0)),
                 nps_80ccd_1b=to_decimal(inputs.get("nps_80ccd_1b", 0)),
+                nps_80ccd_2=to_decimal(inputs.get("nps_80ccd_2", 0)),
                 home_loan_interest_24b=to_decimal(inputs.get("home_loan_interest_24b", 0)),
                 hra_exemption=to_decimal(inputs.get("hra_exemption", 0)),
                 other_deductions=to_decimal(inputs.get("other_deductions", 0)),
                 assessment_year=rules["assessment_year"],
                 custom_rules=custom_rules,
             )
+            regime_breakeven = self.solve_regime_breakeven_deductions(
+                gross_income=to_decimal(gross_salary),
+                assessment_year=rules["assessment_year"],
+                nps_80ccd_2=to_decimal(inputs.get("nps_80ccd_2", 0)),
+                custom_rules=custom_rules,
+            )
+
+        # Surcharge + Marginal Relief analysis (with 15% cap on Sec 111A & Sec 112A)
+        is_new_regime_flag = str(inputs.get("tax_regime") or "new").strip().lower() != "old"
+        normal_inc_for_surcharge = to_decimal(inputs.get("normal_taxable_income", 0))
+        if normal_inc_for_surcharge <= Decimal("0.00") and regime_comparison is not None:
+            key = "newRegime" if is_new_regime_flag else "oldRegime"
+            normal_inc_for_surcharge = to_decimal(regime_comparison[key]["taxableIncome"])
+        surcharge_analysis = self.calculate_surcharge_with_marginal_relief(
+            taxable_income=normal_inc_for_surcharge + max(Decimal("0.00"), adjusted_equity_stcg) + taxable_equity_ltcg,
+            normal_income=normal_inc_for_surcharge,
+            equity_stcg_income=max(Decimal("0.00"), adjusted_equity_stcg),
+            equity_ltcg_taxable=taxable_equity_ltcg,
+            equity_stcg_tax=equity_stcg_tax,
+            equity_ltcg_tax=equity_ltcg_tax,
+            is_new_regime=is_new_regime_flag,
+            assessment_year=rules["assessment_year"],
+            custom_rules=custom_rules,
+        )
+
+        # Advance Tax Quarterly Schedule (Sec 234C)
+        explicit_net_tax = inputs.get("net_tax_payable")
+        if explicit_net_tax is not None:
+            adv_tax_base = to_decimal(explicit_net_tax)
+        else:
+            adv_tax_base = total_estimated_tax + to_decimal(surcharge_analysis["surcharge"]) + to_decimal(surcharge_analysis["cess"])
+
+        advance_tax_schedule = self.calculate_advance_tax_schedule(
+            net_tax_payable=adv_tax_base,
+            tds_tcs_paid=to_decimal(inputs.get("tds_tcs_paid", 0)) if explicit_net_tax is None else Decimal("0.00"),
+            advance_tax_paid_by_quarter=inputs.get("advance_tax_paid_by_quarter"),
+            is_cumulative_paid=bool(inputs.get("is_cumulative_paid", False)),
+            capital_gains_tax_by_quarter=inputs.get("capital_gains_tax_by_quarter"),
+            realized_trades=realized_trades,
+            assessment_year=rules["assessment_year"],
+            custom_rules=custom_rules,
+        )
 
         adjusted_taxable_ltcg = taxable_equity_ltcg
         adjusted_stcg = adjusted_equity_stcg
@@ -1585,12 +1644,16 @@ class TaxEngine(BaseCalculator):
                 "totalEstimatedTax": float(quantize_currency(total_estimated_tax)),
             },
             "harvestingOpportunities": harvesting_opportunities,
+            "taxGainHarvesting": tax_gain_harvesting,
             "potentialUnverifiedHoldingCandidates": potential_unverified_holding_candidates,
             "reviewRequiredCandidates": review_required_candidates,
             "potentialUnverifiedHoldingLoss": float(quantize_currency(potential_unverified_loss)),
             "totalHarvestableLoss": float(quantize_currency(total_harvestable_loss)),
             "totalPotentialTaxSavings": float(quantize_currency(total_potential_tax_savings)),
+            "surchargeAnalysis": surcharge_analysis,
+            "advanceTaxSchedule": advance_tax_schedule,
             "regimeComparison": regime_comparison,
+            "regimeBreakeven": regime_breakeven,
             "advice": advice,
         }
 
@@ -1643,52 +1706,655 @@ class TaxEngine(BaseCalculator):
         """
         Calculates Surcharge on high net worth incomes and applies statutory Marginal Relief.
         Returns (final_surcharge, marginal_relief_amount).
+        Preserves exact signature for backward compatibility while delegating to the upgraded engine.
         """
-        if taxable_income <= Decimal("5000000.00"):
-            return Decimal("0.00"), Decimal("0.00")
+        res = self.calculate_surcharge_with_marginal_relief(
+            taxable_income=taxable_income,
+            base_tax=base_tax,
+            is_new_regime=is_new_regime,
+            slabs=slabs,
+        )
+        return to_decimal(res["surcharge"]), to_decimal(res["surchargeMarginalRelief"])
+
+    def calculate_surcharge_with_marginal_relief(
+        self,
+        taxable_income: Any,
+        base_tax: Optional[Any] = None,
+        is_new_regime: bool = True,
+        slabs: Optional[List[Tuple[Optional[Decimal], Decimal]]] = None,
+        normal_income: Optional[Any] = None,
+        equity_stcg_income: Any = Decimal("0.00"),
+        equity_ltcg_taxable: Any = Decimal("0.00"),
+        equity_stcg_tax: Optional[Any] = None,
+        equity_ltcg_tax: Optional[Any] = None,
+        assessment_year: Optional[str] = None,
+        custom_rules: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Statutory Surcharge + Marginal Relief Engine:
+        - Slabs: >50L-1Cr (10%), >1Cr-2Cr (15%), >2Cr-5Cr (25%), >5Cr (37% Old / 25% New).
+        - Statutory 15% surcharge cap on Equity STCG u/s 111A & LTCG u/s 112A.
+        - If normal income (excluding 111A/112A) <= 2Cr, normal income is also capped at 15%.
+        - Exact statutory Marginal Relief at every threshold boundary (50L, 1Cr, 2Cr, 5Cr).
+        """
+        rules = resolve_tax_rules(assessment_year, custom_rules)
+        regime_cfg = rules["new_regime"] if is_new_regime else rules["old_regime"]
+        active_slabs = slabs if slabs is not None else regime_cfg["slabs"]
+        eq_rules = rules["equity"]
+
+        stcg_inc = max(Decimal("0.00"), to_decimal(equity_stcg_income))
+        ltcg_inc = max(Decimal("0.00"), to_decimal(equity_ltcg_taxable))
+        special_inc = stcg_inc + ltcg_inc
+
+        if normal_income is not None:
+            norm_inc = max(Decimal("0.00"), to_decimal(normal_income))
+            total_income = norm_inc + special_inc
+        else:
+            total_income = max(Decimal("0.00"), to_decimal(taxable_income))
+            norm_inc = max(Decimal("0.00"), total_income - special_inc)
 
         base_calc = (
-            (lambda inc: self._calculate_new_regime_base_tax(inc, slabs=slabs))
+            (lambda inc: self._calculate_new_regime_base_tax(inc, slabs=active_slabs))
             if is_new_regime
-            else (lambda inc: self._calculate_old_regime_base_tax(inc, slabs=slabs))
+            else (lambda inc: self._calculate_old_regime_base_tax(inc, slabs=active_slabs))
         )
 
-        # 1. Determine nominal surcharge rate
-        if taxable_income <= Decimal("10000000.00"):
-            nominal_rate = Decimal("0.10")
-            threshold = Decimal("5000000.00")
-            tax_at_threshold = base_calc(threshold)
-            prior_surcharge_at_threshold = Decimal("0.00")
-        elif taxable_income <= Decimal("20000000.00"):
-            nominal_rate = Decimal("0.15")
-            threshold = Decimal("10000000.00")
-            tax_at_threshold = base_calc(threshold)
-            prior_surcharge_at_threshold = tax_at_threshold * Decimal("0.10")
-        elif taxable_income <= Decimal("50000000.00"):
-            nominal_rate = Decimal("0.25")
-            threshold = Decimal("20000000.00")
-            tax_at_threshold = base_calc(threshold)
-            prior_surcharge_at_threshold = tax_at_threshold * Decimal("0.15")
+        stcg_tax_val = (
+            max(Decimal("0.00"), to_decimal(equity_stcg_tax))
+            if equity_stcg_tax is not None
+            else (stcg_inc * eq_rules["stcg_rate"])
+        )
+        ltcg_tax_val = (
+            max(Decimal("0.00"), to_decimal(equity_ltcg_tax))
+            if equity_ltcg_tax is not None
+            else (ltcg_inc * eq_rules["ltcg_rate"])
+        )
+        special_tax = stcg_tax_val + ltcg_tax_val
+
+        if base_tax is not None:
+            total_base_tax = max(Decimal("0.00"), to_decimal(base_tax))
+            normal_tax = max(Decimal("0.00"), total_base_tax - special_tax)
         else:
-            # > 5 Crores: New Regime caps surcharge at 25%; Old Regime charges 37%
-            nominal_rate = Decimal("0.25") if is_new_regime else Decimal("0.37")
-            threshold = Decimal("50000000.00")
-            tax_at_threshold = base_calc(threshold)
-            prior_surcharge_at_threshold = tax_at_threshold * Decimal("0.25")
+            normal_tax = base_calc(norm_inc)
+            total_base_tax = normal_tax + special_tax
 
-        nominal_surcharge = base_tax * nominal_rate
+        c50l = Decimal("5000000.00")
+        c1cr = Decimal("10000000.00")
+        c2cr = Decimal("20000000.00")
+        c5cr = Decimal("50000000.00")
 
-        # Marginal Relief Rule:
-        # Total (tax + surcharge) shall not exceed (tax + surcharge on threshold) + (income - threshold)
-        max_payable = (tax_at_threshold + prior_surcharge_at_threshold) + (taxable_income - threshold)
-        total_under_nominal = base_tax + nominal_surcharge
+        if total_income <= c50l:
+            cess = quantize_currency(total_base_tax * Decimal("0.04"))
+            return {
+                "totalIncome": float(quantize_currency(total_income)),
+                "normalIncome": float(quantize_currency(norm_inc)),
+                "equitySpecialIncome": float(quantize_currency(special_inc)),
+                "normalTax": float(quantize_currency(normal_tax)),
+                "equitySpecialTax": float(quantize_currency(special_tax)),
+                "normalSurchargeRate": 0.0,
+                "equitySurchargeRate": 0.0,
+                "nominalSurcharge": 0.0,
+                "surchargeMarginalRelief": 0.0,
+                "surcharge": 0.0,
+                "cess": float(cess),
+                "totalTaxWithSurchargeAndCess": float(quantize_currency(total_base_tax + cess)),
+                "capApplied": False,
+            }
 
-        if total_under_nominal > max_payable:
+        if total_income <= c1cr:
+            normal_rate = Decimal("0.10")
+            equity_rate = Decimal("0.10")
+        elif total_income <= c2cr:
+            normal_rate = Decimal("0.15")
+            equity_rate = Decimal("0.15")
+        elif total_income <= c5cr:
+            equity_rate = Decimal("0.15")
+            normal_rate = Decimal("0.25") if norm_inc > c2cr else Decimal("0.15")
+        else:
+            equity_rate = Decimal("0.15")
+            if norm_inc <= c2cr:
+                normal_rate = Decimal("0.15")
+            elif norm_inc <= c5cr:
+                normal_rate = Decimal("0.25")
+            else:
+                normal_rate = Decimal("0.25") if is_new_regime else Decimal("0.37")
+
+        nominal_surcharge = (normal_tax * normal_rate) + (special_tax * equity_rate)
+        total_under_nominal = total_base_tax + nominal_surcharge
+
+        # Evaluate statutory Marginal Relief at the relevant threshold boundary
+        max_payable: Optional[Decimal] = None
+        if total_income <= c1cr:
+            excess = total_income - c50l
+            rem = excess
+            red_ltcg = min(ltcg_inc, rem)
+            rem -= red_ltcg
+            red_stcg = min(stcg_inc, rem)
+            rem -= red_stcg
+            norm_at_t = max(Decimal("0.00"), norm_inc - rem)
+            tax_at_t = (
+                base_calc(norm_at_t)
+                + ((stcg_inc - red_stcg) * eq_rules["stcg_rate"] if equity_stcg_tax is None else stcg_tax_val * ((stcg_inc - red_stcg) / stcg_inc if stcg_inc > 0 else Decimal("0")))
+                + ((ltcg_inc - red_ltcg) * eq_rules["ltcg_rate"] if equity_ltcg_tax is None else ltcg_tax_val * ((ltcg_inc - red_ltcg) / ltcg_inc if ltcg_inc > 0 else Decimal("0")))
+            )
+            max_payable = tax_at_t + excess
+        elif total_income <= c2cr:
+            excess = total_income - c1cr
+            rem = excess
+            red_ltcg = min(ltcg_inc, rem)
+            rem -= red_ltcg
+            red_stcg = min(stcg_inc, rem)
+            rem -= red_stcg
+            norm_at_t = max(Decimal("0.00"), norm_inc - rem)
+            tax_at_t = (
+                base_calc(norm_at_t)
+                + ((stcg_inc - red_stcg) * eq_rules["stcg_rate"] if equity_stcg_tax is None else stcg_tax_val * ((stcg_inc - red_stcg) / stcg_inc if stcg_inc > 0 else Decimal("0")))
+                + ((ltcg_inc - red_ltcg) * eq_rules["ltcg_rate"] if equity_ltcg_tax is None else ltcg_tax_val * ((ltcg_inc - red_ltcg) / ltcg_inc if ltcg_inc > 0 else Decimal("0")))
+            )
+            max_payable = (tax_at_t * Decimal("1.10")) + excess
+        elif norm_inc > c2cr and norm_inc <= c5cr:
+            excess = norm_inc - c2cr
+            max_payable = (base_calc(c2cr) * Decimal("1.15")) + (special_tax * Decimal("1.15")) + excess
+        elif norm_inc > c5cr and not is_new_regime:
+            excess = norm_inc - c5cr
+            max_payable = (base_calc(c5cr) * Decimal("1.25")) + (special_tax * Decimal("1.15")) + excess
+
+        if max_payable is not None and total_under_nominal > max_payable:
             surcharge_relief = total_under_nominal - max_payable
             final_surcharge = max(Decimal("0.00"), nominal_surcharge - surcharge_relief)
-            return quantize_currency(final_surcharge), quantize_currency(surcharge_relief)
         else:
-            return quantize_currency(nominal_surcharge), Decimal("0.00")
+            surcharge_relief = Decimal("0.00")
+            final_surcharge = nominal_surcharge
+
+        final_surcharge_q = quantize_currency(final_surcharge)
+        relief_q = quantize_currency(surcharge_relief)
+        cess_q = quantize_currency((total_base_tax + final_surcharge_q) * Decimal("0.04"))
+        total_tax_q = quantize_currency(total_base_tax + final_surcharge_q + cess_q)
+
+        return {
+            "totalIncome": float(quantize_currency(total_income)),
+            "normalIncome": float(quantize_currency(norm_inc)),
+            "equitySpecialIncome": float(quantize_currency(special_inc)),
+            "normalTax": float(quantize_currency(normal_tax)),
+            "equitySpecialTax": float(quantize_currency(special_tax)),
+            "normalSurchargeRate": float(normal_rate),
+            "equitySurchargeRate": float(equity_rate),
+            "nominalSurcharge": float(quantize_currency(nominal_surcharge)),
+            "surchargeMarginalRelief": float(relief_q),
+            "surcharge": float(final_surcharge_q),
+            "cess": float(cess_q),
+            "totalTaxWithSurchargeAndCess": float(total_tax_q),
+            "capApplied": bool(total_income > c2cr and (special_tax > Decimal("0.00") or norm_inc <= c2cr)),
+        }
+
+    def calculate_advance_tax_schedule(
+        self,
+        net_tax_payable: Any,
+        tds_tcs_paid: Any = Decimal("0.00"),
+        advance_tax_paid_by_quarter: Optional[Dict[str, Any]] = None,
+        is_cumulative_paid: bool = False,
+        capital_gains_tax_by_quarter: Optional[Dict[str, Any]] = None,
+        realized_trades: Optional[List[Dict[str, Any]]] = None,
+        assessment_year: Optional[str] = None,
+        custom_rules: Optional[Dict[str, Any]] = None,
+        apply_safe_harbor: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Computes Advance Tax Quarterly Schedule & Section 234C Interest Estimation:
+        - Cumulative statutory installments: Jun 15 (15%), Sep 15 (45%), Dec 15 (75%), Mar 15 (100%).
+        - Applicable when net tax payable after TDS/TCS >= ₹10,000 (Sec 208).
+        - Shortfall interest u/s 234C: 1% per month for 3 months on Q1-Q3 shortfalls, 1% for 1 month on Q4.
+        - Capital gains realized in later quarters are exempt from prior-quarter Sec 234C penalty.
+        """
+        rules = resolve_tax_rules(assessment_year, custom_rules)
+        fy_year = rules["financial_year"]
+        fy_start_yr = int(fy_year[:4])
+
+        gross_tax = max(Decimal("0.00"), to_decimal(net_tax_payable))
+        tds_tcs = max(Decimal("0.00"), to_decimal(tds_tcs_paid))
+        net_payable = max(Decimal("0.00"), gross_tax - tds_tcs)
+        is_applicable = net_payable >= Decimal("10000.00")
+
+        def _extract_q_map(raw: Optional[Dict[str, Any]]) -> Dict[str, Decimal]:
+            out = {
+                "Q1": Decimal("0.00"),
+                "Q2": Decimal("0.00"),
+                "Q3": Decimal("0.00"),
+                "Q4": Decimal("0.00"),
+                "POST_Q4": Decimal("0.00"),
+            }
+            if not isinstance(raw, dict):
+                return out
+            alias_map = {
+                "Q1": ("Q1", "q1", "jun15", "JUN15", "q1_jun15"),
+                "Q2": ("Q2", "q2", "sep15", "SEP15", "q2_sep15"),
+                "Q3": ("Q3", "q3", "dec15", "DEC15", "q3_dec15"),
+                "Q4": ("Q4", "q4", "mar15", "MAR15", "q4_mar15"),
+                "POST_Q4": ("POST_Q4", "post_q4", "mar31", "MAR31"),
+            }
+            for q_key, aliases in alias_map.items():
+                for alias in aliases:
+                    if alias in raw and raw[alias] is not None:
+                        out[q_key] = max(Decimal("0.00"), to_decimal(raw[alias]))
+                        break
+            return out
+
+        paid_map = _extract_q_map(advance_tax_paid_by_quarter)
+        cg_map = _extract_q_map(capital_gains_tax_by_quarter)
+        if capital_gains_tax_by_quarter is None and realized_trades:
+            q1_end = date(fy_start_yr, 6, 15)
+            q2_end = date(fy_start_yr, 9, 15)
+            q3_end = date(fy_start_yr, 12, 15)
+            q4_end = date(fy_start_yr + 1, 3, 15)
+            fy_s = date(fy_start_yr, 4, 1)
+            fy_e = date(fy_start_yr + 1, 3, 31)
+            eq_r = rules["equity"]
+            q_est_tax = {k: Decimal("0.00") for k in cg_map}
+            for tr in realized_trades:
+                if tr.get("is_estimated_cost_basis") or str(tr.get("cost_basis_status") or "").upper() in ("INCOMPLETE", "MISSING_DATE"):
+                    continue
+                s_dt = parse_iso_date(tr.get("sell_date"))
+                if s_dt is None or s_dt < fy_s or s_dt > fy_e:
+                    continue
+                raw_g = tr.get("gain")
+                g_val = (
+                    to_decimal(tr.get("sell_amount", 0)) - to_decimal(tr.get("buy_amount", 0))
+                    if raw_g is None and "sell_amount" in tr and "buy_amount" in tr
+                    else to_decimal(raw_g if raw_g is not None else 0)
+                )
+                if g_val <= Decimal("0.00"):
+                    continue
+                asset = str(tr.get("asset_class") or "equity").strip().lower()
+                if asset in ("fno", "derivative", "option", "future", "crypto", "cryptocurrency", "vda"):
+                    continue
+                if tr.get("tax") is not None:
+                    est_t = max(Decimal("0.00"), to_decimal(tr.get("tax")))
+                else:
+                    h_days = tr.get("holding_days")
+                    b_dt = parse_iso_date(tr.get("buy_date"))
+                    days = int(h_days) if h_days is not None else ((s_dt - b_dt).days if b_dt else 0)
+                    is_lt = days >= int(eq_r["holding_threshold_days"])
+                    rate = eq_r["ltcg_rate"] if is_lt else eq_r["stcg_rate"]
+                    est_t = g_val * rate * Decimal("1.04")
+                if s_dt <= q1_end:
+                    q_est_tax["Q1"] += est_t
+                elif s_dt <= q2_end:
+                    q_est_tax["Q2"] += est_t
+                elif s_dt <= q3_end:
+                    q_est_tax["Q3"] += est_t
+                elif s_dt <= q4_end:
+                    q_est_tax["Q4"] += est_t
+                else:
+                    q_est_tax["POST_Q4"] += est_t
+            est_sum = sum(q_est_tax.values(), Decimal("0.00"))
+            if est_sum > Decimal("0.00"):
+                scale = min(Decimal("1.0"), net_payable / est_sum)
+                for k in cg_map:
+                    cg_map[k] = quantize_currency(q_est_tax[k] * scale)
+
+        total_cg_tax = min(net_payable, cg_map["Q1"] + cg_map["Q2"] + cg_map["Q3"] + cg_map["Q4"] + cg_map["POST_Q4"])
+        non_cg_tax = max(Decimal("0.00"), net_payable - total_cg_tax)
+
+        quarter_specs = [
+            ("Q1", f"{fy_start_yr}-06-15", Decimal("0.15"), Decimal("0.12"), 3),
+            ("Q2", f"{fy_start_yr}-09-15", Decimal("0.45"), Decimal("0.36"), 3),
+            ("Q3", f"{fy_start_yr}-12-15", Decimal("0.75"), Decimal("0.75"), 3),
+            ("Q4", f"{fy_start_yr + 1}-03-15", Decimal("1.00"), Decimal("1.00"), 1),
+        ]
+
+        schedule = []
+        cum_paid = Decimal("0.00")
+        prev_cum_paid = Decimal("0.00")
+        cum_cg = Decimal("0.00")
+        prev_cum_req = Decimal("0.00")
+        total_234c_interest = Decimal("0.00")
+
+        for q_name, due_date, cum_pct, safe_pct, months in quarter_specs:
+            cum_cg = min(total_cg_tax, cum_cg + cg_map[q_name])
+            quarter_tax_base = non_cg_tax + cum_cg
+            statutory_cum_amt = quantize_currency(quarter_tax_base * cum_pct) if is_applicable else Decimal("0.00")
+            installment_amt = max(Decimal("0.00"), statutory_cum_amt - prev_cum_req)
+            prev_cum_req = statutory_cum_amt
+
+            if is_cumulative_paid:
+                cum_paid = paid_map[q_name]
+                paid_in_q_dec = max(Decimal("0.00"), cum_paid - prev_cum_paid)
+                prev_cum_paid = cum_paid
+            else:
+                paid_in_q_dec = paid_map[q_name]
+                cum_paid += paid_in_q_dec
+
+            shortfall = Decimal("0.00")
+            interest = Decimal("0.00")
+            if is_applicable:
+                safe_threshold = quarter_tax_base * safe_pct if apply_safe_harbor else statutory_cum_amt
+                if cum_paid < safe_threshold:
+                    shortfall = max(Decimal("0.00"), statutory_cum_amt - cum_paid)
+                    interest = quantize_currency(shortfall * Decimal("0.01") * Decimal(months))
+                    total_234c_interest += interest
+
+            schedule.append({
+                "quarter": q_name,
+                "dueDate": due_date,
+                "cumulativePercent": float(cum_pct * Decimal("100")),
+                "quarterTaxBase": float(quantize_currency(quarter_tax_base)),
+                "cumulativeRequired": float(statutory_cum_amt),
+                "installmentRequired": float(quantize_currency(installment_amt)),
+                "paidInQuarter": float(quantize_currency(paid_in_q_dec)),
+                "cumulativePaid": float(quantize_currency(cum_paid)),
+                "shortfall": float(quantize_currency(shortfall)),
+                "interestMonths": months if shortfall > Decimal("0.00") else 0,
+                "interest234c": float(interest),
+            })
+
+        return {
+            "assessmentYear": rules["assessment_year"],
+            "financialYear": fy_year,
+            "grossTaxLiability": float(quantize_currency(gross_tax)),
+            "tdsTcsPaid": float(quantize_currency(tds_tcs)),
+            "netTaxPayable": float(quantize_currency(net_payable)),
+            "isAdvanceTaxApplicable": is_applicable,
+            "minimumThreshold": 10000.0,
+            "totalInterest234c": float(quantize_currency(total_234c_interest)),
+            "quarters": schedule,
+            "capitalGainsExemptionNote": (
+                "Under the proviso to Section 234C(1), capital gains realized in a later quarter "
+                "are exempt from prior-quarter advance tax shortfall interest, provided the tax due on "
+                "those gains is paid in subsequent remaining installments (or by March 31 for post-March 15 gains)."
+            ),
+        }
+
+    def analyze_tax_gain_harvesting(
+        self,
+        unrealized_holdings: List[Dict[str, Any]],
+        realized_equity_ltcg: Any = Decimal("0.00"),
+        assessment_year: Optional[str] = None,
+        custom_rules: Optional[Dict[str, Any]] = None,
+        eval_date: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        """
+        Tax-Gain Harvesting Optimizer (Section 112A ₹1.25L Annual Exemption):
+        Scans profitable long-term equity / verified equity-MF holdings (holding_days >= 365, unrealized_gain > 0)
+        and computes exact units/value to sell and immediately rebuy before March 31 to utilize remaining
+        unused Section 112A exemption tax-free, resetting cost basis higher.
+        """
+        rules = resolve_tax_rules(assessment_year, custom_rules)
+        eq_rules = rules["equity"]
+        eq_threshold = int(eq_rules["holding_threshold_days"])
+        ltcg_exemption_limit = eq_rules["ltcg_exemption_limit"]
+        ltcg_rate = eq_rules["ltcg_rate"]
+        ref_dt = eval_date or now_ist().date()
+
+        realized_ltcg_dec = max(Decimal("0.00"), to_decimal(realized_equity_ltcg))
+        remaining_exemption = max(Decimal("0.00"), ltcg_exemption_limit - realized_ltcg_dec)
+
+        eligible_candidates: List[Dict[str, Any]] = []
+        for holding in unrealized_holdings or []:
+            inv = to_decimal(holding.get("invested_amount", 0))
+            cur = to_decimal(holding.get("current_value", 0))
+            if cur <= inv or inv <= Decimal("0.00"):
+                continue
+
+            asset = str(holding.get("asset_class") or "equity").strip().lower()
+            if asset not in ("equity", "stock", "equity_mf", "equity_etf", "hybrid_mf"):
+                continue
+            if asset == "hybrid_mf":
+                eq_pct_raw = holding.get("equity_allocation_pct")
+                if eq_pct_raw is None or float(eq_pct_raw) < 65.0:
+                    continue
+            if asset in ("equity_mf", "equity_etf", "hybrid_mf") and any(
+                k in holding for k in ("classification_source", "server_verified", "is_user_declared", "verified_by")
+            ):
+                verified, _ms, _mr = _evaluate_mf_provenance(holding, ref_dt)
+                if not verified:
+                    continue
+
+            raw_buy = holding.get("buy_date") or holding.get("purchase_date")
+            b_dt = parse_iso_date(raw_buy)
+            explicit_days = holding.get("holding_days")
+            parsed_explicit_days: Optional[int] = None
+            if explicit_days is not None:
+                try:
+                    parsed_explicit_days = int(explicit_days)
+                except (TypeError, ValueError):
+                    parsed_explicit_days = None
+
+            if b_dt is not None:
+                if ref_dt < b_dt:
+                    continue
+                holding_days = (ref_dt - b_dt).days
+                if parsed_explicit_days is not None and abs(parsed_explicit_days - holding_days) > 1:
+                    continue
+            elif parsed_explicit_days is not None:
+                holding_days = parsed_explicit_days
+            else:
+                continue
+
+            if holding_days < eq_threshold:
+                continue
+
+            unrealized_gain = cur - inv
+            units = to_decimal(holding.get("quantity") or holding.get("units") or 0)
+            current_price = to_decimal(holding.get("current_price") or holding.get("ltp") or holding.get("current_nav") or 0)
+            if units > Decimal("0.00") and current_price <= Decimal("0.00"):
+                current_price = cur / units
+
+            eligible_candidates.append({
+                "id": str(holding.get("id") or holding.get("symbol") or "holding"),
+                "symbol": str(holding.get("symbol") or holding.get("name") or "Asset"),
+                "assetClass": holding.get("asset_class", "equity"),
+                "buyDate": str(raw_buy or ""),
+                "holdingDays": holding_days,
+                "investedAmount": inv,
+                "currentValue": cur,
+                "unrealizedGain": unrealized_gain,
+                "units": units,
+                "currentPrice": current_price,
+            })
+
+        # Prioritize largest unrealized gains first to minimize number of trades
+        eligible_candidates.sort(key=lambda c: c["unrealizedGain"], reverse=True)
+
+        budget = remaining_exemption
+        opportunities: List[Dict[str, Any]] = []
+        total_gain_harvested = Decimal("0.00")
+
+        for cand in eligible_candidates:
+            if budget <= Decimal("0.00"):
+                break
+            gain = cand["unrealizedGain"]
+            fraction = min(Decimal("1.0"), budget / gain)
+            units = cand["units"]
+
+            if units > Decimal("0.00"):
+                gain_per_unit = gain / units
+                raw_units = min(units, budget / gain_per_unit) if gain_per_unit > Decimal("0.00") else Decimal("0.00")
+                units_to_harvest = min(units, quantize_units(raw_units))
+                gain_harvested = min(budget, quantize_currency(units_to_harvest * gain_per_unit))
+                sell_value = quantize_currency(units_to_harvest * cand["currentPrice"])
+            else:
+                units_to_harvest = Decimal("0.0000")
+                gain_harvested = min(budget, quantize_currency(gain * fraction))
+                sell_value = quantize_currency(cand["currentValue"] * fraction)
+
+            if gain_harvested <= Decimal("0.00"):
+                continue
+
+            tax_saved = quantize_currency(gain_harvested * ltcg_rate)
+            budget = max(Decimal("0.00"), budget - gain_harvested)
+            total_gain_harvested += gain_harvested
+
+            opportunities.append({
+                "id": cand["id"],
+                "symbol": cand["symbol"],
+                "assetClass": cand["assetClass"],
+                "buyDate": cand["buyDate"],
+                "holdingDays": cand["holdingDays"],
+                "investedAmount": float(quantize_currency(cand["investedAmount"])),
+                "currentValue": float(quantize_currency(cand["currentValue"])),
+                "unrealizedGain": float(quantize_currency(gain)),
+                "unitsAvailable": float(quantize_units(units)) if units > Decimal("0.00") else None,
+                "unitsToHarvest": float(units_to_harvest) if units > Decimal("0.00") else None,
+                "sellValueToHarvest": float(sell_value),
+                "gainToHarvest": float(gain_harvested),
+                "newCostBasis": float(sell_value),
+                "futureTaxSaved": float(tax_saved),
+                "recommendation": (
+                    f"Sell ₹{sell_value:,.2f} of {cand['symbol']} before March 31 to book ₹{gain_harvested:,.2f} "
+                    f"tax-free LTCG under Sec 112A and immediately rebuy to step up cost basis, saving ~₹{tax_saved:,.2f} future LTCG tax."
+                ),
+            })
+
+        future_tax_saved_total = quantize_currency(total_gain_harvested * ltcg_rate)
+        return {
+            "assessmentYear": rules["assessment_year"],
+            "ltcgExemptionLimit": float(quantize_currency(ltcg_exemption_limit)),
+            "realizedEquityLtcg": float(quantize_currency(realized_ltcg_dec)),
+            "remainingLtcgExemption": float(quantize_currency(remaining_exemption)),
+            "tax_free_gain_harvestable": float(quantize_currency(total_gain_harvested)),
+            "future_tax_saved": float(future_tax_saved_total),
+            "ltcgRatePercent": float(quantize_currency(ltcg_rate * Decimal("100"))),
+            "opportunities": opportunities,
+        }
+
+    def solve_regime_breakeven_deductions(
+        self,
+        gross_income: Any,
+        assessment_year: Optional[str] = None,
+        nps_80ccd_2: Any = Decimal("0.00"),
+        custom_rules: Optional[Dict[str, Any]] = None,
+        max_deductions: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """
+        Old vs New Regime Breakeven Deduction Solver:
+        Solves exact `breakeven_total_deductions` needed in Old Regime (including standard deduction)
+        for Old Regime total tax to equal (or drop to) New Regime total tax.
+        Returns status in {"SOLVED", "NEW_ALWAYS_BETTER", "OLD_ALWAYS_BETTER", "EQUAL"}.
+        """
+        rules = resolve_tax_rules(assessment_year, custom_rules)
+        gross = max(Decimal("0.00"), to_decimal(gross_income))
+        corp_nps = max(Decimal("0.00"), to_decimal(nps_80ccd_2))
+        old_cfg = rules["old_regime"]
+        new_cfg = rules["new_regime"]
+        cess_rate = Decimal("0.04")
+
+        if gross <= Decimal("0.00"):
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": 0.0,
+                "newRegimeTax": 0.0,
+                "status": "EQUAL",
+                "breakeven_total_deductions": 0.0,
+                "additional_deductions_above_standard": 0.0,
+            }
+
+        new_cmp = self.compare_regimes(
+            gross_income=gross,
+            nps_80ccd_2=corp_nps,
+            assessment_year=rules["assessment_year"],
+            custom_rules=custom_rules,
+        )
+        new_tax = to_decimal(new_cmp["newRegime"]["totalTax"])
+
+        def _old_total_tax(total_ded: Decimal) -> Decimal:
+            taxable = max(Decimal("0.00"), gross - total_ded)
+            base_t = self._calculate_old_regime_base_tax(taxable, slabs=old_cfg["slabs"])
+            if taxable <= old_cfg["rebate_87a_max_income"]:
+                rebate = min(base_t, old_cfg["rebate_87a_max_amount"])
+                after_87a = max(Decimal("0.00"), base_t - rebate)
+            elif old_cfg.get("marginal_relief_87a", False):
+                excess = taxable - old_cfg["rebate_87a_max_income"]
+                after_87a = min(base_t, excess)
+            else:
+                after_87a = base_t
+            surcharge, _ = self._calculate_surcharge_with_marginal_relief(
+                taxable, after_87a, is_new_regime=False, slabs=old_cfg["slabs"]
+            )
+            with_sur = after_87a + surcharge
+            cess = quantize_currency(with_sur * cess_rate)
+            return with_sur + cess
+
+        min_d = min(gross, old_cfg["standard_deduction"] + corp_nps)
+        old_tax_at_min = _old_total_tax(min_d)
+
+        if old_tax_at_min < new_tax:
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": float(quantize_currency(gross)),
+                "newRegimeTax": float(quantize_currency(new_tax)),
+                "oldRegimeMinDeductionTax": float(quantize_currency(old_tax_at_min)),
+                "status": "OLD_ALWAYS_BETTER",
+                "breakeven_total_deductions": None,
+                "additional_deductions_above_standard": None,
+            }
+
+        if new_tax == Decimal("0.00") and old_tax_at_min == Decimal("0.00"):
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": float(quantize_currency(gross)),
+                "newRegimeTax": 0.0,
+                "oldRegimeMinDeductionTax": 0.0,
+                "status": "EQUAL",
+                "breakeven_total_deductions": float(quantize_currency(min_d)),
+                "additional_deductions_above_standard": 0.0,
+            }
+
+        if new_tax == Decimal("0.00") and old_tax_at_min > Decimal("0.00"):
+            tie_threshold = max(min_d, gross - old_cfg["rebate_87a_max_income"])
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": float(quantize_currency(gross)),
+                "newRegimeTax": 0.0,
+                "oldRegimeMinDeductionTax": float(quantize_currency(old_tax_at_min)),
+                "status": "NEW_ALWAYS_BETTER",
+                "breakeven_total_deductions": None,
+                "additional_deductions_above_standard": None,
+                "tie_at_zero_tax_deductions": float(quantize_currency(tie_threshold)),
+            }
+
+        if old_tax_at_min == new_tax:
+            addl = max(Decimal("0.00"), min_d - old_cfg["standard_deduction"])
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": float(quantize_currency(gross)),
+                "newRegimeTax": float(quantize_currency(new_tax)),
+                "oldRegimeMinDeductionTax": float(quantize_currency(old_tax_at_min)),
+                "status": "SOLVED",
+                "breakeven_total_deductions": float(quantize_currency(min_d)),
+                "additional_deductions_above_standard": float(quantize_currency(addl)),
+            }
+
+        lo = min_d
+        hi = gross
+        for _ in range(90):
+            mid = (lo + hi) / Decimal("2")
+            if _old_total_tax(mid) <= new_tax:
+                hi = mid
+            else:
+                lo = mid
+
+        solved_d = quantize_currency(hi)
+        if max_deductions is not None and solved_d > to_decimal(max_deductions):
+            return {
+                "assessmentYear": rules["assessment_year"],
+                "grossIncome": float(quantize_currency(gross)),
+                "newRegimeTax": float(quantize_currency(new_tax)),
+                "oldRegimeMinDeductionTax": float(quantize_currency(old_tax_at_min)),
+                "status": "NEW_ALWAYS_BETTER",
+                "breakeven_total_deductions": None,
+                "additional_deductions_above_standard": None,
+            }
+
+        addl_ded = max(Decimal("0.00"), solved_d - old_cfg["standard_deduction"])
+        return {
+            "assessmentYear": rules["assessment_year"],
+            "grossIncome": float(quantize_currency(gross)),
+            "newRegimeTax": float(quantize_currency(new_tax)),
+            "oldRegimeMinDeductionTax": float(quantize_currency(old_tax_at_min)),
+            "status": "SOLVED",
+            "breakeven_total_deductions": float(solved_d),
+            "additional_deductions_above_standard": float(quantize_currency(addl_ded)),
+        }
 
     def compare_regimes(
         self,

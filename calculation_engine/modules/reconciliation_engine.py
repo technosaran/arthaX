@@ -5,14 +5,18 @@ detects missing/duplicate entries, negative unexpected balances, and mathematica
 CRITICAL: Never automatically modifies financial records to conceal discrepancies.
 """
 
+import math
+from datetime import timedelta
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from collections import defaultdict
 from ..core.precision import (
     to_decimal,
     quantize_currency,
+    quantize_units,
     DEFAULT_CURRENCY,
 )
+from ..core.validators import parse_iso_date
 from ..core.base_calculator import BaseCalculator
 
 
@@ -384,6 +388,235 @@ class ReconciliationEngine(BaseCalculator):
                 "difference": str(quantize_currency(abs(owned_in - owned_out))),
             })
 
+        # ---------------------------------------------------------------------
+        # Check 7: Cross-Statement Balance Continuity Check
+        # Verifies consecutive periods satisfy prev_closing == next_opening (+/- ₹0.01)
+        # and flags date gaps or overlaps between consecutive periods.
+        # ---------------------------------------------------------------------
+        statements: List[Dict[str, Any]] = (
+            inputs.get("statements") or inputs.get("account_periods") or []
+        )
+        statement_continuity_summary: Optional[Dict[str, Any]] = None
+        if statements:
+            checks_performed += 1
+            grouped_periods: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for idx, st in enumerate(statements):
+                acc_key = str(st.get("account_id") or st.get("account_name") or "__default__")
+                p_start = parse_iso_date(st.get("period_start") or st.get("start_date"))
+                p_end = parse_iso_date(st.get("period_end") or st.get("end_date"))
+                if p_start is None or p_end is None or p_end < p_start:
+                    discrepancies.append({
+                        "check_name": "INVALID_STATEMENT_PERIOD_RANGE",
+                        "severity": "HIGH",
+                        "account_id": acc_key,
+                        "details": f"Statement period #{idx + 1} for '{acc_key}' has missing or inverted period_start/period_end.",
+                        "expected": "valid period_start <= period_end",
+                        "actual": f"{st.get('period_start')} .. {st.get('period_end')}",
+                    })
+                    continue
+                grouped_periods[acc_key].append({
+                    "statement_id": st.get("id") or st.get("statement_id") or f"period-{idx + 1}",
+                    "period_start": p_start,
+                    "period_end": p_end,
+                    "opening_balance": to_decimal(st.get("opening_balance", 0)),
+                    "closing_balance": to_decimal(st.get("closing_balance", 0)),
+                })
+
+            breaks_count = 0
+            gaps_count = 0
+            overlaps_count = 0
+            periods_checked = 0
+
+            for acc_key, periods in grouped_periods.items():
+                periods.sort(key=lambda p: (p["period_start"], p["period_end"]))
+                periods_checked += len(periods)
+                for i in range(1, len(periods)):
+                    prev_p = periods[i - 1]
+                    curr_p = periods[i]
+                    diff_bal = abs(prev_p["closing_balance"] - curr_p["opening_balance"])
+                    if diff_bal > Decimal("0.01"):
+                        breaks_count += 1
+                        discrepancies.append({
+                            "check_name": "STATEMENT_BALANCE_CONTINUITY_BREAK",
+                            "severity": "HIGH",
+                            "account_id": acc_key,
+                            "details": (
+                                f"Account '{acc_key}' closing balance ({prev_p['closing_balance']}) on {prev_p['period_end'].isoformat()} "
+                                f"does not match next period opening balance ({curr_p['opening_balance']}) on {curr_p['period_start'].isoformat()}."
+                            ),
+                            "expected": str(quantize_currency(prev_p["closing_balance"])),
+                            "actual": str(quantize_currency(curr_p["opening_balance"])),
+                            "difference": str(quantize_currency(diff_bal)),
+                        })
+
+                    gap_days = (curr_p["period_start"] - prev_p["period_end"]).days
+                    if gap_days > 1:
+                        gaps_count += 1
+                        discrepancies.append({
+                            "check_name": "STATEMENT_PERIOD_GAP",
+                            "severity": "MEDIUM",
+                            "account_id": acc_key,
+                            "details": (
+                                f"Account '{acc_key}' has a {gap_days - 1}-day statement gap between "
+                                f"{prev_p['period_end'].isoformat()} and {curr_p['period_start'].isoformat()}."
+                            ),
+                            "expected": (prev_p["period_end"] + timedelta(days=1)).isoformat(),
+                            "actual": curr_p["period_start"].isoformat(),
+                        })
+                    elif gap_days < 1:
+                        overlaps_count += 1
+                        discrepancies.append({
+                            "check_name": "STATEMENT_PERIOD_OVERLAP",
+                            "severity": "HIGH",
+                            "account_id": acc_key,
+                            "details": (
+                                f"Account '{acc_key}' has overlapping statement periods: "
+                                f"previous ends {prev_p['period_end'].isoformat()} while next starts {curr_p['period_start'].isoformat()}."
+                            ),
+                            "expected": (prev_p["period_end"] + timedelta(days=1)).isoformat(),
+                            "actual": curr_p["period_start"].isoformat(),
+                        })
+
+            statement_continuity_summary = {
+                "accounts_checked": len(grouped_periods),
+                "periods_checked": periods_checked,
+                "continuity_breaks": breaks_count,
+                "period_gaps": gaps_count,
+                "period_overlaps": overlaps_count,
+            }
+
+        # ---------------------------------------------------------------------
+        # Check 8: Benford's Law First-Digit Forensic Screen (Advisory Signal)
+        # Requires >= 30 positive non-transfer expense amounts.
+        # Warning if chi_square > 20.09 (df=8, p<0.01); never fails cleanly on its own.
+        # ---------------------------------------------------------------------
+        qualifying_digits: List[int] = []
+        for exp in expenses:
+            if _is_transfer_row(exp):
+                continue
+            amt = to_decimal(exp.get("amount", 0))
+            if amt <= Decimal("0.00"):
+                continue
+            # Extract first non-zero significant digit (1..9)
+            norm_str = format(amt.normalize(), "f")
+            for ch in norm_str:
+                if "1" <= ch <= "9":
+                    qualifying_digits.append(int(ch))
+                    break
+
+        sample_n = len(qualifying_digits)
+        if sample_n >= 30:
+            checks_performed += 1
+            digit_counts = {d: 0 for d in range(1, 10)}
+            for d in qualifying_digits:
+                digit_counts[d] += 1
+
+            chi_square = 0.0
+            digit_distribution: Dict[str, Dict[str, Any]] = {}
+            for d in range(1, 10):
+                p_exp = math.log10(1.0 + 1.0 / d)
+                expected_cnt = sample_n * p_exp
+                observed_cnt = digit_counts[d]
+                chi_square += ((observed_cnt - expected_cnt) ** 2) / expected_cnt
+                digit_distribution[str(d)] = {
+                    "observed_count": observed_cnt,
+                    "observed_pct": round((observed_cnt / sample_n) * 100.0, 2),
+                    "expected_pct": round(p_exp * 100.0, 2),
+                }
+
+            chi_square_rounded = round(chi_square, 4)
+            anomaly_detected = chi_square > 20.09
+            if anomaly_detected:
+                warnings.append({
+                    "check_name": "BENFORD_LAW_ANOMALY_ADVISORY",
+                    "severity": "MEDIUM",
+                    "details": (
+                        f"Benford's Law first-digit screen across {sample_n} non-transfer expenses yielded "
+                        f"chi_square={chi_square_rounded} (> 20.09 critical threshold at p<0.01). "
+                        "Advisory forensic review recommended."
+                    ),
+                    "chi_square": chi_square_rounded,
+                    "sample_size": sample_n,
+                })
+
+            forensic_benford_analysis: Dict[str, Any] = {
+                "available": True,
+                "sample_size": sample_n,
+                "chi_square": chi_square_rounded,
+                "critical_value_p01": 20.09,
+                "degrees_of_freedom": 8,
+                "anomaly_detected": anomaly_detected,
+                "advisory_status": "ANOMALY_WARNING" if anomaly_detected else "CONFORMING",
+                "digit_distribution": digit_distribution,
+            }
+        else:
+            forensic_benford_analysis = {
+                "available": False,
+                "sample_size": sample_n,
+                "minimum_required_sample_size": 30,
+                "reason": "INSUFFICIENT_SAMPLE_SIZE_FOR_BENFORD_SCREEN",
+                "anomaly_detected": False,
+                "advisory_status": "NOT_APPLICABLE",
+            }
+
+        # ---------------------------------------------------------------------
+        # Check 9: Investment Lot vs Holding Quantity Parity Check
+        # ---------------------------------------------------------------------
+        lots: List[Dict[str, Any]] = inputs.get("lots", []) or []
+        lot_holding_parity: Optional[Dict[str, Any]] = None
+        if lots and holdings:
+            checks_performed += 1
+            lot_qty_by_symbol: Dict[str, Decimal] = defaultdict(lambda: Decimal("0.0000"))
+            for lot in lots:
+                sym = str(lot.get("symbol") or lot.get("symbol_or_name") or "").strip().upper()
+                if not sym:
+                    continue
+                lot_status = str(lot.get("status") or "").strip().upper()
+                raw_open = (
+                    lot.get("remaining_qty")
+                    if lot.get("remaining_qty") is not None
+                    else lot.get("remaining_quantity")
+                    if lot.get("remaining_quantity") is not None
+                    else lot.get("open_quantity")
+                    if lot.get("open_quantity") is not None
+                    else lot.get("quantity", 0)
+                )
+                if lot_status in ("CLOSED", "SOLD", "REDEEMED") and lot.get("remaining_qty") is None and lot.get("remaining_quantity") is None:
+                    continue
+                lot_qty = max(Decimal("0.0000"), to_decimal(raw_open))
+                lot_qty_by_symbol[sym] += lot_qty
+
+            holding_qty_by_symbol: Dict[str, Decimal] = defaultdict(lambda: Decimal("0.0000"))
+            for h in holdings:
+                sym = str(h.get("symbol") or h.get("symbol_or_name") or h.get("name") or "").strip().upper()
+                if not sym:
+                    continue
+                holding_qty_by_symbol[sym] += max(Decimal("0.0000"), to_decimal(h.get("quantity", 0)))
+
+            all_symbols = sorted(set(lot_qty_by_symbol.keys()) | set(holding_qty_by_symbol.keys()))
+            mismatched_symbols = []
+            for sym in all_symbols:
+                l_qty = quantize_units(lot_qty_by_symbol.get(sym, Decimal("0.0000")))
+                h_qty = quantize_units(holding_qty_by_symbol.get(sym, Decimal("0.0000")))
+                diff_qty = abs(l_qty - h_qty)
+                if diff_qty > Decimal("0.0001"):
+                    mismatched_symbols.append(sym)
+                    discrepancies.append({
+                        "check_name": "INVESTMENT_LOT_HOLDING_QUANTITY_MISMATCH",
+                        "severity": "HIGH",
+                        "symbol": sym,
+                        "details": f"Open lot quantity sum ({l_qty}) for '{sym}' does not match holding quantity ({h_qty}).",
+                        "expected": str(l_qty),
+                        "actual": str(h_qty),
+                        "difference": str(quantize_units(diff_qty)),
+                    })
+
+            lot_holding_parity = {
+                "symbols_checked": len(all_symbols),
+                "matched_symbols": len(all_symbols) - len(mismatched_symbols),
+                "mismatched_symbols": mismatched_symbols,
+            }
+
         # Summary Status
         status = "PASS"
         if discrepancies:
@@ -403,4 +636,7 @@ class ReconciliationEngine(BaseCalculator):
             "calculated_liabilities": str(quantize_currency(total_liabilities)),
             "calculated_net_worth": str(quantize_currency(calculated_net_worth)),
             "account_reconciliation": account_reconciliation_details,
+            "forensic_benford_analysis": forensic_benford_analysis,
+            "statement_continuity_summary": statement_continuity_summary,
+            "lot_holding_parity": lot_holding_parity,
         }
