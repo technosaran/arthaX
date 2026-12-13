@@ -134,3 +134,168 @@ def test_xirr_extreme_returns_same_day_invalid_and_cagr_guard(engine):
     # Unverified MF -> REVIEW_REQUIRED, Bullion -> uses bullion rules rather than equity 365
     assert sip_res["holdings"][2]["tax_holding_status"] in ("STCG_ACTIVE", "LTCG_QUALIFIED")
     assert sip_res["holdings"][3]["tax_holding_status"] == "REVIEW_REQUIRED"
+
+
+def test_fully_exited_holdings_reconcile_realized_profit_and_xirr(engine):
+    # Audit Finding #5 canonical case: ₹10,000 invested, ₹12,000 sale proceeds, ₹0 open holdings -> ₹2,000 profit
+    for holdings in (
+        [],
+        [{"symbol": "TCS", "quantity": "0", "avg_price": "100.00", "invested_amount": "10000.00", "current_price": "120.00"}],
+    ):
+        res = engine.calculate({
+            "valuation_date": "2026-01-01",
+            "holdings": holdings,
+            "transactions": [
+                {"symbol": "TCS", "type": "BUY", "quantity": "100", "price": "100.00", "amount": "10000.00", "transaction_date": "2025-01-01"},
+                {"symbol": "TCS", "type": "SELL", "quantity": "100", "price": "120.00", "amount": "12000.00", "transaction_date": "2025-07-02"},
+            ],
+        })
+        assert res["total_invested"] == "0.00"
+        assert res["current_valuation"] == "0.00"
+        assert res["unrealized_pnl"] == "0.00"
+        assert res["realized_pnl"] == "2000.00"
+        assert res["total_contributions"] == "10000.00"
+        assert res["total_capital_invested"] == "10000.00"
+        assert res["total_withdrawals"] == "12000.00"
+        assert res["total_pnl"] == "2000.00"
+        assert res["absolute_return_percent"] == 20.00
+        assert res["cashflow_reconciliation"]["reconciliation_mode"] == "COMPLETE_CASHFLOW_HISTORY"
+        assert res["cashflow_reconciliation"]["reconciled_total_pnl"] == "2000.00"
+        # XIRR remains a separate time-weighted-by-cash-flow annualized return (>20% over ~6 months)
+        assert res["xirr_status"] == "CONVERGED"
+        assert res["xirr_percent"] is not None
+        assert res["xirr_percent"] > 40.0
+
+
+def test_partial_exit_reconciles_unrealized_realized_and_capital_deployed(engine):
+    # Buy 100 @ 100 = 10,000; sell 40 @ 120 = 4,800 (+800 realized); 60 remaining @ 130 = 7,800 (+1,800 unrealized)
+    res = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {"symbol": "INFY", "quantity": "60", "avg_price": "100.00", "invested_amount": "6000.00", "current_price": "130.00", "purchase_date": "2025-01-01"},
+        ],
+        "transactions": [
+            {"symbol": "INFY", "type": "BUY", "quantity": "100", "price": "100.00", "amount": "10000.00", "transaction_date": "2025-01-01"},
+            {"symbol": "INFY", "type": "SELL", "quantity": "40", "price": "120.00", "amount": "4800.00", "transaction_date": "2025-07-01"},
+        ],
+    })
+    assert res["total_invested"] == "6000.00"
+    assert res["current_valuation"] == "7800.00"
+    assert res["unrealized_pnl"] == "1800.00"
+    assert res["realized_pnl"] == "800.00"
+    assert res["total_contributions"] == "10000.00"
+    assert res["total_capital_invested"] == "10000.00"
+    assert res["total_withdrawals"] == "4800.00"
+    assert res["total_pnl"] == "2600.00"
+    assert res["absolute_return_percent"] == 26.00
+    assert res["xirr_status"] == "CONVERGED"
+    assert res["xirr_percent"] is not None
+
+
+def test_dividend_receipts_reconciled_across_open_exited_and_snapshot_portfolios(engine):
+    # 1. Open holding + dividend receipts
+    res_open = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {"symbol": "ITC", "quantity": "100", "avg_price": "400.00", "invested_amount": "40000.00", "current_price": "440.00", "purchase_date": "2025-01-01"},
+        ],
+        "transactions": [
+            {"symbol": "ITC", "type": "BUY", "quantity": "100", "price": "400.00", "amount": "40000.00", "transaction_date": "2025-01-01"},
+            {"symbol": "ITC", "type": "DIVIDEND", "amount": "1500.00", "transaction_date": "2025-06-15"},
+            {"symbol": "ITC", "type": "INTEREST", "amount": "500.00", "transaction_date": "2025-12-01"},
+        ],
+    })
+    assert res_open["unrealized_pnl"] == "4000.00"
+    assert res_open["dividends_interest"] == "2000.00"
+    assert res_open["total_pnl"] == "6000.00"
+    assert res_open["absolute_return_percent"] == 15.00
+    assert res_open["xirr_status"] == "CONVERGED"
+
+    # 2. Snapshot holding (no BUY tx) + dividend tx still injects initial cost for XIRR and reconciles P&L
+    res_snap = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {"symbol": "COALINDIA", "quantity": "100", "avg_price": "400.00", "invested_amount": "40000.00", "current_price": "400.00", "purchase_date": "2025-01-01"},
+        ],
+        "transactions": [
+            {"symbol": "COALINDIA", "type": "DIVIDEND", "amount": "2400.00", "transaction_date": "2025-07-01"},
+        ],
+    })
+    assert res_snap["total_capital_invested"] == "40000.00"
+    assert res_snap["unrealized_pnl"] == "0.00"
+    assert res_snap["dividends_interest"] == "2400.00"
+    assert res_snap["total_pnl"] == "2400.00"
+    assert res_snap["absolute_return_percent"] == 6.00
+    assert res_snap["cashflow_reconciliation"]["reconciliation_mode"] == "HOLDINGS_SNAPSHOT_ONLY"
+    assert res_snap["xirr_status"] == "CONVERGED"
+
+
+def test_charges_taxes_and_standalone_fees_reconciled_without_double_counting(engine):
+    # Buy 100 @ 100 = 10,000 + 50 charges; Sell 100 @ 120 = 12,000 + 60 charges; AMC fee = 90; Dividend = 300
+    # Realized P&L (trade-level) = 12000 - 10050 - 60 = 1890.00
+    # Complete cashflow total P&L = 0 + 12000 + 300 - 10000 - (50 + 60 + 90) = 2100.00
+    res = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [],
+        "transactions": [
+            {"symbol": "HDFC", "type": "BUY", "quantity": "100", "price": "100.00", "amount": "10000.00", "charges": "40.00", "taxes": "10.00", "transaction_date": "2025-01-01"},
+            {"symbol": "HDFC", "type": "DIVIDEND", "amount": "300.00", "transaction_date": "2025-04-01"},
+            {"symbol": "HDFC", "type": "AMC", "amount": "90.00", "transaction_date": "2025-05-01"},
+            {"symbol": "HDFC", "type": "SELL", "quantity": "100", "price": "120.00", "amount": "12000.00", "charges": "45.00", "taxes": "15.00", "transaction_date": "2025-07-01"},
+        ],
+    })
+    assert res["total_charges"] == "200.00"
+    assert res["realized_pnl"] == "1890.00"
+    assert res["dividends_interest"] == "300.00"
+    assert res["total_pnl"] == "2100.00"
+    assert res["absolute_return_percent"] == 21.00
+    assert res["xirr_status"] == "CONVERGED"
+
+    # Compare XIRR against same flows without charges: charges must lower XIRR
+    res_no_charges = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [],
+        "transactions": [
+            {"symbol": "HDFC", "type": "BUY", "quantity": "100", "price": "100.00", "amount": "10000.00", "transaction_date": "2025-01-01"},
+            {"symbol": "HDFC", "type": "DIVIDEND", "amount": "300.00", "transaction_date": "2025-04-01"},
+            {"symbol": "HDFC", "type": "SELL", "quantity": "100", "price": "120.00", "amount": "12000.00", "transaction_date": "2025-07-01"},
+        ],
+    })
+    assert res["xirr_percent"] < res_no_charges["xirr_percent"]
+
+
+def test_contributions_withdrawals_mixed_snapshot_and_incomplete_cost_basis_guard(engine):
+    # 1. Mixed: snapshot holding RELIANCE (no buy tx) + fully exited TCS (buy+sell txs) + cash contribution/withdrawal
+    mixed = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {"symbol": "RELIANCE", "quantity": "10", "avg_price": "2500.00", "invested_amount": "25000.00", "current_price": "3000.00", "purchase_date": "2024-01-01"},
+        ],
+        "transactions": [
+            {"symbol": "TCS", "type": "BUY", "quantity": "10", "price": "1000.00", "amount": "10000.00", "transaction_date": "2025-01-01"},
+            {"symbol": "TCS", "type": "SELL", "quantity": "10", "price": "1200.00", "amount": "12000.00", "transaction_date": "2025-06-01"},
+            {"type": "CONTRIBUTION", "amount": "5000.00", "transaction_date": "2025-02-01"},
+            {"type": "WITHDRAWAL", "amount": "5500.00", "transaction_date": "2025-08-01"},
+        ],
+    })
+    # RELIANCE (+5,000) + TCS (+2,000) + cash contribution/withdrawal (+500) = +7,500 on 40,000 total capital
+    assert mixed["total_contributions"] == "15000.00"
+    assert mixed["total_capital_invested"] == "40000.00"
+    assert mixed["unrealized_pnl"] == "5000.00"
+    assert mixed["realized_pnl"] == "2000.00"
+    assert mixed["total_pnl"] == "7500.00"
+    assert mixed["absolute_return_percent"] == 18.75
+    assert mixed["cashflow_reconciliation"]["reconciliation_mode"] == "MIXED_HOLDINGS_AND_CASHFLOWS"
+
+    # 2. Incomplete cost basis guard: SELL without any prior BUY must NOT count 100% of proceeds as profit
+    incomplete = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [],
+        "transactions": [
+            {"symbol": "WIPRO", "type": "SELL", "quantity": "100", "price": "500.00", "amount": "50000.00", "transaction_date": "2025-06-01"},
+        ],
+    })
+    assert incomplete["realized_pnl_incomplete"] is True
+    assert incomplete["realized_pnl"] == "0.00"
+    assert incomplete["total_pnl"] == "0.00"
+    assert incomplete["cashflow_reconciliation"]["reconciliation_mode"] == "INCOMPLETE_COST_BASIS"

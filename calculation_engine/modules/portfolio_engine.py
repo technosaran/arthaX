@@ -310,14 +310,23 @@ class PortfolioEngine(BaseCalculator):
         earliest_buy_date: Optional[date] = None
 
         holding_summaries = []
+        open_holding_records: List[Tuple[Decimal, set]] = []
 
         unpriced_holdings_count = 0
 
         # 1. Holdings Valuation & Weighted Average Buy Price
         for h in holdings:
-            qty = to_decimal(h.get("quantity", 0))
-            avg_p = to_decimal(h.get("avg_price", 0))
-            cur_p = to_decimal(h.get("current_price", 0))
+            qty_raw = h.get("quantity") if h.get("quantity") is not None else h.get("units", 0)
+            avg_raw = (
+                h.get("avg_price")
+                if h.get("avg_price") is not None
+                else (h.get("avg_buy_price") if h.get("avg_buy_price") is not None else h.get("avg_nav", 0))
+            )
+            cur_raw = h.get("current_price") if h.get("current_price") is not None else h.get("current_nav", 0)
+
+            qty = to_decimal(qty_raw)
+            avg_p = to_decimal(avg_raw)
+            cur_p = to_decimal(cur_raw)
             is_price_fallback = False
             if cur_p <= Decimal("0"):
                 cur_p = avg_p
@@ -332,9 +341,33 @@ class PortfolioEngine(BaseCalculator):
             elif inv <= Decimal("0"):
                 inv = qty * avg_p
 
-            val = qty * cur_p
+            if qty <= Decimal("0"):
+                val = Decimal("0.00")
+            elif is_price_fallback and h.get("current_value") is not None and to_decimal(h.get("current_value", 0)) > Decimal("0"):
+                val = to_decimal(h.get("current_value", 0))
+                cur_p = val / qty
+                is_price_fallback = False
+                unpriced_holdings_count = max(0, unpriced_holdings_count - 1)
+            else:
+                val = qty * cur_p
+
             total_invested += inv
             computed_current_value += val
+
+            if qty > Decimal("0") and inv > Decimal("0"):
+                h_keys = {
+                    str(v).strip().upper()
+                    for v in (
+                        h.get("isin"),
+                        h.get("symbol_or_scheme"),
+                        h.get("symbol"),
+                        h.get("scheme_name"),
+                        h.get("scheme_code"),
+                        h.get("name"),
+                    )
+                    if v is not None and str(v).strip()
+                }
+                open_holding_records.append((inv, h_keys))
 
             # Earliest date tracking and centralized statutory holding-period tax status
             p_date = parse_iso_date(h.get("purchase_date") or h.get("created_at"))
@@ -349,7 +382,7 @@ class PortfolioEngine(BaseCalculator):
             ret_pct = safe_percentage(unrealized, inv) if inv > Decimal("0") else Decimal("0.00")
 
             holding_summaries.append({
-                "symbol": str(h.get("symbol") or h.get("name") or ""),
+                "symbol": str(h.get("symbol") or h.get("scheme_name") or h.get("name") or ""),
                 "asset_class": str(h.get("asset_class") or h.get("type") or "equity").strip().lower(),
                 "quantity": str(quantize_units(qty)),
                 "weighted_avg_price": str(quantize_currency(avg_p)),
@@ -367,56 +400,118 @@ class PortfolioEngine(BaseCalculator):
 
         final_portfolio_value = to_decimal(current_valuation_in) if current_valuation_in is not None else computed_current_value
 
-        # 2. Construct Dated XIRR Cash Flows & Accounting Totals (Dividends, Charges, Withdrawals, FIFO Realized P&L)
+        # 2. Construct Dated XIRR Cash Flows & Accounting Totals (Contributions, Dividends, Charges, Withdrawals, FIFO Realized P&L)
         cash_flows: List[Tuple[date, Decimal]] = []
         dividends_interest = Decimal("0.00")
         total_charges = Decimal("0.00")
         total_withdrawals = Decimal("0.00")
+        total_contributions = Decimal("0.00")
+        backed_holding_keys: set = set()
+        anonymous_buy_total = Decimal("0.00")
 
         buy_types = ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN")
+        contribution_types = ("CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN")
         sell_types = ("SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT")
+        withdrawal_types = ("WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT")
         income_types = ("DIVIDEND", "COUPON_PAYOUT", "INTEREST")
+        charge_types = ("CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE")
 
         dated_tx_rows: List[Tuple[date, int, int, str, Dict[str, Any], Decimal, Decimal, Decimal]] = []
         for idx, tx in enumerate(transactions):
             t_type = str(tx.get("type") or tx.get("tx_type") or "").upper()
             amt = to_decimal(tx.get("amount") or tx.get("total_amount") or 0)
-            qty = to_decimal(tx.get("quantity") or tx.get("units") or 0)
+            qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
             unit_px = to_decimal(tx.get("price") or tx.get("price_or_nav") or tx.get("nav") or 0)
-            charges = to_decimal(tx.get("charges") or 0) + to_decimal(tx.get("taxes") or 0)
-            total_charges += charges
+            base_charges = tx.get("charges") if tx.get("charges") is not None else tx.get("stamp_duty")
+            charges = to_decimal(base_charges or 0) + to_decimal(tx.get("taxes") or 0)
             if amt <= Decimal("0") and qty > Decimal("0") and unit_px > Decimal("0"):
                 amt = qty * unit_px
+
             d_val = parse_iso_date(tx.get("transaction_date") or tx.get("tx_date") or tx.get("date"))
+
+            if t_type in charge_types:
+                tx_charge = max(Decimal("0.00"), amt) + charges
+                total_charges += tx_charge
+                if d_val and tx_charge > Decimal("0"):
+                    cash_flows.append((d_val, -tx_charge))
+                    if earliest_buy_date is None or d_val < earliest_buy_date:
+                        earliest_buy_date = d_val
+                continue
+
+            total_charges += charges
             if not d_val:
                 continue
+
+            tx_keys = {
+                str(v).strip().upper()
+                for v in (
+                    tx.get("isin"),
+                    tx.get("symbol_or_scheme"),
+                    tx.get("symbol"),
+                    tx.get("scheme_name"),
+                    tx.get("scheme_code"),
+                    tx.get("name"),
+                )
+                if v is not None and str(v).strip()
+            }
+
             if t_type in ("BONUS", "SPLIT"):
                 dated_tx_rows.append((d_val, 0, idx, t_type, tx, max(Decimal("0"), amt), qty, charges))
+                if t_type == "BONUS" and tx_keys:
+                    backed_holding_keys.update(tx_keys)
+                if charges > Decimal("0"):
+                    cash_flows.append((d_val, -charges))
                 continue
             if amt <= Decimal("0"):
+                if charges > Decimal("0"):
+                    cash_flows.append((d_val, -charges))
                 continue
             if earliest_buy_date is None or d_val < earliest_buy_date:
                 earliest_buy_date = d_val
 
             if t_type in buy_types:
-                cash_flows.append((d_val, -amt))
+                cash_flows.append((d_val, -(amt + charges)))
+                total_contributions += amt
                 dated_tx_rows.append((d_val, 0, idx, t_type, tx, amt, qty, charges))
+                if tx_keys:
+                    backed_holding_keys.update(tx_keys)
+                else:
+                    anonymous_buy_total += amt
+            elif t_type in contribution_types:
+                cash_flows.append((d_val, -(amt + charges)))
+                total_contributions += amt
             elif t_type in sell_types:
-                cash_flows.append((d_val, amt))
+                net_inflow = amt - charges
+                if net_inflow != Decimal("0"):
+                    cash_flows.append((d_val, net_inflow))
                 total_withdrawals += amt
                 dated_tx_rows.append((d_val, 1, idx, t_type, tx, amt, qty, charges))
+            elif t_type in withdrawal_types:
+                net_inflow = amt - charges
+                if net_inflow != Decimal("0"):
+                    cash_flows.append((d_val, net_inflow))
+                total_withdrawals += amt
             elif t_type in income_types:
-                cash_flows.append((d_val, amt))
+                net_inflow = amt - charges
+                if net_inflow != Decimal("0"):
+                    cash_flows.append((d_val, net_inflow))
                 dividends_interest += amt
 
         # FIFO Realized P&L calculation across dated transaction ledger
         fifo_lots: Dict[str, List[List[Decimal]]] = defaultdict(list)
         realized_pnl = Decimal("0.00")
         realized_pnl_incomplete = False
+        sell_exceeded_lots = False
         dated_tx_rows.sort(key=lambda r: (r[0], r[1], r[2]))
         for _, _, _, t_type, tx, amt, qty, charges in dated_tx_rows:
             instr_key = str(
-                tx.get("isin") or tx.get("symbol_or_scheme") or tx.get("symbol") or tx.get("name") or "DEFAULT"
+                tx.get("isin")
+                or tx.get("symbol_or_scheme")
+                or tx.get("symbol")
+                or tx.get("name")
+                or tx.get("scheme_name")
+                or tx.get("scheme_code")
+                or "DEFAULT"
             ).strip().upper()
             if t_type == "BONUS" and qty > Decimal("0"):
                 fifo_lots[instr_key].append([qty, Decimal("0")])
@@ -450,6 +545,14 @@ class PortfolioEngine(BaseCalculator):
                         lots.pop(0)
                 if remaining > Decimal("0.0001"):
                     realized_pnl_incomplete = True
+                    sell_exceeded_lots = True
+
+        unmatched_open_invested = Decimal("0.00")
+        for h_inv, h_keys in open_holding_records:
+            if not (h_keys & backed_holding_keys):
+                unmatched_open_invested += h_inv
+        unbacked_open_invested = max(Decimal("0.00"), unmatched_open_invested - anonymous_buy_total)
+        total_capital_invested = total_contributions + unbacked_open_invested
 
         distinct_tx_dates = {dt for dt, _ in cash_flows}
         has_withdrawals_or_payouts = any(amt > Decimal("0") for _, amt in cash_flows)
@@ -470,9 +573,9 @@ class PortfolioEngine(BaseCalculator):
             if cagr_applicable and total_invested > Decimal("0") and final_portfolio_value > Decimal("0") and days_held_portfolio >= 30:
                 cagr_rate = calculate_cagr(total_invested, final_portfolio_value, portfolio_years)
 
-        # If no explicit transaction cash flows provided, use holdings as initial investments
-        if not cash_flows and earliest_buy_date and total_invested > Decimal("0"):
-            cash_flows.append((earliest_buy_date, -total_invested))
+        # If no explicit buy/contribution cash flows provided, use unbacked open holdings as initial investments
+        if total_contributions == Decimal("0") and earliest_buy_date and unbacked_open_invested > Decimal("0"):
+            cash_flows.append((earliest_buy_date, -unbacked_open_invested))
 
         # Terminal current value today
         if final_portfolio_value > Decimal("0"):
@@ -485,9 +588,30 @@ class PortfolioEngine(BaseCalculator):
         )
         xirr_rate = xirr_diag["rate"]
 
-        # 4. Absolute Return & Gain Separation
-        total_pnl = final_portfolio_value - total_invested
-        absolute_return_pct = safe_percentage(total_pnl, total_invested) if total_invested > Decimal("0") else Decimal("0.00")
+        # 4. Complete Cash-Flow Reconciled Return & Unrealized/Realized Gain Separation
+        unrealized_pnl = final_portfolio_value - total_invested
+        if sell_exceeded_lots:
+            reconciliation_mode = "INCOMPLETE_COST_BASIS"
+            total_pnl = unrealized_pnl + realized_pnl + dividends_interest - total_charges
+        else:
+            if total_contributions > Decimal("0") and unbacked_open_invested == Decimal("0"):
+                reconciliation_mode = "COMPLETE_CASHFLOW_HISTORY"
+            elif total_contributions > Decimal("0"):
+                reconciliation_mode = "MIXED_HOLDINGS_AND_CASHFLOWS"
+            else:
+                reconciliation_mode = "HOLDINGS_SNAPSHOT_ONLY"
+            total_pnl = (
+                final_portfolio_value
+                + total_withdrawals
+                + dividends_interest
+                - total_capital_invested
+                - total_charges
+            )
+        absolute_return_pct = (
+            safe_percentage(total_pnl, total_capital_invested)
+            if total_capital_invested > Decimal("0")
+            else Decimal("0.00")
+        )
 
         # 5. Top Winners & Laggards Attribution
         sorted_by_pnl = sorted(holding_summaries, key=lambda x: Decimal(x["unrealized_pnl"]), reverse=True)
@@ -582,15 +706,34 @@ class PortfolioEngine(BaseCalculator):
         return {
             "currency": preferred_currency,
             "total_invested": str(quantize_currency(total_invested)),
+            "total_contributions": str(quantize_currency(total_contributions)),
+            "total_capital_invested": str(quantize_currency(total_capital_invested)),
             "current_valuation": str(quantize_currency(final_portfolio_value)),
             "total_pnl": str(quantize_currency(total_pnl)),
-            "unrealized_pnl": str(quantize_currency(total_pnl)),
+            "unrealized_pnl": str(quantize_currency(unrealized_pnl)),
             "realized_pnl": str(quantize_currency(realized_pnl)),
             "realized_pnl_incomplete": realized_pnl_incomplete,
             "dividends_interest": str(quantize_currency(dividends_interest)),
             "total_charges": str(quantize_currency(total_charges)),
             "total_withdrawals": str(quantize_currency(total_withdrawals)),
             "absolute_return_percent": float(absolute_return_pct),
+            "cashflow_reconciliation": {
+                "total_contributions": str(quantize_currency(total_contributions)),
+                "unbacked_open_invested": str(quantize_currency(unbacked_open_invested)),
+                "total_capital_invested": str(quantize_currency(total_capital_invested)),
+                "total_withdrawals_and_proceeds": str(quantize_currency(total_withdrawals)),
+                "dividends_and_interest": str(quantize_currency(dividends_interest)),
+                "total_charges": str(quantize_currency(total_charges)),
+                "ending_valuation": str(quantize_currency(final_portfolio_value)),
+                "realized_pnl": str(quantize_currency(realized_pnl)),
+                "unrealized_pnl": str(quantize_currency(unrealized_pnl)),
+                "reconciled_total_pnl": str(quantize_currency(total_pnl)),
+                "net_cash_outflow": str(
+                    quantize_currency(total_capital_invested + total_charges - total_withdrawals - dividends_interest)
+                ),
+                "reconciliation_mode": reconciliation_mode,
+                "realized_pnl_incomplete": realized_pnl_incomplete,
+            },
             "portfolio_holding_years": float(quantize_currency(portfolio_years)),
             "cagr_percent": float(cagr_rate * Decimal("100")) if cagr_rate is not None else None,
             "cagr_applicable": cagr_applicable,
