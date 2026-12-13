@@ -38,6 +38,8 @@ class InvestmentEngine(BaseCalculator):
         total_current_value = Decimal("0.00")
         total_dividends_interest = Decimal("0.00")
         total_realized_pnl = Decimal("0.00")
+        realized_cost_basis = Decimal("0.00")
+        total_buy_amount = Decimal("0.00")
 
         asset_class_stats = defaultdict(lambda: {
             "invested": Decimal("0.00"),
@@ -90,30 +92,102 @@ class InvestmentEngine(BaseCalculator):
                 "is_profit": unrealized >= Decimal("0.00"),
             })
 
-        # 2. Process Transactions for Realized P&L, Dividends & Interest
+        # 2. Process Transactions for Realized P&L, Realized Cost Basis, Dividends & Interest
         for tx in transactions:
             tx_type = str(tx.get("type") or "").upper()
             amt = to_decimal(tx.get("amount", 0))
 
             if tx_type in ("DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
                 total_dividends_interest += amt
+            elif tx_type == "BUY":
+                buy_amt = amt
+                if buy_amt <= Decimal("0"):
+                    buy_qty = to_decimal(tx.get("quantity", 0))
+                    buy_px = to_decimal(tx.get("price", 0))
+                    if buy_qty > Decimal("0") and buy_px > Decimal("0"):
+                        buy_amt = buy_qty * buy_px
+                if buy_amt > Decimal("0"):
+                    total_buy_amount += buy_amt
             elif tx_type == "SELL":
-                sell_pnl = to_decimal(tx.get("pnl", 0))
-                if sell_pnl == Decimal("0.00"):
+                sell_pnl_raw = tx.get("pnl")
+                sell_qty = to_decimal(tx.get("quantity", 0))
+                sell_price = to_decimal(tx.get("price", 0))
+                buy_price = to_decimal(tx.get("buy_price", 0))
+                charges = to_decimal(
+                    tx.get("brokerage_charges")
+                    if tx.get("brokerage_charges") is not None
+                    else tx.get("charges", 0)
+                )
+
+                sell_pnl = to_decimal(sell_pnl_raw, 0) if sell_pnl_raw is not None else Decimal("0.00")
+                if sell_pnl == Decimal("0.00") and buy_price > Decimal("0"):
                     # Calculate sell PnL from price and cost
-                    sell_qty = to_decimal(tx.get("quantity", 0))
-                    sell_price = to_decimal(tx.get("price", 0))
-                    buy_price = to_decimal(tx.get("buy_price", 0))
-                    charges = to_decimal(tx.get("brokerage_charges", 0))
-                    if buy_price > Decimal("0"):
-                        sell_pnl = (sell_qty * (sell_price - buy_price)) - charges
+                    sell_pnl = (sell_qty * (sell_price - buy_price)) - charges
                 total_realized_pnl += sell_pnl
 
+                if buy_price > Decimal("0") and sell_qty > Decimal("0"):
+                    realized_cost_basis += sell_qty * buy_price
+                else:
+                    has_amount = tx.get("amount") is not None
+                    proceeds = (
+                        amt
+                        if has_amount
+                        else (
+                            sell_qty * sell_price
+                            if (sell_qty > Decimal("0") and sell_price > Decimal("0"))
+                            else None
+                        )
+                    )
+                    if proceeds is not None:
+                        implied_cost = proceeds - sell_pnl
+                        if implied_cost > Decimal("0"):
+                            realized_cost_basis += implied_cost
+
+        # Fallback for fully exited portfolios where SELL lacked amount/buy_price but BUY inflows exist
+        if total_invested <= Decimal("0") and realized_cost_basis <= Decimal("0") and total_buy_amount > Decimal("0"):
+            realized_cost_basis = total_buy_amount
+
+        total_capital_deployed = total_invested + realized_cost_basis
         total_unrealized_pnl = total_current_value - total_invested
-        total_pnl = total_unrealized_pnl + total_realized_pnl + total_dividends_interest
-        total_absolute_return = total_pnl
-        total_return_percent = safe_percentage(total_unrealized_pnl, total_invested) if total_invested > Decimal("0") else Decimal("0.00")
-        dividend_yield_pct = safe_percentage(total_dividends_interest, total_invested) if total_invested > Decimal("0") else Decimal("0.00")
+        total_absolute_return = total_unrealized_pnl + total_realized_pnl + total_dividends_interest
+        is_profit = total_absolute_return >= Decimal("0.00")
+
+        total_return_percent = (
+            safe_percentage(total_absolute_return, total_capital_deployed)
+            if total_capital_deployed > Decimal("0")
+            else Decimal("0.00")
+        )
+        unrealized_return_pct = (
+            safe_percentage(total_unrealized_pnl, total_invested)
+            if total_invested > Decimal("0")
+            else Decimal("0.00")
+        )
+        realized_return_pct = (
+            safe_percentage(total_realized_pnl, realized_cost_basis)
+            if realized_cost_basis > Decimal("0")
+            else Decimal("0.00")
+        )
+        dividend_yield_basis = total_invested if total_invested > Decimal("0") else realized_cost_basis
+        dividend_yield_pct = (
+            safe_percentage(total_dividends_interest, dividend_yield_basis)
+            if dividend_yield_basis > Decimal("0")
+            else Decimal("0.00")
+        )
+        dividend_return_pct = (
+            safe_percentage(total_dividends_interest, total_capital_deployed)
+            if total_capital_deployed > Decimal("0")
+            else Decimal("0.00")
+        )
+        unrealized_contribution_pct = (
+            safe_percentage(total_unrealized_pnl, total_capital_deployed)
+            if total_capital_deployed > Decimal("0")
+            else Decimal("0.00")
+        )
+        realized_contribution_pct = (
+            safe_percentage(total_realized_pnl, total_capital_deployed)
+            if total_capital_deployed > Decimal("0")
+            else Decimal("0.00")
+        )
 
         # Win rate & Profit factor
         gross_profits = Decimal("0.00")
@@ -151,14 +225,49 @@ class InvestmentEngine(BaseCalculator):
         return {
             "currency": preferred_currency,
             "total_invested": str(quantize_currency(total_invested)),
+            "realized_cost_basis": str(quantize_currency(realized_cost_basis)),
+            "total_capital_deployed": str(quantize_currency(total_capital_deployed)),
             "total_current_value": str(quantize_currency(total_current_value)),
             "total_unrealized_pnl": str(quantize_currency(total_unrealized_pnl)),
+            "unrealized_return_percent": float(unrealized_return_pct),
             "total_realized_pnl": str(quantize_currency(total_realized_pnl)),
+            "realized_return_percent": float(realized_return_pct),
             "total_dividends_interest": str(quantize_currency(total_dividends_interest)),
             "dividend_yield_percent": float(dividend_yield_pct),
+            "dividend_return_percent": float(dividend_return_pct),
             "total_absolute_return": str(quantize_currency(total_absolute_return)),
             "total_return_percent": float(total_return_percent),
-            "is_profit": total_unrealized_pnl >= Decimal("0.00"),
+            "is_profit": is_profit,
+            "return_breakdown": {
+                "capital_base": str(quantize_currency(total_capital_deployed)),
+                "open_invested": str(quantize_currency(total_invested)),
+                "realized_cost_basis": str(quantize_currency(realized_cost_basis)),
+                "unrealized": {
+                    "amount": str(quantize_currency(total_unrealized_pnl)),
+                    "return_percent": float(unrealized_return_pct),
+                    "contribution_percent": float(unrealized_contribution_pct),
+                    "is_profit": total_unrealized_pnl >= Decimal("0.00"),
+                },
+                "realized": {
+                    "amount": str(quantize_currency(total_realized_pnl)),
+                    "cost_basis": str(quantize_currency(realized_cost_basis)),
+                    "return_percent": float(realized_return_pct),
+                    "contribution_percent": float(realized_contribution_pct),
+                    "is_profit": total_realized_pnl >= Decimal("0.00"),
+                },
+                "dividend": {
+                    "amount": str(quantize_currency(total_dividends_interest)),
+                    "yield_percent": float(dividend_yield_pct),
+                    "return_percent": float(dividend_return_pct),
+                    "contribution_percent": float(dividend_return_pct),
+                    "is_profit": total_dividends_interest >= Decimal("0.00"),
+                },
+                "total": {
+                    "amount": str(quantize_currency(total_absolute_return)),
+                    "return_percent": float(total_return_percent),
+                    "is_profit": is_profit,
+                },
+            },
             "portfolio_health": {
                 "win_rate_percent": float(win_rate_pct),
                 "profit_factor": float(round(profit_factor, 2)),
