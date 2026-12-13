@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 import math
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Union
 from ..core.precision import (
     to_decimal,
     quantize_currency,
@@ -285,6 +285,308 @@ def calculate_xirr(
         max_iterations=max_iterations,
         tolerance=tolerance,
     )["rate"]
+
+
+def calculate_twr(
+    sub_periods: List[Any],
+    annualize: bool = False,
+    years: Optional[Union[Decimal, float, int, str]] = None,
+) -> Dict[str, Any]:
+    """
+    Computes Time-Weighted Return (TWR) by chain-linking sub-period returns:
+    TWR = prod(1 + r_i) - 1
+
+    Each entry in `sub_periods` may be:
+    - A dict with explicit `period_return` / `return_rate` / `return` (decimal rate, e.g. 0.05 for 5%), OR
+    - A dict with `start_value` (or `begin_value`), `end_value`, optional `cash_flow` (default 0),
+      and optional `cash_flow_timing` ('end' default or 'start'), OR
+    - A numeric / Decimal sub-period decimal return directly.
+    """
+    if not sub_periods:
+        return {
+            "twr_rate": None,
+            "twr_percent": None,
+            "annualized_twr_rate": None,
+            "annualized_twr_percent": None,
+            "sub_period_returns": [],
+            "sub_periods_count": 0,
+            "status": "INVALID_SUBPERIODS",
+        }
+
+    growth_factor = Decimal("1")
+    period_returns: List[float] = []
+    min_start_dt: Optional[date] = None
+    max_end_dt: Optional[date] = None
+
+    for sp in sub_periods:
+        r_i: Optional[Decimal] = None
+        if isinstance(sp, dict):
+            s_dt = parse_iso_date(sp.get("start_date"))
+            e_dt = parse_iso_date(sp.get("end_date"))
+            if s_dt and (min_start_dt is None or s_dt < min_start_dt):
+                min_start_dt = s_dt
+            if e_dt and (max_end_dt is None or e_dt > max_end_dt):
+                max_end_dt = e_dt
+
+            explicit_key = next(
+                (k for k in ("period_return", "return_rate", "return") if sp.get(k) is not None),
+                None,
+            )
+            if explicit_key is not None:
+                r_i = to_decimal(sp[explicit_key])
+                if sp.get("is_percent"):
+                    r_i = r_i / Decimal("100")
+            else:
+                v_start = to_decimal(
+                    sp.get("start_value") if sp.get("start_value") is not None else sp.get("begin_value", 0)
+                )
+                v_end = to_decimal(sp.get("end_value", 0))
+                cf = to_decimal(
+                    sp.get("cash_flow") if sp.get("cash_flow") is not None else sp.get("external_cash_flow", 0)
+                )
+                timing = str(sp.get("cash_flow_timing") or "end").strip().lower()
+
+                if timing == "start":
+                    base = v_start + cf
+                    if base <= Decimal("0"):
+                        return {
+                            "twr_rate": None,
+                            "twr_percent": None,
+                            "annualized_twr_rate": None,
+                            "annualized_twr_percent": None,
+                            "sub_period_returns": [],
+                            "sub_periods_count": 0,
+                            "status": "INVALID_SUBPERIODS",
+                        }
+                    r_i = (v_end - base) / base
+                else:
+                    if v_start <= Decimal("0"):
+                        return {
+                            "twr_rate": None,
+                            "twr_percent": None,
+                            "annualized_twr_rate": None,
+                            "annualized_twr_percent": None,
+                            "sub_period_returns": [],
+                            "sub_periods_count": 0,
+                            "status": "INVALID_SUBPERIODS",
+                        }
+                    r_i = (v_end - cf - v_start) / v_start
+        else:
+            r_i = to_decimal(sp)
+
+        if r_i < Decimal("-1"):
+            return {
+                "twr_rate": None,
+                "twr_percent": None,
+                "annualized_twr_rate": None,
+                "annualized_twr_percent": None,
+                "sub_period_returns": [],
+                "sub_periods_count": 0,
+                "status": "INVALID_SUBPERIODS",
+            }
+
+        growth_factor *= Decimal("1") + r_i
+        period_returns.append(float(quantize_currency(r_i * Decimal("100"))))
+
+    twr = growth_factor - Decimal("1")
+    eff_years: Optional[Decimal] = to_decimal(years) if years is not None else None
+    if eff_years is None and min_start_dt and max_end_dt and max_end_dt > min_start_dt:
+        eff_years = _exact_calendar_years(min_start_dt, max_end_dt)
+
+    ann_twr_rate: Optional[Decimal] = None
+    ann_twr_pct: Optional[float] = None
+    if annualize and eff_years is not None and eff_years > Decimal("0") and growth_factor > Decimal("0"):
+        try:
+            ann_val = math.pow(float(growth_factor), 1.0 / float(eff_years)) - 1.0
+            if math.isfinite(ann_val):
+                ann_twr_rate = quantize_rate(Decimal(str(ann_val)))
+                ann_twr_pct = float(quantize_currency(Decimal(str(ann_val)) * Decimal("100")))
+        except (ValueError, OverflowError, ZeroDivisionError):
+            ann_twr_rate = None
+            ann_twr_pct = None
+
+    return {
+        "twr_rate": quantize_rate(twr),
+        "twr_percent": float(quantize_currency(twr * Decimal("100"))),
+        "annualized_twr_rate": ann_twr_rate,
+        "annualized_twr_percent": ann_twr_pct,
+        "sub_period_returns": period_returns,
+        "sub_periods_count": len(period_returns),
+        "status": "CONVERGED",
+    }
+
+
+def calculate_modified_dietz(
+    start_value: Any,
+    end_value: Any,
+    cash_flows: List[Any],
+    start_date: Optional[Any] = None,
+    end_date: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Computes Modified Dietz Return:
+        R_MD = (V1 - V0 - sum(CF_i)) / (V0 + sum(W_i * CF_i))
+    where W_i = (D - d_i) / D is the proportion of the period the cash flow was invested.
+    Positive cash flow = inflow/contribution; negative = outflow/withdrawal.
+    """
+    v0 = to_decimal(start_value)
+    v1 = to_decimal(end_value)
+    s_dt = parse_iso_date(start_date)
+    e_dt = parse_iso_date(end_date)
+
+    total_days: Optional[int] = None
+    if s_dt and e_dt:
+        if e_dt <= s_dt:
+            return {
+                "rate": None,
+                "return_percent": None,
+                "net_gain": str(quantize_currency(Decimal("0.00"))),
+                "average_capital": str(quantize_currency(Decimal("0.00"))),
+                "net_cash_flow": str(quantize_currency(Decimal("0.00"))),
+                "period_days": 0,
+                "status": "INVALID_PERIOD",
+            }
+        total_days = (e_dt - s_dt).days
+
+    outflow_types = {"SELL", "REDEEM", "SWP", "WITHDRAWAL", "OUTFLOW", "SWITCH_OUT"}
+    inflow_types = {"BUY", "SIP", "INVESTMENT", "PURCHASE", "INFLOW", "CONTRIBUTION", "DEPOSIT", "SWITCH_IN"}
+
+    total_cf = Decimal("0")
+    weighted_cf = Decimal("0")
+
+    for item in cash_flows or []:
+        weight: Optional[Decimal] = None
+        cf_amt = Decimal("0")
+
+        if isinstance(item, dict):
+            raw_amt = to_decimal(item.get("amount") if item.get("amount") is not None else item.get("cash_flow", 0))
+            cf_type = str(item.get("type") or item.get("tx_type") or "").strip().upper()
+            if cf_type in outflow_types and raw_amt > Decimal("0"):
+                cf_amt = -raw_amt
+            elif cf_type in inflow_types and raw_amt < Decimal("0"):
+                cf_amt = abs(raw_amt)
+            else:
+                cf_amt = raw_amt
+
+            if item.get("weight") is not None:
+                w = to_decimal(item["weight"])
+                weight = max(Decimal("0"), min(Decimal("1"), w))
+            else:
+                cf_dt = parse_iso_date(item.get("date") or item.get("transaction_date") or item.get("tx_date"))
+                if cf_dt and total_days and e_dt:
+                    w = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
+                    weight = max(Decimal("0"), min(Decimal("1"), w))
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            dt_or_w, raw_amt = item[0], item[1]
+            cf_amt = to_decimal(raw_amt)
+            if isinstance(dt_or_w, (int, float, Decimal)):
+                w = to_decimal(dt_or_w)
+                weight = max(Decimal("0"), min(Decimal("1"), w))
+            else:
+                cf_dt = parse_iso_date(dt_or_w)
+                if cf_dt and total_days and e_dt:
+                    w = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
+                    weight = max(Decimal("0"), min(Decimal("1"), w))
+
+        if weight is None:
+            weight = Decimal("0.5")
+
+        total_cf += cf_amt
+        weighted_cf += weight * cf_amt
+
+    net_gain = v1 - v0 - total_cf
+    avg_capital = v0 + weighted_cf
+
+    if avg_capital <= Decimal("0"):
+        return {
+            "rate": None,
+            "return_percent": None,
+            "net_gain": str(quantize_currency(net_gain)),
+            "average_capital": str(quantize_currency(avg_capital)),
+            "net_cash_flow": str(quantize_currency(total_cf)),
+            "period_days": total_days,
+            "status": "INVALID_DENOMINATOR",
+        }
+
+    md_rate = net_gain / avg_capital
+    return {
+        "rate": quantize_rate(md_rate),
+        "return_percent": float(quantize_currency(md_rate * Decimal("100"))),
+        "net_gain": str(quantize_currency(net_gain)),
+        "average_capital": str(quantize_currency(avg_capital)),
+        "net_cash_flow": str(quantize_currency(total_cf)),
+        "period_days": total_days,
+        "status": "CONVERGED",
+    }
+
+
+def asset_class_concentration(
+    holdings_or_allocation: List[Dict[str, Any]],
+    total_value: Optional[Decimal] = None,
+) -> Dict[str, Any]:
+    """
+    Computes asset-class level concentration summary (HHI, Effective Asset Classes,
+    dominant sleeve, and diversification tier) across asset classes.
+    """
+    ac_totals: Dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    for row in holdings_or_allocation or []:
+        ac = str(row.get("asset_class") or row.get("sleeve") or row.get("type") or "equity").strip().lower()
+        val = to_decimal(row.get("current_value") if row.get("current_value") is not None else row.get("value", 0))
+        if val <= Decimal("0") and row.get("quantity") is not None:
+            qty = to_decimal(row.get("quantity", 0))
+            px = to_decimal(row.get("current_price") or row.get("avg_price") or 0)
+            if qty > Decimal("0") and px > Decimal("0"):
+                val = qty * px
+        if val > Decimal("0"):
+            ac_totals[ac] += val
+
+    computed_total = sum(ac_totals.values(), Decimal("0.00"))
+    denom = to_decimal(total_value) if total_value is not None and to_decimal(total_value) > Decimal("0") else computed_total
+
+    if denom <= Decimal("0") or not ac_totals:
+        return {
+            "asset_class_count": 0,
+            "total_value": "0.00",
+            "herfindahl_index_hhi": 0.0,
+            "effective_asset_classes": 0.0,
+            "concentration_tier": "NO_HOLDINGS",
+            "dominant_asset_class": None,
+            "dominant_weight_percent": 0.0,
+            "breakdown": [],
+        }
+
+    sum_sq = Decimal("0")
+    breakdown: List[Dict[str, Any]] = []
+    for ac, val in sorted(ac_totals.items(), key=lambda kv: kv[1], reverse=True):
+        w_frac = val / denom
+        sum_sq += w_frac * w_frac
+        breakdown.append({
+            "asset_class": ac,
+            "current_value": str(quantize_currency(val)),
+            "weight_percent": float(safe_percentage(val, denom)),
+        })
+
+    hhi = quantize_currency(sum_sq * Decimal("10000"))
+    effective_classes = quantize_currency(Decimal("1") / sum_sq) if sum_sq > Decimal("0") else Decimal("0.00")
+
+    if hhi > Decimal("2500.00"):
+        tier = "CONCENTRATED"
+    elif hhi >= Decimal("1500.00"):
+        tier = "MODERATE"
+    else:
+        tier = "DIVERSIFIED"
+
+    dominant = breakdown[0]
+    return {
+        "asset_class_count": len(breakdown),
+        "total_value": str(quantize_currency(denom)),
+        "herfindahl_index_hhi": float(hhi),
+        "effective_asset_classes": float(effective_classes),
+        "concentration_tier": tier,
+        "dominant_asset_class": dominant["asset_class"],
+        "dominant_weight_percent": dominant["weight_percent"],
+        "breakdown": breakdown,
+    }
 
 
 class PortfolioEngine(BaseCalculator):
@@ -702,8 +1004,9 @@ class PortfolioEngine(BaseCalculator):
 
         harvest_candidates.sort(key=lambda c: abs(Decimal(c["unrealized_pnl"])), reverse=True)
         ltcg_free_headroom = min(ltcg_gains, Decimal("125000.00"))
+        ac_concentration = asset_class_concentration(asset_class_allocation, denom_value)
 
-        return {
+        result: Dict[str, Any] = {
             "currency": preferred_currency,
             "total_invested": str(quantize_currency(total_invested)),
             "total_contributions": str(quantize_currency(total_contributions)),
@@ -757,6 +1060,7 @@ class PortfolioEngine(BaseCalculator):
                 "single_position_risk_alerts": single_position_risk_alerts,
             },
             "asset_class_allocation": asset_class_allocation,
+            "asset_class_concentration": ac_concentration,
             "tax_harvesting_signals": {
                 "ltcg_unrealized_gains": str(quantize_currency(ltcg_gains)),
                 "ltcg_125k_exemption_harvestable": str(quantize_currency(ltcg_free_headroom)),
@@ -767,3 +1071,22 @@ class PortfolioEngine(BaseCalculator):
             "holdings": holding_summaries,
             "cash_flows_count": len(cash_flows),
         }
+
+        if inputs.get("sub_periods") is not None:
+            result["twr"] = calculate_twr(
+                inputs["sub_periods"],
+                annualize=bool(inputs.get("annualize_twr", False)),
+                years=inputs.get("twr_years"),
+            )
+
+        if inputs.get("modified_dietz_inputs") is not None:
+            md_in = inputs["modified_dietz_inputs"]
+            result["modified_dietz"] = calculate_modified_dietz(
+                start_value=md_in.get("start_value", 0),
+                end_value=md_in.get("end_value", final_portfolio_value),
+                cash_flows=md_in.get("cash_flows", []),
+                start_date=md_in.get("start_date"),
+                end_date=md_in.get("end_date"),
+            )
+
+        return result
