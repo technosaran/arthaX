@@ -41,9 +41,11 @@ class InvestmentParserRegistry:
         from .cas_cams_adapter import CamsCasAdapter
         from .cas_depository_adapter import DepositoryCasAdapter
         from .broker_csv_adapter import BrokerCsvAdapter
+        from .zerodha_pdf_adapter import ZerodhaPdfAdapter
 
         self.adapters: List[BaseInvestmentAdapter] = [
             CamsCasAdapter(),
+            ZerodhaPdfAdapter(),
             DepositoryCasAdapter(),
             BrokerCsvAdapter(),
         ]

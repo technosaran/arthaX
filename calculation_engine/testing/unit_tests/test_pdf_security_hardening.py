@@ -231,3 +231,56 @@ def test_parser_registry_preserves_bank_hint_on_decryption_failure():
     assert result.bank_name == "INDIAN_BANK"
     assert result.metadata.bank_name == "INDIAN_BANK"
     assert "PASSWORD_INCORRECT" in result.errors
+
+
+def test_open_pdf_document_does_not_read_page_count_before_authenticate_and_reopens_zero_page(monkeypatch):
+    """
+    Regression test for CDSL AES-256 iText-9 PDFs: reading page_count while locked
+    poisons PyMuPDF's encrypted object-stream cache. Ensure page_count is only
+    checked after authenticate(), and zero-page authenticated docs reopen unencrypted.
+    """
+    raw_pdf = create_mock_pdf_bytes(password="ABCDE1234F")
+
+    class FakeObjStmDoc:
+        def __init__(self, *, authenticated=False, pages=0):
+            self.needs_pass = not authenticated
+            self.is_encrypted = not authenticated
+            self._authenticated = authenticated
+            self._pages = pages
+            self.closed = False
+
+        @property
+        def page_count(self):
+            if not self._authenticated:
+                raise AssertionError("page_count accessed before authenticate()!")
+            return self._pages
+
+        def authenticate(self, pw):
+            if pw == "ABCDE1234F":
+                self._authenticated = True
+                return 2
+            return 0
+
+        def tobytes(self, encryption=None):
+            return create_mock_pdf_bytes()
+
+        def close(self):
+            self.closed = True
+
+    first_doc = FakeObjStmDoc()
+    real_open = pymupdf.open
+
+    def fake_open(*args, **kwargs):
+        stream = kwargs.get("stream")
+        if stream == raw_pdf:
+            return first_doc
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(pymupdf, "open", fake_open)
+    doc, matched = open_pdf_document(raw_pdf, passwords=["ABCDE1234F"])
+    try:
+        assert matched == "ABCDE1234F"
+        assert first_doc.closed is True
+        assert doc.page_count == 1
+    finally:
+        doc.close()

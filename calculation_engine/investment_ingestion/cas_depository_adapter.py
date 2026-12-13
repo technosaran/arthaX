@@ -35,6 +35,14 @@ DP_CLIENT_REGEX = re.compile(
     r"DP\s*ID\s*[:\-]?\s*([A-Z0-9]+)\s+Client\s*ID\s*[:\-]?\s*([A-Z0-9]+)",
     re.IGNORECASE,
 )
+CDSL_BO_ID_REGEX = re.compile(r"^(?:BO\s*ID|DPID)\s*[:\-]\s*([A-Z0-9]{16})\b", re.IGNORECASE)
+CDSL_DP_NAME_REGEX = re.compile(r"^DP\s*Name\s*[:\-]\s*(.+)$", re.IGNORECASE)
+STANDALONE_ISIN_REGEX = re.compile(r"^(IN[A-Z0-9]{10})$")
+STANDALONE_DATE_REGEX = re.compile(r"^(\d{2}-\d{2}-\d{4}|\d{2}-[A-Za-z]{3}-\d{4}|\d{2}/\d{2}/\d{4})$")
+HOLDING_AS_ON_REGEX = re.compile(
+    r"HOLDING\s+STATEMENT\s+AS\s+ON\s+(\d{2}-\d{2}-\d{4}|\d{2}-[A-Za-z]{3}-\d{4}|\d{2}/\d{2}/\d{4})",
+    re.IGNORECASE,
+)
 ISIN_LINE_REGEX = re.compile(r"^(IN[A-Z0-9]{10})\s+(.+)$")
 TX_LINE_REGEX = re.compile(
     r"^(\d{2}-[A-Za-z]{3}-\d{4}|\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4})\s+(IN[A-Z0-9]{10})\s+(.+)$"
@@ -44,6 +52,43 @@ NUM_TOKEN_REGEX = re.compile(r"(?<!\S)\(?-?[\d,]+(?:\.\d+)?\)?(?!\S)")
 TRAILING_NUM_BLOCK_REGEX = re.compile(r"((?:\s+\(?-?[\d,]+(?:\.\d+)?\)?){2,4})\s*$")
 COUPON_PCT_REGEX = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 SPLIT_RATIO_REGEX = re.compile(r"(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)")
+
+_CDSL_TABLE_HEADER_TOKENS = {
+    "ISIN",
+    "SECURITY",
+    "TRANSACTION",
+    "PARTICULARS",
+    "DATE",
+    "OP. BAL",
+    "CREDIT",
+    "DEBIT",
+    "CL. BAL",
+    "STAMP",
+    "DUTY",
+    "(`)",
+    "DUTY (`)",
+    "DUTY (₹)",
+    "CURRENT",
+    "BAL",
+    "FROZEN",
+    "PLEDGE",
+    "SETUP",
+    "FREE BAL",
+    "MARKET",
+    "PRICE /",
+    "FACE",
+    "VALUE",
+    "VALUE (`)",
+    "VALUE (₹)",
+}
+
+_CDSL_PARTICULARS_START_RE = re.compile(
+    r"^(?:INITIAL\s+PUBLIC|OFFERING\b|IPO\b|EP-?DR\b|EP-?CR\b|TXN:|CTBO:|INTDEP\b|"
+    r"ON-?MARKET\b|OFF-?MARKET\b|EARLY\s+PAY|AUTO\s+PAY|SETTLEMENT\b|"
+    r"CA-?BONUS\b|CA-?SPLIT\b|BONUS\b|SPLIT\b|DIVIDEND\b|PLEDGE\b|"
+    r"DEMAT\b|REMAT\b|CREDIT\b|DEBIT\b|BUY\b|SELL\b|REDEMPTION\b|ALLOTMENT\b|\d{5,}\b)",
+    re.IGNORECASE,
+)
 
 
 def _detect_section_asset_class(line: str) -> Optional[AssetClass]:
@@ -66,6 +111,8 @@ def _classify_isin_and_section(isin: str, name: str, section_hint: Optional[Asse
         return AssetClass.BOND
     if any(k in u_name for k in ("BOND", "NCD", "DEBENTURE", "SGB", "G-SEC", "GOI ", "TBILL", "T-BILL")) or re.search(r"\d+\.\d+%", u_name):
         return AssetClass.BOND
+    if "EQUIT" in u_name or "SHARES" in u_name:
+        return AssetClass.STOCK
     if section_hint is not None:
         return section_hint
     return AssetClass.STOCK
@@ -85,12 +132,54 @@ def _infer_bond_type(name: str, isin: str) -> str:
 
 
 def _infer_stock_symbol(name: str, isin: str) -> str:
-    cleaned = re.sub(r"\b(LIMITED|LTD\.?|INDIA|PVT\.?|PRIVATE|CORP\.?|CORPORATION|INDUSTRIES|IND\.?)\b", "", name.upper()).strip()
+    cleaned = re.sub(
+        r"\b(LIMITED|LTD\.?|INDIA|PVT\.?|PRIVATE|CORP\.?|CORPORATION|INDUSTRIES|IND\.?|EQUITY|SHARES?)\b",
+        "",
+        name.upper(),
+    ).strip()
     tokens = [re.sub(r"[^A-Z0-9]", "", t) for t in cleaned.split() if re.sub(r"[^A-Z0-9]", "", t)]
     if tokens:
         joined = "".join(tokens)[:14]
         return joined or isin[:12]
     return isin[:12]
+
+
+_NUM_OR_DASH_RE = re.compile(r"^(?:--?|[+-]?(?:[\d,]+(?:\.\d+)?|\.\d+))$")
+
+
+def _is_cdsl_numeric_line(line: str) -> bool:
+    parts = line.split()
+    return bool(parts) and all(_NUM_OR_DASH_RE.match(p) for p in parts)
+
+
+def _parse_cdsl_cell(token: str) -> Decimal:
+    if token.strip() in {"-", "--", ""}:
+        return Decimal("0")
+    res = parse_indian_decimal_strict(token, allow_negative=True)
+    if res.status == DecimalParseStatus.VALID and res.value is not None:
+        return res.value
+    return Decimal("0")
+
+
+def _split_cdsl_name_and_particulars(lines: List[str]) -> Tuple[str, str]:
+    for idx, ln in enumerate(lines):
+        if _CDSL_PARTICULARS_START_RE.match(ln.strip()):
+            name = " ".join(lines[:idx]).strip(" -#")
+            part = " ".join(lines[idx:]).strip()
+            return name, part
+        if idx > 0 and re.search(r"(?:EQUITY\s+SHARES?|SUB-?DIVISION)\s*$", lines[idx - 1], re.IGNORECASE):
+            name = " ".join(lines[:idx]).strip(" -#")
+            part = " ".join(lines[idx:]).strip()
+            return name, part
+    joined = " ".join(lines).strip()
+    return joined, joined
+
+
+def _format_bo_or_dp_id(raw_id: str) -> str:
+    clean = raw_id.strip().upper()
+    if len(clean) == 16:
+        return f"{clean[:8]}-{clean[8:]}"
+    return clean
 
 
 def _classify_depository_tx(desc: str) -> Tuple[str, Optional[Decimal]]:
@@ -117,6 +206,8 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
 
     def can_parse(self, text: str, filename: str) -> bool:
         upper = (text or "").upper()
+        if "TRANSACTION WITH HOLDING STATEMENT" in upper and "CONSOLIDATED ACCOUNT STATEMENT" not in upper:
+            return False
         has_dep = "NSDL" in upper or "CDSL" in upper or "DP ID" in upper
         has_cas = "CONSOLIDATED ACCOUNT STATEMENT" in upper or "E-CAS" in upper or "DEMAT" in upper
         return has_dep and has_cas
@@ -129,7 +220,14 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
         raw_bytes: Optional[bytes] = None,
     ) -> InvestmentStatementParseResult:
         upper = text.upper()
-        source_type = StatementSource.CDSL_CAS if ("CDSL" in upper and "NSDL" not in upper) else StatementSource.NSDL_CAS
+        is_cdsl_doc = (
+            "CENTRAL DEPOSITORY SERVICES" in upper
+            or "CDSL E-CAS" in upper
+            or "CDSL CONSOLIDATED ACCOUNT STATEMENT" in upper
+            or ("CDSL" in upper and "DEMAT ACCOUNTS HELD WITH CDSL" in upper)
+            or ("CDSL" in upper and "NSDL" not in upper)
+        )
+        source_type = StatementSource.CDSL_CAS if is_cdsl_doc else StatementSource.NSDL_CAS
 
         period_start: Optional[date] = None
         period_end: Optional[date] = None
@@ -151,22 +249,258 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
         current_broker = source_type.value
         current_section: Optional[AssetClass] = None
         in_transactions_block = False
+        cdsl_mode: Optional[str] = None  # "TXN" | "HOLDING" | None
+        in_cdsl_page_header = False
+        holding_as_of: Optional[date] = None
+
+        # Multi-line CDSL transaction state
+        ml_isin: Optional[str] = None
+        ml_chk_ok: bool = True
+        ml_security_name: str = ""
+        ml_name_known: bool = False
+        ml_desc_lines: List[str] = []
+        ml_tx_date: Optional[date] = None
+        ml_num_tokens: List[str] = []
+
+        # Multi-line CDSL holding state
+        ml_h_isin: Optional[str] = None
+        ml_h_chk_ok: bool = True
+        ml_h_name_parts: List[str] = []
+        ml_h_tokens: List[str] = []
+
+        def _add_holding(
+            *,
+            isin: str,
+            chk_ok: bool,
+            name: str,
+            qty: Decimal,
+            avg_cost: Decimal,
+            cur_price: Decimal,
+            cur_val: Decimal,
+            as_of: Optional[date],
+        ) -> None:
+            invested = (qty * avg_cost).quantize(Decimal("0.01")) if qty > 0 and avg_cost > 0 else Decimal("0")
+            asset_class = _classify_isin_and_section(isin, name, current_section)
+            coupon_rate: Optional[Decimal] = None
+            if asset_class == AssetClass.BOND:
+                m_coupon = COUPON_PCT_REGEX.search(name)
+                if m_coupon:
+                    coupon_rate = Decimal(m_coupon.group(1))
+
+            h_key = (isin, current_demat)
+            if h_key in seen_holding_keys:
+                warnings.append(f"Duplicate holding row in e-CAS for {isin} in {current_demat}.")
+                review_reasons.append("DUPLICATE_HOLDING_ROW")
+                return
+            seen_holding_keys.add(h_key)
+
+            holdings.append(
+                ParsedInvestmentHolding(
+                    asset_class=asset_class,
+                    isin=isin,
+                    name=name or isin,
+                    quantity=qty,
+                    avg_cost=avg_cost,
+                    invested_amount=invested,
+                    current_price=cur_price,
+                    current_value=cur_val,
+                    as_of_date=as_of or period_end,
+                    broker_or_rta=current_broker,
+                    demat_account=current_demat,
+                    folio_number=current_demat if asset_class == AssetClass.MUTUAL_FUND else None,
+                    symbol=_infer_stock_symbol(name, isin) if asset_class == AssetClass.STOCK else None,
+                    exchange="NSE",
+                    scheme_code=isin if asset_class == AssetClass.MUTUAL_FUND else None,
+                    bond_type=_infer_bond_type(name, isin) if asset_class == AssetClass.BOND else None,
+                    coupon_rate=coupon_rate,
+                    raw_metadata={"isin_check_digit_valid": chk_ok},
+                )
+            )
+
+        def _flush_cdsl_tx() -> None:
+            nonlocal ml_name_known, ml_security_name, ml_desc_lines, ml_tx_date, ml_num_tokens
+            if not ml_isin or ml_tx_date is None or len(ml_num_tokens) < 3:
+                ml_tx_date = None
+                ml_num_tokens = []
+                return
+
+            if not ml_name_known:
+                sec_name, particulars = _split_cdsl_name_and_particulars(ml_desc_lines)
+                ml_security_name = sec_name or ml_isin
+                ml_name_known = True
+            else:
+                particulars = " ".join(ml_desc_lines).strip()
+
+            # Row layout: [Op. Bal, Credit, Debit, Cl. Bal, Stamp Duty] (5 tokens)
+            # When Op. Bal is blank in CDSL PDF, 4 tokens remain: [Credit, Debit, Cl. Bal, Stamp Duty].
+            if len(ml_num_tokens) >= 5:
+                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[2]))
+                stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[4]))
+            elif len(ml_num_tokens) == 4:
+                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
+                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[3]))
+            else:
+                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
+                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                stamp_val = Decimal("0")
+
+            p_upper = particulars.upper()
+            split_ratio: Optional[Decimal] = None
+            if "BONUS" in p_upper:
+                tx_type = "BONUS"
+                units = credit_val if credit_val > 0 else debit_val
+            elif "SPLIT" in p_upper:
+                tx_type, split_ratio = _classify_depository_tx(particulars)
+                units = credit_val if credit_val > 0 else debit_val
+            elif "DIVIDEND" in p_upper or "IDCW" in p_upper:
+                tx_type = "DIVIDEND"
+                units = credit_val if credit_val > 0 else debit_val
+            elif debit_val > 0 and credit_val == 0:
+                tx_type = "SELL"
+                units = debit_val
+            elif credit_val > 0 and debit_val == 0:
+                tx_type = "BUY"
+                units = credit_val
+            else:
+                tx_type, split_ratio = _classify_depository_tx(particulars)
+                units = credit_val if credit_val > 0 else debit_val
+
+            asset_class = _classify_isin_and_section(ml_isin, ml_security_name, current_section)
+            transactions.append(
+                ParsedInvestmentTransaction(
+                    asset_class=asset_class,
+                    isin=ml_isin,
+                    symbol_or_scheme=_infer_stock_symbol(ml_security_name, ml_isin)
+                    if asset_class == AssetClass.STOCK
+                    else ml_security_name[:120],
+                    demat_account=current_demat,
+                    folio_number=current_demat if asset_class == AssetClass.MUTUAL_FUND else None,
+                    tx_date=ml_tx_date,
+                    tx_type=tx_type,
+                    units=units,
+                    price_or_nav=Decimal("0"),
+                    amount=Decimal("0"),
+                    charges=stamp_val,
+                    split_ratio=split_ratio,
+                    notes=particulars[:200] if particulars else None,
+                    raw_metadata={"isin_check_digit_valid": ml_chk_ok},
+                )
+            )
+            ml_desc_lines = []
+            ml_tx_date = None
+            ml_num_tokens = []
+
+        def _flush_cdsl_holding() -> None:
+            nonlocal ml_h_isin, ml_h_name_parts, ml_h_tokens
+            if not ml_h_isin or len(ml_h_tokens) < 2:
+                ml_h_isin = None
+                ml_h_name_parts = []
+                ml_h_tokens = []
+                return
+            name = " ".join(ml_h_name_parts).strip(" -–")
+            qty = abs(_parse_cdsl_cell(ml_h_tokens[0]))
+            cur_price = abs(_parse_cdsl_cell(ml_h_tokens[5])) if len(ml_h_tokens) >= 6 else Decimal("0")
+            cur_val = abs(_parse_cdsl_cell(ml_h_tokens[6])) if len(ml_h_tokens) >= 7 else Decimal("0")
+            _add_holding(
+                isin=ml_h_isin,
+                chk_ok=ml_h_chk_ok,
+                name=name or ml_h_isin,
+                qty=qty,
+                avg_cost=Decimal("0"),
+                cur_price=cur_price,
+                cur_val=cur_val,
+                as_of=holding_as_of,
+            )
+            ml_h_isin = None
+            ml_h_name_parts = []
+            ml_h_tokens = []
 
         for line_no, raw_line in enumerate(text.splitlines(), start=1):
             line = raw_line.strip()
             if not line:
                 continue
+            line_upper = line.upper()
 
-            if "DEMAT TRANSACTION" in line.upper() or "TRANSACTION DETAILS" in line.upper():
+            if cdsl_mode is not None:
+                if line_upper.startswith("CENTRAL DEPOSITORY SERVICES"):
+                    in_cdsl_page_header = True
+                    continue
+                if in_cdsl_page_header:
+                    if line_upper in {"ISIN", "ABOUT CDSL"}:
+                        in_cdsl_page_header = False
+                    continue
+                if re.match(r"^PAGE\s+\d+\s+OF\s+\d+$", line_upper):
+                    continue
+
+            if "STATEMENT OF TRANSACTIONS FOR THE PERIOD" in line_upper:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                cdsl_mode = "TXN"
+                in_transactions_block = True
+                current_section = None
+                ml_isin = None
+                continue
+
+            m_hold_as_on = HOLDING_AS_ON_REGEX.search(line)
+            if m_hold_as_on:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                cdsl_mode = "HOLDING"
+                in_transactions_block = False
+                current_section = None
+                ml_isin = None
+                holding_as_of = parse_cas_date(m_hold_as_on.group(1))
+                continue
+
+            if "DEMAT TRANSACTION" in line_upper or "TRANSACTION DETAILS" in line_upper:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                cdsl_mode = None
                 in_transactions_block = True
                 current_section = None
                 continue
-            if "DEMAT HOLDING" in line.upper():
+            if "DEMAT HOLDING" in line_upper:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                cdsl_mode = None
                 in_transactions_block = False
+                continue
+
+            if (
+                line_upper.startswith("DEMAT ACCOUNTS HELD WITH")
+                or line_upper.startswith("NOTES TO CAS")
+                or line_upper.startswith("PORTFOLIO VALUE")
+                or line_upper.startswith("FOR ANY QUERIES")
+                or line_upper == "NIL HOLDING"
+            ):
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                cdsl_mode = None
+                ml_isin = None
+                continue
+
+            m_bo = CDSL_BO_ID_REGEX.match(line)
+            if m_bo:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
+                current_demat = _format_bo_or_dp_id(m_bo.group(1))
+                cdsl_mode = None
+                ml_isin = None
+                continue
+
+            m_dp_name = CDSL_DP_NAME_REGEX.match(line)
+            if m_dp_name:
+                dp_val = m_dp_name.group(1).strip()
+                if dp_val:
+                    current_broker = dp_val[:80]
                 continue
 
             m_dp = DP_CLIENT_REGEX.search(line)
             if m_dp:
+                _flush_cdsl_tx()
+                _flush_cdsl_holding()
                 current_demat = f"{m_dp.group(1).upper()}-{m_dp.group(2).upper()}"
                 # Capture broker name if mentioned on same line before/after DP ID
                 before_dp = line[: m_dp.start()].replace("Demat Account:", "").strip(" :-")
@@ -175,7 +509,82 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                 if broker_candidate:
                     current_broker = broker_candidate[:80]
                 in_transactions_block = False
+                cdsl_mode = None
                 continue
+
+            # CDSL multi-line transaction section handling
+            if cdsl_mode == "TXN":
+                if line_upper in _CDSL_TABLE_HEADER_TOKENS or "NO TRANSACTION DURING" in line_upper or "NO MARGIN RE-PLEDGE" in line_upper:
+                    continue
+                if ml_tx_date is not None:
+                    if _is_cdsl_numeric_line(line):
+                        ml_num_tokens.extend(line.split())
+                        if len(ml_num_tokens) >= 5:
+                            _flush_cdsl_tx()
+                        continue
+                    _flush_cdsl_tx()
+                m_iso = STANDALONE_ISIN_REGEX.match(line_upper)
+                if m_iso:
+                    isin = m_iso.group(1)
+                    fmt_ok, chk_ok, _ = validate_isin(isin)
+                    if not fmt_ok:
+                        rejected_rows.append({"line_number": line_no, "line": line[:160], "isin": isin, "reason": "INVALID_ISIN_FORMAT"})
+                        ml_isin = None
+                        continue
+                    if not chk_ok:
+                        warnings.append(f"Transaction ISIN '{isin}' failed ISO-6166 check digit validation.")
+                        review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
+                    ml_isin = isin
+                    ml_chk_ok = chk_ok
+                    ml_security_name = ""
+                    ml_name_known = False
+                    ml_desc_lines = []
+                    ml_tx_date = None
+                    ml_num_tokens = []
+                    continue
+                if ml_isin is not None:
+                    m_dt = STANDALONE_DATE_REGEX.match(line)
+                    if m_dt:
+                        parsed_dt = parse_cas_date(m_dt.group(1))
+                        if parsed_dt:
+                            ml_tx_date = parsed_dt
+                            ml_num_tokens = []
+                        continue
+                    ml_desc_lines.append(line)
+                    continue
+
+            # CDSL multi-line holding section handling
+            if cdsl_mode == "HOLDING":
+                if line_upper in _CDSL_TABLE_HEADER_TOKENS:
+                    continue
+                m_iso = STANDALONE_ISIN_REGEX.match(line_upper)
+                if m_iso:
+                    _flush_cdsl_holding()
+                    isin = m_iso.group(1)
+                    fmt_ok, chk_ok, _ = validate_isin(isin)
+                    if not fmt_ok:
+                        rejected_rows.append({"line_number": line_no, "line": line[:160], "isin": isin, "reason": "INVALID_ISIN_FORMAT"})
+                        ml_h_isin = None
+                        continue
+                    if not chk_ok:
+                        warnings.append(f"Holding ISIN '{isin}' failed ISO-6166 check digit validation.")
+                        review_reasons.append("ISIN_CHECK_DIGIT_WARNING")
+                    ml_h_isin = isin
+                    ml_h_chk_ok = chk_ok
+                    ml_h_name_parts = []
+                    ml_h_tokens = []
+                    continue
+                if ml_h_isin is not None:
+                    if _is_cdsl_numeric_line(line):
+                        ml_h_tokens.extend(line.split())
+                        if len(ml_h_tokens) >= 7:
+                            _flush_cdsl_holding()
+                        continue
+                    if ml_h_tokens:
+                        _flush_cdsl_holding()
+                    else:
+                        ml_h_name_parts.append(line)
+                    continue
 
             m_tx = TX_LINE_REGEX.match(line)
             if m_tx:
@@ -310,43 +719,19 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                 elif len(parsed_nums) == 2:
                     cur_val = parsed_nums[1]
 
-                invested = (qty * avg_cost).quantize(Decimal("0.01")) if qty > 0 and avg_cost > 0 else Decimal("0")
-                asset_class = _classify_isin_and_section(isin, name, current_section)
-                coupon_rate: Optional[Decimal] = None
-                if asset_class == AssetClass.BOND:
-                    m_coupon = COUPON_PCT_REGEX.search(name)
-                    if m_coupon:
-                        coupon_rate = Decimal(m_coupon.group(1))
-
-                h_key = (isin, current_demat)
-                if h_key in seen_holding_keys:
-                    warnings.append(f"Duplicate holding row in e-CAS for {isin} in {current_demat}.")
-                    review_reasons.append("DUPLICATE_HOLDING_ROW")
-                    continue
-                seen_holding_keys.add(h_key)
-
-                holdings.append(
-                    ParsedInvestmentHolding(
-                        asset_class=asset_class,
-                        isin=isin,
-                        name=name or isin,
-                        quantity=qty,
-                        avg_cost=avg_cost,
-                        invested_amount=invested,
-                        current_price=cur_price,
-                        current_value=cur_val,
-                        as_of_date=period_end,
-                        broker_or_rta=current_broker,
-                        demat_account=current_demat,
-                        folio_number=current_demat if asset_class == AssetClass.MUTUAL_FUND else None,
-                        symbol=_infer_stock_symbol(name, isin) if asset_class == AssetClass.STOCK else None,
-                        exchange="NSE",
-                        scheme_code=isin if asset_class == AssetClass.MUTUAL_FUND else None,
-                        bond_type=_infer_bond_type(name, isin) if asset_class == AssetClass.BOND else None,
-                        coupon_rate=coupon_rate,
-                        raw_metadata={"isin_check_digit_valid": chk_ok},
-                    )
+                _add_holding(
+                    isin=isin,
+                    chk_ok=chk_ok,
+                    name=name or isin,
+                    qty=qty,
+                    avg_cost=avg_cost,
+                    cur_price=cur_price,
+                    cur_val=cur_val,
+                    as_of=period_end,
                 )
+
+        _flush_cdsl_tx()
+        _flush_cdsl_holding()
 
         assign_occurrence_dedup_hashes(transactions)
         success = len(holdings) > 0 or len(transactions) > 0

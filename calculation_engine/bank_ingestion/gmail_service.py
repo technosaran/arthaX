@@ -347,7 +347,7 @@ DEFAULT_GMAIL_CAS_QUERY = (
     "(from:camsonline.com OR from:kfintech.com OR from:nsdl.co.in OR from:nsdl.com "
     "OR from:cdslstatement.com OR from:cdslindia.com OR from:cdslindia.co.in "
     "OR from:mfcentral.com OR from:groww.in "
-    "OR (from:reportsmailer.zerodha.net (subject:tradebook OR subject:\"Holdings Statement\" OR subject:eCAS OR subject:\"Consolidated Account Statement\" OR filename:tradebook OR filename:holdings OR filename:csv)) "
+    "OR (from:reportsmailer.zerodha.net (subject:tradebook OR subject:\"Holdings Statement\" OR subject:\"Holding Statement\" OR subject:\"Contract Note\" OR subject:eCAS OR subject:\"Consolidated Account Statement\" OR filename:tradebook OR filename:holdings OR filename:csv)) "
     "OR subject:\"Consolidated Account Statement\" OR subject:\"e-CAS\" OR subject:eCAS "
     "OR subject:\"NSDL CAS\" OR subject:\"CDSL CAS\" OR subject:tradebook OR subject:\"Holdings Statement\") "
     "has:attachment (filename:pdf OR filename:csv)"

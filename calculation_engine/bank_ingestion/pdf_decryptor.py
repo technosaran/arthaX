@@ -197,6 +197,24 @@ def prioritize_candidates_by_bank(candidates: List[str], bank_hint: Optional[str
     return candidates
 
 
+def _reopen_if_zero_pages(doc: pymupdf.Document) -> pymupdf.Document:
+    """
+    Re-opens an authenticated PDF unencrypted in memory when PyMuPDF reports
+    zero pages due to encrypted object streams (observed on CDSL iText-9 e-CAS).
+    """
+    if getattr(doc, "page_count", 0) == 0 and hasattr(doc, "tobytes"):
+        try:
+            decrypted_bytes = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE)
+            reopened = pymupdf.open(stream=decrypted_bytes, filetype="pdf")
+            if getattr(reopened, "page_count", 0) > 0:
+                doc.close()
+                return reopened
+            reopened.close()
+        except Exception:
+            pass
+    return doc
+
+
 def open_pdf_document(
     content: bytes,
     passwords: Optional[List[str]] = None,
@@ -223,22 +241,25 @@ def open_pdf_document(
     except Exception as e:
         raise CorruptedPdfError(f"Failed to open PDF stream: {str(e)}")
 
-    try:
-        if doc.page_count > MAX_PDF_PAGES:
-            doc.close()
-            raise CorruptedPdfError(f"PDF exceeds the {MAX_PDF_PAGES}-page statement limit.")
-    except CorruptedPdfError:
-        raise
-    except Exception as e:
-        doc.close()
-        raise CorruptedPdfError(f"Failed to inspect PDF pages: {str(e)}")
-
+    # Do NOT inspect doc.page_count before authenticating an encrypted PDF:
+    # on AES-256 iText-9 PDFs (e.g. CDSL e-CAS), reading page_count while locked
+    # poisons PyMuPDF's encrypted object-stream cache and locks page_count at 0.
     if not doc.needs_pass:
         if doc.is_encrypted:
             try:
                 doc.authenticate("")
             except Exception:
                 pass
+        doc = _reopen_if_zero_pages(doc)
+        try:
+            if doc.page_count > MAX_PDF_PAGES:
+                doc.close()
+                raise CorruptedPdfError(f"PDF exceeds the {MAX_PDF_PAGES}-page statement limit.")
+        except CorruptedPdfError:
+            raise
+        except Exception as e:
+            doc.close()
+            raise CorruptedPdfError(f"Failed to inspect PDF pages: {str(e)}")
         return doc, None
 
     if not passwords:
@@ -272,15 +293,23 @@ def open_pdf_document(
     # Limit to MAX_PASSWORD_ATTEMPTS to prevent brute-force or denial of service
     attempt_pool = cleaned_candidates[:MAX_PASSWORD_ATTEMPTS]
 
+    matched_candidate: Optional[str] = None
     for candidate in attempt_pool:
         try:
             auth_status = doc.authenticate(candidate)
             if auth_status > 0:
-                # Successfully authenticated
-                return doc, candidate
+                matched_candidate = candidate
+                break
         except Exception:
             # Continue trying next candidate without exposing candidate
             continue
+
+    if matched_candidate is not None:
+        doc = _reopen_if_zero_pages(doc)
+        if doc.page_count > MAX_PDF_PAGES:
+            doc.close()
+            raise CorruptedPdfError(f"PDF exceeds the {MAX_PDF_PAGES}-page statement limit.")
+        return doc, matched_candidate
 
     doc.close()
     raise PasswordIncorrectError(

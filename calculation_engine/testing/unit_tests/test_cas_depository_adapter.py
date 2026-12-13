@@ -132,3 +132,111 @@ Demat Transactions
     assert res.transactions[0].asset_class == AssetClass.BOND
     assert res.transactions[0].units == Decimal("5")
 
+
+def test_cdsl_ecas_multiline_tables_and_empty_nsdl_section():
+    multiline_cdsl = """Central Depository Services (India) Limited
+CONSOLIDATED ACCOUNT STATEMENT (CAS) FOR SECURITIES HELD IN DEMAT
+FORM AND INVESTMENTS IN MUTUAL FUNDS FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+PAN: ABCDE1234F
+CDSL Demat Accounts
+NSDL Demat Accounts
+Mutual Fund Folios+
+
+DEMAT ACCOUNTS HELD WITH CDSL
+BO ID : 1208160155443322
+DP Name : ZERODHA BROKING LIMITED
+STATEMENT OF TRANSACTIONS FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+ISIN
+Security
+Transaction
+Particulars
+Date
+Op. Bal
+Credit
+Debit
+Cl. Bal
+Stamp
+Duty
+(`)
+INE002A01018
+RELIANCE INDUSTRIES
+LIMITED #
+EQUITY SHARES
+INITIAL PUBLIC
+OFFERING
+00141250 292762
+CREDIT
+22-10-2026
+0.000
+25.000
+--
+25.000
+2.2
+EP-DR Txn:29957956
+CtBo:1208160000000061
+26-10-2026
+--
+25.000
+0.000
+0
+HOLDING STATEMENT AS ON 31-10-2026
+ISIN
+Security
+Current
+Bal
+Frozen
+Bal
+Pledge
+Bal
+Pledge
+Setup
+Bal
+Free Bal
+Market
+Price /
+Face
+Value
+Value (`)
+INE002A01018
+RELIANCE INDUSTRIES
+LIMITED # EQUITY SHARES
+--
+--
+--
+--
+-- 1431.2000
+0.00
+Portfolio Value ` 0.00 as on 31-10-2026
+
+DEMAT ACCOUNTS HELD WITH NSDL
+DPID : IN30463311223344
+DP Name : SAMPLE NSDL DP
+STATEMENT OF TRANSACTIONS FOR THE PERIOD FROM 01-10-2026 TO 31-10-2026
+No Transaction during the period
+Nil Holding
+"""
+    res = investment_parser_registry.parse_statement(_make_pdf(multiline_cdsl), "OCT2026_CAS.pdf")
+    assert res.parsing_success is True
+    assert res.source_type == StatementSource.CDSL_CAS
+    assert res.period_start == date(2026, 10, 1)
+    assert res.period_end == date(2026, 10, 31)
+    assert len(res.holdings) == 1
+    assert res.holdings[0].asset_class == AssetClass.STOCK
+    assert res.holdings[0].isin == "INE002A01018"
+    assert res.holdings[0].quantity == Decimal("0")
+    assert res.holdings[0].current_price == Decimal("1431.2000")
+    assert res.holdings[0].demat_account == "12081601-55443322"
+
+    assert len(res.transactions) == 2
+    buy_tx, sell_tx = res.transactions
+    assert buy_tx.tx_type == "BUY"
+    assert buy_tx.asset_class == AssetClass.STOCK
+    assert buy_tx.units == Decimal("25.000")
+    assert buy_tx.charges == Decimal("2.2")
+    assert buy_tx.tx_date == date(2026, 10, 22)
+
+    assert sell_tx.tx_type == "SELL"
+    assert sell_tx.asset_class == AssetClass.STOCK
+    assert sell_tx.units == Decimal("25.000")
+    assert sell_tx.tx_date == date(2026, 10, 26)
+
