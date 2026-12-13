@@ -428,6 +428,18 @@ export default function FamilySection() {
     return familyExpenses.filter((e) => e.expense_date && e.expense_date.startsWith(selectedMonthYear));
   }, [familyExpenses, isAllTime, selectedMonthYear]);
 
+  const unassignedFamilyExpenses = useMemo(() => {
+    if (members.length === 0) return displayedFamilyExpenses;
+    return displayedFamilyExpenses.filter(
+      (e) => !members.some((m) => doesExpenseMatchMember(e, m, members))
+    );
+  }, [displayedFamilyExpenses, members]);
+
+  const unassignedSpending = useMemo(
+    () => unassignedFamilyExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0),
+    [unassignedFamilyExpenses]
+  );
+
   const filteredFamilyHistory = useMemo(() => {
     return [...displayedFamilyExpenses].sort((a, b) => {
       const dateA = a.expense_date ? new Date(a.expense_date).getTime() : 0;
@@ -480,10 +492,10 @@ export default function FamilySection() {
     if (members.length > 0) {
       const membersSum = members.reduce((sum, m) => sum + getMemberSpendingForMonth(m), 0);
       const expenseSum = displayedFamilyExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      return Math.max(membersSum, expenseSum);
+      return Math.max(membersSum + unassignedSpending, expenseSum);
     }
     return displayedFamilyExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-  }, [members, getMemberSpendingForMonth, displayedFamilyExpenses]);
+  }, [members, getMemberSpendingForMonth, displayedFamilyExpenses, unassignedSpending]);
 
   const totalMonthlyAllowance = useMemo(
     () => members.reduce((sum, m) => sum + (Number(m.monthly_allowance) || 0), 0),
@@ -537,7 +549,7 @@ export default function FamilySection() {
 
     const isSpending = chartMode === "spending";
 
-    const raw = members
+    const raw: DonutSegment[] = members
       .map((m, idx) => {
         const val = isSpending
           ? getMemberSpendingForMonth(m)
@@ -550,11 +562,20 @@ export default function FamilySection() {
           subtitle: `${m.relationship} • ${formatINR(val)}`,
         };
       })
-      .filter((s) => s.value > 0)
-      .sort((a, b) => b.value - a.value);
+      .filter((s) => s.value > 0);
 
+    if (isSpending && unassignedSpending > 0) {
+      raw.push({
+        label: "Unassigned / General",
+        value: unassignedSpending,
+        color: "#64748B",
+        subtitle: `${unassignedFamilyExpenses.length} unlinked transfer${unassignedFamilyExpenses.length === 1 ? "" : "s"} • ${formatINR(unassignedSpending)}`,
+      });
+    }
+
+    raw.sort((a, b) => b.value - a.value);
     return ensureDistinctSegmentColors(raw);
-  }, [members, chartMode, getMemberSpendingForMonth]);
+  }, [members, chartMode, getMemberSpendingForMonth, unassignedSpending, unassignedFamilyExpenses.length]);
 
   const donutTotal = useMemo(() => {
     return donutSegments.reduce((sum, s) => sum + (Number(s.value) || 0), 0);
@@ -1286,6 +1307,29 @@ export default function FamilySection() {
         {/* Tab 1: Members (Grid or Table) */}
         {activeTab === "members" && (
           <div className="space-y-4 animate-in fade-in duration-200">
+            {members.length > 0 && unassignedSpending > 0 && (
+              <div
+                className="p-3.5 rounded-2xl border border-amber-500/25 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+              >
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <AlertTriangle size={15} className="text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                  <span className="text-[var(--app-fg)]">
+                    <strong className="font-mono">{formatINR(unassignedSpending)}</strong> across{" "}
+                    {unassignedFamilyExpenses.length} family transfer
+                    {unassignedFamilyExpenses.length === 1 ? "" : "s"} isn&apos;t linked to a member card yet (add a UPI ID/alias or inspect in Transfer History).
+                  </span>
+                </div>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setActiveTab("history")}
+                  className="shrink-0 self-end sm:self-auto"
+                >
+                  View History
+                </Button>
+              </div>
+            )}
+
             {members.length === 0 ? (
               <EmptyState
                 icon={<Users size={28} className="text-emerald-400" />}

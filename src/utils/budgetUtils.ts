@@ -30,6 +30,7 @@ import {
   CircleDollarSign,
 } from "lucide-react";
 import { ensureDistinctColors, getCategoryColor } from "@/utils/chartColors";
+import { expandExpenseCategoryAllocations, ExpenseSplitItem } from "@/utils/transactionSemantics";
 import {
   CATEGORY_ALIASES,
   MASTER_EXPENSE_CATEGORIES,
@@ -64,6 +65,24 @@ export interface ExpenseItem {
   expense_date: string;
   notes?: string | null;
   tags?: string[];
+  splits?: ExpenseSplitItem[] | null;
+  refund_amount?: number | null;
+  excluded_from_cashflow?: boolean | null;
+}
+
+function expandExpensesForBudgets(monthExpenses: ExpenseItem[]): ExpenseItem[] {
+  const expanded: ExpenseItem[] = [];
+  for (const exp of monthExpenses) {
+    const allocations = expandExpenseCategoryAllocations(exp);
+    for (const alloc of allocations) {
+      expanded.push({
+        ...exp,
+        category: alloc.category,
+        amount: alloc.amount,
+      });
+    }
+  }
+  return expanded;
 }
 
 export interface CategoryMeta {
@@ -233,11 +252,12 @@ export function analyzeUnbudgetedSpending(
   monthExpenses: ExpenseItem[],
   monthBudgets: BudgetItem[]
 ) {
+  const effectiveExpenses = expandExpensesForBudgets(monthExpenses);
   const budgetedCategorySet = new Set(
     monthBudgets.map((b) => normalizeCategoryName(b.category).toLowerCase())
   );
 
-  const unbudgetedExpenses = monthExpenses.filter((e) => {
+  const unbudgetedExpenses = effectiveExpenses.filter((e) => {
     const norm = normalizeCategoryName(e.category).toLowerCase();
     return !budgetedCategorySet.has(norm);
   });
@@ -281,14 +301,15 @@ export function buildCategoryCards(
   monthBudgets: BudgetItem[],
   monthExpenses: ExpenseItem[]
 ): CategoryCardData[] {
+  const effectiveExpenses = expandExpensesForBudgets(monthExpenses);
   const budgetMap = new Map<string, BudgetItem>();
   monthBudgets.forEach((b) => {
     budgetMap.set(normalizeCategoryName(b.category).toLowerCase(), b);
   });
 
-  // Group expenses by normalized category
+  // Group expenses by normalized category (split, refund, and exclusion aware)
   const expenseMap = new Map<string, ExpenseItem[]>();
-  for (const exp of monthExpenses) {
+  for (const exp of effectiveExpenses) {
     const norm = normalizeCategoryName(exp.category).toLowerCase();
     if (!expenseMap.has(norm)) {
       expenseMap.set(norm, []);

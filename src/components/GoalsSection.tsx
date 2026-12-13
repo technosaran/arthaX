@@ -828,9 +828,10 @@ export default function GoalsSection() {
           backgroundColor: "var(--app-card)",
         }}
       >
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap items-stretch sm:items-center gap-3 flex-1 min-w-0">
           {/* Status Tabs */}
           <SegmentedControl
+            className="shrink-0"
             options={[
               { value: "ALL", label: "All" },
               { value: "active", label: "In Progress" },
@@ -843,7 +844,7 @@ export default function GoalsSection() {
           />
 
           {/* Search Box */}
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative flex-1 min-w-[160px]">
             <Search
               size={14}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)] pointer-events-none"

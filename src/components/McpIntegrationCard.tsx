@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { Bot, Copy, CheckCircle2, RefreshCw } from "lucide-react";
+import { Bot, Copy, CheckCircle2, RefreshCw, Eye, EyeOff } from "lucide-react";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -86,6 +86,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
   const { showToast } = useToast();
   const [selectedClient, setSelectedClient] = useState<ClientPreset>("claude");
   const [copiedConfig, setCopiedConfig] = useState(false);
+  const [showToken, setShowToken] = useState(false);
   const [personalToken, setPersonalToken] = useState<string>("");
   const [loadingToken, setLoadingToken] = useState<boolean>(false);
 
@@ -123,7 +124,17 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       ? window.location.origin
       : getBaseUrl();
 
-  const currentConfig = getMcpRemoteConfig(
+  const maskedToken = personalToken
+    ? `${personalToken.slice(0, 12)}••••••••••••${personalToken.slice(-4)}`
+    : "YOUR_PERSONAL_MCP_TOKEN";
+
+  const displayConfig = getMcpRemoteConfig(
+    selectedClient,
+    showToken ? (personalToken || "YOUR_PERSONAL_MCP_TOKEN") : maskedToken,
+    hostUrl
+  );
+
+  const copyConfigText = getMcpRemoteConfig(
     selectedClient,
     personalToken || "YOUR_PERSONAL_MCP_TOKEN",
     hostUrl
@@ -135,7 +146,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       return;
     }
     try {
-      await navigator.clipboard.writeText(currentConfig);
+      await navigator.clipboard.writeText(copyConfigText);
       setCopiedConfig(true);
       showToast(
         "Config Copied",
@@ -180,7 +191,19 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
             { value: "muse", label: "Muse" },
           ]}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {personalToken && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setShowToken((prev) => !prev)}
+              className="h-8 px-2.5 text-xs gap-1.5"
+              title={showToken ? "Mask personal MCP token" : "Reveal personal MCP token"}
+            >
+              {showToken ? <EyeOff size={12} /> : <Eye size={12} />}
+              <span>{showToken ? "Hide Token" : "Reveal Token"}</span>
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -208,7 +231,7 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
       {/* Clean Code Box */}
       <div className="rounded-xl border border-[var(--app-border)] bg-[#0d1117] text-[#e6edf3] p-3.5 font-mono text-xs shadow-inner">
         <pre className="overflow-x-auto whitespace-pre-wrap break-all text-[11px] leading-relaxed text-gray-300">
-          {currentConfig}
+          {displayConfig}
         </pre>
       </div>
 

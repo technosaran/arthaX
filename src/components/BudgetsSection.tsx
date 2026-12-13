@@ -33,6 +33,7 @@ import {
   computePrevMonth,
 } from "@/utils/monthUtils";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount } from "@/utils/transactionSemantics";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
@@ -428,7 +429,7 @@ export default function BudgetsSection() {
   }, [totalBudgeted, totalSpentInBudgetedCategories]);
 
   const totalMonthExpenses = useMemo(() => {
-    return currentMonthExpenses.reduce((sum, e) => sum + e.amount, 0);
+    return currentMonthExpenses.reduce((sum, e) => sum + getSignedNetExpenseAmount(e), 0);
   }, [currentMonthExpenses]);
 
   // Pace & Projections
@@ -461,8 +462,9 @@ export default function BudgetsSection() {
     } else {
       const catTotals = new Map<string, number>();
       for (const exp of currentMonthExpenses) {
-        const cat = normalizeCategoryName(exp.category);
-        catTotals.set(cat, (catTotals.get(cat) || 0) + exp.amount);
+        for (const alloc of expandExpenseCategoryAllocations(exp)) {
+          catTotals.set(alloc.category, (catTotals.get(alloc.category) || 0) + alloc.amount);
+        }
       }
       const segs: DonutSegment[] = [];
       catTotals.forEach((val, cat) => {
@@ -512,7 +514,7 @@ export default function BudgetsSection() {
           }
           return true;
         })
-        .reduce((sum, e) => sum + e.amount, 0);
+        .reduce((sum, e) => sum + getSignedNetExpenseAmount(e), 0);
       const budgetCap = monthBudgets.reduce((sum, b) => sum + b.amount, 0);
       pts.push({ key: ym, label, fullLabel, value: spent, budgetCap });
     }

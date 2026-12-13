@@ -84,6 +84,15 @@ export function saveToLocalCache<T>(key: string, value: T, ttlSeconds: number = 
   }
 }
 
+const MAX_REMOTE_CACHE_VALUE_BYTES = 240 * 1024; // Stay safely under /api/cache 256 KB cap
+
+function getUtf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== "undefined") {
+    return new TextEncoder().encode(text).length;
+  }
+  return text.length * 2;
+}
+
 /**
  * Save data: Immediately writes to local memory + localStorage (0ms),
  * and syncs to Upstash Redis in the background without blocking the UI.
@@ -98,15 +107,23 @@ export async function saveToCache<T>(
   // Instant local save
   saveToLocalCache(key, value, ttl);
 
-  // Asynchronous background cloud sync (fire & forget)
+  // Asynchronous background cloud sync (fire & forget) when within server payload limit
   if (typeof window !== "undefined") {
-    fetch("/api/cache", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ key, value, ttl }),
-    }).catch(() => {});
+    try {
+      const serializedValue = JSON.stringify(value ?? null);
+      if (getUtf8ByteLength(serializedValue) > MAX_REMOTE_CACHE_VALUE_BYTES) {
+        return;
+      }
+      fetch("/api/cache", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ key, value, ttl }),
+      }).catch(() => {});
+    } catch {
+      // Ignore serialization errors
+    }
   }
 }
 

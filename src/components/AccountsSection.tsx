@@ -50,6 +50,10 @@ interface Account {
   balance: number;
   last_four?: string;
   classification?: "asset" | "liability";
+  credit_limit?: number | null;
+  billing_cycle_day?: number | null;
+  payment_due_day?: number | null;
+  reward_points?: number | null;
   created_at?: string;
 }
 
@@ -151,6 +155,20 @@ export default function AccountsSection() {
   const [classification, setClassification] = useState<"asset" | "liability">("asset");
   const [balance, setBalance] = useState("");
   const [lastFour, setLastFour] = useState("");
+  const [creditLimitInput, setCreditLimitInput] = useState("");
+  const [billingCycleDayInput, setBillingCycleDayInput] = useState("");
+  const [paymentDueDayInput, setPaymentDueDayInput] = useState("");
+  const [rewardPointsInput, setRewardPointsInput] = useState("");
+
+  // Edit Card / Credit Cycle Details Modal
+  const [editingCardAccount, setEditingCardAccount] = useState<Account | null>(null);
+  const [editCardName, setEditCardName] = useState("");
+  const [editCardLastFour, setEditCardLastFour] = useState("");
+  const [editCardLimit, setEditCardLimit] = useState("");
+  const [editCardCycleDay, setEditCardCycleDay] = useState("");
+  const [editCardDueDay, setEditCardDueDay] = useState("");
+  const [editCardPoints, setEditCardPoints] = useState("");
+  const [savingCardEdit, setSavingCardEdit] = useState(false);
 
   // Internal Transfer State
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -176,6 +194,18 @@ export default function AccountsSection() {
   }, [accounts, showToast]);
 
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const supabase = createClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const headers: Record<string, string> = {};
+    if (session?.access_token) {
+      headers["Authorization"] = `Bearer ${session.access_token}`;
+    }
+    return headers;
+  }, []);
 
   const fetchAccounts = useCallback(async (skipCache: boolean = false) => {
     if (!user) return;
@@ -203,13 +233,11 @@ export default function AccountsSection() {
     try {
       const supabase = createClient();
 
-      // Parallel burst: Fetch accounts and internal transfers (Account Section data only)
-      const [accountsRes, transfersRes] = await Promise.all([
-        supabase
-          .from("accounts")
-          .select("id, name, type, balance, last_four, classification, created_at")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: true }),
+      const headers = await getAuthHeaders();
+
+      // Parallel burst: Fetch accounts (including merged credit-card metadata) & internal transfers
+      const [accountsApiRes, transfersRes] = await Promise.all([
+        fetch("/api/v1/accounts", { headers }),
         supabase
           .from("transfers")
           .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
@@ -218,7 +246,8 @@ export default function AccountsSection() {
           .limit(100),
       ]);
 
-      if (accountsRes.error) {
+      const accountsApiJson = await readJsonSafe(accountsApiRes);
+      if (!accountsApiRes.ok || !accountsApiJson?.success) {
         if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
           setErrorMsg("Failed to load accounts.");
         }
@@ -226,20 +255,28 @@ export default function AccountsSection() {
       }
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-      const fetchedAccounts: Account[] = (accountsRes.data || []).map((acc) => ({
-        id: acc.id,
-        name: acc.name,
-        type: acc.type,
+      const rawAccs = (Array.isArray(accountsApiJson.data) ? accountsApiJson.data : []) as Array<Record<string, unknown>>;
+      const fetchedAccounts: Account[] = rawAccs.map((acc) => ({
+        id: String(acc.id),
+        name: String(acc.name || ""),
+        type: String(acc.type || "Savings Account"),
         balance: Number(acc.balance) || 0,
-        last_four: acc.last_four,
+        last_four: acc.last_four ? String(acc.last_four) : undefined,
         classification:
-          acc.classification ||
-          (acc.type?.toLowerCase().includes("credit") ||
-          acc.name?.toLowerCase().includes("credit") ||
-          acc.type?.toLowerCase().includes("loan")
+          (acc.classification as "asset" | "liability" | undefined) ||
+          (String(acc.type || "").toLowerCase().includes("credit") ||
+          String(acc.name || "").toLowerCase().includes("credit") ||
+          String(acc.type || "").toLowerCase().includes("loan")
             ? "liability"
             : "asset"),
-        created_at: acc.created_at,
+        credit_limit: acc.credit_limit !== undefined && acc.credit_limit !== null ? Number(acc.credit_limit) : null,
+        billing_cycle_day:
+          acc.billing_cycle_day !== undefined && acc.billing_cycle_day !== null ? Number(acc.billing_cycle_day) : null,
+        payment_due_day:
+          acc.payment_due_day !== undefined && acc.payment_due_day !== null ? Number(acc.payment_due_day) : null,
+        reward_points:
+          acc.reward_points !== undefined && acc.reward_points !== null ? Number(acc.reward_points) : null,
+        created_at: acc.created_at ? String(acc.created_at) : undefined,
       }));
 
       // Auto-provision permanent Cash in Hand account if missing (let PostgreSQL generate a unique UUID)
@@ -340,7 +377,7 @@ export default function AccountsSection() {
         pendingRefetchRef.current = false;
       }
     }
-  }, [user, redisKey, redisTransfersKey]);
+  }, [user, redisKey, redisTransfersKey, getAuthHeaders]);
 
   useEffect(() => {
     fetchAccounts();
@@ -398,31 +435,73 @@ export default function AccountsSection() {
       return;
     }
 
+    const parseOptionalInt = (raw: string, min: number, max: number): number | null => {
+      const clean = raw.trim();
+      if (!clean) return null;
+      const n = parseInt(clean, 10);
+      if (!Number.isFinite(n) || n < min || n > max) return null;
+      return n;
+    };
+
+    const parsedLimit = creditLimitInput.trim() ? parseFloat(creditLimitInput) : null;
+    if (creditLimitInput.trim() && (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit < 0)) {
+      showToast("Invalid Credit Limit", "Please enter a non-negative credit limit.", "warning");
+      return;
+    }
+
+    const parsedCycleDay = parseOptionalInt(billingCycleDayInput, 1, 31);
+    if (billingCycleDayInput.trim() && parsedCycleDay === null) {
+      showToast("Invalid Statement Day", "Billing cycle day must be between 1 and 31.", "warning");
+      return;
+    }
+
+    const parsedDueDay = parseOptionalInt(paymentDueDayInput, 1, 31);
+    if (paymentDueDayInput.trim() && parsedDueDay === null) {
+      showToast("Invalid Due Day", "Payment due day must be between 1 and 31.", "warning");
+      return;
+    }
+
+    const parsedPoints = parseOptionalInt(rewardPointsInput, 0, 100_000_000);
+
     setSubmitting(true);
     setErrorMsg(null);
 
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from("accounts").insert([
-        {
-          user_id: user.id,
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/v1/accounts", {
+        method: "POST",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
           name: name.trim(),
           type,
           classification,
           balance: parsedInitialBalance,
           last_four: lastFour.trim() ? lastFour.trim().slice(-4) : null,
-        },
-      ]);
+          credit_limit: parsedLimit,
+          billing_cycle_day: parsedCycleDay,
+          payment_due_day: parsedDueDay,
+          reward_points: parsedPoints,
+        }),
+      });
+      const json = await readJsonSafe(res);
 
-      if (error) {
+      if (!res.ok || !json?.success) {
+        const errMsg = extractApiErrorMessage(json, "Please check your inputs.");
         setErrorMsg("Failed to add account. Please try again.");
-        showToast("Account Link Failed", error.message || "Please check your inputs.", "error");
+        showToast("Account Link Failed", errMsg, "error");
       } else {
         const addedName = name.trim();
         setName("");
         setBalance("");
         setLastFour("");
         setClassification("asset");
+        setCreditLimitInput("");
+        setBillingCycleDayInput("");
+        setPaymentDueDayInput("");
+        setRewardPointsInput("");
         setIsModalOpen(false);
         showToast("Account Linked", `"${addedName}" has been successfully added to your portfolio.`, "success");
 
@@ -435,6 +514,80 @@ export default function AccountsSection() {
       showToast("Account Link Failed", msg, "error");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleOpenEditCard = (acc: { id: string }) => {
+    const full = accounts.find((a) => a.id === acc.id);
+    if (!full) return;
+    setEditingCardAccount(full);
+    setEditCardName(full.name);
+    setEditCardLastFour(full.last_four || "");
+    setEditCardLimit(full.credit_limit !== undefined && full.credit_limit !== null ? String(full.credit_limit) : "");
+    setEditCardCycleDay(full.billing_cycle_day !== undefined && full.billing_cycle_day !== null ? String(full.billing_cycle_day) : "");
+    setEditCardDueDay(full.payment_due_day !== undefined && full.payment_due_day !== null ? String(full.payment_due_day) : "");
+    setEditCardPoints(full.reward_points !== undefined && full.reward_points !== null ? String(full.reward_points) : "");
+  };
+
+  const handleSaveCardEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !editingCardAccount || savingCardEdit) return;
+    if (!editCardName.trim()) {
+      showToast("Name Required", "Account name cannot be empty.", "warning");
+      return;
+    }
+
+    const parsedLimit = editCardLimit.trim() ? parseFloat(editCardLimit) : null;
+    if (editCardLimit.trim() && (parsedLimit === null || !Number.isFinite(parsedLimit) || parsedLimit < 0)) {
+      showToast("Invalid Limit", "Credit limit must be 0 or higher.", "warning");
+      return;
+    }
+
+    const parseDay = (raw: string): number | null | "invalid" => {
+      if (!raw.trim()) return null;
+      const n = parseInt(raw.trim(), 10);
+      return Number.isInteger(n) && n >= 1 && n <= 31 ? n : "invalid";
+    };
+    const cycleDay = parseDay(editCardCycleDay);
+    const dueDay = parseDay(editCardDueDay);
+    if (cycleDay === "invalid" || dueDay === "invalid") {
+      showToast("Invalid Day", "Statement and Due days must be between 1 and 31.", "warning");
+      return;
+    }
+
+    const pts = editCardPoints.trim() ? Math.max(0, Math.round(Number(editCardPoints))) : null;
+
+    setSavingCardEdit(true);
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch(`/api/v1/accounts/${editingCardAccount.id}`, {
+        method: "PATCH",
+        headers: {
+          ...headers,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          name: editCardName.trim(),
+          last_four: editCardLastFour.trim() ? editCardLastFour.trim().slice(-4) : null,
+          credit_limit: parsedLimit,
+          billing_cycle_day: cycleDay,
+          payment_due_day: dueDay,
+          reward_points: pts !== null && Number.isFinite(pts) ? pts : null,
+        }),
+      });
+      const json = await readJsonSafe(res);
+      if (!res.ok || !json?.success) {
+        showToast("Update Failed", extractApiErrorMessage(json, "Could not update card settings."), "error");
+        return;
+      }
+      showToast("Card Updated", `${editCardName.trim()} settings saved.`, "success");
+      setEditingCardAccount(null);
+      await invalidateAllFinancialCache(user.id);
+      await fetchAccounts(true);
+    } catch (err: unknown) {
+      showToast("Update Failed", err instanceof Error ? err.message : "Could not save card details.", "error");
+    } finally {
+      setSavingCardEdit(false);
     }
   };
 
@@ -520,18 +673,6 @@ export default function AccountsSection() {
     } finally {
       setDeletingTransferId(null);
     }
-  };
-
-  const getAuthHeaders = async (): Promise<Record<string, string>> => {
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const headers: Record<string, string> = {};
-    if (session?.access_token) {
-      headers["Authorization"] = `Bearer ${session.access_token}`;
-    }
-    return headers;
   };
 
   const handleRequestDeleteAccount = async (id: string) => {
@@ -773,11 +914,13 @@ export default function AccountsSection() {
     }, {} as Record<string, number>);
 
   const donutSegments: DonutSegment[] = ensureDistinctSegmentColors(
-    Object.entries(typeMap).map(([catType, catBalance], index) => ({
-      label: catType,
-      value: catBalance,
-      color: DISTINCT_CHART_PALETTE[index % DISTINCT_CHART_PALETTE.length],
-    }))
+    Object.entries(typeMap)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([catType, catBalance], index) => ({
+        label: catType,
+        value: catBalance,
+        color: DISTINCT_CHART_PALETTE[index % DISTINCT_CHART_PALETTE.length],
+      }))
   );
 
   return (
@@ -1040,6 +1183,7 @@ export default function AccountsSection() {
                     isDemat={isDematAccount(acc)}
                     isZerodha={isZerodhaAccount(acc)}
                     onEditCash={handleOpenEditCash}
+                    onEditCard={handleOpenEditCard}
                     onAdjust={handleOpenAdjust}
                     onSyncZerodha={handleSyncZerodha}
                     isSyncing={syncingZerodha}
@@ -1218,7 +1362,13 @@ export default function AccountsSection() {
             <Select
               label="Account Type"
               value={type}
-              onChange={(e) => setType(e.target.value)}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setType(nextType);
+                if (nextType === "Credit Card") {
+                  setClassification("liability");
+                }
+              }}
               options={[
                 { value: "Savings Account", label: "Savings Account" },
                 { value: "Checking / Current", label: "Checking / Current" },
@@ -1283,6 +1433,53 @@ export default function AccountsSection() {
               </div>
             </div>
 
+          {(type === "Credit Card" || classification === "liability") && (
+            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
+                Credit Card Billing Cycle &amp; Utilization (Optional)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  label="Credit Limit (₹ INR)"
+                  type="number"
+                  min="0"
+                  step="100"
+                  placeholder="e.g. 250000"
+                  value={creditLimitInput}
+                  onChange={(e) => setCreditLimitInput(e.target.value)}
+                />
+                <Input
+                  label="Reward Points"
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 4250"
+                  value={rewardPointsInput}
+                  onChange={(e) => setRewardPointsInput(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Input
+                  label="Statement Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 15"
+                  value={billingCycleDayInput}
+                  onChange={(e) => setBillingCycleDayInput(e.target.value)}
+                />
+                <Input
+                  label="Due Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 5"
+                  value={paymentDueDayInput}
+                  onChange={(e) => setPaymentDueDayInput(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
               type="button"
@@ -1299,6 +1496,96 @@ export default function AccountsSection() {
               loading={submitting}
             >
               Save Account
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* POPUP MODAL: Edit Card & Billing Cycle Details */}
+      <Modal
+        isOpen={Boolean(editingCardAccount)}
+        onClose={() => !savingCardEdit && setEditingCardAccount(null)}
+        title={`Card Settings • ${editingCardAccount?.name || ""}`}
+        size="md"
+      >
+        <form onSubmit={handleSaveCardEdit} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Account / Card Name *"
+              value={editCardName}
+              onChange={(e) => setEditCardName(e.target.value)}
+              required
+            />
+            <Input
+              label="Last 4 Digits"
+              maxLength={4}
+              placeholder="e.g. 4242"
+              value={editCardLastFour}
+              onChange={(e) => setEditCardLastFour(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            />
+          </div>
+
+          {(editingCardAccount?.classification === "liability" ||
+            editingCardAccount?.type?.toLowerCase().includes("credit") ||
+            editingCardAccount?.name?.toLowerCase().includes("credit")) && (
+            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
+                Credit Utilization, Cycle &amp; Rewards
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  label="Credit Limit (₹ INR)"
+                  type="number"
+                  min="0"
+                  step="100"
+                  placeholder="e.g. 300000"
+                  value={editCardLimit}
+                  onChange={(e) => setEditCardLimit(e.target.value)}
+                />
+                <Input
+                  label="Reward Points"
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 12500"
+                  value={editCardPoints}
+                  onChange={(e) => setEditCardPoints(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Input
+                  label="Statement Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 20"
+                  value={editCardCycleDay}
+                  onChange={(e) => setEditCardCycleDay(e.target.value)}
+                />
+                <Input
+                  label="Payment Due Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 8"
+                  value={editCardDueDay}
+                  onChange={(e) => setEditCardDueDay(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={savingCardEdit}
+              onClick={() => setEditingCardAccount(null)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" size="sm" loading={savingCardEdit}>
+              Save Settings
             </Button>
           </div>
         </form>
@@ -1445,6 +1732,53 @@ export default function AccountsSection() {
               required
             />
           </div>
+
+          {(type === "Credit Card" || classification === "liability") && (
+            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
+                Credit Card Billing Cycle &amp; Utilization (Optional)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Input
+                  label="Credit Limit (₹ INR)"
+                  type="number"
+                  min="0"
+                  step="100"
+                  placeholder="e.g. 250000"
+                  value={creditLimitInput}
+                  onChange={(e) => setCreditLimitInput(e.target.value)}
+                />
+                <Input
+                  label="Reward Points"
+                  type="number"
+                  min="0"
+                  placeholder="e.g. 4250"
+                  value={rewardPointsInput}
+                  onChange={(e) => setRewardPointsInput(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <Input
+                  label="Statement Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 15"
+                  value={billingCycleDayInput}
+                  onChange={(e) => setBillingCycleDayInput(e.target.value)}
+                />
+                <Input
+                  label="Due Day (1-31)"
+                  type="number"
+                  min="1"
+                  max="31"
+                  placeholder="e.g. 5"
+                  value={paymentDueDayInput}
+                  onChange={(e) => setPaymentDueDayInput(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button

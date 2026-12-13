@@ -2,7 +2,8 @@
 
 import React, { useState } from "react";
 import { formatINRFlex } from "@/utils/money";
-import { Banknote, Loader2, RefreshCw, Trash2, TrendingUp, Plus, Minus } from "lucide-react";
+import { computeCreditCardMetrics, formatShortCycleDate } from "@/utils/creditCardMetrics";
+import { Banknote, Loader2, RefreshCw, Trash2, TrendingUp, Plus, Minus, Pencil, CalendarClock, Award } from "lucide-react";
 import BankLogo from "@/components/BankLogo";
 
 export interface AccountData {
@@ -12,6 +13,10 @@ export interface AccountData {
   balance: number;
   last_four?: string;
   classification?: "asset" | "liability";
+  credit_limit?: number | null;
+  billing_cycle_day?: number | null;
+  payment_due_day?: number | null;
+  reward_points?: number | null;
   created_at?: string;
 }
 
@@ -443,6 +448,7 @@ export interface AppleWalletCardProps {
   isDemat?: boolean;
   isZerodha?: boolean;
   onEditCash?: (acc: AccountData) => void;
+  onEditCard?: (acc: AccountData) => void;
   onAdjust?: (acc: AccountData, mode: "deposit" | "withdraw" | "adjust") => void;
   onSyncZerodha?: (acc: AccountData) => void;
   isSyncing?: boolean;
@@ -464,6 +470,7 @@ export default function AppleWalletCard({
   isDemat = false,
   isZerodha = false,
   onEditCash,
+  onEditCard,
   onAdjust,
   onSyncZerodha,
   isSyncing = false,
@@ -494,6 +501,11 @@ export default function AppleWalletCard({
     isZerodha ||
     account.name.toLowerCase().includes("zerodha") ||
     account.name.toLowerCase().includes("kite");
+
+  const ccMetrics = computeCreditCardMetrics(account);
+  const showCcTelemetry =
+    ccMetrics.isCreditCard &&
+    (ccMetrics.creditLimit !== null || ccMetrics.nextDueDate !== null || ccMetrics.nextStatementDate !== null || ccMetrics.rewardPoints !== null);
 
   const formatINR = (val: number) => (formatCurrency ? formatCurrency(val) : formatINRFlex(val));
 
@@ -618,8 +630,8 @@ export default function AppleWalletCard({
       />
 
       {/* 4. Top Header Row: Logo, Branding & Frosted Action Pills */}
-      <div className="relative z-10 flex items-start justify-between">
-        <div className="flex items-center gap-3">
+      <div className="relative z-10 flex items-start justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           {isCash ? (
             <div className="w-10 h-10 rounded-xl overflow-hidden shadow-md ring-1 ring-emerald-500/30 flex-shrink-0 flex items-center justify-center bg-[#064E3B]">
               <BankLogo name="cash" size={32} />
@@ -630,9 +642,9 @@ export default function AppleWalletCard({
             </div>
           )}
 
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-[9px] sm:text-[10px] font-mono tracking-[0.2em] uppercase font-semibold text-white/55">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[9px] sm:text-[10px] font-mono tracking-[0.16em] uppercase font-semibold text-white/55 truncate">
                 {isCash
                   ? "CASH IN HAND"
                   : computedIsDemat
@@ -640,14 +652,17 @@ export default function AppleWalletCard({
                   : `DEBIT • ${account.type}`}
               </span>
             </div>
-            <div className="text-base sm:text-lg font-bold tracking-tight text-white capitalize mt-0.5 truncate max-w-[160px] sm:max-w-[210px] drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]">
+            <div
+              className="text-base sm:text-lg font-bold tracking-tight text-white capitalize mt-0.5 truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]"
+              title={displayName}
+            >
               {displayName}
             </div>
           </div>
         </div>
 
         {/* Top Right Controls: Cash Quick Adjust + / -, Contactless Wave, Zerodha Sync, Delete */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {/* Adjust Amount Buttons (+ / -): Cash in Hand only (bank/card accounts use auto entry) */}
           {isCash && (
             <div className="flex items-center gap-1">
@@ -699,6 +714,21 @@ export default function AppleWalletCard({
             </button>
           )}
 
+          {!isCash && onEditCard && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditCard(account);
+              }}
+              title={`Edit ${account.name} details`}
+              aria-label={`Edit ${account.name}`}
+              className="w-7 h-7 rounded-full bg-white/10 hover:bg-amber-500/25 active:scale-90 text-white/60 hover:text-amber-200 border border-white/10 hover:border-amber-400/30 backdrop-blur-md flex items-center justify-center transition-all opacity-75 group-hover:opacity-100 shadow-sm cursor-pointer"
+            >
+              <Pencil size={12} />
+            </button>
+          )}
+
           {!isCash && !computedIsZerodha && onDelete && (
             <button
               type="button"
@@ -744,7 +774,7 @@ export default function AppleWalletCard({
         </div>
 
         {/* Card Number Mask / Demat ID */}
-        <div className="font-mono text-xs sm:text-sm tracking-[0.22em] font-medium text-white/85 select-all drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)] mt-2.5">
+        <div className="font-mono text-xs sm:text-sm tracking-[0.22em] font-medium text-white/85 select-all drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)] mt-2">
           {isCash ? (
             <span>••••  ••••  LIQUID  CASH</span>
           ) : computedIsDemat ? (
@@ -763,13 +793,88 @@ export default function AppleWalletCard({
             <span>••••  ••••  ••••  {account.last_four || "••••"}</span>
           )}
         </div>
+
+        {/* Credit Card Utilization, Due Date & Reward Points Strip */}
+        {showCcTelemetry && (
+          <div className="mt-2 space-y-1.5 tracking-normal">
+            {ccMetrics.creditLimit !== null && ccMetrics.utilizationPercent !== null && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] font-mono text-white/75">
+                  <span>
+                    Utilization{" "}
+                    <strong
+                      className={
+                        ccMetrics.utilizationLevel === "high"
+                          ? "text-rose-300"
+                          : ccMetrics.utilizationLevel === "moderate"
+                          ? "text-amber-300"
+                          : "text-emerald-300"
+                      }
+                    >
+                      {ccMetrics.utilizationPercent.toFixed(1)}%
+                    </strong>
+                  </span>
+                  <span className="text-white/55">
+                    Limit {formatINR(ccMetrics.creditLimit)}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      ccMetrics.utilizationLevel === "high"
+                        ? "bg-rose-400"
+                        : ccMetrics.utilizationLevel === "moderate"
+                        ? "bg-amber-400"
+                        : "bg-emerald-400"
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(0, ccMetrics.utilizationPercent))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 flex-wrap text-[9px] font-mono">
+              {ccMetrics.nextDueDate && (
+                <span
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                    ccMetrics.dueStatus === "due-today"
+                      ? "bg-rose-500/25 border-rose-400/40 text-rose-200"
+                      : ccMetrics.dueStatus === "due-soon"
+                      ? "bg-amber-500/20 border-amber-400/40 text-amber-200"
+                      : "bg-white/10 border-white/15 text-white/80"
+                  }`}
+                >
+                  <CalendarClock size={9} />
+                  {ccMetrics.daysUntilDue === 0
+                    ? "Due Today"
+                    : `Due ${formatShortCycleDate(ccMetrics.nextDueDate)} (${ccMetrics.daysUntilDue}d)`}
+                </span>
+              )}
+              {ccMetrics.nextStatementDate && !ccMetrics.nextDueDate && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-white/10 border-white/15 text-white/75">
+                  Stmt {formatShortCycleDate(ccMetrics.nextStatementDate)}
+                </span>
+              )}
+              {ccMetrics.rewardPoints !== null && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border bg-white/10 border-white/15 text-amber-200">
+                  <Award size={9} />
+                  {ccMetrics.rewardPoints.toLocaleString("en-IN")} pts
+                </span>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 6. Bottom Row: Card Balance & Card Network Insignia */}
       <div className="relative z-10 flex items-end justify-between pt-2 border-t border-white/10">
         <div>
           <span className="text-[9px] uppercase font-mono tracking-[0.18em] text-white/50 block font-semibold">
-            {computedIsDemat ? "TRADING MARGIN BALANCE" : "AVAILABLE BALANCE"}
+            {computedIsDemat
+              ? "TRADING MARGIN BALANCE"
+              : ccMetrics.isCreditCard
+              ? "OUTSTANDING DUES"
+              : "AVAILABLE BALANCE"}
           </span>
           <span className="text-lg sm:text-2xl font-bold font-mono tracking-tight text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.6)]">
             {formatINR(account.balance)}

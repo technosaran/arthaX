@@ -21,6 +21,7 @@ import { useAuth } from "@/context/AuthContext";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
+import { getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -556,8 +557,20 @@ export default function LedgerSection() {
         creditsTotal += entry.amount;
         creditsCount += 1;
       } else if (entry.type === "DEBIT") {
-        debitsTotal += entry.amount;
-        debitsCount += 1;
+        const net = Math.max(
+          0,
+          getSignedNetExpenseAmount({
+            amount: entry.amount,
+            category: entry.category,
+            title: entry.title,
+            notes: entry.notes,
+            tags: entry.tags,
+          })
+        );
+        debitsTotal += net;
+        if (!parseExpenseSemantics({ amount: entry.amount, tags: entry.tags }).excludeFromCashflow) {
+          debitsCount += 1;
+        }
       }
     });
 
@@ -845,21 +858,21 @@ export default function LedgerSection() {
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr
-                  className="border-b text-[11px] font-bold uppercase tracking-wider select-none font-mono opacity-60"
+                  className="border-b text-[10px] xl:text-[11px] font-bold uppercase tracking-wider select-none font-mono opacity-60"
                   style={{
                     borderColor: "var(--app-border)",
                     backgroundColor: "var(--app-bg)",
                     color: "var(--app-fg)",
                   }}
                 >
-                  <th className="py-3 px-4 font-semibold">Date</th>
-                  <th className="py-3 px-4 font-semibold">Description & Details</th>
-                  <th className="py-3 px-4 font-semibold">Account</th>
-                  <th className="py-3 px-4 font-semibold">Category</th>
-                  <th className="py-3 px-4 font-semibold text-right">Debit (-)</th>
-                  <th className="py-3 px-4 font-semibold text-right">Credit (+)</th>
-                  <th className="py-3 px-4 font-semibold text-right">Running Balance</th>
-                  <th className="py-3 px-4 font-semibold text-center">Actions</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold whitespace-nowrap">Date</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold">Description</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold">Account</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold">Category</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold text-right whitespace-nowrap">Debit (-)</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold text-right whitespace-nowrap">Credit (+)</th>
+                  <th className="py-3 px-2.5 xl:px-3.5 font-semibold text-right whitespace-nowrap">Balance</th>
+                  <th className="py-3 px-2 xl:px-3 font-semibold text-center whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ borderColor: "var(--app-border-subtle)" }}>
@@ -867,12 +880,16 @@ export default function LedgerSection() {
                   const relTag = getRelativeDateTag(entry.date);
                   const isCredit = entry.type === "CREDIT";
                   const isTransfer = entry.type === "TRANSFER";
+                  const sem = entry.type === "DEBIT"
+                    ? parseExpenseSemantics({ amount: entry.amount, category: entry.category, title: entry.title, notes: entry.notes, tags: entry.tags })
+                    : null;
                   const display = isTransfer
                     ? null
                     : formatTransactionDisplay({
                         title: entry.title,
                         notes: entry.notes,
                         category: entry.category,
+                        tags: entry.tags,
                         direction: isCredit ? "CREDIT" : "DEBIT",
                       });
 
@@ -884,7 +901,7 @@ export default function LedgerSection() {
                       style={{ borderColor: "var(--app-border-subtle)" }}
                     >
                       {/* Date */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
+                      <td className="py-3 px-2.5 xl:px-3.5 whitespace-nowrap">
                         <div className="font-mono text-xs">{formatDateDisplay(entry.date)}</div>
                         {relTag && (
                           <span
@@ -900,22 +917,22 @@ export default function LedgerSection() {
                       </td>
 
                       {/* Description & Details */}
-                      <td className="py-3.5 px-4 max-w-xs">
-                        <div className="flex items-center gap-3 min-w-0">
+                      <td className="py-3 px-2.5 xl:px-3.5 min-w-[140px] max-w-[180px] xl:max-w-[250px]">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           {isTransfer ? (
-                            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                              <ArrowRightLeft size={16} />
+                            <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                              <ArrowRightLeft size={14} />
                             </div>
                           ) : (
                             <EntityLogo
                               name={display ? display.displayTitle : entry.title}
                               category={entry.category}
-                              size={36}
+                              size={30}
                             />
                           )}
                           <div className="min-w-0">
                             <div
-                              className="font-semibold text-sm tracking-tight truncate"
+                              className="font-semibold text-xs xl:text-sm tracking-tight truncate"
                               title={display ? display.rawTooltip : entry.title}
                             >
                               {display ? display.displayTitle : entry.title}
@@ -933,18 +950,21 @@ export default function LedgerSection() {
                       </td>
 
                       {/* Account */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
+                      <td className="py-3 px-2.5 xl:px-3.5 max-w-[130px] xl:max-w-[175px]">
                         {entry.account ? (
-                          <div className="flex items-center gap-2.5">
-                            <BankLogo name={entry.account.name} size={24} />
-                            <span className="font-medium text-xs">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <BankLogo name={entry.account.name} size={20} className="shrink-0" />
+                            <span
+                              className="font-medium text-xs truncate"
+                              title={`${entry.account.name}${isTransfer && entry.toAccount ? ` → ${entry.toAccount.name}` : ""}`}
+                            >
                               {entry.account.name}
                               {isTransfer && entry.toAccount ? ` → ${entry.toAccount.name}` : ""}
                             </span>
                             {entry.account.last_four &&
                               entry.account.last_four.toUpperCase() !== "CASH" &&
                               /^\d+$/.test(entry.account.last_four.trim()) && (
-                                <span className="text-[10px] opacity-60 font-mono">
+                                <span className="text-[10px] opacity-60 font-mono shrink-0">
                                   ••{entry.account.last_four.slice(-4)}
                                 </span>
                               )}
@@ -955,21 +975,34 @@ export default function LedgerSection() {
                       </td>
 
                       {/* Category */}
-                      <td className="py-3.5 px-4 whitespace-nowrap">
+                      <td className="py-3 px-2.5 xl:px-3.5 max-w-[140px]">
                         {isTransfer ? (
-                          <Badge variant="info">Transfer · {formatINR(entry.amount)}</Badge>
+                          <Badge variant="info" className="max-w-full truncate">Transfer · {formatINR(entry.amount)}</Badge>
                         ) : (
-                          <Badge variant="outline">{entry.category}</Badge>
+                          <div className="flex flex-col items-start gap-1 max-w-full">
+                            <Badge variant="outline" className="max-w-full truncate" title={entry.category}>{entry.category}</Badge>
+                            {sem && (sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow) && (
+                              <span className="text-[9px] font-mono text-[var(--app-muted)] truncate max-w-full">
+                                {[
+                                  sem.hasSplits ? `Split (${sem.splits.length})` : null,
+                                  sem.hasRefund ? `Refund -${formatINR(sem.refundAmount)}` : null,
+                                  sem.excludeFromCashflow ? "Excluded" : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
 
                       {/* Debit */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
+                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-rose-400">
                         {entry.type === "DEBIT" ? `-${formatINR(entry.amount)}` : <span className="opacity-20">-</span>}
                       </td>
 
                       {/* Credit */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
+                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-medium text-emerald-400">
                         {isCredit ? (
                           `+${formatINR(entry.amount)}`
                         ) : (
@@ -978,12 +1011,12 @@ export default function LedgerSection() {
                       </td>
 
                       {/* Running Balance */}
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums whitespace-nowrap font-bold">
+                      <td className="py-3 px-2.5 xl:px-3.5 text-right font-mono tabular-nums whitespace-nowrap font-bold">
                         {entry.runningBalance !== undefined ? formatINR(entry.runningBalance) : "-"}
                       </td>
 
                       {/* Actions: Delete & Reverse */}
-                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                      <td className="py-3 px-2 xl:px-3 text-center whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1.5 opacity-60 group-hover:opacity-100 transition-opacity">
                           <Button
                             variant="ghost"

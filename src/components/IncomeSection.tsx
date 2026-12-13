@@ -16,7 +16,7 @@ import {
   ChevronRight,
   Search,
   AlertCircle,
-  CalendarClock,
+  RefreshCw,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
@@ -27,7 +27,6 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
-import RecurringRulesModal from "@/components/RecurringRulesModal";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -149,9 +148,9 @@ export default function IncomeSection() {
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [rememberRule, setRememberRule] = useState(false);
-  const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [reclassifying, setReclassifying] = useState(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
 
@@ -457,6 +456,41 @@ export default function IncomeSection() {
       }
     };
   }, [fetchIncome, fetchAccounts]);
+
+  const handleSmartFixIncome = async () => {
+    if (!user || reclassifying) return;
+    setReclassifying(true);
+    try {
+      const supabase = createClient();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+
+      const res = await fetch("/api/v1/transactions/reclassify", {
+        method: "POST",
+        headers,
+      });
+      const json = await res.json().catch(() => ({}));
+      const updated = Number(json?.data?.updated ?? json?.updated ?? 0);
+      if (updated > 0) {
+        await invalidateAllFinancialCache(user.id);
+        await fetchIncome(true);
+        showToast(
+          "Names & Categories Updated",
+          `Smart-cleaned ${updated} transaction${updated === 1 ? "" : "s"} across your ledger.`,
+          "success"
+        );
+      } else {
+        showToast("All Clear", "No generic or garbled inflow names needed updates.", "info");
+      }
+    } catch {
+      showToast("Smart Fix Notice", "Could not clean inflow names right now.", "error");
+    } finally {
+      setReclassifying(false);
+    }
+  };
 
   const openAddModal = () => {
     setEditingIncome(null);
@@ -826,10 +860,12 @@ export default function IncomeSection() {
             <Button
               size="sm"
               variant="outline"
-              icon={<CalendarClock size={13} />}
-              onClick={() => setIsRecurringOpen(true)}
+              icon={<RefreshCw size={13} className={reclassifying ? "animate-spin" : ""} />}
+              disabled={reclassifying}
+              title="Clean garbled bank narration titles and classify uncategorized inflows"
+              onClick={() => void handleSmartFixIncome()}
             >
-              Recurring
+              {reclassifying ? "Fixing..." : "Smart Fix"}
             </Button>
 
             <Button
@@ -1433,17 +1469,6 @@ export default function IncomeSection() {
           </div>
         </form>
       </Modal>
-
-      <RecurringRulesModal
-        isOpen={isRecurringOpen}
-        onClose={() => setIsRecurringOpen(false)}
-        accounts={accounts}
-        defaultType="income"
-        onRulesChanged={() => {
-          void fetchIncome(true);
-          void fetchAccounts(true);
-        }}
-      />
 
       <Modal
         isOpen={Boolean(deleteTarget)}

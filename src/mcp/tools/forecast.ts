@@ -8,6 +8,7 @@ import type { Database } from "../../types/database.types";
 import { executeCashRunwayTS } from "../../lib/engine/embeddedEngine";
 import { getCurrentMonthYear, computePrevMonth, getLocalDateString } from "../../utils/monthUtils";
 import { addMoney, roundMoney, subMoney } from "../../utils/money";
+import { getSignedNetExpenseAmount, parseExpenseSemantics } from "../../utils/transactionSemantics";
 
 export async function handleGetCashFlowForecast(
   db: SupabaseClient<Database>,
@@ -79,13 +80,13 @@ export async function handleGetCashFlowForecast(
       cat === "transfer" ||
       title.startsWith("transfer to") ||
       title.startsWith("transfer from");
-    if (isTransferOrFamily) {
+    if (isTransferOrFamily || parseExpenseSemantics(exp).excludeFromCashflow) {
       continue;
     }
     const mKey = String(exp.expense_date || "").slice(0, 7);
     if (!mKey) continue;
     const entry = monthBuckets.get(mKey) || { income: 0, expense: 0 };
-    entry.expense = addMoney(entry.expense, Math.max(0, roundMoney(exp.amount)));
+    entry.expense = addMoney(entry.expense, Math.max(0, roundMoney(getSignedNetExpenseAmount(exp))));
     monthBuckets.set(mKey, entry);
   }
 

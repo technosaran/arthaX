@@ -5,7 +5,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions";
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export const POST = createApiRoute({
   rateLimit: { limit: 20, windowSeconds: 60 },
@@ -13,7 +13,7 @@ export const POST = createApiRoute({
     const result = await reclassifyUserTransactions(supabaseAdmin, userId!);
 
     if (result.updated > 0) {
-      await invalidateUserCaches(userId!, ["EXPENSES", "LEDGER", "ANALYTICS"]);
+      await invalidateUserCaches(userId!, ["EXPENSES", "INCOME", "LEDGER", "ANALYTICS"]);
     }
 
     return apiSuccess(result, undefined, 200, req);

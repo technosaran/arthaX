@@ -6,6 +6,7 @@ import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { getMonthBounds, parseMonthParam } from "@/lib/backend/queryParams";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { logger } from "@/utils/logger";
 import {
   computeBullionHoldingValuation,
@@ -417,24 +418,12 @@ export const GET = createApiRoute({
         return false;
       };
 
-      const signedExpenseAmount = (e: {
-        amount: number | string;
-        category?: string | null;
-        title?: string | null;
-      }): number => {
-        const amt = roundMoney(e.amount);
-        if (amt < 0) return amt;
-        const text = `${e.category || ""} ${e.title || ""}`.toLowerCase();
-        if (/\b(refund|cashback|reversal)\b/.test(text) && !/\b(fee|charge|penalty)\b/.test(text)) {
-          return -amt;
-        }
-        return amt;
-      };
-
-      const rawExpenses = (expensesRes.data || []).filter((e) => !isTransferOrFamily(e));
+      const rawExpenses = (expensesRes.data || []).filter(
+        (e) => !isTransferOrFamily(e) && !parseExpenseSemantics(e).excludeFromCashflow
+      );
       const rawIncome = incomeRes.data || [];
 
-      const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => signedExpenseAmount(e))));
+      const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => getSignedNetExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));
       const netSavings = subMoney(totalIncome, totalExpense);
       const savingsRatePercent = percentMoney(netSavings, totalIncome);
@@ -443,16 +432,17 @@ export const GET = createApiRoute({
       const dailyAverageSpend = currentDay > 0 ? divMoney(totalExpense, currentDay) : 0;
       const projectedMonthEndExpense = roundMoney(mulMoney(dailyAverageSpend, lastDayNum));
 
-      // 4. Category breakdown (alias-normalized for accurate budget comparison)
+      // 4. Category breakdown (split, refund, and exclusion aware)
       const categoryTotals: Record<string, { amount: number; count: number }> = {};
       for (const exp of rawExpenses) {
-        const cat = normalizeCategoryName(exp.category || "General") || "General";
-        const amt = signedExpenseAmount(exp);
-        if (!categoryTotals[cat]) {
-          categoryTotals[cat] = { amount: 0, count: 0 };
+        for (const alloc of expandExpenseCategoryAllocations(exp)) {
+          const cat = normalizeCategoryName(alloc.category || "General") || "General";
+          if (!categoryTotals[cat]) {
+            categoryTotals[cat] = { amount: 0, count: 0 };
+          }
+          categoryTotals[cat].amount = addMoney(categoryTotals[cat].amount, alloc.amount);
+          categoryTotals[cat].count += 1;
         }
-        categoryTotals[cat].amount = addMoney(categoryTotals[cat].amount, amt);
-        categoryTotals[cat].count += 1;
       }
 
       const categoryBreakdown = Object.entries(categoryTotals)

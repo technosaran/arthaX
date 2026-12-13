@@ -17,7 +17,6 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  CalendarClock,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -31,6 +30,7 @@ import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import { formatINR, formatUSD as formatUsdShared } from "@/utils/money";
 import { getCurrentMonthYear, getMonthDateRange } from "@/utils/monthUtils";
@@ -102,15 +102,6 @@ interface GoalSummaryItem {
   current_amount: number;
   target_amount: number;
   target_date?: string | null;
-}
-
-interface RecurringSummaryItem {
-  id: string;
-  title: string;
-  amount: number;
-  transaction_type: "expense" | "income" | "transfer";
-  frequency: string;
-  next_run_date: string;
 }
 
 interface BudgetSummaryItem {
@@ -229,7 +220,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     initialCache?.livePortfolioAssets ?? null
   );
   const [goalsSummary, setGoalsSummary] = useState<GoalSummaryItem[]>([]);
-  const [recurringUpcoming, setRecurringUpcoming] = useState<RecurringSummaryItem[]>([]);
   const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
   const [anomalyCount, setAnomalyCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!initialCache);
@@ -304,7 +294,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       const istMonth = getCurrentMonthYear();
       const { start: monthStart, nextMonthStart } = getMonthDateRange(istMonth);
 
-      // Parallel concurrent burst: accounts, active month expenses/income, recent activity, investments, analytics, goals, recurring
+      // Parallel concurrent burst: accounts, active month expenses/income, recent activity, investments, analytics, goals
       const [
         accountsRes,
         expensesRes,
@@ -317,7 +307,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         bullionRes,
         goalsRes,
         analyticsRes,
-        recurringRes,
       ] = await Promise.all([
         supabase
           .from("accounts")
@@ -372,9 +361,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .order("created_at", { ascending: false })
           .limit(4),
         fetch(`/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
-        fetch("/api/v1/recurring?active=true")
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
@@ -496,6 +482,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         const txType = String((e as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
         if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
         if ((e as { transfer_id?: string | null }).transfer_id) return false;
+        if (parseExpenseSemantics(e).excludeFromCashflow) return false;
         return true;
       });
       if (expensesRes.data) setExpenses(cleanMonthlyExpenses);
@@ -558,17 +545,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         );
       }
 
-      if (recurringRes?.success && Array.isArray(recurringRes.data?.rules)) {
-        setRecurringUpcoming(recurringRes.data.rules.slice(0, 4));
-      }
-
       // Compute Liquidity Runway & Spending Anomalies via server calculation bridge (non-blocking)
       const liquidBalance = mapped
         .filter((a) => a.classification !== "liability" && !/investment|demat|broker/i.test(a.type || ""))
         .reduce((acc, a) => acc + Math.max(0, a.balance), 0);
       const monthlyBurnEst =
         analyticsPayload?.monthlyCashFlow?.totalExpense ??
-        cleanMonthlyExpenses.reduce((acc, e) => acc + Math.max(0, Number(e.amount || 0)), 0);
+        cleanMonthlyExpenses.reduce((acc, e) => acc + Math.max(0, getSignedNetExpenseAmount(e)), 0);
 
       if (cleanMonthlyExpenses.length < 4) {
         setAnomalyCount(0);
@@ -609,7 +592,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 transactions: cleanMonthlyExpenses.slice(0, 120).map((e) => ({
                   id: e.id,
                   title: e.title,
-                  amount: Number(e.amount || 0),
+                  amount: Math.max(0, getSignedNetExpenseAmount(e)),
                   date: e.expense_date,
                   category: e.category,
                 })),
@@ -781,7 +764,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const totalMonthExpense = useMemo(() => {
     if (analyticsCashFlow) return analyticsCashFlow.totalExpense;
-    return currentMonthExpenses.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+    return currentMonthExpenses.reduce((acc, curr) => acc + getSignedNetExpenseAmount(curr), 0);
   }, [analyticsCashFlow, currentMonthExpenses]);
 
   const netSavings = useMemo(() => {
@@ -908,6 +891,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return ensureDistinctSegmentColors(
       Object.entries(typeMap)
         .filter(([_, bal]) => bal > 0)
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([catType, catBalance], index) => ({
           label: catType,
           value: catBalance,
@@ -974,7 +958,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         tags: e.tags,
         direction: "DEBIT",
       }).displayTitle,
-      amount: e.amount,
+      amount: parseExpenseSemantics(e).hasRefund ? parseExpenseSemantics(e).netAmount : e.amount,
       category: e.category,
       date: e.expense_date,
       accountName: e.account_id ? accountLookup.get(e.account_id) : undefined,
@@ -1494,7 +1478,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                 </div>
               </div>
 
-              {/* 3. Goals & Upcoming Recurring Rules */}
+              {/* 3. Financial Goals */}
               <div
                 className="rounded-2xl p-5 border border-[var(--app-border)] flex flex-col justify-between gap-3"
                 style={{ backgroundColor: "var(--app-card)" }}
@@ -1503,30 +1487,26 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--app-muted)] flex items-center gap-1.5">
                       <Sparkles size={14} className="text-amber-400" />
-                      <span>Goals &amp; Scheduled</span>
+                      <span>Financial Goals</span>
                     </div>
                     <div className="text-base font-bold text-[var(--app-fg)] mt-1 truncate">
                       {goalsSummary[0]
                         ? `${goalsSummary[0].title} (${goalsSummary[0].target_amount > 0 ? Math.min(100, Math.round((goalsSummary[0].current_amount / goalsSummary[0].target_amount) * 100)) : 0}%)`
-                        : recurringUpcoming[0]
-                        ? `Next: ${recurringUpcoming[0].title}`
-                        : "Track Goals & Auto-Rules"}
+                        : "Track Savings Milestones"}
                     </div>
                   </div>
-                  <CalendarClock size={16} className="text-[var(--app-muted)] shrink-0 mt-0.5" />
+                  <Target size={16} className="text-[var(--app-muted)] shrink-0 mt-0.5" />
                 </div>
                 <div className="text-[11px] text-[var(--app-muted)] pt-2 border-t border-[var(--app-border-subtle)] flex items-center justify-between gap-2">
                   <span className="truncate">
-                    {recurringUpcoming.length > 0
-                      ? `${recurringUpcoming.length} active auto-rule${recurringUpcoming.length > 1 ? "s" : ""} · Next ${recurringUpcoming[0].next_run_date}`
-                      : `${goalsSummary.length} active milestone${goalsSummary.length === 1 ? "" : "s"}`}
+                    {`${goalsSummary.length} active milestone${goalsSummary.length === 1 ? "" : "s"}`}
                   </span>
                   <button
                     type="button"
-                    onClick={() => onNavigate?.(goalsSummary.length > 0 ? "goals" : "settings")}
+                    onClick={() => onNavigate?.("goals")}
                     className="font-semibold text-[var(--app-accent)] hover:underline cursor-pointer shrink-0"
                   >
-                    {goalsSummary.length > 0 ? "Goals →" : "Automate →"}
+                    Goals →
                   </button>
                 </div>
               </div>

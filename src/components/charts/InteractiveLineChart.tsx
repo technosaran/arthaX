@@ -72,7 +72,21 @@ export default function InteractiveLineChart({
     return Math.max(...data.map((d) => d.value), 0);
   }, [data]);
 
-  // Total and Average across all points
+  const isNetWorth = type === "networth";
+
+  const latestVal = useMemo(() => {
+    if (!data || data.length === 0) return 0;
+    return Number(data[data.length - 1]?.value) || 0;
+  }, [data]);
+
+  const netWorthDelta = useMemo(() => {
+    if (!isNetWorth || !data || data.length < 2) return null;
+    const first = Number(data[0]?.value) || 0;
+    const last = Number(data[data.length - 1]?.value) || 0;
+    return last - first;
+  }, [isNetWorth, data]);
+
+  // Total and Average across all points (monthly cashflow mode)
   const totalVal = useMemo(() => {
     if (!data || data.length === 0) return 0;
     return data.reduce((sum, d) => sum + d.value, 0);
@@ -223,18 +237,33 @@ export default function InteractiveLineChart({
 
         {/* Right Section: Metrics + View Toggle */}
         <div className="flex items-center flex-wrap gap-2">
-          {/* Total Badge */}
-          {totalVal > 0 && (
-            <div
-              className="px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-xs"
-              style={{
-                borderColor: "var(--app-border-subtle)",
-                backgroundColor: "var(--app-card)",
-              }}
-            >
-              <span className="opacity-55 uppercase text-[9px] tracking-wider">6M Total:</span>
-              <span style={{ color }}>{abbreviateINR(totalVal)}</span>
-            </div>
+          {/* Primary Summary Badge */}
+          {isNetWorth ? (
+            data.length > 0 && (
+              <div
+                className="px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-xs"
+                style={{
+                  borderColor: "var(--app-border-subtle)",
+                  backgroundColor: "var(--app-card)",
+                }}
+              >
+                <span className="opacity-55 uppercase text-[9px] tracking-wider">Latest:</span>
+                <span style={{ color }}>{abbreviateINR(latestVal)}</span>
+              </div>
+            )
+          ) : (
+            totalVal > 0 && (
+              <div
+                className="px-2.5 py-1 rounded-lg border text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-xs"
+                style={{
+                  borderColor: "var(--app-border-subtle)",
+                  backgroundColor: "var(--app-card)",
+                }}
+              >
+                <span className="opacity-55 uppercase text-[9px] tracking-wider">6M Total:</span>
+                <span style={{ color }}>{abbreviateINR(totalVal)}</span>
+              </div>
+            )
           )}
 
           {/* Peak Badge */}
@@ -254,18 +283,36 @@ export default function InteractiveLineChart({
             </div>
           )}
 
-          {/* Average Badge */}
-          {averageVal > 0 && (
-            <div
-              className="hidden sm:flex px-2.5 py-1 rounded-lg border text-[10px] font-mono font-medium opacity-80 shadow-xs"
-              style={{
-                borderColor: "var(--app-border-subtle)",
-                backgroundColor: "var(--app-card)",
-              }}
-            >
-              <span className="opacity-55 uppercase text-[9px] mr-1">Avg:</span>
-              <span>{abbreviateINR(averageVal)}/mo</span>
-            </div>
+          {/* Secondary Metric Badge: Net Change for Net Worth, Monthly Avg for Cashflow */}
+          {isNetWorth ? (
+            netWorthDelta !== null && (
+              <div
+                className="hidden sm:flex px-2.5 py-1 rounded-lg border text-[10px] font-mono font-semibold shadow-xs items-center gap-1"
+                style={{
+                  borderColor: "var(--app-border-subtle)",
+                  backgroundColor: "var(--app-card)",
+                }}
+              >
+                <span className="opacity-55 uppercase text-[9px]">Change:</span>
+                <span className={netWorthDelta >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                  {netWorthDelta >= 0 ? "+" : "-"}
+                  {abbreviateINR(Math.abs(netWorthDelta))}
+                </span>
+              </div>
+            )
+          ) : (
+            averageVal > 0 && (
+              <div
+                className="hidden sm:flex px-2.5 py-1 rounded-lg border text-[10px] font-mono font-medium opacity-80 shadow-xs"
+                style={{
+                  borderColor: "var(--app-border-subtle)",
+                  backgroundColor: "var(--app-card)",
+                }}
+              >
+                <span className="opacity-55 uppercase text-[9px] mr-1">Avg:</span>
+                <span>{abbreviateINR(averageVal)}/mo</span>
+              </div>
+            )
           )}
         </div>
       </div>
@@ -358,7 +405,9 @@ export default function InteractiveLineChart({
                   textAnchor="middle"
                   className="text-[10px] font-mono fill-current opacity-60 font-semibold"
                 >
-                  No {type === "expense" ? "outflows" : "inflows"} recorded across these 6 months
+                  {isNetWorth
+                    ? "No net worth snapshots recorded yet"
+                    : `No ${type === "expense" ? "outflows" : "inflows"} recorded across these 6 months`}
                 </text>
               </g>
             )}
@@ -541,7 +590,7 @@ export default function InteractiveLineChart({
 
               {/* Meta: % of Total & MoM Delta */}
               <div className="flex flex-col gap-1 pt-0.5 text-[10px] font-mono">
-                {totalVal > 0 && activePoint.value > 0 && (
+                {!isNetWorth && totalVal > 0 && activePoint.value > 0 && (
                   <div className="text-[9px] opacity-60 flex items-center justify-between">
                     <span>Share of 6M:</span>
                     <span className="font-bold">{activePercentOfTotal.toFixed(1)}%</span>

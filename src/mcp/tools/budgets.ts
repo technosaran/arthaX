@@ -8,6 +8,7 @@ import type { Database } from "../../types/database.types";
 import { normalizeCategoryName } from "../../utils/budgetUtils";
 import { getCurrentMonthYear } from "../../utils/monthUtils";
 import { addMoney, roundMoney, subMoney } from "../../utils/money";
+import { expandExpenseCategoryAllocations, parseExpenseSemantics } from "../../utils/transactionSemantics";
 
 function isTransferOrFamilyExpense(exp: Record<string, unknown>): boolean {
   const txType = String(exp.transaction_type || "").toLowerCase();
@@ -56,11 +57,14 @@ export async function handleGetBudgets(
   const expensesByNormalizedCat: Record<string, number> = {};
   for (const exp of expensesRes.data || []) {
     if (isTransferOrFamilyExpense(exp as unknown as Record<string, unknown>)) continue;
-    const norm = normalizeCategoryName(exp.category || "Uncategorized").trim().toLowerCase();
-    expensesByNormalizedCat[norm] = addMoney(
-      expensesByNormalizedCat[norm] || 0,
-      Math.max(0, roundMoney(exp.amount))
-    );
+    if (parseExpenseSemantics(exp).excludeFromCashflow) continue;
+    for (const alloc of expandExpenseCategoryAllocations(exp)) {
+      const norm = normalizeCategoryName(alloc.category || "Uncategorized").trim().toLowerCase();
+      expensesByNormalizedCat[norm] = addMoney(
+        expensesByNormalizedCat[norm] || 0,
+        Math.max(0, roundMoney(alloc.amount))
+      );
+    }
   }
 
   // Filter budgets in JS to match target month when month_year is present (preserving single-.eq mock compatibility)

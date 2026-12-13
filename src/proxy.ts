@@ -68,7 +68,8 @@ export async function proxy(request: NextRequest) {
     pathname === "/api/v1/stocks/quote" ||
     pathname === "/api/v1/mutual-funds/nav" ||
     pathname === "/api/v1/bullion/rates" ||
-    pathname === "/api/v1/bonds/directory";
+    pathname === "/api/v1/bonds/directory" ||
+    pathname === "/api/v1/crypto/icon";
   if (pathname.startsWith("/api/") && !isPublicMarketDataApi) {
     headers.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
     headers.set("Pragma", "no-cache");

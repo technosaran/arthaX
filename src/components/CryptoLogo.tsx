@@ -3,7 +3,6 @@
 import React, { useState, useId } from "react";
 import {
   normalizeCryptoSymbol,
-  getCryptoLogoSources,
   getCryptoFallbackColor,
   KNOWN_CRYPTO_BRANDS,
 } from "@/utils/cryptoLogos";
@@ -573,16 +572,8 @@ export default function CryptoLogo({
   showEarnBadge = true,
 }: CryptoLogoProps) {
   const { cleanSymbol, displaySymbol, isEarn } = normalizeCryptoSymbol(symbol);
-  const sources = React.useMemo(() => getCryptoLogoSources(cleanSymbol), [cleanSymbol]);
-
-  const [failedState, setFailedState] = useState<{ symbol: string; sourceIndex: number; allFailed: boolean }>({
-    symbol: cleanSymbol,
-    sourceIndex: 0,
-    allFailed: false,
-  });
-
-  const sourceIndex = failedState.symbol === cleanSymbol ? failedState.sourceIndex : 0;
-  const allFailed = failedState.symbol === cleanSymbol ? failedState.allFailed : false;
+  const [failedSymbol, setFailedSymbol] = useState<string | null>(null);
+  const imgFailed = failedSymbol === cleanSymbol;
 
   // Check if a built-in vector exists
   const builtIn = renderBuiltInVector(cleanSymbol, size);
@@ -592,15 +583,7 @@ export default function CryptoLogo({
   const brandInfo = KNOWN_CRYPTO_BRANDS[cleanSymbol];
   const displayName = name || brandInfo?.name || displaySymbol;
 
-  const handleImgError = () => {
-    if (sourceIndex + 1 < sources.length) {
-      setFailedState({ symbol: cleanSymbol, sourceIndex: sourceIndex + 1, allFailed: false });
-    } else {
-      setFailedState({ symbol: cleanSymbol, sourceIndex, allFailed: true });
-    }
-  };
-
-  const currentSrc = sources[sourceIndex];
+  const iconSrc = `/api/v1/crypto/icon?symbol=${encodeURIComponent(cleanSymbol)}`;
 
   return (
     <div
@@ -610,16 +593,16 @@ export default function CryptoLogo({
     >
       {builtIn ? (
         builtIn
-      ) : !allFailed ? (
+      ) : !imgFailed ? (
         <img
-          src={currentSrc}
+          src={iconSrc}
           alt={displaySymbol}
           width={size}
           height={size}
           className="w-full h-full object-contain rounded-[inherit]"
           loading="lazy"
           decoding="async"
-          onError={handleImgError}
+          onError={() => setFailedSymbol(cleanSymbol)}
         />
       ) : (
         <div

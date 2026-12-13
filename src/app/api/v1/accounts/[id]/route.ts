@@ -7,6 +7,13 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
 import { subMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
+import {
+  deleteAccountCreditMetaFallback,
+  getUserAccountCreditMetaMap,
+  isMissingColumnError,
+  mergeAccountRowWithCreditMeta,
+  setAccountCreditMetaFallback,
+} from "@/lib/backend/accountCreditMeta";
 
 const AccountIdParamSchema = z
   .string()
@@ -24,6 +31,10 @@ const AccountPatchSchema = z
       .regex(/^\d{1,4}$/, "last_four must be 1 to 4 digits")
       .optional()
       .nullable(),
+    credit_limit: z.number().finite().min(0).max(1_000_000_000).optional().nullable(),
+    billing_cycle_day: z.number().int().min(1).max(31).optional().nullable(),
+    payment_due_day: z.number().int().min(1).max(31).optional().nullable(),
+    reward_points: z.number().int().min(0).max(100_000_000).optional().nullable(),
   })
   .refine((v) => Object.values(v).some((val) => val !== undefined), {
     message: "At least one account field must be provided.",
@@ -345,7 +356,8 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
       }
     }
 
-    // 6. Purge affected server-side Redis caches
+    // 6. Purge affected server-side Redis caches & fallback credit card metadata
+    await deleteAccountCreditMetaFallback(userId!, accountId);
     await invalidateUserCaches(userId, [
       "ACCOUNTS",
       "TRANSFERS",
@@ -400,24 +412,51 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
       return apiNotFound("Account not found.", req);
     }
 
-    const updates: Record<string, unknown> = {
+    const baseUpdates: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
     };
-    if (body.name !== undefined) updates.name = body.name;
-    if (body.type !== undefined) updates.type = body.type;
-    if (body.classification !== undefined) updates.classification = body.classification;
-    if (body.balance !== undefined) updates.balance = body.balance;
-    if (body.last_four !== undefined) updates.last_four = body.last_four;
+    if (body.name !== undefined) baseUpdates.name = body.name;
+    if (body.type !== undefined) baseUpdates.type = body.type;
+    if (body.classification !== undefined) baseUpdates.classification = body.classification;
+    if (body.balance !== undefined) baseUpdates.balance = body.balance;
+    if (body.last_four !== undefined) baseUpdates.last_four = body.last_four;
 
-    const { data: updated, error: updateErr } = await supabaseAdmin
+    const ccPatch = {
+      ...(body.credit_limit !== undefined ? { credit_limit: body.credit_limit } : {}),
+      ...(body.billing_cycle_day !== undefined ? { billing_cycle_day: body.billing_cycle_day } : {}),
+      ...(body.payment_due_day !== undefined ? { payment_due_day: body.payment_due_day } : {}),
+      ...(body.reward_points !== undefined ? { reward_points: body.reward_points } : {}),
+    };
+    const hasCcPatch = Object.keys(ccPatch).length > 0;
+
+    let updated: Record<string, unknown> | null = null;
+    let updateErr: { code?: string; message?: string } | null = null;
+
+    const fullUpdates = { ...baseUpdates, ...ccPatch };
+    const fullAttempt = await supabaseAdmin
       .from("accounts")
-      .update(updates)
+      .update(fullUpdates)
       .eq("id", accountId)
       .eq("user_id", userId!)
-      .select("id, name, type, classification, balance, last_four, updated_at")
+      .select("*")
       .single();
 
-    if (updateErr) {
+    if (fullAttempt.error && isMissingColumnError(fullAttempt.error)) {
+      const baseAttempt = await supabaseAdmin
+        .from("accounts")
+        .update(baseUpdates)
+        .eq("id", accountId)
+        .eq("user_id", userId!)
+        .select("id, name, type, classification, balance, last_four, updated_at")
+        .single();
+      updated = (baseAttempt.data as Record<string, unknown>) || null;
+      updateErr = baseAttempt.error;
+    } else {
+      updated = (fullAttempt.data as Record<string, unknown>) || null;
+      updateErr = fullAttempt.error;
+    }
+
+    if (updateErr || !updated) {
       logger.error("Failed to update account", "AccountsAPI", updateErr, {
         userId,
         accountId,
@@ -425,6 +464,12 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
       });
       return apiError("Failed to update account.", "DATABASE_ERROR", 500, undefined, req);
     }
+
+    if (hasCcPatch) {
+      await setAccountCreditMetaFallback(userId!, accountId, ccPatch);
+    }
+    const metaMap = await getUserAccountCreditMetaMap(userId!);
+    const mergedAccount = mergeAccountRowWithCreditMeta(updated, metaMap[accountId]);
 
     try {
       const oldBal = Number(existing.balance) || 0;
@@ -436,7 +481,7 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
         action: "UPDATE",
         delta_amount: subMoney(newBal, oldBal),
         old_state: existing,
-        new_state: updated,
+        new_state: mergedAccount,
         performed_by: userId!,
       });
     } catch {
@@ -451,6 +496,6 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
       "ANALYTICS",
     ]);
 
-    return apiSuccess({ account: updated }, undefined, 200, req);
+    return apiSuccess({ account: mergedAccount }, undefined, 200, req);
   },
 });

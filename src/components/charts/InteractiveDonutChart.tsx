@@ -235,12 +235,12 @@ export default function InteractiveDonutChart({
   const alignmentClass = useMemo(() => {
     if (variant === "compact") return "items-center gap-5";
     if (align === "end") {
-      return "sm:flex-row flex-wrap sm:flex-nowrap items-center justify-center xl:justify-end gap-6 lg:gap-8";
+      return "@md:flex-row items-center justify-center xl:justify-end gap-5 @lg:gap-7";
     }
     if (align === "center") {
-      return "sm:flex-row flex-wrap sm:flex-nowrap items-center justify-center gap-6 lg:gap-8";
+      return "@md:flex-row items-center justify-center gap-5 @lg:gap-7";
     }
-    return "sm:flex-row flex-wrap sm:flex-nowrap items-center justify-center lg:justify-start gap-6 lg:gap-8";
+    return "@md:flex-row items-center justify-center @md:justify-start gap-5 @lg:gap-7";
   }, [variant, align]);
 
   if (validSegments.length === 0 || totalValue <= 0) {
@@ -265,7 +265,8 @@ export default function InteractiveDonutChart({
   }
 
   return (
-    <div className={`flex flex-col ${alignmentClass} w-full ${className}`.trim()}>
+    <div className="@container w-full">
+      <div className={`flex flex-col ${alignmentClass} w-full ${className}`.trim()}>
       {/* Donut SVG Ring Container */}
       <div className="flex justify-center items-center relative flex-shrink-0 select-none group">
         <svg
@@ -494,8 +495,8 @@ export default function InteractiveDonutChart({
 
       {/* Rich Interactive Legend with Proportional Progress Meters */}
       <div
-        className={`w-full sm:w-auto min-w-0 space-y-2.5 ${
-          align === "end" ? "sm:flex-initial" : "flex-1"
+        className={`w-full @md:w-auto min-w-0 space-y-2.5 ${
+          align === "end" ? "@md:flex-initial" : "flex-1"
         } ${maxLegendWidth}`}
       >
         {title && (
@@ -583,7 +584,7 @@ export default function InteractiveDonutChart({
               >
                 {/* Top Row: Color indicator, Label, and Monetary Amount */}
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 overflow-hidden truncate">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     <span
                       className="w-2.5 h-2.5 rounded-full flex-shrink-0 transition-transform duration-200"
                       style={{
@@ -592,12 +593,12 @@ export default function InteractiveDonutChart({
                         boxShadow: isActive ? `0 0 8px ${seg.color}` : "none",
                       }}
                     />
-                    <div className="flex flex-col truncate">
-                      <span className="truncate text-[11px] font-semibold">
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <span className="truncate text-[11px] font-semibold" title={seg.label}>
                         {seg.label}
                       </span>
                       {seg.subtitle && (
-                        <span className="text-[9.5px] opacity-60 truncate font-mono">
+                        <span className="text-[9.5px] opacity-60 truncate font-mono" title={seg.subtitle}>
                           {seg.subtitle}
                         </span>
                       )}
@@ -646,6 +647,7 @@ export default function InteractiveDonutChart({
           })}
         </div>
       </div>
+    </div>
     </div>
   );
 }

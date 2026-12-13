@@ -347,12 +347,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       transfersMatched: number;
       averageConfidence: number;
     };
-    recurring?: {
-      activeCount: number;
-      dueCount: number;
-      nextRunDate: string | null;
-      todayIst: string;
-    };
     pendingAttachments?: {
       totalPending: number;
       passwordRequiredCount: number;
@@ -3657,9 +3651,27 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           <span>Active Connection: {gmailStatus.email}</span>
                         </div>
                         <p className="text-[11px] opacity-60 mt-0.5">
-                          {gmailStatus.lastSyncAt
-                            ? `Last synchronized: ${new Date(gmailStatus.lastSyncAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
-                            : "Ready for statement discovery sync"}
+                          {(() => {
+                            const checkpointMs = gmailStatus.lastSyncAt ? Date.parse(gmailStatus.lastSyncAt) : 0;
+                            const latestJobDate =
+                              gmailStatus.latestJob?.completed_at || gmailStatus.latestJob?.created_at || null;
+                            const latestJobMs = latestJobDate ? Date.parse(latestJobDate) : 0;
+                            const validCheckpointMs = Number.isFinite(checkpointMs) && checkpointMs > 0 ? checkpointMs : 0;
+                            const validJobMs = Number.isFinite(latestJobMs) && latestJobMs > 0 ? latestJobMs : 0;
+                            const effectiveMs = Math.max(validCheckpointMs, validJobMs);
+                            if (effectiveMs <= 0) return "Ready for statement discovery sync";
+
+                            const formattedEffective = new Date(effectiveMs).toLocaleString([], {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            });
+                            if (validCheckpointMs > 0 && validJobMs - validCheckpointMs > 24 * 60 * 60 * 1000) {
+                              return `Last checked: ${formattedEffective} (scan checkpoint: ${new Date(
+                                validCheckpointMs
+                              ).toLocaleDateString([], { dateStyle: "medium" })})`;
+                            }
+                            return `Last synchronized: ${formattedEffective}`;
+                          })()}
                         </p>
                       </div>
 
@@ -4376,7 +4388,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             <ul className="list-disc list-inside space-y-1 opacity-90 pl-1 font-mono text-[11px] text-rose-800 dark:text-rose-200">
               <li>All Expenses & Receipts ({counts.expenses} items)</li>
               <li>All Income Records ({counts.income} items)</li>
-              <li>All Account Transfers & Recurring Rules</li>
+              <li>All Account Transfers</li>
               <li>All Category Budgets ({counts.budgets} items)</li>
               <li>All Family Members & Transfer Records</li>
               <li>All Linked Accounts & Balances</li>

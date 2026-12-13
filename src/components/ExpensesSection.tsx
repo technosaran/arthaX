@@ -18,11 +18,14 @@ import {
   Flame,
   Search,
   AlertCircle,
-  CalendarClock,
   Sparkles,
   AlertTriangle,
   Mail,
   RefreshCw,
+  Store,
+  Split,
+  Undo2,
+  EyeOff,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
@@ -34,11 +37,18 @@ import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
-import RecurringRulesModal from "@/components/RecurringRulesModal";
 import ClassificationRulesModal from "@/components/ClassificationRulesModal";
+import MerchantsManagerModal from "@/components/MerchantsManagerModal";
 import { BUDGET_CATEGORY_COLORS, MASTER_EXPENSE_CATEGORIES, normalizeCategoryName } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
+import {
+  ExpenseSplitItem,
+  expandExpenseCategoryAllocations,
+  getSignedNetExpenseAmount,
+  parseExpenseSemantics,
+  stripSemanticTags,
+} from "@/utils/transactionSemantics";
 import {
   getCurrentMonthYear,
   getLocalDateString,
@@ -155,8 +165,17 @@ export default function ExpensesSection() {
   const [applyingCandidateKey, setApplyingCandidateKey] = useState<string | null>(null);
   const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
   const [anomalousReasons, setAnomalousReasons] = useState<Record<string, { reason?: string; type?: string }>>({});
-  const [isRecurringOpen, setIsRecurringOpen] = useState(false);
   const [isRulesOpen, setIsRulesOpen] = useState(false);
+  const [isMerchantsOpen, setIsMerchantsOpen] = useState(false);
+  const [recentRefundIncomes, setRecentRefundIncomes] = useState<
+    Array<{ id: string; title: string; amount: number; category: string; received_date: string }>
+  >([]);
+  const [isSplitMode, setIsSplitMode] = useState(false);
+  const [splitItems, setSplitItems] = useState<Array<{ category: string; amount: string }>>([]);
+  const [refundAmountInput, setRefundAmountInput] = useState("");
+  const [refundIncomeId, setRefundIncomeId] = useState("");
+  const [excludeFromCashflow, setExcludeFromCashflow] = useState(false);
+  const [preservedSystemTags, setPreservedSystemTags] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const isMountedRef = useRef<boolean>(true);
@@ -497,7 +516,7 @@ export default function ExpensesSection() {
         await fetchExpenses(true);
         showToast(
           "Categories Updated",
-          `Smart-classified ${updated} transaction${updated === 1 ? "" : "s"} using latest rules.`,
+          `Smart-classified ${updated} transaction${updated === 1 ? "" : "s"} using AI & web merchant lookup.`,
           "success"
         );
       } else {
@@ -510,6 +529,36 @@ export default function ExpensesSection() {
     }
   };
 
+  const loadRecentRefundIncomes = useCallback(async () => {
+    if (!user) return;
+    try {
+      const supabase = createClient();
+      const { data } = await supabase
+        .from("income")
+        .select("id, title, amount, category, received_date")
+        .eq("user_id", user.id)
+        .order("received_date", { ascending: false })
+        .limit(40);
+      if (Array.isArray(data) && isMountedRef.current) {
+        const mapped = data.map((r) => ({
+          id: String(r.id),
+          title: String(r.title || "Inflow"),
+          amount: Number(r.amount) || 0,
+          category: String(r.category || "Other"),
+          received_date: String(r.received_date || ""),
+        }));
+        mapped.sort((a, b) => {
+          const aRefund = /refund|cashback|reimb/i.test(`${a.title} ${a.category}`) ? 0 : 1;
+          const bRefund = /refund|cashback|reimb/i.test(`${b.title} ${b.category}`) ? 0 : 1;
+          return aRefund - bRefund;
+        });
+        setRecentRefundIncomes(mapped);
+      }
+    } catch {
+      // Non-blocking optional picker list
+    }
+  }, [user]);
+
   const openAddModal = () => {
     setEditingExpense(null);
     setTitle("");
@@ -520,12 +569,26 @@ export default function ExpensesSection() {
     setDeductFromAccount(true);
     setNotes("");
     setTagsInput("");
+    setPreservedSystemTags([]);
+    setIsSplitMode(false);
+    setSplitItems([]);
+    setRefundAmountInput("");
+    setRefundIncomeId("");
+    setExcludeFromCashflow(false);
     setRememberRule(false);
     setRulePattern("");
+    void loadRecentRefundIncomes();
     setIsModalOpen(true);
   };
 
   const openEditModal = (item: ExpenseItem) => {
+    const sem = parseExpenseSemantics(item);
+    const rawTags = Array.isArray(item.tags) ? item.tags : [];
+    const internalKeep = rawTags.filter(
+      (t) => t === "statement_import" || t === "gmail_alert" || t === "verified" || t === "family" || t === "family_support" || t.startsWith("family_member:")
+    );
+    const userEditableTags = stripSemanticTags(rawTags).filter((t) => !internalKeep.includes(t));
+
     setEditingExpense(item);
     setTitle(item.title);
     setAmount(item.amount.toString());
@@ -534,7 +597,17 @@ export default function ExpensesSection() {
     setAccountId(item.account_id || "");
     setDeductFromAccount(false);
     setNotes(item.notes || "");
-    setTagsInput(Array.isArray(item.tags) ? item.tags.join(", ") : "");
+    setTagsInput(userEditableTags.join(", "));
+    setPreservedSystemTags(internalKeep);
+    setIsSplitMode(sem.hasSplits);
+    setSplitItems(
+      sem.hasSplits
+        ? sem.splits.map((s) => ({ category: s.category, amount: String(s.amount) }))
+        : []
+    );
+    setRefundAmountInput(sem.refundAmount > 0 ? String(sem.refundAmount) : "");
+    setRefundIncomeId(sem.refundIncomeId || "");
+    setExcludeFromCashflow(sem.excludeFromCashflow);
     const suggestion = extractRuleSuggestionFromExpense(item);
     if (suggestion) {
       setRuleField(suggestion.matchField);
@@ -545,6 +618,7 @@ export default function ExpensesSection() {
       setRulePattern("");
       setRememberRule(false);
     }
+    void loadRecentRefundIncomes();
     setIsModalOpen(true);
   };
 
@@ -567,12 +641,42 @@ export default function ExpensesSection() {
       return;
     }
 
+    let resolvedSplits: ExpenseSplitItem[] = [];
+    if (isSplitMode) {
+      resolvedSplits = splitItems
+        .map((row) => ({
+          category: row.category,
+          amount: Math.round((parseFloat(row.amount) || 0) * 100) / 100,
+        }))
+        .filter((row) => row.category && row.amount > 0);
+      if (resolvedSplits.length < 2) {
+        showToast("Split Incomplete", "Add at least 2 positive category splits or turn off Split mode.", "warning");
+        return;
+      }
+      const splitTotal = Math.round(resolvedSplits.reduce((sum, s) => sum + s.amount, 0) * 100) / 100;
+      if (Math.abs(splitTotal - parsedAmount) > 0.05) {
+        showToast(
+          "Split Sum Mismatch",
+          `Split amounts (${formatINR(splitTotal)}) must equal expense total (${formatINR(parsedAmount)}).`,
+          "warning"
+        );
+        return;
+      }
+    }
+
+    const parsedRefund = refundAmountInput.trim() ? Math.max(0, parseFloat(refundAmountInput) || 0) : 0;
+    if (parsedRefund > parsedAmount) {
+      showToast("Invalid Refund Offset", "Refund offset cannot exceed the expense amount.", "warning");
+      return;
+    }
+
     setSubmitting(true);
     setErrorMsg(null);
     const affectedMonth = expenseDate.slice(0, 7);
 
     try {
-      const parsedTags = parseTagsInput(tagsInput);
+      const parsedTags = Array.from(new Set([...preservedSystemTags, ...parseTagsInput(tagsInput)]));
+      const primaryCategory = isSplitMode && resolvedSplits[0] ? resolvedSplits[0].category : category;
       if (editingExpense) {
         const res = await fetch("/api/v1/transactions", {
           method: "PATCH",
@@ -585,11 +689,15 @@ export default function ExpensesSection() {
             type: "expense",
             title: title.trim(),
             amount: parsedAmount,
-            category,
+            category: primaryCategory,
             account_id: accountId || null,
             date: expenseDate,
             notes: notes.trim() || null,
             tags: parsedTags,
+            exclude_from_cashflow: excludeFromCashflow,
+            refund_amount: parsedRefund,
+            refund_income_id: refundIncomeId || null,
+            splits: isSplitMode ? resolvedSplits : [],
           }),
         });
         const json = await readJsonSafe(res);
@@ -643,11 +751,15 @@ export default function ExpensesSection() {
             type: "expense",
             title: title.trim(),
             amount: parsedAmount,
-            category,
+            category: primaryCategory,
             account_id: targetAccountId,
             date: expenseDate,
             notes: notes.trim() || null,
             tags: parsedTags,
+            exclude_from_cashflow: excludeFromCashflow,
+            refund_amount: parsedRefund,
+            refund_income_id: refundIncomeId || null,
+            splits: isSplitMode ? resolvedSplits : [],
           }),
         });
         const json = await readJsonSafe(res);
@@ -825,15 +937,17 @@ export default function ExpensesSection() {
     });
   }, [expenses, isAllTime, selectedMonthYear, reviewOnly, categoryFilter, searchTerm]);
 
-  // Aggregate Metrics for Displayed Month
+  // Aggregate Metrics for Displayed Month (Split, Refund & Exclusion Aware)
   const totalExpenses = useMemo(() => {
-    return displayedExpenses.reduce((acc, curr) => acc + curr.amount, 0);
+    return displayedExpenses.reduce((acc, curr) => acc + Math.max(0, getSignedNetExpenseAmount(curr)), 0);
   }, [displayedExpenses]);
 
   const categoryTotals = useMemo(() => {
     const acc: Record<string, number> = {};
     displayedExpenses.forEach((item) => {
-      acc[item.category] = (acc[item.category] || 0) + item.amount;
+      for (const alloc of expandExpenseCategoryAllocations(item)) {
+        acc[alloc.category] = (acc[alloc.category] || 0) + alloc.amount;
+      }
     });
     return acc;
   }, [displayedExpenses]);
@@ -845,13 +959,14 @@ export default function ExpensesSection() {
   }, [categoryTotals]);
 
   const averageExpense = useMemo(() => {
-    if (displayedExpenses.length === 0) return 0;
-    return totalExpenses / displayedExpenses.length;
+    const active = displayedExpenses.filter((e) => !parseExpenseSemantics(e).excludeFromCashflow);
+    if (active.length === 0) return 0;
+    return totalExpenses / active.length;
   }, [displayedExpenses, totalExpenses]);
 
   const maxExpense = useMemo(() => {
     if (displayedExpenses.length === 0) return 0;
-    return Math.max(...displayedExpenses.map((e) => e.amount));
+    return Math.max(...displayedExpenses.map((e) => Math.max(0, getSignedNetExpenseAmount(e))));
   }, [displayedExpenses]);
 
   const dailyBurnRate = useMemo(() => {
@@ -906,10 +1021,13 @@ export default function ExpensesSection() {
 
     expenses.forEach((item) => {
       if (item.expense_date) {
+        const net = getSignedNetExpenseAmount(item);
+        const sem = parseExpenseSemantics(item);
+        if (sem.excludeFromCashflow) return;
         const itemKey = item.expense_date.substring(0, 7);
         const target = months.find((m) => m.key === itemKey);
         if (target) {
-          target.value += item.amount;
+          target.value += net;
           target.count = (target.count || 0) + 1;
         }
       }
@@ -931,13 +1049,16 @@ export default function ExpensesSection() {
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify({
-        transactions: expenses.slice(0, 150).map((e) => ({
-          id: e.id,
-          title: e.title,
-          amount: e.amount,
-          date: e.expense_date,
-          category: e.category,
-        })),
+        transactions: expenses
+          .filter((e) => !parseExpenseSemantics(e).excludeFromCashflow)
+          .slice(0, 150)
+          .map((e) => ({
+            id: e.id,
+            title: e.title,
+            amount: Math.max(0, getSignedNetExpenseAmount(e)),
+            date: e.expense_date,
+            category: e.category,
+          })),
       }),
     })
       .then((r) => (r.ok ? r.json() : null))
@@ -1026,22 +1147,22 @@ export default function ExpensesSection() {
             <Button
               size="sm"
               variant="outline"
-              icon={<CalendarClock size={13} />}
-              title="Schedule repeating bills or rent to auto-log on their due date"
-              onClick={() => setIsRecurringOpen(true)}
-            >
-              Recurring
-            </Button>
-
-            <Button
-              size="sm"
-              variant="outline"
               icon={emailSync.syncing ? <RefreshCw size={13} className="animate-spin" /> : <Mail size={13} />}
               title="Pull latest bank alerts and email statements from Gmail"
               loading={emailSync.syncing}
               onClick={() => void emailSync.syncEmail()}
             >
               Sync Mail
+            </Button>
+
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Store size={13} />}
+              title="Browse merchant directory and merge duplicate payee names"
+              onClick={() => setIsMerchantsOpen(true)}
+            >
+              Merchants
             </Button>
 
             <Button
@@ -1134,7 +1255,12 @@ export default function ExpensesSection() {
           {/* Card 4: Daily Burn Rate */}
           <StatCard
             title="Daily Burn Rate"
-            value={<span className="text-amber-400">{formatINR(dailyBurnRate)}/day</span>}
+            value={
+              <span className="text-amber-400 inline-flex items-baseline gap-0.5 flex-wrap">
+                <span>{formatINR(dailyBurnRate)}</span>
+                <span className="text-xs sm:text-sm font-semibold opacity-80">/day</span>
+              </span>
+            }
             icon={<Flame size={16} />}
             iconColor="amber"
             subtitle={
@@ -1404,6 +1530,7 @@ export default function ExpensesSection() {
               const catColor = getCategoryColor(item.category, resolvedCategoryColors);
               const account = accounts.find((a) => a.id === item.account_id);
               const dateInfo = getDateDetails(item.expense_date);
+              const sem = parseExpenseSemantics(item);
               const display = formatTransactionDisplay({
                 title: item.title,
                 notes: item.notes,
@@ -1415,7 +1542,9 @@ export default function ExpensesSection() {
               return (
                 <div
                   key={item.id}
-                  className="transition-colors hover:bg-[var(--app-card-hover)] group"
+                  className={`transition-colors hover:bg-[var(--app-card-hover)] group ${
+                    sem.excludeFromCashflow ? "opacity-65" : ""
+                  }`}
                 >
                   {/* Desktop Grid Row (md and up) */}
                   <div className="hidden md:grid grid-cols-12 items-center gap-4 py-3.5 px-5">
@@ -1433,8 +1562,29 @@ export default function ExpensesSection() {
                         <p className="text-[11px] text-[var(--app-muted)] truncate mt-0.5" title={display.rawTooltip}>
                           {display.displaySubtitle}
                         </p>
-                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || display.visibleTags.length > 0) && (
+                        {(anomalousIds.has(item.id) || isFamilyTransfer(item) || sem.hasSplits || sem.hasRefund || sem.excludeFromCashflow || display.visibleTags.length > 0) && (
                           <div className="flex flex-wrap items-center gap-1 mt-1">
+                            {sem.hasSplits && (
+                              <span
+                                title={sem.splits.map((s) => `${s.category}: ${formatINR(s.amount)}`).join(" | ")}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[9px] font-bold uppercase"
+                              >
+                                <Split size={9} />
+                                Split · {sem.splits.length}
+                              </span>
+                            )}
+                            {sem.hasRefund && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
+                                <Undo2 size={9} />
+                                Refund -{formatINR(sem.refundAmount)}
+                              </span>
+                            )}
+                            {sem.excludeFromCashflow && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-500/15 text-zinc-400 border border-zinc-500/30 text-[9px] font-bold uppercase">
+                                <EyeOff size={9} />
+                                Excluded
+                              </span>
+                            )}
                             {isFamilyTransfer(item) && (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold uppercase">
                                 Family
@@ -1533,11 +1683,23 @@ export default function ExpensesSection() {
                     <div className="col-span-3 flex items-center justify-end gap-3 min-w-0">
                       <div className="text-right shrink-0">
                         <div className="text-base font-bold font-mono tracking-tight text-rose-400 tabular-nums whitespace-nowrap">
-                          -{formatINR(item.amount)}
+                          {sem.excludeFromCashflow
+                            ? formatINR(item.amount)
+                            : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
                         </div>
-                        <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-60">
-                          Debited
-                        </span>
+                        {sem.hasRefund ? (
+                          <span className="text-[10px] font-mono text-emerald-400">
+                            Net of {formatINR(item.amount)}
+                          </span>
+                        ) : sem.excludeFromCashflow ? (
+                          <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-75">
+                            Excluded
+                          </span>
+                        ) : (
+                          <span className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] opacity-60">
+                            Debited
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity shrink-0">
@@ -1582,9 +1744,13 @@ export default function ExpensesSection() {
                       </div>
                       <div className="text-right flex-shrink-0">
                         <div className="text-sm font-bold font-mono text-rose-400 tabular-nums whitespace-nowrap">
-                          -{formatINR(item.amount)}
+                          {sem.excludeFromCashflow
+                            ? formatINR(item.amount)
+                            : `-${formatINR(sem.hasRefund ? sem.netAmount : item.amount)}`}
                         </div>
-                        <span className="text-[9px] uppercase font-mono text-[var(--app-muted)]">Debited</span>
+                        <span className="text-[9px] uppercase font-mono text-[var(--app-muted)]">
+                          {sem.excludeFromCashflow ? "Excluded" : sem.hasRefund ? `Net of ${formatINR(item.amount)}` : "Debited"}
+                        </span>
                       </div>
                     </div>
 
@@ -1739,6 +1905,184 @@ export default function ExpensesSection() {
             />
           </div>
 
+          {/* Split Categories, Refund Offset & Exclude Controls */}
+          <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isSplitMode}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setIsSplitMode(checked);
+                    if (checked && splitItems.length === 0) {
+                      const total = parseFloat(amount) || 0;
+                      const half = total > 0 ? Math.round((total / 2) * 100) / 100 : 0;
+                      const rem = total > 0 ? Math.round((total - half) * 100) / 100 : 0;
+                      setSplitItems([
+                        { category: category || EXPENSE_CATEGORIES[0], amount: half > 0 ? String(half) : "" },
+                        { category: EXPENSE_CATEGORIES.find((c) => c !== category) || "Other & Contingency", amount: rem > 0 ? String(rem) : "" },
+                      ]);
+                    }
+                  }}
+                  className="rounded accent-sky-500 cursor-pointer"
+                />
+                <Split size={13} className="text-sky-400" />
+                <span>Split across multiple categories</span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs font-medium text-[var(--app-muted)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={excludeFromCashflow}
+                  onChange={(e) => setExcludeFromCashflow(e.target.checked)}
+                  className="rounded accent-amber-500 cursor-pointer"
+                />
+                <EyeOff size={12} className="text-amber-400" />
+                <span>Exclude from budgets &amp; burn</span>
+              </label>
+            </div>
+
+            {isSplitMode && (
+              <div className="space-y-2 pt-1 border-t border-[var(--app-border-subtle)]">
+                {splitItems.map((row, idx) => {
+                  const grossNum = parseFloat(amount) || 0;
+                  const sumOthers = splitItems.reduce(
+                    (s, r, j) => (j === idx ? s : s + (parseFloat(r.amount) || 0)),
+                    0
+                  );
+                  const remainingForRow = Math.max(0, Math.round((grossNum - sumOthers) * 100) / 100);
+                  return (
+                    <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                      <div className="col-span-6">
+                        <Select
+                          value={row.category}
+                          onChange={(e) =>
+                            setSplitItems((prev) =>
+                              prev.map((it, j) => (j === idx ? { ...it, category: e.target.value } : it))
+                            )
+                          }
+                          options={EXPENSE_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <Input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="Amount"
+                          value={row.amount}
+                          onChange={(e) =>
+                            setSplitItems((prev) =>
+                              prev.map((it, j) => (j === idx ? { ...it, amount: e.target.value } : it))
+                            )
+                          }
+                        />
+                      </div>
+                      <div className="col-span-2 flex items-center justify-end gap-1">
+                        {grossNum > 0 && idx === splitItems.length - 1 && (
+                          <button
+                            type="button"
+                            title={`Fill remaining ${formatINR(remainingForRow)}`}
+                            onClick={() =>
+                              setSplitItems((prev) =>
+                                prev.map((it, j) => (j === idx ? { ...it, amount: String(remainingForRow) } : it))
+                              )
+                            }
+                            className="px-1.5 py-1 rounded text-[10px] font-mono bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 cursor-pointer"
+                          >
+                            Fill
+                          </button>
+                        )}
+                        {splitItems.length > 2 && (
+                          <button
+                            type="button"
+                            aria-label="Remove split row"
+                            onClick={() =>
+                              setSplitItems((prev) => prev.filter((_, j) => j !== idx))
+                            }
+                            className="p-1 text-[var(--app-muted)] hover:text-rose-400 cursor-pointer"
+                          >
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div className="flex items-center justify-between text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSplitItems((prev) => [
+                        ...prev,
+                        { category: EXPENSE_CATEGORIES[0], amount: "" },
+                      ])
+                    }
+                    className="text-sky-400 hover:underline font-medium cursor-pointer"
+                  >
+                    + Add category split
+                  </button>
+                  {(() => {
+                    const grossNum = parseFloat(amount) || 0;
+                    const splitSum = Math.round(
+                      splitItems.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0) * 100
+                    ) / 100;
+                    const diff = Math.round((grossNum - splitSum) * 100) / 100;
+                    return (
+                      <span
+                        className={`font-mono ${
+                          Math.abs(diff) <= 0.05 ? "text-emerald-400" : "text-amber-400"
+                        }`}
+                      >
+                        {Math.abs(diff) <= 0.05
+                          ? "Split balanced"
+                          : diff > 0
+                          ? `Remaining: ${formatINR(diff)}`
+                          : `Over by: ${formatINR(Math.abs(diff))}`}
+                      </span>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[var(--app-border-subtle)]">
+              <Input
+                label="Refund / Reimbursement Offset (₹)"
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="0.00"
+                value={refundAmountInput}
+                onChange={(e) => setRefundAmountInput(e.target.value)}
+                leftIcon={<Undo2 size={12} />}
+              />
+              <Select
+                label="Link Logged Refund / Income (Optional)"
+                value={refundIncomeId}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  setRefundIncomeId(chosenId);
+                  if (chosenId) {
+                    const inc = recentRefundIncomes.find((x) => x.id === chosenId);
+                    if (inc) {
+                      const cap = parseFloat(amount) || inc.amount;
+                      setRefundAmountInput(String(Math.min(cap, inc.amount)));
+                    }
+                  }
+                }}
+              >
+                <option value="">Manual offset only</option>
+                {recentRefundIncomes.map((inc) => (
+                  <option key={inc.id} value={inc.id}>
+                    {inc.title} ({formatINR(inc.amount)} • {inc.received_date})
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
+
           {editingExpense && (
             <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2">
               <label className="flex items-center gap-2 text-xs font-medium text-[var(--app-fg)] cursor-pointer">
@@ -1797,20 +2141,19 @@ export default function ExpensesSection() {
         </form>
       </Modal>
 
-      <RecurringRulesModal
-        isOpen={isRecurringOpen}
-        onClose={() => setIsRecurringOpen(false)}
-        accounts={accounts}
-        defaultType="expense"
-        onRulesChanged={() => {
-          void fetchExpenses(true);
-          void fetchAccounts(true);
-        }}
-      />
       <ClassificationRulesModal
         isOpen={isRulesOpen}
         onClose={() => setIsRulesOpen(false)}
         onRulesChanged={async () => {
+          await invalidateAllFinancialCache(user?.id);
+          await fetchExpenses(true);
+        }}
+      />
+
+      <MerchantsManagerModal
+        isOpen={isMerchantsOpen}
+        onClose={() => setIsMerchantsOpen(false)}
+        onMerchantsUpdated={async () => {
           await invalidateAllFinancialCache(user?.id);
           await fetchExpenses(true);
         }}

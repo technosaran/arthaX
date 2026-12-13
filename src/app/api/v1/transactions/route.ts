@@ -4,9 +4,16 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
+import { buildTagsWithSemantics, ExpenseSplitItem } from "@/utils/transactionSemantics";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
+
+const ExpenseSplitSchema = z.object({
+  category: z.string().min(1).max(80),
+  amount: z.number().positive(),
+  note: z.string().max(120).optional(),
+});
 
 const TransactionSchema = z.object({
   type: z.enum(["expense", "income"]),
@@ -18,6 +25,10 @@ const TransactionSchema = z.object({
   frequency: z.string().default("Monthly"), // for income
   notes: z.string().max(500).optional().nullable(),
   tags: z.array(z.string()).default([]),
+  exclude_from_cashflow: z.boolean().optional(),
+  refund_amount: z.number().min(0).optional().nullable(),
+  refund_income_id: z.string().uuid().optional().nullable(),
+  splits: z.array(ExpenseSplitSchema).max(20).optional().nullable(),
 });
 
 const TransactionUpdateSchema = TransactionSchema.extend({
@@ -190,12 +201,25 @@ export const POST = createApiRoute({
     let matchedFamilyMember = false;
     if (data.type === "expense") {
       const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
+      const semanticTags =
+        data.exclude_from_cashflow !== undefined ||
+        data.refund_amount !== undefined ||
+        data.refund_income_id !== undefined ||
+        data.splits !== undefined
+          ? buildTagsWithSemantics(data.tags || [], {
+              excludeFromCashflow: Boolean(data.exclude_from_cashflow),
+              refundAmount: data.refund_amount ?? 0,
+              refundIncomeId: data.refund_income_id ?? null,
+              splits: (data.splits as ExpenseSplitItem[] | undefined) ?? null,
+            })
+          : data.tags || [];
+
       const familyAttr = resolveFamilyExpenseAttribution({
         members: familyMembers,
         title: data.title,
         category: data.category,
         notes: data.notes,
-        tags: data.tags || [],
+        tags: semanticTags,
       });
       matchedFamilyMember = Boolean(familyAttr.matchedMember);
 
@@ -333,6 +357,19 @@ export const PATCH = createApiRoute({
     let rpcErr: { code?: string; message?: string } | null = null;
 
     if (body.type === "expense") {
+      const semanticTags =
+        body.exclude_from_cashflow !== undefined ||
+        body.refund_amount !== undefined ||
+        body.refund_income_id !== undefined ||
+        body.splits !== undefined
+          ? buildTagsWithSemantics(body.tags || [], {
+              excludeFromCashflow: Boolean(body.exclude_from_cashflow),
+              refundAmount: body.refund_amount ?? 0,
+              refundIncomeId: body.refund_income_id ?? null,
+              splits: (body.splits as ExpenseSplitItem[] | undefined) ?? null,
+            })
+          : body.tags || [];
+
       const res = await supabaseAdmin.rpc("fn_update_expense_atomic", {
         p_expense_id: body.id,
         p_user_id: userId!,
@@ -342,7 +379,7 @@ export const PATCH = createApiRoute({
         p_account_id: body.account_id || null,
         p_expense_date: body.date,
         p_notes: body.notes || null,
-        p_tags: body.tags || [],
+        p_tags: semanticTags,
       });
       result = res.data;
       rpcErr = res.error;

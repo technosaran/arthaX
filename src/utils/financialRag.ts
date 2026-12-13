@@ -1,6 +1,7 @@
 import { STATUTORY_TAX_PRESETS, LATEST_STATUTORY_AY } from "@/utils/taxRules";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCurrentMonthYear, getLocalDateString } from "@/utils/monthUtils";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 
 export interface RagDocumentChunk {
   id: string;
@@ -236,7 +237,7 @@ export async function buildLiveUserRagContext(
     const [expensesRes, incomeRes, budgetsRes, stocksRes, mfRes] = await Promise.all([
       supabaseAdmin
         .from("expenses")
-        .select("title, amount, category, expense_date, transaction_type")
+        .select("title, amount, category, expense_date, transaction_type, tags")
         .eq("user_id", userId)
         .gte("expense_date", startOfMonth)
         .lte("expense_date", istToday)
@@ -273,15 +274,22 @@ export async function buildLiveUserRagContext(
     const mfs = Array.isArray(mfRes.data) ? mfRes.data : [];
 
     const totalExpense = expenses
-      .filter((e) => !/transfer/i.test(String(e.transaction_type || "")))
-      .reduce((sum, e) => sum + Math.max(0, Number(e.amount || 0)), 0);
+      .filter(
+        (e) =>
+          !/transfer/i.test(String(e.transaction_type || "")) &&
+          !parseExpenseSemantics(e).excludeFromCashflow
+      )
+      .reduce((sum, e) => sum + Math.max(0, getSignedNetExpenseAmount(e)), 0);
     const totalIncome = incomes.reduce((sum, i) => sum + Math.max(0, Number(i.amount || 0)), 0);
 
     const catMap = new Map<string, number>();
     for (const e of expenses) {
       if (/transfer/i.test(String(e.transaction_type || ""))) continue;
-      const cat = String(e.category || "Other");
-      catMap.set(cat, (catMap.get(cat) || 0) + Math.max(0, Number(e.amount || 0)));
+      if (parseExpenseSemantics(e).excludeFromCashflow) continue;
+      for (const alloc of expandExpenseCategoryAllocations(e)) {
+        const cat = alloc.category || "Other";
+        catMap.set(cat, (catMap.get(cat) || 0) + Math.max(0, alloc.amount));
+      }
     }
     const topCats = Array.from(catMap.entries())
       .sort((a, b) => b[1] - a[1])

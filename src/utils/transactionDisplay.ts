@@ -1,3 +1,5 @@
+import { isSemanticSystemTag } from "@/utils/transactionSemantics";
+
 const INTERNAL_SYSTEM_TAGS = new Set(["statement_import", "gmail_alert", "verified", "family", "family_support"]);
 
 const STATEMENT_PREFIX_RE = /^(?:(?:Bank\s+)?Statement\s+import|Gmail\s+alert\s+import):\s*/i;
@@ -57,7 +59,9 @@ function toReadableCase(value: string): string {
 }
 
 const LEADING_CHANNEL_PREFIX_RE =
-  /^(?:(?:TO|BY)\s+TRANSFER|WDL\s+TFR|DEP\s+TFR|BY\s+ATM\s+CARD|ATM\s*[-/]?\s*(?:POS|WDL|CARD)|ATM|ATW|POS\s+PURCHASE|POS|ECOM|DEBIT\s*CARD|CARD\s+PURCHASE|PURCHASE|\d{6,20})(?:[-\s]+|$)/i;
+  /^(?:(?:(?:TO|BY)\s+TRANSFER|WDL\s+TFR|DEP\s+TFR|BY\s+ATM\s+CARD|ATM\s*[-/]?\s*(?:POS|WDL|CARD)|ATM|ATW|POS\s+PURCHASE|POS|ECOM|DEBIT\s*CARD|CARD\s+PURCHASE|PURCHASE|\d{6,20})(?:[-\s]+|$)|(?:RAZORPAY|RZPX|RZP|PAYU|PYU|CASHFREE|CF|BHARATPE|PINELABS|INSTAMOJO|INM|JUSPAY|STRIPE)\s*[*:/-]\s*)/i;
+
+const RANDOM_QR_VPA_RE = /^(?:paytmqr\d+|bharatpe\.\d+|q\d{5,}|gpay\.\d+|ybl\d{6,})$/i;
 
 function cleanMerchantDisplaySegment(value: string): string {
   let stripped = value
@@ -100,7 +104,7 @@ function isGarbledOrGenericTitle(title: string, narration: string): boolean {
   if (/^ATM\s+(?:Cash\s+)?Withdrawal$/i.test(trimmed) && NON_ATM_MERCHANT_CUE_RE.test(narration)) {
     return true;
   }
-  if (/^(?:CSH\s*DEP|CASH\s*DEP|DEP\s*TFR|WDL\s*TFR|TO\s*TRANSFER|BY\s*TRANSFER|POS[-/\s]|ECOM[-/\s]|ATM[-/\s]|ATW[-/\s]|M\s*\/?\s*S\.?\s+|UPI[-/]|NEFT[-/]|IMPS[-/]|[A-Z]{4}0[A-Z0-9]{6}\/)/i.test(trimmed)) {
+  if (/^(?:CSH\s*DEP|CASH\s*DEP|DEP\s*TFR|WDL\s*TFR|TO\s*TRANSFER|BY\s*TRANSFER|POS[-/\s]|ECOM[-/\s]|ATM[-/\s]|ATW[-/\s]|M\s*\/?\s*S\.?\s+|UPI[-/]|NEFT[-/]|IMPS[-/]|(?:RAZORPAY|RZPX|RZP|PAYU|PYU|CASHFREE|BHARATPE|PINELABS|INSTAMOJO|JUSPAY|STRIPE)\s*[*:/-]|(?:PAYTMQR\d+|Q\d{5,})|[A-Z]{4}0[A-Z0-9]{6}\/)/i.test(trimmed)) {
     return true;
   }
   if (/\s+(?:HEA|HEAL|HOSP|HOSPI|PHARM|DIAG|SUPMKT|RESTR|TRVL)$/i.test(trimmed)) {
@@ -224,7 +228,7 @@ function parseStatementNarration(raw: string): ParsedNarrationSummary {
     if (stripped.includes("@")) {
       if (!vpaHandle) {
         const local = stripped.split("@")[0]?.trim() || "";
-        if (local && !/^\d{6,}$/.test(local)) {
+        if (local && !/^\d{6,}$/.test(local) && !RANDOM_QR_VPA_RE.test(local)) {
           vpaHandle = local;
         }
       }
@@ -323,6 +327,7 @@ export function formatTransactionDisplay(params: {
         if (!cleanTag) return false;
         if (INTERNAL_SYSTEM_TAGS.has(cleanTag)) return false;
         if (cleanTag.startsWith("family_member:")) return false;
+        if (isSemanticSystemTag(cleanTag)) return false;
         return true;
       })
     : [];

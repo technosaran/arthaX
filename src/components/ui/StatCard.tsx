@@ -60,7 +60,7 @@ export const StatCard: React.FC<StatCardProps> = ({
             }
           : undefined
       }
-      className={`p-5 sm:p-6 rounded-2xl border transition-all duration-200 shadow-xs ${
+      className={`min-w-0 overflow-hidden p-5 sm:p-6 rounded-2xl border transition-all duration-200 shadow-xs ${
         onClick
           ? "cursor-pointer hover:border-[var(--app-border-hover)] hover:bg-[var(--app-card-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
           : "hover:border-[var(--app-border-hover)]"
@@ -83,8 +83,8 @@ export const StatCard: React.FC<StatCardProps> = ({
         )}
       </div>
 
-      <div className="mt-3">
-        <div className="text-2xl sm:text-3xl font-extrabold font-mono text-[var(--app-fg)] tabular-nums tracking-tight">
+      <div className="mt-3 min-w-0">
+        <div className="text-xl sm:text-[22px] xl:text-[26px] leading-tight font-extrabold font-mono text-[var(--app-fg)] tabular-nums tracking-tight break-words max-w-full">
           {value}
         </div>
 
