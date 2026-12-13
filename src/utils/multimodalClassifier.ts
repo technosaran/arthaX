@@ -4,6 +4,9 @@ export interface MultimodalPrediction {
   category: string;
   confidence: number;
   margin: number;
+  margin_top2: number;
+  entropy: number;
+  needs_user_confirmation: boolean;
   matchedFeatures: number;
   source: "user_calibrated_ml" | "seed_ml";
 }
@@ -42,10 +45,24 @@ const GENERIC_SKIP_CATEGORIES = new Set([
 function normalizeText(text: string): string {
   let clean = String(text || "").toLowerCase();
   clean = clean.replace(/\b[a-z]{4}0[a-z0-9]{6}\b/g, " ");
+  clean = clean.replace(/@[a-z0-9.-]{2,32}\b/g, " ");
   clean = clean.replace(/\b\d{4,}\b/g, " ");
   clean = clean.replace(/[@._/*|-]+/g, " ");
   clean = clean.replace(/[^a-z0-9\s]+/g, " ");
   return clean.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Normalizes a banking narration or merchant string by stripping UPI/IMPS/NEFT/RTGS
+ * boilerplate, VPA @bank suffixes, IFSC codes, and numeric references.
+ */
+export function normalizeMerchantText(text: string): string {
+  const norm = normalizeText(text);
+  if (!norm) return "";
+  return norm
+    .split(" ")
+    .filter((t) => t.length >= 2 && !/^\d+$/.test(t) && !BOILERPLATE_TOKENS.has(t))
+    .join(" ");
 }
 
 export function extractMultimodalFeatures(
@@ -336,6 +353,45 @@ export class MultimodalTransactionClassifier {
     const featCounts = new Map<string, number>();
     for (const f of feats) featCounts.set(f, (featCounts.get(f) || 0) + 1);
 
+    // Precompute query TF-IDF vector for Cosine Prototype similarity
+    const qTfidf = new Map<string, number>();
+    let qNormSq = 0;
+    for (const [feat, qTf] of featCounts.entries()) {
+      if (!this.seedState.vocab.has(feat) && !this.userState.vocab.has(feat)) continue;
+      const df =
+        (this.seedState.docFreq.get(feat) || 0) +
+        (this.userState.docFreq.get(feat) || 0);
+      const idf = Math.min(3.5, Math.log((1 + totalDocs) / (1 + df)) + 1.0);
+      const featBoost =
+        feat.startsWith("w:") || feat.startsWith("b:")
+          ? 1.15
+          : feat.startsWith("amt:") || feat.startsWith("cal:")
+            ? 0.9
+            : 0.7;
+      const wq = (1 + Math.log(qTf)) * idf * featBoost;
+      qTfidf.set(feat, wq);
+      qNormSq += wq * wq;
+    }
+    const qNorm = qNormSq > 0 ? Math.sqrt(qNormSq) : 1;
+
+    // Global feature counts for Complement Naive Bayes adjustment
+    const globalFeatTotals = new Map<string, number>();
+    let globalAllTokens = 0;
+    for (const cat of categories) {
+      globalAllTokens +=
+        (this.seedState.classTotalTokens.get(cat) || 0) +
+        (this.userState.classTotalTokens.get(cat) || 0);
+    }
+    for (const feat of qTfidf.keys()) {
+      let sum = 0;
+      for (const cat of categories) {
+        sum +=
+          (this.seedState.classTokenCounts.get(cat)?.get(feat) || 0) +
+          (this.userState.classTokenCounts.get(cat)?.get(feat) || 0);
+      }
+      globalFeatTotals.set(feat, sum);
+    }
+
     const logScores: Array<{ category: string; logScore: number; hits: number; userHits: number }> = [];
 
     for (const cat of categories) {
@@ -344,14 +400,44 @@ export class MultimodalTransactionClassifier {
         (this.userState.classDocCounts.get(cat) || 0) +
         0.5;
       let logProb = Math.log(priorCount / (totalDocs + 0.5 * categories.size));
+      let compLogPenalty = 0;
 
-      const denom =
+      const catTotalTokens =
         (this.seedState.classTotalTokens.get(cat) || 0) +
-        (this.userState.classTotalTokens.get(cat) || 0) +
-        this.alpha * combinedVocabSize;
+        (this.userState.classTotalTokens.get(cat) || 0);
+      const denom = catTotalTokens + this.alpha * combinedVocabSize;
+      const compDenom = Math.max(1, globalAllTokens - catTotalTokens + this.alpha * combinedVocabSize);
 
       const seedCatMap = this.seedState.classTokenCounts.get(cat);
       const userCatMap = this.userState.classTokenCounts.get(cat);
+
+      // Cosine Prototype similarity against category centroid
+      let dotProd = 0;
+      let protoNormSq = 0;
+      const protoKeys = new Set<string>([
+        ...(seedCatMap ? seedCatMap.keys() : []),
+        ...(userCatMap ? userCatMap.keys() : []),
+      ]);
+      for (const pFeat of protoKeys) {
+        const pTok = (seedCatMap?.get(pFeat) || 0) + (userCatMap?.get(pFeat) || 0);
+        if (pTok <= 0) continue;
+        const pDf =
+          (this.seedState.docFreq.get(pFeat) || 0) +
+          (this.userState.docFreq.get(pFeat) || 0);
+        const pIdf = Math.min(3.5, Math.log((1 + totalDocs) / (1 + pDf)) + 1.0);
+        const pBoost =
+          pFeat.startsWith("w:") || pFeat.startsWith("b:")
+            ? 1.15
+            : pFeat.startsWith("amt:") || pFeat.startsWith("cal:")
+              ? 0.9
+              : 0.7;
+        const pW = pTok * pIdf * pBoost;
+        protoNormSq += pW * pW;
+        const qW = qTfidf.get(pFeat);
+        if (qW) dotProd += qW * pW;
+      }
+      const protoNorm = protoNormSq > 0 ? Math.sqrt(protoNormSq) : 1;
+      const cosineSim = dotProd / (qNorm * protoNorm);
 
       let catHits = 0;
       let userHits = 0;
@@ -372,13 +458,18 @@ export class MultimodalTransactionClassifier {
         if (count > 0) catHits += 1;
 
         const likelihood = (count + this.alpha) / denom;
+        const compCount = Math.max(0, (globalFeatTotals.get(feat) || 0) - count);
+        const compLikelihood = (compCount + this.alpha) / compDenom;
         const qWeight = Math.min(2.0, 1 + 0.5 * Math.log(qTf));
         const featBoost = feat.startsWith("w:") || feat.startsWith("b:") ? 1.15 : feat.startsWith("amt:") || feat.startsWith("cal:") ? 0.9 : 0.7;
 
-        logProb += qWeight * idf * featBoost * Math.log(likelihood);
+        const wF = qWeight * idf * featBoost;
+        logProb += wF * Math.log(likelihood);
+        compLogPenalty += wF * Math.log(compLikelihood);
       }
 
-      logScores.push({ category: cat, logScore: logProb, hits: catHits, userHits });
+      const hybridScore = 0.75 * logProb - 0.25 * compLogPenalty + 4.0 * cosineSim;
+      logScores.push({ category: cat, logScore: hybridScore, hits: catHits, userHits });
     }
 
     const maxLog = Math.max(...logScores.map((s) => s.logScore));
@@ -396,15 +487,25 @@ export class MultimodalTransactionClassifier {
     const best = ranked[0];
     const secondProb = ranked[1]?.prob ?? 0;
     const margin = best.prob - secondProb;
+    const rawEntropy = ranked.reduce((acc, r) => (r.prob > 1e-12 ? acc - r.prob * Math.log(r.prob) : acc), 0);
+    const normEntropy = ranked.length > 1 ? rawEntropy / Math.log(ranked.length) : 0;
 
     if (best.hits < 2 || best.prob < minConfidence || margin < minMargin) {
       return null;
     }
 
+    const roundedMargin = Number(margin.toFixed(4));
+    const roundedConf = Number(best.prob.toFixed(4));
+    const roundedEntropy = Number(normEntropy.toFixed(4));
+    const needsConfirmation = roundedConf < 0.78 || roundedMargin < 0.22 || roundedEntropy > 0.65;
+
     return {
       category: best.category,
-      confidence: Number(best.prob.toFixed(4)),
-      margin: Number(margin.toFixed(4)),
+      confidence: roundedConf,
+      margin: roundedMargin,
+      margin_top2: roundedMargin,
+      entropy: roundedEntropy,
+      needs_user_confirmation: needsConfirmation,
       matchedFeatures: best.hits,
       source: this.hasUserTraining && best.userHits > 0 ? "user_calibrated_ml" : "seed_ml",
     };

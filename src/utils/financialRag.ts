@@ -134,6 +134,50 @@ function buildStatutoryKnowledgeChunks(): RagDocumentChunk[] {
         `Keep credit card utilization below 30% of limit before statement generation to protect credit scores.`,
       tags: ["xirr", "cagr", "sip", "portfolio", "hhi", "concentration", "diversification", "rebalance", "allocation", "utilization"],
     },
+    {
+      id: "wealth-debt-avalanche-snowball",
+      source: "wealth_strategy",
+      title: "Debt Avalanche vs Snowball Paydown Strategy",
+      content:
+        `Debt Avalanche targets the highest APR/interest-rate liability first (such as 36%–42% credit card revolving balances or high-cost personal loans), ` +
+        `minimizing total interest paid and mathematically shortening the debt-free timeline. ` +
+        `Debt Snowball targets the smallest principal balance first to create quick psychological wins and behavioral momentum while paying minimums on other debts. ` +
+        `Always compare total interest saved vs months-to-freedom before choosing between Avalanche and Snowball.`,
+      tags: ["debt", "avalanche", "snowball", "apr", "interest", "loan", "credit", "card", "payoff", "repayment", "emi"],
+    },
+    {
+      id: "tax-fno-audit-greeks",
+      source: "statutory_tax",
+      title: "F&O Tax Audit (Sec 44AB) & Options Greeks Risk",
+      content:
+        `Futures & Options (F&O) trading on recognized Indian exchanges is classified as non-speculative business income u/s 43(5) and reported in ITR-3. ` +
+        `F&O Turnover for Section 44AB tax audit is the sum of absolute profits and absolute losses (plus option premium received on sales); ` +
+        `tax audit applies if turnover exceeds ₹10 Crore (with >=95% digital transactions) or if declaring profit below 6% u/s 44AD after opting out. ` +
+        `Options Greeks quantify risk: Delta (spot sensitivity), Gamma (delta curvature), Theta (daily time decay), Vega (IV sensitivity), and Rho (rate sensitivity).`,
+      tags: ["fno", "futures", "options", "audit", "44ab", "43(5)", "turnover", "greeks", "delta", "gamma", "theta", "vega", "iv", "itr3"],
+    },
+    {
+      id: "wealth-goal-glidepath-stepup-sip",
+      source: "wealth_strategy",
+      title: "Goal Glide-Path De-Risking & Step-Up SIP",
+      content:
+        `A Step-Up SIP increases your monthly SIP contribution by a fixed annual percentage (e.g., 5%–15% per year aligned with salary hikes) ` +
+        `to combat inflation and reach long-term wealth goals significantly faster than a flat SIP. ` +
+        `Goal Glide-Path de-risking progressively shifts corpus from equity (100% -> 60% -> 20%) into debt/liquid funds 1 to 3 years before the target goal date ` +
+        `to protect accumulated capital from sequence-of-returns crashes near withdrawal.`,
+      tags: ["goal", "goals", "glide", "glidepath", "stepup", "step-up", "sip", "inflation", "corpus", "derisk", "allocation", "target"],
+    },
+    {
+      id: "tax-advance-tax-234c",
+      source: "statutory_tax",
+      title: "Advance Tax Quarterly Schedule & Section 234C Interest",
+      content:
+        `Under the Income Tax Act, taxpayers with net tax liability >= ₹10,000 (after TDS/TCS) must pay Advance Tax in 4 cumulative installments: ` +
+        `June 15 (15%), September 15 (45%), December 15 (75%), and March 15 (100%). ` +
+        `Section 234C charges 1% simple interest per month for 3 months on Q1–Q3 cumulative shortfalls and 1% for 1 month on Q4 shortfall ` +
+        `(note: unexpected capital gains realized later in the year are exempt from prior-quarter 234C shortfall interest if paid in remaining installments).`,
+      tags: ["advance", "tax", "234c", "234b", "installment", "quarterly", "shortfall", "interest", "june", "september", "december", "march", "tds"],
+    },
   ];
 }
 
@@ -301,22 +345,48 @@ export function retrieveFinancialRagContext(
     const queryAnalyticsBoost = doc.source === "user_query_analytics" ? 3.5 : 0;
 
     const triSim = trigramCosine(queryTri, charTrigrams(`${doc.title} ${doc.tags.join(" ")}`));
-    const totalScore = bm25 + tagBonus + triSim * 2.0 + queryAnalyticsBoost;
+    const lexicalRaw = bm25 + tagBonus + queryAnalyticsBoost;
+    const combinedRaw = lexicalRaw + triSim * 2.0;
 
     return {
-      ...doc,
-      score: Number(totalScore.toFixed(4)),
+      doc,
+      lexicalRaw,
+      triSim,
+      combinedRaw,
     };
   });
 
-  const relevant = scored
-    .filter((d) => d.score >= 0.45)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, topK);
-
-  if (relevant.length === 0) {
+  const relevantCandidates = scored.filter((d) => d.combinedRaw >= 0.45);
+  if (relevantCandidates.length === 0) {
     return { chunks: [], formattedContext: "" };
   }
+
+  // Rank separately by BM25 lexical score and character-trigram similarity, then fuse via RRF
+  const bm25Ranked = [...relevantCandidates].sort((a, b) => b.lexicalRaw - a.lexicalRaw);
+  const triRanked = [...relevantCandidates].sort((a, b) => b.triSim - a.triSim);
+
+  const bm25RankMap = new Map<string, number>();
+  bm25Ranked.forEach((item, idx) => bm25RankMap.set(item.doc.id, idx + 1));
+
+  const triRankMap = new Map<string, number>();
+  triRanked.forEach((item, idx) => triRankMap.set(item.doc.id, idx + 1));
+
+  const rrfK = 60;
+  const relevant = relevantCandidates
+    .map((item) => {
+      const bRank = bm25RankMap.get(item.doc.id) ?? relevantCandidates.length + 1;
+      const tRank = triRankMap.get(item.doc.id) ?? relevantCandidates.length + 1;
+      const rrfScore = 1 / (rrfK + bRank) + 0.75 / (rrfK + tRank);
+      // Preserve strong ordering signal from query-targeted analytics and exact lexical hits
+      const tieBreak = Math.min(0.015, item.combinedRaw * 0.0015);
+      const analyticsBonus = item.doc.source === "user_query_analytics" ? 0.02 : 0;
+      return {
+        ...item.doc,
+        score: Number((rrfScore + tieBreak + analyticsBonus).toFixed(4)),
+      };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, topK);
 
   const formattedContext = relevant
     .map((c, i) => `[RAG-${i + 1} | ${c.title}]\n${c.content}`)
@@ -387,12 +457,24 @@ export async function retrieveFinancialRagHybridAsync(
         return map;
       }, new Map<string, number>());
 
+    const triRanks = [...candidates]
+      .map((c) => ({
+        id: c.id,
+        sim: trigramCosine(charTrigrams(query), charTrigrams(`${c.title} ${c.tags.join(" ")}`)),
+      }))
+      .sort((a, b) => b.sim - a.sim)
+      .reduce((map, item, idx) => {
+        map.set(item.id, idx + 1);
+        return map;
+      }, new Map<string, number>());
+
     const rrfK = 60;
     const fused = candidates
       .map((chunk, lexIdx) => {
         const lexRank = lexIdx + 1;
+        const triRank = triRanks.get(chunk.id) ?? candidates.length + 1;
         const vecRank = vectorRanks.get(chunk.id) ?? candidates.length + 1;
-        const rrfScore = 1 / (rrfK + lexRank) + 1.15 / (rrfK + vecRank);
+        const rrfScore = 1 / (rrfK + lexRank) + 0.7 / (rrfK + triRank) + 1.15 / (rrfK + vecRank);
         const queryAnalyticsBonus = chunk.source === "user_query_analytics" ? 0.02 : 0;
         return {
           ...chunk,

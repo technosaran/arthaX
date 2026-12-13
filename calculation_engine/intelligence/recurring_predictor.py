@@ -26,8 +26,10 @@ _CADENCE_SPECS: List[Tuple[str, int, int, int, float]] = [
     ("WEEKLY", 5, 9, 2, 4.333),
     ("BIWEEKLY", 12, 17, 3, 2.167),
     ("MONTHLY", 25, 35, 5, 1.0),
+    ("BIMONTHLY", 55, 68, 6, 0.5),
     ("QUARTERLY", 82, 98, 8, 1.0 / 3.0),
-    ("YEARLY", 350, 380, 12, 1.0 / 12.0),
+    ("SEMI_ANNUAL", 170, 195, 10, 1.0 / 6.0),
+    ("ANNUAL", 350, 380, 12, 1.0 / 12.0),
 ]
 
 
@@ -153,14 +155,40 @@ def predict_recurring_subscriptions(
         monthly_equiv = round(typical_amt * monthly_factor, 2)
         is_tracked = any(r["is_tracked"] for r in rows)
 
+        # Price Hike / Creep Detection comparing latest charge against prior median
+        latest_amount = round(amounts[-1], 2)
+        if len(amounts) >= 2:
+            previous_median_amount = round(_median(amounts[:-1]), 2)
+            price_change_pct = (
+                round(((latest_amount - previous_median_amount) / previous_median_amount) * 100.0, 2)
+                if previous_median_amount > 0
+                else 0.0
+            )
+            is_price_hike = price_change_pct > 5.0
+        else:
+            previous_median_amount = latest_amount
+            price_change_pct = 0.0
+            is_price_hike = False
+
         step_days = max(1, int(round(median_gap)))
         last_seen = sorted_dates[-1]
-        next_due = last_seen + timedelta(days=step_days)
-        # Advance overdue predictions if more than 1 full cycle old (up to 12 steps)
-        steps = 0
-        while next_due < ref_date - timedelta(days=3) and steps < 12:
-            next_due += timedelta(days=step_days)
-            steps += 1
+        raw_next_due = last_seen + timedelta(days=step_days)
+        grace_days = min(14, max(3, tol_days + 3, step_days // 3))
+
+        if raw_next_due < ref_date and (ref_date - raw_next_due).days <= grace_days:
+            # Within grace window: surface as overdue / missed expected charge
+            next_due = raw_next_due
+            is_overdue = True
+            days_overdue = (ref_date - raw_next_due).days
+        else:
+            next_due = raw_next_due
+            # Advance stale predictions if more than grace window old (up to 12 steps)
+            steps = 0
+            while next_due < ref_date - timedelta(days=3) and steps < 12:
+                next_due += timedelta(days=step_days)
+                steps += 1
+            is_overdue = next_due < ref_date
+            days_overdue = max(0, (ref_date - next_due).days) if is_overdue else 0
 
         # Confidence combines cadence regularity, amount stability, and occurrence count
         count_bonus = min(0.15, (len(sorted_dates) - 2) * 0.05)
@@ -178,27 +206,39 @@ def predict_recurring_subscriptions(
             "interval_days": step_days,
             "occurrences": len(sorted_dates),
             "typical_amount": typical_amt,
+            "previous_median_amount": previous_median_amount,
+            "latest_amount": latest_amount,
+            "price_change_pct": price_change_pct,
+            "is_price_hike": is_price_hike,
             "monthly_equivalent_burn": monthly_equiv,
             "amount_stability_cv": round(amt_cv, 3),
             "last_paid_date": last_seen.isoformat(),
             "next_expected_date": next_due.isoformat(),
+            "is_overdue": is_overdue,
+            "days_overdue": days_overdue,
             "due_within_horizon": ref_date <= next_due <= horizon_end,
             "is_already_tracked": is_tracked,
             "confidence": confidence,
         })
 
-    detected.sort(key=lambda x: (not x["due_within_horizon"], x["next_expected_date"], -x["confidence"]))
+    detected.sort(key=lambda x: (not x["is_overdue"], not x["due_within_horizon"], x["next_expected_date"], -x["confidence"]))
 
     est_monthly_burn = round(sum(item["monthly_equivalent_burn"] for item in detected), 2)
+    annualized_total = round(est_monthly_burn * 12.0, 2)
     upcoming_total = round(sum(item["typical_amount"] for item in detected if item["due_within_horizon"]), 2)
     untracked_count = sum(1 for item in detected if not item["is_already_tracked"])
+    overdue_count = sum(1 for item in detected if item["is_overdue"])
+    price_hikes_detected = sum(1 for item in detected if item["is_price_hike"])
 
     return {
         "reference_date": ref_date.isoformat(),
         "horizon_days": horizon_days,
         "subscriptions_detected": len(detected),
         "untracked_count": untracked_count,
+        "overdue_count": overdue_count,
+        "price_hikes_detected": price_hikes_detected,
         "estimated_monthly_recurring_burn": est_monthly_burn,
+        "annualized_commitment_total": annualized_total,
         "upcoming_horizon_total": upcoming_total,
         "items": detected,
     }

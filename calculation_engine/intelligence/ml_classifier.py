@@ -41,6 +41,7 @@ _BOILERPLATE_TOKENS = frozenset({
 })
 
 _IFSC_RE = re.compile(r"\b[a-z]{4}0[a-z0-9]{6}\b")
+_VPA_SUFFIX_RE = re.compile(r"@([a-z0-9.-]{2,32})\b")
 _LONG_NUM_RE = re.compile(r"\b\d{4,}\b")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 
@@ -166,16 +167,28 @@ class MLPrediction:
     matched_features: int
     method: str
     top_scores: Tuple[Tuple[str, float], ...]
+    margin_top2: float = 0.0
+    entropy: float = 0.0
+    needs_user_confirmation: bool = False
 
 
-def _clean_text_for_ml(raw: str) -> str:
-    """Normalize banking narration and extract clean words + VPA local parts."""
+def normalize_merchant_text(raw: str) -> str:
+    """
+    Normalize Indian banking narration / merchant string by stripping UPI/IMPS/NEFT/RTGS
+    boilerplate, VPA @bank suffixes, IFSC codes, and long numeric references.
+    """
     text = str(raw or "").lower()
     text = _IFSC_RE.sub(" ", text)
+    text = _VPA_SUFFIX_RE.sub(" ", text)
     text = _LONG_NUM_RE.sub(" ", text)
     text = _NON_ALNUM_RE.sub(" ", text)
     tokens = [t for t in text.split() if len(t) >= 2 and t not in _BOILERPLATE_TOKENS]
     return " ".join(tokens)
+
+
+def _clean_text_for_ml(raw: str) -> str:
+    """Normalize banking narration and extract clean words + VPA local parts."""
+    return normalize_merchant_text(raw)
 
 
 def extract_ml_features(
@@ -184,9 +197,9 @@ def extract_ml_features(
     tx_date: Optional[str] = None,
 ) -> List[str]:
     """
-    Extract word unigrams, word bigrams, character 3-4-grams, coarse amount bucket,
+    Extract word unigrams, word bigrams, character 3-5-grams, coarse amount bucket,
     calendar window (early-month rent/EMI vs late-month), and payment rail cues.
-    Char n-grams handle concatenated Indian merchant names (e.g. 'RAJUCHAI', 'APOLLOPHARM').
+    Char 3-5-grams handle concatenated Indian merchant names (e.g. 'RAJUCHAI', 'APOLLOPHARM').
     """
     cleaned = _clean_text_for_ml(raw)
     if not cleaned:
@@ -203,9 +216,10 @@ def extract_ml_features(
         feats.append(f"w:{w}")
         if len(w) >= 4:
             padded = f"<{w}>"
-            for n in (3, 4):
-                for i in range(len(padded) - n + 1):
-                    feats.append(f"c{n}:{padded[i : i + n]}")
+            for n in (3, 4, 5):
+                if len(padded) >= n:
+                    for i in range(len(padded) - n + 1):
+                        feats.append(f"c{n}:{padded[i : i + n]}")
 
     for i in range(len(words) - 1):
         feats.append(f"b:{words[i]}_{words[i + 1]}")
@@ -371,37 +385,84 @@ class TransactionMLClassifier:
             return None
 
         log_scores: Dict[str, float] = {}
+        cosine_scores: Dict[str, float] = {}
         matched_by_cat: Dict[str, int] = {}
         word_hits_by_cat: Dict[str, int] = {}
+
+        # Precompute query TF-IDF vector norm for Cosine Prototype scoring
+        q_tfidf: Dict[str, float] = {}
+        q_norm_sq = 0.0
+        for feat, q_tf in feat_counts.items():
+            if feat not in self.vocab and feat not in user_vocab:
+                continue
+            idf = min(self._compute_idf(feat, user_doc_freq, user_total_docs), 3.5)
+            kind_boost = 1.6 if feat.startswith("w:") else (2.0 if feat.startswith("b:") else (0.45 if feat.startswith("amt:") else 0.75))
+            w_q = (1.0 + math.log(q_tf)) * idf * kind_boost
+            q_tfidf[feat] = w_q
+            q_norm_sq += w_q * w_q
+        q_norm = math.sqrt(q_norm_sq) if q_norm_sq > 0 else 1.0
+
+        # Total corpus token counts across all categories for Complement NB adjustment
+        global_feat_totals: Dict[str, float] = {}
+        global_all_tokens = sum(self.class_total_tokens.values()) + sum(user_total_tokens.values())
+        for feat in q_tfidf:
+            global_feat_totals[feat] = sum(
+                self.class_token_counts.get(c, {}).get(feat, 0.0) + user_token_counts.get(c, {}).get(feat, 0.0)
+                for c in categories
+            )
 
         for cat in categories:
             prior = (self.class_doc_counts.get(cat, 0.0) + user_doc_counts.get(cat, 0.0) + 0.5) / (
                 total_docs_all + 0.5 * len(categories)
             )
             log_prob = math.log(prior)
-            denom = (
-                self.class_total_tokens.get(cat, 0.0)
-                + user_total_tokens.get(cat, 0.0)
-                + self.alpha * vocab_size
-            )
+            comp_log_penalty = 0.0
+            cat_total_tok = self.class_total_tokens.get(cat, 0.0) + user_total_tokens.get(cat, 0.0)
+            denom = cat_total_tok + self.alpha * vocab_size
+            comp_denom = max(1.0, (global_all_tokens - cat_total_tok) + self.alpha * vocab_size)
+
             cat_hits = 0
             word_hits = 0
+            dot_prod = 0.0
+            proto_norm_sq = 0.0
+
+            # Prototype L2 norm over category's tokens
+            cat_seed_map = self.class_token_counts.get(cat, {})
+            cat_user_map = user_token_counts.get(cat, {})
+            for p_feat in set(cat_seed_map.keys()) | set(cat_user_map.keys()):
+                p_tok = cat_seed_map.get(p_feat, 0.0) + cat_user_map.get(p_feat, 0.0)
+                if p_tok <= 0:
+                    continue
+                p_idf = min(self._compute_idf(p_feat, user_doc_freq, user_total_docs), 3.5)
+                p_boost = 1.6 if p_feat.startswith("w:") else (2.0 if p_feat.startswith("b:") else (0.45 if p_feat.startswith("amt:") else 0.75))
+                p_w = p_tok * p_idf * p_boost
+                proto_norm_sq += p_w * p_w
+                if p_feat in q_tfidf:
+                    dot_prod += q_tfidf[p_feat] * p_w
+
+            proto_norm = math.sqrt(proto_norm_sq) if proto_norm_sq > 0 else 1.0
+            cosine_scores[cat] = dot_prod / (q_norm * proto_norm)
 
             for feat, q_tf in feat_counts.items():
                 if feat not in self.vocab and feat not in user_vocab:
                     continue
                 idf = self._compute_idf(feat, user_doc_freq, user_total_docs)
-                # Boost word-level and bigram matches over individual char n-grams
                 kind_boost = 1.6 if feat.startswith("w:") else (2.0 if feat.startswith("b:") else (0.45 if feat.startswith("amt:") else 0.75))
-                tok_count = self.class_token_counts.get(cat, {}).get(feat, 0.0) + user_token_counts.get(cat, {}).get(feat, 0.0)
+                tok_count = cat_seed_map.get(feat, 0.0) + cat_user_map.get(feat, 0.0)
                 if tok_count > 0 and not feat.startswith("amt:"):
                     cat_hits += 1
                     if feat.startswith("w:") or feat.startswith("b:"):
                         word_hits += 1
                 prob_f = (tok_count + self.alpha) / denom
-                log_prob += q_tf * kind_boost * min(idf, 3.5) * math.log(prob_f)
+                comp_count = max(0.0, global_feat_totals.get(feat, 0.0) - tok_count)
+                comp_prob_f = (comp_count + self.alpha) / comp_denom
+                weight_f = q_tf * kind_boost * min(idf, 3.5)
+                log_prob += weight_f * math.log(prob_f)
+                comp_log_penalty += weight_f * math.log(comp_prob_f)
 
-            log_scores[cat] = log_prob
+            # Hybrid Multinomial + Complement NB + Cosine Prototype score
+            hybrid_nb = 0.75 * log_prob - 0.25 * comp_log_penalty
+            log_scores[cat] = hybrid_nb + 4.5 * cosine_scores[cat]
             matched_by_cat[cat] = cat_hits
             word_hits_by_cat[cat] = word_hits
 
@@ -414,6 +475,8 @@ class TransactionMLClassifier:
         best_cat, best_prob = probs[0]
         second_prob = probs[1][1] if len(probs) > 1 else 0.0
         margin = best_prob - second_prob
+        raw_entropy = -sum(p * math.log(p) for _, p in probs if p > 1e-12)
+        norm_entropy = raw_entropy / math.log(len(probs)) if len(probs) > 1 else 0.0
 
         best_word_hits = word_hits_by_cat.get(best_cat, 0)
         best_total_hits = matched_by_cat.get(best_cat, 0)
@@ -432,6 +495,7 @@ class TransactionMLClassifier:
         tx_type = CATEGORY_TO_TX_TYPE.get(best_cat, "MERCHANT_EXPENSE")
         # Cap ML confidence at 0.91 unless heavily user-adapted, keeping deterministic rules higher
         calibrated_conf = round(min(0.91 if not used_user else 0.94, max(0.72, best_prob)), 4)
+        needs_confirmation = bool(calibrated_conf < 0.78 or margin < 0.22 or norm_entropy > 0.65)
 
         return MLPrediction(
             category=best_cat,
@@ -441,6 +505,9 @@ class TransactionMLClassifier:
             matched_features=matched_by_cat.get(best_cat, 0),
             method=method,
             top_scores=tuple((c, round(p, 4)) for c, p in probs[:3]),
+            margin_top2=round(margin, 4),
+            entropy=round(norm_entropy, 4),
+            needs_user_confirmation=needs_confirmation,
         )
 
 
