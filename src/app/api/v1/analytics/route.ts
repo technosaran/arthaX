@@ -46,11 +46,14 @@ export interface AnalyticsSummary {
     assetsCount: number;
     currency: "USD";
   };
-  usdInrRate?: number;
+  usdInrRate?: number | null;
+  fxAvailable?: boolean;
   valuationMetadata?: {
     stocksLive: boolean;
     bullionLive: boolean;
     fxLive: boolean;
+    fxAvailable: boolean;
+    fxSource: string;
     isPartialFallback: boolean;
   };
   netWorthHistory?: Array<{
@@ -533,12 +536,15 @@ export const GET = createApiRoute({
           currency: "USD",
         },
         usdInrRate: fxRateRes.rate,
+        fxAvailable: fxRateRes.fxAvailable,
         valuationMetadata: {
           stocksLive: rawStocks.length === 0 ? true : !stocksAnyFallback,
           bullionLive: rawBullion.length === 0 ? true : !bullionAnyFallback,
-          fxLive: !fxRateRes.isFallback,
+          fxLive: fxRateRes.fxAvailable && !fxRateRes.isFallback,
+          fxAvailable: fxRateRes.fxAvailable,
+          fxSource: fxRateRes.source,
           isPartialFallback:
-            stocksAnyFallback || bullionAnyFallback || fxRateRes.isFallback,
+            stocksAnyFallback || bullionAnyFallback || !fxRateRes.fxAvailable || fxRateRes.isFallback,
         },
         netWorthHistory,
         monthlyCashFlow: {

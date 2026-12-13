@@ -1,0 +1,12 @@
+{
+  "pair": "USD/INR",
+  "fallback_policy": "UNAVAILABLE",
+  "allow_hardcoded_fallback": false,
+  "hardcoded_fallback_rate": null,
+  "stale_threshold_hours": 24,
+  "sources": {
+    "unavailable": "UNAVAILABLE",
+    "explicit": "EXPLICIT",
+    "live_verified": "LIVE_VERIFIED"
+  }
+}

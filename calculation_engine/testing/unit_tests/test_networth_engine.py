@@ -6,6 +6,9 @@ multi-asset valuations, negative balances, and benchmark verification.
 
 from decimal import Decimal
 import pytest
+from fastapi.testclient import TestClient
+from api.index import app
+from calculation_engine.core.fx_policy import get_fx_policy
 from calculation_engine.modules.networth_engine import NetWorthEngine
 from calculation_engine.testing.test_fixtures.fixtures import (
     BENCHMARK_NET_WORTH_INPUT,
@@ -95,17 +98,26 @@ def test_overdraft_negative_bank_balance(engine):
     assert res["net_worth"] == "5000.00"
 
 
-def test_crypto_static_or_stale_fx_degrades_pricing_fidelity(engine):
-    payload_static = {
+def test_crypto_unavailable_or_stale_fx_degrades_pricing_fidelity(engine):
+    payload_unavailable = {
         "accounts": [{"name": "Bank", "balance": "10000.00", "classification": "asset"}],
         "crypto": [{"asset": "BTC", "total_quantity": "0.1", "current_price_usd": "90000.00", "total_value_usd": "9000.00"}],
     }
-    res_static = engine.calculate(payload_static)
-    meta_static = res_static["valuation_metadata"]
-    assert meta_static["pricing_fidelity"] == "PARTIAL_FALLBACK"
-    assert meta_static["fx_valuation"]["source"] == "STATIC_FALLBACK"
-    assert meta_static["fx_valuation"]["is_stale"] is True
-    assert len(meta_static["valuation_warnings"]) >= 1
+    res_unavailable = engine.calculate(payload_unavailable)
+    meta_unavailable = res_unavailable["valuation_metadata"]
+    assert meta_unavailable["pricing_fidelity"] == "PARTIAL_FALLBACK"
+    assert meta_unavailable["fx_available"] is False
+    assert meta_unavailable["fx_unavailable"] is True
+    assert meta_unavailable["usd_inr_exchange_rate"] is None
+    assert meta_unavailable["fx_valuation"]["rate"] is None
+    assert meta_unavailable["fx_valuation"]["available"] is False
+    assert meta_unavailable["fx_valuation"]["source"] == "UNAVAILABLE"
+    assert meta_unavailable["fx_valuation"]["is_stale"] is True
+    assert meta_unavailable["fx_valuation"]["fallback_policy"] == "UNAVAILABLE"
+    assert res_unavailable["assets_breakdown"]["crypto_usd"] == "9000.00"
+    assert res_unavailable["assets_breakdown"]["crypto_inr"] == "0.00"
+    assert res_unavailable["net_worth"] == "10000.00"
+    assert len(meta_unavailable["valuation_warnings"]) >= 1
 
     payload_stale = {
         "accounts": [{"name": "Bank", "balance": "10000.00", "classification": "asset"}],
@@ -116,4 +128,64 @@ def test_crypto_static_or_stale_fx_degrades_pricing_fidelity(engine):
     }
     res_stale = engine.calculate(payload_stale)
     assert res_stale["valuation_metadata"]["pricing_fidelity"] == "PARTIAL_FALLBACK"
+    assert res_stale["valuation_metadata"]["fx_available"] is True
     assert res_stale["valuation_metadata"]["fx_valuation"]["is_stale"] is True
+
+
+def test_fx_unavailable_without_crypto_keeps_full_market_fidelity(engine):
+    res = engine.calculate({
+        "accounts": [{"name": "Bank", "balance": "25000.00", "classification": "asset"}],
+    })
+    meta = res["valuation_metadata"]
+    assert meta["pricing_fidelity"] == "FULL_MARKET"
+    assert meta["fx_available"] is False
+    assert meta["fx_unavailable"] is True
+    assert meta["usd_inr_exchange_rate"] is None
+    assert meta["fx_valuation"]["source"] == "UNAVAILABLE"
+    assert meta["valuation_warnings"] == []
+
+
+def test_fx_policy_config_rejects_hardcoded_fallback_and_handles_invalid_inputs(engine):
+    policy = get_fx_policy()
+    assert policy["fallback_policy"] == "UNAVAILABLE"
+    assert policy["allow_hardcoded_fallback"] is False
+    assert policy["hardcoded_fallback_rate"] is None
+
+    for bad_fx in [None, 0, -85.0, "", "invalid", "NaN"]:
+        res = engine.calculate({
+            "accounts": [{"name": "Bank", "balance": "5000.00", "classification": "asset"}],
+            "crypto": [{"asset": "ETH", "total_quantity": "1", "total_value_usd": "2000.00"}],
+            "usd_inr_rate": bad_fx,
+        })
+        assert res["valuation_metadata"]["fx_available"] is False
+        assert res["valuation_metadata"]["fx_valuation"]["source"] == "UNAVAILABLE"
+        assert res["assets_breakdown"]["crypto_inr"] == "0.00"
+        assert res["net_worth"] == "5000.00"
+
+    explicit_unavail = engine.calculate({
+        "accounts": [{"name": "Bank", "balance": "5000.00", "classification": "asset"}],
+        "crypto": [{"asset": "ETH", "total_quantity": "1", "total_value_usd": "2000.00"}],
+        "usd_inr_rate": "85.50",
+        "usd_inr_rate_source": "UNAVAILABLE",
+    })
+    assert explicit_unavail["valuation_metadata"]["fx_available"] is False
+    assert explicit_unavail["assets_breakdown"]["crypto_inr"] == "0.00"
+
+
+def test_networth_api_route_does_not_default_hardcoded_fx():
+    client = TestClient(app)
+    res = client.post(
+        "/api/calculations/networth",
+        json={
+            "user_id": "test_fx_user",
+            "accounts": [{"name": "Savings", "balance": 10000.0, "classification": "asset"}],
+            "crypto": [{"asset": "BTC", "total_quantity": 0.1, "total_value_usd": 9000.0}],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["valuation_metadata"]["fx_available"] is False
+    assert data["valuation_metadata"]["fx_valuation"]["source"] == "UNAVAILABLE"
+    assert data["valuation_metadata"]["usd_inr_exchange_rate"] is None
+    assert data["assets_breakdown"]["crypto_inr"] == "0.00"
+    assert data["net_worth"] == "10000.00"

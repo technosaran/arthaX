@@ -65,7 +65,7 @@ const DEFAULT_RATES: BullionRates = {
   silverChange24h: 1.2,
   silverChangePercent24h: 0.75,
   goldToSilverRatio: 68.75,
-  usdinr: 93.46,
+  usdinr: null,
   goldUsdPerOz: 3865,
   silverUsdPerOz: 47.5,
   dayHighGold24k: 11100,
@@ -738,7 +738,10 @@ export default function GoldSilverSection() {
             </div>
             <span className="text-[var(--app-border)]">|</span>
             <span className="text-xs text-[var(--app-muted)]">
-              USD/INR: <span className="font-mono text-[var(--app-fg)] font-semibold">₹{rates.usdinr}</span>
+              USD/INR:{" "}
+              <span className="font-mono text-[var(--app-fg)] font-semibold">
+                {rates.usdinr && rates.usdinr > 0 ? `₹${rates.usdinr}` : "Unavailable"}
+              </span>
             </span>
             <span className="text-[var(--app-border)]">|</span>
             <span className="text-xs text-[var(--app-muted)]">

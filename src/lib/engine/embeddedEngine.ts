@@ -22,6 +22,7 @@ import {
   calculateProgressiveSlabTax,
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
+import { resolveUsdInrFxTS } from "./fxPolicy";
 
 export interface EmbeddedEngineResult<T = unknown> {
   success: boolean;
@@ -71,7 +72,9 @@ export interface NetWorthInputs {
     total_quantity?: number;
     current_price_usd?: number;
   }>;
-  usd_inr_rate?: number;
+  usd_inr_rate?: number | string | null;
+  usd_inr_rate_source?: string | null;
+  usd_inr_rate_timestamp?: string | null;
   currency?: string;
 }
 
@@ -140,7 +143,13 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   const bonds = inputs.bonds || [];
   const bullion = inputs.bullion || [];
   const crypto = inputs.crypto || [];
-  const usdInrRate = Number(inputs.usd_inr_rate) > 0 ? Number(inputs.usd_inr_rate) : 85.5;
+  const fx = resolveUsdInrFxTS(
+    inputs.usd_inr_rate,
+    inputs.usd_inr_rate_source,
+    inputs.usd_inr_rate_timestamp,
+    crypto.length > 0
+  );
+  const usdInrRate = fx.rate;
   const currency = inputs.currency || "INR";
 
   let liquidCash = 0;
@@ -231,7 +240,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
     const v = Number(c.total_value_usd || 0) || mulMoney(qty, unitUsd);
     cryptoUsd = addMoney(cryptoUsd, v);
   }
-  const cryptoInr = mulMoney(cryptoUsd, usdInrRate);
+  const cryptoInr = usdInrRate !== null ? mulMoney(cryptoUsd, usdInrRate) : 0;
 
   const totalInvestments = sumMoney([
     stocksValuation,
@@ -244,8 +253,15 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   const totalAssets = addMoney(liquidCash, totalInvestments);
   const netWorth = subMoney(totalAssets, totalLiabilities);
   const totalUnpriced = unpricedStocks + unpricedMf + unpricedBonds + unpricedBullion + unpricedCrypto;
-  const hasExplicitFx = Number(inputs.usd_inr_rate) > 0;
-  const pricingFidelity = totalUnpriced > 0 || (crypto.length > 0 && !hasExplicitFx) ? "PARTIAL_FALLBACK" : "FULL_MARKET";
+  const hasFxFallback = crypto.length > 0 && (!fx.available || fx.isStale);
+  const pricingFidelity = totalUnpriced > 0 || hasFxFallback ? "PARTIAL_FALLBACK" : "FULL_MARKET";
+  const valuationWarnings: string[] = [];
+  if (totalUnpriced > 0) {
+    valuationWarnings.push(`${totalUnpriced} holding(s) lack live market quotes and fell back to cost basis.`);
+  }
+  if (fx.warning) {
+    valuationWarnings.push(fx.warning);
+  }
 
   const positiveLiquid = Math.max(0, liquidCash);
   const netCashCushion = subMoney(positiveLiquid, creditCardDebt);
@@ -312,7 +328,20 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
         bullion: unpricedBullion,
         crypto: unpricedCrypto,
       },
-      usd_inr_exchange_rate: usdInrRate.toFixed(2),
+      usd_inr_exchange_rate: fx.rateStr,
+      fx_available: fx.available,
+      fx_unavailable: !fx.available,
+      fx_valuation: {
+        rate: fx.rateStr,
+        available: fx.available,
+        source: fx.source,
+        timestamp: fx.timestamp,
+        age_hours: fx.ageHours,
+        is_stale: fx.isStale,
+        fallback_policy: fx.fallbackPolicy,
+        warning: fx.warning,
+      },
+      valuation_warnings: valuationWarnings,
       valuation_timestamp: new Date().toISOString(),
     },
   };

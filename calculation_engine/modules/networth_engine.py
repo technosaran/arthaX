@@ -16,6 +16,7 @@ from ..core.precision import (
     DEFAULT_CURRENCY,
 )
 from ..core.base_calculator import BaseCalculator
+from ..core.fx_policy import resolve_usd_inr_fx
 
 
 class NetWorthEngine(BaseCalculator):
@@ -30,7 +31,7 @@ class NetWorthEngine(BaseCalculator):
             bonds: List of bond holdings [{ quantity, current_price, avg_buy_price, invested_amount }]
             bullion: List of bullion holdings [{ metal, weight_grams, current_rate_per_gram, total_buy_price }]
             crypto: List of crypto holdings [{ asset, total_quantity, current_price_usd, total_value_usd }]
-            usd_inr_rate: Optional Decimal exchange rate (default ~84.50)
+            usd_inr_rate: Optional Decimal exchange rate (marked UNAVAILABLE if omitted/invalid)
             currency: Preferred output currency (default INR)
         """
         accounts: List[Dict[str, Any]] = inputs.get("accounts", [])
@@ -39,36 +40,19 @@ class NetWorthEngine(BaseCalculator):
         bonds: List[Dict[str, Any]] = inputs.get("bonds", [])
         bullion: List[Dict[str, Any]] = inputs.get("bullion", [])
         crypto: List[Dict[str, Any]] = inputs.get("crypto", [])
-        raw_fx = inputs.get("usd_inr_rate")
-        fx_source = str(inputs.get("usd_inr_rate_source") or ("EXPLICIT" if raw_fx is not None else "STATIC_FALLBACK"))
-        fx_timestamp_raw = inputs.get("usd_inr_rate_timestamp")
-        fx_is_stale = False
-        fx_age_hours: Optional[float] = None
-        fx_warning: Optional[str] = None
 
-        if raw_fx is None or to_decimal(raw_fx) <= Decimal("0"):
-            usd_inr_rate = Decimal("84.50")
-            fx_source = "STATIC_FALLBACK"
-            fx_is_stale = True
-        else:
-            usd_inr_rate = to_decimal(raw_fx)
-            if fx_timestamp_raw:
-                try:
-                    parsed_fx_ts = datetime.fromisoformat(str(fx_timestamp_raw).replace("Z", "+00:00"))
-                    if parsed_fx_ts.tzinfo is None:
-                        parsed_fx_ts = parsed_fx_ts.replace(tzinfo=timezone.utc)
-                    fx_age_hours = round((datetime.now(timezone.utc) - parsed_fx_ts).total_seconds() / 3600.0, 2)
-                    if fx_age_hours > 24.0:
-                        fx_is_stale = True
-                except Exception:
-                    fx_is_stale = True
-
-        if crypto and (fx_source == "STATIC_FALLBACK" or fx_is_stale):
-            fx_warning = (
-                "Crypto INR valuation uses a static/stale USD-INR rate and may not reflect live market FX."
-                if fx_source == "STATIC_FALLBACK"
-                else f"Crypto USD-INR FX rate is stale ({fx_age_hours}h old)."
-            )
+        fx = resolve_usd_inr_fx(
+            raw_fx=inputs.get("usd_inr_rate"),
+            raw_source=inputs.get("usd_inr_rate_source"),
+            raw_timestamp=inputs.get("usd_inr_rate_timestamp"),
+            has_crypto=bool(crypto),
+        )
+        usd_inr_rate = fx.rate
+        fx_source = fx.source
+        fx_timestamp_raw = fx.timestamp
+        fx_is_stale = fx.is_stale
+        fx_age_hours = fx.age_hours
+        fx_warning = fx.warning
 
         preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
 
@@ -228,7 +212,11 @@ class NetWorthEngine(BaseCalculator):
                 val_usd = qty * p_usd
             crypto_usd_valuation += val_usd
 
-        crypto_inr_valuation = crypto_usd_valuation * usd_inr_rate
+        crypto_inr_valuation = (
+            crypto_usd_valuation * usd_inr_rate
+            if usd_inr_rate is not None
+            else Decimal("0.00")
+        )
 
         # 7. Aggregate Total Assets
         total_investments_valuation = (
@@ -353,7 +341,7 @@ class NetWorthEngine(BaseCalculator):
             + unpriced_crypto_count
         )
 
-        has_fx_fallback = bool(crypto and (fx_source == "STATIC_FALLBACK" or fx_is_stale))
+        has_fx_fallback = bool(crypto and (not fx.available or fx_is_stale))
         pricing_fidelity = "PARTIAL_FALLBACK" if (total_unpriced > 0 or has_fx_fallback) else "FULL_MARKET"
         valuation_warnings: List[str] = []
         if total_unpriced > 0:
@@ -373,13 +361,17 @@ class NetWorthEngine(BaseCalculator):
                 "bullion": unpriced_bullion_count,
                 "crypto": unpriced_crypto_count,
             },
-            "usd_inr_exchange_rate": str(usd_inr_rate),
+            "usd_inr_exchange_rate": fx.rate_str,
+            "fx_available": fx.available,
+            "fx_unavailable": not fx.available,
             "fx_valuation": {
-                "rate": str(usd_inr_rate),
+                "rate": fx.rate_str,
+                "available": fx.available,
                 "source": fx_source,
                 "timestamp": fx_timestamp_raw,
                 "age_hours": fx_age_hours,
                 "is_stale": fx_is_stale,
+                "fallback_policy": fx.fallback_policy,
                 "warning": fx_warning,
             },
             "valuation_warnings": valuation_warnings,
