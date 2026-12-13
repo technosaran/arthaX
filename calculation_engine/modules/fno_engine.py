@@ -854,6 +854,8 @@ class FnoQuantEngine(BaseCalculator):
             )
 
         if "legs" in inputs and inputs["legs"] is not None:
+            if inputs.get("spot") is None:
+                raise InvalidFinancialDataError("spot is required when analyzing F&O strategy legs")
             result["strategy_analysis"] = analyze_strategy(
                 legs=inputs["legs"],
                 spot=inputs["spot"],

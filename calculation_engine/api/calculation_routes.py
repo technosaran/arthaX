@@ -4,10 +4,10 @@ Provides production-grade endpoints for all AFCE calculation modules,
 health status, validation metrics dashboard, and audit history.
 """
 
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, Header
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import (
     verify_auth_dependency,
@@ -25,6 +25,10 @@ from ..modules.investment_engine import InvestmentEngine
 from ..modules.portfolio_engine import PortfolioEngine
 from ..modules.reconciliation_engine import ReconciliationEngine
 from ..modules.tax_engine import TaxEngine
+from ..modules.risk_allocation_engine import RiskAllocationEngine
+from ..modules.debt_engine import DebtOptimizationEngine
+from ..modules.goal_engine import GoalPlanningEngine
+from ..modules.fno_engine import FnoQuantEngine
 from ..bank_ingestion import parser_registry
 from ..bank_ingestion.gmail_service import GmailStatementIngestor
 from ..investment_ingestion import investment_parser_registry
@@ -45,6 +49,10 @@ investment_engine = InvestmentEngine()
 portfolio_engine = PortfolioEngine()
 reconciliation_engine = ReconciliationEngine()
 tax_engine = TaxEngine()
+risk_allocation_engine = RiskAllocationEngine()
+debt_optimization_engine = DebtOptimizationEngine()
+goal_planning_engine = GoalPlanningEngine()
+fno_quant_engine = FnoQuantEngine()
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +144,77 @@ class TaxRegimeComparisonRequest(CalculationBaseRequest):
     home_loan_interest_24b: Optional[float] = Field(0.0, ge=0.0)
     hra_exemption: Optional[float] = Field(0.0, ge=0.0)
     other_deductions: Optional[float] = Field(0.0, ge=0.0)
+
+
+class RiskAllocationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    holdings: List[Dict[str, Any]] = Field(default_factory=list)
+    target_allocation: Optional[Dict[str, Any]] = None
+    target_weights: Optional[Dict[str, Any]] = None
+    monthly_investment_surplus: Optional[Union[int, float, str]] = None
+    monthly_surplus: Optional[Union[int, float, str]] = None
+    return_series: Optional[List[float]] = None
+    valuation_series: Optional[List[Union[int, float, Dict[str, Any]]]] = None
+    periods_per_year: Optional[int] = Field(None, ge=1, le=366)
+    frequency: Optional[str] = None
+    risk_free_rate: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class DebtOptimizationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    loan: Optional[Dict[str, Any]] = None
+    principal: Optional[Union[int, float, str]] = None
+    apr_pct: Optional[Union[int, float, str]] = None
+    tenure_months: Optional[int] = Field(None, ge=1, le=600)
+    emi: Optional[Union[int, float, str]] = None
+    extra_monthly_prepayment: Optional[Union[int, float, str]] = None
+    lump_sum_prepayments: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None
+    include_schedule: Optional[bool] = True
+    debts: Optional[List[Dict[str, Any]]] = None
+    extra_monthly_budget: Optional[Union[int, float, str]] = 0
+    arbitrage: Optional[Dict[str, Any]] = None
+    credit_cards: Optional[List[Dict[str, Any]]] = None
+    monthly_net_income: Optional[Union[int, float, str]] = None
+    total_monthly_emis: Optional[Union[int, float, str]] = None
+
+
+class GoalPlanningRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    category: Optional[str] = None
+    target_amount: Optional[Union[int, float, str]] = None
+    current_amount: Optional[Union[int, float, str]] = 0
+    months_remaining: Optional[int] = Field(None, ge=0, le=1200)
+    target_date: Optional[str] = None
+    reference_date: Optional[str] = None
+    inflation_rate_pct: Optional[Union[int, float, str]] = None
+    expected_return_pct: Optional[Union[int, float, str]] = None
+    annual_step_up_pct: Optional[Union[int, float, str]] = 0
+    planned_monthly_sip: Optional[Union[int, float, str]] = None
+    volatility_pct: Optional[Union[int, float, str]] = None
+    num_simulations: Optional[int] = Field(None, ge=10, le=50000)
+    random_seed: Optional[int] = None
+    goals: Optional[List[Dict[str, Any]]] = None
+    available_monthly_surplus: Optional[Union[int, float, str]] = 0
+
+
+class FnoQuantRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    option: Optional[Dict[str, Any]] = None
+    iv_solve: Optional[Dict[str, Any]] = None
+    legs: Optional[List[Dict[str, Any]]] = None
+    spot: Optional[float] = Field(None, gt=0)
+    risk_free_rate: Optional[float] = None
+    dividend_yield: Optional[float] = None
+    default_iv: Optional[float] = Field(None, gt=0)
+    default_expiry_days: Optional[float] = Field(None, ge=0)
+    trades: Optional[List[Dict[str, Any]]] = None
+    charges: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _validate_legs_require_spot(self):
+        if self.legs is not None and self.spot is None:
+            raise ValueError("spot is required when analyzing F&O strategy legs")
+        return self
 
 
 class StatementParseRequest(CalculationBaseRequest):
@@ -369,6 +448,66 @@ def calculate_tax_regimes(
     return {"success": True, "result": res}
 
 
+@router.post("/calculations/portfolio-risk")
+def calculate_portfolio_risk(
+    payload: RiskAllocationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return risk_allocation_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/debt")
+def calculate_debt_optimization(
+    payload: DebtOptimizationRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return debt_optimization_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/goals")
+def calculate_goal_planning(
+    payload: GoalPlanningRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return goal_planning_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/fno")
+def calculate_fno_quant(
+    payload: FnoQuantRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return fno_quant_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException, KeyError) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
 @router.get("/calculations/health")
 def calculation_engine_health():
     return {
@@ -385,6 +524,10 @@ def calculation_engine_health():
             "PortfolioEngine",
             "ReconciliationEngine",
             "TaxEngine",
+            "RiskAllocationEngine",
+            "DebtOptimizationEngine",
+            "GoalPlanningEngine",
+            "FnoQuantEngine",
         ],
     }
 

@@ -23,6 +23,23 @@ import {
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
 import { resolveUsdInrFxTS } from "./fxPolicy";
+import {
+  analyzeFnoStrategy,
+  calculateIcaiFnoTurnover,
+  calculateOptionGreeks,
+  calculateZerodhaCharges,
+  solveImpliedVolatility,
+  type IcaiTradeInput,
+  type InstrumentType,
+  type OptionType,
+  type StrategyLegInput,
+  type TradeSide,
+  type ZerodhaChargesBreakdown,
+} from "@/utils/fnoCalculations";
+
+export { executeRiskAllocationTS } from "./riskAllocationEngine";
+export { executeDebtOptimizationTS } from "./debtEngine";
+export { executeGoalPlanningTS } from "./goalEngine";
 
 export interface EmbeddedEngineResult<T = unknown> {
   success: boolean;
@@ -567,11 +584,19 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
     .filter((x) => Number.isFinite(x) && x >= 0);
   const avgIncome =
     validIncome.length > 0 ? validIncome.reduce((acc, v) => acc + v, 0) / validIncome.length : null;
+  const incomeStd =
+    avgIncome !== null && validIncome.length > 1
+      ? Math.sqrt(validIncome.reduce((acc, v) => acc + (v - avgIncome) ** 2, 0) / validIncome.length)
+      : 0;
   const recurringCommitments =
     inputs.recurring_monthly_commitments !== undefined &&
     inputs.recurring_monthly_commitments !== null &&
     Number.isFinite(Number(inputs.recurring_monthly_commitments))
       ? Math.max(0, Number(inputs.recurring_monthly_commitments))
+      : null;
+  const safeDailyDiscretionary =
+    avgIncome !== null
+      ? roundMoney(Math.max(0, (avgIncome - (recurringCommitments ?? 0)) / 30))
       : null;
 
   if (validExpenses.length === 0) {
@@ -579,9 +604,13 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
       average_monthly_burn: 0,
       median_monthly_burn: 0,
       ewma_monthly_burn: 0,
+      holt_projected_burn: 0,
       burn_volatility_std: 0,
+      income_volatility_std: avgIncome !== null ? roundMoney(incomeStd) : null,
       net_monthly_burn: avgIncome !== null ? roundMoney(-avgIncome) : null,
       committed_burn_ratio: null,
+      cashflow_at_risk_95_monthly: null,
+      safe_daily_discretionary_spend: safeDailyDiscretionary,
       runway_months: 999,
       status: "infinite",
       burn_trend: "stable",
@@ -596,19 +625,20 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
     ewmaBurn = 0.4 * validExpenses[i] + 0.6 * ewmaBurn;
   }
 
-  // Holt's Double Exponential Smoothing (level + trend forecast for next month)
+  // Holt's Damped-Trend Double Exponential Smoothing (level + trend forecast for next month)
   let holtProjectedBurn = ewmaBurn;
   if (validExpenses.length >= 2) {
     const alpha = 0.45;
     const beta = 0.25;
+    const phi = 0.85;
     let level = validExpenses[0];
     let holtTrend = validExpenses[1] - validExpenses[0];
     for (let i = 1; i < validExpenses.length; i++) {
       const prevLevel = level;
-      level = alpha * validExpenses[i] + (1 - alpha) * (level + holtTrend);
-      holtTrend = beta * (level - prevLevel) + (1 - beta) * holtTrend;
+      level = alpha * validExpenses[i] + (1 - alpha) * (level + phi * holtTrend);
+      holtTrend = beta * (level - prevLevel) + (1 - beta) * phi * holtTrend;
     }
-    holtProjectedBurn = Math.max(0, roundMoney(level + holtTrend));
+    holtProjectedBurn = Math.max(0, roundMoney(level + phi * holtTrend));
   }
 
   const burnRate = validExpenses.reduce((acc, v) => acc + v, 0) / validExpenses.length;
@@ -656,9 +686,13 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
       average_monthly_burn: 0,
       median_monthly_burn: 0,
       ewma_monthly_burn: 0,
+      holt_projected_burn: 0,
       burn_volatility_std: 0,
+      income_volatility_std: avgIncome !== null ? roundMoney(incomeStd) : null,
       net_monthly_burn: netBurn,
       committed_burn_ratio: committedRatio,
+      cashflow_at_risk_95_monthly: null,
+      safe_daily_discretionary_spend: safeDailyDiscretionary,
       runway_months: 999,
       status: "infinite",
       burn_trend: "stable",
@@ -671,22 +705,48 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
   const runway = +(liquidCash / burnRate).toFixed(1);
   const status = runway < 3.0 ? "critical" : runway < 6.0 ? "caution" : "healthy";
 
-  let monteCarlo = null;
-  if (validExpenses.length >= 2 && stdDev > 0) {
+  let monteCarlo: {
+    p10_conservative_months: number;
+    p50_median_months: number;
+    p90_optimistic_months: number;
+    probability_depleted_6m: number;
+    probability_depleted_12m: number;
+    cashflow_at_risk_95_monthly: number;
+    models_income_volatility: boolean;
+  } | null = null;
+  let cashflowAtRisk95: number | null = null;
+  if (validExpenses.length >= 2 && (stdDev > 0 || incomeStd > 0)) {
     const simCenter = validExpenses.length >= 3 ? 0.5 * burnRate + 0.5 * ewmaBurn : burnRate;
-    const highBurn = Math.max(1, simCenter + 1.28 * stdDev / Math.sqrt(Math.max(1, runway)));
-    const lowBurn = Math.max(1, simCenter - 1.28 * stdDev / Math.sqrt(Math.max(1, runway)));
+    const floorBurn = Math.max(1, (recurringCommitments ?? 0) * 0.85);
+    const netStd = Math.sqrt(stdDev ** 2 + incomeStd ** 2);
+    const netMean = avgIncome !== null ? simCenter - avgIncome : simCenter;
+    cashflowAtRisk95 = roundMoney(Math.max(floorBurn - (avgIncome ?? 0), netMean + 1.6448536 * netStd));
+
+    const highBurn = Math.max(1, simCenter + (1.28 * stdDev) / Math.sqrt(Math.max(1, runway)));
+    const lowBurn = Math.max(1, simCenter - (1.28 * stdDev) / Math.sqrt(Math.max(1, runway)));
     const p10 = Math.min(120, +(liquidCash / highBurn).toFixed(1));
     const p50 = Math.min(120, +(liquidCash / simCenter).toFixed(1));
     const p90 = Math.min(120, +(liquidCash / lowBurn).toFixed(1));
-    const prob6m = p10 >= 6 ? 0 : p50 <= 6 ? +(1 - Math.max(0, (p90 - 6) / Math.max(1, p90 - p10)) * 0.5).toFixed(3) : +((6 - p10) / Math.max(1, p90 - p10) * 0.5).toFixed(3);
-    const prob12m = p10 >= 12 ? 0 : p50 <= 12 ? +(1 - Math.max(0, (p90 - 12) / Math.max(1, p90 - p10)) * 0.5).toFixed(3) : +((12 - p10) / Math.max(1, p90 - p10) * 0.5).toFixed(3);
+    const prob6m =
+      p10 >= 6
+        ? 0
+        : p50 <= 6
+        ? +(1 - Math.max(0, (p90 - 6) / Math.max(1, p90 - p10)) * 0.5).toFixed(3)
+        : +(((6 - p10) / Math.max(1, p90 - p10)) * 0.5).toFixed(3);
+    const prob12m =
+      p10 >= 12
+        ? 0
+        : p50 <= 12
+        ? +(1 - Math.max(0, (p90 - 12) / Math.max(1, p90 - p10)) * 0.5).toFixed(3)
+        : +(((12 - p10) / Math.max(1, p90 - p10)) * 0.5).toFixed(3);
     monteCarlo = {
       p10_conservative_months: p10,
       p50_median_months: p50,
       p90_optimistic_months: p90,
       probability_depleted_6m: Math.min(1, Math.max(0, prob6m)),
       probability_depleted_12m: Math.min(1, Math.max(0, prob12m)),
+      cashflow_at_risk_95_monthly: cashflowAtRisk95,
+      models_income_volatility: Boolean(avgIncome !== null && incomeStd > 0),
     };
   }
 
@@ -694,7 +754,7 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
   if (netBurn !== null && netBurn <= 0) {
     forecastInsight = `Cashflow-positive by ₹${Math.round(Math.abs(netBurn)).toLocaleString("en-IN")}/mo; liquid buffer (${runway.toFixed(1)}m gross) is compounding.`;
   } else if (trend === "increasing_burn") {
-    forecastInsight = `Recent burn (EWMA ₹${Math.round(ewmaBurn).toLocaleString("en-IN")}/mo) is trending upward; target 6+ months liquid buffer.`;
+    forecastInsight = `Recent burn (EWMA ₹${Math.round(ewmaBurn).toLocaleString("en-IN")}/mo, Holt ₹${Math.round(holtProjectedBurn).toLocaleString("en-IN")}/mo) is trending upward; target 6+ months liquid buffer.`;
   } else if (committedRatio !== null && committedRatio >= 0.6) {
     forecastInsight = `${Math.round(committedRatio * 100)}% of burn is fixed recurring commitments; discretionary flexibility is low.`;
   }
@@ -705,8 +765,11 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
     ewma_monthly_burn: roundMoney(ewmaBurn),
     holt_projected_burn: roundMoney(holtProjectedBurn),
     burn_volatility_std: roundMoney(stdDev),
+    income_volatility_std: avgIncome !== null ? roundMoney(incomeStd) : null,
     net_monthly_burn: netBurn,
     committed_burn_ratio: committedRatio,
+    cashflow_at_risk_95_monthly: cashflowAtRisk95,
+    safe_daily_discretionary_spend: safeDailyDiscretionary,
     runway_months: runway,
     status,
     burn_trend: trend,
@@ -731,6 +794,30 @@ function computeBaselineStatsTS(vals: number[]) {
   const q1 = sorted[Math.floor(n / 4)];
   const q3 = sorted[Math.floor((3 * n) / 4)];
   return { mean, std, median, mad, q1, q3, iqr: Math.max(0, q3 - q1) };
+}
+
+function parseAnomalyTxMsTS(tx: Record<string, unknown>): number | null {
+  const raw = String(tx.date ?? tx.expense_date ?? tx.transaction_date ?? "").trim();
+  if (!raw) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const ms = Date.parse(`${raw}T00:00:00Z`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function normalizeAnomalyMerchantTS(rawTitle: string): { key: string; display: string } {
+  const raw = String(rawTitle || "").trim();
+  const key = raw
+    .toLowerCase()
+    .replace(/\d{3,}/g, " ")
+    .replace(/\b(?:upi|imps|neft|rtgs|nach|ach|ecs|pos|ecom|dr|cr|wdl|tfr|dep|p2m|p2p)\b/gi, " ")
+    .replace(/[^a-z0-9\s]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const display = raw.replace(/\s+/g, " ").slice(0, 60) || key;
+  return { key, display };
 }
 
 export function executeAnomalyDetectionTS(inputs: {
@@ -769,8 +856,17 @@ export function executeAnomalyDetectionTS(inputs: {
   const globalStats = computeBaselineStatsTS(amounts);
 
   const catGroups = new Map<string, number[]>();
-  const merchantGroups = new Map<string, { display: string; vals: number[] }>();
-  for (const { tx, amt } of valid) {
+  const merchantGroups = new Map<
+    string,
+    {
+      display: string;
+      vals: number[];
+      entries: Array<{ idx: number; amt: number; dtMs: number | null; isRec: boolean }>;
+    }
+  >();
+  const normMerchs: Array<{ key: string; display: string }> = [];
+
+  valid.forEach(({ tx, amt }, idx) => {
     const rawCat = String(tx.category ?? "").trim().toLowerCase();
     if (rawCat && rawCat !== "other" && rawCat !== "uncategorized" && rawCat !== "unknown") {
       const arr = catGroups.get(rawCat) || [];
@@ -778,14 +874,21 @@ export function executeAnomalyDetectionTS(inputs: {
       catGroups.set(rawCat, arr);
     }
 
-    const rawTitle = String(tx.title ?? "").trim();
-    const normMerch = rawTitle.toLowerCase().replace(/\d{3,}/g, " ").replace(/\s+/g, " ").trim();
-    if (normMerch.length >= 3) {
-      const mGroup = merchantGroups.get(normMerch) || { display: rawTitle, vals: [] };
+    const rawTitle = String(tx.title ?? tx.merchant_name ?? "").trim();
+    const merch = normalizeAnomalyMerchantTS(rawTitle);
+    normMerchs.push(merch);
+    if (merch.key.length >= 3) {
+      const mGroup = merchantGroups.get(merch.key) || { display: merch.display, vals: [], entries: [] };
       mGroup.vals.push(amt);
-      merchantGroups.set(normMerch, mGroup);
+      mGroup.entries.push({
+        idx,
+        amt,
+        dtMs: parseAnomalyTxMsTS(tx),
+        isRec: Boolean(tx.is_recurring),
+      });
+      merchantGroups.set(merch.key, mGroup);
     }
-  }
+  });
 
   const catBaselines = new Map<string, ReturnType<typeof computeBaselineStatsTS>>();
   for (const [cat, vals] of catGroups.entries()) {
@@ -822,14 +925,79 @@ export function executeAnomalyDetectionTS(inputs: {
     }
   });
 
+  // 48h Velocity Burst & Subscription/Periodic Price Creep detection
+  const velocityBurstInfo = new Map<number, { count: number; total: number; median: number; display: string }>();
+  const priceCreepInfo = new Map<number, { prior_median: number; pct_jump: number; display: string }>();
+  const HOURS_48_MS = 48 * 3600 * 1000;
+
+  for (const [, info] of merchantGroups.entries()) {
+    const dated = info.entries
+      .filter((e): e is { idx: number; amt: number; dtMs: number; isRec: boolean } => e.dtMs !== null)
+      .sort((a, b) => a.dtMs - b.dtMs);
+    if (dated.length < 3) continue;
+
+    const mMedian = medianNumTS(dated.map((e) => e.amt));
+    if (mMedian > 0) {
+      let left = 0;
+      for (let right = 0; right < dated.length; right++) {
+        while (dated[right].dtMs - dated[left].dtMs > HOURS_48_MS) {
+          left += 1;
+        }
+        const window = dated.slice(left, right + 1);
+        if (window.length >= 3) {
+          const winTotal = window.reduce((s, e) => s + e.amt, 0);
+          if (winTotal > 2 * mMedian) {
+            for (const w of window) {
+              velocityBurstInfo.set(w.idx, {
+                count: window.length,
+                total: roundMoney(winTotal),
+                median: roundMoney(mMedian),
+                display: info.display,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    const anyRecurring = dated.some((e) => e.isRec);
+    const gapsDays: number[] = [];
+    for (let k = 1; k < dated.length; k++) {
+      gapsDays.push((dated[k].dtMs - dated[k - 1].dtMs) / 86_400_000);
+    }
+    let isPeriodic = false;
+    if (gapsDays.length > 0) {
+      const medGap = medianNumTS(gapsDays);
+      if (medGap >= 5) {
+        const tol = Math.max(5, 0.25 * medGap);
+        const withinTol = gapsDays.filter((g) => Math.abs(g - medGap) <= tol).length;
+        if (withinTol / gapsDays.length >= 0.6) {
+          isPeriodic = true;
+        }
+      }
+    }
+
+    if (anyRecurring || isPeriodic) {
+      const priorMedian = medianNumTS(dated.slice(0, -1).map((e) => e.amt));
+      const latest = dated[dated.length - 1];
+      if (priorMedian > 0 && latest.amt > priorMedian * 1.12) {
+        const pctJump = +(((latest.amt - priorMedian) / priorMedian) * 100).toFixed(1);
+        priceCreepInfo.set(latest.idx, {
+          prior_median: roundMoney(priorMedian),
+          pct_jump: pctJump,
+          display: info.display,
+        });
+      }
+    }
+  }
+
   const threshold = 2.5;
   const items: Array<Record<string, unknown>> = [];
 
   valid.forEach(({ tx, amt }, idx) => {
     const rawCat = String(tx.category ?? "").trim();
     const normCat = rawCat.toLowerCase();
-    const rawTitle = String(tx.title ?? "").trim();
-    const normMerch = rawTitle.toLowerCase().replace(/\d{3,}/g, " ").replace(/\s+/g, " ").trim();
+    const normMerch = normMerchs[idx].key;
     const merchantBaseEntry = merchantBaselines.get(normMerch);
 
     const usedCat = catBaselines.has(normCat);
@@ -848,19 +1016,26 @@ export function executeAnomalyDetectionTS(inputs: {
     if (merchantBaseEntry && merchantBaseEntry.stats.median > 0) {
       const mStats = merchantBaseEntry.stats;
       merchantModZ = mStats.mad > 0 ? +((0.6745 * Math.abs(amt - mStats.median)) / mStats.mad).toFixed(2) : 0;
-      if (amt >= mStats.median * 2.5 && (mStats.mad === 0 || merchantModZ >= 3.0)) {
+      const mIqrFence = mStats.iqr > 0 ? mStats.q3 + 1.5 * mStats.iqr : Infinity;
+      if (
+        (amt >= mStats.median * 2.5 && (mStats.mad === 0 || merchantModZ >= 3.0)) ||
+        (mStats.iqr > 0 && amt > mIqrFence && amt >= mStats.median * 2.5)
+      ) {
         isMerchantSpike = true;
       }
     }
 
     const isSpike = isCatOrGlobalSpike || isMerchantSpike;
     const isDup = dupIndices.has(idx);
-    if (!isSpike && !isDup) return;
+    const vb = velocityBurstInfo.get(idx);
+    const pc = priceCreepInfo.get(idx);
+    if (!isSpike && !isDup && !vb && !pc) return;
 
     const dateVal = String(tx.date ?? tx.expense_date ?? "");
     let anomalyType = "global_spike";
     let reason = "";
     let score = 0.7;
+    let baselineMedian = roundMoney(base.median);
 
     if (isDup && !isSpike) {
       anomalyType = "duplicate_charge";
@@ -871,6 +1046,17 @@ export function executeAnomalyDetectionTS(inputs: {
       const ratio = +(amt / Math.max(merchantBaseEntry.stats.median, 1)).toFixed(1);
       reason = `${ratio}x higher than your usual ${merchantBaseEntry.display} spend (median ₹${Math.round(merchantBaseEntry.stats.median).toLocaleString("en-IN")})`;
       score = +Math.min(0.97, Math.max(0.68, merchantModZ / 6.0)).toFixed(2);
+      baselineMedian = roundMoney(merchantBaseEntry.stats.median);
+    } else if (pc && !isSpike) {
+      anomalyType = "price_creep";
+      reason = `Recurring ${pc.display} charge jumped +${pc.pct_jump.toFixed(1)}% (₹${Math.round(amt).toLocaleString("en-IN")} vs prior median ₹${Math.round(pc.prior_median).toLocaleString("en-IN")})`;
+      score = +Math.min(0.9, Math.max(0.65, 0.55 + pc.pct_jump / 100)).toFixed(2);
+      baselineMedian = pc.prior_median;
+    } else if (vb && !isSpike) {
+      anomalyType = "velocity_burst";
+      reason = `Velocity burst: ${vb.count} ${vb.display} transactions within 48h totaling ₹${Math.round(vb.total).toLocaleString("en-IN")} (>2x median ₹${Math.round(vb.median).toLocaleString("en-IN")})`;
+      score = 0.78;
+      baselineMedian = vb.median;
     } else {
       anomalyType = usedCat ? "category_spike" : "global_spike";
       const ratio = +(amt / Math.max(base.median, 1)).toFixed(1);
@@ -891,7 +1077,7 @@ export function executeAnomalyDetectionTS(inputs: {
       is_anomaly: true,
       anomaly_type: anomalyType,
       anomaly_score: score,
-      baseline_median: roundMoney(base.median),
+      baseline_median: baselineMedian,
       anomaly_reason: reason,
     });
   });
@@ -1838,5 +2024,230 @@ export function executeRecurringPredictionTS(inputs: {
     estimated_monthly_recurring_burn: estMonthlyBurn,
     upcoming_horizon_total: upcomingTotal,
     items: detected,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8. Quantitative F&O Engine (TS Embedded Fallback matching Python FnoQuantEngine)
+// ---------------------------------------------------------------------------
+export interface FnoQuantInputs {
+  option?: {
+    spot: number;
+    strike: number;
+    time_to_expiry_years: number;
+    risk_free_rate?: number;
+    volatility: number;
+    option_type: OptionType;
+    dividend_yield?: number;
+  };
+  iv_solve?: {
+    market_price: number;
+    spot: number;
+    strike: number;
+    time_to_expiry_years: number;
+    risk_free_rate?: number;
+    option_type: OptionType;
+    dividend_yield?: number;
+  };
+  legs?: StrategyLegInput[];
+  spot?: number;
+  risk_free_rate?: number;
+  dividend_yield?: number;
+  default_iv?: number;
+  default_expiry_days?: number;
+  trades?: IcaiTradeInput[];
+  charges?: {
+    instrument_type: InstrumentType;
+    side: TradeSide;
+    quantity: number;
+    price: number;
+  };
+}
+
+export interface FnoQuantData {
+  option_greeks?: {
+    theoretical_price: number;
+    delta: number;
+    gamma: number;
+    theta_per_day: number;
+    vega_per_1pct: number;
+    rho: number;
+    intrinsic_value: number;
+    time_value: number;
+    moneyness: string;
+  };
+  implied_volatility?: {
+    iv: number | null;
+    converged: boolean;
+    iterations: number;
+    reason: string;
+  };
+  strategy_analysis?: Record<string, unknown>;
+  icai_turnover_audit?: Record<string, unknown>;
+  zerodha_charges?: Record<string, string>;
+}
+
+function formatZerodhaChargesNumbersSnake(ch: ZerodhaChargesBreakdown) {
+  return {
+    brokerage: ch.brokerage,
+    stt: ch.stt,
+    exchange_charges: ch.exchangeCharges,
+    sebi_charges: ch.sebiCharges,
+    stamp_duty: ch.stampDuty,
+    gst: ch.gst,
+    total_charges: ch.totalCharges,
+    turnover: ch.turnover,
+  };
+}
+
+/**
+ * Executes F&O BSM Greeks, IV solver, multi-leg strategy payoff/stress matrix,
+ * Zerodha charges, and ICAI Sec 44AB turnover audit with EmbeddedEngineResult parity.
+ */
+export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<FnoQuantData> {
+  const data: FnoQuantData = {};
+
+  if (inputs.option) {
+    const opt = inputs.option;
+    const g = calculateOptionGreeks(
+      opt.spot,
+      opt.strike,
+      opt.time_to_expiry_years,
+      opt.risk_free_rate ?? 0.065,
+      opt.volatility,
+      opt.option_type,
+      opt.dividend_yield ?? 0
+    );
+    data.option_greeks = {
+      theoretical_price: g.theoreticalPrice,
+      delta: g.delta,
+      gamma: g.gamma,
+      theta_per_day: g.thetaPerDay,
+      vega_per_1pct: g.vegaPer1Pct,
+      rho: g.rho,
+      intrinsic_value: g.intrinsicValue,
+      time_value: g.timeValue,
+      moneyness: g.moneyness,
+    };
+  }
+
+  if (inputs.iv_solve) {
+    const ivs = inputs.iv_solve;
+    data.implied_volatility = solveImpliedVolatility(
+      ivs.market_price,
+      ivs.spot,
+      ivs.strike,
+      ivs.time_to_expiry_years,
+      ivs.risk_free_rate ?? 0.065,
+      ivs.option_type,
+      ivs.dividend_yield ?? 0
+    );
+  }
+
+  if (inputs.legs) {
+    if (inputs.spot === undefined || inputs.spot === null) {
+      throw new Error("spot is required when analyzing F&O strategy legs");
+    }
+    const sa = analyzeFnoStrategy(inputs.legs, Number(inputs.spot), {
+      riskFreeRate: inputs.risk_free_rate,
+      dividendYield: inputs.dividend_yield,
+      defaultIv: inputs.default_iv,
+      defaultExpiryDays: inputs.default_expiry_days,
+    });
+    data.strategy_analysis = {
+      strategy_name: sa.strategyName,
+      spot: sa.spot,
+      net_entry_cashflow: sa.netEntryCashflow.toFixed(2),
+      cashflow_type: sa.cashflowType,
+      total_charges: sa.totalCharges.toFixed(2),
+      leg_charges: sa.legCharges.map(formatZerodhaChargesNumbersSnake),
+      breakevens: sa.breakevens,
+      max_profit: sa.maxProfit,
+      max_loss: sa.maxLoss,
+      risk_reward_ratio: sa.riskRewardRatio,
+      payoff_curve: sa.payoffCurve.map((pt) => ({
+        spot: pt.spot,
+        payoff: pt.payoff,
+        net_payoff: pt.netPayoff,
+      })),
+      portfolio_greeks: {
+        net_delta: sa.portfolioGreeks.netDelta,
+        net_gamma: sa.portfolioGreeks.netGamma,
+        net_theta_per_day: sa.portfolioGreeks.netThetaPerDay,
+        net_vega_per_1pct: sa.portfolioGreeks.netVegaPer1Pct,
+        net_rho: sa.portfolioGreeks.netRho,
+      },
+      stress_matrix: {
+        spot_shocks_pct: sa.stressMatrix.spotShocksPct,
+        iv_shocks_pct: sa.stressMatrix.ivShocksPct,
+        rows: sa.stressMatrix.rows.map((r) => ({
+          spot_shock_pct: r.spotShockPct,
+          shocked_spot: r.shockedSpot,
+          scenarios: r.scenarios.map((sc) => ({
+            spot_shock_pct: sc.spotShockPct,
+            iv_shock_pct: sc.ivShockPct,
+            shocked_spot: sc.shockedSpot,
+            pnl: sc.pnl,
+            net_pnl: sc.netPnl,
+          })),
+        })),
+      },
+    };
+  }
+
+  if (inputs.trades) {
+    const ia = calculateIcaiFnoTurnover(inputs.trades);
+    data.icai_turnover_audit = {
+      total_turnover: ia.totalTurnover.toFixed(2),
+      futures_turnover: ia.futuresTurnover.toFixed(2),
+      options_turnover: ia.optionsTurnover.toFixed(2),
+      gross_pnl: ia.grossPnl.toFixed(2),
+      total_charges: ia.totalCharges.toFixed(2),
+      net_pnl: ia.netPnl.toFixed(2),
+      sec_44ab_threshold: ia.sec44abThreshold.toFixed(2),
+      tax_audit_required: ia.taxAuditRequired,
+      advisory_warning: ia.advisoryWarning,
+      audit_status: ia.auditStatus,
+      audit_message: ia.auditMessage,
+      trade_count: ia.tradeCount,
+      trade_breakdowns: ia.tradeBreakdowns.map((b) => ({
+        index: b.index,
+        instrument_type: b.instrumentType,
+        side: b.side,
+        gross_pnl: b.grossPnl.toFixed(2),
+        charges: b.charges.toFixed(2),
+        net_pnl: b.netPnl.toFixed(2),
+        sell_turnover: b.sellTurnover.toFixed(2),
+        icai_turnover: b.icaiTurnover.toFixed(2),
+      })),
+    };
+  }
+
+  if (inputs.charges) {
+    const ch = inputs.charges;
+    const res = calculateZerodhaCharges(ch.instrument_type, ch.side, ch.quantity, ch.price);
+    data.zerodha_charges = {
+      brokerage: res.brokerage.toFixed(2),
+      stt: res.stt.toFixed(2),
+      exchange_charges: res.exchangeCharges.toFixed(2),
+      sebi_charges: res.sebiCharges.toFixed(2),
+      stamp_duty: res.stampDuty.toFixed(2),
+      gst: res.gst.toFixed(2),
+      total_charges: res.totalCharges.toFixed(2),
+      turnover: res.turnover.toFixed(2),
+    };
+  }
+
+  if (Object.keys(data).length === 0) {
+    throw new Error(
+      "No recognized F&O calculation section provided (expected one of: option, iv_solve, legs, trades, charges)"
+    );
+  }
+
+  return {
+    success: true,
+    data,
+    _engine: "ts_embedded_engine",
+    calculated_at: new Date().toISOString(),
   };
 }

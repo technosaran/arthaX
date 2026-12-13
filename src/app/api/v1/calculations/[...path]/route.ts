@@ -10,9 +10,13 @@ import {
   executeAnomalyDetectionTS,
   executeBudgetAnalysisTS,
   executeCashRunwayTS,
+  executeDebtOptimizationTS,
+  executeFnoQuantTS,
+  executeGoalPlanningTS,
   executeNetWorthTS,
   executePortfolioMetricsTS,
   executeRecurringPredictionTS,
+  executeRiskAllocationTS,
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
 
@@ -57,6 +61,18 @@ function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>)
     case "portfolio":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executePortfolioMetricsTS(body as any);
+    case "portfolio-risk":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeRiskAllocationTS(body as any);
+    case "debt":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeDebtOptimizationTS(body as any);
+    case "goals":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeGoalPlanningTS(body as any);
+    case "fno":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeFnoQuantTS(body as any);
     default:
       return null;
   }
@@ -220,6 +236,10 @@ export async function GET(
           "PortfolioEngine",
           "ReconciliationEngine",
           "TaxEngine",
+          "RiskAllocationEngine",
+          "DebtOptimizationEngine",
+          "GoalPlanningEngine",
+          "FnoQuantEngine",
         ],
         _engine: "ts_embedded_fallback",
       }, { headers: { "X-Request-Id": requestId } });
