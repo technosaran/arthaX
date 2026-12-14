@@ -79,8 +79,7 @@ jobs:
           fi
 
           if [ -z "$SUPABASE_DB_PASSWORD" ]; then
-            echo "::error::SUPABASE_DB_PASSWORD is missing! Please configure it in the 'production' Environment Secrets or Repository Secrets."
-            exit 1
+            echo "::notice::SUPABASE_DB_PASSWORD is not set; using Supabase CLI temporary login role via SUPABASE_ACCESS_TOKEN."
           fi
 
           echo "✔ Secret validation passed. Proceeding with migration."
@@ -88,7 +87,7 @@ jobs:
       - name: 3. Set Up Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: v2.20.1
+          version: v2.116.0
 
       - name: 4. Verify CLI Installation
         run: |
@@ -99,7 +98,11 @@ jobs:
       - name: 5. Link Project to Supabase
         run: |
           echo "Connecting to remote Supabase project..."
-          supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD"
+          if [ -n "$SUPABASE_DB_PASSWORD" ]; then
+            supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD" --yes
+          else
+            supabase link --project-ref "$SUPABASE_PROJECT_ID" --yes
+          fi
           echo "✔ Successfully linked remote Supabase project."
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -109,9 +112,15 @@ jobs:
       - name: 6. Push Database Migrations
         run: |
           echo "Applying pending migrations to Supabase database..."
-          supabase db push --password "$SUPABASE_DB_PASSWORD"
-          echo "Verifying remote migration ledger..."
-          supabase migration list --password "$SUPABASE_DB_PASSWORD"
+          if [ -n "$SUPABASE_DB_PASSWORD" ]; then
+            supabase db push --linked --password "$SUPABASE_DB_PASSWORD" --yes
+            echo "Verifying remote migration ledger..."
+            supabase migration list --linked --password "$SUPABASE_DB_PASSWORD"
+          else
+            supabase db push --linked --yes
+            echo "Verifying remote migration ledger..."
+            supabase migration list --linked
+          fi
           echo "✔ Database migrations applied and verified."
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
