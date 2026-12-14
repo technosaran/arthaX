@@ -55,11 +55,21 @@ _MAX_WRITE_ATTEMPTS = 3
 _RETRY_BACKOFF_BASE_SEC = 0.05
 
 
+def _default_spool_dir() -> str:
+    if hasattr(os, "getuid"):
+        owner_tag = f"uid_{os.getuid()}"
+    else:
+        raw_user = os.getenv("USERNAME") or os.getenv("USER") or "local"
+        safe_user = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in raw_user)[:32] or "local"
+        owner_tag = f"user_{safe_user}"
+    return os.path.join(tempfile.gettempdir(), f"arthax_audit_{owner_tag}")
+
+
 def _get_spool_file_path() -> str:
     explicit = (os.getenv("ARTHAX_AUDIT_SPOOL_PATH") or "").strip()
     if explicit:
         return explicit
-    return os.path.join(tempfile.gettempdir(), "arthax_calc_audit_spool.jsonl")
+    return os.path.join(_default_spool_dir(), "arthax_calc_audit_spool.jsonl")
 
 
 def _get_supabase_audit_creds() -> Optional[Tuple[str, str]]:
@@ -279,7 +289,13 @@ def _quarantine_malformed_record(
 
 def _write_spool_records(records: List[Dict[str, Any]]) -> None:
     path = _get_spool_file_path()
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    parent_dir = os.path.dirname(path) or "."
+    os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+    if os.path.abspath(parent_dir) == os.path.abspath(_default_spool_dir()):
+        try:
+            os.chmod(parent_dir, 0o700)
+        except OSError:
+            pass
     if not records:
         if os.path.exists(path):
             try:
@@ -287,9 +303,16 @@ def _write_spool_records(records: List[Dict[str, Any]]) -> None:
             except Exception:
                 pass
         return
-    tmp_path = f"{path}.tmp.{os.getpid()}"
+    tmp_path = f"{path}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
     try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        fd = os.open(tmp_path, flags, 0o600)
+        try:
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
             for rec in records:
                 fh.write(json.dumps(rec, default=str) + "\n")
             fh.flush()
@@ -297,7 +320,15 @@ def _write_spool_records(records: List[Dict[str, Any]]) -> None:
                 os.fsync(fh.fileno())
             except OSError:
                 pass
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
         os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     except Exception:
         try:
             if os.path.exists(tmp_path):

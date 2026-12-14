@@ -16,6 +16,10 @@ from .auth import (
     has_scope,
     is_production_env,
 )
+from .rate_limit import (
+    rate_limit_dependency,
+    rate_limit_ip_dependency,
+)
 
 from ..modules.expense_engine import ExpenseEngine
 from ..modules.income_engine import IncomeEngine
@@ -273,7 +277,7 @@ def resolve_user_id(
     return resolve_authorized_user_id(auth, payload_user_id=payload_user_id, x_user_id=x_user_id)
 
 
-@router.post("/calculations/expenses")
+@router.post("/calculations/expenses", dependencies=[Depends(rate_limit_dependency)])
 def calculate_expenses(
     payload: ExpensesCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -288,7 +292,7 @@ def calculate_expenses(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/income")
+@router.post("/calculations/income", dependencies=[Depends(rate_limit_dependency)])
 def calculate_income(
     payload: IncomeCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -303,7 +307,7 @@ def calculate_income(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/budget")
+@router.post("/calculations/budget", dependencies=[Depends(rate_limit_dependency)])
 def calculate_budget(
     payload: BudgetCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -318,7 +322,7 @@ def calculate_budget(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/networth")
+@router.post("/calculations/networth", dependencies=[Depends(rate_limit_dependency)])
 def calculate_networth(
     payload: NetWorthCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -333,7 +337,7 @@ def calculate_networth(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/investments")
+@router.post("/calculations/investments", dependencies=[Depends(rate_limit_dependency)])
 def calculate_investments(
     payload: InvestmentCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -348,7 +352,7 @@ def calculate_investments(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/portfolio")
+@router.post("/calculations/portfolio", dependencies=[Depends(rate_limit_dependency)])
 def calculate_portfolio(
     payload: PortfolioCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -363,7 +367,7 @@ def calculate_portfolio(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/reconciliation")
+@router.post("/calculations/reconciliation", dependencies=[Depends(rate_limit_dependency)])
 def calculate_reconciliation(
     payload: ReconciliationCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -378,7 +382,7 @@ def calculate_reconciliation(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/tax")
+@router.post("/calculations/tax", dependencies=[Depends(rate_limit_dependency)])
 def calculate_tax(
     payload: TaxCalculationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -393,7 +397,7 @@ def calculate_tax(
         raise HTTPException(status_code=422, detail=str(ve))
 
 
-@router.post("/calculations/tax/regimes")
+@router.post("/calculations/tax/regimes", dependencies=[Depends(rate_limit_dependency)])
 def calculate_tax_regimes(
     payload: TaxRegimeComparisonRequest,
     x_user_id: Optional[str] = Header(None),
@@ -448,7 +452,7 @@ def calculate_tax_regimes(
     return {"success": True, "result": res}
 
 
-@router.post("/calculations/portfolio-risk")
+@router.post("/calculations/portfolio-risk", dependencies=[Depends(rate_limit_dependency)])
 def calculate_portfolio_risk(
     payload: RiskAllocationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -463,7 +467,7 @@ def calculate_portfolio_risk(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/debt")
+@router.post("/calculations/debt", dependencies=[Depends(rate_limit_dependency)])
 def calculate_debt_optimization(
     payload: DebtOptimizationRequest,
     x_user_id: Optional[str] = Header(None),
@@ -478,7 +482,7 @@ def calculate_debt_optimization(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/goals")
+@router.post("/calculations/goals", dependencies=[Depends(rate_limit_dependency)])
 def calculate_goal_planning(
     payload: GoalPlanningRequest,
     x_user_id: Optional[str] = Header(None),
@@ -493,7 +497,7 @@ def calculate_goal_planning(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.post("/calculations/fno")
+@router.post("/calculations/fno", dependencies=[Depends(rate_limit_dependency)])
 def calculate_fno_quant(
     payload: FnoQuantRequest,
     x_user_id: Optional[str] = Header(None),
@@ -508,7 +512,7 @@ def calculate_fno_quant(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.get("/calculations/health")
+@router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def calculation_engine_health():
     return {
         "status": "healthy",
@@ -532,7 +536,7 @@ def calculation_engine_health():
     }
 
 
-@router.get("/calculations/validation")
+@router.get("/calculations/validation", dependencies=[Depends(rate_limit_dependency)])
 def get_validation_dashboard(_auth: dict = Depends(require_admin_or_service)):
     """
     Returns calculation accuracy pass rates, total executed, failed details,
@@ -541,7 +545,7 @@ def get_validation_dashboard(_auth: dict = Depends(require_admin_or_service)):
     return get_validation_metrics()
 
 
-@router.get("/calculations/history")
+@router.get("/calculations/history", dependencies=[Depends(rate_limit_dependency)])
 def get_history(
     limit: int = Query(50, ge=1, le=500),
     type: Optional[str] = Query(None),
@@ -585,7 +589,7 @@ def get_history(
 # ---------------------------------------------------------------------------
 # Statement Parsing & Transaction Intelligence Endpoints
 # ---------------------------------------------------------------------------
-@router.post("/statements/parse")
+@router.post("/statements/parse", dependencies=[Depends(rate_limit_dependency)])
 def parse_bank_statement(
     payload: StatementParseRequest,
     x_user_id: Optional[str] = Header(None),
@@ -676,7 +680,7 @@ def parse_bank_statement(
     }
 
 
-@router.post("/transactions/classify")
+@router.post("/transactions/classify", dependencies=[Depends(rate_limit_dependency)])
 def classify_batch_transactions(
     payload: TransactionClassifyBatchRequest,
     x_user_id: Optional[str] = Header(None),
@@ -763,7 +767,7 @@ def classify_batch_transactions(
     }
 
 
-@router.post("/investments/parse-statement")
+@router.post("/investments/parse-statement", dependencies=[Depends(rate_limit_dependency)])
 def parse_investment_statement(
     payload: InvestmentStatementParseRequest,
     x_user_id: Optional[str] = Header(None),
@@ -809,7 +813,7 @@ def parse_investment_statement(
     return parse_result.model_dump(mode="json")
 
 
-@router.post("/statements/gmail/sync")
+@router.post("/statements/gmail/sync", dependencies=[Depends(rate_limit_dependency)])
 def sync_gmail_statements(
     payload: GmailSyncRequest,
     x_user_id: Optional[str] = Header(None),

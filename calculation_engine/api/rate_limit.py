@@ -1,0 +1,458 @@
+"""
+Sliding-Window Rate Limiter for ArthaX FastAPI Services.
+- Uses Upstash Redis REST (atomic ZSET sliding-window via Lua EVAL) when configured.
+- Falls back cleanly to a thread-safe, bounded in-memory sliding-window store.
+- Enforces per-user and per-IP rate limits with normalized route buckets so
+  `/api`, `/api/py`, and root mount aliases share the same budget.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+import json
+import logging
+import math
+import os
+import threading
+import time
+from typing import Any, Deque, Dict, Optional, Tuple
+import urllib.request
+import uuid
+
+from fastapi import Depends, HTTPException, Request, Response
+
+from .auth import verify_auth_dependency
+
+_LOG = logging.getLogger("arthax.rate_limit")
+
+_MAX_MEMORY_KEYS = 10_000
+_DEFAULT_WINDOW_SECONDS = 60
+
+_LUA_SLIDING_WINDOW = (
+    "local key = KEYS[1] "
+    "local now_ms = tonumber(ARGV[1]) "
+    "local window_ms = tonumber(ARGV[2]) "
+    "local limit = tonumber(ARGV[3]) "
+    "local member = ARGV[4] "
+    "local cutoff = now_ms - window_ms "
+    "redis.call('ZREMRANGEBYSCORE', key, '-inf', cutoff) "
+    "local count = redis.call('ZCARD', key) "
+    "if count >= limit then "
+    "  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES') "
+    "  local oldest_score = tonumber(oldest[2]) or now_ms "
+    "  return {0, count, oldest_score} "
+    "end "
+    "redis.call('ZADD', key, now_ms, member) "
+    "redis.call('PEXPIRE', key, window_ms) "
+    "local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES') "
+    "local oldest_score = tonumber(oldest[2]) or now_ms "
+    "return {1, count + 1, oldest_score}"
+)
+
+
+@dataclass(frozen=True)
+class RateLimitPolicy:
+    bucket: str
+    limit: int
+    window_seconds: int
+
+
+@dataclass(frozen=True)
+class RateLimitDecision:
+    allowed: bool
+    limit: int
+    remaining: int
+    reset_at: int
+    retry_after: int
+    backend: str
+
+
+def _env_int(name: str, default: int, minimum: int = 1) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def is_rate_limiting_enabled() -> bool:
+    if os.getenv("ARTHAX_RATE_LIMIT_DISABLED") == "1":
+        return False
+    if os.getenv("ARTHAX_RATE_LIMIT_ENABLED") == "0":
+        return False
+    return True
+
+
+def _get_upstash_redis_creds() -> Optional[Tuple[str, str]]:
+    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_RATE_LIMIT_TEST_REDIS_ENABLED") != "1":
+        return None
+    url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+    if url and token and "dummy" not in url.lower():
+        return url, token
+    return None
+
+
+class _InMemorySlidingWindowStore:
+    """Thread-safe, bounded sliding-window rate-limit store."""
+
+    def __init__(self, max_keys: int = _MAX_MEMORY_KEYS) -> None:
+        self._lock = threading.Lock()
+        self._entries: Dict[str, Deque[float]] = {}
+        self._max_keys = max_keys
+
+    def _prune_locked(self, now: float, window_seconds: int) -> None:
+        if len(self._entries) < self._max_keys:
+            return
+        cutoff = now - window_seconds
+        expired_keys = [
+            k for k, dq in self._entries.items() if not dq or dq[-1] <= cutoff
+        ]
+        for k in expired_keys:
+            self._entries.pop(k, None)
+        while len(self._entries) >= self._max_keys:
+            oldest_key = next(iter(self._entries), None)
+            if oldest_key is None:
+                break
+            self._entries.pop(oldest_key, None)
+
+    def consume(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int,
+        now: Optional[float] = None,
+    ) -> RateLimitDecision:
+        ts = time.time() if now is None else float(now)
+        cutoff = ts - window_seconds
+        with self._lock:
+            dq = self._entries.get(key)
+            if dq is None:
+                self._prune_locked(ts, window_seconds)
+                dq = deque()
+                self._entries[key] = dq
+
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+
+            if len(dq) >= limit:
+                oldest = dq[0] if dq else ts
+                reset_at = math.ceil(oldest + window_seconds)
+                retry_after = max(1, math.ceil(oldest + window_seconds - ts))
+                return RateLimitDecision(
+                    allowed=False,
+                    limit=limit,
+                    remaining=0,
+                    reset_at=reset_at,
+                    retry_after=retry_after,
+                    backend="memory",
+                )
+
+            dq.append(ts)
+            oldest = dq[0]
+            reset_at = math.ceil(oldest + window_seconds)
+            remaining = max(0, limit - len(dq))
+            return RateLimitDecision(
+                allowed=True,
+                limit=limit,
+                remaining=remaining,
+                reset_at=reset_at,
+                retry_after=0,
+                backend="memory",
+            )
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_MEMORY_STORE = _InMemorySlidingWindowStore()
+
+
+def reset_rate_limiter_for_testing() -> None:
+    """Clears in-memory sliding-window buckets for deterministic unit tests."""
+    _MEMORY_STORE.clear()
+
+
+def _consume_upstash_redis(
+    creds: Tuple[str, str],
+    key: str,
+    limit: int,
+    window_seconds: int,
+    now: float,
+) -> Optional[RateLimitDecision]:
+    url, token = creds
+    now_ms = int(now * 1000)
+    window_ms = int(window_seconds * 1000)
+    redis_key = f"arthax:py:rl:{key}"
+    member = f"{now_ms}:{uuid.uuid4().hex[:12]}"
+    cmd = [
+        "EVAL",
+        _LUA_SLIDING_WINDOW,
+        1,
+        redis_key,
+        str(now_ms),
+        str(window_ms),
+        str(int(limit)),
+        member,
+    ]
+    try:
+        payload = json.dumps(cmd).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            status = getattr(resp, "status", 200)
+            if not (200 <= status < 300):
+                return None
+            raw = resp.read().decode("utf-8")
+            body = json.loads(raw) if raw else {}
+            if not isinstance(body, dict) or body.get("error"):
+                return None
+            result = body.get("result")
+            if not isinstance(result, list) or len(result) < 3:
+                return None
+            allowed = int(result[0]) == 1
+            count = int(result[1])
+            oldest_ms = float(result[2])
+            reset_at = math.ceil((oldest_ms + window_ms) / 1000.0)
+            if not allowed:
+                retry_after = max(1, math.ceil((oldest_ms + window_ms - now_ms) / 1000.0))
+                return RateLimitDecision(
+                    allowed=False,
+                    limit=limit,
+                    remaining=0,
+                    reset_at=reset_at,
+                    retry_after=retry_after,
+                    backend="redis",
+                )
+            return RateLimitDecision(
+                allowed=True,
+                limit=limit,
+                remaining=max(0, limit - count),
+                reset_at=reset_at,
+                retry_after=0,
+                backend="redis",
+            )
+    except Exception as exc:
+        _LOG.debug("Upstash rate limit fallback to in-memory: %s", exc)
+        return None
+
+
+def check_rate_limit(
+    key: str,
+    limit: int,
+    window_seconds: int = _DEFAULT_WINDOW_SECONDS,
+    now: Optional[float] = None,
+) -> RateLimitDecision:
+    """Checks and records one request against the sliding-window rate limiter."""
+    ts = time.time() if now is None else float(now)
+    creds = _get_upstash_redis_creds()
+    if creds is not None:
+        redis_decision = _consume_upstash_redis(creds, key, limit, window_seconds, ts)
+        if redis_decision is not None:
+            return redis_decision
+    return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
+
+
+def normalize_rate_limit_path(path: str) -> str:
+    clean = "/" + (path or "/").strip().strip("/")
+    if clean.startswith("/api/py/"):
+        return "/" + clean[len("/api/py/"):]
+    if clean == "/api/py":
+        return "/"
+    if clean.startswith("/api/"):
+        return "/" + clean[len("/api/"):]
+    if clean == "/api":
+        return "/"
+    return clean
+
+
+def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
+    norm = normalize_rate_limit_path(path)
+    window = _env_int("ARTHAX_RATE_LIMIT_WINDOW_SECONDS", _DEFAULT_WINDOW_SECONDS)
+
+    if norm == "/statements/gmail/sync":
+        return RateLimitPolicy(
+            bucket="gmail_sync",
+            limit=_env_int("ARTHAX_RATE_LIMIT_GMAIL_SYNC_MAX", 10),
+            window_seconds=window,
+        )
+    if norm == "/statements/parse":
+        return RateLimitPolicy(
+            bucket="statements_parse",
+            limit=_env_int("ARTHAX_RATE_LIMIT_STATEMENTS_PARSE_MAX", 15),
+            window_seconds=window,
+        )
+    if norm == "/investments/parse-statement":
+        return RateLimitPolicy(
+            bucket="investments_parse",
+            limit=_env_int("ARTHAX_RATE_LIMIT_INVESTMENTS_PARSE_MAX", 15),
+            window_seconds=window,
+        )
+    if norm == "/calculations/goals":
+        return RateLimitPolicy(
+            bucket="calculations_goals",
+            limit=_env_int("ARTHAX_RATE_LIMIT_GOALS_MAX", 30),
+            window_seconds=window,
+        )
+    if norm in (
+        "/calculations/fno",
+        "/calculations/portfolio-risk",
+        "/calculations/tax",
+        "/calculations/tax/regimes",
+        "/analytics/tax",
+        "/forecast/runway",
+        "/transactions/classify",
+    ):
+        return RateLimitPolicy(
+            bucket="calculations_heavy",
+            limit=_env_int("ARTHAX_RATE_LIMIT_HEAVY_CALC_MAX", 60),
+            window_seconds=window,
+        )
+    if norm in ("/health", "/calculations/health"):
+        return RateLimitPolicy(
+            bucket="health",
+            limit=_env_int("ARTHAX_RATE_LIMIT_HEALTH_MAX", 300),
+            window_seconds=window,
+        )
+    return RateLimitPolicy(
+        bucket="calculations_standard",
+        limit=_env_int("ARTHAX_RATE_LIMIT_STANDARD_CALC_MAX", 120),
+        window_seconds=window,
+    )
+
+
+def extract_client_ip(request: Request) -> str:
+    if os.getenv("VERCEL") or os.getenv("TRUST_PROXY_HEADERS") == "1":
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip[:64]
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first[:64]
+    if request.client and request.client.host:
+        return str(request.client.host)[:64]
+    return "unknown"
+
+
+def _rate_limit_headers(decision: RateLimitDecision, include_retry: bool = False) -> Dict[str, str]:
+    headers = {
+        "X-RateLimit-Limit": str(decision.limit),
+        "X-RateLimit-Remaining": str(decision.remaining),
+        "X-RateLimit-Reset": str(decision.reset_at),
+    }
+    if include_retry:
+        headers["Retry-After"] = str(max(1, decision.retry_after))
+    return headers
+
+
+def enforce_request_rate_limit(
+    request: Request,
+    response: Optional[Response] = None,
+    auth: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Applies per-user and per-IP sliding-window limits to the incoming FastAPI request.
+    Raises HTTPException(429) with Retry-After and X-RateLimit-* headers when exceeded.
+    """
+    if not is_rate_limiting_enabled():
+        return
+    if getattr(request.state, "_rate_limit_checked", False):
+        return
+    request.state._rate_limit_checked = True
+
+    policy = resolve_rate_limit_policy(request.url.path)
+    client_ip = extract_client_ip(request)
+    decisions = []
+
+    user_id = str((auth or {}).get("user_id") or "").strip()
+    auth_method = str((auth or {}).get("auth_method") or "")
+    has_delegated_user = bool(auth_method == "internal_service" and (auth or {}).get("delegated_user_id"))
+
+    if user_id:
+        user_decision = check_rate_limit(
+            f"user:{policy.bucket}:{user_id}",
+            limit=policy.limit,
+            window_seconds=policy.window_seconds,
+        )
+        decisions.append(user_decision)
+        if not user_decision.allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please retry after a short cooldown.",
+                headers=_rate_limit_headers(user_decision, include_retry=True),
+            )
+
+    # For trusted internal_service proxies acting on behalf of distinct users, apply a higher
+    # shared-proxy IP ceiling so separate tenants do not throttle one another on the proxy IP.
+    ip_limit = policy.limit * 10 if has_delegated_user else policy.limit
+    ip_decision = check_rate_limit(
+        f"ip:{policy.bucket}:{client_ip}",
+        limit=ip_limit,
+        window_seconds=policy.window_seconds,
+    )
+    decisions.append(ip_decision)
+    if not ip_decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded for client IP. Please retry after a short cooldown.",
+            headers=_rate_limit_headers(ip_decision, include_retry=True),
+        )
+
+    if response is not None and decisions:
+        # Expose the tightest remaining budget across user/IP buckets
+        tightest = min(decisions, key=lambda d: d.remaining)
+        for k, v in _rate_limit_headers(tightest, include_retry=False).items():
+            response.headers[k] = v
+
+
+def check_preauth_ip_rate_limit(request: Request) -> Optional[RateLimitDecision]:
+    """
+    Lightweight per-IP pre-auth guard for HTTP middleware to mitigate unauthenticated floods.
+    Returns a blocked RateLimitDecision if rejected, or None when allowed.
+    """
+    if not is_rate_limiting_enabled():
+        return None
+    norm = normalize_rate_limit_path(request.url.path)
+    if norm in ("/health", "/calculations/health"):
+        return None
+    window = _env_int("ARTHAX_RATE_LIMIT_WINDOW_SECONDS", _DEFAULT_WINDOW_SECONDS)
+    global_ip_max = _env_int("ARTHAX_RATE_LIMIT_GLOBAL_IP_MAX", 300)
+    client_ip = extract_client_ip(request)
+    decision = check_rate_limit(
+        f"ip:global:{client_ip}",
+        limit=global_ip_max,
+        window_seconds=window,
+    )
+    if not decision.allowed:
+        return decision
+    return None
+
+
+def rate_limit_dependency(
+    request: Request,
+    response: Response,
+    auth: dict = Depends(verify_auth_dependency),
+) -> None:
+    """FastAPI dependency enforcing authenticated per-user + per-IP sliding-window limits."""
+    enforce_request_rate_limit(request, response=response, auth=auth)
+
+
+def rate_limit_ip_dependency(
+    request: Request,
+    response: Response,
+) -> None:
+    """FastAPI dependency enforcing per-IP sliding-window limits for unauthenticated endpoints."""
+    enforce_request_rate_limit(request, response=response, auth=None)

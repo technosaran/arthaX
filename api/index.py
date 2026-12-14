@@ -11,8 +11,9 @@ import hmac
 import math
 from datetime import datetime
 from typing import List, Optional, Any, Union, Dict
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Depends, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 # Load local environment files if available
@@ -50,6 +51,11 @@ from calculation_engine.api.auth import (  # noqa: E402
     verify_auth_dependency,
     resolve_authorized_user_id,
 )
+from calculation_engine.api.rate_limit import (  # noqa: E402
+    check_preauth_ip_rate_limit,
+    rate_limit_dependency,
+    rate_limit_ip_dependency,
+)
 
 IS_PROD = is_production_env()
 
@@ -63,19 +69,44 @@ app = FastAPI(
 )
 
 # ---------------------------------------------------------------------------
-# Strict CORS Protection
+# Strict CORS Protection & Pre-Auth IP Rate-Limit Middleware
 # ---------------------------------------------------------------------------
-raw_origins = os.getenv("ALLOWED_ORIGINS", "")
-allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
-app_url = os.getenv("NEXT_PUBLIC_APP_URL", "").strip().rstrip("/")
-if not allowed_origins:
-    allowed_origins = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://arthax.vercel.app",
-    ]
-if app_url and app_url not in allowed_origins:
-    allowed_origins.append(app_url)
+def build_allowed_origins(is_prod: bool) -> List[str]:
+    raw_origins = os.getenv("ALLOWED_ORIGINS", "")
+    origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    app_url = os.getenv("NEXT_PUBLIC_APP_URL", "").strip().rstrip("/")
+    if not origins:
+        origins = ["https://arthax.vercel.app"]
+        if not is_prod:
+            origins = [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "https://arthax.vercel.app",
+            ]
+    if app_url and app_url not in origins:
+        origins.append(app_url)
+    return origins
+
+
+allowed_origins = build_allowed_origins(IS_PROD)
+
+
+@app.middleware("http")
+async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
+    blocked = check_preauth_ip_rate_limit(request)
+    if blocked is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Too many requests from this IP. Please retry shortly."},
+            headers={
+                "Retry-After": str(max(1, blocked.retry_after)),
+                "X-RateLimit-Limit": str(blocked.limit),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(blocked.reset_at),
+            },
+        )
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -320,8 +351,8 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Opt
 # ---------------------------------------------------------------------------
 # API Endpoints
 # ---------------------------------------------------------------------------
-@app.get("/api/py/health")
-@app.get("/health")
+@app.get("/api/py/health", dependencies=[Depends(rate_limit_ip_dependency)])
+@app.get("/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def health_check():
     return {
         "status": "healthy",
@@ -332,8 +363,8 @@ def health_check():
         "auth_enabled": IS_PROD,
     }
 
-@app.post("/api/py/forecast/runway", response_model=RunwayResponse)
-@app.post("/forecast/runway", response_model=RunwayResponse)
+@app.post("/api/py/forecast/runway", response_model=RunwayResponse, dependencies=[Depends(rate_limit_dependency)])
+@app.post("/forecast/runway", response_model=RunwayResponse, dependencies=[Depends(rate_limit_dependency)])
 def calculate_runway(
     payload: RunwayRequest,
     x_user_id: Optional[str] = Header(None),
@@ -347,8 +378,8 @@ def calculate_runway(
         recurring_monthly_commitments=payload.recurring_monthly_commitments,
     )
 
-@app.post("/api/py/categorize", response_model=CategorizationResponse)
-@app.post("/categorize", response_model=CategorizationResponse)
+@app.post("/api/py/categorize", response_model=CategorizationResponse, dependencies=[Depends(rate_limit_dependency)])
+@app.post("/categorize", response_model=CategorizationResponse, dependencies=[Depends(rate_limit_dependency)])
 def categorize_transaction(
     payload: TransactionToCategorize,
     x_user_id: Optional[str] = Header(None),
@@ -361,8 +392,8 @@ def categorize_transaction(
         labeled_examples=payload.labeled_examples,
     )
 
-@app.post("/api/py/analytics/anomalies")
-@app.post("/analytics/anomalies")
+@app.post("/api/py/analytics/anomalies", dependencies=[Depends(rate_limit_dependency)])
+@app.post("/analytics/anomalies", dependencies=[Depends(rate_limit_dependency)])
 def detect_anomalies(
     payload: AnomalyDetectionRequest,
     x_user_id: Optional[str] = Header(None),
@@ -371,8 +402,8 @@ def detect_anomalies(
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
     return detect_anomalies_logic(payload.transactions)
 
-@app.post("/api/py/analytics/recurring-predict")
-@app.post("/analytics/recurring-predict")
+@app.post("/api/py/analytics/recurring-predict", dependencies=[Depends(rate_limit_dependency)])
+@app.post("/analytics/recurring-predict", dependencies=[Depends(rate_limit_dependency)])
 def predict_recurring_bills(
     payload: RecurringPredictRequest,
     x_user_id: Optional[str] = Header(None),
@@ -388,8 +419,8 @@ def predict_recurring_bills(
         horizon_days=payload.horizon_days,
     )
 
-@app.post("/api/py/analytics/tax")
-@app.post("/analytics/tax")
+@app.post("/api/py/analytics/tax", dependencies=[Depends(rate_limit_dependency)])
+@app.post("/analytics/tax", dependencies=[Depends(rate_limit_dependency)])
 def calculate_cgt_and_harvesting(
     payload: TaxAnalysisRequest,
     x_user_id: Optional[str] = Header(None),

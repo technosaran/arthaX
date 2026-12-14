@@ -13,16 +13,27 @@ if BASE_DIR not in sys.path:
 
 import uvicorn
 
-# Explicitly mark local runner as development unless production env vars are set
-if not (os.getenv("NODE_ENV") == "production" or os.getenv("VERCEL_ENV") in ("production", "preview") or os.getenv("VERCEL")):
+# Explicitly mark local runner as development unless production env vars or pytest are active
+if (
+    not os.getenv("PYTEST_CURRENT_TEST")
+    and not (os.getenv("NODE_ENV") == "production" or os.getenv("VERCEL_ENV") in ("production", "preview") or os.getenv("VERCEL"))
+):
     os.environ.setdefault("ARTHAX_ENV", "development")
 
 from api.index import app
+from calculation_engine.api.auth import is_production_env
+
+
+def resolve_reload_enabled() -> bool:
+    """Default PYTHON_SERVICE_RELOAD to '0' in production and '1' in local dev."""
+    default_reload = "0" if is_production_env() else "1"
+    return os.getenv("PYTHON_SERVICE_RELOAD", default_reload).strip() == "1"
+
 
 if __name__ == "__main__":
     host = os.getenv("PYTHON_SERVICE_HOST", "127.0.0.1")
     port = int(os.getenv("PYTHON_SERVICE_PORT", "8000"))
-    reload_enabled = os.getenv("PYTHON_SERVICE_RELOAD", "1") == "1"
+    reload_enabled = resolve_reload_enabled()
     uvicorn.run(
         "api.index:app",
         host=host,

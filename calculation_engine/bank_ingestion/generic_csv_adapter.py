@@ -5,6 +5,7 @@ Works with HDFC, ICICI, Axis, Kotak, and custom export formats.
 """
 
 import csv
+import io
 import re
 from datetime import date
 from decimal import Decimal
@@ -16,6 +17,32 @@ from .models import StatementParseResult, StatementMetadata, ParsedTransactionIt
 from .pdf_decryptor import compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
+from ..investment_ingestion.base_adapter import sanitize_csv_text_cell
+
+
+MAX_CSV_ROWS = 50_000
+_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _sanitize_csv_cell(val: Optional[str]) -> str:
+    """Sanitizes text cells against CSV formula injection while preserving valid numeric inputs."""
+    if val is None:
+        return ""
+    raw_str = str(val)
+    has_leading_control = raw_str.startswith(("\t", "\r"))
+    cleaned, _ = sanitize_csv_text_cell(raw_str)
+    if has_leading_control or raw_str.lstrip().startswith(("=", "@")):
+        while cleaned and cleaned[0] in _FORMULA_TRIGGER_PREFIXES:
+            cleaned = cleaned.lstrip("=+-@\t\r").strip()
+    else:
+        while cleaned and cleaned[0] in ("=", "@", "\t", "\r"):
+            cleaned = cleaned.lstrip("=@\t\r").strip()
+        while cleaned and cleaned[0] in ("+", "-"):
+            next_cleaned, disarmed = sanitize_csv_text_cell(cleaned)
+            if not disarmed:
+                break
+            cleaned = next_cleaned
+    return cleaned
 
 
 def _detect_csv_delimiter(sample_lines: List[str]) -> str:
@@ -104,7 +131,9 @@ class GenericCsvBankAdapter(BaseBankAdapter):
         if header_idx == -1 or "date" not in col_map:
             return self._build_empty_failure(filename, file_hash, "Could not identify tabular statement headers in CSV.")
 
-        reader = csv.reader(lines[header_idx + 1:], delimiter=delimiter)
+        parts = re.split(r"\r\n|\n|\r", text, maxsplit=header_idx + 1)
+        data_text = parts[header_idx + 1] if len(parts) > header_idx + 1 else ""
+        reader = csv.reader(io.StringIO(data_text, newline=""), delimiter=delimiter)
         transactions: List[ParsedTransactionItem] = []
         raw_row_idx = 0
         parsing_errors: List[str] = []
@@ -113,6 +142,13 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             if not row or not any(row):
                 continue
             raw_row_idx += 1
+            if raw_row_idx > MAX_CSV_ROWS:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {MAX_CSV_ROWS} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
 
             date_idx = col_map["date"]
             if date_idx >= len(row):
@@ -126,8 +162,8 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             if "value_date" in col_map and col_map["value_date"] < len(row):
                 val_d = parse_date(row[col_map["value_date"]].strip()) or parsed_d
 
-            narration = row[col_map["narration"]].strip() if "narration" in col_map and col_map["narration"] < len(row) else ""
-            ref_no = row[col_map["reference"]].strip() if "reference" in col_map and col_map["reference"] < len(row) else None
+            narration = _sanitize_csv_cell(row[col_map["narration"]]) if "narration" in col_map and col_map["narration"] < len(row) else ""
+            ref_no = _sanitize_csv_cell(row[col_map["reference"]]) if "reference" in col_map and col_map["reference"] < len(row) else None
             if not ref_no and narration:
                 ref_no = extract_transaction_reference(narration)
 
@@ -196,6 +232,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                 continue
 
             clean_narration = " ".join(narration.split())
+            sanitized_raw_row = [_sanitize_csv_cell(cell) for cell in row]
             transactions.append(
                 ParsedTransactionItem(
                     transaction_date=parsed_d,
@@ -211,7 +248,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                     direction_reason=dir_reason,
                     requires_review=dir_ambig,
                     raw_metadata={
-                        "raw_row": row,
+                        "raw_row": sanitized_raw_row,
                         "raw_row_index": raw_row_idx,
                         **({"direction_ambiguous": True} if dir_ambig else {}),
                     },
