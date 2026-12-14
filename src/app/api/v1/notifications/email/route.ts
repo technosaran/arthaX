@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
-import { apiError, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiForbidden, apiSuccess } from "@/utils/apiResponse";
 import { isResendConfigured } from "@/utils/resendMailer";
 import {
   collectUserFinancialAlerts,
@@ -73,9 +73,16 @@ export const PATCH = createApiRoute({
   auth: "required",
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true },
   schema: UpdateEmailAlertPrefsSchema,
-  handler: async ({ userId, body, req }) => {
+  handler: async ({ user, userId, body, req }) => {
     const cleanOverride =
       body.emailOverride === "" ? null : body.emailOverride !== undefined ? body.emailOverride : undefined;
+
+    if (cleanOverride) {
+      const accountEmail = user?.email?.trim().toLowerCase();
+      if (!accountEmail || cleanOverride.trim().toLowerCase() !== accountEmail) {
+        return apiForbidden("Notification email must match your verified account email address.", req);
+      }
+    }
 
     const updated = await saveUserEmailAlertPreferences(userId!, {
       ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
@@ -103,7 +110,15 @@ export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 10, windowSeconds: 60, failClosed: true },
   schema: TriggerEmailActionSchema,
-  handler: async ({ userId, body, req }) => {
+  handler: async ({ user, userId, body, req }) => {
+    const requestedRecipient = body.recipientEmail?.trim() || "";
+    if (requestedRecipient) {
+      const accountEmail = user?.email?.trim().toLowerCase();
+      if (!accountEmail || requestedRecipient.toLowerCase() !== accountEmail) {
+        return apiForbidden("Recipient email must match your verified account email address.", req);
+      }
+    }
+
     if (!isResendConfigured()) {
       return apiError(
         "Resend API key (RESEND_API_KEY) is not configured on this server.",
@@ -123,7 +138,7 @@ export const POST = createApiRoute({
 
     const result = await dispatchUserEmailNotification(userId!, {
       mode,
-      recipientEmail: body.recipientEmail ? body.recipientEmail : undefined,
+      recipientEmail: requestedRecipient || user?.email?.trim() || undefined,
       force: true,
     });
 

@@ -135,7 +135,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     });
 
     const formData = new FormData();
-    formData.append("file", new File(["test pdf content"], "sbi_feb_2026.pdf", { type: "application/pdf" }));
+    formData.append("file", new File(["%PDF-1.4\ntest pdf content"], "sbi_feb_2026.pdf", { type: "application/pdf" }));
     formData.append("accountId", targetAccountId);
 
     const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
@@ -204,7 +204,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     });
 
     const formData = new FormData();
-    formData.append("file", new File(["test pdf content"], "sbi_jan_2026.pdf", { type: "application/pdf" }));
+    formData.append("file", new File(["%PDF-1.4\ntest pdf content"], "sbi_jan_2026.pdf", { type: "application/pdf" }));
     formData.append("accountId", targetAccountId);
 
     const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {
@@ -287,7 +287,7 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     });
 
     const formData = new FormData();
-    formData.append("file", new File(["test pdf content"], "sbi_mar_2026.pdf", { type: "application/pdf" }));
+    formData.append("file", new File(["%PDF-1.4\ntest pdf content"], "sbi_mar_2026.pdf", { type: "application/pdf" }));
     formData.append("account_id", targetAccountId);
 
     const req = new NextRequest("http://localhost:3000/api/v1/statements/upload", {

@@ -4,6 +4,8 @@ import {
   getCryptoLogoSources,
   normalizeCryptoSymbol,
 } from "@/utils/cryptoLogos";
+import { rateLimit } from "@/utils/rateLimit";
+import { getClientIp } from "@/lib/backend/requestIp";
 
 interface CachedIconEntry {
   body: Uint8Array;
@@ -92,30 +94,42 @@ async function resolveCryptoIcon(cleanSymbol: string): Promise<CachedIconEntry> 
   return fallbackEntry;
 }
 
+const SVG_SANDBOX_CSP = "default-src 'none'; sandbox";
+
+function buildIconHeaders(contentType: string): Record<string, string> {
+  const isSvg = contentType.includes("svg");
+  return {
+    "Content-Type": isSvg ? "image/svg+xml; charset=utf-8" : contentType,
+    "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
+    "X-Content-Type-Options": "nosniff",
+    ...(isSvg ? { "Content-Security-Policy": SVG_SANDBOX_CSP } : {}),
+  };
+}
+
 export async function GET(req: NextRequest) {
+  const clientIp = getClientIp(req);
+  const rl = await rateLimit(`crypto_icon:${clientIp}`, 120, 60);
+  if (!rl.success) {
+    return NextResponse.json(
+      { success: false, error: "Too many requests. Please slow down." },
+      { status: 429 }
+    );
+  }
+
   const rawSymbol = req.nextUrl.searchParams.get("symbol") || "";
-  if (!/^[A-Za-z0-9._-]{1,24}$/.test(rawSymbol.trim())) {
+  const trimmedSymbol = rawSymbol.trim();
+  if (!/^[A-Za-z0-9._-]{1,24}$/.test(trimmedSymbol) || trimmedSymbol.includes("..")) {
     return new NextResponse(Buffer.from(buildFallbackMonogramSvg("CRY")), {
       status: 200,
-      headers: {
-        "Content-Type": "image/svg+xml; charset=utf-8",
-        "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
-        "X-Content-Type-Options": "nosniff",
-      },
+      headers: buildIconHeaders("image/svg+xml"),
     });
   }
 
-  const { cleanSymbol } = normalizeCryptoSymbol(rawSymbol);
+  const { cleanSymbol } = normalizeCryptoSymbol(trimmedSymbol);
   const entry = await resolveCryptoIcon(cleanSymbol);
 
   return new NextResponse(Buffer.from(entry.body), {
     status: 200,
-    headers: {
-      "Content-Type": entry.contentType.includes("svg")
-        ? "image/svg+xml; charset=utf-8"
-        : entry.contentType,
-      "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
-      "X-Content-Type-Options": "nosniff",
-    },
+    headers: buildIconHeaders(entry.contentType),
   });
 }

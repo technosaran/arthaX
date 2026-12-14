@@ -41,9 +41,24 @@ const nextConfig: NextConfig = {
     {
       source: "/:path*\\.(html|svg|webmanifest)",
       headers: [
+        { key: "X-Frame-Options", value: "DENY" },
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
         { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+        {
+          key: "Content-Security-Policy",
+          value:
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+        },
+      ],
+    },
+    {
+      source: "/:path*\\.svg",
+      headers: [
+        {
+          key: "Content-Security-Policy",
+          value: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox",
+        },
       ],
     },
   ],
@@ -69,6 +84,9 @@ const nextConfig: NextConfig = {
 export default withSentryConfig(nextConfig, {
   org: process.env.SENTRY_ORG || "arthax",
   project: process.env.SENTRY_PROJECT || "arthax",
+  sourcemaps: {
+    deleteSourcemapsAfterUpload: true,
+  },
 
   // Only print logs for uploading source maps in CI
   silent: !process.env.CI,

@@ -10,6 +10,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createMcpServer } from "@/mcp/server";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { rateLimit } from "@/utils/rateLimit";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { getCorsHeaders, resolveMcpUser } from "@/lib/backend/mcpRouteAuth";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 
@@ -31,10 +32,7 @@ export async function GET(req: NextRequest): Promise<NextResponse>;
 export async function GET(req?: NextRequest): Promise<NextResponse> {
   const corsHeaders = getCorsHeaders(req);
   if (req) {
-    const clientIp =
-      req.headers.get("x-real-ip") ||
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      "anonymous";
+    const clientIp = getClientIp(req);
     const ipRl = await rateLimit(`mcp_get_ip:${clientIp}`, 120, 60, { failClosed: true });
     if (!ipRl.success) {
       return NextResponse.json(
@@ -79,10 +77,7 @@ export async function GET(req?: NextRequest): Promise<NextResponse> {
 
 export async function POST(req: NextRequest) {
   const corsHeaders = getCorsHeaders(req);
-  const clientIp =
-    req.headers.get("x-real-ip") ||
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const ipRl = await rateLimit(`mcp_ip:${clientIp}`, 120, 60, { failClosed: true });
   if (!ipRl.success) {
     return NextResponse.json(
@@ -225,19 +220,30 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const isTestEnv = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const supabaseUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.SUPABASE_URL ||
+    (isTestEnv ? "https://example.supabase.co" : "");
   const supabaseKey =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_SERVICE_KEY ||
     process.env.SUPABASE_SECRET_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    (process.env.NODE_ENV === "test" || process.env.VITEST ? "test-dummy-service-role-key" : "");
+    (isTestEnv
+      ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+        "test-dummy-service-role-key"
+      : "");
+
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error(
+      "[arthaX MCP] NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required."
+    );
+  }
 
   // 3. Initialize scoped McpServer for this user
   const server = createMcpServer({
-    supabaseUrl:
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      (process.env.NODE_ENV === "test" || process.env.VITEST ? "https://example.supabase.co" : ""),
+    supabaseUrl,
     supabaseKey,
     userId: auth.userId,
   });

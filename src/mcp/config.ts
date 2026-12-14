@@ -10,6 +10,7 @@ export interface McpConfig {
 }
 
 export function getMcpConfig(): McpConfig {
+  const isTestEnv = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
@@ -19,9 +20,11 @@ export function getMcpConfig(): McpConfig {
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_SERVICE_KEY ||
     process.env.SUPABASE_SECRET_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    "";
+    (isTestEnv
+      ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+        ""
+      : "");
 
   if (!supabaseUrl || !supabaseKey) {
     throw new Error(

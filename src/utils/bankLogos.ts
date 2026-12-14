@@ -193,12 +193,13 @@ export function getVectorLogoUrl(domain: string): string {
 /**
  * Tier 2: High-Definition Retina Lossless PNG (Logo.dev 600x600 px)
  */
-export function getLogosDevUrl(domain: string, size?: number): string {
-  const token =
-    process.env.NEXT_PUBLIC_LOGOS_DEV_API_KEY ||
-    "pk_bIuq9jRhRO-QRCdxlZWt4Q";
+export function getLogosDevUrl(domain: string, size?: number): string | null {
+  const token = process.env.NEXT_PUBLIC_LOGOS_DEV_API_KEY?.trim();
+  if (!token) {
+    return null;
+  }
   const params = new URLSearchParams();
-  if (token) params.set("token", token);
+  params.set("token", token);
   // High-density scaling: minimum 300px with retina=true produces 600x600 px high-res PNG
   const reqSize = size ? Math.max(size * 3, 200) : 300;
   params.set("size", String(reqSize));

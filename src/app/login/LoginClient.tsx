@@ -107,8 +107,11 @@ export default function LoginClient() {
     if (lower.includes("user already registered") || lower.includes("already registered")) {
       return "An account with this email already exists. Please switch to Sign In.";
     }
-    if (lower.includes("password should be at least 6 characters")) {
-      return "Your password must be at least 6 characters long.";
+    if (
+      lower.includes("password should be at least 6 characters") ||
+      lower.includes("password should be at least 8 characters")
+    ) {
+      return "Your password must be at least 8 characters long.";
     }
     if (lower.includes("email not confirmed")) {
       return "Your account was created. Please sign in with your email and password.";
@@ -168,8 +171,8 @@ export default function LoginClient() {
         showToast("Name Required", msg, "warning");
         return;
       }
-      if (password.length < 6) {
-        const msg = "Password must be at least 6 characters long.";
+      if (password.length < 8) {
+        const msg = "Password must be at least 8 characters long.";
         setErrorMessage(msg);
         showToast("Password Too Short", msg, "warning");
         return;
@@ -604,15 +607,15 @@ export default function LoginClient() {
                     <div className="flex items-center gap-3 pt-1 text-[11px] font-mono">
                       <span
                         className={`inline-flex items-center gap-1.5 ${
-                          password.length >= 6 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
+                          password.length >= 8 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
                         }`}
                       >
-                        {password.length >= 6 ? (
+                        {password.length >= 8 ? (
                           <Check aria-hidden="true" size={12} />
                         ) : (
                           <Circle aria-hidden="true" size={10} className="opacity-70" />
                         )}
-                        6+ characters
+                        8+ characters
                       </span>
                       {confirmPassword.length > 0 && (
                         <span

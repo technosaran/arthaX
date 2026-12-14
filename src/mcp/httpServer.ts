@@ -49,6 +49,11 @@ function isAllowedCorsOrigin(origin: string | undefined): string | null {
     ...configured,
   ]);
   if (allowed.has(normalized)) return origin;
+  const isProduction =
+    process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  if (isProduction) {
+    return null;
+  }
   try {
     const parsed = new URL(normalized);
     if ((parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
@@ -64,8 +69,8 @@ function setCorsHeaders(req: IncomingMessage, res: ServerResponse) {
   const allowedOrigin = isAllowedCorsOrigin(req.headers.origin);
   if (allowedOrigin) {
     res.setHeader("Access-Control-Allow-Origin", allowedOrigin);
-    res.setHeader("Vary", "Origin");
   }
+  res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-User-Id, X-MCP-Key");
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
@@ -79,7 +84,7 @@ function sendJsonResponse(req: IncomingMessage, res: ServerResponse, statusCode:
 
 export function startHttpServer(portOverride?: number) {
   const baseConfig: McpConfig = getMcpConfig();
-  const port = portOverride || parseInt(process.env.MCP_PORT || process.env.PORT || "3005", 10);
+  const port = portOverride !== undefined ? portOverride : parseInt(process.env.MCP_PORT || process.env.PORT || "3005", 10);
   const hostAddr = (process.env.MCP_HOST || "127.0.0.1").trim();
   const secretKey = (
     process.env.MCP_API_KEY ||
@@ -109,8 +114,19 @@ export function startHttpServer(portOverride?: number) {
       return;
     }
 
-    const host = req.headers.host || `localhost:${port}`;
-    const parsedUrl = new URL(req.url || "/", `http://${host}`);
+    const rawHost = req.headers.host;
+    if (rawHost !== undefined && !/^[a-z0-9.-]+(:\d+)?$/i.test(rawHost.trim())) {
+      sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid Host header." });
+      return;
+    }
+    const host = rawHost?.trim() || `localhost:${port}`;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url || "/", `http://${host}`);
+    } catch {
+      sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid request URL." });
+      return;
+    }
     const pathname = parsedUrl.pathname;
 
     // Health Check Endpoint
@@ -181,8 +197,8 @@ export function startHttpServer(portOverride?: number) {
           const allowedAdminTargets = (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
             .split(",")
             .map((s) => s.trim())
-            .filter(Boolean);
-          if (allowedAdminTargets.length > 0 && !allowedAdminTargets.includes(requestedUser)) {
+            .filter((s) => UUID_REGEX.test(s));
+          if (allowedAdminTargets.length === 0 || !allowedAdminTargets.includes(requestedUser)) {
             sendJsonResponse(req, res, 403, { error: "Forbidden", message: "Target user is not in MCP_ADMIN_ALLOWED_USER_IDS." });
             return;
           }
@@ -256,6 +272,10 @@ export function startHttpServer(portOverride?: number) {
 
       // Enforce session ownership: never permit caller A to invoke tools in caller B's SSE session
       const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
+      if (requestedUser && !UUID_REGEX.test(requestedUser)) {
+        sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
+        return;
+      }
       const effectiveCallerUserId = isAdminCaller && requestedUser ? requestedUser : authUserId;
       if (sessionEntry.userId !== effectiveCallerUserId) {
         sendJsonResponse(req, res, 403, {

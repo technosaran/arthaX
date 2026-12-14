@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { getAuthenticatedUser } from "@/utils/auth";
-import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, extractRequestId } from "@/utils/apiResponse";
+import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, apiValidationError, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypto";
 import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
@@ -20,16 +21,67 @@ import {
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
 
+const ALLOWED_CALCULATION_GET_ROUTES = new Set([
+  "health",
+  "validation",
+  "history",
+  "networth",
+]);
+
 const DIRECT_PYTHON_ROUTES = new Set([
   "forecast/runway",
   "analytics/anomalies",
   "analytics/recurring-predict",
-  "categorize",
-  "transactions/classify",
-  "statements/parse",
-  "investments/parse-statement",
-  "statements/gmail/sync",
 ]);
+
+const ALLOWED_CALCULATION_POST_ROUTES = new Set([
+  "expenses",
+  "income",
+  "budget",
+  "networth",
+  "investments",
+  "portfolio",
+  "reconciliation",
+  "tax",
+  "tax/regimes",
+  "portfolio-risk",
+  "debt",
+  "goals",
+  "fno",
+  ...DIRECT_PYTHON_ROUTES,
+]);
+
+const DirectRunwaySchema = z.object({
+  liquid_cash: z.number().finite().nonnegative().optional(),
+  monthly_expenses: z.array(z.number().finite().nonnegative()).max(120).optional(),
+  monthly_income: z.array(z.number().finite().nonnegative()).max(120).optional(),
+  recurring_monthly_commitments: z.number().finite().nonnegative().optional(),
+}).strict();
+
+const DirectTransactionItemSchema = z.object({
+  id: z.union([z.string().max(128), z.number()]).optional(),
+  title: z.string().max(300).optional(),
+  amount: z.number().finite().nonnegative(),
+  date: z.string().max(40).optional(),
+  expense_date: z.string().max(40).optional(),
+  category: z.string().max(120).optional(),
+}).passthrough();
+
+const DirectAnomaliesSchema = z.object({
+  transactions: z.array(DirectTransactionItemSchema).max(500),
+}).strict();
+
+const DirectRecurringPredictSchema = z.object({
+  transactions: z.array(DirectTransactionItemSchema).max(500),
+  horizon_days: z.number().int().min(1).max(365).optional(),
+  reference_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+}).strict();
+
+const DIRECT_ROUTE_SCHEMAS: Record<string, z.ZodSchema<Record<string, unknown>>> = {
+  "forecast/runway": DirectRunwaySchema as unknown as z.ZodSchema<Record<string, unknown>>,
+  "analytics/anomalies": DirectAnomaliesSchema as unknown as z.ZodSchema<Record<string, unknown>>,
+  "analytics/recurring-predict": DirectRecurringPredictSchema as unknown as z.ZodSchema<Record<string, unknown>>,
+};
 
 function resolvePythonCalculationUrl(baseUrl: string, subPath: string, queryString = ""): string {
   if (DIRECT_PYTHON_ROUTES.has(subPath)) {
@@ -149,6 +201,9 @@ export async function GET(
   const subPath = validateCalcSubPath(path);
   if (subPath === null) {
     return apiError("Invalid calculation path.", "BAD_REQUEST", 400, undefined, req);
+  }
+  if (!ALLOWED_CALCULATION_GET_ROUTES.has(subPath)) {
+    return apiForbidden("Calculation endpoint is not permitted.", req);
   }
   const { search } = new URL(req.url);
 
@@ -275,6 +330,9 @@ export async function POST(
   if (subPath === null) {
     return apiError("Invalid calculation path.", "BAD_REQUEST", 400, undefined, req);
   }
+  if (!ALLOWED_CALCULATION_POST_ROUTES.has(subPath)) {
+    return apiForbidden("Calculation endpoint is not permitted.", req);
+  }
 
   const baseUrl = getPythonServiceUrl();
   const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath);
@@ -298,6 +356,15 @@ export async function POST(
     }
   } catch {
     return apiError("Malformed JSON request body.", "BAD_REQUEST", 400, undefined, req);
+  }
+
+  const directSchema = DIRECT_ROUTE_SCHEMAS[subPath];
+  if (directSchema) {
+    const parsedDirect = directSchema.safeParse(body);
+    if (!parsedDirect.success) {
+      return apiValidationError(parsedDirect.error.format(), "Invalid calculation payload.", req);
+    }
+    body = parsedDirect.data;
   }
 
   try {

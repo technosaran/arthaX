@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import {
   inferCategoryAndAsset,
@@ -163,10 +164,7 @@ const POPULAR_COIN_FUNDS: MutualFundSearchResult[] = [
 
 export async function GET(req: NextRequest) {
   const requestId = extractRequestId(req);
-  const clientIp =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`mf_search:${clientIp}`, 60, 60);
   if (!rl.success) {
     return NextResponse.json(

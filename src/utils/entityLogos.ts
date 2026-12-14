@@ -352,12 +352,13 @@ export function getEntityVectorLogo(domain: string): string {
   return `https://unavatar.io/${encodeURIComponent(domain)}?fallback=false`;
 }
 
-export function getEntityLogoDev(domain: string, size: number = 100): string {
-  const token =
-    process.env.NEXT_PUBLIC_LOGOS_DEV_API_KEY ||
-    "pk_bIuq9jRhRO-QRCdxlZWt4Q";
+export function getEntityLogoDev(domain: string, size: number = 100): string | null {
+  const token = process.env.NEXT_PUBLIC_LOGOS_DEV_API_KEY?.trim();
+  if (!token) {
+    return null;
+  }
   const params = new URLSearchParams();
-  if (token) params.set("token", token);
+  params.set("token", token);
   params.set("size", String(Math.max(size * 3, 200)));
   params.set("format", "png");
   params.set("retina", "true");

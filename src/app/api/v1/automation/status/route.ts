@@ -312,8 +312,9 @@ export const POST = createApiRoute({
       const action = typeof body?.action === "string" ? body.action.trim() : "";
       const jobId = typeof body?.jobId === "string" ? body.jobId.trim() : "";
 
-      if (action !== "dismiss_attachment" || !jobId) {
-        return apiError("Valid action and jobId are required.", "INVALID_INPUT", 400, undefined, req);
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (action !== "dismiss_attachment" || !jobId || !uuidRegex.test(jobId)) {
+        return apiError("Valid action and UUID jobId are required.", "INVALID_INPUT", 400, undefined, req);
       }
 
       const { data: existing, error: fetchErr } = await supabaseAdmin

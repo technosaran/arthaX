@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/utils/rateLimit";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { POPULAR_BONDS } from "@/utils/bondDirectory";
 
 export async function GET(req: NextRequest) {
   if (req) {
-    const clientIp =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "anonymous";
+    const clientIp = getClientIp(req);
     const rl = await rateLimit(`bonds_dir:${clientIp}`, 120, 60);
     if (!rl.success) {
       return NextResponse.json(

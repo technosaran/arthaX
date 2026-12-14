@@ -1318,7 +1318,7 @@ export default function BankLogo({
         getLogosDevUrl(domain, size),
         getVectorLogoUrl(domain),
         getGoogleFaviconUrl(domain, 128),
-      ]
+      ].filter((u): u is string => Boolean(u))
     : [];
 
   const candidateIndex = failedSources[name] || 0;

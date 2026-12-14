@@ -11,11 +11,13 @@ function resolveSupabaseAdminConfig() {
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_SERVICE_KEY ||
     process.env.SUPABASE_SECRET_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    (isTest ? "test-dummy-service-role-key" : "");
+    (isTest
+      ? process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+        "test-dummy-service-role-key"
+      : "");
 
-  return { supabaseUrl, supabaseServiceKey };
+  return { supabaseUrl, supabaseServiceKey, isTest };
 }
 
 export const isServiceRoleConfigured = Boolean(
@@ -32,22 +34,18 @@ let cachedConfigSignature = "";
  * so build-time module evaluation (e.g. `next build`) succeeds without live env vars.
  */
 export function getSupabaseAdmin(): SupabaseClient {
-  const { supabaseUrl, supabaseServiceKey } = resolveSupabaseAdminConfig();
+  const { supabaseUrl, supabaseServiceKey, isTest } = resolveSupabaseAdminConfig();
   if (!supabaseUrl || !supabaseServiceKey) {
     throw new Error(
-      "[Supabase Admin] NEXT_PUBLIC_SUPABASE_URL and a Supabase API key are required at runtime."
+      isTest
+        ? "[Supabase Admin] NEXT_PUBLIC_SUPABASE_URL and a Supabase API key are required at runtime."
+        : "[Supabase Admin] NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in non-test environments."
     );
   }
 
   const sig = `${supabaseUrl}::${supabaseServiceKey}`;
   if (cachedClient && cachedConfigSignature === sig) {
     return cachedClient;
-  }
-
-  if (!isServiceRoleConfigured && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
-    console.warn(
-      "[Supabase Admin] SUPABASE_SERVICE_ROLE_KEY is not defined. Admin operations will execute under publishable anon scope with RLS constraints."
-    );
   }
 
   cachedClient = createClient(supabaseUrl, supabaseServiceKey, {

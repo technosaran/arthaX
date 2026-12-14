@@ -299,7 +299,7 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
       if (table === "statement_attachment_jobs") {
         return createChain({
-          maybeSingleData: { id: "job-other-fail", metadata: { is_cas: false } },
+          maybeSingleData: { id: "33333333-3333-4333-8333-333333333333", metadata: { is_cas: false } },
           queryData: [
             {
               id: "job-empty-txt",
@@ -322,7 +322,7 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
               updated_at: "2026-12-13T04:00:00Z",
             },
             {
-              id: "job-other-fail",
+              id: "33333333-3333-4333-8333-333333333333",
               filename: "mystery.pdf",
               bank_name: "HDFC",
               status: "FAILED",
@@ -343,11 +343,12 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     expect(getRes.status).toBe(200);
     const getJson = await getRes.json();
     expect(getJson.automation.pendingAttachments.items).toHaveLength(1);
-    expect(getJson.automation.pendingAttachments.items[0].id).toBe("job-other-fail");
+    expect(getJson.automation.pendingAttachments.items[0].id).toBe("33333333-3333-4333-8333-333333333333");
 
     const postReq = new NextRequest("http://localhost:3000/api/v1/automation/status", {
       method: "POST",
-      body: JSON.stringify({ action: "dismiss_attachment", jobId: "job-other-fail" }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "dismiss_attachment", jobId: "33333333-3333-4333-8333-333333333333" }),
     });
     const postRes = await postAutomationStatus(postReq);
     expect(postRes.status).toBe(200);

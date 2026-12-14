@@ -393,7 +393,11 @@ describe("POST /api/v1/investments/statements/upload", () => {
 
     // Invalid UUID rejected 422
     const badApproveResp = await approveInvestmentStatement(
-      new NextRequest("http://localhost:3000/api/v1/investments/statements/not-a-uuid/approve", { method: "POST", body: JSON.stringify({}) }),
+      new NextRequest("http://localhost:3000/api/v1/investments/statements/not-a-uuid/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
       { params: Promise.resolve({ id: "not-a-uuid" }) }
     );
     expect(badApproveResp.status).toBe(422);

@@ -15,6 +15,7 @@ import {
   evaluatePanMatch,
 } from "@/utils/investmentIngestor";
 import { logger } from "@/utils/logger";
+import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 
 export const maxDuration = 60;
 
@@ -51,10 +52,11 @@ export const POST = createApiRoute({
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const fnLower = file.name.toLowerCase();
-      if (!fnLower.endsWith(".pdf") && !fnLower.endsWith(".csv")) {
-        return apiError("Only PDF (CAS) and CSV (Broker Export) files are supported.", "BAD_REQUEST", 400, undefined, req);
+      const validatedFile = await validateUploadedStatementFile(file);
+      if (!validatedFile.ok) {
+        return apiError(validatedFile.error, validatedFile.code, 400, undefined, req);
       }
+      const { sanitizedFilename, bytes } = validatedFile;
 
       const storedPasswords = await gmailUtils.fetchUserPasswordCandidates(userId!);
       let savedPan: string | undefined;
@@ -68,7 +70,6 @@ export const POST = createApiRoute({
         ? [password, ...storedPasswords.filter((p) => p !== password)]
         : storedPasswords;
 
-      const bytes = Buffer.from(await file.arrayBuffer());
       const contentBase64 = bytes.toString("base64");
 
       const pythonServiceUrl = getPythonServiceUrl();
@@ -85,7 +86,7 @@ export const POST = createApiRoute({
       };
       const pyBody = JSON.stringify({
         user_id: userId,
-        filename: file.name,
+        filename: sanitizedFilename,
         content_base64: contentBase64,
         passwords: candidatePasswords.slice(0, 25),
         source_hint: sourceHint,

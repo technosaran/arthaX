@@ -46,9 +46,8 @@ function getDerivedKey(
         "[Crypto Security] ENCRYPTION_MASTER_KEY is not configured in production environment. Failing closed to protect financial secrets and credential isolation. Database service keys are never used as encryption keys."
       );
     }
-    // Development and testing fallback key:
-    // If SUPABASE_SERVICE_ROLE_KEY is present in dev, use it for seamless compatibility with local database records
-    const devSecret = process.env.SUPABASE_SERVICE_ROLE_KEY || "test-master-encryption-key-32-chars-long!";
+    // Development and testing fallback key only (never coupled to SUPABASE_SERVICE_ROLE_KEY)
+    const devSecret = "test-master-encryption-key-32-chars-long!";
     return Buffer.from(
       crypto.hkdfSync(
         "sha256",

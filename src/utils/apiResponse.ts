@@ -146,9 +146,11 @@ export const apiRateLimited = (msg: string = "Rate limit exceeded. Please try ag
  * preserving full diagnostics in local development and test environments.
  */
 export function safeServerErrorMessage(errOrMessage: unknown, fallback: string): string {
-  const isProd =
-    process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
-  if (isProd) {
+  const isProdOrPreview =
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview";
+  if (isProdOrPreview) {
     return fallback;
   }
   if (typeof errOrMessage === "string") {

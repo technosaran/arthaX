@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData } from "@/utils/redis";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { extractRequestId } from "@/utils/apiResponse";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { rateLimit } from "@/utils/rateLimit";
 import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
@@ -123,10 +124,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
 
 export async function GET(req: NextRequest) {
   const requestId = extractRequestId(req);
-  const clientIp =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`mf_nav:${clientIp}`, 120, 60);
   if (!rl.success) {
     return NextResponse.json(

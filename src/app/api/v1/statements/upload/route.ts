@@ -14,6 +14,7 @@ import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getP
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { createServiceDelegationToken } from "@/utils/crypto";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
+import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import crypto from "crypto";
 
 export const maxDuration = 60;
@@ -100,6 +101,12 @@ export const POST = createApiRoute({
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
 
+      const validatedFile = await validateUploadedStatementFile(file);
+      if (!validatedFile.ok) {
+        return apiError(validatedFile.error, validatedFile.code, 400, undefined, req);
+      }
+      const { sanitizedFilename, bytes: buffer } = validatedFile;
+
       // 0. Mandatory cross-tenant ownership check BEFORE any parsing or DB writes
       if (accountId) {
         const ownership = await verifyUserAccountOwnership(userId!, accountId);
@@ -116,8 +123,6 @@ export const POST = createApiRoute({
         }
       }
 
-      const arrayBuffer = await file.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
       const fileHash = crypto.createHash("sha256").update(buffer).digest("hex");
 
       // 1. Check for duplicate statement file
@@ -132,7 +137,7 @@ export const POST = createApiRoute({
         return NextResponse.json(
           {
             success: false,
-            error: `Statement file '${file.name}' has already been imported on ${new Date(existingStmt.created_at).toLocaleDateString()}.`,
+            error: `Statement file '${sanitizedFilename}' has already been imported on ${new Date(existingStmt.created_at).toLocaleDateString()}.`,
             duplicate: true,
             statementId: existingStmt.id,
           },
@@ -153,7 +158,7 @@ export const POST = createApiRoute({
 
       const pyPayload = {
         user_id: userId,
-        filename: file.name,
+        filename: sanitizedFilename,
         content_base64: base64Content,
         passwords: candidatePasswords,
         account_id: accountId || undefined,
@@ -282,7 +287,7 @@ export const POST = createApiRoute({
               p_account_id: accountId || null,
               p_bank_name: parseResult.bank_name,
               p_statement_source: "MANUAL_UPLOAD",
-              p_file_name: file.name,
+              p_file_name: sanitizedFilename,
               p_file_hash: fileHash,
               p_period_start: metadata.statement_period_start,
               p_period_end: metadata.statement_period_end,
@@ -306,7 +311,7 @@ export const POST = createApiRoute({
               return NextResponse.json(
                 {
                   success: false,
-                  error: `Statement file '${file.name}' has already been imported.`,
+                  error: `Statement file '${sanitizedFilename}' has already been imported.`,
                   duplicate: true,
                   statementId: blockedData.statement_id,
                 },
@@ -360,7 +365,7 @@ export const POST = createApiRoute({
                 account_id: accountId,
                 bank_name: parseResult.bank_name,
                 statement_source: "MANUAL_UPLOAD",
-                file_name: file.name,
+                file_name: sanitizedFilename,
                 file_hash: fileHash,
                 period_start: metadata.statement_period_start,
                 period_end: metadata.statement_period_end,
@@ -409,7 +414,7 @@ export const POST = createApiRoute({
             422,
             {
               detected_bank: parseResult.bank_name || "BANK",
-              file_name: file.name,
+              file_name: sanitizedFilename,
             }
           );
         }
@@ -630,7 +635,7 @@ export const POST = createApiRoute({
           p_account_id: targetAccountId || null,
           p_bank_name: parseResult.bank_name,
           p_statement_source: "MANUAL_UPLOAD",
-          p_file_name: file.name,
+          p_file_name: sanitizedFilename,
           p_file_hash: fileHash,
           p_period_start: metadata.statement_period_start,
           p_period_end: metadata.statement_period_end,
@@ -656,7 +661,7 @@ export const POST = createApiRoute({
             return NextResponse.json(
               {
                 success: false,
-                error: `Statement file '${file.name}' has already been imported.`,
+                error: `Statement file '${sanitizedFilename}' has already been imported.`,
                 duplicate: true,
                 statementId: atomicData.statement_id,
               },
@@ -772,7 +777,7 @@ export const POST = createApiRoute({
             account_id: targetAccountId,
             bank_name: parseResult.bank_name,
             statement_source: "MANUAL_UPLOAD",
-            file_name: file.name,
+            file_name: sanitizedFilename,
             file_hash: fileHash,
             period_start: metadata.statement_period_start,
             period_end: metadata.statement_period_end,
@@ -794,7 +799,7 @@ export const POST = createApiRoute({
           }
           if (stmtError.code === "23505") {
             return NextResponse.json(
-              { success: false, error: `Statement file '${file.name}' has already been imported.`, duplicate: true },
+              { success: false, error: `Statement file '${sanitizedFilename}' has already been imported.`, duplicate: true },
               { status: 409 }
             );
           }

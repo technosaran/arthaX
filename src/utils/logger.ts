@@ -57,7 +57,8 @@ function sanitizeMetadata(obj: unknown, depth = 0): unknown {
       lowKey.includes("token") ||
       lowKey.includes("secret") ||
       lowKey.includes("password") ||
-      lowKey.includes("credential")
+      lowKey.includes("credential") ||
+      lowKey.includes("key")
     ) {
       sanitized[key] = "[REDACTED]";
     } else {

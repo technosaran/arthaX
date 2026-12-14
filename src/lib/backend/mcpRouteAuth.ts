@@ -8,6 +8,7 @@ const BASE_CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers":
     "Authorization, Content-Type, x-mcp-client, x-api-key, api-key, x-mcp-key, x-token, x-user-id, accept",
   "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+  Vary: "Origin",
 };
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -30,6 +31,12 @@ export function isAllowedMcpOrigin(origin: string): boolean {
     .map((v) => v.trim().replace(/\/+$/, "").toLowerCase());
 
   if (envOrigins.includes(normalized)) return true;
+
+  const isProduction =
+    process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+  if (isProduction) {
+    return false;
+  }
 
   try {
     const parsed = new URL(normalized);

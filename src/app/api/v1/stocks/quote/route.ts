@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import {
   fetchBatchStockQuotes,
@@ -8,10 +9,7 @@ import {
 
 export async function GET(req: NextRequest) {
   const requestId = extractRequestId(req);
-  const clientIp =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`stocks_quote:${clientIp}`, 120, 60);
   if (!rl.success) {
     return apiRateLimited("Too many stock quote requests. Please wait a moment.", req);

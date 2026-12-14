@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import crypto from "crypto";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
@@ -156,10 +157,10 @@ export async function POST(req: NextRequest) {
         { status: 413, headers: { "X-Request-Id": requestId } }
       );
     }
-    let body: { action?: unknown } = {};
+    let parsedRaw: unknown = {};
     if (rawBody.trim()) {
       try {
-        body = JSON.parse(rawBody) as { action?: unknown };
+        parsedRaw = JSON.parse(rawBody);
       } catch {
         return NextResponse.json(
           { success: false, error: "Malformed JSON request body", requestId },
@@ -167,13 +168,17 @@ export async function POST(req: NextRequest) {
         );
       }
     }
-    const action = body.action === undefined ? "generate_token" : body.action;
-    if (action !== "generate_token" && action !== "unlink") {
+    const TelegramLinkPostSchema = z.object({
+      action: z.enum(["generate_token", "unlink"]).default("generate_token"),
+    }).strict();
+    const validatedBody = TelegramLinkPostSchema.safeParse(parsedRaw);
+    if (!validatedBody.success) {
       return NextResponse.json(
         { success: false, error: "Invalid action. Expected 'generate_token' or 'unlink'.", requestId },
         { status: 400, headers: { "X-Request-Id": requestId } }
       );
     }
+    const action = validatedBody.data.action;
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
     const userName = user.user_metadata?.full_name || user.email?.split("@")[0] || "User";
 

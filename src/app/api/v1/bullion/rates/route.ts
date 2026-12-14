@@ -1,14 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchLiveBullionRates } from "@/lib/backend/marketValuation";
 
 export async function GET(req: NextRequest) {
   const requestId = extractRequestId(req);
-  const clientIp =
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    req.headers.get("x-real-ip") ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`bullion_rates:${clientIp}`, 120, 60);
   if (!rl.success) {
     return NextResponse.json(

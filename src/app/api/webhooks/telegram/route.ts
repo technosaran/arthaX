@@ -158,7 +158,9 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     const secretHeader = req.headers.get("x-telegram-bot-api-secret-token");
     if (!verifyTelegramSecret(secretHeader)) {
-      logger.warn("[Telegram Webhook] Invalid secret token detected.");
+      logger.warn("Invalid Telegram webhook secret token detected.", "TelegramWebhook", {
+        hasHeader: Boolean(secretHeader),
+      });
       return NextResponse.json({ error: "Unauthorized: Invalid secret token" }, { status: 401 });
     }
 
@@ -1873,8 +1875,12 @@ export async function POST(req: NextRequest) {
       });
 
       if (tErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Transfer failed:</b> ${escapeTelegramHtml(tErr.message)}` });
-        return NextResponse.json({ error: tErr.message });
+        logger.error("Telegram transfer RPC failed", "TelegramWebhook", tErr, { userId });
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Transfer failed:</b> Unable to complete the transfer right now. Please try again shortly.`,
+        });
+        return NextResponse.json({ error: "Transfer failed" }, { status: 500 });
       }
 
       await invalidateCachedData([
@@ -1920,8 +1926,12 @@ export async function POST(req: NextRequest) {
       });
 
       if (rpcErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording income:</b> ${escapeTelegramHtml(rpcErr.message)}` });
-        return NextResponse.json({ error: rpcErr.message }, { status: 500 });
+        logger.error("Telegram income RPC failed", "TelegramWebhook", rpcErr, { userId });
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Error recording income:</b> Could not save this entry right now. Please try again.`,
+        });
+        return NextResponse.json({ error: "Failed to record income" }, { status: 500 });
       }
 
       await invalidateCachedData([
@@ -1983,8 +1993,12 @@ export async function POST(req: NextRequest) {
       });
 
       if (rpcErr) {
-        await sendTelegramMessage({ chatId, text: `${voicePrefix}⚠️ <b>Error recording expense:</b> ${escapeTelegramHtml(rpcErr.message)}` });
-        return NextResponse.json({ error: rpcErr.message }, { status: 500 });
+        logger.error("Telegram expense RPC failed", "TelegramWebhook", rpcErr, { userId });
+        await sendTelegramMessage({
+          chatId,
+          text: `${voicePrefix}⚠️ <b>Error recording expense:</b> Could not save this entry right now. Please try again.`,
+        });
+        return NextResponse.json({ error: "Failed to record expense" }, { status: 500 });
       }
 
       await invalidateCachedData([

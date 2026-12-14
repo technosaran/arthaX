@@ -501,6 +501,7 @@ describe("Audit Remediation Verification Suite (Live PGlite + TS)", () => {
       const idemReq = new NextRequest("https://arthax.vercel.app/api/v1/tx", {
         method: "POST",
         headers: {
+          "Content-Type": "application/json",
           Authorization: "Bearer valid-jwt",
           "Idempotency-Key": "client-idem-key-12345",
         },

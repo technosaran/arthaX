@@ -93,6 +93,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
     // Send invalid body (quantity is negative)
     const req = new NextRequest("http://localhost:3000/api/v1/test", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ symbol: "TCS", quantity: -10 }),
     });
 
@@ -148,7 +149,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
 
     const req = new NextRequest("http://localhost:3000/api/v1/test", {
       method: "POST",
-      headers: { "idempotency-key": "replay_key_abc" },
+      headers: { "Content-Type": "application/json", "idempotency-key": "replay_key_abc" },
       body: JSON.stringify({ test: 1 }),
     });
 
