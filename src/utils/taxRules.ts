@@ -276,16 +276,40 @@ export const LATEST_STATUTORY_AY = "2027-2028";
 /**
  * Normalizes strings like "2026-27", "2026-2027", or "AY 2026-27" into "2026-2027".
  */
-export function normalizeAssessmentYear(raw?: string | null): string {
-  if (!raw) return getCurrentIndianAssessmentYear();
+export function normalizeAssessmentYear(
+  raw?: string | null,
+  options?: { strict?: boolean }
+): string {
+  if (!raw || !raw.trim()) return getCurrentIndianAssessmentYear();
   const cleaned = raw.replace(/^(AY|FY)\s*/i, "").trim();
   const shortMatch = cleaned.match(/^(\d{4})-(\d{2})$/);
   if (shortMatch) {
     const startYear = parseInt(shortMatch[1], 10);
-    return `${startYear}-${startYear + 1}`;
+    const endShort = parseInt(shortMatch[2], 10);
+    if (startYear >= 2000 && startYear <= 2100 && (startYear + 1) % 100 === endShort) {
+      return `${startYear}-${startYear + 1}`;
+    }
+    if (options?.strict) {
+      throw new Error(`Invalid assessment year "${raw}": suffix must follow start year.`);
+    }
+    return getCurrentIndianAssessmentYear();
   }
   const fullMatch = cleaned.match(/^(\d{4})-(\d{4})$/);
-  return fullMatch ? `${fullMatch[1]}-${fullMatch[2]}` : getCurrentIndianAssessmentYear();
+  if (fullMatch) {
+    const startYear = parseInt(fullMatch[1], 10);
+    const endYear = parseInt(fullMatch[2], 10);
+    if (startYear >= 2000 && startYear <= 2100 && endYear === startYear + 1) {
+      return `${startYear}-${endYear}`;
+    }
+    if (options?.strict) {
+      throw new Error(`Invalid assessment year "${raw}": expected consecutive years.`);
+    }
+    return getCurrentIndianAssessmentYear();
+  }
+  if (options?.strict) {
+    throw new Error(`Unsupported assessment year format: "${raw}".`);
+  }
+  return getCurrentIndianAssessmentYear();
 }
 
 /**

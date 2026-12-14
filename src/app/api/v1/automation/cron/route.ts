@@ -4,7 +4,7 @@ import { logger } from "@/utils/logger";
 import { checkAndSetIdempotency } from "@/utils/rateLimit";
 import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
@@ -27,8 +27,8 @@ async function handleAutomationCron(req: NextRequest) {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
 
   if (!isTest) {
-    if (!cronSecret) {
-      logger.error("CRON_SECRET missing from environment", "AutomationCron");
+    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
+      logger.error("CRON_SECRET missing or placeholder in environment", "AutomationCron");
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
     const expected = `Bearer ${cronSecret}`;

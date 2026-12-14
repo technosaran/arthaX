@@ -23,6 +23,14 @@ describe("Zerodha Kite API Integration Utilities", () => {
       expect(parsed.symbol).toBe("RELIANCE");
       expect(parsed.instrument_type).toBe("FUT");
       expect(parsed.strike_price).toBeNull();
+      expect(parsed.expiry_date).toBe("2026-11-26");
+    });
+
+    it("resolves monthly option expiry dates from YYMMM trading symbols", () => {
+      const ce = parseFnoSymbol("NIFTY26NOV24000CE");
+      expect(ce.expiry_date).toBe("2026-11-26");
+      const pe = parseFnoSymbol("BANKNIFTY26DEC52000PE");
+      expect(pe.expiry_date).toBe("2026-12-31");
     });
   });
 

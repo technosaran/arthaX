@@ -169,5 +169,57 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
         if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
       }
     });
+
+    it("does not cross-contaminate user RAG chunks in staticEmbeddingCache across different users", async () => {
+      const { retrieveFinancialRagHybridAsync } = await import("@/utils/financialRag");
+      const prevKey = process.env.GEMINI_API_KEY;
+      process.env.GEMINI_API_KEY = "test-key";
+      const fetchCalls: string[] = [];
+      const origFetch = globalThis.fetch;
+      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+        const bodyText = String(init?.body || "");
+        fetchCalls.push(bodyText);
+        // Deterministic distinct embedding vectors per text content
+        const hasUserB = bodyText.includes("USER_B_UNIQUE_MERCHANT");
+        const vec = hasUserB ? [0, 1, 0] : [1, 0, 0];
+        return new Response(JSON.stringify({ embedding: { values: vec } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as unknown as typeof fetch;
+
+      try {
+        const sharedPrefix =
+          "Month-to-date net expense: ₹12,000. Top categories: Food & Dining: ₹5,000. Recent items: ";
+        const userAChunk = {
+          id: "user-recent-expenses",
+          source: "user_ledger" as const,
+          title: "User Expenses (2026-12)",
+          content: `${sharedPrefix}USER_A_UNIQUE_MERCHANT`,
+          tags: ["spend", "expense", "food"],
+        };
+        const userBChunk = {
+          id: "user-recent-expenses",
+          source: "user_ledger" as const,
+          title: "User Expenses (2026-12)",
+          content: `${sharedPrefix}USER_B_UNIQUE_MERCHANT`,
+          tags: ["spend", "expense", "food"],
+        };
+
+        await retrieveFinancialRagHybridAsync("food spend this month", [userAChunk], 3);
+        const callsAfterUserA = fetchCalls.length;
+        const resB = await retrieveFinancialRagHybridAsync("food spend this month", [userBChunk], 3);
+
+        // User B's dynamic chunk must be embedded freshly (not served User A's cached vector)
+        expect(fetchCalls.length).toBeGreaterThan(callsAfterUserA);
+        expect(fetchCalls.slice(callsAfterUserA).some((b) => b.includes("USER_B_UNIQUE_MERCHANT"))).toBe(true);
+        expect(resB.formattedContext).toContain("USER_B_UNIQUE_MERCHANT");
+        expect(resB.formattedContext).not.toContain("USER_A_UNIQUE_MERCHANT");
+      } finally {
+        globalThis.fetch = origFetch;
+        if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+        else delete process.env.GEMINI_API_KEY;
+      }
+    });
   });
 });

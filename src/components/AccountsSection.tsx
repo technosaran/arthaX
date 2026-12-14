@@ -452,6 +452,10 @@ export default function AccountsSection() {
     }
 
     const parsedPoints = parseOptionalInt(rewardPointsInput, 0, 100_000_000);
+    if (rewardPointsInput.trim() && parsedPoints === null) {
+      showToast("Invalid Reward Points", "Reward points must be a whole number of 0 or more.", "warning");
+      return;
+    }
 
     setSubmitting(true);
     setErrorMsg(null);
@@ -545,7 +549,13 @@ export default function AccountsSection() {
       return;
     }
 
-    const pts = editCardPoints.trim() ? Math.max(0, Math.round(Number(editCardPoints))) : null;
+    const trimmedEditPoints = editCardPoints.trim();
+    const rawPts = trimmedEditPoints ? Number(trimmedEditPoints) : null;
+    if (trimmedEditPoints && (rawPts === null || !Number.isFinite(rawPts) || rawPts < 0 || rawPts > 100_000_000)) {
+      showToast("Invalid Reward Points", "Reward points must be a valid non-negative number.", "warning");
+      return;
+    }
+    const pts = rawPts !== null ? Math.round(rawPts) : null;
 
     setSavingCardEdit(true);
     try {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCachedData, setCachedData, invalidateCachedData } from "@/utils/redis";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit } from "@/utils/rateLimit";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -15,6 +16,7 @@ const NO_CACHE_HEADERS = {
 function isUserKeyAllowed(key: string, userId: string): boolean {
   if (!key || typeof key !== "string") return false;
   if (key.length > 256) return false;
+  if (/[\s\x00-\x1f\x7f]/.test(key)) return false;
   const userPrefix = `arthax:cache:${userId}:`;
   return key.startsWith(userPrefix);
 }
@@ -76,6 +78,16 @@ export async function POST(req: NextRequest) {
       { error: "Unauthorized: Active session required to write to cache" },
       { status: 401, headers: NO_CACHE_HEADERS }
     );
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   const rl = await rateLimit(`cache_set:${userId}`, 90, 60);
@@ -145,6 +157,11 @@ export async function DELETE(req: NextRequest) {
       { error: "Unauthorized: Active session required to invalidate cache" },
       { status: 401, headers: NO_CACHE_HEADERS }
     );
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
   }
 
   const rl = await rateLimit(`cache_del:${userId}`, 60, 60);

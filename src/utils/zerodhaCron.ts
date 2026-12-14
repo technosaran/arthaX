@@ -253,7 +253,7 @@ export async function runZerodhaCronSync(options?: {
       logger.error(
         `[Zerodha Cron] Unexpected error processing user ${targetUserId}`,
         "ZerodhaCron",
-        { error: errorMsg }
+        err
       );
       results.push({
         userId: targetUserId,

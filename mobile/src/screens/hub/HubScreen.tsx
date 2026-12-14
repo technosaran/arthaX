@@ -38,6 +38,7 @@ export const HubScreen = () => {
     reconciliation,
     budgets,
     familyMembersCount,
+    isPrivacyMasked,
   } = useFinancial();
 
   const [goalModalVisible, setGoalModalVisible] = useState(false);
@@ -151,7 +152,7 @@ export const HubScreen = () => {
               <Text style={{ fontSize: 12, color: colors.textSecondary, fontWeight: '600' }}>NET MONTHLY SURPLUS</Text>
               {cashFlow.internalTransfersTotal > 0 && (
                 <Text style={{ fontSize: 10, color: colors.textMuted }}>
-                  (Excluded ₹{cashFlow.internalTransfersTotal.toLocaleString('en-IN')} internal transfers)
+                  (Excluded {isPrivacyMasked ? '₹••••••' : `₹${cashFlow.internalTransfersTotal.toLocaleString('en-IN')}`} internal transfers)
                 </Text>
               )}
             </View>
@@ -236,7 +237,13 @@ export const HubScreen = () => {
               </Text>
             </View>
             <Badge
-              label={reconciliation.isBalanced ? 'Checksum Verified ✓' : `Variance ₹${reconciliation.variance}`}
+              label={
+                reconciliation.isBalanced
+                  ? 'Checksum Verified ✓'
+                  : isPrivacyMasked
+                  ? 'Variance Hidden'
+                  : `Variance ₹${reconciliation.variance}`
+              }
               variant={reconciliation.isBalanced ? 'credit' : 'debit'}
               size="sm"
             />
@@ -244,11 +251,11 @@ export const HubScreen = () => {
 
           <View style={{ backgroundColor: colors.background, borderRadius: 14, padding: 12, borderWidth: 1, borderColor: colors.border }}>
             <Text style={{ fontSize: 12, fontFamily: MONO_FONT, color: colors.textSecondary, lineHeight: 20 }}>
-              Opening Balance: ₹{reconciliation.openingBalance.toLocaleString('en-IN')}{'\n'}
-              + Total Credits: ₹{reconciliation.totalCredits.toLocaleString('en-IN')}{'\n'}
-              - Total Debits:  ₹{reconciliation.totalDebits.toLocaleString('en-IN')}{'\n'}
-              = Calculated:    ₹{reconciliation.expectedClosing.toLocaleString('en-IN')}{'\n'}
-              Actual Closing:  ₹{reconciliation.closingBalance.toLocaleString('en-IN')} ({reconciliation.isBalanced ? 'Balanced 0.00' : `Delta: ${reconciliation.variance}`})
+              Opening Balance: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.openingBalance.toLocaleString('en-IN')}`}{'\n'}
+              + Total Credits: {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalCredits.toLocaleString('en-IN')}`}{'\n'}
+              - Total Debits:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.totalDebits.toLocaleString('en-IN')}`}{'\n'}
+              = Calculated:    {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.expectedClosing.toLocaleString('en-IN')}`}{'\n'}
+              Actual Closing:  {isPrivacyMasked ? '₹••••••' : `₹${reconciliation.closingBalance.toLocaleString('en-IN')}`} ({reconciliation.isBalanced ? 'Balanced 0.00' : isPrivacyMasked ? 'Delta Hidden' : `Delta: ${reconciliation.variance}`})
             </Text>
           </View>
         </Card>
@@ -329,7 +336,7 @@ export const HubScreen = () => {
               <Text style={{ fontSize: 11, color: colors.textSecondary, fontWeight: '600' }}>LTCG Realized</Text>
               <CurrencyText amount={taxHarvesting.ltcgRealized} style={{ fontSize: 16, fontWeight: '800', color: colors.credit, marginTop: 2 }} />
               <Text style={{ fontSize: 10, color: colors.textMuted, marginTop: 2 }}>
-                ₹{(taxHarvesting.ltcgExemptionRemaining / 1000).toFixed(0)}k Exemption Left
+                {isPrivacyMasked ? '₹••k' : `₹${(taxHarvesting.ltcgExemptionRemaining / 1000).toFixed(0)}k`} Exemption Left
               </Text>
             </View>
 
@@ -346,7 +353,10 @@ export const HubScreen = () => {
             <TouchableOpacity
               onPress={() => Alert.alert(
                 'Tax Loss Harvesting Candidates',
-                taxHarvesting.harvestingCandidates.map(c => `${c.name}: Unrealized loss of ₹${c.unrealizedLoss.toLocaleString('en-IN')}`).join('\n') +
+                (isPrivacyMasked
+                  ? taxHarvesting.harvestingCandidates.map(c => `${c.name}: Unrealized loss hidden (Privacy Mode)`)
+                  : taxHarvesting.harvestingCandidates.map(c => `${c.name}: Unrealized loss of ₹${c.unrealizedLoss.toLocaleString('en-IN')}`)
+                ).join('\n') +
                 '\n\nHarvesting these positions will offset taxable short/long-term capital gains under IT Act Section 112A provisions.'
               )}
               style={{
@@ -364,7 +374,7 @@ export const HubScreen = () => {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                 <AlertTriangle size={16} color="#f59e0b" />
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#f59e0b' }}>
-                  Harvestable Unrealized Loss: ₹{Math.round(taxHarvesting.taxLossHarvestingPotential).toLocaleString('en-IN')}
+                  Harvestable Unrealized Loss: {isPrivacyMasked ? '₹••••••' : `₹${Math.round(taxHarvesting.taxLossHarvestingPotential).toLocaleString('en-IN')}`}
                 </Text>
               </View>
               <ArrowRight size={14} color="#f59e0b" />

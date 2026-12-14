@@ -40,6 +40,9 @@ jobs:
           if [ -f tests/migrationReplay202612.test.ts ]; then
             npx --no-install vitest run tests/migrationReplay202612.test.ts
           fi
+          if [ -f tests/securityAudit20261214.test.ts ]; then
+            npx --no-install vitest run tests/securityAudit20261214.test.ts
+          fi
 
   deploy:
     name: Apply Database Migrations
@@ -66,17 +69,17 @@ jobs:
           echo "=========================================================="
 
           if [ -z "$SUPABASE_PROJECT_ID" ]; then
-            echo "::error::SUPABASE_PROJECT_ID is missing! Please configure it in Repository Secrets."
+            echo "::error::SUPABASE_PROJECT_ID is missing! Please configure it in the 'production' Environment Secrets or Repository Secrets."
             exit 1
           fi
 
           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
-            echo "::error::SUPABASE_ACCESS_TOKEN is missing! Please configure it in Repository Secrets."
+            echo "::error::SUPABASE_ACCESS_TOKEN is missing! Please configure it in the 'production' Environment Secrets or Repository Secrets."
             exit 1
           fi
 
           if [ -z "$SUPABASE_DB_PASSWORD" ]; then
-            echo "::error::SUPABASE_DB_PASSWORD is missing! Please configure it in Repository Secrets."
+            echo "::error::SUPABASE_DB_PASSWORD is missing! Please configure it in the 'production' Environment Secrets or Repository Secrets."
             exit 1
           fi
 

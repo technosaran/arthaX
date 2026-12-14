@@ -21,6 +21,8 @@ from .base_adapter import (
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
     extract_transaction_reference,
+    is_malformed_date_token,
+    sanitize_csv_cell,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
@@ -112,7 +114,7 @@ class IndianBankAdapter(BaseBankAdapter):
             return self._parse_pdf(content, filename, file_hash, passwords)
 
     def _parse_csv(self, content: bytes, filename: str, file_hash: str) -> StatementParseResult:
-        text = content.decode("utf-8", errors="replace")
+        text = content.decode("utf-8-sig", errors="replace")
         lines = text.splitlines()
 
         account_masked = _extract_account_masked(text)
@@ -163,16 +165,18 @@ class IndianBankAdapter(BaseBankAdapter):
             )
             parsed_d = parse_date(txn_date_str)
             if not parsed_d:
+                if is_malformed_date_token(txn_date_str):
+                    parsing_errors.append(f"Row {raw_row_idx}: Invalid transaction date '{txn_date_str}'.")
                 continue
 
-            narration = next(
+            narration = sanitize_csv_cell(next(
                 (row_dict[k] for k in ("PARTICULARS", "DESCRIPTION") if k in row_dict),
                 row[1].strip() if len(row) > 1 else "",
-            )
-            chq_no = next(
+            ))
+            chq_no = sanitize_csv_cell(next(
                 (row_dict[k] for k in ("CHEQUE NO", "CHQ NO") if k in row_dict),
                 row[2].strip() if len(row) > 2 else "",
-            )
+            ))
 
             withdrawal_str = next(
                 (row_dict[k] for k in ("WITHDRAWALS(DR)", "WITHDRAWALS", "DEBIT") if k in row_dict),
@@ -225,6 +229,7 @@ class IndianBankAdapter(BaseBankAdapter):
                 ref_no = extract_transaction_reference(narration)
 
             clean_narration = " ".join(narration.split())
+            sanitized_row = [sanitize_csv_cell(c) for c in row]
             transactions.append(
                 ParsedTransactionItem(
                     transaction_date=parsed_d,
@@ -240,7 +245,7 @@ class IndianBankAdapter(BaseBankAdapter):
                     direction_reason=dir_reason,
                     requires_review=dir_ambig,
                     raw_metadata={
-                        "raw_row": row,
+                        "raw_row": sanitized_row,
                         "raw_row_index": raw_row_idx,
                         **({"direction_ambiguous": True} if dir_ambig else {}),
                     },

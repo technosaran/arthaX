@@ -7,8 +7,72 @@ const ALLOWED_CSV_MIME_TYPES = new Set([
   "text/csv",
   "application/csv",
   "text/plain",
+  // Excel on Windows commonly tags .csv uploads with application/vnd.ms-excel.
   "application/vnd.ms-excel",
 ]);
+
+const WINDOWS_1252_UNDEFINED_BYTES = new Set([0x81, 0x8d, 0x8f, 0x90, 0x9d]);
+
+function hasBinarySignaturePrefix(bytes: Buffer): boolean {
+  if (bytes.byteLength >= 2) {
+    // UTF-16 LE / BE BOMs or MZ executable header
+    if (
+      (bytes[0] === 0xff && bytes[1] === 0xfe) ||
+      (bytes[0] === 0xfe && bytes[1] === 0xff) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x5a) ||
+      (bytes[0] === 0x1f && bytes[1] === 0x8b)
+    ) {
+      return true;
+    }
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return true;
+  }
+  if (bytes.byteLength >= 4) {
+    if (
+      (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) ||
+      (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
+    ) {
+      return true;
+    }
+  }
+  if (bytes.byteLength >= 5 && bytes.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return true;
+  }
+  return false;
+}
+
+function hasDisallowedAsciiControlBytes(bytes: Buffer): boolean {
+  for (let i = 0; i < bytes.byteLength; i++) {
+    const b = bytes[i];
+    if (b === 0x09 || b === 0x0a || b === 0x0d) continue;
+    if (b < 0x20 || b === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidSingleByteBankCsv(bytes: Buffer): boolean {
+  let printableAsciiCount = 0;
+  for (let i = 0; i < bytes.byteLength; i++) {
+    const b = bytes[i];
+    if (WINDOWS_1252_UNDEFINED_BYTES.has(b)) {
+      return false;
+    }
+    if (b === 0x09 || b === 0x0a || b === 0x0d || (b >= 0x20 && b <= 0x7e)) {
+      printableAsciiCount++;
+    }
+  }
+  if (printableAsciiCount / bytes.byteLength < 0.7) {
+    return false;
+  }
+  try {
+    new TextDecoder("windows-1252", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export type ValidatedStatementFile =
   | {
@@ -88,20 +152,33 @@ export async function validateUploadedStatementFile(file: File): Promise<Validat
       };
     }
   } else {
-    if (bytes.includes(0)) {
+    if (bytes.includes(0) || hasBinarySignaturePrefix(bytes)) {
       return {
         ok: false,
         code: "BAD_REQUEST",
-        error: "Invalid CSV file: unexpected null bytes detected.",
+        error: "Invalid CSV file: binary or unsupported stream detected.",
       };
     }
-    try {
-      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
+    if (hasDisallowedAsciiControlBytes(bytes)) {
       return {
         ok: false,
         code: "BAD_REQUEST",
-        error: "Invalid CSV file: content must be valid UTF-8 text.",
+        error: "Invalid CSV file: unexpected control characters detected.",
+      };
+    }
+    let isValidUtf8 = false;
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      isValidUtf8 = true;
+    } catch {
+      isValidUtf8 = false;
+    }
+
+    if (!isValidUtf8 && !isValidSingleByteBankCsv(bytes)) {
+      return {
+        ok: false,
+        code: "BAD_REQUEST",
+        error: "Invalid CSV file: content must be valid UTF-8 or Windows-1252/Latin-1 text.",
       };
     }
   }

@@ -3,8 +3,14 @@ import { z } from "zod";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { apiError, apiUnauthorized, apiForbidden, apiRateLimited, apiValidationError, extractRequestId } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypto";
-import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import { constantTimeCompare, createServiceDelegationToken, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
+import {
+  callPythonCalculationService,
+  checkPythonServiceReadiness,
+  DEFAULT_PYTHON_HEALTH_TIMEOUT_MS,
+  DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+  getPythonServiceUrl,
+} from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
@@ -33,6 +39,28 @@ const DIRECT_PYTHON_ROUTES = new Set([
   "analytics/anomalies",
   "analytics/recurring-predict",
 ]);
+
+const PYTHON_ONLY_POST_ROUTES = new Set([
+  "expenses",
+  "income",
+  "reconciliation",
+  "investments",
+  "tax",
+]);
+
+const EMBEDDED_FALLBACK_MODULES = [
+  "BudgetEngine",
+  "NetWorthEngine",
+  "PortfolioEngine",
+  "TaxRegimeEngine",
+  "CashRunwayEngine",
+  "AnomalyDetectionEngine",
+  "RecurringPredictionEngine",
+  "RiskAllocationEngine",
+  "DebtOptimizationEngine",
+  "GoalPlanningEngine",
+  "FnoQuantEngine",
+];
 
 const ALLOWED_CALCULATION_POST_ROUTES = new Set([
   "expenses",
@@ -83,11 +111,11 @@ const DIRECT_ROUTE_SCHEMAS: Record<string, z.ZodSchema<Record<string, unknown>>>
   "analytics/recurring-predict": DirectRecurringPredictSchema as unknown as z.ZodSchema<Record<string, unknown>>,
 };
 
-function resolvePythonCalculationUrl(baseUrl: string, subPath: string, queryString = ""): string {
+function resolvePythonCalculationPath(subPath: string, queryString = ""): string {
   if (DIRECT_PYTHON_ROUTES.has(subPath)) {
-    return `${baseUrl}/api/py/${subPath}${queryString}`;
+    return `/api/py/${subPath}${queryString}`;
   }
-  return `${baseUrl}/api/py/calculations/${subPath}${queryString}`;
+  return `/api/py/calculations/${subPath}${queryString}`;
 }
 
 function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>): unknown | null {
@@ -141,11 +169,15 @@ function validateCalcSubPath(segments: string[] | undefined): string | null {
 }
 
 function getInternalServiceKey(): string {
-  return (process.env.INTERNAL_SERVICE_KEY || "").trim();
+  const key = (process.env.INTERNAL_SERVICE_KEY || "").trim();
+  if (key && isProductionOrPreviewEnv() && isPlaceholderSecret(key)) return "";
+  return key;
 }
 
 function getAdminApiKey(): string {
-  return (process.env.ADMIN_API_KEY || "").trim();
+  const key = (process.env.ADMIN_API_KEY || "").trim();
+  if (key && isProductionOrPreviewEnv() && isPlaceholderSecret(key)) return "";
+  return key;
 }
 
 function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
@@ -237,73 +269,131 @@ export async function GET(
   const adminKey = isAdminCaller ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl();
-  const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath, effectiveSearch);
+  const targetPath = resolvePythonCalculationPath(subPath, effectiveSearch);
 
-  try {
-    const res = await fetch(targetUrl, {
-      method: "GET",
-      signal: AbortSignal.timeout(10000),
+  if (subPath === "health") {
+    const readiness = await checkPythonServiceReadiness(baseUrl, {
+      timeoutMs: DEFAULT_PYTHON_HEALTH_TIMEOUT_MS,
+      healthPath: targetPath,
       headers: {
-        Accept: "application/json",
         "X-Request-Id": requestId,
-        ...(subPath === "history" && isAdminCaller ? {} : { "X-User-Id": userId }),
-        ...getPythonProtectionBypassHeaders(),
+        "X-User-Id": userId,
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         ...(adminKey ? { "X-Admin-Key": adminKey } : {}),
       },
     });
 
-    if (!res.ok) {
-      let errDetail = "Calculation engine error";
-      if (process.env.NODE_ENV !== "production") {
-        try {
-          const text = await res.text();
-          const json = JSON.parse(text);
-          errDetail = json.detail || json.error || text;
-        } catch {
-          // use default
-        }
-      }
+    const isProd = isProductionOrPreviewEnv() || process.env.NODE_ENV === "production";
+    const pythonPayload = readiness.payload || {};
+
+    if (readiness.healthy) {
+      const provenance =
+        typeof pythonPayload.engine_provenance === "string"
+          ? pythonPayload.engine_provenance
+          : readiness.engineProvenance || "python_fastapi_afce";
       return NextResponse.json(
-        { success: false, error: errDetail, status: res.status },
-        { status: res.status }
+        formatEngineResponse({
+          ...pythonPayload,
+          status: "healthy",
+          configured: readiness.configured,
+          reachable: readiness.reachable,
+          healthy: readiness.healthy,
+          ready: readiness.ready,
+          python_status: readiness.status,
+          fallback_active: false,
+          python_engine: {
+            status: readiness.status,
+            configured: readiness.configured,
+            reachable: readiness.reachable,
+            healthy: readiness.healthy,
+            ready: readiness.ready,
+            engine_provenance: provenance,
+            latency_ms: readiness.latencyMs,
+            consecutive_failures: readiness.consecutiveFailures,
+          },
+          _engine: typeof pythonPayload._engine === "string" ? pythonPayload._engine : provenance,
+          engine_provenance: provenance,
+        }),
+        { headers: { "X-Request-Id": requestId } }
       );
     }
 
-    const data = await res.json();
-    return NextResponse.json(formatEngineResponse(data));
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    logger.warn("Calculation engine bridge error (GET), evaluating embedded fallback", "CalculationEngineBridge", {
+    logger.warn("Calculation engine health degraded or unreachable, reporting fallback readiness", "CalculationEngineBridge", {
       subPath,
       userId,
-      error: errMsg,
-    }, err);
+      status: readiness.status,
+      configured: readiness.configured,
+      reachable: readiness.reachable,
+      consecutiveFailures: readiness.consecutiveFailures,
+      error: readiness.error,
+    });
 
-    if (subPath === "health") {
-      return NextResponse.json({
-        status: "healthy",
+    return NextResponse.json(
+      {
+        success: true,
+        status: readiness.status === "unconfigured" ? "unconfigured" : "degraded",
+        configured: readiness.configured,
+        reachable: readiness.reachable,
+        healthy: false,
+        ready: false,
+        python_status: readiness.status,
+        fallback_active: true,
+        python_engine: {
+          status: readiness.status,
+          configured: readiness.configured,
+          reachable: readiness.reachable,
+          healthy: false,
+          ready: false,
+          engine_provenance: readiness.engineProvenance,
+          latency_ms: readiness.latencyMs,
+          consecutive_failures: readiness.consecutiveFailures,
+          ...(!isProd && readiness.error ? { error: readiness.error } : {}),
+        },
         engine: "ArthaX Financial Calculation Engine (AFCE - TypeScript Embedded Fallback)",
         version: "2.0.0",
         precision_engine: "TypeScript Integer-Paise Precision",
-        active_modules: [
-          "ExpenseEngine",
-          "IncomeEngine",
-          "BudgetEngine",
-          "NetWorthEngine",
-          "InvestmentEngine",
-          "PortfolioEngine",
-          "ReconciliationEngine",
-          "TaxEngine",
-          "RiskAllocationEngine",
-          "DebtOptimizationEngine",
-          "GoalPlanningEngine",
-          "FnoQuantEngine",
-        ],
+        active_modules: EMBEDDED_FALLBACK_MODULES,
+        python_only_routes: Array.from(PYTHON_ONLY_POST_ROUTES),
         _engine: "ts_embedded_fallback",
-      }, { headers: { "X-Request-Id": requestId } });
+        engine_provenance: "ts_embedded_fallback",
+      },
+      { headers: { "X-Request-Id": requestId } }
+    );
+  }
+
+  const pyResult = await callPythonCalculationService({
+    baseUrl,
+    path: targetPath,
+    method: "GET",
+    timeoutMs: 10000,
+    maxRetries: 1,
+    headers: {
+      "X-Request-Id": requestId,
+      ...(subPath === "history" && isAdminCaller ? {} : { "X-User-Id": userId }),
+      ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+      ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+      ...(adminKey ? { "X-Admin-Key": adminKey } : {}),
+    },
+  });
+
+  if (!pyResult.ok || !pyResult.data) {
+    if (pyResult.status < 500 && !pyResult.retryableFailure) {
+      const isProd = isProductionOrPreviewEnv() || process.env.NODE_ENV === "production";
+      const errDetail = isProd ? "Calculation engine error" : pyResult.error || "Calculation engine error";
+      return NextResponse.json(
+        { success: false, error: errDetail, status: pyResult.status },
+        { status: pyResult.status, headers: { "X-Request-Id": requestId } }
+      );
     }
+
+    logger.warn("Calculation engine bridge error (GET)", "CalculationEngineBridge", {
+      subPath,
+      userId,
+      status: pyResult.status,
+      attempts: pyResult.attempts,
+      error: pyResult.error,
+    });
 
     return apiError(
       "Calculation engine is temporarily unavailable. Please try again shortly.",
@@ -313,6 +403,19 @@ export async function GET(
       req
     );
   }
+
+  const provenance =
+    typeof pyResult.data.engine_provenance === "string"
+      ? pyResult.data.engine_provenance
+      : pyResult.engineProvenance;
+  return NextResponse.json(
+    formatEngineResponse({
+      ...pyResult.data,
+      _engine: typeof pyResult.data._engine === "string" ? pyResult.data._engine : provenance,
+      engine_provenance: provenance,
+    }),
+    { headers: { "X-Request-Id": requestId } }
+  );
 }
 
 export async function POST(
@@ -350,7 +453,7 @@ export async function POST(
   }
 
   const baseUrl = getPythonServiceUrl();
-  const targetUrl = resolvePythonCalculationUrl(baseUrl, subPath);
+  const targetPath = resolvePythonCalculationPath(subPath);
 
   let body: Record<string, unknown> = {};
   try {
@@ -382,93 +485,65 @@ export async function POST(
     body = parsedDirect.data;
   }
 
-  try {
-    // Securely enforce authenticated user_id
-    body.user_id = userId;
+  // Securely enforce authenticated user_id
+  body.user_id = userId;
 
-    const internalKey = getInternalServiceKey();
-    const delegationToken = createServiceDelegationToken(userId, internalKey);
+  const internalKey = getInternalServiceKey();
+  const delegationToken = createServiceDelegationToken(userId, internalKey);
 
-    // Fast 2500ms timeout for Python service so UI never hangs
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2500);
+  const pyResult = await callPythonCalculationService({
+    baseUrl,
+    path: targetPath,
+    method: "POST",
+    body,
+    timeoutMs: DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+    maxRetries: 1,
+    headers: {
+      "X-Request-Id": requestId,
+      "X-User-Id": userId,
+      ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
+      ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
+    },
+  });
 
-    const res = await fetch(targetUrl, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-Request-Id": requestId,
-        "X-User-Id": userId,
-        ...getPythonProtectionBypassHeaders(),
-        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
-      },
-      body: JSON.stringify(body),
-    });
-    clearTimeout(timeoutId);
+  if (pyResult.ok && pyResult.data) {
+    const provenance =
+      typeof pyResult.data.engine_provenance === "string"
+        ? pyResult.data.engine_provenance
+        : pyResult.engineProvenance;
+    return NextResponse.json(
+      formatEngineResponse({
+        ...pyResult.data,
+        _engine: typeof pyResult.data._engine === "string" ? pyResult.data._engine : provenance,
+        engine_provenance: provenance,
+      }),
+      { headers: { "X-Request-Id": requestId } }
+    );
+  }
 
-    if (!res.ok) {
-      if (res.status >= 500) {
-        const fallbackResult = executeEmbeddedFallback(subPath, body);
-        if (fallbackResult !== null) {
-          logger.warn("Python engine unavailable or unconfigured, serving embedded TS fallback", "CalculationEngineBridge", {
-            subPath,
-            status: res.status,
-            userId,
-          });
-          return NextResponse.json(
-            formatEngineResponse({
-              success: true,
-              result: fallbackResult,
-              ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
-              _engine: "ts_embedded_fallback",
-            }),
-            { headers: { "X-Request-Id": requestId } }
-          );
-        }
-      }
+  // Non-retryable 4xx (e.g. 401/403/422) must never be masked by the TS fallback engine.
+  if (pyResult.status < 500 && !pyResult.retryableFailure) {
+    const isProd = isProductionOrPreviewEnv() || process.env.NODE_ENV === "production";
+    const errDetail = isProd
+      ? "Calculation engine execution error"
+      : pyResult.error || "Calculation engine execution error";
+    return NextResponse.json(
+      { success: false, error: errDetail, status: pyResult.status },
+      { status: pyResult.status, headers: { "X-Request-Id": requestId } }
+    );
+  }
 
-      let errDetail = "Calculation engine execution error";
-      if (process.env.NODE_ENV !== "production") {
-        try {
-          const text = await res.text();
-          const json = JSON.parse(text);
-          errDetail = json.detail || json.error || text;
-        } catch {
-          // use default
-        }
-      }
-      return NextResponse.json(
-        { success: false, error: errDetail, status: res.status },
-        { status: res.status }
-      );
-    }
-
-    const data = await res.json();
-    return NextResponse.json(formatEngineResponse(data));
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    logger.warn("Calculation engine bridge error (POST), activating embedded TS fallback", "CalculationEngineBridge", {
+  // Python-only routes have no embedded TypeScript equivalent; fail cleanly with 503.
+  if (PYTHON_ONLY_POST_ROUTES.has(subPath)) {
+    logger.warn("Python-only calculation route unavailable (no TS fallback)", "CalculationEngineBridge", {
       subPath,
+      pythonOnly: true,
+      status: pyResult.status,
+      attempts: pyResult.attempts,
+      latencyMs: pyResult.latencyMs,
       userId,
-      error: errMsg,
-    }, err);
-
-    const fallbackResult = executeEmbeddedFallback(subPath, body);
-    if (fallbackResult !== null) {
-      return NextResponse.json(
-        formatEngineResponse({
-          success: true,
-          result: fallbackResult,
-          ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
-          _engine: "ts_embedded_fallback",
-        }),
-        { headers: { "X-Request-Id": requestId } }
-      );
-    }
-
+      error: pyResult.error,
+    });
     return apiError(
       "Calculation engine is temporarily unavailable. Please try again shortly.",
       "SERVICE_UNAVAILABLE",
@@ -477,4 +552,43 @@ export async function POST(
       req
     );
   }
+
+  try {
+    const fallbackResult = executeEmbeddedFallback(subPath, body);
+    if (fallbackResult !== null) {
+      logger.warn("Python engine unavailable or degraded, serving embedded TS fallback", "CalculationEngineBridge", {
+        subPath,
+        status: pyResult.status,
+        attempts: pyResult.attempts,
+        latencyMs: pyResult.latencyMs,
+        userId,
+        error: pyResult.error,
+      });
+      return NextResponse.json(
+        formatEngineResponse({
+          success: true,
+          result: fallbackResult,
+          ...(typeof fallbackResult === "object" && fallbackResult !== null ? fallbackResult : {}),
+          _engine: "ts_embedded_fallback",
+          engine_provenance: "ts_embedded_fallback",
+        }),
+        { headers: { "X-Request-Id": requestId } }
+      );
+    }
+  } catch (fallbackErr: unknown) {
+    logger.warn("Embedded TS fallback execution failed", "CalculationEngineBridge", {
+      subPath,
+      userId,
+      error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+    });
+    return apiValidationError(undefined, "Invalid calculation payload.", req);
+  }
+
+  return apiError(
+    "Calculation engine is temporarily unavailable. Please try again shortly.",
+    "SERVICE_UNAVAILABLE",
+    503,
+    undefined,
+    req
+  );
 }

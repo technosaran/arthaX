@@ -21,12 +21,17 @@ def test_python_portfolio_engine_matches_golden_fixtures():
         exp = case["expected"]
         for key in (
             "total_invested",
+            "total_contributions",
+            "total_capital_invested",
             "current_valuation",
+            "total_pnl",
             "unrealized_pnl",
             "realized_pnl",
             "dividends_interest",
             "total_charges",
             "total_withdrawals",
+            "absolute_return_percent",
+            "unpriced_holdings_count",
             "portfolio_holding_years",
             "cagr_applicable",
             "cagr_percent",

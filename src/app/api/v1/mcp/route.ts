@@ -296,6 +296,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (pendingResponses.has(msgId)) {
+      return Promise.resolve({
+        jsonrpc: "2.0",
+        id: msgId,
+        error: { code: -32600, message: "Duplicate JSON-RPC id in batch" },
+      });
+    }
+
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingResponses.delete(msgId);

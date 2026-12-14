@@ -644,8 +644,11 @@ export default function BondsSection() {
     let nextCouponItem: UpcomingCoupon | null = null;
     if (upcomingCoupons.length > 0) {
       const first = upcomingCoupons[0];
-      const diffMs = new Date(first.nextDate).getTime() - now.getTime();
-      nextCouponDays = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+      const nextMs = new Date(first.nextDate).getTime();
+      if (Number.isFinite(nextMs)) {
+        const diffMs = nextMs - now.getTime();
+        nextCouponDays = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
+      }
       nextCouponItem = first;
     }
 
@@ -719,21 +722,27 @@ export default function BondsSection() {
       })
       .sort((a, b) => {
         if (sortBy === "value_desc") {
-          const valA = Number(a.quantity) * Number(a.current_price || a.avg_buy_price);
-          const valB = Number(b.quantity) * Number(b.current_price || b.avg_buy_price);
+          const priceA = a.current_price !== null && a.current_price !== undefined ? Number(a.current_price) : Number(a.avg_buy_price);
+          const priceB = b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : Number(b.avg_buy_price);
+          const valA = (Number(a.quantity) || 0) * (Number.isFinite(priceA) ? priceA : 0);
+          const valB = (Number(b.quantity) || 0) * (Number.isFinite(priceB) ? priceB : 0);
           return valB - valA;
         }
         if (sortBy === "coupon_desc") {
-          return Number(b.coupon_rate) - Number(a.coupon_rate);
+          return (Number(b.coupon_rate) || 0) - (Number(a.coupon_rate) || 0);
         }
         if (sortBy === "next_payout_asc") {
-          const tA = a.next_coupon_date ? new Date(a.next_coupon_date).getTime() : 9999999999999;
-          const tB = b.next_coupon_date ? new Date(b.next_coupon_date).getTime() : 9999999999999;
+          const rawA = a.next_coupon_date ? new Date(a.next_coupon_date).getTime() : Number.MAX_SAFE_INTEGER;
+          const rawB = b.next_coupon_date ? new Date(b.next_coupon_date).getTime() : Number.MAX_SAFE_INTEGER;
+          const tA = Number.isFinite(rawA) ? rawA : Number.MAX_SAFE_INTEGER;
+          const tB = Number.isFinite(rawB) ? rawB : Number.MAX_SAFE_INTEGER;
           return tA - tB;
         }
         if (sortBy === "maturity_asc") {
-          const mA = new Date(a.maturity_date).getTime();
-          const mB = new Date(b.maturity_date).getTime();
+          const rawA = new Date(a.maturity_date).getTime();
+          const rawB = new Date(b.maturity_date).getTime();
+          const mA = Number.isFinite(rawA) ? rawA : Number.MAX_SAFE_INTEGER;
+          const mB = Number.isFinite(rawB) ? rawB : Number.MAX_SAFE_INTEGER;
           return mA - mB;
         }
         if (sortBy === "name_asc") {
@@ -911,6 +920,8 @@ export default function BondsSection() {
             <button
               type="button"
               onClick={() => setDisplayMode("table")}
+              aria-label="Table view"
+              aria-pressed={displayMode === "table"}
               className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                 displayMode === "table"
                   ? "bg-[var(--app-card-elevated)] border-[var(--app-border)] text-[var(--app-fg)]"
@@ -923,6 +934,8 @@ export default function BondsSection() {
             <button
               type="button"
               onClick={() => setDisplayMode("grid")}
+              aria-label="Grid card view"
+              aria-pressed={displayMode === "grid"}
               className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                 displayMode === "grid"
                   ? "bg-[var(--app-card-elevated)] border-[var(--app-border)] text-[var(--app-fg)]"
@@ -955,6 +968,7 @@ export default function BondsSection() {
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
+                  aria-label="Clear bond search"
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                 >
                   <X size={14} />
@@ -1080,7 +1094,8 @@ export default function BondsSection() {
                     {filteredHoldings.map((b) => {
                       const qty = Number(b.quantity) || 0;
                       const buyPrice = Number(b.avg_buy_price) || 0;
-                      const curPrice = Number(b.current_price || buyPrice);
+                      const curPrice =
+                  b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice;
                       const invested = Number(b.invested_amount) > 0 ? Number(b.invested_amount) : qty * buyPrice;
                       const curVal = qty * curPrice;
                       const pnl = curVal - invested;
@@ -1186,7 +1201,9 @@ export default function BondsSection() {
                                 {formatDate(b.maturity_date)}
                               </div>
                               <div className="text-[10px] text-[var(--app-muted)]">
-                                {Math.max(0, Math.ceil((new Date(b.maturity_date).getTime() - currentTimestamp) / (1000 * 60 * 60 * 24 * 365)))} yrs left
+                                {Number.isFinite(new Date(b.maturity_date).getTime())
+                                  ? `${Math.max(0, Math.ceil((new Date(b.maturity_date).getTime() - currentTimestamp) / (1000 * 60 * 60 * 24 * 365)))} yrs left`
+                                  : "—"}
                               </div>
                             </div>
                           </td>
@@ -1239,6 +1256,7 @@ export default function BondsSection() {
                               <button
                                 type="button"
                                 onClick={() => openEditBondModal(b)}
+                                aria-label={`Edit ${b.name}`}
                                 className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                                 title="Edit Bond"
                               >
@@ -1268,7 +1286,8 @@ export default function BondsSection() {
               {filteredHoldings.map((b) => {
                 const qty = Number(b.quantity) || 0;
                 const buyPrice = Number(b.avg_buy_price) || 0;
-                const curPrice = Number(b.current_price || buyPrice);
+                const curPrice =
+                  b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice;
                 const invested = Number(b.invested_amount) > 0 ? Number(b.invested_amount) : qty * buyPrice;
                 const curVal = qty * curPrice;
                 const pnl = curVal - invested;
@@ -1355,6 +1374,7 @@ export default function BondsSection() {
                         <button
                           type="button"
                           onClick={() => openEditBondModal(b)}
+                          aria-label={`Edit ${b.name}`}
                           className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                           title="Edit Bond"
                         >
@@ -1414,8 +1434,11 @@ export default function BondsSection() {
               <div className="divide-y divide-[var(--app-border-subtle)]">
                 {stats.upcomingCoupons.map((c, idx) => {
                   const d = new Date(c.nextDate);
-                  const daysLeft = Math.max(0, Math.ceil((d.getTime() - currentTimestamp) / (1000 * 60 * 60 * 24)));
-                  const isSoon = daysLeft <= 30;
+                  const validDate = Number.isFinite(d.getTime());
+                  const daysLeft = validDate
+                    ? Math.max(0, Math.ceil((d.getTime() - currentTimestamp) / (1000 * 60 * 60 * 24)))
+                    : 0;
+                  const isSoon = validDate && daysLeft <= 30;
 
                   return (
                     <div
@@ -1431,9 +1454,9 @@ export default function BondsSection() {
                           }`}
                         >
                           <span className="text-[10px] uppercase font-mono">
-                            {d.toLocaleString("en-IN", { timeZone: "UTC", month: "short" })}
+                            {validDate ? d.toLocaleString("en-IN", { timeZone: "UTC", month: "short" }) : "—"}
                           </span>
-                          <span className="text-base leading-none">{d.getUTCDate()}</span>
+                          <span className="text-base leading-none">{validDate ? d.getUTCDate() : "—"}</span>
                         </div>
 
                         <div className="space-y-0.5">
@@ -1457,7 +1480,7 @@ export default function BondsSection() {
                             +{formatINR(c.expectedPayout)}
                           </span>
                           <span className="text-[10px] text-amber-400 font-medium">
-                            {daysLeft === 0 ? "Due Today" : `In ${daysLeft} days`}
+                            {!validDate ? "Scheduled" : daysLeft === 0 ? "Due Today" : `In ${daysLeft} days`}
                           </span>
                         </div>
 

@@ -32,7 +32,7 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding } from '../../theme/platform';
 export const DashboardScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isRefreshing, refreshData } = useFinancial();
+  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isPrivacyMasked, isRefreshing, refreshData } = useFinancial();
 
   const recentTransactions = transactions.slice(0, 5);
   const firstSnap = netWorthHistory[0]?.net_worth;
@@ -100,7 +100,10 @@ export const DashboardScreen = ({ navigation }: any) => {
           />
           {cryptoTotalUsd > 0 && (
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#38bdf8', marginTop: 4 }}>
-              Separate USD Digital Assets: ${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+              Separate USD Digital Assets:{' '}
+              {isPrivacyMasked
+                ? '$••••••'
+                : `$${cryptoTotalUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`}
             </Text>
           )}
 
@@ -159,7 +162,8 @@ export const DashboardScreen = ({ navigation }: any) => {
                   : 'Liquid Runway Tracker'}
               </Text>
               <Text style={{ fontSize: 12, color: colors.textSecondary, marginTop: 1 }}>
-                Safe burn buffer based on monthly burn of ₹{cashFlow.genuineExpense.toLocaleString('en-IN')}
+                Safe burn buffer based on monthly burn of{' '}
+                {isPrivacyMasked ? '₹••••••' : `₹${cashFlow.genuineExpense.toLocaleString('en-IN')}`}
               </Text>
             </View>
           </View>

@@ -244,3 +244,36 @@ def test_gemini_pdf_fallback_validates_math_and_blocks_discrepancy():
         assert res_bad.import_eligible is False
         assert res_bad.reconciliation_status == "REVIEW_REQUIRED"
 
+
+def test_ml_classifier_abstains_on_personal_p2p_names_and_predicts_insurance_emi():
+    # Personal names without /P2P/ tag must abstain rather than collide on char n-grams
+    for p2p_narr in (
+        "UPI/412345678901/ANKIT VERMA/ankit@oksbi",
+        "UPI/412345678901/RAHUL SHARMA/rahul@okicici",
+    ):
+        assert ml_classifier.predict(p2p_narr, amount=500.0) is None
+        cls_res = classifier.classify(
+            TransactionClassificationInput(
+                amount=Decimal("500.00"),
+                direction="DEBIT",
+                original_narration=p2p_narr,
+                transaction_date=date(2026, 12, 10),
+            )
+        )
+        assert cls_res.category == "Other Expense"
+        assert cls_res.needs_review is True
+
+    ins = ml_classifier.predict("UPI/lic@icici/LIC Insurance Premium/412345678923", amount=12000.0)
+    assert ins is not None
+    assert ins.category == "Insurance"
+
+    emi = ml_classifier.predict("NACH-DR-BAJAJ FINANCE LOAN EMI-998877", amount=8500.0)
+    assert emi is not None
+    assert emi.category == "Loans & EMIs"
+
+    # Concatenated merchant token (>=8 chars) still works and flags confirmation when word_hits==0
+    concat = ml_classifier.predict("APOLLOPHARMACY RETAIL CHENNAI", amount=640.0)
+    assert concat is not None
+    assert concat.category == "Healthcare & Fitness"
+    assert concat.needs_user_confirmation is True
+

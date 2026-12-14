@@ -85,13 +85,54 @@ export const GET = createApiRoute({
       total: Number(h.total_quantity) || 0,
     }));
 
+    const tickersAvailable = Object.keys(tickers).length > 0;
     const portfolio = calculateCryptoValuations(balances, tickers);
+
+    // Fallback to last synced DB valuations for any asset missing a live ticker price
+    const dbByAsset = new Map(rawHoldings.map((h) => [h.asset, h]));
+    let usedStaleFallback = false;
+    let totalPortfolioUsd = 0;
+    let totalYesterdayValueUsd = 0;
+
+    for (const assetItem of portfolio.assets) {
+      const dbRow = dbByAsset.get(assetItem.asset);
+      if (assetItem.currentPriceUsd <= 0 && dbRow && Number(dbRow.current_price_usd) > 0) {
+        usedStaleFallback = true;
+        assetItem.currentPriceUsd = Number(dbRow.current_price_usd);
+        assetItem.totalValueUsd =
+          Number(dbRow.total_value_usd) > 0
+            ? Number(dbRow.total_value_usd)
+            : assetItem.totalQuantity * assetItem.currentPriceUsd;
+        assetItem.change24h = Number(dbRow.change_24h) || 0;
+      }
+      totalPortfolioUsd += assetItem.totalValueUsd;
+      if (assetItem.change24h !== 0 && 1 + assetItem.change24h / 100 > 0) {
+        totalYesterdayValueUsd += assetItem.totalValueUsd / (1 + assetItem.change24h / 100);
+      } else {
+        totalYesterdayValueUsd += assetItem.totalValueUsd;
+      }
+    }
+
+    if (usedStaleFallback) {
+      if (totalPortfolioUsd > 0) {
+        for (const assetItem of portfolio.assets) {
+          assetItem.allocationPercent = (assetItem.totalValueUsd / totalPortfolioUsd) * 100;
+        }
+      }
+      portfolio.assets.sort((a, b) => b.totalValueUsd - a.totalValueUsd);
+      portfolio.totalPortfolioUsd = totalPortfolioUsd;
+      portfolio.netChange24hUsd = totalPortfolioUsd - totalYesterdayValueUsd;
+      portfolio.netChange24hPercent =
+        totalYesterdayValueUsd > 0 ? (portfolio.netChange24hUsd / totalYesterdayValueUsd) * 100 : 0;
+    }
 
     return {
       isBinanceConnected: isConnected,
       lastSyncedAt,
       syncError,
       isDemo: false,
+      tickersUnavailable: !tickersAvailable,
+      isStale: usedStaleFallback,
       accountType: "SPOT",
       permissions: ["SPOT", "LEVERAGED"],
       commissions: { maker: 0.1, taker: 0.1, buyer: 0, seller: 0 },

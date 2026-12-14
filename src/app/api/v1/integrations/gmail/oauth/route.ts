@@ -7,6 +7,7 @@ import {
   createSignedOAuthState,
   getTrustedOrigin,
 } from "@/utils/oauthSecurity";
+import { logger } from "@/utils/logger";
 import crypto from "crypto";
 
 export async function GET(req: NextRequest) {
@@ -32,7 +33,7 @@ export async function GET(req: NextRequest) {
 
   const clientId = process.env.GOOGLE_CLIENT_ID || process.env.GMAIL_CLIENT_ID;
   if (!clientId) {
-    console.error("[Gmail OAuth] GOOGLE_CLIENT_ID is not configured in environment variables.");
+    logger.error("GOOGLE_CLIENT_ID is not configured in environment variables", "GmailOAuth");
     return NextResponse.redirect(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Google Client ID not configured on server")}`
     );
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
   try {
     getOAuthStateSigningSecret();
   } catch (err: unknown) {
-    console.error("[Gmail OAuth] Server secret configuration error:", err);
+    logger.error("Server secret configuration error", "GmailOAuth", err);
     return NextResponse.redirect(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Server security configuration missing: OAUTH_STATE_SECRET required")}`
     );
@@ -65,7 +66,7 @@ export async function GET(req: NextRequest) {
   });
 
   if (nonceInsertErr) {
-    console.error("[Gmail OAuth] Nonce persistence failed in database:", nonceInsertErr);
+    logger.error("Nonce persistence failed in database", "GmailOAuth", nonceInsertErr);
     return NextResponse.redirect(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Database error: Unable to record one-time OAuth nonce. Failing closed.")}`
     );

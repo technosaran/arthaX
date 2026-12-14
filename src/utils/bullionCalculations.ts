@@ -5,7 +5,14 @@
  * valuation, making charge reconciliation, and portfolio analytics.
  */
 
-import { formatINRWhole } from "@/utils/money";
+import {
+  addMoney,
+  formatINRWhole,
+  mulMoney,
+  percentMoney,
+  roundMoney,
+  subMoney,
+} from "@/utils/money";
 
 export type MetalType = "GOLD" | "SILVER";
 
@@ -207,12 +214,12 @@ export function getRateForHolding(
     if (p === "18K" || p === "750") return rates.gold18kPerGram;
     if (p === "14K" || p === "585") return rates.gold14kPerGram;
     // Calculate proportionally from 24K
-    return +(rates.gold24kPerGram * (purityPercentage / 99.90)).toFixed(2);
+    return roundMoney((rates.gold24kPerGram * purityPercentage) / 99.9);
   } else {
     const p = purity.trim().toUpperCase();
     if (p === "999" || p === "9999" || p === "FINE") return rates.silver999PerGram;
     if (p === "925" || p === "STERLING") return rates.silver925PerGram;
-    return +(rates.silver999PerGram * (purityPercentage / 99.90)).toFixed(2);
+    return roundMoney((rates.silver999PerGram * purityPercentage) / 99.9);
   }
 }
 
@@ -224,7 +231,7 @@ export function calculateHoldingMetrics(
   rates: BullionRates
 ) {
   const qty = holding.quantity ?? 1;
-  const totalWeight = qty > 0 ? holding.weight_grams * qty : 0;
+  const totalWeight = qty > 0 ? Number((holding.weight_grams * qty).toPrecision(12)) : 0;
   const pureWeightGrams = +(totalWeight * (holding.purity_percentage / 100)).toFixed(3);
   const currentRatePerGram = getRateForHolding(
     holding.metal,
@@ -233,12 +240,12 @@ export function calculateHoldingMetrics(
     rates
   );
 
-  const currentValue = Math.round(totalWeight * currentRatePerGram * 100) / 100;
-  const investedAmount = Math.round((holding.total_buy_price || 0) * 100) / 100;
-  const unrealizedPnL = Math.round((currentValue - investedAmount) * 100) / 100;
+  const currentValue = mulMoney(currentRatePerGram, totalWeight);
+  const investedAmount = roundMoney(holding.total_buy_price || 0);
+  const unrealizedPnL = subMoney(currentValue, investedAmount);
   const returnPercent =
     investedAmount > 0
-      ? +((unrealizedPnL / investedAmount) * 100).toFixed(2)
+      ? percentMoney(unrealizedPnL, investedAmount, { clamp: false })
       : 0;
 
   return {
@@ -295,56 +302,56 @@ export function calculatePortfolioSummary(
 
   holdings.forEach((h) => {
     const m = calculateHoldingMetrics(h, rates);
-    totalInvested += m.investedAmount;
-    totalCurrentValue += m.currentValue;
+    totalInvested = addMoney(totalInvested, m.investedAmount);
+    totalCurrentValue = addMoney(totalCurrentValue, m.currentValue);
 
     if (h.metal === "GOLD") {
       goldSummary.itemCount += 1;
-      goldSummary.totalWeightGrams += m.totalWeight;
-      goldSummary.pureWeightGrams += m.pureWeightGrams;
-      goldSummary.investedAmount += m.investedAmount;
-      goldSummary.currentValue += m.currentValue;
+      goldSummary.totalWeightGrams = Number((goldSummary.totalWeightGrams + m.totalWeight).toPrecision(12));
+      goldSummary.pureWeightGrams = +(goldSummary.pureWeightGrams + m.pureWeightGrams).toFixed(3);
+      goldSummary.investedAmount = addMoney(goldSummary.investedAmount, m.investedAmount);
+      goldSummary.currentValue = addMoney(goldSummary.currentValue, m.currentValue);
     } else {
       silverSummary.itemCount += 1;
-      silverSummary.totalWeightGrams += m.totalWeight;
-      silverSummary.pureWeightGrams += m.pureWeightGrams;
-      silverSummary.investedAmount += m.investedAmount;
-      silverSummary.currentValue += m.currentValue;
+      silverSummary.totalWeightGrams = Number((silverSummary.totalWeightGrams + m.totalWeight).toPrecision(12));
+      silverSummary.pureWeightGrams = +(silverSummary.pureWeightGrams + m.pureWeightGrams).toFixed(3);
+      silverSummary.investedAmount = addMoney(silverSummary.investedAmount, m.investedAmount);
+      silverSummary.currentValue = addMoney(silverSummary.currentValue, m.currentValue);
     }
 
     const loc = h.storage_location || "Home Safe";
     if (!byStorageMap[loc]) byStorageMap[loc] = { count: 0, totalValue: 0 };
     byStorageMap[loc].count += 1;
-    byStorageMap[loc].totalValue += m.currentValue;
+    byStorageMap[loc].totalValue = addMoney(byStorageMap[loc].totalValue, m.currentValue);
 
     const itemType = h.item_type || "COIN";
     if (!byItemTypeMap[itemType]) byItemTypeMap[itemType] = { count: 0, totalValue: 0 };
     byItemTypeMap[itemType].count += 1;
-    byItemTypeMap[itemType].totalValue += m.currentValue;
+    byItemTypeMap[itemType].totalValue = addMoney(byItemTypeMap[itemType].totalValue, m.currentValue);
   });
 
   // Calculate Gold P&L & conversions
-  goldSummary.unrealizedPnL = goldSummary.currentValue - goldSummary.investedAmount;
+  goldSummary.unrealizedPnL = subMoney(goldSummary.currentValue, goldSummary.investedAmount);
   goldSummary.returnPercent =
     goldSummary.investedAmount > 0
-      ? +((goldSummary.unrealizedPnL / goldSummary.investedAmount) * 100).toFixed(2)
+      ? percentMoney(goldSummary.unrealizedPnL, goldSummary.investedAmount, { clamp: false })
       : 0;
   goldSummary.weightInTolas = gramsToTolas(goldSummary.totalWeightGrams);
   goldSummary.weightInSovereigns = gramsToSovereigns(goldSummary.totalWeightGrams);
 
   // Calculate Silver P&L & conversions
-  silverSummary.unrealizedPnL = silverSummary.currentValue - silverSummary.investedAmount;
+  silverSummary.unrealizedPnL = subMoney(silverSummary.currentValue, silverSummary.investedAmount);
   silverSummary.returnPercent =
     silverSummary.investedAmount > 0
-      ? +((silverSummary.unrealizedPnL / silverSummary.investedAmount) * 100).toFixed(2)
+      ? percentMoney(silverSummary.unrealizedPnL, silverSummary.investedAmount, { clamp: false })
       : 0;
   silverSummary.weightInKg = +(silverSummary.totalWeightGrams / 1000).toFixed(3);
   silverSummary.weightInTolas = gramsToTolas(silverSummary.totalWeightGrams);
 
-  const totalUnrealizedPnL = totalCurrentValue - totalInvested;
+  const totalUnrealizedPnL = subMoney(totalCurrentValue, totalInvested);
   const totalReturnPercent =
     totalInvested > 0
-      ? +((totalUnrealizedPnL / totalInvested) * 100).toFixed(2)
+      ? percentMoney(totalUnrealizedPnL, totalInvested, { clamp: false })
       : 0;
 
   // Convert storage map with percentages

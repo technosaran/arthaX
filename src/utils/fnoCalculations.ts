@@ -272,8 +272,11 @@ function normalPDF(x: number): number {
 }
 
 function roundTo(val: number, decimals: number): number {
+  if (!Number.isFinite(val)) return 0;
+  if (decimals === 2) return roundMoney(val);
   const factor = 10 ** decimals;
-  const res = Math.round((val + Number.EPSILON) * factor) / factor;
+  const sign = val < 0 ? -1 : 1;
+  const res = (sign * Math.round((Math.abs(val) + 1e-12) * factor)) / factor;
   return Object.is(res, -0) ? 0 : res;
 }
 
@@ -923,7 +926,8 @@ export function calculateIcaiFnoTurnover(trades: IcaiTradeInput[]): IcaiTurnover
     } else {
       assertFinitePositive(qty, `trades[${i}].quantity`);
       const sign = side === "BUY" ? 1 : -1;
-      tradePnl = mulMoney(sign * subMoney(exitP, entryP), qty);
+      const priceDelta = Number(((exitP - entryP) * sign).toPrecision(12));
+      tradePnl = mulMoney(qty, priceDelta);
     }
 
     let tradeCharges = 0;

@@ -575,12 +575,18 @@ export default function BudgetsSection() {
     const rawCategory = isCustomCategory ? customCategoryName.trim() : formCategory.trim();
     const resolvedCategory = rawCategory ? normalizeCategoryName(rawCategory) : "";
     const parsedAmount = parseFloat(formAmount);
-    const parsedThreshold = parseInt(formThreshold, 10) || 80;
+    const trimmedThreshold = formThreshold.trim();
+    const rawThreshold = trimmedThreshold === "" ? 80 : Number(trimmedThreshold);
 
     if (!resolvedCategory || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       showToast("Invalid Input", "Please provide a valid category and budget limit amount.", "error");
       return;
     }
+    if (!Number.isFinite(rawThreshold) || rawThreshold < 1 || rawThreshold > 100) {
+      showToast("Invalid Alert Threshold", "Alert threshold must be between 1% and 100%.", "warning");
+      return;
+    }
+    const parsedThreshold = Math.round(rawThreshold);
 
     setSubmitting(true);
     try {
@@ -726,6 +732,7 @@ export default function BudgetsSection() {
                 type="button"
                 onClick={handlePrevMonth}
                 disabled={!canGoPrev}
+                aria-label="Previous month"
                 title={!canGoPrev ? "No earlier records" : "Previous Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoPrev
@@ -742,6 +749,7 @@ export default function BudgetsSection() {
                 type="button"
                 onClick={handleNextMonth}
                 disabled={!canGoNext}
+                aria-label="Next month"
                 title={!canGoNext ? "Future months are not yet available" : "Next Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoNext

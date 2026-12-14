@@ -153,8 +153,17 @@ _SEED_CORPUS: List[Tuple[str, str]] = [
     ("Office & Coworking", "wework awfis innov8 coworking desk workspace meeting room"),
     # Alcohol & Nightlife
     ("Alcohol & Nightlife", "madhuloka drops wine shop liquor spirits brewery microbrewery pub"),
-    # Subscriptions & Software / Office tech -> mapped cleanly into Shopping or Utilities? Use Education/Shopping/Utilities aligned with taxonomy
+    # Subscriptions & Software / Office tech
     ("Utilities", "google cloud aws vercel github openai chatgpt subscription saas"),
+    # Insurance
+    ("Insurance", "lic of india life insurance policy premium renewal term plan"),
+    ("Insurance", "hdfc ergo icici lombard star health niva bupa acko insurance premium"),
+    # Loans & EMIs
+    ("Loans & EMIs", "bajaj finance hdb financial home loan car loan personal loan emi nach"),
+    ("Loans & EMIs", "emi loan repayment principal interest installment auto debit mandate"),
+    # Investments
+    ("Investments", "zerodha broking groww upstox angel one kuvera coin sip mutual fund"),
+    ("Investments", "iccl nse clearing ppfas nippon mirae asset systematic investment sip"),
 ]
 
 
@@ -449,7 +458,7 @@ class TransactionMLClassifier:
                 idf = self._compute_idf(feat, user_doc_freq, user_total_docs)
                 kind_boost = 1.6 if feat.startswith("w:") else (2.0 if feat.startswith("b:") else (0.45 if feat.startswith("amt:") else 0.75))
                 tok_count = cat_seed_map.get(feat, 0.0) + cat_user_map.get(feat, 0.0)
-                if tok_count > 0 and not feat.startswith("amt:"):
+                if tok_count > 0 and not feat.startswith(("amt:", "cal:", "ch:")):
                     cat_hits += 1
                     if feat.startswith("w:") or feat.startswith("b:"):
                         word_hits += 1
@@ -480,12 +489,14 @@ class TransactionMLClassifier:
 
         best_word_hits = word_hits_by_cat.get(best_cat, 0)
         best_total_hits = matched_by_cat.get(best_cat, 0)
-        # Prevent accidental char n-gram collisions on unknown/gibberish words:
-        # require either >=1 exact word/bigram match (with >=min_matched_features total)
-        # or strong concatenated subword overlap (>=5 char n-gram hits).
+        best_cosine = cosine_scores.get(best_cat, 0.0)
+        has_long_concat_token = any(f.startswith("w:") and len(f) >= 10 for f in text_feats)
+        # Prevent accidental char n-gram collisions on unknown/personal names (e.g. 'ANKIT VERMA'):
+        # require >=1 exact word/bigram match, OR a long concatenated merchant token (>=8 chars)
+        # with strong subword overlap (>=7 char n-gram hits and meaningful cosine similarity).
         if best_total_hits < min_matched_features:
             return None
-        if best_word_hits == 0 and best_total_hits < 5:
+        if best_word_hits == 0 and (not has_long_concat_token or best_total_hits < 7 or best_cosine < 0.12):
             return None
         if best_prob < min_confidence or margin < min_margin:
             return None
@@ -493,9 +504,11 @@ class TransactionMLClassifier:
         used_user = user_doc_counts.get(best_cat, 0.0) > 0
         method = "NB_TFIDF_USER_ADAPTED" if used_user else "NB_TFIDF_INDIAN_PRIOR"
         tx_type = CATEGORY_TO_TX_TYPE.get(best_cat, "MERCHANT_EXPENSE")
-        # Cap ML confidence at 0.91 unless heavily user-adapted, keeping deterministic rules higher
-        calibrated_conf = round(min(0.91 if not used_user else 0.94, max(0.72, best_prob)), 4)
-        needs_confirmation = bool(calibrated_conf < 0.78 or margin < 0.22 or norm_entropy > 0.65)
+        # Cap ML confidence at 0.91 unless heavily user-adapted, keeping deterministic rules higher.
+        # Subword-only matches (without exact word hits) stay capped below auto-confirm threshold.
+        max_cap = 0.76 if best_word_hits == 0 else (0.94 if used_user else 0.91)
+        calibrated_conf = round(min(max_cap, max(0.72, best_prob)), 4)
+        needs_confirmation = bool(best_word_hits == 0 or calibrated_conf < 0.78 or margin < 0.22 or norm_entropy > 0.65)
 
         return MLPrediction(
             category=best_cat,

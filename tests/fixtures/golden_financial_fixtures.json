@@ -279,5 +279,97 @@
       "xirr_status": "INVALID_CASHFLOWS",
       "xirr_percent": null
     }
+  },
+  "partial_sell_dividend_charges_reconciled": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "INFY",
+          "quantity": 60,
+          "avg_buy_price": 1000,
+          "invested_amount": 60000,
+          "current_price": 1500,
+          "purchase_date": "2025-01-01"
+        }
+      ],
+      "transactions": [
+        {
+          "symbol": "INFY",
+          "type": "BUY",
+          "quantity": 100,
+          "price": 1000,
+          "amount": 100000,
+          "charges": 100,
+          "transaction_date": "2025-01-01"
+        },
+        {
+          "symbol": "INFY",
+          "type": "SELL",
+          "quantity": 40,
+          "price": 1250,
+          "amount": 50000,
+          "charges": 50,
+          "transaction_date": "2025-07-01"
+        },
+        {
+          "symbol": "INFY",
+          "type": "DIVIDEND",
+          "amount": 2000,
+          "transaction_date": "2025-10-01"
+        },
+        {
+          "symbol": "INFY",
+          "type": "CHARGE",
+          "amount": 250,
+          "transaction_date": "2025-12-01"
+        }
+      ]
+    },
+    "expected": {
+      "total_invested": "60000.00",
+      "total_contributions": "100000.00",
+      "total_capital_invested": "100000.00",
+      "current_valuation": "90000.00",
+      "unrealized_pnl": "30000.00",
+      "realized_pnl": "9910.00",
+      "dividends_interest": "2000.00",
+      "total_charges": "400.00",
+      "total_withdrawals": "50000.00",
+      "total_pnl": "41600.00",
+      "absolute_return_percent": 41.6,
+      "cagr_applicable": false,
+      "cagr_percent": null,
+      "xirr_status": "CONVERGED",
+      "unpriced_holdings_count": 0
+    }
+  },
+  "current_value_fallback_no_live_quote": {
+    "inputs": {
+      "currency": "INR",
+      "valuation_date": "2026-01-01",
+      "holdings": [
+        {
+          "symbol": "PPFAS_ELSS",
+          "quantity": 100,
+          "avg_buy_price": 50,
+          "invested_amount": 5000,
+          "current_price": 0,
+          "current_value": 6250,
+          "purchase_date": "2025-01-01"
+        }
+      ],
+      "transactions": []
+    },
+    "expected": {
+      "total_invested": "5000.00",
+      "current_valuation": "6250.00",
+      "total_pnl": "1250.00",
+      "unrealized_pnl": "1250.00",
+      "unpriced_holdings_count": 0,
+      "cagr_applicable": true,
+      "xirr_status": "CONVERGED"
+    }
   }
 }

@@ -135,11 +135,22 @@ export const POST = createApiRoute({
     const hintsQuery = supabaseAdmin.from("statement_password_hints");
     if (hintsQuery && typeof hintsQuery.select === "function") {
       try {
-        const { data: existingHint } = await hintsQuery
+        const hintBase = hintsQuery
           .select("encrypted_secret")
           .eq("user_id", userId!)
-          .eq("hint_pattern", "BANKING_IDENTITY")
-          .maybeSingle();
+          .eq("hint_pattern", "BANKING_IDENTITY");
+        const orderedHint =
+          typeof (hintBase as { order?: unknown }).order === "function"
+            ? (hintBase as unknown as { order: (c: string, o: { ascending: boolean }) => typeof hintBase }).order(
+                "updated_at",
+                { ascending: false }
+              )
+            : hintBase;
+        const limitedHint =
+          typeof (orderedHint as { limit?: unknown }).limit === "function"
+            ? (orderedHint as unknown as { limit: (n: number) => typeof hintBase }).limit(1)
+            : orderedHint;
+        const { data: existingHint } = await limitedHint.maybeSingle();
 
         if (existingHint?.encrypted_secret) {
           const decrypted = decryptSensitiveData(existingHint.encrypted_secret, "statement-passwords");

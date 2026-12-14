@@ -166,4 +166,35 @@ describe("Developer Observability & Admin Security Suite", () => {
       expect(adminJson.services).toHaveProperty("geminiAi");
     });
   });
+
+  describe("StructuredLogger secret & PII redaction", () => {
+    it("redacts deep nested secrets, circular objects, JSON-quoted tokens, Kite credentials, PANs, and Telegram bot tokens", async () => {
+      const { logger } = await import("@/utils/logger");
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const circular: Record<string, unknown> = {
+        nested: { deep: { veryDeep: { tooDeep: { level5: { access_token: "ya29.supersecret" } } } } },
+        company: "HDFC Bank",
+        pan: "ABCDE1234F",
+        rawLine: 'Authorization: token myapikey:myaccesstoken {"refresh_token":"1//0abc"} https://api.telegram.org/bot123456:ABCDEF_ghijklmno1234567/sendMessage PAN ABCDE1234F',
+      };
+      circular.self = circular;
+
+      logger.error("Failed sync", "ObservabilityTest", new Error("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"), circular);
+
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const formatted = String(errSpy.mock.calls[0][0]);
+      expect(formatted).not.toContain("ya29.supersecret");
+      expect(formatted).not.toContain("ABCDE1234F");
+      expect(formatted).not.toContain("myaccesstoken");
+      expect(formatted).not.toContain("1//0abc");
+      expect(formatted).not.toContain("ABCDEF_ghijklmno1234567");
+      expect(formatted).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+      expect(formatted).toContain("HDFC Bank");
+      expect(formatted).toContain("[REDACTED]");
+      expect(formatted).toContain("[REDACTED_PAN]");
+      expect(formatted).toContain("/bot[REDACTED]/");
+      errSpy.mockRestore();
+    });
+  });
 });

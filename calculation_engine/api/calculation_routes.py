@@ -105,24 +105,38 @@ class InvestmentCalculationRequest(CalculationBaseRequest):
 
 
 class PortfolioCalculationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
     holdings: List[Dict[str, Any]] = Field(default_factory=list)
     transactions: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     current_valuation: Optional[float] = None
+    valuation_date: Optional[str] = None
+    sub_periods: Optional[List[Dict[str, Any]]] = None
+    annualize_twr: Optional[bool] = False
+    twr_years: Optional[float] = None
+    modified_dietz_inputs: Optional[Dict[str, Any]] = None
 
 
 class ReconciliationCalculationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
     accounts: List[Dict[str, Any]] = Field(default_factory=list)
     expenses: List[Dict[str, Any]] = Field(default_factory=list)
     income: List[Dict[str, Any]] = Field(default_factory=list)
     transfers: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     reported_net_worth: Optional[float] = None
+    canonical_transactions: Optional[List[Dict[str, Any]]] = None
+    statements: Optional[List[Dict[str, Any]]] = None
+    account_periods: Optional[List[Dict[str, Any]]] = None
+    lots: Optional[List[Dict[str, Any]]] = None
 
 
 class TaxCalculationRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
     transactions: List[Dict[str, Any]] = Field(default_factory=list)
     realized_trades: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
     unrealized_holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    buy_lots: Optional[List[Dict[str, Any]]] = None
+    sell_orders: Optional[List[Dict[str, Any]]] = None
     assessment_year: Optional[str] = None
     tax_slab_rate: Optional[float] = Field(0.30, ge=0.0, le=0.45)
     filter_by_fy: Optional[bool] = False
@@ -132,12 +146,21 @@ class TaxCalculationRequest(CalculationBaseRequest):
     deductions_80c: Optional[float] = 0.0
     deductions_80d: Optional[float] = 0.0
     nps_80ccd_1b: Optional[float] = 0.0
+    nps_80ccd_2: Optional[float] = 0.0
     home_loan_interest_24b: Optional[float] = 0.0
     hra_exemption: Optional[float] = 0.0
     other_deductions: Optional[float] = 0.0
+    tax_regime: Optional[str] = None
+    normal_taxable_income: Optional[float] = None
+    net_tax_payable: Optional[float] = None
+    tds_tcs_paid: Optional[float] = 0.0
+    advance_tax_paid_by_quarter: Optional[Dict[str, Any]] = None
+    is_cumulative_paid: Optional[bool] = False
+    capital_gains_tax_by_quarter: Optional[Dict[str, Any]] = None
 
 
 class TaxRegimeComparisonRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
     gross_income: float = Field(..., ge=0.0)
     assessment_year: Optional[str] = None
     custom_rules: Optional[Dict[str, Any]] = None
@@ -408,6 +431,7 @@ def calculate_tax_regimes(
     import time
     import uuid
     from ..audit.calculation_logger import record_calculation_audit
+    from ..core.exceptions import CalculationEngineException
     start_ts = time.perf_counter()
     audit_uid = user_id or "system"
     try:
@@ -437,7 +461,7 @@ def calculate_tax_regimes(
                 "savingsAmount": res.get("savingsAmount"),
             },
         )
-    except ValueError as ve:
+    except (ValueError, CalculationEngineException) as ve:
         elapsed_ms = round((time.perf_counter() - start_ts) * 1000.0, 3)
         record_calculation_audit(
             calculation_id=str(uuid.uuid4()),
@@ -514,25 +538,41 @@ def calculate_fno_quant(
 
 @router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def calculation_engine_health():
+    engines = [
+        ("ExpenseEngine", expense_engine),
+        ("IncomeEngine", income_engine),
+        ("BudgetEngine", budget_engine),
+        ("NetWorthEngine", networth_engine),
+        ("InvestmentEngine", investment_engine),
+        ("PortfolioEngine", portfolio_engine),
+        ("ReconciliationEngine", reconciliation_engine),
+        ("TaxEngine", tax_engine),
+        ("RiskAllocationEngine", risk_allocation_engine),
+        ("DebtOptimizationEngine", debt_optimization_engine),
+        ("GoalPlanningEngine", goal_planning_engine),
+        ("FnoQuantEngine", fno_quant_engine),
+    ]
+    loaded_modules = [name for name, inst in engines if inst is not None]
+    fx_ready = True
+    try:
+        from ..core.fx_policy import get_fx_policy
+        fx_ready = isinstance(get_fx_policy(), dict)
+    except Exception:
+        fx_ready = False
+    ready = len(loaded_modules) == len(engines) and fx_ready
     return {
-        "status": "healthy",
+        "status": "healthy" if ready else "degraded",
+        "ready": ready,
         "engine": "ArthaX Financial Calculation Engine (AFCE)",
+        "engine_provenance": "python_fastapi_afce",
         "version": "2.2.0",
         "precision_engine": "Python Decimal (Zero Floating-Point Error)",
-        "active_modules": [
-            "ExpenseEngine",
-            "IncomeEngine",
-            "BudgetEngine",
-            "NetWorthEngine",
-            "InvestmentEngine",
-            "PortfolioEngine",
-            "ReconciliationEngine",
-            "TaxEngine",
-            "RiskAllocationEngine",
-            "DebtOptimizationEngine",
-            "GoalPlanningEngine",
-            "FnoQuantEngine",
-        ],
+        "active_modules": loaded_modules,
+        "checks": {
+            "engines_loaded": len(loaded_modules) == len(engines),
+            "module_count": len(loaded_modules),
+            "fx_policy_loaded": fx_ready,
+        },
     }
 
 

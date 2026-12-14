@@ -91,7 +91,7 @@ async function main() {
         continue;
       }
 
-      console.log(`Logging in user: ${autoCreds.userId}...`);
+      console.log(`Logging in user: ${autoCreds.userId.slice(0, 2)}••••...`);
       const loginResult = await performZerodhaAutoLogin(autoCreds);
 
       if (!loginResult.success || !loginResult.accessToken) {

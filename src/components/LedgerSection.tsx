@@ -664,6 +664,7 @@ export default function LedgerSection() {
                 type="button"
                 onClick={handlePrevMonth}
                 disabled={!canGoPrev}
+                aria-label="Previous month"
                 title={!canGoPrev ? "No earlier ledger records" : "Previous Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoPrev
@@ -680,6 +681,7 @@ export default function LedgerSection() {
                 type="button"
                 onClick={handleNextMonth}
                 disabled={!canGoNext}
+                aria-label="Next month"
                 title={!canGoNext ? "Future months are not yet available" : "Next Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoNext
@@ -817,8 +819,17 @@ export default function LedgerSection() {
               return (
                 <div
                   key={`mob-${entry.id}`}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedVoucher(entry)}
-                  className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-between gap-3 cursor-pointer"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSelectedVoucher(entry);
+                    }
+                  }}
+                  aria-label={`View voucher details for ${entry.title}`}
+                  className="p-3.5 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex items-center justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {isTransfer ? (
@@ -1076,6 +1087,7 @@ export default function LedgerSection() {
                           <Button
                             variant="ghost"
                             size="icon-sm"
+                            aria-label={`Delete and reverse ${entry.title}`}
                             title="Delete and reverse balance"
                             className="text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 hover:bg-rose-500/10"
                             icon={<Trash2 size={13} />}

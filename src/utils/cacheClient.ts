@@ -235,7 +235,8 @@ export function clearLocalFinancialCache(): void {
           key &&
           (key.startsWith("arthax_c_") ||
             key.startsWith("arthax_cached_") ||
-            key.startsWith("arthax_tax_rule_overrides"))
+            key.startsWith("arthax_tax_rule_overrides") ||
+            key.startsWith("arthax:autosync"))
         ) {
           keysToRemove.push(key);
         }

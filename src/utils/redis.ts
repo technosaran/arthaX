@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { logger } from "@/utils/logger";
 
 export * from "./cacheKeys";
 
@@ -16,8 +17,9 @@ export const redis: Redis | null = isRedisConfigured
   : null;
 
 if (typeof window === "undefined" && !isRedisConfigured && process.env.NODE_ENV !== "test") {
-  console.warn(
-    "[Redis Config] UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is missing. Redis caching is operating in graceful bypass mode."
+  logger.warn(
+    "UPSTASH_REDIS_REST_URL or UPSTASH_REDIS_REST_TOKEN is missing. Redis caching is operating in graceful bypass mode.",
+    "RedisConfig"
   );
 }
 
@@ -48,7 +50,7 @@ export async function getCachedDataStrict<T>(
     }
     return data !== null && data !== undefined ? { status: "hit", data } : { status: "miss" };
   } catch (err) {
-    console.warn(`[Redis Cache] Failed to get ${key}:`, err);
+    logger.warn(`Failed to get ${key}`, "RedisCache", undefined, err);
     return { status: "unavailable" };
   } finally {
     if (timer) clearTimeout(timer);
@@ -116,7 +118,7 @@ export async function setCachedData<T>(
     });
     await Promise.race([setPromise, timeoutPromise]);
   } catch (err) {
-    console.warn(`[Redis Cache] Failed to set ${key}:`, err);
+    logger.warn(`Failed to set ${key}`, "RedisCache", undefined, err);
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -138,7 +140,7 @@ export async function invalidateCachedData(keys: string | string[]): Promise<voi
     });
     await Promise.race([delPromise, timeoutPromise]);
   } catch (err) {
-    console.warn(`[Redis Cache] Failed to invalidate keys:`, err);
+    logger.warn("Failed to invalidate keys", "RedisCache", undefined, err);
   } finally {
     if (timer) clearTimeout(timer);
   }

@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyPersonalMcpTokenAsync } from "@/utils/mcpAuth";
 
 const BASE_CORS_HEADERS: Record<string, string> = {
@@ -115,8 +115,9 @@ export async function resolveMcpUser(
   }
 
   // 2. Explicitly Configured Server-Side API Keys (never hardcoded in source)
+  const isProd = isProductionOrPreviewEnv();
   const adminKey = process.env.ADMIN_API_KEY?.trim();
-  if (raw && adminKey && constantTimeCompare(raw, adminKey)) {
+  if (raw && adminKey && (!isProd || !isPlaceholderSecret(adminKey)) && constantTimeCompare(raw, adminKey)) {
     const requestedUserId = req.headers.get("x-user-id")?.trim();
     if (requestedUserId) {
       if (!UUID_REGEX.test(requestedUserId)) {
@@ -140,7 +141,7 @@ export async function resolveMcpUser(
     process.env.ARTHAX_MCP_KEY,
   ]
     .map((k) => k?.trim())
-    .filter((k): k is string => Boolean(k && k.length > 0));
+    .filter((k): k is string => Boolean(k && k.length > 0 && (!isProd || !isPlaceholderSecret(k))));
 
   const ownerUserId =
     process.env.SHORTCUTS_AUTHORIZED_USER_ID ||

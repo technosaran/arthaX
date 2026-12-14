@@ -147,7 +147,7 @@ export async function getZerodhaIntegration(userId: string): Promise<{
       isTokenExpired: !tokenValid,
     };
   } catch (err) {
-    logger.error("[Zerodha] Failed to get integration:", String(err));
+    logger.error("Failed to get Zerodha integration", "Zerodha", err);
     return {
       configured: false,
       connected: false,
@@ -155,6 +155,63 @@ export async function getZerodhaIntegration(userId: string): Promise<{
       isTokenExpired: true,
     };
   }
+}
+
+async function parseKiteJson(res: Response, label: string): Promise<Record<string, any>> {
+  if (typeof res.text === "function") {
+    const text = await res.text().catch(() => "");
+    if (!text) {
+      if (!res.ok) {
+        throw new Error(`${label} failed with HTTP ${res.status}`);
+      }
+      return {};
+    }
+    try {
+      return JSON.parse(text) as Record<string, any>;
+    } catch {
+      throw new Error(`${label} returned invalid non-JSON response (HTTP ${res.status})`);
+    }
+  }
+  if (typeof res.json === "function") {
+    try {
+      return (await res.json()) as Record<string, any>;
+    } catch {
+      throw new Error(`${label} returned invalid non-JSON response (HTTP ${res.status})`);
+    }
+  }
+  throw new Error(`${label} failed with HTTP ${res.status}`);
+}
+
+async function fetchKiteGet(url: string, apiKey: string, accessToken: string, label: string): Promise<Record<string, any>> {
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch(url, {
+      headers: {
+        "X-Kite-Version": "3",
+        Authorization: `token ${apiKey}:${accessToken}`,
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+      const retryAfter = Number(res.headers?.get?.("retry-after") || "0");
+      if (!isTest) {
+        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(2000, retryAfter * 1000) : 350;
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+      continue;
+    }
+
+    const json = await parseKiteJson(res, label);
+    if (!res.ok || json.status === "error") {
+      const err = new Error(json.message || `${label} failed (HTTP ${res.status})`);
+      (err as Error & { errorType?: string; status?: number }).errorType = json.error_type;
+      (err as Error & { errorType?: string; status?: number }).status = res.status;
+      throw err;
+    }
+    return json;
+  }
+  throw new Error(`${label} failed after retry`);
 }
 
 /**
@@ -191,7 +248,7 @@ export async function exchangeRequestToken(
       signal: AbortSignal.timeout(12_000),
     });
 
-    const json = await response.json();
+    const json = await parseKiteJson(response, "Zerodha token exchange");
 
     if (!response.ok || json.status === "error") {
       return {
@@ -218,7 +275,7 @@ export async function exchangeRequestToken(
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Network error while connecting to Zerodha Kite API";
-    logger.error("[Zerodha] Error exchanging request token:", "ZerodhaAPI", err);
+    logger.error("Error exchanging request token", "ZerodhaAPI", err);
     return {
       success: false,
       error: msg,
@@ -230,19 +287,12 @@ export async function exchangeRequestToken(
  * Fetch Stock Holdings from Kite Connect.
  */
 export async function fetchKiteHoldings(apiKey: string, accessToken: string) {
-  const res = await fetch("https://api.kite.trade/portfolio/holdings", {
-    headers: {
-      "X-Kite-Version": "3",
-      Authorization: `token ${apiKey}:${accessToken}`,
-    },
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  const json = await res.json();
-  if (!res.ok || json.status === "error") {
-    throw new Error(json.message || "Failed to fetch stock holdings from Zerodha");
-  }
-
+  const json = await fetchKiteGet(
+    "https://api.kite.trade/portfolio/holdings",
+    apiKey,
+    accessToken,
+    "Failed to fetch stock holdings from Zerodha"
+  );
   return json.data || [];
 }
 
@@ -250,19 +300,12 @@ export async function fetchKiteHoldings(apiKey: string, accessToken: string) {
  * Fetch F&O Positions from Kite Connect.
  */
 export async function fetchKitePositions(apiKey: string, accessToken: string) {
-  const res = await fetch("https://api.kite.trade/portfolio/positions", {
-    headers: {
-      "X-Kite-Version": "3",
-      Authorization: `token ${apiKey}:${accessToken}`,
-    },
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  const json = await res.json();
-  if (!res.ok || json.status === "error") {
-    throw new Error(json.message || "Failed to fetch F&O positions from Zerodha");
-  }
-
+  const json = await fetchKiteGet(
+    "https://api.kite.trade/portfolio/positions",
+    apiKey,
+    accessToken,
+    "Failed to fetch F&O positions from Zerodha"
+  );
   return json.data || { net: [], day: [] };
 }
 
@@ -270,24 +313,21 @@ export async function fetchKitePositions(apiKey: string, accessToken: string) {
  * Fetch Mutual Fund Holdings from Kite Connect (Coin DEMAT).
  */
 export async function fetchKiteMfHoldings(apiKey: string, accessToken: string) {
-  const res = await fetch("https://api.kite.trade/mf/holdings", {
-    headers: {
-      "X-Kite-Version": "3",
-      Authorization: `token ${apiKey}:${accessToken}`,
-    },
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  const json = await res.json();
-  if (!res.ok || json.status === "error") {
-    // If user has no mutual funds or endpoint returns empty
-    if (json.status === "error" && json.error_type === "GeneralException") {
+  try {
+    const json = await fetchKiteGet(
+      "https://api.kite.trade/mf/holdings",
+      apiKey,
+      accessToken,
+      "Failed to fetch mutual fund holdings from Zerodha"
+    );
+    return json.data || [];
+  } catch (err: unknown) {
+    const typed = err as { errorType?: string };
+    if (typed?.errorType === "GeneralException") {
       return [];
     }
-    throw new Error(json.message || "Failed to fetch mutual fund holdings from Zerodha");
+    throw err;
   }
-
-  return json.data || [];
 }
 
 /**
@@ -314,24 +354,16 @@ export async function fetchKiteMargins(apiKey: string, accessToken: string): Pro
   };
 } | null> {
   try {
-    const res = await fetch("https://api.kite.trade/user/margins", {
-      headers: {
-        "X-Kite-Version": "3",
-        Authorization: `token ${apiKey}:${accessToken}`,
-      },
-      signal: AbortSignal.timeout(12_000),
-    });
-
-    const json = await res.json();
-    if (!res.ok || json.status === "error") {
-      logger.warn("[Zerodha Margins] API notice:", json.message);
-      return null;
-    }
-
-    return json.data || null;
+    const json = await fetchKiteGet(
+      "https://api.kite.trade/user/margins",
+      apiKey,
+      accessToken,
+      "Zerodha margins"
+    );
+    return (json.data as any) || null;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    logger.warn("[Zerodha Margins] Network error:", msg);
+    logger.warn("Zerodha margins notice", "ZerodhaMargins", { error: msg });
     return null;
   }
 }
@@ -342,6 +374,24 @@ export async function fetchKiteMargins(apiKey: string, accessToken: string): Pro
  *  - "NIFTY26NOV24000CE" -> symbol: "NIFTY", type: "CE", strike: 24000, expiry: "2026-11-26"
  *  - "BANKNIFTY26NOVFUT" -> symbol: "BANKNIFTY", type: "FUT", strike: null
  */
+const MONTH_MAP: Record<string, number> = {
+  JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
+  JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11,
+};
+
+function resolveMonthlyExpiryIso(yyStr: string, mmmStr: string): string | null {
+  const yy = Number(yyStr);
+  const monthIdx = MONTH_MAP[mmmStr.toUpperCase()];
+  if (!Number.isFinite(yy) || monthIdx === undefined) return null;
+  const fullYear = 2000 + yy;
+  // Last Thursday of the target month (standard NSE monthly expiry)
+  const lastDay = new Date(Date.UTC(fullYear, monthIdx + 1, 0));
+  const dayOfWeek = lastDay.getUTCDay();
+  const diffToThursday = (dayOfWeek - 4 + 7) % 7;
+  lastDay.setUTCDate(lastDay.getUTCDate() - diffToThursday);
+  return lastDay.toISOString().split("T")[0];
+}
+
 export function parseFnoSymbol(tradingsymbol: string): {
   symbol: string;
   instrument_type: "CE" | "PE" | "FUT";
@@ -355,10 +405,14 @@ export function parseFnoSymbol(tradingsymbol: string): {
   let instrument_type: "CE" | "PE" | "FUT" = "FUT";
   let strike_price: number | null = null;
   const today = new Date().toISOString().split("T")[0];
-  const expiry_date = today;
+  let expiry_date = today;
 
   if (clean.endsWith("FUT")) {
     instrument_type = "FUT";
+    const futExpiryMatch = clean.match(/(\d{2})([A-Z]{3})FUT$/);
+    if (futExpiryMatch) {
+      expiry_date = resolveMonthlyExpiryIso(futExpiryMatch[1], futExpiryMatch[2]) || today;
+    }
     symbol = clean.replace(/(\d{2}[A-Z]{3})?FUT$/, "");
   } else if (clean.endsWith("CE") || clean.endsWith("PE")) {
     instrument_type = clean.endsWith("CE") ? "CE" : "PE";
@@ -366,6 +420,10 @@ export function parseFnoSymbol(tradingsymbol: string): {
     if (match) {
       symbol = match[1];
       strike_price = parseFloat(match[3]) || null;
+      if (match[2] && /^(\d{2})([A-Z]{3})$/.test(match[2])) {
+        const expParts = match[2].match(/^(\d{2})([A-Z]{3})$/)!;
+        expiry_date = resolveMonthlyExpiryIso(expParts[1], expParts[2]) || today;
+      }
     } else {
       // Basic split
       const rest = clean.slice(0, -2);
@@ -502,7 +560,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         };
       }
 
-      logger.info("[Zerodha Sync] Attempting automated TOTP auto-login...");
+      logger.info("Attempting automated TOTP auto-login", "ZerodhaSync");
       const loginRes = await performZerodhaAutoLogin(autoCreds);
 
       if (loginRes.success && loginRes.accessToken) {
@@ -521,11 +579,11 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             updated_at: new Date().toISOString(),
           })
           .eq("user_id", userId);
-        logger.info("[Zerodha Sync] Automated TOTP login successful! Daily session renewed.");
+        logger.info("Automated TOTP login successful! Daily session renewed.", "ZerodhaSync");
         return { ok: true as const };
       }
 
-      logger.warn("[Zerodha Sync] Auto-login failed:", loginRes.error);
+      logger.warn("Auto-login failed", "ZerodhaSync", { error: loginRes.error });
       return {
         ok: false as const,
         error: `Zerodha session expired. Auto-login failed (${loginRes.error || "Unknown"}). Please click 'Login with Kite' in Settings.`,
@@ -548,38 +606,45 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       }
     }
 
-    const fetchAllKiteData = async (key: string, token: string) =>
-      Promise.allSettled([
+    const fetchAllKiteData = async (key: string, token: string) => {
+      // Pace to max 3 concurrent Kite requests/sec, then fetch margins
+      const [h, p, mf] = await Promise.allSettled([
         fetchKiteHoldings(key, token),
         fetchKitePositions(key, token),
         fetchKiteMfHoldings(key, token),
-        fetchKiteMargins(key, token),
       ]);
+      let m: PromiseSettledResult<Awaited<ReturnType<typeof fetchKiteMargins>>>;
+      try {
+        m = { status: "fulfilled", value: await fetchKiteMargins(key, token) };
+      } catch (err) {
+        m = { status: "rejected", reason: err };
+      }
+      return [h, p, mf, m] as const;
+    };
 
-    // 1. Fetch data from Kite API for holdings, positions, mutual funds, and cash margins in parallel
+    // 1. Fetch data from Kite API for holdings, positions, mutual funds, and cash margins
     let [holdingsRes, positionsRes, mfHoldingsRes, marginsRes] = await fetchAllKiteData(
       activeApiKey,
       activeAccessToken!
     );
 
-    // If all portfolio endpoints rejected with a token/session error and we haven't already
+    // If any portfolio endpoint rejected with a token/session error and we haven't already
     // attempted auto-login in this sync call, perform a single guarded token refresh and retry once.
-    if (
-      holdingsRes.status === "rejected" &&
-      positionsRes.status === "rejected" &&
-      mfHoldingsRes.status === "rejected"
-    ) {
-      const firstError =
-        (holdingsRes.reason as Error)?.message || "Failed to fetch portfolio data from Zerodha Kite API";
+    const rejectedReasons = [holdingsRes, positionsRes, mfHoldingsRes]
+      .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+      .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
 
-      if (!didAutoLogin && /token|session|api_key|unauthorized|forbidden|invalid/i.test(firstError)) {
-        const renewed = await renewSessionViaAutoLogin();
-        if (renewed.ok && activeAccessToken) {
-          [holdingsRes, positionsRes, mfHoldingsRes, marginsRes] = await fetchAllKiteData(
-            activeApiKey,
-            activeAccessToken
-          );
-        }
+    const hasTokenRejection = rejectedReasons.some((msg) =>
+      /token|session|api_key|unauthorized|forbidden|invalid/i.test(msg)
+    );
+
+    if (hasTokenRejection && !didAutoLogin) {
+      const renewed = await renewSessionViaAutoLogin();
+      if (renewed.ok && activeAccessToken) {
+        [holdingsRes, positionsRes, mfHoldingsRes, marginsRes] = await fetchAllKiteData(
+          activeApiKey,
+          activeAccessToken
+        );
       }
     }
 
@@ -590,7 +655,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       mfHoldingsRes.status === "rejected"
     ) {
       const firstError = (holdingsRes.reason as Error)?.message || "Failed to fetch portfolio data from Zerodha Kite API";
-      logger.error("[Zerodha Sync] All portfolio endpoints failed:", firstError);
+      logger.error("All portfolio endpoints failed", "ZerodhaSync", holdingsRes.reason);
       await persistAutoLoginFailure(firstError);
       return {
         success: false,
@@ -636,12 +701,12 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             .eq("user_id", userId);
 
           if (updateErr) {
-            logger.error("[Zerodha Sync] Failed to update account balance:", updateErr.message);
+            logger.error("Failed to update Zerodha account balance", "ZerodhaSync", updateErr);
           } else {
-            logger.info(`[Zerodha Sync] Updated Zerodha account (${existingAccount.id}) balance to ₹${walletBalance}`);
+            logger.info(`Updated Zerodha account (${existingAccount.id}) balance`, "ZerodhaSync");
           }
         } else {
-          logger.warn("[Zerodha Sync] Margin fetch failed; preserving existing Zerodha account balance.");
+          logger.warn("Margin fetch failed; preserving existing Zerodha account balance", "ZerodhaSync");
         }
       } else {
         const { data: newAccount, error: insertErr } = await supabaseAdmin
@@ -658,13 +723,13 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           .maybeSingle();
 
         if (insertErr) {
-          logger.error("[Zerodha Sync] Failed to insert Zerodha account:", insertErr.message);
+          logger.error("Failed to insert Zerodha account", "ZerodhaSync", insertErr);
         } else if (newAccount) {
           zerodhaAccountId = newAccount.id;
         }
       }
     } catch (accErr) {
-      logger.warn("[Zerodha Sync] Account lookup skipped:", String(accErr));
+      logger.warn("Account lookup skipped", "ZerodhaSync", undefined, accErr);
     }
 
     let stocksSynced = 0;
@@ -672,6 +737,16 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     let fnoSynced = 0;
     let mfSynced = 0;
     const syncErrors: string[] = [];
+
+    if (holdingsRes.status === "rejected") {
+      syncErrors.push(`holdings: ${(holdingsRes.reason as Error)?.message || "fetch failed"}`);
+    }
+    if (positionsRes.status === "rejected") {
+      syncErrors.push(`positions: ${(positionsRes.reason as Error)?.message || "fetch failed"}`);
+    }
+    if (mfHoldingsRes.status === "rejected") {
+      syncErrors.push(`mf_holdings: ${(mfHoldingsRes.reason as Error)?.message || "fetch failed"}`);
+    }
 
     // Fetch existing Zerodha bond holdings to preserve custom user-entered properties (e.g. platform, coupon rate)
     const { data: existingBonds } = await supabaseAdmin
@@ -688,6 +763,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     // --- Section 1: Stocks & Bonds Demat Holdings Sync ---
     if (holdingsRes.status === "fulfilled" && Array.isArray(holdingsRes.value)) {
       const activeSymbols = new Set<string>();
+      const activeBondIsins = new Set<string>();
       const nowIso = new Date().toISOString();
       const bondsToUpsert: Array<Record<string, unknown>> = [];
       const stocksToUpsert: Array<Record<string, unknown>> = [];
@@ -701,6 +777,8 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         const isin = (h.isin || "").toUpperCase();
 
         if (isBondInstrument(symbol, isin)) {
+          const resolvedIsin = isin || `BOND_${symbol}`;
+          activeBondIsins.add(resolvedIsin);
           const existingBond = existingBondMap.get(isin);
           let bondType: "CORPORATE" | "GOVERNMENT" | "STATE_DEVELOPMENT" | "SGB" | "TAX_FREE" | "OTHER" = "CORPORATE";
           let issuerName = symbol.split("-")[0] || symbol;
@@ -726,7 +804,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
 
           bondsToUpsert.push({
             user_id: userId,
-            isin: isin || `BOND_${symbol}`,
+            isin: resolvedIsin,
             name: existingBond?.name || h.tradingsymbol || symbol,
             issuer_name: existingBond?.issuer_name || issuerName,
             bond_type: existingBond?.bond_type || bondType,
@@ -748,7 +826,6 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             notes: `Confirmed in Zerodha Demat (CDSL). ISIN: ${isin || "N/A"}`,
             updated_at: nowIso,
           });
-          bondsSynced++;
         } else {
           activeSymbols.add(`${symbol}:${exchange}`);
           stocksToUpsert.push({
@@ -768,7 +845,6 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             notes: `Synced from Zerodha Kite. ISIN: ${h.isin || "N/A"}`,
             updated_at: nowIso,
           });
-          stocksSynced++;
         }
       }
 
@@ -780,11 +856,41 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           ? supabaseAdmin.from("stock_holdings").upsert(stocksToUpsert, { onConflict: "user_id,symbol,exchange,demat_account" })
           : Promise.resolve({ error: null }),
       ]);
-      if (bondsUpsertRes?.error) syncErrors.push(`bond_holdings upsert: ${bondsUpsertRes.error.message}`);
-      if (stocksUpsertRes?.error) syncErrors.push(`stock_holdings upsert: ${stocksUpsertRes.error.message}`);
+      if (bondsUpsertRes?.error) {
+        syncErrors.push(`bond_holdings upsert: ${bondsUpsertRes.error.message}`);
+      } else {
+        bondsSynced = bondsToUpsert.length;
+        // Cleanup exited Zerodha bonds when snapshot succeeded, preserving manual/other-platform bonds
+        try {
+          const { data: oldBonds } = await supabaseAdmin
+            .from("bond_holdings")
+            .select("id, isin, source, demat_account")
+            .eq("user_id", userId);
+          const deleteBondIds = (oldBonds || [])
+            .filter((b: any) => {
+              const isZerodhaBond =
+                b.source === "zerodha_api" && (!b.demat_account || b.demat_account === "ZERODHA");
+              return isZerodhaBond && !activeBondIsins.has(String(b.isin || "").toUpperCase());
+            })
+            .map((b: any) => b.id)
+            .filter(Boolean);
+          if (deleteBondIds.length > 0) {
+            await supabaseAdmin
+              .from("bond_holdings")
+              .delete()
+              .eq("user_id", userId)
+              .in("id", deleteBondIds);
+          }
+        } catch (bondCleanupErr) {
+          logger.warn("Old bond holdings cleanup notice", "ZerodhaSync", undefined, bondCleanupErr);
+        }
+      }
 
-      // Cleanup previously synced Zerodha stocks ONLY if stocks upsert succeeded
-      if (!stocksUpsertRes?.error) {
+      if (stocksUpsertRes?.error) {
+        syncErrors.push(`stock_holdings upsert: ${stocksUpsertRes.error.message}`);
+      } else {
+        stocksSynced = stocksToUpsert.length;
+        // Cleanup previously synced Zerodha stocks ONLY if stocks upsert succeeded
         try {
           const { data: oldHoldings } = await supabaseAdmin
             .from("stock_holdings")
@@ -808,7 +914,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
               .in("id", deleteIds);
           }
         } catch (cleanupErr) {
-          logger.warn("[Zerodha Sync] Old stock holdings cleanup notice:", String(cleanupErr));
+          logger.warn("Old stock holdings cleanup notice", "ZerodhaSync", undefined, cleanupErr);
         }
       }
     }
@@ -818,31 +924,35 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       const netPositions = positionsRes.value?.net || [];
       const nowIso = new Date().toISOString();
 
-      await supabaseAdmin
-        .from("fno_positions")
-        .delete()
-        .eq("user_id", userId)
-        .eq("strategy_name", "Zerodha Live Sync");
-
       const fnoRowsToInsert: Array<Record<string, unknown>> = [];
       for (const p of netPositions) {
         const qty = p.quantity || 0;
         if (qty === 0 && !p.m2m) continue;
 
         const parsed = parseFnoSymbol(p.tradingsymbol || "");
-        const lotSize = 25;
+        const lotSize = Number(p.lot_size) > 0 ? Number(p.lot_size) : 25;
+        const expiryDate =
+          typeof p.expiry === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.expiry)
+            ? p.expiry
+            : parsed.expiry_date;
+        const avgPrice =
+          typeof p.average_price === "number" && p.average_price > 0
+            ? p.average_price
+            : qty >= 0
+              ? p.buy_price || 0
+              : p.sell_price || 0;
         fnoRowsToInsert.push({
           user_id: userId,
           symbol: parsed.symbol,
           instrument_type: parsed.instrument_type,
           strike_price: parsed.strike_price,
-          expiry_date: parsed.expiry_date,
+          expiry_date: expiryDate,
           side: qty >= 0 ? "BUY" : "SELL",
           product: ["NRML", "MIS", "CNC"].includes(p.product) ? p.product : "NRML",
           lot_size: lotSize,
           lots: Math.max(1, Math.round(Math.abs(qty) / lotSize)),
           quantity: Math.abs(qty) || 1,
-          avg_price: qty >= 0 ? p.buy_price || 0 : p.sell_price || 0,
+          avg_price: avgPrice,
           ltp: p.last_price || null,
           status: qty === 0 ? "CLOSED" : "OPEN",
           strategy_name: "Zerodha Live Sync",
@@ -850,11 +960,48 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           notes: `Zerodha Contract: ${p.tradingsymbol} | MTM: ₹${p.m2m || 0}`,
           updated_at: nowIso,
         });
-        fnoSynced++;
       }
 
-      if (fnoRowsToInsert.length > 0) {
-        await supabaseAdmin.from("fno_positions").insert(fnoRowsToInsert);
+      if (fnoRowsToInsert.length === 0) {
+        const { error: fnoDelErr } = await supabaseAdmin
+          .from("fno_positions")
+          .delete()
+          .eq("user_id", userId)
+          .eq("strategy_name", "Zerodha Live Sync");
+        if (fnoDelErr) {
+          syncErrors.push(`fno_positions delete: ${fnoDelErr.message}`);
+        }
+      } else {
+        // Fetch existing synced IDs before inserting so we never wipe live positions if insert fails
+        let oldFnoIds: string[] = [];
+        try {
+          const selRes = await supabaseAdmin
+            .from("fno_positions")
+            .select("id")
+            .eq("user_id", userId);
+          if (Array.isArray(selRes?.data)) {
+            oldFnoIds = selRes.data
+              .filter((row: any) => !row.strategy_name || row.strategy_name === "Zerodha Live Sync")
+              .map((row: any) => row.id)
+              .filter(Boolean);
+          }
+        } catch {
+          oldFnoIds = [];
+        }
+
+        const { error: fnoInsertErr } = await supabaseAdmin.from("fno_positions").insert(fnoRowsToInsert);
+        if (fnoInsertErr) {
+          syncErrors.push(`fno_positions insert: ${fnoInsertErr.message}`);
+        } else {
+          fnoSynced = fnoRowsToInsert.length;
+          if (oldFnoIds.length > 0) {
+            await supabaseAdmin
+              .from("fno_positions")
+              .delete()
+              .eq("user_id", userId)
+              .in("id", oldFnoIds);
+          }
+        }
       }
     }
 
@@ -898,7 +1045,6 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           notes: `Synced from Zerodha Coin DEMAT. Tradingsymbol: ${mf.tradingsymbol}`,
           updated_at: nowIso,
         });
-        mfSynced++;
       }
 
       let mfUpsertSucceeded = true;
@@ -909,6 +1055,8 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         if (mfUpsertErr) {
           mfUpsertSucceeded = false;
           syncErrors.push(`mutual_fund_holdings upsert: ${mfUpsertErr.message}`);
+        } else {
+          mfSynced = mfRowsToUpsert.length;
         }
       }
 
@@ -932,7 +1080,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
               .in("id", deleteMfIds);
           }
         } catch (cleanupErr) {
-          logger.warn("[Zerodha Sync] Old mutual fund holdings cleanup notice:", String(cleanupErr));
+          logger.warn("Old mutual fund holdings cleanup notice", "ZerodhaSync", undefined, cleanupErr);
         }
       }
     }
@@ -968,16 +1116,17 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         invalidateCachedData(getUserCacheKey(userId, `analytics:${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7)}`)),
       ]);
     } catch (cacheErr) {
-      logger.warn("[Zerodha Sync] Cache invalidation skipped:", String(cacheErr));
+      logger.warn("Cache invalidation skipped", "ZerodhaSync", undefined, cacheErr);
     }
 
     return {
-      success: true,
+      success: syncErrors.length === 0,
       stocksSynced,
       bondsSynced,
       fnoSynced,
       mfSynced,
       walletBalance,
+      ...(syncErrors.length > 0 ? { error: syncErrors.join("; ") } : {}),
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : "Unknown error during sync";

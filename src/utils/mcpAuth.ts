@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { constantTimeCompare } from "./crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "./crypto";
 import { setCachedData } from "./redis";
 import { safeGetCachedDataStrict } from "./coalesce";
 
@@ -17,8 +17,14 @@ export interface PersonalMcpTokenPayload {
 }
 
 function getMcpSigningKey(): Buffer {
+  const isProd = isProductionOrPreviewEnv();
   const dedicated = process.env.MCP_TOKEN_SECRET?.trim();
   if (dedicated) {
+    if (isProd && isPlaceholderSecret(dedicated)) {
+      throw new Error(
+        "[MCP Security] MCP_TOKEN_SECRET is set to a placeholder/example value in production."
+      );
+    }
     return Buffer.from(
       crypto.hkdfSync(
         "sha256",
@@ -34,6 +40,11 @@ function getMcpSigningKey(): Buffer {
     process.env.ENCRYPTION_MASTER_KEY?.trim() ||
     process.env.OAUTH_STATE_SECRET?.trim();
   if (fallbackMaster) {
+    if (isProd && isPlaceholderSecret(fallbackMaster)) {
+      throw new Error(
+        "[MCP Security] Fallback MCP signing secret is set to a placeholder/example value in production."
+      );
+    }
     return Buffer.from(
       crypto.hkdfSync(
         "sha256",
@@ -45,10 +56,6 @@ function getMcpSigningKey(): Buffer {
     );
   }
 
-  const isProd =
-    process.env.NODE_ENV === "production" ||
-    process.env.VERCEL_ENV === "production" ||
-    process.env.VERCEL_ENV === "preview";
   if (isProd) {
     throw new Error(
       "[MCP Security] MCP_TOKEN_SECRET (or ENCRYPTION_MASTER_KEY) must be configured in production."

@@ -229,6 +229,7 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleShowPassword(bank)}
+                    aria-label={isVisible ? `Hide password for ${bank}` : `Show password for ${bank}`}
                     className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer"
                     title={isVisible ? "Hide password" : "Show password"}
                   >

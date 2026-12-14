@@ -14,7 +14,14 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import pymupdf
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text, is_non_financial_document, extract_transaction_reference
+from .base_adapter import (
+    BaseBankAdapter,
+    detect_account_type_from_text,
+    extract_transaction_reference,
+    is_malformed_date_token,
+    is_non_financial_document,
+    sanitize_csv_cell,
+)
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -58,7 +65,7 @@ class HdfcBankAdapter(BaseBankAdapter):
             return self._parse_pdf(content, filename, file_hash, passwords)
 
     def _parse_csv(self, content: bytes, filename: str, file_hash: str) -> StatementParseResult:
-        text = content.decode("utf-8", errors="replace")
+        text = content.decode("utf-8-sig", errors="replace")
         lines = text.splitlines()
 
         account_number = None
@@ -119,6 +126,7 @@ class HdfcBankAdapter(BaseBankAdapter):
         transactions: List[ParsedTransactionItem] = []
         closing_balance = None
         reported_opening = opening_balance
+        parsing_errors: List[str] = []
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
             if not row or all(not cell.strip() for cell in row):
@@ -129,25 +137,33 @@ class HdfcBankAdapter(BaseBankAdapter):
             if date_col >= len(row):
                 continue
 
-            d = parse_date(row[date_col])
+            raw_d_str = row[date_col].strip()
+            d = parse_date(raw_d_str)
             if not d:
+                if is_malformed_date_token(raw_d_str):
+                    parsing_errors.append(f"Row {row_idx}: Invalid transaction date '{raw_d_str}'.")
                 continue
 
             val_d = parse_date(row[val_date_col]) if (val_date_col != -1 and val_date_col < len(row)) else d
-            narration = row[narration_col].strip() if narration_col < len(row) else ""
-            ref_no = row[ref_col].strip() if (ref_col != -1 and ref_col < len(row)) else None
+            narration = sanitize_csv_cell(row[narration_col]) if narration_col < len(row) else ""
+            ref_no = sanitize_csv_cell(row[ref_col]) if (ref_col != -1 and ref_col < len(row)) else None
             if (not ref_no or ref_no == "-") and narration:
                 ref_no = extract_transaction_reference(narration)
 
             try:
                 debit_amt = parse_amount(row[debit_col]) if (debit_col != -1 and debit_col < len(row)) else Decimal("0.00")
-            except InvalidAmountError:
-                debit_amt = Decimal("0.00")
-
-            try:
                 credit_amt = parse_amount(row[credit_col]) if (credit_col != -1 and credit_col < len(row)) else Decimal("0.00")
-            except InvalidAmountError:
-                credit_amt = Decimal("0.00")
+                bal_raw = row[balance_col].strip() if (balance_col != -1 and balance_col < len(row)) else ""
+                bal = (
+                    parse_amount(bal_raw)
+                    if (bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
+                    else None
+                )
+                if bal is not None:
+                    closing_balance = bal
+            except InvalidAmountError as ae:
+                parsing_errors.append(f"Row {row_idx}: {str(ae)}")
+                continue
 
             dir_ambig = False
             dir_conf = 1.0
@@ -169,16 +185,7 @@ class HdfcBankAdapter(BaseBankAdapter):
             else:
                 continue
 
-            bal = None
-            if balance_col != -1 and balance_col < len(row):
-                bal_raw = row[balance_col].strip()
-                if bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
-                    try:
-                        bal = parse_amount(bal_raw)
-                        closing_balance = bal
-                    except InvalidAmountError:
-                        pass
-
+            sanitized_row = [sanitize_csv_cell(c) for c in row]
             transactions.append(
                 ParsedTransactionItem(
                     transaction_date=d,
@@ -187,14 +194,14 @@ class HdfcBankAdapter(BaseBankAdapter):
                     direction=direction,
                     original_narration=narration,
                     normalized_narration=re.sub(r"\s+", " ", narration).strip(),
-                    transaction_reference=ref_no,
+                    transaction_reference=ref_no if ref_no else None,
                     balance_after_transaction=bal,
                     raw_row_index=row_idx,
                     direction_confidence=dir_conf,
                     direction_reason=dir_reason,
                     requires_review=dir_ambig,
                     raw_metadata={
-                        "raw_row": row,
+                        "raw_row": sanitized_row,
                         "raw_row_index": row_idx,
                         **({"direction_ambiguous": True} if dir_ambig else {}),
                     },
@@ -202,7 +209,10 @@ class HdfcBankAdapter(BaseBankAdapter):
             )
 
         if not transactions:
-            return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from HDFC CSV.")
+            err_msg = "No valid transactions parsed from HDFC CSV."
+            if parsing_errors:
+                err_msg += f" Encountered {len(parsing_errors)} malformed row error(s)."
+            return self._build_empty_failure(filename, file_hash, err_msg)
 
         return self.finalize_statement_parse(
             filename=filename,
@@ -214,6 +224,7 @@ class HdfcBankAdapter(BaseBankAdapter):
             explicit_opening_balance=opening_balance,
             explicit_closing_balance=None,
             ifsc_code=ifsc_code or "HDFC0000001",
+            parsing_errors=parsing_errors,
         )
 
     def _parse_pdf(

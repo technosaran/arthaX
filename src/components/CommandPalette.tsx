@@ -119,7 +119,7 @@ export default function CommandPalette({
           const isInc = tx.entryType === "income";
           dynamic.push({
             id: `tx:${tx.entryType}:${tx.id}`,
-            label: `${tx.title || "Transaction"} (${formatINR(Number(tx.amount || 0))})`,
+            label: `${tx.title || "Transaction"} (${formatINR(Number(tx.amount) || 0)})`,
             subtitle: `${tx.category || "General"} · ${String(tx.date || "").slice(0, 10)}`,
             section: isInc ? "Income Match" : "Expense Match",
             icon: <Receipt size={15} className={isInc ? "text-emerald-400" : "text-rose-400"} />,

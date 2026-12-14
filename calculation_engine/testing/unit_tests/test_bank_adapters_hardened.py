@@ -88,3 +88,93 @@ def test_indian_bank_csv_detects_malformed_amount():
     assert result.success is False
     assert result.validation.is_valid is False
     assert any("Row 2" in err and "MALFORMED_VAL" in err for err in result.validation.errors)
+
+
+def test_hdfc_icici_axis_kotak_csv_sanitizes_formulas_handles_bom_and_flags_bad_rows():
+    from calculation_engine.bank_ingestion.hdfc_adapter import HdfcBankAdapter
+    from calculation_engine.bank_ingestion.icici_adapter import IciciBankAdapter
+    from calculation_engine.bank_ingestion.axis_adapter import AxisBankAdapter
+    from calculation_engine.bank_ingestion.kotak_adapter import KotakBankAdapter
+    from calculation_engine.bank_ingestion.generic_csv_adapter import GenericCsvBankAdapter
+
+    hdfc_csv = (
+        "\ufeffDate,Narration,Chq/Ref No,Value Dt,Withdrawal Amt,Deposit Amt,Closing Balance\n"
+        "01/11/2026,=CMD|'/C calc'!A0,REF1,01/11/2026,500.00,,9500.00\n"
+        "99/99/2026,Bad Date Row,REF2,99/99/2026,200.00,,9300.00\n"
+        "02/11/2026,+SUM(1+1),REF3,02/11/2026,,1000.00,10500.00\n"
+    ).encode("utf-8")
+    res_hdfc = HdfcBankAdapter().parse(hdfc_csv, "hdfc.csv")
+    assert res_hdfc.success is False
+    assert res_hdfc.validation.is_valid is False
+    assert any("Invalid transaction date '99/99/2026'" in e for e in res_hdfc.validation.errors)
+    assert not res_hdfc.transactions[0].original_narration.startswith("=")
+    assert not res_hdfc.transactions[1].original_narration.startswith("+")
+
+    icici_csv = (
+        "\ufeffTransaction Date,Value Date,Cheque Number,Transaction Remarks,Withdrawal Amount (INR ),Deposit Amount (INR ),Balance (INR )\n"
+        "01/11/2026,01/11/2026,REF1,@HYPERLINK(\"evil\"),BAD_NUM,,9500.00\n"
+        "02/11/2026,02/11/2026,REF2,=1+1,,1000.00,11000.00\n"
+    ).encode("utf-8")
+    res_icici = IciciBankAdapter().parse(icici_csv, "icici.csv")
+    assert res_icici.success is False
+    assert any("BAD_NUM" in e for e in res_icici.validation.errors)
+    assert not res_icici.transactions[0].original_narration.startswith("=")
+
+    axis_csv = (
+        "\ufeffTran Date,Value Date,Transaction Particulars,Chq No,Amount,DR/CR,Balance\n"
+        "01/11/2026,01/11/2026,=CMD(),R1,500.00,DR,9500.00\n"
+        "2026-02-30,2026-02-30,Bad Feb30,R2,100.00,DR,9400.00\n"
+    ).encode("utf-8")
+    res_axis = AxisBankAdapter().parse(axis_csv, "axis.csv")
+    assert res_axis.success is False
+    assert any("Invalid transaction date '2026-02-30'" in e for e in res_axis.validation.errors)
+    assert not res_axis.transactions[0].original_narration.startswith("=")
+
+    kotak_csv = (
+        "\ufeffDate,Description,Chq / Ref No,Amount,Dr / Cr,Balance\n"
+        "01/11/2026,=EXEC(),R1,BAD_AMT,DR,9500.00\n"
+        "02/11/2026,Salary,R2,1000.00,CR,11000.00\n"
+    ).encode("utf-8")
+    res_kotak = KotakBankAdapter().parse(kotak_csv, "kotak.csv")
+    assert res_kotak.success is False
+    assert any("BAD_AMT" in e for e in res_kotak.validation.errors)
+
+    gen_csv = (
+        "\ufeffDate,Description,Amount,Balance\n"
+        "99/99/2026,Bad Date,500.00,9500.00\n"
+        "02/11/2026,Salary,1000.00 CR,11000.00\n"
+    ).encode("utf-8")
+    res_gen = GenericCsvBankAdapter().parse(gen_csv, "generic.csv")
+    assert res_gen.success is False
+    assert any("Invalid transaction date '99/99/2026'" in e for e in res_gen.validation.errors)
+
+
+def test_visual_pdf_balance_cr_marker_never_overrides_debit_direction():
+    import pymupdf
+    from calculation_engine.bank_ingestion.parser_registry import parser_registry
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "HDFC BANK LIMITED",
+        "Account Number: 50100123456789",
+        "Opening Balance: 11,000.00",
+        "01/01/2026 UPI-SWIGGY-SWIGGY@ICICI 450.00 10,550.00 CR",
+        "02/01/2026 NEFT-SALARY-ACME CORP 50,000.00 CR 60,550.00 CR",
+        "Closing Balance: 60,550.00",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((50, y), ln, fontsize=10)
+        y += 14
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    res = parser_registry.parse_statement(pdf_bytes, "hdfc_cr_balance.pdf")
+    assert res.success is True
+    assert res.validation.is_valid is True
+    assert res.reconciliation_status == "RECONCILED"
+    assert res.transactions[0].direction == "DEBIT"
+    assert res.transactions[0].amount == Decimal("450.00")
+    assert res.transactions[1].direction == "CREDIT"
+    assert res.transactions[1].amount == Decimal("50000.00")

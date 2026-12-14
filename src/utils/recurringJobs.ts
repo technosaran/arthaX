@@ -272,6 +272,7 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
         break;
       } catch (e: unknown) {
         await safeReleaseIdempotency(idempotencyKey);
+        bumpUserStat(rule.user_id, "errors");
         const errMsg = e instanceof Error ? e.message : String(e);
         errors.push(`Rule ${rule.id} (${currentScheduled}) exception: ${errMsg}`);
         break;

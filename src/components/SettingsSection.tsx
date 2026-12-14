@@ -56,6 +56,7 @@ import {
 } from "@/utils/cacheClient";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { escapeCsvCell } from "@/utils/csvExport";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -74,14 +75,10 @@ import {
   triggerPwaInstallPrompt,
 } from "@/utils/pwaInstall";
 
-// Utility function to escape CSV values according to RFC 4180 and mitigate Formula Injection (CWE-1236)
-function escapeCSV(val: unknown): string {
-  if (val === null || val === undefined) return '""';
-  let str = String(val);
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
+// Safe fixed-precision money formatting for CSV cells (prevents NaN and keeps finite negative numbers numeric)
+function formatCsvMoney(val: unknown): string {
+  const num = Number(val);
+  return Number.isFinite(num) ? num.toFixed(2) : "0.00";
 }
 
 // Utility to trigger client-side file downloads with UTF-8 BOM support
@@ -1991,16 +1988,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     const rows = expenses.map((item) => {
       const acc = accounts.find((a) => a.id === item.account_id);
       return [
-        escapeCSV(item.title),
-        Number(item.amount).toFixed(2),
-        escapeCSV(item.category),
-        item.expense_date,
-        escapeCSV(acc ? acc.name : "Unlinked"),
-        escapeCSV(item.notes || ""),
-        escapeCSV(item.id),
+        escapeCsvCell(item.title),
+        formatCsvMoney(item.amount),
+        escapeCsvCell(item.category),
+        escapeCsvCell(item.expense_date),
+        escapeCsvCell(acc ? acc.name : "Unlinked"),
+        escapeCsvCell(item.notes || ""),
+        escapeCsvCell(item.id),
       ];
     });
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
   const getIncomeCSV = (income: any[], accounts: any[]) => {
@@ -2008,17 +2005,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     const rows = income.map((item) => {
       const acc = accounts.find((a) => a.id === item.account_id);
       return [
-        escapeCSV(item.title),
-        Number(item.amount).toFixed(2),
-        escapeCSV(item.category),
-        escapeCSV(item.frequency),
-        item.received_date,
-        escapeCSV(acc ? acc.name : "Unlinked"),
-        escapeCSV(item.notes || ""),
-        escapeCSV(item.id),
+        escapeCsvCell(item.title),
+        formatCsvMoney(item.amount),
+        escapeCsvCell(item.category),
+        escapeCsvCell(item.frequency),
+        escapeCsvCell(item.received_date),
+        escapeCsvCell(acc ? acc.name : "Unlinked"),
+        escapeCsvCell(item.notes || ""),
+        escapeCsvCell(item.id),
       ];
     });
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
   const getLedgerCSV = (income: any[], expenses: any[], accounts: any[]) => {
@@ -2051,50 +2048,50 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
     const rows = entries.map((item) => {
       const acc = accounts.find((a) => a.id === item.account_id);
-      const debitVal = item.type === "DEBIT" ? item.amount.toFixed(2) : "";
-      const creditVal = item.type === "CREDIT" ? item.amount.toFixed(2) : "";
+      const debitVal = item.type === "DEBIT" ? formatCsvMoney(item.amount) : "";
+      const creditVal = item.type === "CREDIT" ? formatCsvMoney(item.amount) : "";
       return [
-        escapeCSV(item.id),
-        item.date,
-        item.type,
-        escapeCSV(item.title),
-        escapeCSV(item.category),
-        escapeCSV(acc ? acc.name : "Unlinked"),
-        escapeCSV(acc ? acc.type : "-"),
+        escapeCsvCell(item.id),
+        escapeCsvCell(item.date),
+        escapeCsvCell(item.type),
+        escapeCsvCell(item.title),
+        escapeCsvCell(item.category),
+        escapeCsvCell(acc ? acc.name : "Unlinked"),
+        escapeCsvCell(acc ? acc.type : "-"),
         debitVal,
         creditVal,
-        escapeCSV(item.notes || ""),
-        item.created_at,
+        escapeCsvCell(item.notes || ""),
+        escapeCsvCell(item.created_at),
       ];
     });
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
   const getBudgetsCSV = (budgets: any[]) => {
     const headers = ["Category", "Month / Year", "Budget Limit (INR)", "Period", "Alert Threshold (%)", "Notes", "Budget ID"];
     const rows = budgets.map((b) => [
-      escapeCSV(b.category),
-      escapeCSV(b.month_year),
-      Number(b.amount).toFixed(2),
-      escapeCSV(b.period || "monthly"),
-      (b.alert_threshold ?? 80).toString(),
-      escapeCSV(b.notes || ""),
-      escapeCSV(b.id),
+      escapeCsvCell(b.category),
+      escapeCsvCell(b.month_year),
+      formatCsvMoney(b.amount),
+      escapeCsvCell(b.period || "monthly"),
+      escapeCsvCell(Number.isFinite(Number(b.alert_threshold)) ? Number(b.alert_threshold) : 80),
+      escapeCsvCell(b.notes || ""),
+      escapeCsvCell(b.id),
     ]);
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
   const getAccountsCSV = (accounts: any[]) => {
     const headers = ["Account Name", "Account Type", "Current Balance (INR)", "Last 4 Digits / Ref", "Created At", "Account ID"];
     const rows = accounts.map((a) => [
-      escapeCSV(a.name),
-      escapeCSV(a.type),
-      Number(a.balance).toFixed(2),
-      escapeCSV(a.last_four || ""),
-      a.created_at,
-      escapeCSV(a.id),
+      escapeCsvCell(a.name),
+      escapeCsvCell(a.type),
+      formatCsvMoney(a.balance),
+      escapeCsvCell(a.last_four || ""),
+      escapeCsvCell(a.created_at),
+      escapeCsvCell(a.id),
     ]);
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\r\n");
+    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
   // CSV Individual Handlers

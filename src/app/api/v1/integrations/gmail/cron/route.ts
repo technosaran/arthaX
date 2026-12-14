@@ -90,7 +90,7 @@ async function handleGmailCron(req: NextRequest) {
     if (eligible.length === 0) {
       return NextResponse.json({
         status: "skipped",
-        reason: "All connected Gmail accounts synced within the last 2 hours",
+        reason: "All connected Gmail accounts synced within the last 45 minutes",
         processedUsers: 0,
         skippedFreshCount,
         timestamp: new Date().toISOString(),

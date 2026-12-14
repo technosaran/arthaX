@@ -297,7 +297,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
 
               {/* Tax & Workspace */}
               <div>
-                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-400 mb-2">
+                <div className="text-[10px] font-mono uppercase font-bold tracking-wider text-amber-600 dark:text-amber-400 mb-2">
                   Tax, Goals & Settings
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -343,15 +343,15 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                       setSheetOpen(false);
                       window.dispatchEvent(new CustomEvent("arthax:open-pwa-install"));
                     }}
-                    className="w-full flex items-center justify-between p-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-400 transition-all cursor-pointer active:scale-98"
+                    className="w-full flex items-center justify-between p-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 transition-all cursor-pointer active:scale-98"
                   >
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-emerald-500/20 flex items-center justify-center">
-                        <Download size={16} className="text-emerald-400" />
+                        <Download size={16} className="text-emerald-600 dark:text-emerald-400" />
                       </div>
                       <div className="text-left">
                         <div className="text-xs font-bold text-[var(--app-fg)]">Install ArthaX Mobile App</div>
-                        <div className="text-[10px] text-emerald-400/80">Add to Home Screen for native fullscreen</div>
+                        <div className="text-[10px] text-emerald-600/85 dark:text-emerald-400/80">Add to Home Screen for native fullscreen</div>
                       </div>
                     </div>
                     <ChevronRight size={14} className="opacity-60" />

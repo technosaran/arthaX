@@ -164,10 +164,10 @@ const INDIAN_SEED_TRAINING_SAMPLES: Array<[string, string, number?, string?]> = 
   ["fastag nhai toll recharge", "Transport & Fuel", 500],
   ["irctc railway ticket booking", "Transport & Fuel", 920],
   // Utilities & Bills
-  ["bescom electricity bill power", "Utilities & Bills", 1850],
+  ["bescom electricity bill power", "Utilities & Bills", 1850, "2026-12-05"],
   ["tata power adani electricity msebl", "Utilities & Bills", 2400],
-  ["airtel postpaid fiber recharge", "Utilities & Bills", 899],
-  ["jiofiber reliance jio broadband", "Utilities & Bills", 1178],
+  ["airtel postpaid fiber recharge monthly plan", "Utilities & Bills", 899, "2026-12-05"],
+  ["jiofiber reliance jio broadband monthly plan", "Utilities & Bills", 1178, "2026-12-05"],
   ["act fibernet hathway broadband", "Utilities & Bills", 1049],
   ["indane hp gas bharatgas cylinder lpg", "Utilities & Bills", 950],
   ["mahanagar gas igl piped gas water bill", "Utilities & Bills", 780],
@@ -178,10 +178,10 @@ const INDIAN_SEED_TRAINING_SAMPLES: Array<[string, string, number?, string?]> = 
   ["fortis manipal max hospital clinic doctor consultation", "Health & Medical", 1500],
   ["dental clinic opticals lenskart specs", "Health & Medical", 1900],
   // Entertainment & OTT / Subscriptions
-  ["netflix spotify hotstar disney prime video", "Entertainment & OTT", 649],
+  ["netflix spotify hotstar disney prime video monthly plan", "Entertainment & OTT", 649, "2026-12-05"],
   ["bookmyshow pvr inox multiplex cinema movie", "Entertainment & OTT", 720],
-  ["youtube premium apple icloud google one", "Subscriptions & SaaS", 195],
-  ["chatgpt openai anthropic claude github", "Subscriptions & SaaS", 1700],
+  ["youtube premium apple icloud google one monthly plan", "Subscriptions & SaaS", 195, "2026-12-05"],
+  ["chatgpt openai anthropic claude github subscription plan", "Subscriptions & SaaS", 1700, "2026-12-05"],
   // Shopping & Lifestyle
   ["amazon in retail marketplace shopping", "Shopping & Lifestyle", 1650],
   ["flipkart internet shopping order", "Shopping & Lifestyle", 1950],
@@ -400,6 +400,7 @@ export class MultimodalTransactionClassifier {
       textHits: number;
       wordHits: number;
       userHits: number;
+      cosineSim: number;
     }> = [];
 
     for (const cat of categories) {
@@ -489,6 +490,7 @@ export class MultimodalTransactionClassifier {
         textHits: catTextHits,
         wordHits: catWordHits,
         userHits,
+        cosineSim,
       });
     }
 
@@ -510,10 +512,12 @@ export class MultimodalTransactionClassifier {
     const rawEntropy = ranked.reduce((acc, r) => (r.prob > 1e-12 ? acc - r.prob * Math.log(r.prob) : acc), 0);
     const normEntropy = ranked.length > 1 ? rawEntropy / Math.log(ranked.length) : 0;
 
-    // Prevent accidental char n-gram collisions on unknown merchants (parity with ml_classifier.py)
+    const hasLongConcatToken = textFeats.some((f) => f.startsWith("w:") && f.length >= 10);
+
+    // Prevent accidental char n-gram collisions on unknown merchants or P2P personal names
     if (
       best.textHits < minMatchedFeatures ||
-      (best.wordHits === 0 && best.textHits < 5) ||
+      (best.wordHits === 0 && (!hasLongConcatToken || best.textHits < 7 || best.cosineSim < 0.12)) ||
       best.prob < minConfidence ||
       margin < minMargin
     ) {
@@ -521,9 +525,11 @@ export class MultimodalTransactionClassifier {
     }
 
     const roundedMargin = Number(margin.toFixed(4));
-    const roundedConf = Number(best.prob.toFixed(4));
+    const maxCap = best.wordHits === 0 ? 0.76 : 1.0;
+    const roundedConf = Number(Math.min(maxCap, best.prob).toFixed(4));
     const roundedEntropy = Number(normEntropy.toFixed(4));
-    const needsConfirmation = roundedConf < 0.78 || roundedMargin < 0.22 || roundedEntropy > 0.65;
+    const needsConfirmation =
+      best.wordHits === 0 || roundedConf < 0.78 || roundedMargin < 0.22 || roundedEntropy > 0.65;
 
     return {
       category: best.category,

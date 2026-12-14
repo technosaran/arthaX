@@ -352,8 +352,27 @@ export const PUT = createApiRoute({
       updatePayload.provenance_record = null;
     }
 
-    if (updates.units !== undefined && updates.avg_nav !== undefined && updates.invested_amount === undefined) {
-      updatePayload.invested_amount = roundMoney(mulMoney(updates.units, updates.avg_nav));
+    if ((updates.units !== undefined || updates.avg_nav !== undefined) && updates.invested_amount === undefined) {
+      if (updates.units !== undefined && updates.avg_nav !== undefined) {
+        updatePayload.invested_amount = roundMoney(mulMoney(updates.units, updates.avg_nav));
+      } else {
+        const { data: currentMf, error: currMfErr } = await supabaseAdmin
+          .from("mutual_fund_holdings")
+          .select("units, avg_nav")
+          .eq("id", id)
+          .eq("user_id", userId!)
+          .maybeSingle();
+        if (currMfErr) {
+          logger.error("Failed fetching MF holding for update", "MutualFundsAPI", currMfErr, { userId });
+          return apiError(safeServerErrorMessage(currMfErr, "Failed to load mutual fund holding."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+        if (!currentMf) {
+          return apiNotFound("Mutual fund holding not found", req);
+        }
+        const nextUnits = updates.units ?? Number(currentMf.units);
+        const nextAvgNav = updates.avg_nav ?? Number(currentMf.avg_nav);
+        updatePayload.invested_amount = roundMoney(mulMoney(nextUnits, nextAvgNav));
+      }
     }
 
     const { data: updated, error: updateErr } = await supabaseAdmin

@@ -7,7 +7,7 @@ reconciliation flows, refunds/reversals, tax rules, timestamped FX rates, and in
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import HealthCheck, given, settings, strategies as st
 
 from calculation_engine.bank_ingestion.models import ParsedTransactionItem, StatementMetadata
 from calculation_engine.bank_ingestion.statement_validator import validate_statement_math
@@ -17,19 +17,13 @@ from calculation_engine.modules.reconciliation_engine import ReconciliationEngin
 from calculation_engine.modules.tax_engine import TaxEngine
 
 
-_money_amt = st.decimals(
-    min_value=Decimal("0.01"),
-    max_value=Decimal("1000000.00"),
-    places=2,
-    allow_nan=False,
-    allow_infinity=False,
+# Use exact integer-paise mapping rather than rejection-sampled st.decimals(places=2)
+# so Hypothesis never triggers HealthCheck.too_slow under CI / Windows CPU contention.
+_money_amt = st.integers(min_value=1, max_value=100_000_000).map(
+    lambda paise: Decimal(paise) / Decimal("100")
 )
-_balance = st.decimals(
-    min_value=Decimal("-500000.00"),
-    max_value=Decimal("5000000.00"),
-    places=2,
-    allow_nan=False,
-    allow_infinity=False,
+_balance = st.integers(min_value=-50_000_000, max_value=500_000_000).map(
+    lambda paise: Decimal(paise) / Decimal("100")
 )
 
 
@@ -41,7 +35,7 @@ _balance = st.decimals(
         max_size=20,
     ),
 )
-@settings(max_examples=50)
+@settings(max_examples=50, suppress_health_check=[HealthCheck.too_slow], deadline=None)
 def test_invariant_statement_opening_plus_credits_minus_debits_equals_closing(opening, entries):
     txs = []
     credits = Decimal("0.00")
@@ -268,3 +262,136 @@ def test_property_internal_transfer_conserves_net_worth_and_cashflow(from_bal, t
         ]
     })
     assert Decimal(exp["total_net_expense"]) == Decimal("0.00")
+
+
+@given(
+    buy_qty=st.integers(min_value=10, max_value=500),
+    buy_price=st.decimals(min_value=Decimal("10.00"), max_value=Decimal("5000.00"), places=2),
+    sell_fraction=st.decimals(min_value=Decimal("0.10"), max_value=Decimal("0.90"), places=2),
+    sell_price=st.decimals(min_value=Decimal("10.00"), max_value=Decimal("5000.00"), places=2),
+    cur_price=st.decimals(min_value=Decimal("10.00"), max_value=Decimal("5000.00"), places=2),
+    charges=st.decimals(min_value=Decimal("0.00"), max_value=Decimal("100.00"), places=2),
+)
+def test_property_investment_fifo_order_invariance_and_conservation(
+    buy_qty, buy_price, sell_fraction, sell_price, cur_price, charges
+):
+    from calculation_engine.modules.investment_engine import InvestmentEngine
+
+    sell_qty = max(1, int(Decimal(buy_qty) * sell_fraction))
+    rem_qty = buy_qty - sell_qty
+    inv = InvestmentEngine()
+
+    buy_tx = {
+        "symbol": "TCS",
+        "type": "BUY",
+        "quantity": str(buy_qty),
+        "price": str(buy_price),
+        "amount": str(Decimal(buy_qty) * buy_price),
+        "transaction_date": "2025-01-05",
+    }
+    sell_tx = {
+        "symbol": "TCS",
+        "type": "SELL",
+        "quantity": str(sell_qty),
+        "price": str(sell_price),
+        "amount": str(Decimal(sell_qty) * sell_price),
+        "charges": str(charges),
+        "transaction_date": "2025-06-10",
+    }
+    holdings = [{"symbol": "TCS", "quantity": str(rem_qty), "avg_price": str(buy_price), "current_price": str(cur_price)}]
+
+    fwd = inv.calculate({"holdings": holdings, "transactions": [buy_tx, sell_tx]})
+    rev = inv.calculate({"holdings": holdings, "transactions": [sell_tx, buy_tx]})
+    assert fwd["total_realized_pnl"] == rev["total_realized_pnl"]
+    assert fwd["realized_cost_basis"] == rev["realized_cost_basis"]
+
+    expected_realized = (Decimal(sell_qty) * (sell_price - buy_price)) - charges
+    assert Decimal(fwd["total_realized_pnl"]) == expected_realized.quantize(Decimal("0.01"))
+
+
+@given(
+    inc_amt=st.decimals(min_value=Decimal("1000.00"), max_value=Decimal("200000.00"), places=2),
+    exp_amt=st.decimals(min_value=Decimal("10.00"), max_value=Decimal("50000.00"), places=2),
+)
+def test_property_income_engine_deduplicates_duplicate_expense_rows(inc_amt, exp_amt):
+    from calculation_engine.modules.income_engine import IncomeEngine
+
+    eng = IncomeEngine()
+    single = eng.calculate({
+        "income_records": [{"id": "inc-1", "source": "Salary", "amount": str(inc_amt), "date": "2026-11-01"}],
+        "expense_records": [{"id": "exp-1", "title": "Rent", "amount": str(exp_amt), "expense_date": "2026-11-05"}],
+        "target_month": "2026-11",
+    })
+    duplicated = eng.calculate({
+        "income_records": [{"id": "inc-1", "source": "Salary", "amount": str(inc_amt), "date": "2026-11-01"}],
+        "expense_records": [
+            {"id": "exp-1", "title": "Rent", "amount": str(exp_amt), "expense_date": "2026-11-05"},
+            {"id": "exp-1", "title": "Rent", "amount": str(exp_amt), "expense_date": "2026-11-05"},
+        ],
+        "target_month": "2026-11",
+    })
+    assert single["cash_flow_analysis"]["total_expense"] == duplicated["cash_flow_analysis"]["total_expense"]
+    assert single["cash_flow_analysis"]["net_cash_flow"] == duplicated["cash_flow_analysis"]["net_cash_flow"]
+
+
+@given(
+    spend=st.decimals(min_value=Decimal("100.00"), max_value=Decimal("20000.00"), places=2),
+    refund=st.decimals(min_value=Decimal("0.00"), max_value=Decimal("30000.00"), places=2),
+)
+def test_property_budget_refund_non_negative_and_monotonic(spend, refund):
+    from calculation_engine.modules.budget_engine import BudgetEngine
+
+    res = BudgetEngine().calculate({
+        "target_month": "2026-11",
+        "budgets": [{"category": "Shopping", "amount": "15000.00", "month_year": "2026-11"}],
+        "expenses": [
+            {"category": "Shopping", "amount": str(spend), "expense_date": "2026-11-02"},
+            {"category": "Shopping", "amount": str(refund), "is_refund": True, "expense_date": "2026-11-04"},
+        ],
+    })
+    spent_out = Decimal(res["total_spent_budgeted"])
+    expected_clamped = max(Decimal("0.00"), spend - refund).quantize(Decimal("0.01"))
+    assert spent_out == expected_clamped
+    assert spent_out >= Decimal("0.00")
+
+
+@given(
+    qty=st.integers(min_value=20, max_value=200),
+    buy_px=st.decimals(min_value=Decimal("50.00"), max_value=Decimal("2000.00"), places=2),
+    sell_px=st.decimals(min_value=Decimal("50.00"), max_value=Decimal("2000.00"), places=2),
+    cur_px=st.decimals(min_value=Decimal("50.00"), max_value=Decimal("2000.00"), places=2),
+    div_amt=st.decimals(min_value=Decimal("0.00"), max_value=Decimal("5000.00"), places=2),
+)
+def test_property_portfolio_cashflow_reconciliation_conservation(qty, buy_px, sell_px, cur_px, div_amt):
+    from calculation_engine.modules.portfolio_engine import PortfolioEngine
+
+    sold = qty // 2
+    rem = qty - sold
+    res = PortfolioEngine().calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {
+                "symbol": "HDFC",
+                "quantity": rem,
+                "avg_buy_price": float(buy_px),
+                "invested_amount": float(Decimal(rem) * buy_px),
+                "current_price": float(cur_px),
+                "purchase_date": "2025-01-01",
+            }
+        ],
+        "transactions": [
+            {"symbol": "HDFC", "type": "BUY", "quantity": qty, "price": float(buy_px), "amount": float(Decimal(qty) * buy_px), "transaction_date": "2025-01-01"},
+            {"symbol": "HDFC", "type": "SELL", "quantity": sold, "price": float(sell_px), "amount": float(Decimal(sold) * sell_px), "transaction_date": "2025-06-01"},
+            {"symbol": "HDFC", "type": "DIVIDEND", "amount": float(div_amt), "transaction_date": "2025-09-01"},
+        ],
+    })
+    lhs = Decimal(res["total_pnl"])
+    rhs = (
+        Decimal(res["current_valuation"])
+        + Decimal(res["total_withdrawals"])
+        + Decimal(res["dividends_interest"])
+        - Decimal(res["total_capital_invested"])
+        - Decimal(res["total_charges"])
+    )
+    assert lhs == rhs
+    assert Decimal(res["realized_pnl"]) + Decimal(res["unrealized_pnl"]) + Decimal(res["dividends_interest"]) - Decimal(res["total_charges"]) == lhs

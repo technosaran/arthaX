@@ -718,13 +718,22 @@ class PortfolioEngine(BaseCalculator):
         income_types = ("DIVIDEND", "COUPON_PAYOUT", "INTEREST")
         charge_types = ("CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE")
 
+        zero_amt_sell_incomplete = False
         dated_tx_rows: List[Tuple[date, int, int, str, Dict[str, Any], Decimal, Decimal, Decimal]] = []
         for idx, tx in enumerate(transactions):
             t_type = str(tx.get("type") or tx.get("tx_type") or "").upper()
             amt = to_decimal(tx.get("amount") or tx.get("total_amount") or 0)
             qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
             unit_px = to_decimal(tx.get("price") or tx.get("price_or_nav") or tx.get("nav") or 0)
-            base_charges = tx.get("charges") if tx.get("charges") is not None else tx.get("stamp_duty")
+            base_charges = (
+                tx.get("charges")
+                if tx.get("charges") is not None
+                else (
+                    tx.get("brokerage_charges")
+                    if tx.get("brokerage_charges") is not None
+                    else (tx.get("brokerage") if tx.get("brokerage") is not None else tx.get("stamp_duty"))
+                )
+            )
             charges = to_decimal(base_charges or 0) + to_decimal(tx.get("taxes") or 0)
             if amt <= Decimal("0") and qty > Decimal("0") and unit_px > Decimal("0"):
                 amt = qty * unit_px
@@ -765,6 +774,8 @@ class PortfolioEngine(BaseCalculator):
                     cash_flows.append((d_val, -charges))
                 continue
             if amt <= Decimal("0"):
+                if t_type in sell_types and qty > Decimal("0"):
+                    zero_amt_sell_incomplete = True
                 if charges > Decimal("0"):
                     cash_flows.append((d_val, -charges))
                 continue
@@ -802,7 +813,7 @@ class PortfolioEngine(BaseCalculator):
         # FIFO Realized P&L calculation across dated transaction ledger
         fifo_lots: Dict[str, List[List[Decimal]]] = defaultdict(list)
         realized_pnl = Decimal("0.00")
-        realized_pnl_incomplete = False
+        realized_pnl_incomplete = zero_amt_sell_incomplete
         sell_exceeded_lots = False
         dated_tx_rows.sort(key=lambda r: (r[0], r[1], r[2]))
         for _, _, _, t_type, tx, amt, qty, charges in dated_tx_rows:

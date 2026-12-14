@@ -53,7 +53,7 @@ export async function GET(req: NextRequest) {
 
   if (status !== "success" || !requestToken) {
     const errorMsg = url.searchParams.get("message") || "Authentication was denied or failed";
-    logger.warn("[Zerodha Callback] Auth failed:", errorMsg);
+    logger.warn("Zerodha auth callback failed", "ZerodhaCallback", { error: errorMsg });
     return redirectWithClearedZerodhaCookie(
       new URL(`/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(errorMsg)}`, baseUrl)
     );
@@ -164,8 +164,23 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    // Decrypt api_secret if stored encrypted
-    const apiSecret = decryptSensitiveData(record.api_secret, "broker-credentials") || record.api_secret;
+    // Decrypt api_secret if stored encrypted; never fall back to raw ciphertext
+    let apiSecret: string | null = null;
+    try {
+      apiSecret = decryptSensitiveData(record.api_secret, "broker-credentials");
+    } catch {
+      apiSecret = null;
+    }
+    if (!apiSecret || apiSecret.startsWith("enc:v1:")) {
+      return redirectWithClearedZerodhaCookie(
+        new URL(
+          `/?tab=settings&section=integrations&zerodha_error=${encodeURIComponent(
+            "Unable to decrypt saved Zerodha API Secret. Please re-save your credentials in Settings."
+          )}`,
+          baseUrl
+        )
+      );
+    }
 
     // Exchange request_token for access_token
     const exchange = await exchangeRequestToken(record.api_key, apiSecret, requestToken);

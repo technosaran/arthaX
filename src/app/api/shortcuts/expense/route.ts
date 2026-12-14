@@ -4,7 +4,7 @@ import { parseExpenseMessage, matchAccount, AccountSummary } from "@/utils/expen
 import { classifyFinancialMessage } from "@/utils/financeParser";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { getLocalDateString, getCurrentMonthYear } from "@/utils/monthUtils";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
@@ -104,7 +104,12 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (!userId && configuredApiKey && constantTimeCompare(apiKeyHeader.trim(), configuredApiKey.trim())) {
+    if (
+      !userId &&
+      configuredApiKey &&
+      (!isProductionOrPreviewEnv() || !isPlaceholderSecret(configuredApiKey)) &&
+      constantTimeCompare(apiKeyHeader.trim(), configuredApiKey.trim())
+    ) {
       const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
       // Prevent arbitrary tenant ID injection; strictly use configured authorized user mapping
       userId =

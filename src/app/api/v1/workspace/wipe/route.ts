@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -67,6 +68,18 @@ async function handleWipe(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return NextResponse.json({ success: false, error: authError || "Unauthorized" }, { status: 401 });
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+
+  if (req.method === "POST") {
+    const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+    if (mediaTypeError) {
+      return mediaTypeError;
+    }
   }
 
   // Fail-closed distributed rate limiting to prevent abuse or non-distributed bypass

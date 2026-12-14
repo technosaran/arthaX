@@ -142,4 +142,13 @@ describe("F&O Quantitative Engine (TypeScript Parity)", () => {
     expect(audit.taxAuditRequired).toBe(true);
     expect(audit.auditStatus).toBe("AUDIT_REQUIRED");
   });
+
+  it("preserves sub-paise tick precision in calculateIcaiFnoTurnover without premature subMoney rounding", () => {
+    const res = calculateIcaiFnoTurnover([
+      { instrument_type: "FUT", side: "BUY", quantity: 1000, entry_price: 83.124, exit_price: 83.129 },
+    ]);
+    // 1000 * (83.129 - 83.124) = 5.00 exact (not 10.00 from pre-rounding 83.129->83.13 & 83.124->83.12)
+    expect(res.grossPnl).toBe(5);
+    expect(res.futuresTurnover).toBe(5);
+  });
 });

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { setTelegramWebhook, getTelegramWebhookInfo, deleteTelegramWebhook, setTelegramBotCommands } from "@/utils/telegram";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
@@ -14,9 +14,9 @@ function verifyAdminAuth(req: NextRequest): boolean {
     return true;
   }
 
-  const adminKey = process.env.ADMIN_API_KEY;
-  if (!adminKey) {
-    // If no admin secret is configured, fail-closed to prevent exposure
+  const adminKey = process.env.ADMIN_API_KEY?.trim();
+  if (!adminKey || (isProductionOrPreviewEnv() && isPlaceholderSecret(adminKey))) {
+    // If no admin secret is configured or it's a placeholder, fail-closed to prevent exposure
     return false;
   }
 
@@ -25,7 +25,7 @@ function verifyAdminAuth(req: NextRequest): boolean {
     req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
     "";
 
-  return constantTimeCompare(providedKey.trim(), adminKey.trim());
+  return constantTimeCompare(providedKey.trim(), adminKey);
 }
 
 /**

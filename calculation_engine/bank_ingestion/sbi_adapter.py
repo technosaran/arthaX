@@ -12,7 +12,14 @@ from functools import lru_cache
 from typing import Optional, List, Dict, Any
 import pymupdf
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text, is_non_financial_document, extract_transaction_reference
+from .base_adapter import (
+    BaseBankAdapter,
+    detect_account_type_from_text,
+    extract_transaction_reference,
+    is_malformed_date_token,
+    is_non_financial_document,
+    sanitize_csv_cell,
+)
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
@@ -234,7 +241,7 @@ class SbiBankAdapter(BaseBankAdapter):
             return self._parse_pdf(content, filename, file_hash, passwords)
 
     def _parse_csv(self, content: bytes, filename: str, file_hash: str) -> StatementParseResult:
-        text = content.decode("utf-8", errors="replace")
+        text = content.decode("utf-8-sig", errors="replace")
         lines = text.splitlines()
 
         account_number = None
@@ -289,18 +296,20 @@ class SbiBankAdapter(BaseBankAdapter):
             )
             parsed_d = parse_date(txn_date_str)
             if not parsed_d:
+                if is_malformed_date_token(txn_date_str):
+                    parsing_errors.append(f"Row {raw_row_idx}: Invalid transaction date '{txn_date_str}'.")
                 continue
 
             val_date_str = row_dict.get("VALUE DATE") or txn_date_str
             val_d = parse_date(val_date_str) or parsed_d
 
-            narration = (
+            narration = sanitize_csv_cell(
                 row_dict.get("DESCRIPTION")
                 or row_dict.get("PARTICULARS")
                 or row_dict.get("NARRATION")
                 or (row[2].strip() if len(row) > 2 else "")
             )
-            ref_no = (
+            ref_no = sanitize_csv_cell(
                 row_dict.get("REF NO./CHEQUE NO.")
                 or row_dict.get("REF NO")
                 or row_dict.get("CHEQUE NO.")
@@ -359,6 +368,7 @@ class SbiBankAdapter(BaseBankAdapter):
                 continue
 
             clean_narration = " ".join(narration.split())
+            sanitized_row = [sanitize_csv_cell(c) for c in row]
             transactions.append(
                 ParsedTransactionItem(
                     transaction_date=parsed_d,
@@ -374,7 +384,7 @@ class SbiBankAdapter(BaseBankAdapter):
                     direction_reason=dir_reason,
                     requires_review=dir_ambig,
                     raw_metadata={
-                        "raw_row": row,
+                        "raw_row": sanitized_row,
                         "raw_row_index": raw_row_idx,
                         **({"direction_ambiguous": True} if dir_ambig else {}),
                     },
@@ -533,13 +543,14 @@ class SbiBankAdapter(BaseBankAdapter):
         combined_text = tx_dict["full_line"] + " " + " ".join(tx_dict["narration_parts"])
         tokens = combined_text.split()
 
-        # Find numbers from the end of tokens: balance, credit/debit (skipping standalone DR/CR tokens)
+        # Find numbers from the end of tokens: balance, credit/debit (tracking slot-specific DR/CR tokens)
         numeric_tokens = []
-        trail_dir: Optional[str] = None
+        slot_dirs: List[Optional[str]] = []
+        pending_slot_dir: Optional[str] = None
         for tok in reversed(tokens):
             tok_up = tok.upper()
             if tok_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
-                trail_dir = "CREDIT" if "CR" in tok_up else "DEBIT"
+                pending_slot_dir = "CREDIT" if "CR" in tok_up else "DEBIT"
                 continue
             if tok_up in ("INR", "RS", "RS.", "₹"):
                 continue
@@ -550,22 +561,29 @@ class SbiBankAdapter(BaseBankAdapter):
                 if not val.is_finite():
                     if numeric_tokens:
                         break
+                    pending_slot_dir = None
                     continue
-                if "CR" in tok_up:
-                    trail_dir = trail_dir or "CREDIT"
-                elif "DR" in tok_up:
-                    trail_dir = trail_dir or "DEBIT"
+                inline_slot_dir = pending_slot_dir
+                if inline_slot_dir is None:
+                    if "CR" in tok_up:
+                        inline_slot_dir = "CREDIT"
+                    elif "DR" in tok_up:
+                        inline_slot_dir = "DEBIT"
+                pending_slot_dir = None
                 numeric_tokens.append(val)
+                slot_dirs.append(inline_slot_dir)
                 if len(numeric_tokens) >= 3:
                     break
             except Exception:
                 if numeric_tokens:
                     break
+                pending_slot_dir = None
 
         if not numeric_tokens:
             return None
 
-        upper_text = combined_text.upper()
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens).strip()
+        upper_text = clean_narration.upper()
         dir_ambig = False
         dir_conf = 1.0
         dir_reason = "EXPLICIT"
@@ -594,11 +612,11 @@ class SbiBankAdapter(BaseBankAdapter):
                 return None
             bal = numeric_tokens[0]
             amt = numeric_tokens[1]
-            amt_tok = tokens[-2].upper() if len(tokens) >= 2 else ""
-            if trail_dir == "DEBIT" or "DR" in amt_tok:
+            tx_slot_dir = slot_dirs[1] if len(slot_dirs) >= 2 else None
+            if tx_slot_dir == "DEBIT":
                 direction = "DEBIT"
                 dir_reason = "EXPLICIT_DR_TOKEN"
-            elif trail_dir == "CREDIT" or "CR" in amt_tok:
+            elif tx_slot_dir == "CREDIT":
                 direction = "CREDIT"
                 dir_reason = "EXPLICIT_CR_TOKEN"
             elif any(k in upper_text for k in ["ATM", "WDL", "WITHDRAWAL", "POS", "PURCHASE", "TRANSFER TO", "TO TRANSFER", "PAID TO", "BILLPAY", "CREDIT CARD"]):
@@ -620,8 +638,6 @@ class SbiBankAdapter(BaseBankAdapter):
                 dir_ambig = True
 
         ref_no = extract_transaction_reference(combined_text)
-
-        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

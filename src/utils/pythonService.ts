@@ -1,7 +1,75 @@
 import { logger } from "./logger";
 
+export const DEFAULT_PYTHON_REQUEST_TIMEOUT_MS = 2500;
+export const DEFAULT_PYTHON_HEALTH_TIMEOUT_MS = 1500;
+const RECURRING_FAILURE_THRESHOLD = 3;
+
 let isSpawning = false;
 let lastSpawnAttempt = 0;
+let activeSpawnPromise: Promise<boolean> | null = null;
+
+interface PythonServiceTelemetry {
+  totalRequests: number;
+  totalFailures: number;
+  consecutiveFailures: number;
+  lastError: string | null;
+  lastFailureAt: string | null;
+  lastSuccessAt: string | null;
+}
+
+const telemetry: PythonServiceTelemetry = {
+  totalRequests: 0,
+  totalFailures: 0,
+  consecutiveFailures: 0,
+  lastError: null,
+  lastFailureAt: null,
+  lastSuccessAt: null,
+};
+
+function recordPythonSuccess(): void {
+  telemetry.totalRequests += 1;
+  telemetry.consecutiveFailures = 0;
+  telemetry.lastSuccessAt = new Date().toISOString();
+}
+
+function recordPythonFailure(context: string, errMessage: string): void {
+  telemetry.totalRequests += 1;
+  telemetry.totalFailures += 1;
+  telemetry.consecutiveFailures += 1;
+  telemetry.lastError = errMessage;
+  telemetry.lastFailureAt = new Date().toISOString();
+
+  if (telemetry.consecutiveFailures >= RECURRING_FAILURE_THRESHOLD) {
+    logger.error("Recurring Python calculation engine failures detected", "PythonServiceManager", {
+      context,
+      consecutiveFailures: telemetry.consecutiveFailures,
+      totalFailures: telemetry.totalFailures,
+      error: errMessage,
+    });
+  } else {
+    logger.warn("Python calculation engine request failure", "PythonServiceManager", {
+      context,
+      consecutiveFailures: telemetry.consecutiveFailures,
+      error: errMessage,
+    });
+  }
+}
+
+export function getPythonServiceHealthStats(): Readonly<PythonServiceTelemetry> {
+  return { ...telemetry };
+}
+
+export function resetPythonServiceHealthStatsForTests(): void {
+  telemetry.totalRequests = 0;
+  telemetry.totalFailures = 0;
+  telemetry.consecutiveFailures = 0;
+  telemetry.lastError = null;
+  telemetry.lastFailureAt = null;
+  telemetry.lastSuccessAt = null;
+  isSpawning = false;
+  lastSpawnAttempt = 0;
+  activeSpawnPromise = null;
+}
 
 function isProductionRuntime(): boolean {
   return (
@@ -119,19 +187,150 @@ export function getPythonProtectionBypassHeaders(): Record<string, string> {
   return secret ? { "x-vercel-protection-bypass": secret } : {};
 }
 
+export interface PythonReadinessOptions {
+  timeoutMs?: number;
+  healthPath?: string;
+  headers?: Record<string, string>;
+}
+
+export interface PythonServiceReadiness {
+  configured: boolean;
+  reachable: boolean;
+  healthy: boolean;
+  ready: boolean;
+  status: "healthy" | "degraded" | "unreachable" | "unconfigured";
+  baseUrl: string;
+  latencyMs: number;
+  engineProvenance: string | null;
+  consecutiveFailures: number;
+  error?: string;
+  payload?: Record<string, unknown> | null;
+}
+
+function isValidHealthPayload(data: unknown): data is Record<string, unknown> {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const obj = data as Record<string, unknown>;
+  if (obj.status !== "healthy") return false;
+  if (typeof obj.ready === "boolean" && !obj.ready) return false;
+  return true;
+}
+
+/**
+ * Checks Python calculation service readiness, explicitly distinguishing:
+ * - unconfigured (no baseUrl)
+ * - unreachable (network/timeout/connection refused)
+ * - degraded (reachable HTTP response, but non-200 or unhealthy/not-ready payload)
+ * - healthy (2xx JSON with status === "healthy" and ready !== false)
+ */
+export async function checkPythonServiceReadiness(
+  baseUrl: string,
+  timeoutMsOrOptions: number | PythonReadinessOptions = DEFAULT_PYTHON_HEALTH_TIMEOUT_MS
+): Promise<PythonServiceReadiness> {
+  const opts: PythonReadinessOptions =
+    typeof timeoutMsOrOptions === "number" ? { timeoutMs: timeoutMsOrOptions } : timeoutMsOrOptions || {};
+  const timeoutMs =
+    typeof opts.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : DEFAULT_PYTHON_HEALTH_TIMEOUT_MS;
+  const rawHealthPath = (opts.healthPath || "/api/py/health").trim() || "/api/py/health";
+  const healthPath = rawHealthPath.startsWith("/") ? rawHealthPath : `/${rawHealthPath}`;
+
+  const normalizedUrl = (baseUrl || "").trim().replace(/\/+$/, "");
+  if (!normalizedUrl) {
+    return {
+      configured: false,
+      reachable: false,
+      healthy: false,
+      ready: false,
+      status: "unconfigured",
+      baseUrl: "",
+      latencyMs: 0,
+      engineProvenance: null,
+      consecutiveFailures: telemetry.consecutiveFailures,
+      error: "Python service URL is not configured",
+      payload: null,
+    };
+  }
+
+  const startMs = Date.now();
+  try {
+    const bypassHeaders = getPythonProtectionBypassHeaders();
+    const requestHeaders: Record<string, string> = {
+      Accept: "application/json",
+      ...bypassHeaders,
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(`${normalizedUrl}${healthPath}`, {
+      method: "GET",
+      headers: requestHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    const rawData = await res.json().catch(() => null);
+    const parsedObj =
+      rawData && typeof rawData === "object" && !Array.isArray(rawData)
+        ? (rawData as Record<string, unknown>)
+        : null;
+    const healthy = res.ok && isValidHealthPayload(parsedObj);
+    if (healthy) {
+      recordPythonSuccess();
+    } else {
+      recordPythonFailure("health_check", `HTTP ${res.status} / invalid readiness payload`);
+    }
+    return {
+      configured: true,
+      reachable: true,
+      healthy,
+      ready: healthy,
+      status: healthy ? "healthy" : "degraded",
+      baseUrl: normalizedUrl,
+      latencyMs,
+      engineProvenance: typeof parsedObj?.engine_provenance === "string" ? parsedObj.engine_provenance : null,
+      consecutiveFailures: telemetry.consecutiveFailures,
+      payload: parsedObj,
+      ...(healthy
+        ? {}
+        : {
+            error: res.ok
+              ? "Invalid or not-ready health payload"
+              : `HTTP ${res.status} readiness check failed`,
+          }),
+    };
+  } catch (err) {
+    const latencyMs = Math.max(0, Date.now() - startMs);
+    const errMessage = err instanceof Error ? err.message : String(err);
+    recordPythonFailure("health_check", errMessage);
+    return {
+      configured: true,
+      reachable: false,
+      healthy: false,
+      ready: false,
+      status: "unreachable",
+      baseUrl: normalizedUrl,
+      latencyMs,
+      engineProvenance: null,
+      consecutiveFailures: telemetry.consecutiveFailures,
+      error: errMessage,
+      payload: null,
+    };
+  }
+}
+
 /**
  * Checks if the Python calculation engine service is online and healthy.
+ * Requires a valid JSON health payload (does not treat arbitrary HTTP 200 HTML/text as healthy).
  */
 export async function isPythonServiceHealthy(baseUrl: string): Promise<boolean> {
+  if (!baseUrl) return false;
   try {
     const bypassHeaders = getPythonProtectionBypassHeaders();
     const res = await fetch(`${baseUrl}/api/py/health`, {
       ...(Object.keys(bypassHeaders).length > 0 ? { headers: bypassHeaders } : {}),
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(DEFAULT_PYTHON_HEALTH_TIMEOUT_MS),
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      return data?.status === "healthy" || res.status === 200;
+      return isValidHealthPayload(data);
     }
   } catch {
     // Service offline or timeout
@@ -139,10 +338,183 @@ export async function isPythonServiceHealthy(baseUrl: string): Promise<boolean> 
   return false;
 }
 
+export interface PythonRequestOptions {
+  baseUrl?: string;
+  path: string;
+  body?: unknown;
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
+export interface PythonRequestResult<T = Record<string, unknown>> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  engineProvenance: "python_fastapi_afce";
+  latencyMs: number;
+  attempts: number;
+  retryableFailure: boolean;
+  error?: string;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504 || status === 408;
+}
+
+/**
+ * Executes a validated HTTP request to the Python FastAPI calculation engine with
+ * a 2.5s default timeout, bounded transient retry, response validation, engine
+ * provenance tagging, and recurring-failure observability.
+ */
+export async function callPythonCalculationService<T extends Record<string, unknown> = Record<string, unknown>>(
+  options: PythonRequestOptions
+): Promise<PythonRequestResult<T>> {
+  const baseUrl = (options.baseUrl !== undefined ? options.baseUrl : getPythonServiceUrl()).trim().replace(/\/+$/, "");
+  const cleanPath = options.path.startsWith("/") ? options.path : `/${options.path}`;
+  const method = options.method || "POST";
+  if (!baseUrl) {
+    const errMessage = "Python service URL is not configured";
+    recordPythonFailure(cleanPath, errMessage);
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      engineProvenance: "python_fastapi_afce",
+      latencyMs: 0,
+      attempts: 0,
+      retryableFailure: true,
+      error: errMessage,
+    };
+  }
+
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : DEFAULT_PYTHON_REQUEST_TIMEOUT_MS;
+  const maxRetries =
+    typeof options.maxRetries === "number" && Number.isInteger(options.maxRetries) && options.maxRetries >= 0
+      ? Math.min(options.maxRetries, 3)
+      : 1;
+
+  const bypassHeaders = getPythonProtectionBypassHeaders();
+  const requestHeaders: Record<string, string> = {
+    Accept: "application/json",
+    ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+    ...bypassHeaders,
+    ...(options.headers || {}),
+  };
+
+  const startedAt = Date.now();
+  let lastError = "Unknown Python service error";
+  let lastStatus = 503;
+  let attempts = 0;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    attempts = attempt + 1;
+    try {
+      const res = await fetch(`${baseUrl}${cleanPath}`, {
+        method,
+        headers: requestHeaders,
+        ...(method === "POST" && options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const resStatus = typeof res.status === "number" ? res.status : res.ok ? 200 : 500;
+      lastStatus = resStatus;
+
+      const parsed = await res.json().catch(() => null);
+      if (res.ok) {
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          lastError = `Invalid JSON object response from Python endpoint ${cleanPath}`;
+          recordPythonFailure(cleanPath, lastError);
+          return {
+            ok: false,
+            status: 502,
+            data: null,
+            engineProvenance: "python_fastapi_afce",
+            latencyMs: Math.max(0, Date.now() - startedAt),
+            attempts,
+            retryableFailure: false,
+            error: lastError,
+          };
+        }
+        recordPythonSuccess();
+        return {
+          ok: true,
+          status: resStatus,
+          data: parsed as T,
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          attempts,
+          retryableFailure: false,
+        };
+      }
+
+      const detail =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? "detail" in parsed
+            ? String((parsed as Record<string, unknown>).detail)
+            : "error" in parsed
+              ? String((parsed as Record<string, unknown>).error)
+              : `HTTP ${resStatus}`
+          : `HTTP ${resStatus}`;
+      lastError = detail;
+
+      if (!isRetryableStatus(resStatus) || attempt === maxRetries) {
+        if (resStatus >= 500 || isRetryableStatus(resStatus)) {
+          recordPythonFailure(cleanPath, lastError);
+        }
+        return {
+          ok: false,
+          status: resStatus,
+          data: null,
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          attempts,
+          retryableFailure: isRetryableStatus(resStatus),
+          error: lastError,
+        };
+      }
+    } catch (err) {
+      lastStatus = 503;
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt === maxRetries) {
+        recordPythonFailure(cleanPath, lastError);
+        return {
+          ok: false,
+          status: 503,
+          data: null,
+          engineProvenance: "python_fastapi_afce",
+          latencyMs: Math.max(0, Date.now() - startedAt),
+          attempts,
+          retryableFailure: true,
+          error: lastError,
+        };
+      }
+    }
+
+    await new Promise((r) => setTimeout(r, 75 * (attempt + 1)));
+  }
+
+  recordPythonFailure(cleanPath, lastError);
+  return {
+    ok: false,
+    status: lastStatus,
+    data: null,
+    engineProvenance: "python_fastapi_afce",
+    latencyMs: Math.max(0, Date.now() - startedAt),
+    attempts,
+    retryableFailure: true,
+    error: lastError,
+  };
+}
+
 /**
  * Ensures the Python calculation service is online.
  * In local development, if the service on 127.0.0.1:8000 is unreachable,
- * it attempts to auto-spawn `python python_service/main.py` in the background.
+ * it attempts to auto-spawn `python python_service/main.py` in the background,
+ * coalescing concurrent callers via an active spawn promise.
  */
 export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolean> {
   // 1. Fast check if already healthy
@@ -164,52 +536,60 @@ export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolea
     return false;
   }
 
-  // 3. Prevent duplicate concurrent spawn attempts
+  // 3. Coalesce concurrent spawn attempts so callers share the in-flight startup
+  if (activeSpawnPromise) {
+    return activeSpawnPromise;
+  }
+
   const now = Date.now();
   if (isSpawning || now - lastSpawnAttempt < 8000) {
-    await new Promise((r) => setTimeout(r, 2000));
     return isPythonServiceHealthy(baseUrl);
   }
 
   isSpawning = true;
   lastSpawnAttempt = now;
 
-  try {
-    logger.info("Attempting to auto-start Python calculation engine service...", "PythonServiceManager");
+  activeSpawnPromise = (async (): Promise<boolean> => {
+    try {
+      logger.info("Attempting to auto-start Python calculation engine service...", "PythonServiceManager");
 
-    const { spawn } = await import(/* webpackIgnore: true, turbopackIgnore: true */ "node:child_process");
-    const rootDir = process.cwd();
-    const pythonExe = resolvePythonExecutable(rootDir);
-    const entryScript = ["python_service", "main.py"].join("/");
+      const { spawn } = await import(/* webpackIgnore: true, turbopackIgnore: true */ "node:child_process");
+      const rootDir = process.cwd();
+      const pythonExe = resolvePythonExecutable(rootDir);
+      const entryScript = ["python_service", "main.py"].join("/");
 
-    const child = spawn(pythonExe, [entryScript], {
-      cwd: rootDir,
-      detached: true,
-      stdio: "ignore",
-      shell: process.platform === "win32",
-      env: {
-        ...process.env,
-        PYTHON_SERVICE_RELOAD: process.env.PYTHON_SERVICE_RELOAD || "0",
-      },
-    });
+      const child = spawn(pythonExe, [entryScript], {
+        cwd: rootDir,
+        detached: true,
+        stdio: "ignore",
+        shell: process.platform === "win32",
+        env: {
+          ...process.env,
+          PYTHON_SERVICE_RELOAD: process.env.PYTHON_SERVICE_RELOAD || "0",
+        },
+      });
 
-    child.unref();
+      child.unref();
 
-    // Poll health endpoint for up to 5 seconds
-    for (let i = 0; i < 10; i++) {
-      await new Promise((r) => setTimeout(r, 500));
-      if (await isPythonServiceHealthy(baseUrl)) {
-        logger.info(`Python calculation engine service auto-started successfully on ${baseUrl}`, "PythonServiceManager");
-        return true;
+      // Poll health endpoint for up to 5 seconds
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (await isPythonServiceHealthy(baseUrl)) {
+          logger.info(`Python calculation engine service auto-started successfully on ${baseUrl}`, "PythonServiceManager");
+          return true;
+        }
       }
+    } catch (err) {
+      logger.warn("Failed to auto-spawn Python service", "PythonServiceManager", { error: String(err) });
+    } finally {
+      isSpawning = false;
+      activeSpawnPromise = null;
     }
-  } catch (err) {
-    logger.warn("Failed to auto-spawn Python service", "PythonServiceManager", { error: String(err) });
-  } finally {
-    isSpawning = false;
-  }
 
-  return isPythonServiceHealthy(baseUrl);
+    return isPythonServiceHealthy(baseUrl);
+  })();
+
+  return activeSpawnPromise;
 }
 
 /**

@@ -56,7 +56,8 @@ export const GET = createApiRoute({
 
     const category = query.get("category");
     const rawSearch = query.get("search");
-    const search = rawSearch ? rawSearch.replace(/[,()%"']/g, " ").trim() : null;
+    const cleanedSearch = rawSearch ? rawSearch.replace(/[,()%"']/g, " ").trim() : null;
+    const search = cleanedSearch ? cleanedSearch.replace(/[\\%_]/g, "\\$&") : null;
     const limit = parseIntParam(query.get("limit"), 50, 1, 100);
     const rawCursor = query.get("cursor")?.trim() || null;
     let cursorDate: string | null = null;

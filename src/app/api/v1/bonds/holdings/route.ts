@@ -396,7 +396,32 @@ export const POST = createApiRoute({
       notes: `Purchased via ${platform}. Settled to ${demat_broker} Demat.`,
     });
     if (txErr) {
-      logger.warn("Failed to record bond BUY transaction", "BondsAPI", { userId, holdingId, error: txErr.message });
+      logger.error("Failed to record bond BUY transaction; rolling back holding mutation", "BondsAPI", txErr, {
+        userId,
+        holdingId,
+      });
+      if (!existing) {
+        await supabaseAdmin.from("bond_holdings").delete().eq("id", holdingId).eq("user_id", userId!);
+      } else {
+        await supabaseAdmin
+          .from("bond_holdings")
+          .update({
+            quantity: existing.quantity,
+            avg_buy_price: existing.avg_buy_price,
+            invested_amount: existing.invested_amount,
+            updated_at: existing.updated_at,
+          })
+          .eq("id", holdingId)
+          .eq("user_id", userId!)
+          .eq("quantity", finalQty);
+      }
+      return apiError(
+        safeServerErrorMessage(txErr, "Failed to record bond transaction; holding change rolled back."),
+        "DATABASE_ERROR",
+        500,
+        undefined,
+        req
+      );
     }
 
     // Invalidate caches across bonds, portfolio, and analytics

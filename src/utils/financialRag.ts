@@ -438,12 +438,13 @@ export async function retrieveFinancialRagHybridAsync(
     const candidates = lexicalResult.chunks.slice(0, 10);
     const chunkVecs = await Promise.all(
       candidates.map(async (c) => {
-        const cacheKey = `${c.id}:${c.content.slice(0, 80)}`;
-        const cached = staticEmbeddingCache.get(cacheKey);
+        const isStaticChunk = c.source === "statutory_tax" || c.source === "wealth_strategy";
+        const cacheKey = isStaticChunk ? `${c.id}:${c.content.slice(0, 80)}` : "";
+        const cached = isStaticChunk ? staticEmbeddingCache.get(cacheKey) : undefined;
         if (cached) return { id: c.id, sim: vectorCosine(queryVec, cached) };
 
         const vec = await fetchGeminiEmbedding(`${c.title}\n${c.content}`);
-        if (vec && staticEmbeddingCache.size < 200) {
+        if (vec && isStaticChunk && staticEmbeddingCache.size < 200) {
           staticEmbeddingCache.set(cacheKey, vec);
         }
         return { id: c.id, sim: vec ? vectorCosine(queryVec, vec) : 0 };
@@ -523,6 +524,12 @@ interface ExpenseRecord {
   transfer_id?: string | null;
 }
 
+const ANALYTICS_QUERY_NOISE_TOKENS = new Set([
+  "spend", "spent", "spending", "month", "months", "monthly", "last", "prev",
+  "previous", "total", "much", "many", "average", "avg", "paid", "pay", "cost",
+  "expense", "expenses", "this", "year", "money", "tell", "show",
+]);
+
 function buildQueryTargetedAnalyticsChunk(
   query: string,
   cleanExpenses: ExpenseRecord[],
@@ -531,6 +538,9 @@ function buildQueryTargetedAnalyticsChunk(
 ): RagDocumentChunk | null {
   const qLower = query.toLowerCase();
   const qTokens = tokenize(query);
+  const merchantQueryTokens = qTokens.filter(
+    (t) => t.length >= 3 && !ANALYTICS_QUERY_NOISE_TOKENS.has(t) && !MONTH_NAME_MAP[t]
+  );
   if (qTokens.length === 0 || cleanExpenses.length === 0) return null;
 
   // 1. Check for specific merchant / payee match inside user's 6-month history
@@ -547,7 +557,7 @@ function buildQueryTargetedAnalyticsChunk(
     }).displayTitle;
 
     const hay = `${e.title || ""} ${disp}`.toLowerCase();
-    const matchedToken = qTokens.find((t) => t.length >= 3 && hay.includes(t));
+    const matchedToken = merchantQueryTokens.find((t) => hay.includes(t));
     if (!matchedToken) continue;
 
     const key = disp || e.title;

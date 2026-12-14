@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isRedisConfigured, redis } from "@/utils/redis";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
-import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import { checkPythonServiceReadiness, getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +18,7 @@ type HealthAccessLevel = "public" | "cron" | "internal_service" | "admin";
  * - CRON_SECRET -> cron readiness signal only (never elevates to admin/internal details)
  */
 function resolveHealthAccessLevel(req: Request): HealthAccessLevel {
+  const isProd = isProductionOrPreviewEnv();
   const adminKey = (process.env.ADMIN_API_KEY || "").trim();
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
   const cronSecret = (process.env.CRON_SECRET || "").trim();
@@ -27,15 +28,28 @@ function resolveHealthAccessLevel(req: Request): HealthAccessLevel {
   const xCronSecret = (req.headers.get("x-cron-secret") || "").trim();
   const bearerToken = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
 
-  if (adminKey && ((xAdminKey && constantTimeCompare(xAdminKey, adminKey)) || (bearerToken && constantTimeCompare(bearerToken, adminKey)))) {
+  if (
+    adminKey &&
+    (!isProd || !isPlaceholderSecret(adminKey)) &&
+    ((xAdminKey && constantTimeCompare(xAdminKey, adminKey)) || (bearerToken && constantTimeCompare(bearerToken, adminKey)))
+  ) {
     return "admin";
   }
 
-  if (internalKey && xInternalKey && constantTimeCompare(xInternalKey, internalKey)) {
+  if (
+    internalKey &&
+    (!isProd || !isPlaceholderSecret(internalKey)) &&
+    xInternalKey &&
+    constantTimeCompare(xInternalKey, internalKey)
+  ) {
     return "internal_service";
   }
 
-  if (cronSecret && ((xCronSecret && constantTimeCompare(xCronSecret, cronSecret)) || (bearerToken && constantTimeCompare(bearerToken, cronSecret)))) {
+  if (
+    cronSecret &&
+    (!isProd || !isPlaceholderSecret(cronSecret)) &&
+    ((xCronSecret && constantTimeCompare(xCronSecret, cronSecret)) || (bearerToken && constantTimeCompare(bearerToken, cronSecret)))
+  ) {
     return "cron";
   }
 
@@ -59,7 +73,16 @@ export async function GET(req: Request) {
   const canViewAdminIntegrations = accessLevel === "admin";
   const checks: Record<
     string,
-    { status: "healthy" | "unhealthy" | "disabled" | "configured"; latencyMs?: number; error?: string }
+    {
+      status: "healthy" | "unhealthy" | "disabled" | "degraded" | "unreachable" | "unconfigured";
+      configured?: boolean;
+      reachable?: boolean;
+      ready?: boolean;
+      latencyMs?: number;
+      consecutiveFailures?: number;
+      engineProvenance?: string;
+      error?: string;
+    }
   > = {};
 
   // 1. Supabase PostgreSQL Connectivity
@@ -114,29 +137,21 @@ export async function GET(req: Request) {
 
   // 3. ArthaX Financial Calculation Engine (AFCE) Health Check
   const pyUrl = getPythonServiceUrl();
-
-  try {
-    const calcStart = Date.now();
-    const calcRes = await fetch(`${pyUrl}/api/py/health`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        ...getPythonProtectionBypassHeaders(),
-      },
-      signal: AbortSignal.timeout(4000),
-    });
-    const calcLatency = Date.now() - calcStart;
-    if (calcRes.ok) {
-      checks.calculationEngine = { status: "healthy", ...(canViewLatency ? { latencyMs: calcLatency } : {}) };
-    } else {
-      checks.calculationEngine = {
-        status: "unhealthy",
-        ...(canViewLatency ? { latencyMs: calcLatency, error: `HTTP ${calcRes.status}` } : {}),
-      };
-    }
-  } catch {
-    checks.calculationEngine = { status: "configured" };
-  }
+  const calcReadiness = await checkPythonServiceReadiness(pyUrl, 4000);
+  checks.calculationEngine = {
+    status: calcReadiness.status,
+    configured: calcReadiness.configured,
+    reachable: calcReadiness.reachable,
+    ready: calcReadiness.ready,
+    ...(canViewLatency
+      ? {
+          latencyMs: calcReadiness.latencyMs,
+          consecutiveFailures: calcReadiness.consecutiveFailures,
+          ...(calcReadiness.engineProvenance ? { engineProvenance: calcReadiness.engineProvenance } : {}),
+          ...(calcReadiness.error ? { error: calcReadiness.error } : {}),
+        }
+      : {}),
+  };
 
   const isAllHealthy = checks.database.status === "healthy";
   const totalDuration = Date.now() - startTime;

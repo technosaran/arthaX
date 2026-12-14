@@ -155,7 +155,9 @@ export async function GET(req: NextRequest) {
           ? `${autoCreds.userId.slice(0, 2)}••••`
           : null,
         apiKeyMasked: status.integration?.api_key
-          ? `${status.integration.api_key.slice(0, 3)}••••${status.integration.api_key.slice(-3)}`
+          ? status.integration.api_key.length <= 6
+            ? "••••"
+            : `${status.integration.api_key.slice(0, 3)}••••${status.integration.api_key.slice(-3)}`
           : null,
         userProfile: status.integration?.user_profile || null,
         lastSyncAt: status.integration?.last_sync_at || null,

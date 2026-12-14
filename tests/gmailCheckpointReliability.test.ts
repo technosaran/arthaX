@@ -787,4 +787,177 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       ])
     );
   });
+
+  it("does not mark Gmail integration EXPIRED on transient 503 during OAuth token refresh", async () => {
+    resetGmailSyncGuardsForTests();
+    const transientUserId = "usr-gmail-transient-503";
+    const statusUpdates: Array<Record<string, unknown>> = [];
+    process.env.GOOGLE_CLIENT_ID = "client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "client-secret";
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      text: async () => "Service Unavailable",
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-503",
+            user_id: transientUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "old-token",
+            refresh_token_encrypted: "refresh-token-valid",
+            token_expiry: new Date(Date.now() - 120_000).toISOString(),
+          },
+          onUpdate: (data) => statusUpdates.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(transientUserId);
+    expect(result.success).toBe(false);
+    expect(statusUpdates.some((u) => u.sync_status === "EXPIRED")).toBe(false);
+  });
+
+  it("refreshes access token on mid-sync 401 and retries Python Gmail sync once", async () => {
+    resetGmailSyncGuardsForTests();
+    const refreshUserId = "usr-gmail-401-retry";
+    process.env.GOOGLE_CLIENT_ID = "client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "client-secret";
+
+    let pyCalls = 0;
+    vi.mocked(global.fetch).mockImplementation(async (url: any, init?: any) => {
+      const s = String(url);
+      if (s.includes("/api/py/statements/gmail/sync")) {
+        pyCalls++;
+        const payload = JSON.parse(init?.body || "{}");
+        if (pyCalls === 1) {
+          expect(payload.access_token).toBe("stale-access-token");
+          return {
+            ok: false,
+            status: 401,
+            text: async () => JSON.stringify({ detail: "Invalid Credentials" }),
+          } as any;
+        }
+        expect(payload.access_token).toBe("fresh-access-token-after-401");
+        return {
+          ok: true,
+          json: async () => ({ statements: [] }),
+        } as any;
+      }
+      if (s.includes("oauth2.googleapis.com/token")) {
+        return {
+          ok: true,
+          json: async () => ({ access_token: "fresh-access-token-after-401", expires_in: 3600 }),
+        } as any;
+      }
+      return { ok: true, json: async () => ({}) } as any;
+    });
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-401",
+            user_id: refreshUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "stale-access-token",
+            refresh_token_encrypted: "valid-refresh-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(refreshUserId);
+    expect(result.success).toBe(true);
+    expect(pyCalls).toBe(2);
+  });
+
+  it("marks attachment job FAILED instead of RECONCILED when canonical_transactions upsert fails", async () => {
+    resetGmailSyncGuardsForTests();
+    const txFailUserId = "usr-gmail-tx-fail";
+    const recordedJobs: Array<Record<string, unknown>> = [];
+
+    vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [
+          {
+            success: true,
+            file_name: "hdfc_stmt.pdf",
+            file_hash: "hash-hdfc-txfail",
+            message_id: "msg_txfail_1",
+            attachment_id: "att_txfail_1",
+            bank_name: "HDFC",
+            email_metadata: { message_id: "msg_txfail_1", date: "2026-10-05T10:00:00Z" },
+            metadata: { opening_balance: 1000, closing_balance: 900, account_number_masked: "XXXX1234" },
+            validation: { is_valid: true, total_credits: 0, total_debits: 100, errors: [] },
+            transactions: [
+              {
+                transaction_date: "2026-10-04",
+                amount: 100,
+                direction: "DEBIT",
+                original_narration: "UPI-SWIGGY",
+                normalized_narration: "Swiggy",
+              },
+            ],
+          },
+        ],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-txfail",
+            user_id: txFailUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      if (table === "accounts") {
+        const chain = createChainedMock();
+        chain.eq = vi.fn().mockResolvedValue({
+          data: [{ id: "acc-hdfc-1", name: "HDFC Bank Account", type: "Savings Account", last_four: "1234" }],
+          error: null,
+        });
+        return chain;
+      }
+      if (table === "canonical_transactions") {
+        return {
+          upsert: vi.fn().mockReturnValue({
+            select: vi.fn().mockResolvedValue({ data: null, error: { message: "canonical db write failed" } }),
+          }),
+        };
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          onUpsert: (data) => recordedJobs.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    const result = await syncUserGmailStatements(txFailUserId);
+    expect(result.duplicatesSkipped).toBe(0);
+    expect(result.transactionsImported).toBe(0);
+    expect(recordedJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message_id: "msg_txfail_1",
+          status: "FAILED",
+          error_code: "CANONICAL_TX_SAVE_FAILED",
+        }),
+      ])
+    );
+  });
 });

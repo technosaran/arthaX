@@ -79,7 +79,7 @@ export const NetWorthSparkline: React.FC<NetWorthSparklineProps> = ({ currentVal
         </Defs>
 
         {/* Gradient Fill under Curve */}
-        <Path d={areaPath} fill="url(#emeraldGradient)" />
+        <Path d={areaPath} fill={`url(#${sparkGradId})`} />
 
         {/* Line */}
         <Path d={linePath} fill="none" stroke="#10b981" strokeWidth="2.5" strokeLinecap="round" />

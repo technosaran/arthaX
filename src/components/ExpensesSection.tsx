@@ -626,7 +626,12 @@ export default function ExpensesSection() {
       }
     }
 
-    const parsedRefund = refundAmountInput.trim() ? Math.max(0, parseFloat(refundAmountInput) || 0) : 0;
+    const trimmedRefund = refundAmountInput.trim();
+    const parsedRefund = trimmedRefund ? Number(trimmedRefund) : 0;
+    if (trimmedRefund && (!Number.isFinite(parsedRefund) || parsedRefund < 0)) {
+      showToast("Invalid Refund Offset", "Refund offset must be ₹0 or greater.", "warning");
+      return;
+    }
     if (parsedRefund > parsedAmount) {
       showToast("Invalid Refund Offset", "Refund offset cannot exceed the expense amount.", "warning");
       return;
@@ -1062,6 +1067,7 @@ export default function ExpensesSection() {
                 type="button"
                 onClick={handlePrevMonth}
                 disabled={!canGoPrev}
+                aria-label="Previous month"
                 title={!canGoPrev ? "No earlier expense records" : "Previous Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoPrev
@@ -1078,6 +1084,7 @@ export default function ExpensesSection() {
                 type="button"
                 onClick={handleNextMonth}
                 disabled={!canGoNext}
+                aria-label="Next month"
                 title={!canGoNext ? "Future months are not yet available" : "Next Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoNext

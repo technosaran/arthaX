@@ -17,7 +17,7 @@ import {
   safeServerErrorMessage,
 } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "./requestSecurity";
 import { getClientIp } from "./requestIp";
 import { RouteConfig, ApiContext, AuthMode } from "./types";
@@ -25,9 +25,10 @@ import { RouteConfig, ApiContext, AuthMode } from "./types";
 const DEFAULT_BODY_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 
 function verifyAdminOrCron(req: NextRequest, userId: string | null, mode: "admin" | "cron"): boolean {
-  const cronSecret = process.env.CRON_SECRET;
-  const adminKey = process.env.ADMIN_API_KEY;
-  const adminUserId = process.env.ADMIN_USER_ID;
+  const isProd = isProductionOrPreviewEnv();
+  const cronSecret = process.env.CRON_SECRET?.trim() || "";
+  const adminKey = process.env.ADMIN_API_KEY?.trim() || "";
+  const adminUserId = process.env.ADMIN_USER_ID?.trim() || "";
 
   const authHeader = req.headers.get("authorization") || "";
   const headerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
@@ -42,18 +43,26 @@ function verifyAdminOrCron(req: NextRequest, userId: string | null, mode: "admin
 
   if (mode === "cron") {
     // Always enforce CRON_SECRET rather than trusting unauthenticated x-vercel-cron headers
-    if (cronSecret && candidates.some((tok) => constantTimeCompare(tok, cronSecret.trim()))) {
+    if (
+      cronSecret &&
+      (!isProd || !isPlaceholderSecret(cronSecret)) &&
+      candidates.some((tok) => constantTimeCompare(tok, cronSecret))
+    ) {
       return true;
     }
     return false;
   }
 
   // Admin mode
-  if (adminKey && candidates.some((tok) => constantTimeCompare(tok, adminKey.trim()))) {
+  if (
+    adminKey &&
+    (!isProd || !isPlaceholderSecret(adminKey)) &&
+    candidates.some((tok) => constantTimeCompare(tok, adminKey))
+  ) {
     return true;
   }
 
-  if (adminUserId && userId && constantTimeCompare(userId, adminUserId.trim())) {
+  if (adminUserId && userId && constantTimeCompare(userId, adminUserId)) {
     return true;
   }
 
@@ -220,12 +229,12 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
 
     // 5. Database-First Idempotency with Redis/Memory Fallback (supports cached replay + prevents invalid-body lockouts)
     const idempotencyKey = req.headers.get("idempotency-key")?.trim() || null;
+    const anonClientIp = getClientIp(req) === "anonymous" ? "anon" : getClientIp(req);
+    const idempScope = userId || `anon:${anonClientIp}`;
     let fallbackRedisLockKey: string | null = null;
     let usesDatabaseIdempotency = false;
 
     if (config.idempotent && idempotencyKey && ["POST", "PUT", "PATCH"].includes(req.method)) {
-      const anonClientIp = getClientIp(req) === "anonymous" ? "anon" : getClientIp(req);
-      const idempScope = userId || `anon:${anonClientIp}`;
       let dbClaim: Awaited<ReturnType<typeof claimDatabaseIdempotency>>;
       try {
         dbClaim = await claimDatabaseIdempotency(
@@ -318,9 +327,9 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
         result.headers.set("X-Request-Id", requestId);
         if (usesDatabaseIdempotency && idempotencyKey && result.status < 500) {
           const clonedBody = await result.clone().json().catch(() => null);
-          await completeDatabaseIdempotency(userId || "anonymous", idempotencyKey, result.status, clonedBody);
+          await completeDatabaseIdempotency(idempScope, idempotencyKey, result.status, clonedBody);
         } else if (usesDatabaseIdempotency && idempotencyKey && result.status >= 500) {
-          await releaseDatabaseIdempotency(userId || "anonymous", idempotencyKey);
+          await releaseDatabaseIdempotency(idempScope, idempotencyKey);
         } else if (fallbackRedisLockKey && result.status >= 500) {
           await releaseIdempotency(fallbackRedisLockKey);
         }
@@ -335,7 +344,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       const wrappedResponse = apiSuccess(result, undefined, 200, req);
       if (usesDatabaseIdempotency && idempotencyKey) {
         const wrappedPayload = await wrappedResponse.clone().json().catch(() => result);
-        await completeDatabaseIdempotency(userId || "anonymous", idempotencyKey, 200, wrappedPayload);
+        await completeDatabaseIdempotency(idempScope, idempotencyKey, 200, wrappedPayload);
       }
 
       logger.info(`${req.method} ${pathname} -> 200 (${durationMs}ms)`, "API", {
@@ -347,7 +356,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       const durationMs = Date.now() - startTime;
       const rawErrorMsg = err instanceof Error ? err.message : "Internal Server Error";
       if (usesDatabaseIdempotency && idempotencyKey) {
-        await releaseDatabaseIdempotency(userId || "anonymous", idempotencyKey);
+        await releaseDatabaseIdempotency(idempScope, idempotencyKey);
       }
       if (fallbackRedisLockKey) {
         await releaseIdempotency(fallbackRedisLockKey);

@@ -50,7 +50,13 @@ async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, u
         maxMessages,
       });
       if (!result.success) {
-        throw new Error(result.error || "Gmail sync failed");
+        const err = new Error(result.error || "Gmail sync failed") as Error & { retryDelaySeconds?: number };
+        if (result.rateLimited && result.retryAfterSeconds) {
+          err.retryDelaySeconds = Math.max(30, result.retryAfterSeconds + 5);
+        } else if (result.passwordRequired) {
+          err.retryDelaySeconds = 300;
+        }
+        throw err;
       }
       return {
         type: "GMAIL_SYNC",
@@ -134,7 +140,7 @@ export async function processOutboxBatch(
   if (recoverError) {
     recoveryFailed = true;
     const msg = recoverError.message || "Failed to recover stale outbox jobs";
-    logger.warn(`[OutboxWorker] ${msg}`);
+    logger.warn(msg, "OutboxWorker");
     errors.push(msg);
   } else if (typeof recoveredData === "number") {
     recovered = recoveredData;
@@ -206,10 +212,14 @@ export async function processOutboxBatch(
       failed += 1;
       const errMsg = err instanceof Error ? err.message : String(err);
       errors.push(`${job.job_type}(${job.id}): ${errMsg}`);
+      const retryDelaySeconds =
+        typeof (err as { retryDelaySeconds?: unknown })?.retryDelaySeconds === "number"
+          ? ((err as { retryDelaySeconds: number }).retryDelaySeconds)
+          : 30;
       const { error: failErr } = await supabaseAdmin.rpc("fn_fail_outbox_job", {
         p_job_id: job.id,
         p_error: errMsg.slice(0, 1000),
-        p_retry_delay_seconds: 30,
+        p_retry_delay_seconds: retryDelaySeconds,
       });
       if (failErr) {
         logger.error("[OutboxWorker] fn_fail_outbox_job failed:", "OutboxWorker", failErr);
@@ -219,7 +229,7 @@ export async function processOutboxBatch(
 
   for (let i = 0; i < userQueues.length; i += OUTBOX_CONCURRENCY) {
     if (Date.now() - startTime > MAX_BATCH_MS) {
-      logger.warn("[OutboxWorker] Reached wave time budget; remaining claimed jobs will recover on next tick");
+      logger.warn("Reached wave time budget; remaining claimed jobs will recover on next tick", "OutboxWorker");
       break;
     }
     const wave = userQueues.slice(i, i + OUTBOX_CONCURRENCY);

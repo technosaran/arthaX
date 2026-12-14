@@ -20,16 +20,26 @@ export interface GoogleTokenRefreshResult {
   expiresIn: number;
 }
 
-/**
- * Refreshes an expired Google OAuth access token using the stored encrypted refresh token.
- */
-export async function refreshGoogleAccessToken(
+interface GoogleTokenRefreshDetailed {
+  ok: boolean;
+  accessToken?: string;
+  expiresIn?: number;
+  revoked?: boolean;
+  error?: string;
+}
+
+async function refreshGoogleAccessTokenDetailed(
   encryptedRefreshToken: string
-): Promise<GoogleTokenRefreshResult | null> {
-  const refreshToken = decryptSensitiveData(encryptedRefreshToken, "gmail-tokens");
+): Promise<GoogleTokenRefreshDetailed> {
+  let refreshToken: string | null = null;
+  try {
+    refreshToken = decryptSensitiveData(encryptedRefreshToken, "gmail-tokens");
+  } catch {
+    refreshToken = null;
+  }
   if (!refreshToken) {
     logger.warn("No refresh token available to refresh Google access token", "GmailService");
-    return null;
+    return { ok: false, revoked: true, error: "Missing or undecryptable Google refresh token" };
   }
 
   const clientId = process.env.GOOGLE_CLIENT_ID || process.env.GMAIL_CLIENT_ID;
@@ -37,7 +47,7 @@ export async function refreshGoogleAccessToken(
 
   if (!clientId || !clientSecret) {
     logger.warn("GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET not configured", "GmailService");
-    return null;
+    return { ok: false, revoked: false, error: "Google OAuth client credentials not configured" };
   }
 
   try {
@@ -54,20 +64,48 @@ export async function refreshGoogleAccessToken(
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      logger.error("Failed to refresh Google OAuth token", "GmailService", undefined, { status: res.status, error: errText });
-      return null;
+      const errText = await res.text().catch(() => "");
+      const isRevoked =
+        res.status === 400 ||
+        res.status === 401 ||
+        errText.includes("invalid_grant") ||
+        errText.includes("unauthorized_client");
+      logger.error("Failed to refresh Google OAuth token", "GmailService", undefined, {
+        status: res.status,
+        revoked: isRevoked,
+        error: errText.slice(0, 300),
+      });
+      return { ok: false, revoked: isRevoked, error: `Google OAuth refresh HTTP ${res.status}` };
     }
 
-    const data = await res.json();
+    const data = (await res.json().catch(() => null)) as { access_token?: string; expires_in?: number } | null;
+    if (!data?.access_token) {
+      logger.error("Google OAuth refresh returned empty access_token", "GmailService");
+      return { ok: false, revoked: false, error: "Google OAuth refresh returned no access token" };
+    }
     return {
+      ok: true,
       accessToken: data.access_token,
       expiresIn: data.expires_in || 3600,
     };
   } catch (err: unknown) {
     logger.error("Exception during Google OAuth token refresh", "GmailService", err);
-    return null;
+    return { ok: false, revoked: false, error: err instanceof Error ? err.message : "Network error" };
   }
+}
+
+/**
+ * Refreshes an expired Google OAuth access token using the stored encrypted refresh token.
+ */
+export async function refreshGoogleAccessToken(
+  encryptedRefreshToken: string
+): Promise<GoogleTokenRefreshResult | null> {
+  const res = await refreshGoogleAccessTokenDetailed(encryptedRefreshToken);
+  if (!res.ok || !res.accessToken) return null;
+  return {
+    accessToken: res.accessToken,
+    expiresIn: res.expiresIn || 3600,
+  };
 }
 
 /**
@@ -488,13 +526,37 @@ async function executeSyncUserGmailStatements(
 
   // 2. Token refresh check
   let accessToken: string | null = null;
+  let refreshedInThisSync = false;
   const isExpired = !integration.token_expiry || new Date(integration.token_expiry) <= new Date(Date.now() + 60000);
 
-  if (isExpired && integration.refresh_token_encrypted) {
-    const refreshed = await refreshGoogleAccessToken(integration.refresh_token_encrypted);
-    if (refreshed) {
+  if (isExpired) {
+    if (!integration.refresh_token_encrypted) {
+      await supabaseAdmin
+        .from("gmail_integrations")
+        .update({
+          sync_status: "EXPIRED",
+          error_details: "Google OAuth token expired and no refresh token is stored. Please reconnect Google.",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", integration.id)
+        .eq("user_id", userId);
+      return {
+        success: false,
+        statementsCount: 0,
+        transactionsImported: 0,
+        duplicatesSkipped: 0,
+        transfersMatched: 0,
+        failedCount: 0,
+        status: "FAILED",
+        error: "Google OAuth token expired",
+      };
+    }
+
+    const refreshed = await refreshGoogleAccessTokenDetailed(integration.refresh_token_encrypted);
+    if (refreshed.ok && refreshed.accessToken) {
       accessToken = refreshed.accessToken;
-      const newExpiry = new Date(Date.now() + refreshed.expiresIn * 1000).toISOString();
+      refreshedInThisSync = true;
+      const newExpiry = new Date(Date.now() + (refreshed.expiresIn || 3600) * 1000).toISOString();
       const encAccess = encryptSensitiveData(accessToken, "gmail-tokens");
 
       await supabaseAdmin
@@ -509,11 +571,17 @@ async function executeSyncUserGmailStatements(
         .eq("id", integration.id)
         .eq("user_id", userId);
     } else {
-      await supabaseAdmin
-        .from("gmail_integrations")
-        .update({ sync_status: "EXPIRED", error_details: "OAuth token expired and refresh failed", updated_at: new Date().toISOString() })
-        .eq("id", integration.id)
-        .eq("user_id", userId);
+      if (refreshed.revoked) {
+        await supabaseAdmin
+          .from("gmail_integrations")
+          .update({
+            sync_status: "EXPIRED",
+            error_details: "OAuth token expired and refresh failed",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", integration.id)
+          .eq("user_id", userId);
+      }
       return {
         success: false,
         statementsCount: 0,
@@ -522,11 +590,17 @@ async function executeSyncUserGmailStatements(
         transfersMatched: 0,
         failedCount: 0,
         status: "FAILED",
-        error: "Google OAuth token expired",
+        error: refreshed.revoked
+          ? "Google OAuth token expired"
+          : refreshed.error || "Temporary error refreshing Google OAuth token",
       };
     }
   } else if (integration.access_token_encrypted) {
-    accessToken = decryptSensitiveData(integration.access_token_encrypted, "gmail-tokens");
+    try {
+      accessToken = decryptSensitiveData(integration.access_token_encrypted, "gmail-tokens");
+    } catch {
+      accessToken = null;
+    }
   }
 
   if (!accessToken) {
@@ -703,8 +777,8 @@ async function executeSyncUserGmailStatements(
     };
 
     let pyData: any = null;
-    try {
-      const pyRes = await fetch(`${pythonServiceUrl}/api/py/statements/gmail/sync`, {
+    const callPythonGmailSync = async (tokenToUse: string) =>
+      fetch(`${pythonServiceUrl}/api/py/statements/gmail/sync`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -714,76 +788,135 @@ async function executeSyncUserGmailStatements(
           ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
-        body: JSON.stringify(pyPayload),
+        body: JSON.stringify({ ...pyPayload, access_token: tokenToUse }),
         signal: AbortSignal.timeout(45_000),
       });
 
-      if (pyRes.ok) {
-        pyData = await pyRes.json();
-      } else {
-        const errText = await pyRes.text();
-        logger.warn(`Calculation engine Gmail sync returned ${pyRes.status}: ${errText}`, "GmailService");
-        let parsedDetail = errText;
-        let parsedRetryAfter = 65;
-        try {
-          const parsed = JSON.parse(errText);
-          parsedDetail = parsed.detail || parsed.message || parsed.error || errText;
-          if (Number.isFinite(Number(parsed.retry_after_seconds))) {
-            parsedRetryAfter = Number(parsed.retry_after_seconds);
+    try {
+      let pyRes = await callPythonGmailSync(accessToken);
+
+      if (!pyRes.ok) {
+        let errText = await pyRes.text().catch(() => "");
+        const looksUnauthorized =
+          pyRes.status === 401 ||
+          /invalid credentials|unauthenticated|invalid authentication credentials|token.*expired/i.test(errText);
+
+        if (looksUnauthorized && !refreshedInThisSync && integration.refresh_token_encrypted) {
+          const midRefresh = await refreshGoogleAccessTokenDetailed(integration.refresh_token_encrypted);
+          if (midRefresh.ok && midRefresh.accessToken) {
+            accessToken = midRefresh.accessToken;
+            refreshedInThisSync = true;
+            const newExpiry = new Date(Date.now() + (midRefresh.expiresIn || 3600) * 1000).toISOString();
+            await supabaseAdmin
+              .from("gmail_integrations")
+              .update({
+                access_token_encrypted: encryptSensitiveData(accessToken, "gmail-tokens"),
+                token_expiry: newExpiry,
+                sync_status: "ACTIVE",
+                error_details: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", integration.id)
+              .eq("user_id", userId);
+            pyRes = await callPythonGmailSync(accessToken);
+            if (!pyRes.ok) {
+              errText = await pyRes.text().catch(() => "");
+            }
+          } else if (midRefresh.revoked) {
+            await supabaseAdmin
+              .from("gmail_integrations")
+              .update({
+                sync_status: "EXPIRED",
+                error_details: "Google OAuth token revoked or expired. Please reconnect Google.",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", integration.id)
+              .eq("user_id", userId);
           }
-        } catch {}
-
-        const isQuotaError =
-          pyRes.status === 429 ||
-          parsedDetail.includes("totalQueryCostPerMinutePerUser") ||
-          parsedDetail.includes("rateLimitExceeded") ||
-          parsedDetail.includes("userRateLimitExceeded") ||
-          parsedDetail.includes("quotaExceeded") ||
-          parsedDetail.toLowerCase().includes("quota temporarily exceeded");
-
-        if (isQuotaError) {
-          const retryHeader = typeof pyRes.headers?.get === "function" ? Number(pyRes.headers.get("retry-after")) : NaN;
-          const cooldownSecs = setGmailQuotaCooldown(
-            userId,
-            Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : parsedRetryAfter
-          );
-          const rateMsg = `Gmail API rate limit reached. Waiting ${cooldownSecs}s before next sync.`;
-          await markJobFailed(rateMsg);
-          return {
-            success: false,
-            statementsCount: 0,
-            transactionsImported: 0,
-            duplicatesSkipped: 0,
-            transfersMatched: 0,
-            failedCount: 0,
-            status: "FAILED",
-            rateLimited: true,
-            retryAfterSeconds: cooldownSecs,
-            error: rateMsg,
-          };
         }
 
-        const isPermissionScopeError =
-          (parsedDetail.toLowerCase().includes("insufficient") ||
-            parsedDetail.includes("SCOPE") ||
-            parsedDetail.includes("invalid_grant") ||
-            parsedDetail.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT") ||
-            parsedDetail.includes("insufficientPermissions")) &&
-          !parsedDetail.includes("userRateLimitExceeded") &&
-          !parsedDetail.includes("rateLimitExceeded");
+        if (pyRes.ok) {
+          pyData = await pyRes.json().catch(() => null);
+        } else {
+          logger.warn(`Calculation engine Gmail sync returned ${pyRes.status}`, "GmailService", {
+            status: pyRes.status,
+            detail: errText.slice(0, 400),
+          });
+          let parsedDetail = errText;
+          let parsedRetryAfter = 65;
+          try {
+            const parsed = JSON.parse(errText);
+            parsedDetail = parsed.detail || parsed.message || parsed.error || errText;
+            if (Number.isFinite(Number(parsed.retry_after_seconds))) {
+              parsedRetryAfter = Number(parsed.retry_after_seconds);
+            }
+          } catch {}
 
-        if (isPermissionScopeError) {
-          await supabaseAdmin
-            .from("gmail_integrations")
-            .update({
-              sync_status: "EXPIRED",
-              error_details: "Insufficient Gmail permissions. Please click 'Reconnect Google' to grant statement read access.",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", integration.id)
-            .eq("user_id", userId);
-          const msg = "Gmail read permission not granted. Please click 'Reconnect Google' to authorize statement access.";
-          await markJobFailed(msg);
+          const isQuotaError =
+            pyRes.status === 429 ||
+            parsedDetail.includes("totalQueryCostPerMinutePerUser") ||
+            parsedDetail.includes("rateLimitExceeded") ||
+            parsedDetail.includes("userRateLimitExceeded") ||
+            parsedDetail.includes("quotaExceeded") ||
+            parsedDetail.toLowerCase().includes("quota temporarily exceeded");
+
+          if (isQuotaError) {
+            const retryHeader = typeof pyRes.headers?.get === "function" ? Number(pyRes.headers.get("retry-after")) : NaN;
+            const cooldownSecs = setGmailQuotaCooldown(
+              userId,
+              Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : parsedRetryAfter
+            );
+            const rateMsg = `Gmail API rate limit reached. Waiting ${cooldownSecs}s before next sync.`;
+            await markJobFailed(rateMsg);
+            return {
+              success: false,
+              statementsCount: 0,
+              transactionsImported: 0,
+              duplicatesSkipped: 0,
+              transfersMatched: 0,
+              failedCount: 0,
+              status: "FAILED",
+              rateLimited: true,
+              retryAfterSeconds: cooldownSecs,
+              error: rateMsg,
+            };
+          }
+
+          const isPermissionScopeError =
+            (parsedDetail.toLowerCase().includes("insufficient") ||
+              parsedDetail.includes("SCOPE") ||
+              parsedDetail.includes("invalid_grant") ||
+              parsedDetail.includes("ACCESS_TOKEN_SCOPE_INSUFFICIENT") ||
+              parsedDetail.includes("insufficientPermissions")) &&
+            !parsedDetail.includes("userRateLimitExceeded") &&
+            !parsedDetail.includes("rateLimitExceeded");
+
+          if (isPermissionScopeError) {
+            await supabaseAdmin
+              .from("gmail_integrations")
+              .update({
+                sync_status: "EXPIRED",
+                error_details: "Insufficient Gmail permissions. Please click 'Reconnect Google' to grant statement read access.",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", integration.id)
+              .eq("user_id", userId);
+            const msg = "Gmail read permission not granted. Please click 'Reconnect Google' to authorize statement access.";
+            await markJobFailed(msg);
+            return {
+              success: false,
+              statementsCount: 0,
+              transactionsImported: 0,
+              duplicatesSkipped: 0,
+              transfersMatched: 0,
+              failedCount: 1,
+              status: "FAILED",
+              error: msg,
+            };
+          }
+
+          const failMsg = `Bank statement sync failed: ${parsedDetail}`;
+          await markJobFailed(failMsg);
           return {
             success: false,
             statementsCount: 0,
@@ -792,22 +925,11 @@ async function executeSyncUserGmailStatements(
             transfersMatched: 0,
             failedCount: 1,
             status: "FAILED",
-            error: msg,
+            error: failMsg,
           };
         }
-
-        const failMsg = `Bank statement sync failed: ${parsedDetail}`;
-        await markJobFailed(failMsg);
-        return {
-          success: false,
-          statementsCount: 0,
-          transactionsImported: 0,
-          duplicatesSkipped: 0,
-          transfersMatched: 0,
-          failedCount: 1,
-          status: "FAILED",
-          error: failMsg,
-        };
+      } else {
+        pyData = await pyRes.json().catch(() => null);
       }
     } catch (fetchErr) {
       logger.warn("Calculation engine service unreachable during Gmail sync, checking auto-start...", "GmailService", { error: String(fetchErr) });
@@ -816,21 +938,9 @@ async function executeSyncUserGmailStatements(
       const recovered = await ensurePythonServiceOnline(pythonServiceUrl);
       if (recovered) {
         try {
-          const retryRes = await fetch(`${pythonServiceUrl}/api/py/statements/gmail/sync`, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              Accept: "application/json",
-              "X-User-Id": userId,
-              ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
-              ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-              ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
-            },
-            signal: AbortSignal.timeout(45_000),
-            body: JSON.stringify(pyPayload),
-          });
+          const retryRes = await callPythonGmailSync(accessToken);
           if (retryRes.ok) {
-            pyData = await retryRes.json();
+            pyData = await retryRes.json().catch(() => null);
           }
         } catch (retryErr) {
           logger.warn("Retry after auto-start failed", "GmailService", { error: String(retryErr) });
@@ -1855,6 +1965,31 @@ async function executeSyncUserGmailStatements(
             userId,
             statementId: stmtId,
           });
+          await supabaseAdmin.from("statement_attachment_jobs").upsert(
+            {
+              user_id: userId,
+              message_id: messageId,
+              attachment_id: attachmentId,
+              filename: fileName,
+              file_hash: fileHash,
+              bank_name: bankName,
+              status: "FAILED",
+              error_code: "CANONICAL_TX_SAVE_FAILED",
+              error_message: txErr.message || "Failed to persist statement transactions",
+              statement_id: stmtId,
+              metadata: stmt.email_metadata || {},
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "user_id,message_id,attachment_id" }
+          );
+          persistenceFailedStatements.push({
+            file_name: fileName,
+            bank_name: bankName,
+            error_code: "CANONICAL_TX_SAVE_FAILED",
+            errors: [txErr.message || "Failed to persist statement transactions"],
+            email_metadata: stmt.email_metadata || {},
+          });
+          continue;
         }
 
         const insertedList = (inserted || []) as Array<{ id: string; dedup_hash: string }>;
@@ -1881,6 +2016,32 @@ async function executeSyncUserGmailStatements(
             statementId: stmtId,
             errors: syncResult.errors,
           });
+          if (insertedCount > 0) {
+            await supabaseAdmin.from("statement_attachment_jobs").upsert(
+              {
+                user_id: userId,
+                message_id: messageId,
+                attachment_id: attachmentId,
+                filename: fileName,
+                file_hash: fileHash,
+                bank_name: bankName,
+                status: "FAILED",
+                error_code: "LEDGER_SYNC_FAILED",
+                error_message: syncResult.errors.join("; "),
+                statement_id: stmtId,
+                metadata: stmt.email_metadata || {},
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id,message_id,attachment_id" }
+            );
+            persistenceFailedStatements.push({
+              file_name: fileName,
+              bank_name: bankName,
+              error_code: "LEDGER_SYNC_FAILED",
+              errors: syncResult.errors,
+              email_metadata: stmt.email_metadata || {},
+            });
+          }
         } else if (insertedCount > 0) {
           await deduplicateUnlinkedExpensesAfterStatementImport({
             supabaseAdmin,

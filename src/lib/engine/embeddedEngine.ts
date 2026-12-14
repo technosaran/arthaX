@@ -13,6 +13,7 @@ import {
   sumMoney,
   roundMoney,
   percentMoney,
+  parseCleanNumber,
 } from "@/utils/money";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getCurrentMonthYear, getLocalDateString } from "@/utils/monthUtils";
@@ -237,13 +238,14 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   let unpricedBullion = 0;
   let bullionValuation = 0;
   for (const bul of bullion) {
-    const w = Number(bul.weight_grams || 0);
-    const qty = Number(bul.quantity ?? 1);
+    const w = parseCleanNumber(bul.weight_grams || 0);
+    const qty = parseCleanNumber(bul.quantity ?? 1);
     if (w <= 0 || qty <= 0) continue;
-    const rate = Number(bul.current_rate_per_gram || 0);
+    const rate = parseCleanNumber(bul.current_rate_per_gram || 0);
     if (rate <= 0) unpricedBullion += 1;
-    const val = mulMoney(mulMoney(w, qty), rate);
-    bullionValuation = addMoney(bullionValuation, val > 0 ? val : Number(bul.total_buy_price || 0));
+    const totalWeight = qty === 1 ? w : Number((w * qty).toPrecision(12));
+    const val = mulMoney(rate, totalWeight);
+    bullionValuation = addMoney(bullionValuation, val > 0 ? val : parseCleanNumber(bul.total_buy_price || 0));
   }
 
   let unpricedCrypto = 0;
@@ -1111,19 +1113,47 @@ export function executeBudgetAnalysisTS(inputs: {
 
   const spendingByKey = new Map<string, { display: string; amount: number; count: number }>();
   for (const exp of rawExpenses) {
-    const txType = String(exp.transaction_type || "expense").toLowerCase();
-    if (txType === "transfer_out" || txType === "transfer" || txType === "transfer_in" || exp.transfer_id) {
+    const txType = String(exp.transaction_type || "expense").trim().toLowerCase();
+    const tags = Array.isArray(exp.tags) ? exp.tags.map((t) => String(t).toLowerCase()) : [];
+    const notesLow = String(exp.notes || "").toLowerCase();
+    if (
+      Boolean(exp.is_transfer) ||
+      txType === "transfer_out" ||
+      txType === "transfer" ||
+      txType === "transfer_in" ||
+      txType === "internal_transfer" ||
+      txType === "self_transfer" ||
+      Boolean(exp.transfer_id) ||
+      tags.some((t) => t === "transfer" || t === "internal_transfer" || t === "family_transfer" || t === "self_transfer") ||
+      /\b(?:internal transfer|self transfer|family transfer)\b/i.test(notesLow)
+    ) {
       continue;
     }
     const dStr = String(exp.expense_date || exp.transaction_date || "");
     if (targetMonth && dStr && !dStr.startsWith(targetMonth)) {
       continue;
     }
+    const amtRaw = parseCleanNumber(exp.amount as number | string | null | undefined);
+    if (amtRaw === 0) continue;
+
+    const titleLow = String(exp.title || "").toLowerCase();
+    const isRefund =
+      amtRaw < 0 ||
+      Boolean(exp.is_refund) ||
+      txType === "refund" ||
+      txType === "refund_payout" ||
+      txType === "reversal" ||
+      (/\b(?:refund|refunded|reversal)\b/i.test(titleLow) && !titleLow.includes("fee"));
+
     const canonical = normalizeCategoryName(String(exp.category || "Other"));
     const key = canonical.toLowerCase();
     const cur = spendingByKey.get(key) || { display: canonical, amount: 0, count: 0 };
-    cur.amount = addMoney(cur.amount, Number(exp.amount || 0));
-    cur.count += 1;
+    if (isRefund) {
+      cur.amount = subMoney(cur.amount, Math.abs(amtRaw));
+    } else {
+      cur.amount = addMoney(cur.amount, Math.abs(amtRaw));
+      cur.count += 1;
+    }
     spendingByKey.set(key, cur);
   }
 
@@ -1135,37 +1165,56 @@ export function executeBudgetAnalysisTS(inputs: {
   let onTrackCount = 0;
   const budgetedKeys = new Set<string>();
 
-  const categoryBudgets = rawBudgets
-    .filter((b) => !b.month_year || !targetMonth || String(b.month_year) === targetMonth)
-    .map((b) => {
-      const category = normalizeCategoryName(String(b.category || "Other"));
-      const key = category.toLowerCase();
+  const mergedBudgets = new Map<string, { category: string; amount: number; alertThreshold: number }>();
+  for (const b of rawBudgets) {
+    const bMonth = String(b.month_year || "").slice(0, 7);
+    if (targetMonth && bMonth && bMonth !== targetMonth) continue;
+    const category = normalizeCategoryName(String(b.category || "Other"));
+    const key = category.toLowerCase();
+    const amt = roundMoney(parseCleanNumber((b.amount ?? b.monthly_limit ?? 0) as number | string));
+    const threshold = Number(b.alert_threshold || 80);
+    const existing = mergedBudgets.get(key);
+    if (existing) {
+      existing.amount = addMoney(existing.amount, amt);
+      existing.alertThreshold = Math.min(existing.alertThreshold, threshold);
+    } else {
+      mergedBudgets.set(key, { category, amount: amt, alertThreshold: threshold });
+    }
+  }
+
+  const categoryBudgets = Array.from(mergedBudgets.entries())
+    .map(([key, b]) => {
       budgetedKeys.add(key);
-      const budgetAmt = roundMoney(Number(b.amount ?? b.monthly_limit ?? 0));
+      const budgetAmt = roundMoney(b.amount);
       const spendEntry = spendingByKey.get(key);
-      const spent = spendEntry ? roundMoney(spendEntry.amount) : 0;
+      const spent = spendEntry ? Math.max(0, roundMoney(spendEntry.amount)) : 0;
       const remaining = subMoney(budgetAmt, spent);
       const utilization = budgetAmt > 0 ? percentMoney(spent, budgetAmt, { clamp: false }) : 0;
+      const isOver = spent > budgetAmt;
+      const isWarning = !isOver && utilization >= b.alertThreshold;
 
       totalBudgeted = addMoney(totalBudgeted, budgetAmt);
       totalSpentBudgeted = addMoney(totalSpentBudgeted, spent);
-      if (remaining < 0) {
+      if (isOver) {
         totalOverspentAmount = addMoney(totalOverspentAmount, Math.abs(remaining));
         overspentCount += 1;
-      } else if (utilization >= 80) {
+      } else if (isWarning) {
         warningCount += 1;
       } else {
         onTrackCount += 1;
       }
 
       return {
-        category,
+        category: b.category,
         budget_amount: budgetAmt.toFixed(2),
         spent_amount: spent.toFixed(2),
         remaining_amount: remaining.toFixed(2),
         utilization_percent: utilization,
-        is_over_budget: remaining < 0,
-        status: remaining < 0 ? "OVER_BUDGET" : utilization >= 80 ? "WARNING" : "ON_TRACK",
+        alert_threshold: b.alertThreshold,
+        is_over_budget: isOver,
+        is_warning: isWarning,
+        overspent_amount: isOver ? subMoney(spent, budgetAmt).toFixed(2) : "0.00",
+        status: isOver ? "OVER_BUDGET" : isWarning ? "WARNING" : "ON_TRACK",
         expense_count: spendEntry?.count || 0,
       };
     })
@@ -1174,11 +1223,12 @@ export function executeBudgetAnalysisTS(inputs: {
   let unbudgetedSpent = 0;
   const unbudgetedCategories: Array<Record<string, unknown>> = [];
   for (const [key, entry] of spendingByKey.entries()) {
-    if (!budgetedKeys.has(key) && entry.amount > 0) {
-      unbudgetedSpent = addMoney(unbudgetedSpent, entry.amount);
+    const netAmt = Math.max(0, roundMoney(entry.amount));
+    if (!budgetedKeys.has(key) && netAmt > 0) {
+      unbudgetedSpent = addMoney(unbudgetedSpent, netAmt);
       unbudgetedCategories.push({
         category: entry.display,
-        spent_amount: entry.amount.toFixed(2),
+        spent_amount: netAmt.toFixed(2),
         expense_count: entry.count,
       });
     }
@@ -1189,16 +1239,32 @@ export function executeBudgetAnalysisTS(inputs: {
   const overallUtil = totalBudgeted > 0 ? percentMoney(totalSpentBudgeted, totalBudgeted, { clamp: false }) : 0;
 
   const [yNum, mNum] = targetMonth.split("-").map(Number);
-  const daysInMonth = yNum && mNum ? new Date(yNum, mNum, 0).getDate() : 30;
+  const daysInMonth = yNum && mNum ? new Date(Date.UTC(yNum, mNum, 0)).getUTCDate() : 30;
   const istToday = getLocalDateString(new Date(), "Asia/Kolkata");
-  const isCurr = targetMonth === getCurrentMonthYear();
-  const daysElapsed = isCurr ? Math.max(1, Number(istToday.slice(8, 10))) : daysInMonth;
-  const daysRemaining = Math.max(1, daysInMonth - daysElapsed);
+  const todayY = Number(istToday.slice(0, 4));
+  const todayM = Number(istToday.slice(5, 7));
+  const todayD = Number(istToday.slice(8, 10));
+  let daysElapsed = daysInMonth;
+  let daysRemaining = 1;
+  if (yNum && mNum) {
+    if (yNum === todayY && mNum === todayM) {
+      daysElapsed = Math.max(1, todayD);
+      daysRemaining = Math.max(1, daysInMonth - daysElapsed);
+    } else if (yNum > todayY || (yNum === todayY && mNum > todayM)) {
+      daysElapsed = 0;
+      daysRemaining = daysInMonth;
+    } else {
+      daysElapsed = daysInMonth;
+      daysRemaining = 1;
+    }
+  }
   const monthElapsedPct = percentMoney(daysElapsed, daysInMonth);
-  const pacingIndex = monthElapsedPct > 0 ? +(overallUtil / monthElapsedPct).toFixed(2) : 0;
-  const dailyBurn = divMoney(totalActualSpent, daysElapsed);
-  const projectedSpend = roundMoney(mulMoney(dailyBurn, daysInMonth));
-  const safeDailyAllowance = totalRemaining > 0 ? roundMoney(divMoney(totalRemaining, daysRemaining)) : 0;
+  const pacingIndex = monthElapsedPct > 0 ? roundMoney(overallUtil / monthElapsedPct) : 1;
+  const projectedSpend =
+    daysElapsed > 0
+      ? roundMoney(mulMoney(divMoney(totalActualSpent, daysElapsed), daysInMonth))
+      : roundMoney(totalActualSpent);
+  const safeDailyAllowance = totalRemaining > 0 && daysRemaining > 0 ? roundMoney(divMoney(totalRemaining, daysRemaining)) : 0;
   const pacingStatus =
     pacingIndex > 1.25
       ? "OVERPACING_BURNING_FAST"
@@ -1473,11 +1539,17 @@ export function executePortfolioMetricsTS(inputs: {
     : getLocalDateString(new Date(), "Asia/Kolkata");
   const nowMs = Date.parse(`${evalDateStr}T00:00:00Z`);
 
+  const openHoldingRecords: Array<{ invested: number; keys: Set<string> }> = [];
+
   const holdingSummaries = holdings.map((h) => {
     const qty = Number(h.quantity ?? h.units ?? 0);
     const avgCost = Number(h.avg_buy_price ?? h.avg_price ?? h.avg_nav ?? 0);
     const curPriceRaw = Number(h.current_price ?? h.current_nav ?? 0);
-    if (qty > 0 && curPriceRaw <= 0) unpricedCount += 1;
+    let isPriceFallback = false;
+    if (qty > 0 && curPriceRaw <= 0) {
+      isPriceFallback = true;
+      unpricedCount += 1;
+    }
     const unitPrice = curPriceRaw > 0 ? curPriceRaw : avgCost;
 
     const invested =
@@ -1486,16 +1558,30 @@ export function executePortfolioMetricsTS(inputs: {
         : Number(h.invested_amount || 0) > 0
           ? roundMoney(Number(h.invested_amount))
           : mulMoney(qty, avgCost);
-    const currentVal =
-      qty <= 0
-        ? 0
-        : Number(h.current_value || 0) > 0
-          ? roundMoney(Number(h.current_value))
-          : mulMoney(qty, unitPrice);
+    let currentVal: number;
+    if (qty <= 0) {
+      currentVal = 0;
+    } else if (isPriceFallback && h.current_value !== undefined && h.current_value !== null && Number(h.current_value) > 0) {
+      currentVal = roundMoney(Number(h.current_value));
+      isPriceFallback = false;
+      unpricedCount = Math.max(0, unpricedCount - 1);
+    } else {
+      currentVal = mulMoney(qty, unitPrice);
+    }
     const pnl = subMoney(currentVal, invested);
 
     totalInvested = addMoney(totalInvested, invested);
     computedValuation = addMoney(computedValuation, currentVal);
+
+    if (qty > 0 && invested > 0) {
+      const hKeys = new Set<string>();
+      for (const v of [h.isin, h.symbol_or_scheme, h.symbol, h.scheme_name, h.scheme_code, h.name]) {
+        if (v !== undefined && v !== null && String(v).trim()) {
+          hKeys.add(String(v).trim().toUpperCase());
+        }
+      }
+      openHoldingRecords.push({ invested, keys: hKeys });
+    }
 
     const buyStr = String(h.purchase_date || h.created_at || "").slice(0, 10);
     let daysHeld = 0;
@@ -1528,8 +1614,11 @@ export function executePortfolioMetricsTS(inputs: {
       : computedValuation;
 
   const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN"]);
+  const CONTRIBUTION_TYPES = new Set(["CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN"]);
   const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT"]);
+  const WITHDRAWAL_TYPES = new Set(["WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT"]);
   const INCOME_TYPES = new Set(["DIVIDEND", "COUPON_PAYOUT", "INTEREST"]);
+  const CHARGE_TYPES = new Set(["CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE"]);
 
   const datedFlows: Array<{ ms: number; amount: number }> = [];
   const fifoEvents: Array<{
@@ -1547,13 +1636,17 @@ export function executePortfolioMetricsTS(inputs: {
   let dividendsInterest = 0;
   let totalCharges = 0;
   let totalWithdrawals = 0;
+  let totalContributions = 0;
+  let anonymousBuyTotal = 0;
+  let zeroAmtSellIncomplete = false;
+  const backedHoldingKeys = new Set<string>();
 
   transactions.forEach((tx, idx) => {
     const tType = String(tx.type || tx.tx_type || "").toUpperCase();
     const qty = Number(tx.quantity ?? tx.units ?? 0);
     const unitPx = Number(tx.price ?? tx.price_or_nav ?? tx.nav ?? 0);
-    const charges = roundMoney(Number(tx.charges || 0) + Number(tx.taxes || 0));
-    totalCharges = addMoney(totalCharges, charges);
+    const baseCharges = tx.charges ?? tx.brokerage_charges ?? tx.brokerage ?? tx.stamp_duty ?? 0;
+    const charges = roundMoney(Number(baseCharges || 0) + Number(tx.taxes || 0));
 
     let amt = Number(tx.amount ?? tx.total_amount ?? 0);
     if (!Number.isFinite(amt)) amt = 0;
@@ -1562,46 +1655,103 @@ export function executePortfolioMetricsTS(inputs: {
     }
     const dStr = String(tx.transaction_date || tx.tx_date || tx.date || "").slice(0, 10);
     const ms = /^\d{4}-\d{2}-\d{2}$/.test(dStr) ? Date.parse(`${dStr}T00:00:00Z`) : Date.parse(dStr);
+
+    if (CHARGE_TYPES.has(tType)) {
+      const txCharge = addMoney(Math.max(0, amt), charges);
+      totalCharges = addMoney(totalCharges, txCharge);
+      if (Number.isFinite(ms) && txCharge > 0) {
+        datedFlows.push({ ms, amount: -txCharge });
+        earliestMs = Math.min(earliestMs, ms);
+      }
+      return;
+    }
+
+    totalCharges = addMoney(totalCharges, charges);
     if (!Number.isFinite(ms)) return;
 
-    const instrKey = String(tx.isin || tx.symbol_or_scheme || tx.symbol || tx.name || "DEFAULT")
+    const txKeys = new Set<string>();
+    for (const v of [tx.isin, tx.symbol_or_scheme, tx.symbol, tx.scheme_name, tx.scheme_code, tx.name]) {
+      if (v !== undefined && v !== null && String(v).trim()) {
+        txKeys.add(String(v).trim().toUpperCase());
+      }
+    }
+
+    const instrKey = String(
+      tx.isin || tx.symbol_or_scheme || tx.symbol || tx.name || tx.scheme_name || tx.scheme_code || "DEFAULT"
+    )
       .trim()
       .toUpperCase();
 
+    if (tType === "BONUS" || tType === "SPLIT") {
+      fifoEvents.push({
+        ms,
+        order: 0,
+        idx,
+        tType,
+        instrKey,
+        amt: Math.max(0, amt),
+        qty,
+        charges,
+        splitRatio: Number(tx.split_ratio ?? tx.ratio ?? 0),
+      });
+      if (tType === "BONUS") {
+        txKeys.forEach((k) => backedHoldingKeys.add(k));
+      }
+      if (charges > 0) {
+        datedFlows.push({ ms, amount: -charges });
+      }
+      return;
+    }
+
     if (amt <= 0) {
-      if (tType === "BONUS" || tType === "SPLIT") {
-        fifoEvents.push({
-          ms,
-          order: 0,
-          idx,
-          tType,
-          instrKey,
-          amt: 0,
-          qty,
-          charges,
-          splitRatio: Number(tx.split_ratio ?? tx.ratio ?? 0),
-        });
+      if (SELL_TYPES.has(tType) && qty > 0) {
+        zeroAmtSellIncomplete = true;
+      }
+      if (charges > 0) {
+        datedFlows.push({ ms, amount: -charges });
       }
       return;
     }
 
     earliestMs = Math.min(earliestMs, ms);
     if (BUY_TYPES.has(tType)) {
-      datedFlows.push({ ms, amount: -amt });
+      datedFlows.push({ ms, amount: -addMoney(amt, charges) });
+      totalContributions = addMoney(totalContributions, amt);
       fifoEvents.push({ ms, order: 0, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+      if (txKeys.size > 0) {
+        txKeys.forEach((k) => backedHoldingKeys.add(k));
+      } else {
+        anonymousBuyTotal = addMoney(anonymousBuyTotal, amt);
+      }
+    } else if (CONTRIBUTION_TYPES.has(tType)) {
+      datedFlows.push({ ms, amount: -addMoney(amt, charges) });
+      totalContributions = addMoney(totalContributions, amt);
     } else if (SELL_TYPES.has(tType)) {
-      datedFlows.push({ ms, amount: amt });
+      const netInflow = subMoney(amt, charges);
+      if (netInflow !== 0) {
+        datedFlows.push({ ms, amount: netInflow });
+      }
       totalWithdrawals = addMoney(totalWithdrawals, amt);
       fifoEvents.push({ ms, order: 1, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+    } else if (WITHDRAWAL_TYPES.has(tType)) {
+      const netInflow = subMoney(amt, charges);
+      if (netInflow !== 0) {
+        datedFlows.push({ ms, amount: netInflow });
+      }
+      totalWithdrawals = addMoney(totalWithdrawals, amt);
     } else if (INCOME_TYPES.has(tType)) {
-      datedFlows.push({ ms, amount: amt });
+      const netInflow = subMoney(amt, charges);
+      if (netInflow !== 0) {
+        datedFlows.push({ ms, amount: netInflow });
+      }
       dividendsInterest = addMoney(dividendsInterest, amt);
     }
   });
 
   const fifoLots = new Map<string, Array<{ units: number; unitCost: number }>>();
   let realizedPnl = 0;
-  let realizedPnlIncomplete = false;
+  let realizedPnlIncomplete = zeroAmtSellIncomplete;
+  let sellExceededLots = false;
   fifoEvents.sort((a, b) => a.ms - b.ms || a.order - b.order || a.idx - b.idx);
   for (const ev of fifoEvents) {
     const lots = fifoLots.get(ev.instrKey) || [];
@@ -1642,17 +1792,28 @@ export function executePortfolioMetricsTS(inputs: {
       }
       if (remaining > 1e-4) {
         realizedPnlIncomplete = true;
+        sellExceededLots = true;
       }
     }
   }
   realizedPnl = roundMoney(realizedPnl);
 
+  let unmatchedOpenInvested = 0;
+  for (const rec of openHoldingRecords) {
+    const matched = Array.from(rec.keys).some((k) => backedHoldingKeys.has(k));
+    if (!matched) {
+      unmatchedOpenInvested = addMoney(unmatchedOpenInvested, rec.invested);
+    }
+  }
+  const unbackedOpenInvested = Math.max(0, subMoney(unmatchedOpenInvested, anonymousBuyTotal));
+  const totalCapitalInvested = addMoney(totalContributions, unbackedOpenInvested);
+
   const distinctTxDates = new Set(datedFlows.map((f) => Math.floor(f.ms / 86_400_000)));
   const hasInflowWithdrawals = datedFlows.some((f) => f.amount > 0);
   const hasIrregularCashflows = distinctTxDates.size > 1 || hasInflowWithdrawals;
 
-  if (datedFlows.length === 0 && Number.isFinite(earliestMs) && totalInvested > 0) {
-    datedFlows.push({ ms: earliestMs, amount: -totalInvested });
+  if (totalContributions === 0 && Number.isFinite(earliestMs) && unbackedOpenInvested > 0) {
+    datedFlows.push({ ms: earliestMs, amount: -unbackedOpenInvested });
   }
   if (finalValuation > 0) {
     datedFlows.push({ ms: nowMs, amount: finalValuation });
@@ -1762,7 +1923,26 @@ export function executePortfolioMetricsTS(inputs: {
   harvestCandidates.sort((a, b) => Math.abs(Number(b.unrealized_pnl)) - Math.abs(Number(a.unrealized_pnl)));
   const ltcgFreeHeadroom = Math.min(ltcgGains, 125000);
 
-  const totalPnl = subMoney(finalValuation, totalInvested);
+  const unrealizedPnl = subMoney(finalValuation, totalInvested);
+  let reconciliationMode: string;
+  let totalPnl: number;
+  if (sellExceededLots) {
+    reconciliationMode = "INCOMPLETE_COST_BASIS";
+    totalPnl = subMoney(addMoney(addMoney(unrealizedPnl, realizedPnl), dividendsInterest), totalCharges);
+  } else {
+    if (totalContributions > 0 && unbackedOpenInvested === 0) {
+      reconciliationMode = "COMPLETE_CASHFLOW_HISTORY";
+    } else if (totalContributions > 0) {
+      reconciliationMode = "MIXED_HOLDINGS_AND_CASHFLOWS";
+    } else {
+      reconciliationMode = "HOLDINGS_SNAPSHOT_ONLY";
+    }
+    totalPnl = subMoney(
+      subMoney(addMoney(addMoney(finalValuation, totalWithdrawals), dividendsInterest), totalCapitalInvested),
+      totalCharges
+    );
+  }
+  const absReturnDenom = totalCapitalInvested > 0 ? totalCapitalInvested : totalInvested;
   const sortedByPnl = [...holdingSummaries].sort(
     (a, b) => Number(b.unrealized_pnl) - Number(a.unrealized_pnl)
   );
@@ -1770,20 +1950,40 @@ export function executePortfolioMetricsTS(inputs: {
   return {
     currency,
     total_invested: totalInvested.toFixed(2),
+    total_contributions: totalContributions.toFixed(2),
+    total_capital_invested: totalCapitalInvested.toFixed(2),
     current_valuation: finalValuation.toFixed(2),
     total_pnl: totalPnl.toFixed(2),
-    unrealized_pnl: totalPnl.toFixed(2),
+    unrealized_pnl: unrealizedPnl.toFixed(2),
     realized_pnl: realizedPnl.toFixed(2),
     realized_pnl_incomplete: realizedPnlIncomplete,
     dividends_interest: dividendsInterest.toFixed(2),
     total_charges: totalCharges.toFixed(2),
     total_withdrawals: totalWithdrawals.toFixed(2),
-    absolute_return_percent: totalInvested > 0 ? percentMoney(totalPnl, totalInvested, { clamp: false }) : 0,
+    absolute_return_percent: absReturnDenom > 0 ? percentMoney(totalPnl, absReturnDenom, { clamp: false }) : 0,
+    cashflow_reconciliation: {
+      total_contributions: totalContributions.toFixed(2),
+      unbacked_open_invested: unbackedOpenInvested.toFixed(2),
+      total_capital_invested: totalCapitalInvested.toFixed(2),
+      total_withdrawals_and_proceeds: totalWithdrawals.toFixed(2),
+      dividends_and_interest: dividendsInterest.toFixed(2),
+      total_charges: totalCharges.toFixed(2),
+      ending_valuation: finalValuation.toFixed(2),
+      realized_pnl: realizedPnl.toFixed(2),
+      unrealized_pnl: unrealizedPnl.toFixed(2),
+      reconciled_total_pnl: totalPnl.toFixed(2),
+      net_cash_outflow: subMoney(
+        subMoney(addMoney(totalCapitalInvested, totalCharges), totalWithdrawals),
+        dividendsInterest
+      ).toFixed(2),
+      reconciliation_mode: reconciliationMode,
+      realized_pnl_incomplete: realizedPnlIncomplete,
+    },
     portfolio_holding_years: portfolioYears,
     cagr_percent: cagrPercent,
     cagr_applicable: cagrApplicable,
     cagr_inapplicable_reason: cagrInapplicableReason,
-    xirr_percent: xirrDiag.rate !== null ? +(xirrDiag.rate * 100).toFixed(2) : null,
+    xirr_percent: xirrDiag.rate !== null ? roundMoney(xirrDiag.rate * 100) : null,
     xirr_status: xirrDiag.status,
     xirr_npv_residual: xirrDiag.npvResidual,
     xirr_multiple_roots: xirrDiag.multipleRoots,

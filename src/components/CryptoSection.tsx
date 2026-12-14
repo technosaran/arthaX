@@ -166,15 +166,16 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, [onNavigate]);
 
   const formatUSD = useCallback((val: number) => {
+    const safeVal = Number.isFinite(val) ? val : 0;
     return new Intl.NumberFormat("en-US", {
       style: "currency",
       currency: "USD",
       maximumFractionDigits: 2,
-    }).format(val);
+    }).format(safeVal);
   }, []);
 
   const formatINR = useCallback((valUsd: number): string | null => {
-    if (!usdInrRate || usdInrRate <= 0) return null;
+    if (!usdInrRate || usdInrRate <= 0 || !Number.isFinite(valUsd)) return null;
     return new Intl.NumberFormat("en-IN", {
       style: "currency",
       currency: "INR",
@@ -183,9 +184,10 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, [usdInrRate]);
 
   const formatCryptoQuantity = useCallback((val: number) => {
-    if (val === 0) return "0.00";
-    if (val >= 1000) return val.toLocaleString("en-US", { maximumFractionDigits: 2 });
-    if (val >= 1) return val.toLocaleString("en-US", { maximumFractionDigits: 4 });
+    if (!Number.isFinite(val) || val === 0) return "0.00";
+    const absVal = Math.abs(val);
+    if (absVal >= 1000) return val.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    if (absVal >= 1) return val.toLocaleString("en-US", { maximumFractionDigits: 4 });
     return val.toLocaleString("en-US", { maximumFractionDigits: 8 });
   }, []);
 

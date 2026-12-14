@@ -344,14 +344,24 @@ export async function fetchBinanceSpotAccount(
 export async function fetchBinance24hrTickers(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: Record<string, BinanceTicker>; error?: string }> {
-  const cached = tickersMemoryCache.get(baseUrl);
+  let safeOrigin: string;
+  try {
+    safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Untrusted Binance API host",
+    };
+  }
+
+  const cached = tickersMemoryCache.get(safeOrigin);
   if (cached && cached.expiresAt > Date.now()) {
     return { success: true, data: cached.data };
   }
 
-  return coalesceInFlight(`binance:tickers:${baseUrl}`, async () => {
+  return coalesceInFlight(`binance:tickers:${safeOrigin}`, async () => {
     try {
-      const url = `${baseUrl}/api/v3/ticker/24hr`;
+      const url = `${safeOrigin}/api/v3/ticker/24hr`;
       const res = await fetch(url, {
         method: "GET",
         headers: {
@@ -365,7 +375,10 @@ export async function fetchBinance24hrTickers(
         return { success: false, error: `Binance Ticker HTTP ${res.status}` };
       }
 
-      const list = (await res.json()) as BinanceTicker[];
+      const list = (await res.json().catch(() => null)) as BinanceTicker[] | null;
+      if (!Array.isArray(list)) {
+        return { success: false, error: "Invalid Binance ticker payload" };
+      }
       const map: Record<string, BinanceTicker> = {};
 
       for (const t of list) {
@@ -374,7 +387,7 @@ export async function fetchBinance24hrTickers(
         }
       }
 
-      tickersMemoryCache.set(baseUrl, { expiresAt: Date.now() + 10_000, data: map });
+      tickersMemoryCache.set(safeOrigin, { expiresAt: Date.now() + 10_000, data: map });
       return { success: true, data: map };
     } catch (err) {
       return {
@@ -396,10 +409,13 @@ export async function fetchBinanceMyTrades(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceRawTrade[]; error?: string }> {
   try {
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const cleanSymbol = symbol.trim().toUpperCase();
+    const clampedLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
     const timestamp = Date.now();
-    const query = `symbol=${symbol}&limit=${limit}&timestamp=${timestamp}`;
+    const query = `symbol=${encodeURIComponent(cleanSymbol)}&limit=${clampedLimit}&recvWindow=5000&timestamp=${timestamp}`;
     const signature = generateBinanceSignature(query, apiSecret);
-    const url = `${baseUrl}/api/v3/myTrades?${query}&signature=${signature}`;
+    const url = `${safeOrigin}/api/v3/myTrades?${query}&signature=${signature}`;
 
     const res = await fetch(url, {
       method: "GET",
@@ -418,8 +434,8 @@ export async function fetchBinanceMyTrades(
       };
     }
 
-    const data = (await res.json()) as BinanceRawTrade[];
-    return { success: true, data };
+    const data = (await res.json().catch(() => [])) as BinanceRawTrade[];
+    return { success: true, data: Array.isArray(data) ? data : [] };
   } catch (err) {
     return {
       success: false,
@@ -541,7 +557,15 @@ export function calculateTradeStats(trades: CalculatedCryptoTrade[]): CryptoTrad
       totalSellsUsd += t.quoteQty;
       sellTradesCount++;
     }
-    totalFeesUsd += t.commission;
+    const commAsset = (t.commissionAsset || "USDT").toUpperCase();
+    if (STABLECOINS.has(commAsset)) {
+      totalFeesUsd += t.commission;
+    } else if (commAsset === t.baseAsset.toUpperCase() && t.price > 0) {
+      totalFeesUsd += t.commission * t.price;
+    } else if (commAsset === t.quoteAsset.toUpperCase() && t.qty > 0 && t.price > 0) {
+      // If quote is non-USD (e.g. BTC), approximate via quoteQty ratio when USD price unavailable
+      totalFeesUsd += t.commission * (t.quoteQty > 0 && t.price > 0 ? t.quoteQty / (t.qty * t.price) : 1);
+    }
   }
 
   return {
@@ -856,7 +880,8 @@ export async function fetchBinanceBookTicker(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceBookTicker; error?: string }> {
   try {
-    const url = `${baseUrl}/api/v3/ticker/bookTicker${symbol ? `?symbol=${symbol.toUpperCase()}` : ""}`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/api/v3/ticker/bookTicker${symbol ? `?symbol=${encodeURIComponent(symbol.toUpperCase())}` : ""}`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },
@@ -908,7 +933,8 @@ export async function fetchBinanceAvgPrice(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceAvgPrice; error?: string }> {
   try {
-    const url = `${baseUrl}/api/v3/avgPrice?symbol=${symbol.toUpperCase()}`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/api/v3/avgPrice?symbol=${encodeURIComponent(symbol.toUpperCase())}`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },
@@ -961,7 +987,8 @@ export async function fetchBinanceSystemStatus(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceSystemStatus; error?: string }> {
   try {
-    const url = `${baseUrl}/sapi/v1/system/status`;
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const url = `${safeOrigin}/sapi/v1/system/status`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },
@@ -983,8 +1010,9 @@ export async function fetchBinanceTime(
   baseUrl: string = "https://api.binance.com"
 ): Promise<{ success: boolean; data?: BinanceServerTime; error?: string }> {
   try {
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
     const localBefore = Date.now();
-    const url = `${baseUrl}/api/v3/time`;
+    const url = `${safeOrigin}/api/v3/time`;
     const res = await fetch(url, {
       method: "GET",
       headers: { "User-Agent": "arthaX-Portfolio/1.0" },

@@ -255,3 +255,47 @@ def test_mixed_gain_loss_consistency_and_partial_exit(engine):
     assert partial_exit["unrealized_return_percent"] == 20.0
     assert partial_exit["realized_return_percent"] == 20.0
     assert partial_exit["is_profit"] is True
+
+
+def test_fifo_matching_for_out_of_order_buy_sell_without_buy_price_or_pnl(engine):
+    # Separate BUY and SELL ledger rows without buy_price or precomputed pnl, delivered out of chronological order
+    res = engine.calculate({
+        "holdings": [
+            {"id": "h-infy", "symbol": "INFY", "quantity": "5", "avg_price": "1200.00", "current_price": "1500.00"},
+        ],
+        "transactions": [
+            {"symbol": "INFY", "type": "SELL", "quantity": "15", "price": "1500.00", "amount": "22500.00", "charges": "50.00", "transaction_date": "2025-06-15"},
+            {"symbol": "INFY", "type": "BUY", "quantity": "10", "price": "1000.00", "amount": "10000.00", "charges": "20.00", "transaction_date": "2025-01-10"},
+            {"symbol": "INFY", "type": "BUY", "quantity": "10", "price": "1200.00", "amount": "12000.00", "charges": "20.00", "transaction_date": "2025-03-10"},
+        ],
+    })
+    # FIFO consumes 10 @ 1002.00 (=10020) + 5 @ 1202.00 (=6010) => cost 16030; proceeds 22500 - 50 sell charges - 16030 = 6420.00
+    assert res["realized_cost_basis"] == "16030.00"
+    assert res["total_realized_pnl"] == "6420.00"
+    assert res["total_unrealized_pnl"] == "1500.00"
+    assert res["total_absolute_return"] == "7920.00"
+
+
+def test_explicit_zero_pnl_on_sell_is_preserved_not_recomputed(engine):
+    res = engine.calculate({
+        "holdings": [],
+        "transactions": [
+            {"symbol": "ABC", "type": "SELL", "quantity": "10", "price": "150.00", "buy_price": "100.00", "pnl": "0.00"},
+        ],
+    })
+    assert res["total_realized_pnl"] == "0.00"
+    assert res["realized_cost_basis"] == "1000.00"
+
+
+def test_bonus_and_split_adjust_fifo_cost_basis(engine):
+    res = engine.calculate({
+        "holdings": [],
+        "transactions": [
+            {"symbol": "WIPRO", "type": "BUY", "quantity": "10", "price": "400.00", "amount": "4000.00", "transaction_date": "2025-01-01"},
+            {"symbol": "WIPRO", "type": "SPLIT", "split_ratio": "2", "transaction_date": "2025-03-01"},
+            {"symbol": "WIPRO", "type": "SELL", "quantity": "10", "price": "250.00", "amount": "2500.00", "transaction_date": "2025-06-01"},
+        ],
+    })
+    # After 2:1 split, 20 shares @ 200. Selling 10 @ 250 -> cost 2000, realized PnL = +500.00
+    assert res["realized_cost_basis"] == "2000.00"
+    assert res["total_realized_pnl"] == "500.00"

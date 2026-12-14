@@ -190,7 +190,7 @@ export async function performZerodhaAutoLogin(
     // -------------------------------------------------------------------------
     // Step 1: Submit Zerodha User ID & Password
     // -------------------------------------------------------------------------
-    logger.info("[Zerodha Auto-Login] Step 1: Submitting credentials for user:", userId);
+    logger.info(`Step 1: Submitting credentials for user ${userId.slice(0, 2)}••••`, "ZerodhaAutoLogin");
 
     const loginBody = new URLSearchParams();
     loginBody.append("user_id", userId);
@@ -211,7 +211,7 @@ export async function performZerodhaAutoLogin(
 
     if (!loginRes.ok || !loginJson || loginJson.status !== "success") {
       const errMsg = loginJson?.message || "Login request rejected by Zerodha";
-      logger.error("[Zerodha Auto-Login] Step 1 Failed:", errMsg);
+      logger.error("Step 1 Failed", "ZerodhaAutoLogin", undefined, { reason: errMsg });
       return {
         success: false,
         error: `Zerodha authentication failed: ${errMsg}`,
@@ -229,7 +229,7 @@ export async function performZerodhaAutoLogin(
     // -------------------------------------------------------------------------
     // Step 2: Compute and Submit TOTP 2FA
     // -------------------------------------------------------------------------
-    logger.info("[Zerodha Auto-Login] Step 2: Generating and submitting TOTP 2FA...");
+    logger.info("Step 2: Generating and submitting TOTP 2FA", "ZerodhaAutoLogin");
     const totpCode = generateTOTP(totpSecret);
 
     const twofaBody = new URLSearchParams();
@@ -255,7 +255,7 @@ export async function performZerodhaAutoLogin(
 
     if (!twofaRes.ok || !twofaJson || twofaJson.status !== "success") {
       const errMsg = twofaJson?.message || "2FA TOTP verification failed";
-      logger.error("[Zerodha Auto-Login] Step 2 Failed:", errMsg);
+      logger.error("Step 2 Failed", "ZerodhaAutoLogin", undefined, { reason: errMsg });
       return {
         success: false,
         error: `Zerodha 2FA failed: ${errMsg}`,
@@ -265,7 +265,7 @@ export async function performZerodhaAutoLogin(
     // -------------------------------------------------------------------------
     // Step 3: Call Kite Connect Login URL to get request_token redirect
     // -------------------------------------------------------------------------
-    logger.info("[Zerodha Auto-Login] Step 3: Fetching Kite Connect OAuth redirect...");
+    logger.info("Step 3: Fetching Kite Connect OAuth redirect", "ZerodhaAutoLogin");
 
     let currentUrl = `https://kite.zerodha.com/connect/login?api_key=${encodeURIComponent(apiKey)}&v=3`;
     let requestToken: string | null = null;
@@ -295,7 +295,7 @@ export async function performZerodhaAutoLogin(
       if (!location) {
         // Check body text for request_token if rendered directly
         const bodyText = await connectRes.text();
-        const match = bodyText.match(/request_token=([a-zA-Z0-9]+)/);
+        const match = bodyText.match(/request_token=([a-zA-Z0-9_-]+)/);
         if (match) {
           requestToken = match[1];
         }
@@ -319,7 +319,7 @@ export async function performZerodhaAutoLogin(
     }
 
     if (!requestToken) {
-      logger.error("[Zerodha Auto-Login] Failed to obtain request_token from Kite redirect.");
+      logger.error("Failed to obtain request_token from Kite redirect", "ZerodhaAutoLogin");
       return {
         success: false,
         error: "Unable to retrieve request_token from Kite Connect authorization redirect.",
@@ -329,18 +329,18 @@ export async function performZerodhaAutoLogin(
     // -------------------------------------------------------------------------
     // Step 4: Exchange request_token for access_token with Kite Connect API
     // -------------------------------------------------------------------------
-    logger.info("[Zerodha Auto-Login] Step 4: Exchanging request_token with Kite Connect...");
+    logger.info("Step 4: Exchanging request_token with Kite Connect", "ZerodhaAutoLogin");
     const exchange = await exchangeRequestToken(apiKey, apiSecret, requestToken);
 
     if (!exchange.success || !exchange.accessToken) {
-      logger.error("[Zerodha Auto-Login] Step 4 Exchange failed:", exchange.error);
+      logger.error("Step 4 Exchange failed", "ZerodhaAutoLogin", undefined, { reason: exchange.error });
       return {
         success: false,
         error: exchange.error || "Failed to exchange request_token for Kite Connect access_token.",
       };
     }
 
-    logger.info("[Zerodha Auto-Login] Success! New daily access_token obtained.");
+    logger.info("New daily access_token obtained", "ZerodhaAutoLogin");
     return {
       success: true,
       accessToken: exchange.accessToken,
@@ -349,7 +349,7 @@ export async function performZerodhaAutoLogin(
       profile: exchange.profile as Record<string, unknown> | null | undefined,
     };
   } catch (err: unknown) {
-    logger.error("[Zerodha Auto-Login] Unexpected exception:", "ZerodhaAutoLogin", err);
+    logger.error("Unexpected exception during auto-login", "ZerodhaAutoLogin", err);
     return {
       success: false,
       error: err instanceof Error ? err.message : "Unexpected network error during Zerodha auto-login.",

@@ -8,6 +8,7 @@ import { Select } from "@/components/ui/Select";
 import { Badge } from "@/components/ui/Badge";
 import EntityLogo from "@/components/EntityLogo";
 import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, readJsonSafe } from "@/utils/apiClient";
 import { MASTER_EXPENSE_CATEGORIES } from "@/utils/categoryTaxonomy";
 import { formatINRFlex as formatINR } from "@/utils/money";
 import { CheckSquare, GitMerge, Loader2, Search, Store, Square, RefreshCw } from "lucide-react";
@@ -53,11 +54,11 @@ export default function MerchantsManagerModal({
     setTargetName("");
     try {
       const res = await fetch("/api/v1/merchants");
-      const json = await res.json().catch(() => ({}));
+      const json = (await readJsonSafe(res)) as { success?: boolean; data?: { merchants?: MerchantSummary[] } } | null;
       if (res.ok && json?.success && Array.isArray(json.data?.merchants)) {
-        setMerchants(json.data.merchants as MerchantSummary[]);
+        setMerchants(json.data.merchants);
       } else {
-        showToast("Load Failed", json?.error?.message || "Could not load merchant directory.", "error");
+        showToast("Load Failed", extractApiErrorMessage(json, "Could not load merchant directory."), "error");
       }
     } catch {
       showToast("Load Failed", "Could not load merchant directory.", "error");
@@ -127,9 +128,9 @@ export default function MerchantsManagerModal({
           rulePattern: selectedMerchants[0]?.rawTitles[0] || targetName.trim(),
         }),
       });
-      const json = await res.json().catch(() => ({}));
+      const json = (await readJsonSafe(res)) as { success?: boolean; data?: { updatedCount?: number } } | null;
       if (!res.ok || !json?.success) {
-        showToast("Merge Failed", json?.error?.message || "Could not merge merchants.", "error");
+        showToast("Merge Failed", extractApiErrorMessage(json, "Could not merge merchants."), "error");
         return;
       }
 
@@ -285,8 +286,17 @@ export default function MerchantsManagerModal({
               return (
                 <div
                   key={merchant.key}
+                  role="checkbox"
+                  aria-checked={isSelected}
+                  tabIndex={0}
                   onClick={() => toggleSelectMerchant(merchant)}
-                  className={`px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      toggleSelectMerchant(merchant);
+                    }
+                  }}
+                  className={`px-3.5 py-2.5 flex items-center justify-between gap-3 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
                     isSelected
                       ? "bg-emerald-500/10"
                       : "hover:bg-[var(--app-card-hover)]/40"

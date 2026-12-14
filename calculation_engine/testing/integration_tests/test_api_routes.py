@@ -231,3 +231,67 @@ def test_transactions_classify_batch_api(client):
     # Zomato check
     assert classified[2]["merchant_name"] == "Zomato"
     assert classified[2]["category"] == "Food & Dining"
+
+
+def test_calculation_health_readiness_and_extended_request_schemas(client):
+    health = client.get("/api/calculations/health")
+    assert health.status_code == 200
+    h_json = health.json()
+    assert h_json["status"] == "healthy"
+    assert h_json["ready"] is True
+    assert h_json["engine_provenance"] == "python_fastapi_afce"
+    assert h_json["checks"]["engines_loaded"] is True
+    assert h_json["checks"]["fx_policy_loaded"] is True
+
+    port_res = client.post(
+        "/api/calculations/portfolio",
+        json={
+            "holdings": [
+                {
+                    "symbol": "TCS",
+                    "quantity": 10,
+                    "avg_buy_price": 3000,
+                    "current_price": 3600,
+                    "purchase_date": "2025-01-01",
+                }
+            ],
+            "transactions": [],
+            "valuation_date": "2026-01-01",
+            "sub_periods": [
+                {"start_value": 10000, "end_value": 11000, "cash_flow": 0},
+                {"start_value": 11000, "end_value": 12100, "cash_flow": 0},
+            ],
+        },
+    )
+    assert port_res.status_code == 200
+    port_data = port_res.json()["data"]
+    assert port_data["twr"]["twr_percent"] == 21.0
+    assert port_data["portfolio_holding_years"] == 1.0
+
+    tax_res = client.post(
+        "/api/calculations/tax",
+        json={
+            "assessment_year": "2026-2027",
+            "buy_lots": [
+                {
+                    "symbol": "INFY",
+                    "asset_class": "equity",
+                    "quantity": 10,
+                    "price": 1000,
+                    "buy_date": "2024-01-01",
+                }
+            ],
+            "sell_orders": [
+                {
+                    "symbol": "INFY",
+                    "asset_class": "equity",
+                    "quantity": 10,
+                    "price": 1500,
+                    "sell_date": "2025-08-01",
+                }
+            ],
+        },
+    )
+    assert tax_res.status_code == 200
+    assert tax_res.json()["data"]["realized"]["equityStcgGain"] == 0.0
+    assert tax_res.json()["data"]["realized"]["equityLtcgGain"] == 5000.0

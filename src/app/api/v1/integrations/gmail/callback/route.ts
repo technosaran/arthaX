@@ -6,6 +6,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import { logger } from "@/utils/logger";
 
 export async function GET(req: NextRequest) {
   let baseOrigin: string;
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
 
   // 1. Surface direct Google error if present
   if (error) {
-    console.error("[Gmail OAuth Callback] Google OAuth error:", error, errorDescription);
+    logger.error("Google OAuth error in callback", "GmailOAuthCallback", undefined, { error, errorDescription });
     let friendlyMessage = errorDescription || error;
     if (error === "access_denied") {
       friendlyMessage = "Google authorization was cancelled. Please authorize statement read permissions to connect Gmail.";
@@ -67,14 +68,17 @@ export async function GET(req: NextRequest) {
     nonce = verified.nonce;
   } catch (stateErr: unknown) {
     const msg = stateErr instanceof Error ? stateErr.message : "Invalid OAuth state";
-    console.error("[Gmail OAuth Callback] State verification failed:", msg);
+    logger.error("OAuth state verification failed", "GmailOAuthCallback", stateErr);
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&error=${encodeURIComponent(msg)}`);
   }
 
   // 2b. Session Binding: Validate current session matches initiating user if session exists
   const currentAuth = await getAuthenticatedUser(req);
   if (currentAuth.userId && currentAuth.userId !== userId) {
-    console.error("[Gmail OAuth Callback] Session mismatch:", currentAuth.userId, "expected:", userId);
+    logger.error("OAuth callback session mismatch", "GmailOAuthCallback", undefined, {
+      expectedUserId: userId,
+      actualUserId: currentAuth.userId,
+    });
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Security Alert: User session mismatch. Re-authentication required.")}`
     );
@@ -83,13 +87,13 @@ export async function GET(req: NextRequest) {
   // 2c. Enforce one-time state consumption & CSRF Nonce Cookie (Fail Closed)
   const cookieNonce = req.cookies.get("arthax_oauth_nonce")?.value;
   if (!cookieNonce) {
-    console.error("[Gmail OAuth Callback] Missing CSRF nonce cookie");
+    logger.error("Missing CSRF nonce cookie on Gmail callback", "GmailOAuthCallback");
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Security Alert: Missing CSRF nonce cookie. Connection aborted.")}`
     );
   }
   if (!constantTimeCompare(cookieNonce, nonce)) {
-    console.error("[Gmail OAuth Callback] CSRF nonce cookie mismatch");
+    logger.error("CSRF nonce cookie mismatch on Gmail callback", "GmailOAuthCallback");
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("CSRF state nonce mismatch between cookie and state payload.")}`
     );
@@ -103,21 +107,21 @@ export async function GET(req: NextRequest) {
     });
 
     if (nonceRpcErr) {
-      console.error("[Gmail OAuth Callback] Nonce consumption RPC error:", nonceRpcErr);
+      logger.error("Nonce consumption RPC error", "GmailOAuthCallback", nonceRpcErr);
       return buildRedirectResponse(
         `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Database error during security verification: nonce validation failed")}`
       );
     }
 
     if (consumed !== true) {
-      console.error("[Gmail OAuth Callback] Nonce already consumed or expired");
+      logger.error("OAuth nonce already consumed or expired", "GmailOAuthCallback");
       return buildRedirectResponse(
         `${baseOrigin}/?tab=settings&error=${encodeURIComponent("OAuth state has already been used or has expired. Please initiate a new connection.")}`
       );
     }
   } catch (rpcErr: unknown) {
     const msg = rpcErr instanceof Error ? rpcErr.message : "Security verification failed";
-    console.error("[Gmail OAuth Callback] Nonce consumption exception:", msg);
+    logger.error("Nonce consumption exception", "GmailOAuthCallback", rpcErr);
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&error=${encodeURIComponent(msg)}`);
   }
 
@@ -128,14 +132,14 @@ export async function GET(req: NextRequest) {
   const codeVerifier = req.cookies.get("arthax_oauth_verifier")?.value;
 
   if (!codeVerifier) {
-    console.error("[Gmail OAuth Callback] Missing PKCE code verifier cookie");
+    logger.error("Missing PKCE code verifier cookie", "GmailOAuthCallback");
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Security Alert: Missing PKCE code verifier cookie. Connection aborted.")}`
     );
   }
 
   if (!clientId || !clientSecret) {
-    console.error("[Gmail OAuth Callback] GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET missing on server");
+    logger.error("GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET missing on server", "GmailOAuthCallback");
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Server Google OAuth credentials missing")}`
     );
@@ -155,20 +159,24 @@ export async function GET(req: NextRequest) {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(tokenRequestBody),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!tokenRes.ok) {
-      const errText = await tokenRes.text();
-      console.error("[Gmail OAuth Callback] Token exchange failed:", tokenRes.status, errText);
+      const errText = await tokenRes.text().catch(() => "");
+      logger.error("Google token exchange failed", "GmailOAuthCallback", undefined, {
+        status: tokenRes.status,
+        detail: errText.slice(0, 300),
+      });
       return buildRedirectResponse(
         `${baseOrigin}/?tab=settings&error=${encodeURIComponent(`Google token exchange failed (${tokenRes.status})`)}`
       );
     }
 
-    const tokenData = await tokenRes.json();
-    const accessToken = tokenData.access_token;
-    const refreshToken = tokenData.refresh_token;
-    const expiresIn = tokenData.expires_in || 3600;
+    const tokenData = await tokenRes.json().catch(() => ({}));
+    const accessToken = tokenData?.access_token;
+    const refreshToken = tokenData?.refresh_token;
+    const expiresIn = tokenData?.expires_in || 3600;
 
     if (!accessToken) {
       return buildRedirectResponse(
@@ -181,13 +189,14 @@ export async function GET(req: NextRequest) {
     try {
       const userinfoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8_000),
       });
       if (userinfoRes.ok) {
-        const userInfo = await userinfoRes.json();
-        emailAddress = userInfo.email || "";
+        const userInfo = await userinfoRes.json().catch(() => ({}));
+        emailAddress = userInfo?.email || "";
       }
     } catch (uErr) {
-      console.warn("[Gmail OAuth Callback] Could not fetch user email:", uErr);
+      logger.warn("Could not fetch Gmail userinfo email", "GmailOAuthCallback", undefined, uErr);
     }
 
     // 5. Encrypt tokens at rest using dedicated master key
@@ -216,7 +225,7 @@ export async function GET(req: NextRequest) {
       .upsert(dbPayload, { onConflict: "user_id" });
 
     if (upsertErr) {
-      console.error("[Gmail OAuth Callback] Database upsert failed:", upsertErr);
+      logger.error("Database upsert failed during Gmail OAuth callback", "GmailOAuthCallback", upsertErr);
       return buildRedirectResponse(
         `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Database error saving Google integration tokens")}`
       );
@@ -226,8 +235,7 @@ export async function GET(req: NextRequest) {
 
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&connected=gmail`);
   } catch (err: unknown) {
-    const rawMsg = err instanceof Error ? err.message : "Unexpected failure during Google authentication";
-    console.error("[Gmail OAuth Callback] Exception during token processing:", rawMsg);
+    logger.error("Exception during Gmail OAuth callback token processing", "GmailOAuthCallback", err);
     const msg = safeServerErrorMessage(err, "Unexpected failure during Google authentication");
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&error=${encodeURIComponent(msg)}`);
   }

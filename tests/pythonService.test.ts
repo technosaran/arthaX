@@ -1,17 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+  callPythonCalculationService,
+  checkPythonServiceReadiness,
+  getPythonServiceHealthStats,
   getPythonServiceUrl,
   isPythonServiceHealthy,
   ensurePythonServiceOnline,
   getCalculationEngineUnreachableMessage,
+  resetPythonServiceHealthStatsForTests,
   resolvePythonExecutable,
 } from "@/utils/pythonService";
+import { logger } from "@/utils/logger";
 
 describe("Python Service Manager Suite", () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    resetPythonServiceHealthStatsForTests();
   });
 
   afterEach(() => {
@@ -158,6 +165,166 @@ describe("Python Service Manager Suite", () => {
         if (prev !== undefined) process.env.PYTHON_PATH = prev;
         else delete process.env.PYTHON_PATH;
       }
+    });
+  });
+
+  describe("hardened readiness, retry, validation, and observability", () => {
+    it("rejects HTTP 200 responses that lack valid healthy JSON or have ready=false", async () => {
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError("Unexpected token < in JSON");
+        },
+      });
+      expect(await isPythonServiceHealthy("http://127.0.0.1:8000")).toBe(false);
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "healthy", ready: false }),
+      });
+      expect(await isPythonServiceHealthy("http://127.0.0.1:8000")).toBe(false);
+    });
+
+    it("distinguishes unconfigured, unreachable, degraded, and healthy in checkPythonServiceReadiness", async () => {
+      const unconfigured = await checkPythonServiceReadiness("");
+      expect(unconfigured).toMatchObject({
+        configured: false,
+        reachable: false,
+        healthy: false,
+        ready: false,
+        status: "unconfigured",
+      });
+
+      global.fetch = vi.fn().mockRejectedValueOnce(new Error("connect ECONNREFUSED"));
+      const unreachable = await checkPythonServiceReadiness("http://127.0.0.1:8000");
+      expect(unreachable).toMatchObject({
+        configured: true,
+        reachable: false,
+        healthy: false,
+        status: "unreachable",
+      });
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        json: async () => ({ status: "degraded", ready: false }),
+      });
+      const degraded = await checkPythonServiceReadiness("http://127.0.0.1:8000");
+      expect(degraded).toMatchObject({
+        configured: true,
+        reachable: true,
+        healthy: false,
+        status: "degraded",
+      });
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "healthy", ready: true, engine_provenance: "python_fastapi_afce" }),
+      });
+      const healthy = await checkPythonServiceReadiness("http://127.0.0.1:8000");
+      expect(healthy).toMatchObject({
+        configured: true,
+        reachable: true,
+        healthy: true,
+        ready: true,
+        status: "healthy",
+        engineProvenance: "python_fastapi_afce",
+      });
+    });
+
+    it("retries transient 503 once, does not retry 422, tags provenance, and logs recurring failures", async () => {
+      expect(DEFAULT_PYTHON_REQUEST_TIMEOUT_MS).toBe(2500);
+
+      // Transient 503 followed by 200 success
+      global.fetch = vi
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          json: async () => ({ detail: "warming up" }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { net_worth: "100000.00" } }),
+        });
+
+      const okRes = await callPythonCalculationService({
+        baseUrl: "http://127.0.0.1:8000",
+        path: "/api/calculations/networth",
+        body: { accounts: [] },
+      });
+      expect(okRes.ok).toBe(true);
+      expect(okRes.attempts).toBe(2);
+      expect(okRes.engineProvenance).toBe("python_fastapi_afce");
+
+      // Validation 422 must fail immediately without retry
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 422,
+        json: async () => ({ detail: "Invalid assessment year" }),
+      });
+      const valErr = await callPythonCalculationService({
+        baseUrl: "http://127.0.0.1:8000",
+        path: "/api/calculations/tax",
+        body: {},
+        maxRetries: 2,
+      });
+      expect(valErr.ok).toBe(false);
+      expect(valErr.status).toBe(422);
+      expect(valErr.attempts).toBe(1);
+      expect(valErr.retryableFailure).toBe(false);
+
+      // Recurring failures (3 consecutive network errors) escalate to logger.error
+      const errSpy = vi.spyOn(logger, "error").mockImplementation(() => {});
+      global.fetch = vi.fn().mockRejectedValue(new Error("timeout"));
+      for (let i = 0; i < 3; i++) {
+        await callPythonCalculationService({
+          baseUrl: "http://127.0.0.1:8000",
+          path: "/api/calculations/portfolio",
+          body: {},
+          maxRetries: 0,
+        });
+      }
+      expect(getPythonServiceHealthStats().consecutiveFailures).toBe(3);
+      expect(errSpy).toHaveBeenCalled();
+    });
+
+    it("supports custom healthPath/headers in checkPythonServiceReadiness and fails closed on empty baseUrl in callPythonCalculationService", async () => {
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "healthy", ready: true, engine_provenance: "python_fastapi_afce", active_modules: ["TaxEngine"] }),
+      });
+
+      const readiness = await checkPythonServiceReadiness("http://127.0.0.1:8000", {
+        timeoutMs: 1200,
+        healthPath: "/api/py/calculations/health",
+        headers: { "X-Request-Id": "req_test_1" },
+      });
+      expect(readiness.healthy).toBe(true);
+      expect(readiness.payload?.active_modules).toEqual(["TaxEngine"]);
+      expect(global.fetch).toHaveBeenCalledWith(
+        "http://127.0.0.1:8000/api/py/calculations/health",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Accept: "application/json",
+            "X-Request-Id": "req_test_1",
+          }),
+        })
+      );
+
+      const unconfiguredCall = await callPythonCalculationService({
+        baseUrl: "",
+        path: "/api/py/calculations/networth",
+        body: {},
+      });
+      expect(unconfiguredCall.ok).toBe(false);
+      expect(unconfiguredCall.status).toBe(503);
+      expect(unconfiguredCall.attempts).toBe(0);
     });
   });
 });

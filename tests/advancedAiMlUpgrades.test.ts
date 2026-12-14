@@ -117,4 +117,34 @@ describe("Embedded Engine Holt Forecast & Per-Merchant Anomaly Baseline", () => 
     expect(spike?.anomaly_type).toBe("merchant_spike");
     expect(String(spike?.anomaly_reason || "")).toContain("Chai Point");
   });
+
+  it("abstains on P2P personal names and classifies monthly subscriptions accurately", () => {
+    const clf = new MultimodalTransactionClassifier();
+
+    expect(
+      clf.predict("UPI/412345678901/ANKIT VERMA/ankit@oksbi", {
+        amount: 500,
+        date: "2026-12-05",
+      })
+    ).toBeNull();
+    expect(
+      clf.predict("UPI/412345678901/RAHUL SHARMA/rahul@okicici", {
+        amount: 500,
+        date: "2026-12-05",
+      })
+    ).toBeNull();
+
+    const netflix = clf.predict("NETFLIX MONTHLY PLAN", {
+      amount: 649,
+      date: "2026-12-05",
+    });
+    expect(netflix?.category).toBe("Entertainment & OTT");
+
+    const concat = clf.predict("APOLLOPHARMACY RETAIL CHENNAI", {
+      amount: 640,
+      date: "2026-12-08",
+    });
+    expect(concat?.category).toBe("Health & Medical");
+    expect(concat?.needs_user_confirmation).toBe(true);
+  });
 });

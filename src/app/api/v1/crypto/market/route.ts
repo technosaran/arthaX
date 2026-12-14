@@ -108,9 +108,9 @@ export async function GET(req: NextRequest) {
         : {
             symbol: symbolParam,
             bidPrice: depth.highestBid,
-            bidQty: depth.bids[0]?.quantity || 1.25,
+            bidQty: depth.bids[0]?.quantity ?? 0,
             askPrice: depth.lowestAsk,
-            askQty: depth.asks[0]?.quantity || 1.15,
+            askQty: depth.asks[0]?.quantity ?? 0,
             spread: depth.spread,
             spreadPercent: depth.spreadPercent,
           };
@@ -170,7 +170,7 @@ export async function GET(req: NextRequest) {
           },
         },
         marketSummary: {
-          totalListedPairs: Math.max(tickerList.length, 2480),
+          totalListedPairs: tickerList.length,
           activeQuoteAsset: "USDT",
           topGainers,
           topLosers,

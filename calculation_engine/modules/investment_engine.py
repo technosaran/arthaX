@@ -16,6 +16,7 @@ from ..core.precision import (
     DEFAULT_CURRENCY,
 )
 from ..core.base_calculator import BaseCalculator
+from ..core.validators import parse_iso_date
 
 
 class InvestmentEngine(BaseCalculator):
@@ -92,56 +93,140 @@ class InvestmentEngine(BaseCalculator):
                 "is_profit": unrealized >= Decimal("0.00"),
             })
 
-        # 2. Process Transactions for Realized P&L, Realized Cost Basis, Dividends & Interest
-        for tx in transactions:
-            tx_type = str(tx.get("type") or "").upper()
+        # 2. Process Transactions chronologically for Realized P&L, Realized Cost Basis, Dividends & Interest
+        fifo_lots: Dict[str, List[Dict[str, Decimal]]] = {}
+
+        def _tx_sort_key(item: Any) -> Any:
+            idx, tx_obj = item
+            d_raw = tx_obj.get("transaction_date") or tx_obj.get("date") or tx_obj.get("trade_date")
+            parsed = parse_iso_date(d_raw) if d_raw else None
+            t_up = str(tx_obj.get("type") or tx_obj.get("tx_type") or "").upper()
+            prio = 0 if t_up in ("BUY", "SIP", "SPLIT", "BONUS") else 1
+            return (0 if parsed is not None else 1, parsed.isoformat() if parsed is not None else "", prio, idx)
+
+        for _, tx in sorted(enumerate(transactions), key=_tx_sort_key):
+            tx_type = str(tx.get("type") or tx.get("tx_type") or "").upper()
             amt = to_decimal(tx.get("amount", 0))
+            instr_key = str(
+                tx.get("symbol")
+                or tx.get("ticker")
+                or tx.get("isin")
+                or tx.get("holding_id")
+                or tx.get("scheme_code")
+                or tx.get("scheme_name")
+                or tx.get("name")
+                or "__DEFAULT__"
+            ).strip().upper()
+            charges = to_decimal(
+                tx.get("brokerage_charges")
+                if tx.get("brokerage_charges") is not None
+                else tx.get("charges", 0)
+            ) + to_decimal(tx.get("taxes", 0))
 
             if tx_type in ("DIVIDEND", "COUPON_PAYOUT", "INTEREST"):
-                total_dividends_interest += amt
-            elif tx_type == "BUY":
+                total_dividends_interest += amt - charges
+            elif tx_type in ("BUY", "SIP"):
+                buy_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+                buy_px = to_decimal(tx.get("price") or tx.get("price_or_nav") or tx.get("nav") or 0)
                 buy_amt = amt
-                if buy_amt <= Decimal("0"):
-                    buy_qty = to_decimal(tx.get("quantity", 0))
-                    buy_px = to_decimal(tx.get("price", 0))
-                    if buy_qty > Decimal("0") and buy_px > Decimal("0"):
-                        buy_amt = buy_qty * buy_px
+                if buy_amt <= Decimal("0") and buy_qty > Decimal("0") and buy_px > Decimal("0"):
+                    buy_amt = buy_qty * buy_px
                 if buy_amt > Decimal("0"):
                     total_buy_amount += buy_amt
-            elif tx_type == "SELL":
+                if buy_qty > Decimal("0"):
+                    lot_total_cost = (buy_amt if buy_amt > Decimal("0") else Decimal("0.00")) + charges
+                    fifo_lots.setdefault(instr_key, []).append(
+                        {
+                            "qty": buy_qty,
+                            "unit_cost": lot_total_cost / buy_qty,
+                        }
+                    )
+            elif tx_type == "BONUS":
+                bonus_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+                if bonus_qty > Decimal("0"):
+                    fifo_lots.setdefault(instr_key, []).append(
+                        {
+                            "qty": bonus_qty,
+                            "unit_cost": Decimal("0"),
+                        }
+                    )
+            elif tx_type == "SPLIT":
+                lots = fifo_lots.get(instr_key, [])
+                ratio = to_decimal(tx.get("split_ratio") or tx.get("ratio") or 0)
+                split_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+                if ratio <= Decimal("0") and split_qty > Decimal("0") and lots:
+                    open_qty = sum((lot["qty"] for lot in lots), Decimal("0"))
+                    if open_qty > Decimal("0"):
+                        ratio = (open_qty + split_qty) / open_qty
+                if ratio > Decimal("0") and lots:
+                    for lot in lots:
+                        lot["qty"] = lot["qty"] * ratio
+                        lot["unit_cost"] = lot["unit_cost"] / ratio
+            elif tx_type in ("SELL", "REDEEM"):
                 sell_pnl_raw = tx.get("pnl")
-                sell_qty = to_decimal(tx.get("quantity", 0))
-                sell_price = to_decimal(tx.get("price", 0))
+                sell_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+                sell_price = to_decimal(tx.get("price") or tx.get("price_or_nav") or tx.get("nav") or 0)
                 buy_price = to_decimal(tx.get("buy_price", 0))
-                charges = to_decimal(
-                    tx.get("brokerage_charges")
-                    if tx.get("brokerage_charges") is not None
-                    else tx.get("charges", 0)
+
+                has_amount = tx.get("amount") is not None
+                proceeds = (
+                    amt
+                    if has_amount
+                    else (
+                        sell_qty * sell_price
+                        if (sell_qty > Decimal("0") and sell_price > Decimal("0"))
+                        else None
+                    )
                 )
 
-                sell_pnl = to_decimal(sell_pnl_raw, 0) if sell_pnl_raw is not None else Decimal("0.00")
-                if sell_pnl == Decimal("0.00") and buy_price > Decimal("0"):
-                    # Calculate sell PnL from price and cost
-                    sell_pnl = (sell_qty * (sell_price - buy_price)) - charges
-                total_realized_pnl += sell_pnl
+                # Consume FIFO lots whenever sell_qty > 0 so lot inventory stays accurate
+                fifo_matched_qty = Decimal("0")
+                fifo_matched_cost = Decimal("0")
+                if sell_qty > Decimal("0") and fifo_lots.get(instr_key):
+                    remaining = sell_qty
+                    lots = fifo_lots[instr_key]
+                    while remaining > Decimal("0") and lots:
+                        head = lots[0]
+                        take = min(remaining, head["qty"])
+                        fifo_matched_qty += take
+                        fifo_matched_cost += take * head["unit_cost"]
+                        head["qty"] -= take
+                        remaining -= take
+                        if head["qty"] <= Decimal("1e-9"):
+                            lots.pop(0)
 
-                if buy_price > Decimal("0") and sell_qty > Decimal("0"):
-                    realized_cost_basis += sell_qty * buy_price
-                else:
-                    has_amount = tx.get("amount") is not None
-                    proceeds = (
-                        amt
-                        if has_amount
-                        else (
-                            sell_qty * sell_price
-                            if (sell_qty > Decimal("0") and sell_price > Decimal("0"))
-                            else None
-                        )
-                    )
-                    if proceeds is not None:
+                if sell_pnl_raw is not None:
+                    sell_pnl = to_decimal(sell_pnl_raw, 0)
+                    total_realized_pnl += sell_pnl
+                    if buy_price > Decimal("0") and sell_qty > Decimal("0"):
+                        realized_cost_basis += sell_qty * buy_price
+                    elif fifo_matched_qty > Decimal("0"):
+                        realized_cost_basis += fifo_matched_cost
+                    elif proceeds is not None:
                         implied_cost = proceeds - sell_pnl
                         if implied_cost > Decimal("0"):
                             realized_cost_basis += implied_cost
+                elif buy_price > Decimal("0") and sell_qty > Decimal("0"):
+                    eff_sell_price = (
+                        sell_price
+                        if sell_price > Decimal("0")
+                        else ((proceeds / sell_qty) if proceeds is not None else Decimal("0"))
+                    )
+                    sell_pnl = (sell_qty * (eff_sell_price - buy_price)) - charges
+                    total_realized_pnl += sell_pnl
+                    realized_cost_basis += sell_qty * buy_price
+                elif fifo_matched_qty > Decimal("0") and proceeds is not None:
+                    matched_proceeds = (
+                        proceeds * (fifo_matched_qty / sell_qty)
+                        if sell_qty > Decimal("0") and fifo_matched_qty < sell_qty
+                        else proceeds
+                    )
+                    sell_pnl = matched_proceeds - charges - fifo_matched_cost
+                    total_realized_pnl += sell_pnl
+                    realized_cost_basis += fifo_matched_cost
+                else:
+                    if proceeds is not None:
+                        realized_cost_basis += max(Decimal("0.00"), proceeds)
 
         # Fallback for fully exited portfolios where SELL lacked amount/buy_price but BUY inflows exist
         if total_invested <= Decimal("0") and realized_cost_basis <= Decimal("0") and total_buy_amount > Decimal("0"):

@@ -12,6 +12,44 @@ from typing import Optional, List, Dict, Any, Tuple
 
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .statement_validator import validate_statement_math
+from ..investment_ingestion.base_adapter import sanitize_csv_text_cell
+
+_CSV_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_MALFORMED_DATE_CANDIDATE_RE = re.compile(
+    r"^(?:\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}|\d{1,2}[-/\s][A-Za-z]{3,9}[-/\s]\d{2,4})$"
+)
+
+
+def sanitize_csv_cell(val: Optional[str]) -> str:
+    """Sanitizes text cells against CSV formula injection while preserving valid numeric inputs."""
+    if val is None:
+        return ""
+    raw_str = str(val)
+    has_leading_control = raw_str.startswith(("\t", "\r"))
+    cleaned, _ = sanitize_csv_text_cell(raw_str)
+    if has_leading_control or raw_str.lstrip().startswith(("=", "@")):
+        while cleaned and cleaned[0] in _CSV_FORMULA_TRIGGER_PREFIXES:
+            cleaned = cleaned.lstrip("=+-@\t\r").strip()
+    else:
+        while cleaned and cleaned[0] in ("=", "@", "\t", "\r"):
+            cleaned = cleaned.lstrip("=@\t\r").strip()
+        while cleaned and cleaned[0] in ("+", "-"):
+            next_cleaned, disarmed = sanitize_csv_text_cell(cleaned)
+            if not disarmed:
+                break
+            cleaned = next_cleaned
+    return cleaned
+
+
+def is_malformed_date_token(raw: Optional[str]) -> bool:
+    """Returns True when a cell looks like an explicit date string that failed date parsing."""
+    if not raw:
+        return False
+    s = str(raw).strip()
+    if not s:
+        return False
+    first_tok = s.split()[0]
+    return bool(_MALFORMED_DATE_CANDIDATE_RE.match(s) or _MALFORMED_DATE_CANDIDATE_RE.match(first_tok))
 
 
 def detect_account_type_from_text(text: Optional[str]) -> str:
@@ -461,7 +499,9 @@ def extract_pdf_table_transactions(doc, parse_date_fn, parse_amount_fn, invalid_
                             direction = "DEBIT"
                             dir_confidence = 0.98
                             dir_reason = "EXPLICIT_DR_MARKER"
-                        elif raw_amt < Decimal("0.00"):
+                        elif raw_amt < Decimal("0.00") or (
+                            amt_cell.strip().startswith("(") and amt_cell.strip().endswith(")")
+                        ):
                             direction = "DEBIT"
                             dir_confidence = 0.95
                             dir_reason = "NEGATIVE_AMOUNT_SIGN"
@@ -773,7 +813,9 @@ class BaseBankAdapter(ABC):
 
         tx_dir: Optional[str] = None
         if len(dir_by_slot) >= 2:
-            tx_dir = dir_by_slot[1] or dir_by_slot[0]
+            # Slot 0 is the running balance's CR/DR marker (e.g. '10,550.00 CR'); never let it
+            # masquerade as the transaction's own direction when slot 1 has no explicit marker.
+            tx_dir = dir_by_slot[1]
         elif len(dir_by_slot) == 1:
             tx_dir = dir_by_slot[0]
         return amt_candidates, tx_dir
@@ -828,6 +870,10 @@ class BaseBankAdapter(ABC):
         bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
         amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
+        body_tokens = self._strip_trailing_amount_tokens(tokens[1:])
+        clean_narration = " ".join(body_tokens).strip() or " ".join(tokens[1:]).strip()
+        body_upper = clean_narration.upper()
+
         dir_ambig = False
         dir_conf = 1.0
         dir_reason = "EXPLICIT"
@@ -837,13 +883,13 @@ class BaseBankAdapter(ABC):
         elif trailing_dir == "DEBIT":
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b(?!\.)", upper_c):
+        elif re.search(r"\bCR\b", body_upper) and not re.search(r"\bDR\b(?!\.)", body_upper):
             direction = "CREDIT"
             dir_reason = "EXPLICIT_CR_MARKER"
-        elif re.search(r"\bDR\b(?!\.)", upper_c):
+        elif re.search(r"\bDR\b(?!\.)", body_upper):
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif any(k in upper_c for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):
+        elif any(k in body_upper for k in ("DEPOSIT", "SALARY", "CREDITED", "REFUND", "REVERSAL")):
             direction = "CREDIT"
             dir_conf = 0.85
             dir_reason = "NARRATION_CREDIT_CUE"
@@ -854,9 +900,6 @@ class BaseBankAdapter(ABC):
             dir_ambig = True
 
         ref_no = extract_transaction_reference(combined)
-
-        body_tokens = self._strip_trailing_amount_tokens(tokens[1:])
-        clean_narration = " ".join(body_tokens).strip() or " ".join(tokens[1:]).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],

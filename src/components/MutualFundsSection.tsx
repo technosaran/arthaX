@@ -552,9 +552,17 @@ export default function MutualFundsSection() {
       showToast("Invalid Current NAV", "Current NAV must be a valid non-negative number.", "warning");
       return;
     }
-    const parsedSipAmount = mfIsSipActive ? Math.max(0, Number(mfSipAmount) || 0) : 0;
-    const parsedSipDay = Math.min(31, Math.max(1, Number(mfSipDay) || 5));
-    const parsedStepUp = Math.max(0, Number(mfSipStepUp) || 0);
+    const parsedSipAmount = mfIsSipActive ? (mfSipAmount.trim() ? Number(mfSipAmount) : 0) : 0;
+    if (mfIsSipActive && (!Number.isFinite(parsedSipAmount) || parsedSipAmount <= 0)) {
+      showToast("Invalid SIP Amount", "Active SIPs require a monthly SIP amount greater than ₹0.", "warning");
+      return;
+    }
+    const parsedSipDay = Math.min(31, Math.max(1, Math.round(Number(mfSipDay) || 5)));
+    const parsedStepUp = mfIsSipActive && mfSipStepUp.trim() ? Number(mfSipStepUp) : 0;
+    if (!Number.isFinite(parsedStepUp) || parsedStepUp < 0 || parsedStepUp > 100) {
+      showToast("Invalid Step-Up %", "Annual step-up must be between 0% and 100%.", "warning");
+      return;
+    }
 
     setSavingMf(true);
     try {
@@ -674,11 +682,11 @@ export default function MutualFundsSection() {
 
     for (const h of holdings) {
       const liveQuote = quotes[h.scheme_code];
-      const nav = liveQuote?.currentNav || h.current_nav || h.avg_nav;
-      const change = liveQuote?.change || 0;
+      const nav = Number(liveQuote?.currentNav ?? h.current_nav ?? h.avg_nav) || 0;
+      const change = Number(liveQuote?.change) || 0;
 
       const units = Number(h.units) || 0;
-      const invested = Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * (Number(h.avg_nav) || 0)).toFixed(2);
+      const invested = units === 0 ? 0 : (Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * (Number(h.avg_nav) || 0)).toFixed(2));
       const currentVal = +(units * nav).toFixed(2);
 
       totalInvested += invested;
@@ -958,6 +966,8 @@ export default function MutualFundsSection() {
             <button
               type="button"
               onClick={() => setDisplayMode("table")}
+              aria-label="Table view"
+              aria-pressed={displayMode === "table"}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 displayMode === "table"
                   ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border-[var(--app-border)] shadow-xs"
@@ -970,6 +980,8 @@ export default function MutualFundsSection() {
             <button
               type="button"
               onClick={() => setDisplayMode("grid")}
+              aria-label="Card view"
+              aria-pressed={displayMode === "grid"}
               className={`p-1.5 rounded-lg border transition-all cursor-pointer ${
                 displayMode === "grid"
                   ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] border-[var(--app-border)] shadow-xs"
@@ -1167,6 +1179,7 @@ export default function MutualFundsSection() {
                               <button
                                 type="button"
                                 onClick={() => openEditMfModal(h)}
+                                aria-label={`Edit ${h.scheme_name}`}
                                 className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                                 title="Edit mutual fund units, NAV, or SIP"
                               >
@@ -1307,6 +1320,7 @@ export default function MutualFundsSection() {
                         <button
                           type="button"
                           onClick={() => openEditMfModal(h)}
+                          aria-label={`Edit ${h.scheme_name}`}
                           className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                           title="Edit Fund"
                         >
@@ -1396,6 +1410,7 @@ export default function MutualFundsSection() {
                         <button
                           type="button"
                           onClick={() => openEditMfModal(h)}
+                          aria-label={`Edit SIP schedule for ${h.scheme_name}`}
                           className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                           title="Edit SIP schedule"
                         >

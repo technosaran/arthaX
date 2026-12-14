@@ -208,4 +208,162 @@ describe("Zerodha Multi-Demat Isolation & ISIN Sync", () => {
     const stockDel = deletedCalls.find((c) => c.table === "stock_holdings");
     expect(stockDel?.ids).toEqual(["old-z-1"]);
   });
+
+  it("handles non-JSON Kite 502 responses, preserves F&O positions when insert fails, cleans up exited Zerodha bonds, and fails on DB upsert errors", async () => {
+    mockFetch.mockImplementation(async (url: string) => {
+      if (url.includes("/portfolio/holdings")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: [
+                {
+                  tradingsymbol: "RELIANCE",
+                  exchange: "NSE",
+                  isin: "INE002A01018",
+                  quantity: 5,
+                  t1_quantity: 0,
+                  average_price: 2500,
+                  last_price: 2900,
+                },
+              ],
+            }),
+        };
+      }
+      if (url.includes("/portfolio/positions")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: {
+                net: [
+                  {
+                    tradingsymbol: "NIFTY26NOV24000CE",
+                    quantity: 50,
+                    lot_size: 25,
+                    average_price: 120,
+                    last_price: 140,
+                    product: "NRML",
+                    m2m: 1000,
+                  },
+                ],
+              },
+            }),
+        };
+      }
+      if (url.includes("/mf/holdings")) {
+        return {
+          ok: false,
+          status: 502,
+          text: async () => "<html><body>502 Bad Gateway</body></html>",
+        };
+      }
+      if (url.includes("/user/margins")) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ data: { equity: { net: 5000 } } }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ data: {} }) };
+    });
+
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "zerodha_integrations") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  user_id: "u1",
+                  api_key: "k1",
+                  api_secret: "s1",
+                  access_token: "t1",
+                  token_generated_at: new Date().toISOString(),
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: () => ({ eq: async () => ({ error: null }) }),
+        };
+      }
+      if (table === "accounts") {
+        return {
+          select: () => ({
+            eq: () => ({
+              or: () => ({
+                order: () => ({
+                  limit: async () => ({ data: [{ id: "acc-z", balance: 1000 }], error: null }),
+                }),
+              }),
+            }),
+          }),
+          update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+        };
+      }
+      if (table === "bond_holdings") {
+        return {
+          select: () => ({
+            eq: async () => ({
+              data: [
+                { id: "bond-z-exited", isin: "IN0020230085", source: "zerodha_api", demat_account: "ZERODHA" },
+                { id: "bond-manual-1", isin: "INE134E08KJ9", source: "manual", demat_account: "INDIABONDS" },
+              ],
+              error: null,
+            }),
+          }),
+          delete: () => ({
+            eq: () => ({
+              in: async (_col: string, ids: string[]) => {
+                deletedCalls.push({ table, ids });
+                return { error: null };
+              },
+            }),
+          }),
+        };
+      }
+      if (table === "stock_holdings") {
+        return {
+          upsert: async () => ({ error: { message: "stock_holdings write failed" } }),
+        };
+      }
+      if (table === "fno_positions") {
+        return {
+          select: () => ({
+            eq: async () => ({ data: [{ id: "fno-old-1", strategy_name: "Zerodha Live Sync" }], error: null }),
+          }),
+          insert: async () => ({ error: { message: "fno insert rejected" } }),
+          delete: () => ({
+            eq: () => ({
+              in: async (_col: string, ids: string[]) => {
+                deletedCalls.push({ table, ids });
+                return { error: null };
+              },
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({ eq: async () => ({ data: [], error: null }) }),
+        upsert: async () => ({ error: null }),
+        delete: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
+      };
+    });
+
+    const res = await syncAllZerodhaSections("u1");
+    expect(res.success).toBe(false);
+    expect(res.stocksSynced).toBe(0);
+    expect(res.fnoSynced).toBe(0);
+    expect(res.error).toContain("stock_holdings upsert");
+    expect(res.error).toContain("fno_positions insert");
+    expect(res.error).toContain("invalid non-JSON response");
+    // Old F&O positions must NOT be wiped when insert failed
+    expect(deletedCalls.some((c) => c.table === "fno_positions")).toBe(false);
+    // Exited Zerodha bond must be cleaned up while preserving manual bond
+    const bondDel = deletedCalls.find((c) => c.table === "bond_holdings");
+    expect(bondDel?.ids).toEqual(["bond-z-exited"]);
+  });
 });

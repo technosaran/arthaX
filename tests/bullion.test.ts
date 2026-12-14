@@ -203,5 +203,56 @@ describe("Physical Gold & Silver Bullion Engine", () => {
       expect(summary.byItemType["JEWELRY"]).toBeDefined();
       expect(summary.byItemType["BAR"]).toBeDefined();
     });
+
+    it("avoids IEEE-754 float drift on fractional bullion weights and multi-holding sums", () => {
+      const holdings: BullionHolding[] = [
+        {
+          id: "f1",
+          user_id: "user-1",
+          metal: "GOLD",
+          name: "Fractional Gold Coin",
+          item_type: "COIN",
+          purity: "24K",
+          purity_percentage: 99.9,
+          weight_grams: 1.125,
+          quantity: 1,
+          buy_price_per_gram: 8000,
+          making_charges: 0,
+          tax_gst: 0,
+          total_buy_price: 9000.1,
+          purchase_date: "2026-01-01",
+          storage_location: "Safe",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+        {
+          id: "f2",
+          user_id: "user-1",
+          metal: "GOLD",
+          name: "Fractional Silver/Gold Add",
+          item_type: "COIN",
+          purity: "24K",
+          purity_percentage: 99.9,
+          weight_grams: 0.25,
+          quantity: 1,
+          buy_price_per_gram: 8000,
+          making_charges: 0,
+          tax_gst: 0,
+          total_buy_price: 2000.2,
+          purchase_date: "2026-01-01",
+          storage_location: "Safe",
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        },
+      ];
+      const summary = calculatePortfolioSummary(holdings, {
+        ...mockRates,
+        gold24kPerGram: 8000,
+      });
+      // 9000.1 + 2000.2 in raw JS float is 11000.300000000001; BigInt money math keeps exact 11000.3
+      expect(summary.totalInvested).toBe(11000.3);
+      expect(summary.totalCurrentValue).toBe(11000);
+      expect(summary.totalUnrealizedPnL).toBe(-0.3);
+    });
   });
 });

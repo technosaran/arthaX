@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
+import { escapeCsvCell, buildCsvContent } from "@/utils/csvExport";
 
 const rootDir = path.resolve(__dirname, "..");
 
@@ -168,5 +169,52 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
         /(text|bg|border)-(purple|indigo)-\d+/
       );
     }
+  });
+
+  it("neutralizes CSV formula injection and reuses shared csvExport helpers in SettingsSection", () => {
+    expect(escapeCsvCell("=CMD('calc')")).toBe(`"'=CMD('calc')"`);
+    expect(escapeCsvCell("  +SUM(A1:A2)")).toBe(`"'  +SUM(A1:A2)"`);
+    expect(escapeCsvCell("-1+1")).toBe(`"'-1+1"`);
+    expect(escapeCsvCell("@import")).toBe(`"'@import"`);
+    expect(escapeCsvCell('He said "hi"')).toBe(`"He said ""hi"""`);
+
+    const csv = buildCsvContent(["Title", "Date"], [["=EVIL()", "2026-12-01"]]);
+    expect(csv.startsWith("\uFEFF")).toBe(true);
+    expect(csv).toContain(`"'=EVIL()"`);
+
+    const settings = readRel("src/components/SettingsSection.tsx");
+    expect(settings).toContain('import { escapeCsvCell } from "@/utils/csvExport"');
+    expect(settings).toContain("function formatCsvMoney");
+    expect(settings).not.toContain("function escapeCSV(");
+  });
+
+  it("enforces financial calculation guards, accessibility attributes, and mobile privacy masking", () => {
+    const dashboard = readRel("src/components/DashboardSection.tsx");
+    expect(dashboard).toContain("expandExpenseCategoryAllocations(curr)");
+    expect(dashboard).toContain("Number.isFinite(runwaySummary.runway_months)");
+
+    const bonds = readRel("src/components/BondsSection.tsx");
+    expect(bonds).toContain('aria-label="Table view"');
+    expect(bonds).toContain('aria-label="Clear bond search"');
+    expect(bonds).toContain("b.current_price !== null && b.current_price !== undefined ? Number(b.current_price) : buyPrice");
+
+    const crypto = readRel("src/components/CryptoSection.tsx");
+    expect(crypto).toContain("const safeVal = Number.isFinite(val) ? val : 0");
+    expect(crypto).toContain("if (!Number.isFinite(val) || val === 0) return \"0.00\"");
+
+    const ledger = readRel("src/components/LedgerSection.tsx");
+    expect(ledger).toContain('aria-label="Previous month"');
+    expect(ledger).toContain('role="button"');
+
+    const walletCard = readRel("mobile/src/components/AppleWalletAccountCard.tsx");
+    const mobileDash = readRel("mobile/src/screens/dashboard/DashboardScreen.tsx");
+    const mobileHub = readRel("mobile/src/screens/hub/HubScreen.tsx");
+    const sparkline = readRel("mobile/src/components/NetWorthSparkline.tsx");
+
+    expect(walletCard).toContain("useFinancial");
+    expect(walletCard).toContain("isPrivacyMasked ?");
+    expect(mobileDash).toContain("isPrivacyMasked");
+    expect(mobileHub).toContain("isPrivacyMasked");
+    expect(sparkline).toContain("fill={`url(#${sparkGradId})`}");
   });
 });

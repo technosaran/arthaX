@@ -12,6 +12,7 @@ import { Wifi, ShieldCheck } from 'lucide-react-native';
 import { Account } from '../types';
 import { BankLogo, getKnownBankMark } from './BankLogo';
 import { formatIndianCurrency } from './CurrencyText';
+import { useFinancial } from '../context/FinancialContext';
 import { MONO_FONT, TABULAR_NUMS_STYLE } from '../theme/platform';
 
 interface AppleWalletAccountCardProps {
@@ -211,9 +212,11 @@ export const AppleWalletAccountCard: React.FC<AppleWalletAccountCardProps> = ({
   onPress,
   style,
 }) => {
+  const { isPrivacyMasked } = useFinancial();
   const theme = getCardTheme(account.name, account.institution, account.type);
   const isCredit = account.type === 'CREDIT_CARD';
   const balanceAmount = isCredit ? Math.abs(account.current_balance) : account.current_balance;
+  const maskedOrFormattedBalance = isPrivacyMasked ? '••••••••' : formatIndianCurrency(balanceAmount);
 
   const handlePress = () => {
     try {
@@ -227,7 +230,7 @@ export const AppleWalletAccountCard: React.FC<AppleWalletAccountCardProps> = ({
       activeOpacity={0.9}
       onPress={handlePress}
       accessibilityRole="button"
-      accessibilityLabel={`${account.name}, ${isCredit ? 'current due' : 'available balance'} ${formatIndianCurrency(balanceAmount)}`}
+      accessibilityLabel={`${account.name}, ${isCredit ? 'current due' : 'available balance'} ${isPrivacyMasked ? 'hidden' : maskedOrFormattedBalance}`}
       style={[
         {
           borderRadius: 22,
@@ -339,7 +342,7 @@ export const AppleWalletAccountCard: React.FC<AppleWalletAccountCardProps> = ({
                 TABULAR_NUMS_STYLE,
               ]}
             >
-              {formatIndianCurrency(balanceAmount)}
+              {maskedOrFormattedBalance}
             </Text>
           </View>
 

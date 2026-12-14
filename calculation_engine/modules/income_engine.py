@@ -133,7 +133,18 @@ class IncomeEngine(BaseCalculator):
         
         from .expense_engine import is_transfer_or_reversal
 
+        seen_exp_keys = set()
         for exp in raw_expenses:
+            exp_id = exp.get("id")
+            exp_date = exp.get("expense_date") or exp.get("transaction_date") or exp.get("date")
+            exp_key = (
+                f"id:{exp_id}"
+                if exp_id
+                else f"sig:{exp.get('title')}:{exp.get('amount')}:{exp_date}:{exp.get('account_id')}"
+            )
+            if exp_key in seen_exp_keys:
+                continue
+            seen_exp_keys.add(exp_key)
             if is_transfer_or_reversal(exp):
                 continue
             tx_type = str(exp.get("transaction_type") or "expense").lower()

@@ -102,10 +102,14 @@ export async function sendTelegramMessage({
       body: JSON.stringify(payload),
     });
 
-    const data = (await response.json()) as TelegramApiResponse<{ message_id: number }>;
+    const data = (await response.json().catch(() => ({ ok: false }))) as TelegramApiResponse<{ message_id: number }>;
 
     if (!response.ok || !data.ok) {
-      console.error("[Telegram API] Telegram Error Response:", data);
+      logger.error("Telegram sendMessage failed", "TelegramAPI", undefined, {
+        status: response.status,
+        errorCode: data.error_code,
+        description: data.description,
+      });
       return {
         success: false,
         error: data.description || `HTTP ${response.status}: Failed to send message to Telegram`,
@@ -120,7 +124,7 @@ export async function sendTelegramMessage({
     };
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : "Network error contacting Telegram API";
-    console.error("[Telegram API] Request failed:", errMsg);
+    logger.error("Telegram sendMessage request failed", "TelegramAPI", err);
     return { success: false, error: errMsg };
   } finally {
     clearTimeout(timeoutId);
@@ -157,10 +161,9 @@ export async function sendTelegramPhoto({
     return { success: false, error: "Invalid or empty Telegram chatId." };
   }
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 9000);
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 9000);
-
     const url = `https://api.telegram.org/bot${token}/sendPhoto`;
     const payload: Record<string, unknown> = {
       chat_id: cleanChatId,
@@ -184,12 +187,15 @@ export async function sendTelegramPhoto({
       },
       body: JSON.stringify(payload),
     });
-    clearTimeout(timeoutId);
 
-    const data = (await response.json()) as TelegramApiResponse<{ message_id: number }>;
+    const data = (await response.json().catch(() => ({ ok: false }))) as TelegramApiResponse<{ message_id: number }>;
 
     if (!response.ok || !data.ok) {
-      console.warn("[Telegram API] sendPhoto failed:", data);
+      logger.warn("Telegram sendPhoto failed", "TelegramAPI", {
+        status: response.status,
+        errorCode: data.error_code,
+        description: data.description,
+      });
       return {
         success: false,
         error: data.description || `HTTP ${response.status}: Failed to send photo to Telegram`,
@@ -204,8 +210,10 @@ export async function sendTelegramPhoto({
     };
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : "Network error contacting Telegram API";
-    console.error("[Telegram API] Photo request failed:", errMsg);
+    logger.error("Telegram sendPhoto request failed", "TelegramAPI", err);
     return { success: false, error: errMsg };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -240,9 +248,10 @@ export async function setTelegramWebhook({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
     });
 
-    const data = (await res.json()) as TelegramApiResponse;
+    const data = (await res.json().catch(() => ({ ok: false }))) as TelegramApiResponse;
     if (!res.ok || !data.ok) {
       return { success: false, error: data.description || "Failed to set webhook" };
     }
@@ -268,8 +277,10 @@ export async function getTelegramWebhookInfo(): Promise<{
   }
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
-    const data = (await res.json()) as TelegramApiResponse<Record<string, unknown>>;
+    const res = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = (await res.json().catch(() => ({ ok: false }))) as TelegramApiResponse<Record<string, unknown>>;
     if (!res.ok || !data.ok) {
       return { success: false, error: data.description || "Failed to get webhook info" };
     }
@@ -292,8 +303,9 @@ export async function deleteTelegramWebhook(): Promise<{ success: boolean; descr
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/deleteWebhook`, {
       method: "POST",
+      signal: AbortSignal.timeout(8000),
     });
-    const data = (await res.json()) as TelegramApiResponse;
+    const data = (await res.json().catch(() => ({ ok: false }))) as TelegramApiResponse;
     if (!res.ok || !data.ok) {
       return { success: false, error: data.description || "Failed to delete webhook" };
     }
@@ -337,9 +349,10 @@ export async function setTelegramBotCommands(): Promise<{ success: boolean; desc
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ commands }),
+      signal: AbortSignal.timeout(8000),
     });
 
-    const data = (await res.json()) as TelegramApiResponse;
+    const data = (await res.json().catch(() => ({ ok: false }))) as TelegramApiResponse;
     if (!res.ok || !data.ok) {
       return { success: false, error: data.description || "Failed to set bot commands" };
     }
@@ -370,6 +383,7 @@ export async function answerTelegramCallbackQuery(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5000),
     });
     return { success: true };
   } catch (err: unknown) {
@@ -1252,9 +1266,12 @@ export async function getTelegramFileBuffer(fileId: string): Promise<{ buffer: B
       signal: controller.signal,
     });
     if (!fileRes.ok) return null;
-    const fileData = await fileRes.json();
+    const fileData = await fileRes.json().catch(() => ({ ok: false }));
     if (!fileData.ok || !fileData.result?.file_path) {
-      console.error("[Telegram getFile] Error:", fileData);
+      logger.error("Telegram getFile failed", "TelegramUtils", undefined, {
+        errorCode: fileData?.error_code,
+        description: fileData?.description,
+      });
       return null;
     }
     const filePath = String(fileData.result.file_path);

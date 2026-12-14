@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
     if (rawTrades && rawTrades.length > 0) {
       trades = rawTrades.map((t) => {
         const symbol = t.symbol || "";
-        const baseAsset = symbol.replace(/(USDT|USDC|FDUSD|BUSD|BTC|ETH|BNB)$/, "") || symbol;
+        const baseAsset = symbol.replace(/(USDT|USDC|FDUSD|BUSD|TUSD|BTC|ETH|BNB)$/, "") || symbol;
         const quoteAsset = symbol.slice(baseAsset.length) || "USDT";
 
         return {

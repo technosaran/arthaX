@@ -63,14 +63,12 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
         signal: controller.signal,
       });
 
-      clearTimeout(timeout);
-
       if (!res.ok) {
         console.warn(`[MF NAV] Provider returned HTTP ${res.status} for scheme ${cleanCode}`);
         return null;
       }
 
-      const json = await res.json();
+      const json = await res.json().catch(() => null);
       const meta = json?.meta;
       const dataList = json?.data;
 
@@ -115,9 +113,10 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
 
       return quote;
     } catch (err) {
-      clearTimeout(timeout);
       console.error(`[MF NAV] Failed to fetch NAV for ${cleanCode}:`, err);
       return null;
+    } finally {
+      clearTimeout(timeout);
     }
   });
 }

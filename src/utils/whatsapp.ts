@@ -1,3 +1,5 @@
+import { logger } from "@/utils/logger";
+
 /**
  * Utility to send WhatsApp messages using Meta Cloud API (Graph API)
  */
@@ -14,7 +16,7 @@ export async function sendWhatsAppTextMessage({
   const pId = phoneNumberId || process.env.WHATSAPP_PHONE_NUMBER_ID;
 
   if (!token || !pId) {
-    console.warn("[WhatsApp API] Missing WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID in environment.");
+    logger.warn("Missing WHATSAPP_ACCESS_TOKEN or WHATSAPP_PHONE_NUMBER_ID in environment", "WhatsAppAPI");
     return {
       success: false,
       error: "WhatsApp API credentials not configured in environment variables",
@@ -49,16 +51,20 @@ export async function sendWhatsAppTextMessage({
       }),
     });
 
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      console.error("[WhatsApp API] Meta API Error:", data);
+      logger.error("Meta WhatsApp API error", "WhatsAppAPI", undefined, {
+        status: response.status,
+        errorCode: data?.error?.code,
+        message: data?.error?.message,
+      });
       return { success: false, error: data?.error?.message || "Failed to send WhatsApp message" };
     }
 
     return { success: true, data };
   } catch (err: unknown) {
     const errMsg = err instanceof Error ? err.message : "Network error calling Meta API";
-    console.error("[WhatsApp API] Request failed:", errMsg);
+    logger.error("WhatsApp request failed", "WhatsAppAPI", err);
     return { success: false, error: errMsg };
   } finally {
     clearTimeout(timeoutId);

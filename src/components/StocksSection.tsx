@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR, mulMoney, roundMoney, subMoney } from "@/utils/money";
+import { addMoney, formatINRFlex as formatINR, mulMoney, roundMoney, subMoney } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
@@ -350,7 +350,7 @@ export default function StocksSection() {
         "Zerodha Synced!",
         count > 0
           ? `Successfully synced ${count} stocks from Zerodha Kite.`
-          : `Zerodha sync completed! Wallet balance: ₹${wallet ?? 0}. No active stock holdings in Zerodha DEMAT.`,
+          : `Zerodha sync completed! Wallet balance: ${formatINR(Number(wallet) || 0)}. No active stock holdings in Zerodha DEMAT.`,
         "success"
       );
       await invalidateAllFinancialCache(user?.id);
@@ -552,7 +552,7 @@ export default function StocksSection() {
       });
     }
 
-    const totalPnL = totalCurrentValue - totalInvested;
+    const totalPnL = subMoney(totalCurrentValue, totalInvested);
     const totalPnLPercent = totalInvested > 0 ? (totalPnL / totalInvested) * 100 : 0;
     const dayChangePercent = totalPrevValue > 0 ? (totalDayChange / totalPrevValue) * 100 : 0;
 
@@ -811,6 +811,8 @@ export default function StocksSection() {
               <button
                 type="button"
                 onClick={() => setDisplayMode("table")}
+                aria-label="Zerodha Kite Table View"
+                aria-pressed={displayMode === "table"}
                 className={`p-1.5 rounded-lg text-xs transition-colors ${
                   displayMode === "table"
                     ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] font-semibold shadow-xs"
@@ -823,6 +825,8 @@ export default function StocksSection() {
               <button
                 type="button"
                 onClick={() => setDisplayMode("grid")}
+                aria-label="Visual Card Grid"
+                aria-pressed={displayMode === "grid"}
                 className={`p-1.5 rounded-lg text-xs transition-colors ${
                   displayMode === "grid"
                     ? "bg-[var(--app-card-elevated)] text-[var(--app-fg)] font-semibold shadow-xs"
@@ -1008,6 +1012,7 @@ export default function StocksSection() {
                                 href={getKiteChartUrl(h.symbol, h.exchange)}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                aria-label={`Open ${h.symbol} chart in Zerodha Kite`}
                                 className="p-1.5 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 transition-colors"
                                 title="Open Chart in Zerodha Kite"
                               >
@@ -1016,6 +1021,7 @@ export default function StocksSection() {
                               <button
                                 type="button"
                                 onClick={() => openEditStockModal(h)}
+                                aria-label={`Edit ${h.symbol}`}
                                 className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                                 title="Edit holding, target, stop-loss or notes"
                               >
@@ -1024,6 +1030,7 @@ export default function StocksSection() {
                               <button
                                 type="button"
                                 onClick={() => handleDeleteStock(h)}
+                                aria-label={`Delete ${h.symbol}`}
                                 className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors"
                                 title="Delete holding"
                               >
@@ -1117,6 +1124,7 @@ export default function StocksSection() {
                           href={getKiteChartUrl(h.symbol, h.exchange)}
                           target="_blank"
                           rel="noopener noreferrer"
+                          aria-label={`View ${h.symbol} chart on Zerodha Kite`}
                           className="p-1.5 rounded-lg border border-orange-500/30 bg-orange-500/10 text-orange-400 hover:bg-orange-500/20 transition-colors"
                           title="View Chart on Zerodha Kite"
                         >
@@ -1125,6 +1133,7 @@ export default function StocksSection() {
                         <button
                           type="button"
                           onClick={() => openEditStockModal(h)}
+                          aria-label={`Edit ${h.symbol}`}
                           className="p-1.5 rounded-lg border border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)] hover:bg-[var(--app-card-elevated)] transition-colors"
                           title="Edit Stock"
                         >
@@ -1133,6 +1142,7 @@ export default function StocksSection() {
                         <button
                           type="button"
                           onClick={() => handleDeleteStock(h)}
+                          aria-label={`Delete ${h.symbol}`}
                           className="p-1.5 rounded-lg border border-rose-500/20 text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                           title="Delete holding"
                         >
@@ -1318,7 +1328,10 @@ export default function StocksSection() {
                   <tbody className="divide-y divide-[var(--app-border)]">
                     {transactions.map((txn) => {
                       const isBuy = txn.type === "BUY";
-                      const totalAmount = txn.quantity * txn.price + (txn.brokerage_charges || 0);
+                      const totalAmount = addMoney(
+                        mulMoney(Number(txn.quantity) || 0, Number(txn.price) || 0),
+                        Number(txn.brokerage_charges) || 0
+                      );
 
                       return (
                         <tr key={txn.id} className="hover:bg-[var(--app-card-hover)] transition-colors">

@@ -11,38 +11,22 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict
 
-from .base_adapter import BaseBankAdapter, detect_account_type_from_text, extract_transaction_reference
+from .base_adapter import (
+    BaseBankAdapter,
+    detect_account_type_from_text,
+    extract_transaction_reference,
+    is_malformed_date_token,
+    sanitize_csv_cell,
+)
 from .generic_pdf_adapter import detect_bank_name_from_text
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .pdf_decryptor import compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
-from ..investment_ingestion.base_adapter import sanitize_csv_text_cell
 
 
 MAX_CSV_ROWS = 50_000
-_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
-
-
-def _sanitize_csv_cell(val: Optional[str]) -> str:
-    """Sanitizes text cells against CSV formula injection while preserving valid numeric inputs."""
-    if val is None:
-        return ""
-    raw_str = str(val)
-    has_leading_control = raw_str.startswith(("\t", "\r"))
-    cleaned, _ = sanitize_csv_text_cell(raw_str)
-    if has_leading_control or raw_str.lstrip().startswith(("=", "@")):
-        while cleaned and cleaned[0] in _FORMULA_TRIGGER_PREFIXES:
-            cleaned = cleaned.lstrip("=+-@\t\r").strip()
-    else:
-        while cleaned and cleaned[0] in ("=", "@", "\t", "\r"):
-            cleaned = cleaned.lstrip("=@\t\r").strip()
-        while cleaned and cleaned[0] in ("+", "-"):
-            next_cleaned, disarmed = sanitize_csv_text_cell(cleaned)
-            if not disarmed:
-                break
-            cleaned = next_cleaned
-    return cleaned
+_sanitize_csv_cell = sanitize_csv_cell
 
 
 def _detect_csv_delimiter(sample_lines: List[str]) -> str:
@@ -156,6 +140,8 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             d_str = row[date_idx].strip()
             parsed_d = parse_date(d_str)
             if not parsed_d:
+                if is_malformed_date_token(d_str):
+                    parsing_errors.append(f"Row {raw_row_idx}: Invalid transaction date '{d_str}'.")
                 continue
 
             val_d = parsed_d

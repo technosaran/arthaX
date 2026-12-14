@@ -25,6 +25,15 @@ export function verifyMutationCsrfOrigin(req: NextRequest, userId: string | null
     return null;
   }
 
+  const secFetchSite = req.headers.get("sec-fetch-site")?.trim().toLowerCase();
+  if (secFetchSite === "cross-site") {
+    logger.warn(`Cross-site mutation blocked via Sec-Fetch-Site on ${req.nextUrl.pathname}`, "SecurityGuard", {
+      requestId: extractRequestId(req),
+      userId,
+    });
+    return apiForbidden("Cross-origin request rejected.", req);
+  }
+
   const originHeader = req.headers.get("origin")?.trim();
   const refererHeader = req.headers.get("referer")?.trim();
   const rawSource = originHeader || refererHeader;

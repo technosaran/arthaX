@@ -3,6 +3,13 @@ import {
   generateBinanceSignature,
   parseBinanceBalances,
   calculateCryptoValuations,
+  calculateTradeStats,
+  fetchBinance24hrTickers,
+  fetchBinanceMyTrades,
+  fetchBinanceBookTicker,
+  fetchBinanceAvgPrice,
+  fetchBinanceSystemStatus,
+  fetchBinanceTime,
   BinanceBalance,
   BinanceTicker,
 } from "../src/utils/binance";
@@ -83,5 +90,49 @@ describe("Binance Utilities & Crypto Valuation Engine", () => {
     expect(result.totalPortfolioUsd).toBe(0);
     expect(result.assets[0].currentPriceUsd).toBe(0);
     expect(result.assets[0].totalValueUsd).toBe(0);
+  });
+
+  it("rejects untrusted hosts across all Binance API endpoints (SSRF protection)", async () => {
+    const evilHost = "https://169.254.169.254";
+    const results = await Promise.all([
+      fetchBinance24hrTickers(evilHost),
+      fetchBinanceMyTrades("k", "s", "BTCUSDT", 10, evilHost),
+      fetchBinanceBookTicker("BTCUSDT", evilHost),
+      fetchBinanceAvgPrice("BTCUSDT", evilHost),
+      fetchBinanceSystemStatus(evilHost),
+      fetchBinanceTime(evilHost),
+    ]);
+
+    // SystemStatus & Time fail-safe to normal defaults, while tickers/trades/book/avg reject with Untrusted host
+    expect(results[0].success).toBe(false);
+    expect(results[0].error).toContain("Untrusted Binance API host");
+    expect(results[1].success).toBe(false);
+    expect(results[1].error).toContain("Untrusted Binance API host");
+    expect(results[2].success).toBe(false);
+    expect(results[2].error).toContain("Untrusted Binance API host");
+    expect(results[3].success).toBe(false);
+    expect(results[3].error).toContain("Untrusted Binance API host");
+  });
+
+  it("converts base-asset trade commissions to USD instead of adding raw coin units", () => {
+    const stats = calculateTradeStats([
+      {
+        tradeId: 1,
+        orderId: 10,
+        symbol: "BTCUSDT",
+        baseAsset: "BTC",
+        quoteAsset: "USDT",
+        side: "BUY",
+        price: 50000,
+        qty: 1,
+        quoteQty: 50000,
+        commission: 0.001,
+        commissionAsset: "BTC",
+        isBuyer: true,
+        isMaker: false,
+        executedAt: "2026-10-01T00:00:00Z",
+      },
+    ]);
+    expect(stats.totalFeesUsd).toBe(50);
   });
 });

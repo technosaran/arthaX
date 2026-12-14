@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { Badge } from "@/components/ui/Badge";
 import { useToast } from "@/context/ToastContext";
+import { extractApiErrorMessage, readJsonSafe } from "@/utils/apiClient";
 import { Loader2, Plus, Sparkles, Trash2 } from "lucide-react";
 import { MASTER_EXPENSE_CATEGORIES } from "@/utils/categoryTaxonomy";
 
@@ -92,9 +93,9 @@ export default function ClassificationRulesModal({
           assigned_type: assignedType,
         }),
       });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        showToast("Rule Save Failed", json?.error?.message || "Could not create rule.", "error");
+      const json = (await readJsonSafe(res)) as { success?: boolean } | null;
+      if (!res.ok || !json?.success) {
+        showToast("Rule Save Failed", extractApiErrorMessage(json, "Could not create rule."), "error");
         return;
       }
 
@@ -124,8 +125,8 @@ export default function ClassificationRulesModal({
         showToast("Rule Removed", `Pattern "${rule.match_pattern}" deleted.`, "info");
         onRulesChanged?.();
       } else {
-        const json = await res.json().catch(() => ({}));
-        showToast("Delete Failed", json?.error?.message || "Could not delete classification rule.", "error");
+        const json = await readJsonSafe(res);
+        showToast("Delete Failed", extractApiErrorMessage(json, "Could not delete classification rule."), "error");
       }
     } catch {
       showToast("Delete Failed", "Network error while deleting classification rule.", "error");
@@ -239,6 +240,7 @@ export default function ClassificationRulesModal({
                   type="button"
                   onClick={() => void handleDeleteRule(r)}
                   disabled={deletingId === r.id}
+                  aria-label={`Delete classification rule ${r.match_pattern}`}
                   className="w-7 h-7 rounded-lg border border-[var(--app-border-subtle)] flex items-center justify-center hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer shrink-0"
                   title="Delete classification rule"
                 >

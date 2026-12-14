@@ -30,7 +30,7 @@ import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
-import { getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import { formatINR, formatUSD as formatUsdShared } from "@/utils/money";
 import { getCurrentMonthYear, getMonthDateRange } from "@/utils/monthUtils";
@@ -926,21 +926,27 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return ensureDistinctSegmentColors(segments);
   }, [cryptoHoldings, formatUSD]);
 
-  // Top Expense Categories this Month
+  // Top Expense Categories this Month (split-, refund-, and exclusion-aware to match totalMonthExpense)
   const topExpenseCategories = useMemo(() => {
     const catMap = currentMonthExpenses.reduce((acc, curr) => {
-      const cat = curr.category || "Other";
-      acc[cat] = (acc[cat] || 0) + (Number(curr.amount) || 0);
+      for (const alloc of expandExpenseCategoryAllocations(curr)) {
+        const cat = alloc.category || "Other";
+        acc[cat] = (acc[cat] || 0) + (Number(alloc.amount) || 0);
+      }
       return acc;
     }, {} as Record<string, number>);
 
     return Object.entries(catMap)
+      .filter(([, amount]) => amount > 0)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 5)
       .map(([cat, amount], index) => ({
         category: cat,
         amount,
-        percentage: totalMonthExpense > 0 ? Math.round((amount / totalMonthExpense) * 100) : 0,
+        percentage:
+          totalMonthExpense > 0
+            ? Math.min(100, Math.max(0, Math.round((amount / totalMonthExpense) * 100)))
+            : 0,
         color: CHART_PALETTE[index % CHART_PALETTE.length],
       }));
   }, [currentMonthExpenses, totalMonthExpense]);
@@ -959,7 +965,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         tags: e.tags,
         direction: "DEBIT",
       }).displayTitle,
-      amount: parseExpenseSemantics(e).hasRefund ? parseExpenseSemantics(e).netAmount : e.amount,
+      amount: Number(parseExpenseSemantics(e).hasRefund ? parseExpenseSemantics(e).netAmount : e.amount) || 0,
       category: e.category,
       date: e.expense_date,
       accountName: e.account_id ? accountLookup.get(e.account_id) : undefined,
@@ -1398,7 +1404,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                       <span>Liquidity Runway</span>
                     </div>
                     <div className="text-2xl font-extrabold font-mono text-[var(--app-fg)] mt-1 tabular-nums">
-                      {runwaySummary
+                      {runwaySummary && Number.isFinite(runwaySummary.runway_months)
                         ? runwaySummary.runway_months >= 900
                           ? "99+ mo"
                           : `${runwaySummary.runway_months.toFixed(1)} mo`
@@ -1591,7 +1597,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                       <div
                         className="h-full rounded-full transition-all duration-500"
                         style={{
-                          width: `${item.percentage}%`,
+                          width: `${Math.min(100, Math.max(0, item.percentage))}%`,
                           backgroundColor: item.color,
                         }}
                       />

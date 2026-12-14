@@ -776,6 +776,7 @@ export default function IncomeSection() {
                 type="button"
                 onClick={handlePrevMonth}
                 disabled={!canGoPrev}
+                aria-label="Previous month"
                 title={!canGoPrev ? "No earlier income records" : "Previous Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoPrev
@@ -792,6 +793,7 @@ export default function IncomeSection() {
                 type="button"
                 onClick={handleNextMonth}
                 disabled={!canGoNext}
+                aria-label="Next month"
                 title={!canGoNext ? "Future months are not yet available" : "Next Month"}
                 className={`p-1.5 rounded-lg transition-all ${
                   !canGoNext

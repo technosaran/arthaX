@@ -354,9 +354,17 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Opt
 @app.get("/api/py/health", dependencies=[Depends(rate_limit_ip_dependency)])
 @app.get("/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def health_check():
+    afce_ready = True
+    try:
+        from calculation_engine.core.precision import to_decimal
+        to_decimal("1.00")
+    except Exception:
+        afce_ready = False
     return {
-        "status": "healthy",
+        "status": "healthy" if afce_ready else "degraded",
+        "ready": afce_ready,
         "service": "arthax-python-analytics",
+        "engine_provenance": "python_fastapi_afce",
         "runtime": "vercel-serverless-python",
         "version": "2.0.0",
         "numpy_accelerated": NUMPY_AVAILABLE,

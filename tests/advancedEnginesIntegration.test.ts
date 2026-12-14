@@ -20,10 +20,14 @@ vi.mock("@/utils/rateLimit", () => ({
   rateLimit: vi.fn(async () => ({ success: true, remaining: 50, limit: 60, reset: 0 })),
 }));
 
-vi.mock("@/utils/pythonService", () => ({
-  getPythonServiceUrl: () => "http://127.0.0.1:8000",
-  getPythonProtectionBypassHeaders: () => ({}),
-}));
+vi.mock("@/utils/pythonService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/pythonService")>();
+  return {
+    ...actual,
+    getPythonServiceUrl: () => "http://127.0.0.1:8000",
+    getPythonProtectionBypassHeaders: () => ({}),
+  };
+});
 
 vi.stubGlobal("fetch", mockFetch);
 

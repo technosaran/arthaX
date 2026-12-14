@@ -470,9 +470,10 @@ export default function FnoSection() {
     const closedPositions = positions.filter((p) => p.status === "CLOSED");
 
     for (const pos of openPositions) {
-      const qty = Number(pos.quantity);
-      const avg = Number(pos.avg_price);
-      const ltp = Number(pos.ltp ?? pos.avg_price);
+      const qty = Number(pos.quantity) || 0;
+      const avg = Number(pos.avg_price) || 0;
+      const ltp = Number(pos.ltp ?? pos.avg_price) || 0;
+      const lots = Number(pos.lots) || 0;
 
       // Unrealized P&L
       const pnl = pos.side === "BUY" ? (ltp - avg) * qty : (avg - ltp) * qty;
@@ -483,21 +484,21 @@ export default function FnoSection() {
         totalCapitalDeployed += avg * qty;
       } else {
         // Option/Futures sell margin approx ₹1.1L/lot
-        totalCapitalDeployed += pos.lots * 110000;
+        totalCapitalDeployed += lots * 110000;
       }
 
-      totalOpenLots += Number(pos.lots);
+      totalOpenLots += lots;
 
       // Approximate Greeks based on instrument (using exact contract quantity)
       const sign = pos.side === "BUY" ? 1 : -1;
       if (pos.instrument_type === "CE") {
         netDelta += sign * 0.5 * qty;
         netTheta += sign * -12 * qty; // Theta decay burns buyers, pays sellers
-        netVega += sign * 8 * pos.lots;
+        netVega += sign * 8 * lots;
       } else if (pos.instrument_type === "PE") {
         netDelta += sign * -0.5 * qty;
         netTheta += sign * -12 * qty;
-        netVega += sign * 8 * pos.lots;
+        netVega += sign * 8 * lots;
       } else {
         // Futures Delta = 1.0
         netDelta += sign * 1.0 * qty;
@@ -516,9 +517,9 @@ export default function FnoSection() {
       }
     } else {
       for (const pos of closedPositions) {
-        const qty = Number(pos.quantity);
-        const avg = Number(pos.avg_price);
-        const exit = Number(pos.exit_price ?? avg);
+        const qty = Number(pos.quantity) || 0;
+        const avg = Number(pos.avg_price) || 0;
+        const exit = Number(pos.exit_price ?? avg) || 0;
         const pnl = pos.side === "BUY" ? (exit - avg) * qty : (avg - exit) * qty;
         totalRealizedPnL += pnl;
 

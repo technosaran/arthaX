@@ -110,6 +110,8 @@ describe("Integrations State Hydration & Caching (Zero-Flash)", () => {
 
     saveToLocalCache(zerodhaKey, { connected: true }, 86400);
     saveToLocalCache(telegramKey, { is_linked: true }, 86400);
+    storageMap.set("arthax:autosync:zerodha_tab", String(Date.now()));
+    storageMap.set(`arthax:autosync:${testUserId}:gmail`, String(Date.now()));
 
     expect(getFromLocalCache(zerodhaKey)).not.toBeNull();
     expect(getFromLocalCache(telegramKey)).not.toBeNull();
@@ -118,5 +120,7 @@ describe("Integrations State Hydration & Caching (Zero-Flash)", () => {
 
     expect(getFromLocalCache(zerodhaKey)).toBeNull();
     expect(getFromLocalCache(telegramKey)).toBeNull();
+    expect(storageMap.has("arthax:autosync:zerodha_tab")).toBe(false);
+    expect(storageMap.has(`arthax:autosync:${testUserId}:gmail`)).toBe(false);
   });
 });

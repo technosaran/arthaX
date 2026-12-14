@@ -1,3 +1,5 @@
+import { parseCleanNumber, roundMoney, subMoney } from "@/utils/money";
+
 export interface CreditCardAccountLike {
   name?: string | null;
   type?: string | null;
@@ -92,15 +94,15 @@ export function computeCreditCardMetrics(
   referenceDate: Date = new Date()
 ): CreditCardMetrics {
   const isCreditCard = isCreditCardAccount(account);
-  const outstanding = Math.max(0, Math.round(Math.abs(Number(account.balance) || 0) * 100) / 100);
+  const outstanding = Math.max(0, roundMoney(Math.abs(parseCleanNumber(account.balance ?? 0))));
 
-  const rawLimit = Number(account.credit_limit);
-  const creditLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.round(rawLimit * 100) / 100 : null;
+  const rawLimit = parseCleanNumber(account.credit_limit ?? 0);
+  const creditLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? roundMoney(rawLimit) : null;
 
   const availableCredit =
-    creditLimit !== null ? Math.max(0, Math.round((creditLimit - outstanding) * 100) / 100) : null;
+    creditLimit !== null ? Math.max(0, subMoney(creditLimit, outstanding)) : null;
   const utilizationPercent =
-    creditLimit !== null ? Math.round((outstanding / creditLimit) * 1000) / 10 : null;
+    creditLimit !== null ? Math.round((outstanding / creditLimit) * 1000 + Number.EPSILON) / 10 : null;
 
   let utilizationLevel: "low" | "moderate" | "high" | null = null;
   if (utilizationPercent !== null) {

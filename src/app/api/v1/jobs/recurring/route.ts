@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 
@@ -14,8 +14,8 @@ export async function POST(req: NextRequest) {
   const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
 
   if (!isTest) {
-    if (!cronSecret) {
-      logger.error("CRON_SECRET environment variable is missing on server", "QStashJob");
+    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
+      logger.error("CRON_SECRET environment variable is missing or placeholder on server", "QStashJob");
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
     const expectedHeader = `Bearer ${cronSecret}`;

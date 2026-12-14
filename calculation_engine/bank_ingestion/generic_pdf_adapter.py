@@ -254,54 +254,32 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         if len(tokens) < 3:
             return None
 
-        amt_candidates = []
-        inline_dir = None
-        for t in reversed(tokens):
-            t_up = t.upper()
-            if t_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
-                inline_dir = "CREDIT" if "CR" in t_up else "DEBIT"
-                continue
-            if t_up in ("INR", "RS", "RS.", "₹"):
-                continue
-            stripped = t.replace(",", "").replace("₹", "").strip()
-            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
-            stripped = re.sub(r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$", "", stripped).strip("()")
-            if re.match(r"^[+-]?\d+(?:\.\d{1,2})?$", stripped) and ("." in t or not amt_candidates):
-                if re.search(r"(?i)CR\.?\)?$", t_up):
-                    inline_dir = inline_dir or "CREDIT"
-                elif re.search(r"(?i)DR\.?\)?$", t_up):
-                    inline_dir = inline_dir or "DEBIT"
-                try:
-                    amt_candidates.append(parse_amount(stripped))
-                except InvalidAmountError:
-                    break
-            elif amt_candidates:
-                break
-
+        amt_candidates, inline_dir = self.extract_trailing_pdf_amounts_and_dir(tokens)
         if not amt_candidates:
             return None
 
         bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
         amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
-        upper_c = combined.upper()
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens[1:]).strip()
+        body_upper = clean_narration.upper()
         dir_ambiguous = False
         dir_confidence = 1.0
         dir_reason = "EXPLICIT"
         if inline_dir:
             direction = inline_dir
             dir_reason = "INLINE_CR_DR"
-        elif re.search(r"\bCR\b", upper_c) and not re.search(r"\bDR\b", upper_c):
+        elif re.search(r"\bCR\b", body_upper) and not re.search(r"\bDR\b", body_upper):
             direction = "CREDIT"
             dir_reason = "EXPLICIT_CR_MARKER"
-        elif re.search(r"\bDR\b", upper_c):
+        elif re.search(r"\bDR\b", body_upper):
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif "DEPOSIT" in upper_c or "CREDITED" in upper_c:
+        elif "DEPOSIT" in body_upper or "CREDITED" in body_upper:
             direction = "CREDIT"
             dir_confidence = 0.85
             dir_reason = "NARRATION_CREDIT_CUE"
-        elif "WITHDRAWAL" in upper_c or "DEBITED" in upper_c:
+        elif "WITHDRAWAL" in body_upper or "DEBITED" in body_upper:
             direction = "DEBIT"
             dir_confidence = 0.85
             dir_reason = "NARRATION_DEBIT_CUE"
@@ -312,8 +290,6 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             dir_ambiguous = True
 
         ref_no = extract_transaction_reference(combined)
-
-        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens[1:]).strip()
 
         return ParsedTransactionItem(
             transaction_date=tx_dict["date"],
