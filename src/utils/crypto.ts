@@ -10,6 +10,61 @@ const ENCRYPTION_VERSION = "v1";
 const IV_LENGTH = 12; // 96-bit IV recommended for AES-GCM
 const AUTH_TAG_LENGTH = 16; // 128-bit authentication tag
 
+const KNOWN_PLACEHOLDER_SECRETS = new Set([
+  "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "00112233445566778899aabbccddeeff",
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "test-master-encryption-key-32-chars-long!",
+  "dev-testing-oauth-state-secret-32-chars-long!",
+  "changeme",
+  "change-me",
+  "change_me",
+  "placeholder",
+  "secret",
+  "default",
+  "default-secret",
+  "test-secret",
+  "dummy",
+  "example",
+]);
+
+export function isProductionOrPreviewEnv(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production" ||
+    process.env.VERCEL_ENV === "preview"
+  );
+}
+
+/**
+ * Detects known placeholder, template, or zero-entropy secret values
+ * that must never be accepted in production or preview environments.
+ */
+export function isPlaceholderSecret(value: string | null | undefined): boolean {
+  if (!value || typeof value !== "string") return true;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return true;
+  if (KNOWN_PLACEHOLDER_SECRETS.has(normalized)) return true;
+  if (
+    normalized.startsWith("replace_with_") ||
+    normalized.startsWith("replace-with-") ||
+    normalized.startsWith("your-") ||
+    normalized.startsWith("your_") ||
+    normalized.startsWith("placeholder") ||
+    normalized.startsWith("example-") ||
+    normalized.startsWith("example_") ||
+    normalized.startsWith("dummy-") ||
+    normalized.startsWith("dummy_") ||
+    normalized.includes("changeme") ||
+    normalized.includes("change-me") ||
+    normalized.includes("change_me")
+  ) {
+    return true;
+  }
+  if (/^(.)\1+$/.test(normalized)) return true;
+  return false;
+}
+
 /**
  * Derives a deterministic 256-bit AES encryption key using HKDF (RFC 5869)
  * from the dedicated environment master key with domain separation.
@@ -34,10 +89,7 @@ function getDerivedKey(
     );
   }
 
-  const isProd =
-    process.env.NODE_ENV === "production" ||
-    process.env.VERCEL_ENV === "production" ||
-    process.env.VERCEL_ENV === "preview";
+  const isProd = isProductionOrPreviewEnv();
   const masterSecret = process.env.ENCRYPTION_MASTER_KEY;
 
   if (!masterSecret || !masterSecret.trim()) {
@@ -56,6 +108,12 @@ function getDerivedKey(
         Buffer.from(`arthax-key-derivation:${info}`),
         32
       )
+    );
+  }
+
+  if (isProd && isPlaceholderSecret(masterSecret)) {
+    throw new Error(
+      "[Crypto Security] ENCRYPTION_MASTER_KEY is set to a placeholder/example value in production environment. Failing closed to protect financial secrets."
     );
   }
 
@@ -122,10 +180,7 @@ export function decryptSensitiveData(
     return null;
   }
 
-  const isProd =
-    process.env.NODE_ENV === "production" ||
-    process.env.VERCEL_ENV === "production" ||
-    process.env.VERCEL_ENV === "preview";
+  const isProd = isProductionOrPreviewEnv();
 
   // Check for unencrypted legacy records
   if (!ciphertext.startsWith("enc:v1:")) {
@@ -182,7 +237,7 @@ export function decryptSensitiveData(
     } catch (primaryErr) {
       // 1. Key Rotation Support: Attempt decryption with previous master key if present
       const previousKeySecret = process.env.ENCRYPTION_MASTER_KEY_PREVIOUS;
-      if (previousKeySecret && previousKeySecret.trim()) {
+      if (previousKeySecret && previousKeySecret.trim() && (!isProd || !isPlaceholderSecret(previousKeySecret))) {
         try {
           const prevKey = getDerivedKey("arthax-credential-salt", context, previousKeySecret.trim());
           const prevDecipher = crypto.createDecipheriv("aes-256-gcm", prevKey, iv, { authTagLength: AUTH_TAG_LENGTH });
@@ -195,7 +250,7 @@ export function decryptSensitiveData(
 
       // 2. Explicit Legacy Migration Key Fallback (separate from DB admin keys)
       const legacyMigrationSecret = process.env.ENCRYPTION_LEGACY_KEY;
-      if (legacyMigrationSecret && legacyMigrationSecret.trim()) {
+      if (legacyMigrationSecret && legacyMigrationSecret.trim() && (!isProd || !isPlaceholderSecret(legacyMigrationSecret))) {
         try {
           const legacyMigKey = getDerivedKey("arthax-credential-salt", context, legacyMigrationSecret.trim());
           const legacyMigDecipher = crypto.createDecipheriv("aes-256-gcm", legacyMigKey, iv, { authTagLength: AUTH_TAG_LENGTH });
@@ -331,6 +386,9 @@ export function createServiceDelegationToken(
     ""
   ).trim();
   if (!cleanUserId || !baseSecret) {
+    return "";
+  }
+  if (isProductionOrPreviewEnv() && isPlaceholderSecret(baseSecret)) {
     return "";
   }
 

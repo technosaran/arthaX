@@ -1,35 +1,64 @@
-import { spawn, spawnSync } from "child_process";
-import { existsSync } from "fs";
-import path from "path";
 import { logger } from "./logger";
 
 let isSpawning = false;
 let lastSpawnAttempt = 0;
 
-export function resolvePythonExecutable(rootDir: string = process.cwd()): string {
+function isProductionRuntime(): boolean {
+  return (
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.VERCEL) ||
+    Boolean(process.env.VERCEL_ENV)
+  );
+}
+
+function getDevBuiltinModule<T>(specifier: string): T | null {
+  if (typeof process.getBuiltinModule !== "function") return null;
+  try {
+    return (process.getBuiltinModule(specifier) as T | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolvePythonExecutable(rootDir?: string): string {
   const explicit = (process.env.PYTHON_PATH || "").trim();
   if (explicit) return explicit;
 
   const isWin = process.platform === "win32";
-  const venvCandidates = isWin
-    ? [
-        path.join(rootDir, ".venv", "Scripts", "python.exe"),
-        path.join(rootDir, "venv", "Scripts", "python.exe"),
-      ]
-    : [
-        path.join(rootDir, ".venv", "bin", "python"),
-        path.join(rootDir, ".venv", "bin", "python3"),
-        path.join(rootDir, "venv", "bin", "python"),
-        path.join(rootDir, "venv", "bin", "python3"),
-      ];
-
-  for (const candidate of venvCandidates) {
-    if (existsSync(candidate)) return candidate;
+  // Isolate local filesystem & process probing strictly to non-production dev/test runtimes
+  // so Next.js/Turbopack production builds dead-code-eliminate fs/child_process/cwd tracing.
+  if (isProductionRuntime()) {
+    return isWin ? "python" : "python3";
   }
 
-  for (const cmd of isWin ? ["python", "py", "python3"] : ["python3", "python"]) {
-    const check = spawnSync(cmd, ["--version"], { stdio: "ignore", shell: isWin });
-    if (check.status === 0) return cmd;
+  const fsMod = getDevBuiltinModule<typeof import("node:fs")>("node:fs");
+  const pathMod = getDevBuiltinModule<typeof import("node:path")>("node:path");
+  const cpMod = getDevBuiltinModule<typeof import("node:child_process")>("node:child_process");
+
+  const effectiveRoot = rootDir || process.cwd();
+  if (fsMod && pathMod) {
+    const venvCandidates = isWin
+      ? [
+          pathMod.join(effectiveRoot, ".venv", "Scripts", "python.exe"),
+          pathMod.join(effectiveRoot, "venv", "Scripts", "python.exe"),
+        ]
+      : [
+          pathMod.join(effectiveRoot, ".venv", "bin", "python"),
+          pathMod.join(effectiveRoot, ".venv", "bin", "python3"),
+          pathMod.join(effectiveRoot, "venv", "bin", "python"),
+          pathMod.join(effectiveRoot, "venv", "bin", "python3"),
+        ];
+
+    for (const candidate of venvCandidates) {
+      if (fsMod.existsSync(candidate)) return candidate;
+    }
+  }
+
+  if (cpMod) {
+    for (const cmd of isWin ? ["python", "py", "python3"] : ["python3", "python"]) {
+      const check = cpMod.spawnSync(cmd, ["--version"], { stdio: "ignore", shell: isWin });
+      if (check.status === 0) return cmd;
+    }
   }
 
   return isWin ? "python" : "python3";
@@ -122,16 +151,16 @@ export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolea
   }
 
   // 2. Only attempt local auto-spawn in local development environments
+  if (isProductionRuntime()) {
+    return false;
+  }
+
   const isLocal =
     baseUrl.includes("127.0.0.1") ||
     baseUrl.includes("localhost") ||
     baseUrl.includes("0.0.0.0");
-  const isProduction =
-    process.env.NODE_ENV === "production" ||
-    Boolean(process.env.VERCEL) ||
-    Boolean(process.env.VERCEL_ENV);
 
-  if (!isLocal || isProduction) {
+  if (!isLocal) {
     return false;
   }
 
@@ -148,10 +177,12 @@ export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolea
   try {
     logger.info("Attempting to auto-start Python calculation engine service...", "PythonServiceManager");
 
+    const { spawn } = await import(/* webpackIgnore: true, turbopackIgnore: true */ "node:child_process");
     const rootDir = process.cwd();
     const pythonExe = resolvePythonExecutable(rootDir);
+    const entryScript = ["python_service", "main.py"].join("/");
 
-    const child = spawn(pythonExe, ["python_service/main.py"], {
+    const child = spawn(pythonExe, [entryScript], {
       cwd: rootDir,
       detached: true,
       stdio: "ignore",

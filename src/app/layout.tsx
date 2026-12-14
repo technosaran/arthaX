@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import { Plus_Jakarta_Sans, Inter } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/context/AuthContext";
@@ -107,11 +108,14 @@ export const metadata: Metadata = {
   category: "finance",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const structuredDataJson = JSON.stringify(generateStructuredData()).replace(/</g, "\\u003c");
+
   return (
     <html lang="en" className="dark h-full" data-theme="dark" suppressHydrationWarning>
       <head>
@@ -130,11 +134,13 @@ export default function RootLayout({
         )}
         <script
           type="application/ld+json"
+          nonce={nonce}
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify(generateStructuredData()),
+            __html: structuredDataJson,
           }}
         />
         <script
+          nonce={nonce}
           dangerouslySetInnerHTML={{
             __html: `
               try {

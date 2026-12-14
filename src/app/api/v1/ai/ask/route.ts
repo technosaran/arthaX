@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { generateFinancialAnswer } from "@/utils/gemini";
+import { generateFinancialAnswer, stripUnsafeHtmlAndNormalizePlainText } from "@/utils/gemini";
 import { buildLiveUserRagContext, retrieveFinancialRagHybridAsync } from "@/utils/financialRag";
 
 const AskAiSchema = z.object({
@@ -88,7 +88,7 @@ export const POST = createApiRoute({
     if (geminiRes.success && geminiRes.answer) {
       return apiSuccess(
         {
-          answer: geminiRes.answer,
+          answer: stripUnsafeHtmlAndNormalizePlainText(geminiRes.answer),
           mode: "gemini_rag",
           liveSummary: liveSummary || null,
           sources,
@@ -105,7 +105,9 @@ export const POST = createApiRoute({
 
     return apiSuccess(
       {
-        answer: buildDeterministicRagFallback(liveSummary, ragContext, accountsText),
+        answer: stripUnsafeHtmlAndNormalizePlainText(
+          buildDeterministicRagFallback(liveSummary, ragContext, accountsText)
+        ),
         mode: "rag_fallback",
         liveSummary: liveSummary || null,
         sources,

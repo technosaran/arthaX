@@ -2,6 +2,47 @@ import { NextRequest } from "next/server";
 import crypto from "crypto";
 import { constantTimeCompare } from "./crypto";
 
+const KNOWN_PLACEHOLDER_OAUTH_SECRETS = new Set([
+  "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "00112233445566778899aabbccddeeff",
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "dev-testing-oauth-state-secret-32-chars-long!",
+  "test-master-encryption-key-32-chars-long!",
+  "changeme",
+  "change-me",
+  "change_me",
+  "placeholder",
+  "secret",
+  "default",
+  "default-secret",
+  "test-secret",
+  "dummy",
+  "example",
+]);
+
+function isPlaceholderOAuthSecret(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return true;
+  if (KNOWN_PLACEHOLDER_OAUTH_SECRETS.has(normalized)) return true;
+  if (
+    normalized.startsWith("replace_with_") ||
+    normalized.startsWith("replace-with-") ||
+    normalized.startsWith("your-") ||
+    normalized.startsWith("your_") ||
+    normalized.startsWith("placeholder") ||
+    normalized.startsWith("example-") ||
+    normalized.startsWith("example_") ||
+    normalized.startsWith("dummy-") ||
+    normalized.startsWith("dummy_") ||
+    normalized.includes("changeme") ||
+    normalized.includes("change-me") ||
+    normalized.includes("change_me")
+  ) {
+    return true;
+  }
+  return /^(.)\1+$/.test(normalized);
+}
+
 /**
  * Enterprise OAuth Security Architecture
  * Enforces dedicated secret isolation, CSRF mitigation, PKCE validation,
@@ -15,15 +56,20 @@ import { constantTimeCompare } from "./crypto";
  * or general data encryption keys (ENCRYPTION_MASTER_KEY) as implicit signing keys.
  */
 export function getOAuthStateSigningSecret(): string {
-  const secret = process.env.OAUTH_STATE_SECRET;
-  if (secret && secret.trim().length > 0) {
-    return secret.trim();
-  }
-
   const isProd =
     process.env.NODE_ENV === "production" ||
     process.env.VERCEL_ENV === "production" ||
     process.env.VERCEL_ENV === "preview";
+  const secret = process.env.OAUTH_STATE_SECRET;
+  if (secret && secret.trim().length > 0) {
+    if (isProd && isPlaceholderOAuthSecret(secret)) {
+      throw new Error(
+        "[OAuth Security] OAUTH_STATE_SECRET is set to a placeholder/example value in production environment. Failing closed to prevent unauthorized state manipulation or key confusion."
+      );
+    }
+    return secret.trim();
+  }
+
   if (isProd) {
     throw new Error(
       "[OAuth Security] OAUTH_STATE_SECRET is not configured in production environment. Failing closed to prevent unauthorized state manipulation or key confusion."
