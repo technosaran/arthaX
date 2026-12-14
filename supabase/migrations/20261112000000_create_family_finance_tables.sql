@@ -138,16 +138,18 @@ alter table public.family_emergency_vault replica identity full;
 
 do $$
 begin
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_members') then
-    alter publication supabase_realtime add table public.family_members;
-  end if;
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_goals') then
-    alter publication supabase_realtime add table public.family_goals;
-  end if;
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_responsibilities') then
-    alter publication supabase_realtime add table public.family_responsibilities;
-  end if;
-  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_emergency_vault') then
-    alter publication supabase_realtime add table public.family_emergency_vault;
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_members') then
+      alter publication supabase_realtime add table public.family_members;
+    end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_goals') then
+      alter publication supabase_realtime add table public.family_goals;
+    end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_responsibilities') then
+      alter publication supabase_realtime add table public.family_responsibilities;
+    end if;
+    if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'family_emergency_vault') then
+      alter publication supabase_realtime add table public.family_emergency_vault;
+    end if;
   end if;
 end $$;

@@ -7,32 +7,44 @@
 -- ============================================================================
 -- 1. DROP INSECURE ANON POLICIES ON BULLION DATA
 -- ============================================================================
-DROP POLICY IF EXISTS "Allow anon dev select bullion holdings" ON public.bullion_holdings;
-DROP POLICY IF EXISTS "Allow anon dev insert bullion holdings" ON public.bullion_holdings;
-DROP POLICY IF EXISTS "Allow anon dev update bullion holdings" ON public.bullion_holdings;
-DROP POLICY IF EXISTS "Allow anon dev delete bullion holdings" ON public.bullion_holdings;
+DO $$
+BEGIN
+  IF to_regclass('public.bullion_holdings') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Allow anon dev select bullion holdings" ON public.bullion_holdings;
+    DROP POLICY IF EXISTS "Allow anon dev insert bullion holdings" ON public.bullion_holdings;
+    DROP POLICY IF EXISTS "Allow anon dev update bullion holdings" ON public.bullion_holdings;
+    DROP POLICY IF EXISTS "Allow anon dev delete bullion holdings" ON public.bullion_holdings;
+    ALTER TABLE public.bullion_holdings ENABLE ROW LEVEL SECURITY;
+  END IF;
 
-DROP POLICY IF EXISTS "Allow anon dev select bullion transactions" ON public.bullion_transactions;
-DROP POLICY IF EXISTS "Allow anon dev insert bullion transactions" ON public.bullion_transactions;
-DROP POLICY IF EXISTS "Allow anon dev update bullion transactions" ON public.bullion_transactions;
-DROP POLICY IF EXISTS "Allow anon dev delete bullion transactions" ON public.bullion_transactions;
-
--- Ensure RLS is active and authenticated users own their records
-ALTER TABLE IF EXISTS public.bullion_holdings ENABLE ROW LEVEL SECURITY;
-ALTER TABLE IF EXISTS public.bullion_transactions ENABLE ROW LEVEL SECURITY;
+  IF to_regclass('public.bullion_transactions') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Allow anon dev select bullion transactions" ON public.bullion_transactions;
+    DROP POLICY IF EXISTS "Allow anon dev insert bullion transactions" ON public.bullion_transactions;
+    DROP POLICY IF EXISTS "Allow anon dev update bullion transactions" ON public.bullion_transactions;
+    DROP POLICY IF EXISTS "Allow anon dev delete bullion transactions" ON public.bullion_transactions;
+    ALTER TABLE public.bullion_transactions ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $$;
 
 -- ============================================================================
 -- 2. BOND TABLES TENANT ISOLATION (ELIMINATE default_user)
 -- ============================================================================
-DROP POLICY IF EXISTS "Users can view own bond holdings" ON public.bond_holdings;
-CREATE POLICY "Users can view own bond holdings" ON public.bond_holdings
-  FOR SELECT TO authenticated
-  USING (auth.uid()::text = user_id);
+DO $$
+BEGIN
+  IF to_regclass('public.bond_holdings') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Users can view own bond holdings" ON public.bond_holdings;
+    CREATE POLICY "Users can view own bond holdings" ON public.bond_holdings
+      FOR SELECT TO authenticated
+      USING (auth.uid()::text = user_id);
+  END IF;
 
-DROP POLICY IF EXISTS "Users can view own bond transactions" ON public.bond_transactions;
-CREATE POLICY "Users can view own bond transactions" ON public.bond_transactions
-  FOR SELECT TO authenticated
-  USING (auth.uid()::text = user_id);
+  IF to_regclass('public.bond_transactions') IS NOT NULL THEN
+    DROP POLICY IF EXISTS "Users can view own bond transactions" ON public.bond_transactions;
+    CREATE POLICY "Users can view own bond transactions" ON public.bond_transactions
+      FOR SELECT TO authenticated
+      USING (auth.uid()::text = user_id);
+  END IF;
+END $$;
 
 -- ============================================================================
 -- 3. EXPAND MASTER WIPE FUNCTION TO COVER ALL ASSET CLASSES & INTEGRATIONS

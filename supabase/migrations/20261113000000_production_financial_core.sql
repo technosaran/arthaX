@@ -151,11 +151,13 @@ ALTER TABLE public.recurring_rules REPLICA IDENTITY FULL;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'transfers') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.transfers;
-  END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'recurring_rules') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.recurring_rules;
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'transfers') THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.transfers;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'recurring_rules') THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.recurring_rules;
+    END IF;
   END IF;
 END $$;
 

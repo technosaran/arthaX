@@ -1,0 +1,190 @@
+import { describe, it, expect } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import fs from "fs";
+import path from "path";
+
+async function createFreshSupabaseStubDb(): Promise<PGlite> {
+  const db = new PGlite();
+
+  await db.exec(`
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role; END IF;
+    END $$;
+
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+        CREATE PUBLICATION supabase_realtime;
+      END IF;
+    END $$;
+
+    CREATE SCHEMA IF NOT EXISTS auth;
+    CREATE TABLE IF NOT EXISTS auth.users (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      email text,
+      raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
+      email_confirmed_at timestamptz,
+      created_at timestamptz DEFAULT now(),
+      updated_at timestamptz DEFAULT now()
+    );
+
+    CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+      SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+    $$;
+
+    CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$
+      SELECT coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), '');
+    $$;
+
+    CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+      SELECT coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
+    $$;
+  `);
+
+  return db;
+}
+
+describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
+  const migrationsDir = path.join(process.cwd(), "supabase/migrations");
+  const migrationFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+
+  it("replays every migration in chronological order with zero SQL errors and enforces RLS, strict policies, and SECURITY DEFINER search_path", async () => {
+    expect(migrationFiles.length).toBeGreaterThanOrEqual(60);
+
+    const db = await createFreshSupabaseStubDb();
+    try {
+      // (a) Apply every .sql migration in chronological order without error
+      for (const file of migrationFiles) {
+        const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+        try {
+          await db.exec(sql);
+        } catch (err) {
+          throw new Error(
+            `Migration ${file} failed during fresh-DB replay: ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+
+      // (b) Every table in public has RLS enabled (relrowsecurity = true)
+      const publicTables = await db.query<{ relname: string; relrowsecurity: boolean }>(
+        `SELECT c.relname, c.relrowsecurity
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND c.relkind = 'r'
+         ORDER BY c.relname`
+      );
+      expect(publicTables.rows.length).toBeGreaterThanOrEqual(40);
+      const tablesWithoutRls = publicTables.rows.filter((r) => !r.relrowsecurity);
+      expect(tablesWithoutRls).toEqual([]);
+
+      // (c) Zero permissive USING (true)/WITH CHECK (true) or anon/public policies remain
+      const badPolicies = await db.query<{
+        tablename: string;
+        policyname: string;
+        roles: string[];
+        cmd: string;
+        qual: string | null;
+        with_check: string | null;
+      }>(
+        `SELECT tablename, policyname, roles, cmd, qual, with_check
+         FROM pg_policies
+         WHERE schemaname = 'public'
+           AND (
+             'anon' = ANY(roles)
+             OR 'public' = ANY(roles)
+             OR qual = 'true'
+             OR with_check = 'true'
+           )
+         ORDER BY tablename, policyname`
+      );
+      expect(badPolicies.rows).toEqual([]);
+
+      // Verify bullion_holdings, bullion_transactions, bond_holdings, bond_transactions,
+      // binance_integrations, crypto_holdings, and crypto_trades are locked strictly to authenticated
+      const hardenedTables = [
+        "binance_integrations",
+        "bond_holdings",
+        "bond_transactions",
+        "bullion_holdings",
+        "bullion_transactions",
+        "crypto_holdings",
+        "crypto_trades",
+      ];
+      const hardenedPols = await db.query<{
+        tablename: string;
+        policyname: string;
+        roles: string[];
+        cmd: string;
+      }>(
+        `SELECT tablename, policyname, roles, cmd
+         FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = ANY($1::text[])
+         ORDER BY tablename, cmd`,
+        [hardenedTables]
+      );
+
+      for (const tbl of hardenedTables) {
+        const tblPols = hardenedPols.rows.filter((p) => p.tablename === tbl);
+        expect(tblPols.map((p) => p.cmd).sort()).toEqual(["DELETE", "INSERT", "SELECT", "UPDATE"]);
+        for (const p of tblPols) {
+          expect(p.roles).toEqual(["authenticated"]);
+        }
+      }
+
+      // Specifically confirm legacy anon dev bullion policies are gone
+      const bullionPolicies = hardenedPols.rows.filter(
+        (p) => p.tablename === "bullion_holdings" || p.tablename === "bullion_transactions"
+      );
+      expect(bullionPolicies).toHaveLength(8);
+      expect(bullionPolicies.some((p) => p.policyname.toLowerCase().includes("anon"))).toBe(false);
+
+      // (d) Every SECURITY DEFINER function in public sets search_path and revokes PUBLIC/anon EXECUTE
+      const secDefFuncs = await db.query<{
+        proname: string;
+        args: string;
+        proconfig: string[] | null;
+        anon_exec: boolean;
+        pub_exec: boolean;
+      }>(
+        `SELECT
+           p.proname,
+           pg_get_function_identity_arguments(p.oid) AS args,
+           p.proconfig,
+           has_function_privilege('anon', p.oid, 'EXECUTE') AS anon_exec,
+           has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public' AND p.prosecdef = true
+         ORDER BY p.proname, args`
+      );
+      expect(secDefFuncs.rows.length).toBeGreaterThan(0);
+
+      const missingSearchPath = secDefFuncs.rows.filter(
+        (fn) => !fn.proconfig || !fn.proconfig.some((cfg) => cfg.startsWith("search_path="))
+      );
+      expect(missingSearchPath).toEqual([]);
+
+      const publicOrAnonExecutable = secDefFuncs.rows.filter((fn) => fn.anon_exec || fn.pub_exec);
+      expect(publicOrAnonExecutable).toEqual([]);
+
+      // Confirm dropped legacy balance RPC overloads do not exist
+      const legacyBalanceFuncs = await db.query<{ proname: string }>(
+        `SELECT p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+           AND p.proname IN ('increment_account_balance', 'decrement_account_balance')`
+      );
+      expect(legacyBalanceFuncs.rows).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  }, 60000);
+});

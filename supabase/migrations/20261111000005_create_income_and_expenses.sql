@@ -71,17 +71,19 @@ CREATE POLICY "Allow public delete on expenses"
 -- 3. Add to Realtime Publication
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables 
-    WHERE pubname = 'supabase_realtime' AND tablename = 'income'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.income;
-  END IF;
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables 
+      WHERE pubname = 'supabase_realtime' AND tablename = 'income'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.income;
+    END IF;
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables 
-    WHERE pubname = 'supabase_realtime' AND tablename = 'expenses'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.expenses;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables 
+      WHERE pubname = 'supabase_realtime' AND tablename = 'expenses'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.expenses;
+    END IF;
   END IF;
 END $$;

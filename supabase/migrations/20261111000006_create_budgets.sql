@@ -46,10 +46,12 @@ END $$;
 -- Realtime publication
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_publication_tables 
-    WHERE pubname = 'supabase_realtime' AND tablename = 'budgets'
-  ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.budgets;
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_publication_tables 
+      WHERE pubname = 'supabase_realtime' AND tablename = 'budgets'
+    ) THEN
+      ALTER PUBLICATION supabase_realtime ADD TABLE public.budgets;
+    END IF;
   END IF;
 END $$;
