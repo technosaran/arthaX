@@ -17,9 +17,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-migrations-pglite:
+    name: Verify Migrations Against Fresh PGlite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run PGlite Migration Replay & SQL Security Tests
+        run: |
+          npx --no-install vitest run tests/securityRemediationDb.test.ts tests/sqlFunctionSecurity.test.ts tests/postgresMigrationsAndDbBehavior.test.ts
+          if [ -f tests/migrationReplay202612.test.ts ]; then
+            npx --no-install vitest run tests/migrationReplay202612.test.ts
+          fi
+
   deploy:
     name: Apply Database Migrations
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: verify-migrations-pglite
     environment: production
 
     steps:

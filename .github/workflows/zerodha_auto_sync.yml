@@ -15,6 +15,7 @@ jobs:
   zerodha-daily-sync:
     name: Zerodha Kite Headless Auto-Login & Portfolio Sync
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -40,4 +41,11 @@ jobs:
           ZERODHA_TOTP_SECRET: ${{ secrets.ZERODHA_TOTP_SECRET }}
           ZERODHA_AUTHORIZED_USER_ID: ${{ secrets.ZERODHA_AUTHORIZED_USER_ID }}
           ENCRYPTION_MASTER_KEY: ${{ secrets.ENCRYPTION_MASTER_KEY }}
-        run: npx --yes tsx@4.19.2 scripts/zerodhaAutoSync.ts
+        # tsx is not in package.json devDependencies (only optional peerDep of vite),
+        # so prefer local binary if present and otherwise fall back to exact-pinned tsx@4.19.2.
+        run: |
+          if [ -x node_modules/.bin/tsx ]; then
+            ./node_modules/.bin/tsx scripts/zerodhaAutoSync.ts
+          else
+            npx --yes tsx@4.19.2 scripts/zerodhaAutoSync.ts
+          fi

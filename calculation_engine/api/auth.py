@@ -1,22 +1,30 @@
 """
 Shared FastAPI Authentication & Scoped Tenant Authorization Helpers.
-- Validates HS256 Supabase JWTs (signature, exp, nbf, aud, iss, sub, authenticated/service_role).
+- Validates Supabase JWTs via PyJWT (HS256 shared secret and RS256/ES256 JWKS).
+- Enforces strict claims (signature, exp, nbf, aud, iss, sub, authenticated role).
 - Enforces strict privilege separation between ADMIN_API_KEY, INTERNAL_SERVICE_KEY, and CRON_SECRET.
 - Binds user_id strictly to verified JWT claims unless called by a scoped service principal.
 """
 
-import base64
 import hashlib
 import hmac
-import json
 import os
+import ssl
+import threading
 import time
 from typing import Any, Dict, FrozenSet, Iterable, Optional, Set
 from fastapi import Depends, Header, HTTPException
+import jwt
 
 
 ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated"})
+ALLOWED_SYMMETRIC_ALGS: FrozenSet[str] = frozenset({"HS256"})
+ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"RS256", "ES256"})
+ALLOWED_JWT_ALGS: FrozenSet[str] = ALLOWED_SYMMETRIC_ALGS | ALLOWED_ASYMMETRIC_ALGS
 _MAX_DELEGATION_TTL_SECONDS = 300
+
+_JWKS_CLIENTS: Dict[str, jwt.PyJWKClient] = {}
+_JWKS_CLIENTS_LOCK = threading.Lock()
 
 
 def is_production_env() -> bool:
@@ -51,13 +59,34 @@ def _is_dev_bypass_enabled() -> bool:
     return os.getenv("ARTHAX_ALLOW_DEV_BYPASS") == "1" or os.getenv("DISABLE_AUTH") == "1"
 
 
+def _get_supabase_base_url() -> Optional[str]:
+    supa_url = (
+        os.getenv("SUPABASE_URL")
+        or os.getenv("NEXT_PUBLIC_SUPABASE_URL")
+        or ""
+    ).strip().rstrip("/")
+    if supa_url and "dummy" not in supa_url.lower():
+        return supa_url
+    return None
+
+
 def _get_expected_jwt_issuer() -> Optional[str]:
     explicit = (os.getenv("SUPABASE_JWT_ISSUER") or "").strip().rstrip("/")
     if explicit:
         return explicit
-    supa_url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip().rstrip("/")
-    if supa_url and "dummy" not in supa_url.lower():
+    supa_url = _get_supabase_base_url()
+    if supa_url:
         return f"{supa_url}/auth/v1"
+    return None
+
+
+def _get_jwks_url() -> Optional[str]:
+    explicit = (os.getenv("SUPABASE_JWKS_URL") or "").strip()
+    if explicit:
+        return explicit
+    supa_url = _get_supabase_base_url()
+    if supa_url:
+        return f"{supa_url}/auth/v1/.well-known/jwks.json"
     return None
 
 
@@ -65,13 +94,36 @@ def _get_expected_jwt_audience() -> str:
     return (os.getenv("SUPABASE_JWT_AUDIENCE") or "authenticated").strip() or "authenticated"
 
 
-def _b64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+def _build_ssl_context() -> Optional[ssl.SSLContext]:
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
 
 
-def _b64url_decode(segment: str) -> bytes:
-    pad = "=" * ((4 - len(segment) % 4) % 4)
-    return base64.urlsafe_b64decode(segment + pad)
+def _get_jwk_client(jwks_url: str) -> jwt.PyJWKClient:
+    normalized = jwks_url.strip()
+    with _JWKS_CLIENTS_LOCK:
+        client = _JWKS_CLIENTS.get(normalized)
+        if client is None:
+            client = jwt.PyJWKClient(
+                normalized,
+                cache_keys=True,
+                cache_jwk_set=True,
+                lifespan=300,
+                timeout=5,
+                ssl_context=_build_ssl_context(),
+            )
+            _JWKS_CLIENTS[normalized] = client
+        return client
+
+
+def reset_jwks_client_cache() -> None:
+    """Clears cached PyJWKClient instances (primarily for test isolation)."""
+    with _JWKS_CLIENTS_LOCK:
+        _JWKS_CLIENTS.clear()
 
 
 def _get_delegation_signing_key(internal_key: Optional[str] = None) -> Optional[bytes]:
@@ -98,59 +150,49 @@ def create_service_delegation_token(
         return ""
     now = int(time.time())
     bounded_ttl = min(max(10, int(ttl_seconds)), _MAX_DELEGATION_TTL_SECONDS)
-    header_b64 = _b64url_encode(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
-    payload_b64 = _b64url_encode(
-        json.dumps(
-            {
-                "sub": clean_uid,
-                "iss": "arthax-nextjs",
-                "aud": "arthax-calc-engine",
-                "scope": "service:tenant_act",
-                "iat": now,
-                "exp": now + bounded_ttl,
-                "jti": os.urandom(12).hex(),
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
-    )
-    sig = hmac.new(key, f"{header_b64}.{payload_b64}".encode("ascii"), hashlib.sha256).digest()
-    return f"{header_b64}.{payload_b64}.{_b64url_encode(sig)}"
+    payload = {
+        "sub": clean_uid,
+        "iss": "arthax-nextjs",
+        "aud": "arthax-calc-engine",
+        "scope": "service:tenant_act",
+        "iat": now,
+        "exp": now + bounded_ttl,
+        "jti": os.urandom(12).hex(),
+    }
+    return jwt.encode(payload, key, algorithm="HS256")
 
 
 def _verify_service_delegation_token(token: str, internal_key: Optional[str] = None) -> str:
     key = _get_delegation_signing_key(internal_key)
     if not key:
         raise ValueError("Service delegation signing secret unavailable")
-    parts = token.strip().split(".")
-    if len(parts) != 3:
-        raise ValueError("Invalid service delegation token format")
-    header_b64, payload_b64, sig_b64 = parts
-    header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
-    if header.get("alg") != "HS256":
+    clean_token = token.strip()
+    header = jwt.get_unverified_header(clean_token)
+    if str(header.get("alg") or "").strip().upper() != "HS256":
         raise ValueError("Unsupported delegation token algorithm")
 
-    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-    expected_sig = hmac.new(key, signing_input, hashlib.sha256).digest()
-    if not hmac.compare_digest(expected_sig, _b64url_decode(sig_b64)):
-        raise ValueError("Invalid delegation token signature")
+    payload = jwt.decode(
+        clean_token,
+        key,
+        algorithms=["HS256"],
+        audience="arthax-calc-engine",
+        issuer="arthax-nextjs",
+        options={
+            "require": ["exp", "iat", "sub", "iss", "aud", "scope"],
+            "verify_signature": True,
+            "verify_exp": True,
+            "verify_nbf": True,
+            "verify_aud": True,
+            "verify_iss": True,
+        },
+    )
 
-    payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-    now = time.time()
     exp = payload.get("exp")
     iat = payload.get("iat")
     if exp is None or iat is None:
         raise ValueError("Delegation token missing iat/exp claims")
-    if float(exp) < now:
-        raise ValueError("Delegation token expired")
     if float(exp) - float(iat) > _MAX_DELEGATION_TTL_SECONDS:
         raise ValueError("Delegation token TTL exceeds maximum allowed window")
-    nbf = payload.get("nbf")
-    if nbf is not None and float(nbf) > now + 30:
-        raise ValueError("Delegation token not yet valid")
-    if payload.get("iss") != "arthax-nextjs":
-        raise ValueError("Invalid delegation token issuer")
-    if payload.get("aud") != "arthax-calc-engine":
-        raise ValueError("Invalid delegation token audience")
     if payload.get("scope") != "service:tenant_act":
         raise ValueError("Invalid delegation token scope")
 
@@ -160,6 +202,79 @@ def _verify_service_delegation_token(token: str, internal_key: Optional[str] = N
     return sub
 
 
+def _decode_supabase_jwt(
+    token: str,
+    *,
+    jwt_secret: Optional[str] = None,
+    jwks_url: Optional[str] = None,
+    verify_signature: bool = True,
+    expected_audience: Optional[str] = "authenticated",
+    expected_issuer: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Decodes and verifies a Supabase JWT via PyJWT.
+    Supports HS256 (shared secret) and RS256/ES256 (asymmetric JWKS via PyJWKClient).
+    Validates signature, exp, nbf, aud, iss (when configured), sub, and role.
+    """
+    clean_token = token.strip()
+    if not verify_signature:
+        return jwt.decode(
+            clean_token,
+            options={
+                "verify_signature": False,
+                "verify_exp": True,
+                "verify_nbf": True,
+            },
+            algorithms=list(ALLOWED_JWT_ALGS),
+        )
+
+    header = jwt.get_unverified_header(clean_token)
+    alg = str(header.get("alg") or "").strip().upper()
+    if alg not in ALLOWED_JWT_ALGS:
+        raise ValueError(f"Unsupported JWT algorithm: {alg or 'missing'}")
+
+    if alg in ALLOWED_SYMMETRIC_ALGS:
+        if not jwt_secret:
+            raise ValueError("HS256 JWT secret required")
+        verification_key: Any = jwt_secret
+    else:
+        if not jwks_url:
+            raise ValueError("JWKS URL required for asymmetric JWT verification")
+        signing_key = _get_jwk_client(jwks_url).get_signing_key_from_jwt(clean_token)
+        verification_key = signing_key.key
+
+    required_claims = ["exp", "sub", "aud"]
+    if expected_issuer:
+        required_claims.append("iss")
+
+    options: Dict[str, Any] = {
+        "verify_signature": True,
+        "verify_exp": True,
+        "verify_nbf": True,
+        "verify_aud": bool(expected_audience),
+        "verify_iss": bool(expected_issuer),
+        "require": required_claims,
+    }
+    payload = jwt.decode(
+        clean_token,
+        verification_key,
+        algorithms=[alg],
+        audience=expected_audience if expected_audience else None,
+        issuer=expected_issuer if expected_issuer else None,
+        options=options,
+    )
+
+    role = str(payload.get("role") or "").strip().lower()
+    if role not in ALLOWED_JWT_ROLES:
+        raise ValueError(f"Unsupported JWT role: {role or 'missing'}")
+
+    sub = str(payload.get("sub") or "").strip()
+    if not sub:
+        raise ValueError("Invalid token: missing subject claim")
+
+    return payload
+
+
 def _decode_hs256_jwt(
     token: str,
     secret: Optional[str],
@@ -167,87 +282,34 @@ def _decode_hs256_jwt(
     expected_audience: Optional[str] = "authenticated",
     expected_issuer: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """
-    Decodes and verifies an HS256 JWT. Validates signature, expiration (required when
-    verifying signature), not-before, audience, issuer (when configured), subject, and role.
-    """
-    try:
-        import jwt  # type: ignore
-
-        options: Dict[str, Any] = {
-            "verify_signature": verify_signature,
-            "verify_exp": True,
-            "verify_nbf": True,
-            "verify_aud": bool(verify_signature and expected_audience),
-            "verify_iss": bool(verify_signature and expected_issuer),
-        }
-        if verify_signature:
-            options["require"] = ["exp", "sub", "aud"]
-            payload = jwt.decode(
-                token,
-                secret,
-                algorithms=["HS256"],
-                audience=expected_audience if expected_audience else None,
-                issuer=expected_issuer if expected_issuer else None,
-                options=options,
-            )
-        else:
-            payload = jwt.decode(
-                token,
-                options={"verify_signature": False, "verify_exp": True},
-                algorithms=["HS256"],
-            )
-    except ImportError:
-        parts = token.split(".")
-        if len(parts) != 3:
-            raise ValueError("Invalid JWT structure")
-
-        header_b64, payload_b64, sig_b64 = parts
-        header = json.loads(_b64url_decode(header_b64).decode("utf-8"))
-        if header.get("alg") != "HS256":
-            raise ValueError("Unsupported JWT algorithm")
-
-        if verify_signature:
-            if not secret:
-                raise ValueError("JWT secret required")
-            signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
-            expected_sig = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
-            actual_sig = _b64url_decode(sig_b64)
-            if not hmac.compare_digest(expected_sig, actual_sig):
-                raise ValueError("Invalid JWT signature")
-
-        payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
-        now = time.time()
-
-        exp = payload.get("exp")
-        if verify_signature and exp is None:
-            raise ValueError("JWT missing required exp claim")
-        if exp is not None and float(exp) < now:
-            raise ValueError("JWT expired")
-
-        nbf = payload.get("nbf")
-        if nbf is not None and float(nbf) > now + 30:
-            raise ValueError("JWT not yet valid")
-
-        if verify_signature and expected_audience:
-            aud = payload.get("aud")
-            if isinstance(aud, list):
-                if expected_audience not in aud:
-                    raise ValueError("Invalid JWT audience")
-            elif aud != expected_audience:
-                raise ValueError("Invalid JWT audience")
-
-        if verify_signature and expected_issuer:
-            iss = (payload.get("iss") or "").rstrip("/")
-            if iss != expected_issuer.rstrip("/"):
-                raise ValueError("Invalid JWT issuer")
-
+    """Backwards-compatible HS256 decoder helper backed by PyJWT."""
     if verify_signature:
-        role = str(payload.get("role") or "").strip().lower()
-        if role not in ALLOWED_JWT_ROLES:
-            raise ValueError(f"Unsupported JWT role: {role or 'missing'}")
+        header = jwt.get_unverified_header(token.strip())
+        if str(header.get("alg") or "").strip().upper() != "HS256":
+            raise ValueError("Unsupported JWT algorithm")
+    return _decode_supabase_jwt(
+        token,
+        jwt_secret=secret,
+        jwks_url=None,
+        verify_signature=verify_signature,
+        expected_audience=expected_audience,
+        expected_issuer=expected_issuer,
+    )
 
-    return payload
+
+def _build_jwt_auth_result(sub: str, role: str, auth_method: str) -> dict:
+    admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
+    is_admin = bool(admin_uid and sub == admin_uid)
+    scopes = ["tenant:self"]
+    if is_admin:
+        scopes.extend(["admin", "metrics:read", "history:global"])
+    return {
+        "user_id": sub,
+        "auth_method": auth_method,
+        "role": role,
+        "is_admin": is_admin,
+        "scopes": scopes,
+    }
 
 
 def verify_auth_dependency(
@@ -303,65 +365,43 @@ def verify_auth_dependency(
             }
         raise HTTPException(status_code=401, detail="Unauthorized: Invalid cron secret")
 
-    # 4. Bearer Supabase User JWT
+    # 4. Bearer Supabase User JWT (HS256 via SUPABASE_JWT_SECRET or RS256/ES256 via JWKS)
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         try:
             jwt_secret = (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
-            if not jwt_secret and is_prod:
+            jwks_url = _get_jwks_url()
+            if not jwt_secret and not jwks_url and is_prod:
                 raise HTTPException(
                     status_code=500,
-                    detail="Server configuration error: SUPABASE_JWT_SECRET is required for authenticated verification",
+                    detail="Server configuration error: SUPABASE_JWT_SECRET or SUPABASE_JWKS_URL is required for authenticated verification",
                 )
 
-            if jwt_secret:
-                payload = _decode_hs256_jwt(
+            if jwt_secret or jwks_url:
+                payload = _decode_supabase_jwt(
                     token,
-                    jwt_secret,
+                    jwt_secret=jwt_secret or None,
+                    jwks_url=jwks_url,
                     verify_signature=True,
                     expected_audience=_get_expected_jwt_audience(),
                     expected_issuer=_get_expected_jwt_issuer(),
                 )
                 sub = str(payload.get("sub") or "").strip()
-                if not sub:
-                    raise HTTPException(status_code=401, detail="Invalid token: missing subject claim")
                 role = str(payload.get("role") or "").strip().lower()
-                admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
-                is_admin = bool(admin_uid and sub == admin_uid)
-                scopes = ["tenant:self"]
-                if is_admin:
-                    scopes.extend(["admin", "metrics:read", "history:global"])
-                return {
-                    "user_id": sub,
-                    "auth_method": "supabase_jwt_verified",
-                    "role": role,
-                    "is_admin": is_admin,
-                    "scopes": scopes,
-                }
+                return _build_jwt_auth_result(sub, role, "supabase_jwt_verified")
             elif _is_dev_bypass_enabled() and (
                 os.getenv("PYTEST_CURRENT_TEST") or os.getenv("ARTHAX_ALLOW_UNVERIFIED_DEV_JWT") == "1"
             ):
-                payload = _decode_hs256_jwt(
+                payload = _decode_supabase_jwt(
                     token,
-                    secret=None,
                     verify_signature=False,
                     expected_audience=None,
                     expected_issuer=None,
                 )
                 sub = str(payload.get("sub") or "").strip()
                 if sub:
-                    admin_uid = (os.getenv("ADMIN_USER_ID") or "").strip()
-                    is_admin = bool(admin_uid and sub == admin_uid)
-                    scopes = ["tenant:self"]
-                    if is_admin:
-                        scopes.extend(["admin", "metrics:read", "history:global"])
-                    return {
-                        "user_id": sub,
-                        "auth_method": "dev_unverified_jwt",
-                        "role": str(payload.get("role") or "authenticated"),
-                        "is_admin": is_admin,
-                        "scopes": scopes,
-                    }
+                    role = str(payload.get("role") or "authenticated")
+                    return _build_jwt_auth_result(sub, role, "dev_unverified_jwt")
         except HTTPException:
             raise
         except Exception:

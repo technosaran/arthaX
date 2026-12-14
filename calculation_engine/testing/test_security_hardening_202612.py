@@ -6,22 +6,32 @@ Unit & Integration Tests for December 2026 Python Security Hardening:
 4. GenericCsvBankAdapter max row-count cap & CSV formula injection neutralization
 5. Calculation audit spool private directory (0o700) & file permissions (0o600)
 6. requirements.txt explicit certifi dependency
+7. PyJWT HS256 & RS256/ES256 JWKS verification + invalid signature/alg rejection
 """
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import stat
 import threading
+import time
 import anyio
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
 from api.index import app, build_allowed_origins, _preauth_ip_rate_limit_middleware
-from calculation_engine.api.auth import create_service_delegation_token
+from calculation_engine.api.auth import (
+    _decode_supabase_jwt,
+    _verify_service_delegation_token,
+    create_service_delegation_token,
+    reset_jwks_client_cache,
+)
 from calculation_engine.api.rate_limit import (
     _InMemorySlidingWindowStore,
     check_rate_limit,
@@ -390,3 +400,198 @@ def test_requirements_txt_includes_certifi():
         if line.strip() and not line.strip().startswith("#")
     ]
     assert "certifi" in packages
+
+
+# ---------------------------------------------------------------------------
+# 7. PyJWT HS256 & RS256/ES256 JWKS Verification & Algorithm Rejection
+# ---------------------------------------------------------------------------
+def _b64url_json(obj: dict) -> str:
+    raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _start_jwks_server(jwks_payload: dict):
+    class _JwksHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path in ("/.well-known/jwks.json", "/auth/v1/.well-known/jwks.json"):
+                body = json.dumps(jwks_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), _JwksHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def test_pyjwt_hs256_strict_claims_and_alg_rejection(monkeypatch):
+    secret = "test-pyjwt-hs256-secret-at-least-32-bytes!"
+    issuer = "https://hs256.supabase.co/auth/v1"
+    monkeypatch.setenv("NODE_ENV", "production")
+    monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
+    monkeypatch.setenv("SUPABASE_JWT_ISSUER", issuer)
+    monkeypatch.delenv("SUPABASE_JWKS_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_URL", raising=False)
+
+    now = int(time.time())
+    valid_claims = {
+        "sub": "user-hs256-1",
+        "aud": "authenticated",
+        "iss": issuer,
+        "role": "authenticated",
+        "iat": now,
+        "nbf": now - 5,
+        "exp": now + 600,
+    }
+    valid_token = jwt.encode(valid_claims, secret, algorithm="HS256")
+    decoded = _decode_supabase_jwt(
+        valid_token,
+        jwt_secret=secret,
+        expected_audience="authenticated",
+        expected_issuer=issuer,
+    )
+    assert decoded["sub"] == "user-hs256-1"
+
+    client = TestClient(app)
+    ok_resp = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {valid_token}"})
+    assert ok_resp.status_code == 200
+
+    # alg=none, unsupported HS512, wrong signature, future nbf, and bad role must all be rejected
+    alg_none_token = f"{_b64url_json({'alg': 'none', 'typ': 'JWT'})}.{_b64url_json(valid_claims)}."
+    hs512_secret = "test-pyjwt-hs512-secret-at-least-64-bytes-long-for-sha512-testing!"
+    hs512_token = jwt.encode(valid_claims, hs512_secret, algorithm="HS512")
+    wrong_sig_token = jwt.encode(valid_claims, "wrong-pyjwt-hs256-secret-32-bytes!", algorithm="HS256")
+    future_nbf_token = jwt.encode({**valid_claims, "nbf": now + 300}, secret, algorithm="HS256")
+    bad_role_token = jwt.encode({**valid_claims, "role": "anon"}, secret, algorithm="HS256")
+    empty_sub_token = jwt.encode({**valid_claims, "sub": "   "}, secret, algorithm="HS256")
+
+    for bad_token in (
+        alg_none_token,
+        hs512_token,
+        wrong_sig_token,
+        future_nbf_token,
+        bad_role_token,
+        empty_sub_token,
+    ):
+        with pytest.raises(Exception):
+            _decode_supabase_jwt(
+                bad_token,
+                jwt_secret=secret,
+                expected_audience="authenticated",
+                expected_issuer=issuer,
+            )
+        resp = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {bad_token}"})
+        assert resp.status_code == 401
+
+
+def test_pyjwt_rs256_and_es256_jwks_verification_and_confusion_rejection(monkeypatch):
+    reset_jwks_client_cache()
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    rogue_rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ec_key = ec.generate_private_key(ec.SECP256R1())
+
+    rsa_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa_key.public_key()))
+    rsa_jwk["kid"] = "rsa-key-1"
+    rsa_jwk["use"] = "sig"
+    rsa_jwk["alg"] = "RS256"
+
+    ec_jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_key.public_key()))
+    ec_jwk["kid"] = "ec-key-1"
+    ec_jwk["use"] = "sig"
+    ec_jwk["alg"] = "ES256"
+
+    server = _start_jwks_server({"keys": [rsa_jwk, ec_jwk]})
+    try:
+        port = server.server_address[1]
+        base_url = f"http://127.0.0.1:{port}"
+        issuer = f"{base_url}/auth/v1"
+
+        monkeypatch.setenv("NODE_ENV", "production")
+        monkeypatch.delenv("SUPABASE_JWT_SECRET", raising=False)
+        monkeypatch.delenv("SUPABASE_JWT_ISSUER", raising=False)
+        monkeypatch.delenv("SUPABASE_JWKS_URL", raising=False)
+        monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_URL", raising=False)
+        monkeypatch.setenv("SUPABASE_URL", base_url)
+
+        now = int(time.time())
+        base_claims = {
+            "sub": "user-jwks-1",
+            "aud": "authenticated",
+            "iss": issuer,
+            "role": "authenticated",
+            "iat": now,
+            "exp": now + 600,
+        }
+
+        rs256_token = jwt.encode(base_claims, rsa_key, algorithm="RS256", headers={"kid": "rsa-key-1"})
+        es256_token = jwt.encode(
+            {**base_claims, "sub": "user-jwks-ec-2"},
+            ec_key,
+            algorithm="ES256",
+            headers={"kid": "ec-key-1"},
+        )
+
+        client = TestClient(app)
+
+        # 1. Auto-discovered SUPABASE_URL -> <url>/auth/v1/.well-known/jwks.json + issuer
+        r_rsa = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {rs256_token}"})
+        assert r_rsa.status_code == 200
+
+        r_ec = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {es256_token}"})
+        assert r_ec.status_code == 200
+
+        # 2. Explicit SUPABASE_JWKS_URL works as well
+        monkeypatch.delenv("SUPABASE_URL", raising=False)
+        monkeypatch.setenv("SUPABASE_JWKS_URL", f"{base_url}/.well-known/jwks.json")
+        monkeypatch.setenv("SUPABASE_JWT_ISSUER", issuer)
+        r_explicit = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {rs256_token}"})
+        assert r_explicit.status_code == 200
+
+        # 3. Invalid signature (untrusted RSA key), unknown kid, wrong issuer, alg=none, and HS256 without secret
+        untrusted_rsa = jwt.encode(base_claims, rogue_rsa_key, algorithm="RS256", headers={"kid": "rsa-key-1"})
+        unknown_kid = jwt.encode(base_claims, rsa_key, algorithm="RS256", headers={"kid": "missing-kid"})
+        wrong_iss = jwt.encode(
+            {**base_claims, "iss": "https://evil.example.com/auth/v1"},
+            rsa_key,
+            algorithm="RS256",
+            headers={"kid": "rsa-key-1"},
+        )
+        alg_none = f"{_b64url_json({'alg': 'none', 'typ': 'JWT'})}.{_b64url_json(base_claims)}."
+        hs256_confusion = jwt.encode(
+            base_claims,
+            "some-arbitrary-hmac-secret-32-bytes!",
+            algorithm="HS256",
+        )
+
+        for bad in (untrusted_rsa, unknown_kid, wrong_iss, alg_none, hs256_confusion):
+            r_bad = client.get("/api/calculations/history", headers={"Authorization": f"Bearer {bad}"})
+            assert r_bad.status_code == 401
+    finally:
+        reset_jwks_client_cache()
+        server.shutdown()
+        server.server_close()
+
+
+def test_pyjwt_service_delegation_roundtrip_and_rejections(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-delegation-internal-key-32b")
+    tok = create_service_delegation_token("tenant-123", ttl_seconds=60)
+    assert _verify_service_delegation_token(tok) == "tenant-123"
+
+    # Tampered signature and alg=none must fail
+    tampered = tok[:-4] + ("aaaa" if not tok.endswith("aaaa") else "bbbb")
+    with pytest.raises(Exception):
+        _verify_service_delegation_token(tampered)
+
+    alg_none = f"{_b64url_json({'alg': 'none', 'typ': 'JWT'})}.{_b64url_json({'sub': 'tenant-123', 'iss': 'arthax-nextjs', 'aud': 'arthax-calc-engine', 'scope': 'service:tenant_act', 'iat': int(time.time()), 'exp': int(time.time()) + 60})}."
+    with pytest.raises(Exception):
+        _verify_service_delegation_token(alg_none)
