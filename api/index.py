@@ -52,7 +52,7 @@ from calculation_engine.api.auth import (  # noqa: E402
     resolve_authorized_user_id,
 )
 from calculation_engine.api.rate_limit import (  # noqa: E402
-    check_preauth_ip_rate_limit,
+    check_preauth_ip_rate_limit_async,
     rate_limit_dependency,
     rate_limit_ip_dependency,
 )
@@ -93,7 +93,7 @@ allowed_origins = build_allowed_origins(IS_PROD)
 
 @app.middleware("http")
 async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
-    blocked = check_preauth_ip_rate_limit(request)
+    blocked = await check_preauth_ip_rate_limit_async(request)
     if blocked is not None:
         return JSONResponse(
             status_code=429,

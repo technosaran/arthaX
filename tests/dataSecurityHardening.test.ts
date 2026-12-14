@@ -166,8 +166,8 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
     expect(traversalRes.status).toBe(400);
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    const validRes = await GET(new NextRequest("http://localhost:3000/api/v1/calculations/networth"), {
-      params: Promise.resolve({ path: ["networth"] }),
+    const validRes = await GET(new NextRequest("http://localhost:3000/api/v1/calculations/health"), {
+      params: Promise.resolve({ path: ["health"] }),
     });
     expect(validRes.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(1);

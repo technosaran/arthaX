@@ -82,6 +82,40 @@ function sendJsonResponse(req: IncomingMessage, res: ServerResponse, statusCode:
   res.end(JSON.stringify(data, null, 2));
 }
 
+/**
+ * Resolves the effective user ID for /sse and /messages, enforcing fail-closed
+ * ADMIN_API_KEY + UUID + MCP_ADMIN_ALLOWED_USER_IDS checks on X-User-Id overrides.
+ */
+function resolveTargetUserId(
+  req: IncomingMessage,
+  res: ServerResponse,
+  authUserId: string,
+  isAdminCaller: boolean
+): string | null {
+  const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
+  if (!requestedUser) {
+    return authUserId;
+  }
+  if (!isAdminCaller) {
+    sendJsonResponse(req, res, 403, { error: "Forbidden", message: "X-User-Id override requires ADMIN_API_KEY." });
+    return null;
+  }
+  if (!UUID_REGEX.test(requestedUser)) {
+    sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
+    return null;
+  }
+  const normalizedRequested = requestedUser.toLowerCase();
+  const allowedAdminTargets = (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => UUID_REGEX.test(s));
+  if (allowedAdminTargets.length === 0 || !allowedAdminTargets.includes(normalizedRequested)) {
+    sendJsonResponse(req, res, 403, { error: "Forbidden", message: "Target user is not in MCP_ADMIN_ALLOWED_USER_IDS." });
+    return null;
+  }
+  return normalizedRequested;
+}
+
 export function startHttpServer(portOverride?: number) {
   const baseConfig: McpConfig = getMcpConfig();
   const port = portOverride !== undefined ? portOverride : parseInt(process.env.MCP_PORT || process.env.PORT || "3005", 10);
@@ -115,7 +149,7 @@ export function startHttpServer(portOverride?: number) {
     }
 
     const rawHost = req.headers.host;
-    if (rawHost !== undefined && !/^[a-z0-9.-]+(:\d+)?$/i.test(rawHost.trim())) {
+    if (rawHost !== undefined && !/^(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(:\d+)?$/i.test(rawHost.trim())) {
       sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid Host header." });
       return;
     }
@@ -183,26 +217,9 @@ export function startHttpServer(portOverride?: number) {
           return;
         }
         // Only ADMIN_API_KEY callers may specify an explicit X-User-Id override
-        const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
-        let targetUserId = authUserId;
-        if (requestedUser) {
-          if (!isAdminCaller) {
-            sendJsonResponse(req, res, 403, { error: "Forbidden", message: "X-User-Id override requires ADMIN_API_KEY." });
-            return;
-          }
-          if (!UUID_REGEX.test(requestedUser)) {
-            sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
-            return;
-          }
-          const allowedAdminTargets = (process.env.MCP_ADMIN_ALLOWED_USER_IDS || "")
-            .split(",")
-            .map((s) => s.trim())
-            .filter((s) => UUID_REGEX.test(s));
-          if (allowedAdminTargets.length === 0 || !allowedAdminTargets.includes(requestedUser)) {
-            sendJsonResponse(req, res, 403, { error: "Forbidden", message: "Target user is not in MCP_ADMIN_ALLOWED_USER_IDS." });
-            return;
-          }
-          targetUserId = requestedUser;
+        const targetUserId = resolveTargetUserId(req, res, authUserId, isAdminCaller);
+        if (!targetUserId) {
+          return;
         }
 
         let userSessionsCount = 0;
@@ -252,6 +269,12 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
+      // Enforce admin allowlist and session ownership: never permit caller A to invoke tools in caller B's SSE session
+      const effectiveCallerUserId = resolveTargetUserId(req, res, authUserId, isAdminCaller);
+      if (!effectiveCallerUserId) {
+        return;
+      }
+
       const sessionId = parsedUrl.searchParams.get("sessionId");
       if (!sessionId) {
         sendJsonResponse(req, res, 400, {
@@ -270,13 +293,6 @@ export function startHttpServer(portOverride?: number) {
         return;
       }
 
-      // Enforce session ownership: never permit caller A to invoke tools in caller B's SSE session
-      const requestedUser = (req.headers["x-user-id"] as string | undefined)?.trim();
-      if (requestedUser && !UUID_REGEX.test(requestedUser)) {
-        sendJsonResponse(req, res, 400, { error: "Bad Request", message: "Invalid X-User-Id format." });
-        return;
-      }
-      const effectiveCallerUserId = isAdminCaller && requestedUser ? requestedUser : authUserId;
       if (sessionEntry.userId !== effectiveCallerUserId) {
         sendJsonResponse(req, res, 403, {
           error: "Forbidden",

@@ -7,6 +7,7 @@ import { constantTimeCompare, createServiceDelegationToken } from "@/utils/crypt
 import { getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import {
   executeAnomalyDetectionTS,
   executeBudgetAnalysisTS,
@@ -25,7 +26,6 @@ const ALLOWED_CALCULATION_GET_ROUTES = new Set([
   "health",
   "validation",
   "history",
-  "networth",
 ]);
 
 const DIRECT_PYTHON_ROUTES = new Set([
@@ -192,6 +192,11 @@ export async function GET(
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+
   const rl = await rateLimit(`calc_get:${userId}`, 90, 60);
   if (!rl.success) {
     return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);
@@ -320,6 +325,11 @@ export async function POST(
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+
   const rl = await rateLimit(`calc_post:${userId}`, 60, 60, { failClosed: true });
   if (!rl.success) {
     return apiRateLimitFailure(rl, "Rate limit exceeded. Please try again shortly.", req);
@@ -332,6 +342,11 @@ export async function POST(
   }
   if (!ALLOWED_CALCULATION_POST_ROUTES.has(subPath)) {
     return apiForbidden("Calculation endpoint is not permitted.", req);
+  }
+
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   const baseUrl = getPythonServiceUrl();

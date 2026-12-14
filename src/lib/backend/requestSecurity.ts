@@ -1,0 +1,102 @@
+import { NextRequest, NextResponse } from "next/server";
+import { apiError, apiForbidden, extractRequestId } from "@/utils/apiResponse";
+import { logger } from "@/utils/logger";
+import { getTrustedOrigin } from "@/utils/oauthSecurity";
+
+/**
+ * Checks whether a request carries an explicit bearer/API key header
+ * rather than relying solely on browser session cookies.
+ */
+export function hasExplicitAuthTokenHeader(req: NextRequest): boolean {
+  return Boolean(
+    req.headers.get("authorization")?.trim() ||
+      req.headers.get("x-admin-key")?.trim() ||
+      req.headers.get("x-api-key")?.trim() ||
+      req.headers.get("x-cron-secret")?.trim()
+  );
+}
+
+/**
+ * Validates Origin/Referer against getTrustedOrigin for cookie-authenticated mutations.
+ * Returns a 403 NextResponse if cross-origin, or null when permitted.
+ */
+export function verifyMutationCsrfOrigin(req: NextRequest, userId: string | null): NextResponse | null {
+  if (!userId || hasExplicitAuthTokenHeader(req)) {
+    return null;
+  }
+
+  const originHeader = req.headers.get("origin")?.trim();
+  const refererHeader = req.headers.get("referer")?.trim();
+  const rawSource = originHeader || refererHeader;
+  if (!rawSource) {
+    return null;
+  }
+
+  let sourceOrigin: string | null = null;
+  if (originHeader) {
+    if (originHeader.toLowerCase() !== "null") {
+      try {
+        sourceOrigin = new URL(originHeader).origin;
+      } catch {
+        sourceOrigin = null;
+      }
+    }
+  } else if (refererHeader) {
+    try {
+      sourceOrigin = new URL(refererHeader).origin;
+    } catch {
+      sourceOrigin = null;
+    }
+  }
+
+  let trustedOrigin: string | null = null;
+  try {
+    trustedOrigin = getTrustedOrigin(req);
+  } catch {
+    trustedOrigin = null;
+  }
+
+  if (!sourceOrigin || !trustedOrigin || sourceOrigin !== trustedOrigin) {
+    logger.warn(`Cross-origin mutation blocked on ${req.nextUrl.pathname}`, "SecurityGuard", {
+      requestId: extractRequestId(req),
+      userId,
+      sourceOrigin: sourceOrigin || "invalid",
+    });
+    return apiForbidden("Cross-origin request rejected.", req);
+  }
+
+  return null;
+}
+
+/**
+ * Enforces application/json (or +json) Content-Type on mutation requests when Content-Type is present.
+ * Optionally allows multipart/form-data on non-schema upload routes.
+ */
+export function validateMutationContentType(
+  req: NextRequest,
+  options?: { allowMultipart?: boolean }
+): { isMultipart: boolean; errorResponse: NextResponse | null } {
+  const contentType = req.headers.get("content-type") || "";
+  const normalizedContentType = contentType.split(";")[0].trim().toLowerCase();
+  const isMultipart = Boolean(options?.allowMultipart) && normalizedContentType === "multipart/form-data";
+
+  if (
+    !isMultipart &&
+    normalizedContentType &&
+    normalizedContentType !== "application/json" &&
+    !normalizedContentType.endsWith("+json")
+  ) {
+    return {
+      isMultipart: false,
+      errorResponse: apiError(
+        "Unsupported Media Type. Content-Type must be application/json.",
+        "UNSUPPORTED_MEDIA_TYPE",
+        415,
+        undefined,
+        req
+      ),
+    };
+  }
+
+  return { isMultipart, errorResponse: null };
+}

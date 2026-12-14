@@ -15,10 +15,12 @@ import json
 import os
 from pathlib import Path
 import stat
+import threading
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
-from api.index import app, build_allowed_origins
+from api.index import app, build_allowed_origins, _preauth_ip_rate_limit_middleware
 from calculation_engine.api.auth import create_service_delegation_token
 from calculation_engine.api.rate_limit import (
     _InMemorySlidingWindowStore,
@@ -121,6 +123,55 @@ def test_upstash_redis_sliding_window_and_memory_fallback(monkeypatch):
     fallback = check_rate_limit("user:parse:u2", limit=2, window_seconds=60, now=1003.0)
     assert fallback.allowed is True
     assert fallback.backend == "memory"
+
+
+def test_preauth_ip_rate_limit_middleware_offloads_redis_off_event_loop(monkeypatch):
+    monkeypatch.setenv("ARTHAX_RATE_LIMIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "test-redis-token")
+    monkeypatch.setenv("ARTHAX_RATE_LIMIT_GLOBAL_IP_MAX", "1")
+
+    observed_threads = []
+    call_count = {"n": 0}
+
+    def fake_urlopen(req, timeout=1.0):
+        observed_threads.append(threading.get_ident())
+        cmd = json.loads(req.data.decode("utf-8"))
+        now_ms = int(cmd[4])
+        call_count["n"] += 1
+        if call_count["n"] > 1:
+            return _DummyHTTPResp(200, json.dumps({"result": [0, 1, now_ms - 5000]}))
+        return _DummyHTTPResp(200, json.dumps({"result": [1, 1, now_ms]}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    from starlette.requests import Request as StarletteRequest
+    from starlette.responses import Response as StarletteResponse
+
+    async def _run():
+        loop_thread = threading.get_ident()
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/calculations/expenses",
+            "headers": [],
+            "client": ("198.51.100.42", 12345),
+        }
+        req = StarletteRequest(scope)
+
+        async def _next(_req):
+            return StarletteResponse("ok", status_code=200)
+
+        res1 = await _preauth_ip_rate_limit_middleware(req, _next)
+        res2 = await _preauth_ip_rate_limit_middleware(req, _next)
+        return loop_thread, res1, res2
+
+    loop_thread, res1, res2 = anyio.run(_run)
+    assert res1.status_code == 200
+    assert res2.status_code == 429
+    assert int(res2.headers["Retry-After"]) >= 1
+    assert len(observed_threads) == 2
+    assert all(tid != loop_thread for tid in observed_threads)
 
 
 def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypatch):

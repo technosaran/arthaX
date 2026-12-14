@@ -21,6 +21,7 @@ import urllib.request
 import uuid
 
 from fastapi import Depends, HTTPException, Request, Response
+import anyio
 
 from .auth import verify_auth_dependency
 
@@ -264,6 +265,24 @@ def check_rate_limit(
     return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
 
 
+async def check_rate_limit_async(
+    key: str,
+    limit: int,
+    window_seconds: int = _DEFAULT_WINDOW_SECONDS,
+    now: Optional[float] = None,
+) -> RateLimitDecision:
+    """Async sliding-window rate limit check offloading blocking Upstash Redis I/O off the event loop."""
+    ts = time.time() if now is None else float(now)
+    creds = _get_upstash_redis_creds()
+    if creds is not None:
+        redis_decision = await anyio.to_thread.run_sync(
+            _consume_upstash_redis, creds, key, limit, window_seconds, ts
+        )
+        if redis_decision is not None:
+            return redis_decision
+    return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
+
+
 def normalize_rate_limit_path(path: str) -> str:
     clean = "/" + (path or "/").strip().strip("/")
     if clean.startswith("/api/py/"):
@@ -418,11 +437,7 @@ def enforce_request_rate_limit(
             response.headers[k] = v
 
 
-def check_preauth_ip_rate_limit(request: Request) -> Optional[RateLimitDecision]:
-    """
-    Lightweight per-IP pre-auth guard for HTTP middleware to mitigate unauthenticated floods.
-    Returns a blocked RateLimitDecision if rejected, or None when allowed.
-    """
+def _get_preauth_ip_bucket(request: Request) -> Optional[Tuple[str, int, int]]:
     if not is_rate_limiting_enabled():
         return None
     norm = normalize_rate_limit_path(request.url.path)
@@ -431,14 +446,33 @@ def check_preauth_ip_rate_limit(request: Request) -> Optional[RateLimitDecision]
     window = _env_int("ARTHAX_RATE_LIMIT_WINDOW_SECONDS", _DEFAULT_WINDOW_SECONDS)
     global_ip_max = _env_int("ARTHAX_RATE_LIMIT_GLOBAL_IP_MAX", 300)
     client_ip = extract_client_ip(request)
-    decision = check_rate_limit(
-        f"ip:global:{client_ip}",
-        limit=global_ip_max,
-        window_seconds=window,
-    )
-    if not decision.allowed:
-        return decision
-    return None
+    return f"ip:global:{client_ip}", global_ip_max, window
+
+
+def check_preauth_ip_rate_limit(request: Request) -> Optional[RateLimitDecision]:
+    """
+    Lightweight per-IP pre-auth guard for HTTP middleware to mitigate unauthenticated floods.
+    Returns a blocked RateLimitDecision if rejected, or None when allowed.
+    """
+    bucket = _get_preauth_ip_bucket(request)
+    if bucket is None:
+        return None
+    key, limit, window = bucket
+    decision = check_rate_limit(key, limit=limit, window_seconds=window)
+    return decision if not decision.allowed else None
+
+
+async def check_preauth_ip_rate_limit_async(request: Request) -> Optional[RateLimitDecision]:
+    """
+    Async per-IP pre-auth guard for HTTP middleware so blocking Redis REST calls never stall the event loop.
+    Returns a blocked RateLimitDecision if rejected, or None when allowed.
+    """
+    bucket = _get_preauth_ip_bucket(request)
+    if bucket is None:
+        return None
+    key, limit, window = bucket
+    decision = await check_rate_limit_async(key, limit=limit, window_seconds=window)
+    return decision if not decision.allowed else None
 
 
 def rate_limit_dependency(

@@ -101,6 +101,39 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
           req.end();
         });
         expect(badHostStatus).toBe(400);
+
+        // 3. Bracketed IPv6 Host header is permitted
+        const ipv6HostStatus = await new Promise<number>((resolve, reject) => {
+          const req = http.request(
+            {
+              hostname: "127.0.0.1",
+              port,
+              path: "/health",
+              method: "GET",
+              headers: { Host: "[::1]:3005" },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode || 0);
+            }
+          );
+          req.on("error", reject);
+          req.end();
+        });
+        expect(ipv6HostStatus).toBe(200);
+
+        // 4. /messages enforces the same fail-closed MCP_ADMIN_ALLOWED_USER_IDS allowlist as /sse
+        const msgImpRes = await fetch(`http://127.0.0.1:${port}/messages?sessionId=nonexistent`, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer mcp-admin-test-key",
+            "X-User-Id": "22222222-2222-4222-8222-222222222222",
+            "Content-Type": "application/json",
+            Connection: "close",
+          },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }),
+        });
+        expect(msgImpRes.status).toBe(403);
       } finally {
         server.closeAllConnections?.();
         await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -326,6 +359,25 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         })
       );
       expect(okRes.status).toBe(200);
+
+      // Schema-validated JSON route must reject multipart/form-data with 415
+      const { z } = await import("zod");
+      const schemaHandler = createApiRoute({
+        auth: "required",
+        schema: z.object({ name: z.string() }),
+        handler: async ({ body }) => ({ name: body.name }),
+      });
+      const multipartOnSchemaRes = await schemaHandler(
+        new NextRequest("https://arthax.vercel.app/api/v1/test-schema", {
+          method: "POST",
+          headers: {
+            "Content-Type": "multipart/form-data; boundary=----arthaxBoundary",
+            Origin: "https://arthax.vercel.app",
+          },
+          body: "------arthaxBoundary--\r\n",
+        })
+      );
+      expect(multipartOnSchemaRes.status).toBe(415);
     });
   });
 
@@ -396,6 +448,35 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         { params: Promise.resolve({ path: ["internal", "config"] }) }
       );
       expect(blockedGet.status).toBe(403);
+
+      // networth is POST-only and must not be permitted on GET
+      const blockedNetworthGet = await GET(
+        new NextRequest("https://arthax.vercel.app/api/v1/calculations/networth"),
+        { params: Promise.resolve({ path: ["networth"] }) }
+      );
+      expect(blockedNetworthGet.status).toBe(403);
+
+      // Non-JSON Content-Type rejected with 415
+      const nonJsonPost = await POST(
+        new NextRequest("https://arthax.vercel.app/api/v1/calculations/networth", {
+          method: "POST",
+          headers: { "Content-Type": "text/plain", Origin: "https://arthax.vercel.app" },
+          body: JSON.stringify({ accounts: [] }),
+        }),
+        { params: Promise.resolve({ path: ["networth"] }) }
+      );
+      expect(nonJsonPost.status).toBe(415);
+
+      // Cookie-authenticated POST with untrusted Origin rejected with 403
+      const csrfBlockedPost = await POST(
+        new NextRequest("https://arthax.vercel.app/api/v1/calculations/networth", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "https://attacker.evil" },
+          body: JSON.stringify({ accounts: [] }),
+        }),
+        { params: Promise.resolve({ path: ["networth"] }) }
+      );
+      expect(csrfBlockedPost.status).toBe(403);
 
       const badDirectPayload = await POST(
         new NextRequest("https://arthax.vercel.app/api/v1/calculations/forecast/runway", {

@@ -18,7 +18,7 @@ import {
 } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { constantTimeCompare } from "@/utils/crypto";
-import { getTrustedOrigin } from "@/utils/oauthSecurity";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "./requestSecurity";
 import { getClientIp } from "./requestIp";
 import { RouteConfig, ApiContext, AuthMode } from "./types";
 
@@ -129,49 +129,10 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
 
     // 2b. Origin / Referer CSRF protection for cookie-authenticated mutations (without Bearer/API key)
     const isMutation = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method);
-    const hasExplicitTokenHeader = Boolean(
-      req.headers.get("authorization")?.trim() ||
-        req.headers.get("x-admin-key")?.trim() ||
-        req.headers.get("x-api-key")?.trim() ||
-        req.headers.get("x-cron-secret")?.trim()
-    );
-    if (isMutation && authMode !== "none" && authMode !== "cron" && userId && !hasExplicitTokenHeader) {
-      const originHeader = req.headers.get("origin")?.trim();
-      const refererHeader = req.headers.get("referer")?.trim();
-      const rawSource = originHeader || refererHeader;
-      if (rawSource) {
-        let sourceOrigin: string | null = null;
-        if (originHeader) {
-          if (originHeader.toLowerCase() !== "null") {
-            try {
-              sourceOrigin = new URL(originHeader).origin;
-            } catch {
-              sourceOrigin = null;
-            }
-          }
-        } else if (refererHeader) {
-          try {
-            sourceOrigin = new URL(refererHeader).origin;
-          } catch {
-            sourceOrigin = null;
-          }
-        }
-
-        let trustedOrigin: string | null = null;
-        try {
-          trustedOrigin = getTrustedOrigin(req);
-        } catch {
-          trustedOrigin = null;
-        }
-
-        if (!sourceOrigin || !trustedOrigin || sourceOrigin !== trustedOrigin) {
-          logger.warn(`Cross-origin mutation blocked on ${pathname}`, "SecurityGuard", {
-            requestId,
-            userId,
-            sourceOrigin: sourceOrigin || "invalid",
-          });
-          return apiForbidden("Cross-origin request rejected.", req);
-        }
+    if (isMutation && authMode !== "none" && authMode !== "cron") {
+      const csrfError = verifyMutationCsrfOrigin(req, userId);
+      if (csrfError) {
+        return csrfError;
       }
     }
 
@@ -215,18 +176,11 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
         return apiError(`Payload too large. Maximum size is ${maxBytes} bytes.`, "BAD_REQUEST", 413, undefined, req);
       }
 
-      const contentType = req.headers.get("content-type") || "";
-      const normalizedContentType = contentType.split(";")[0].trim().toLowerCase();
-      const isMultipart = normalizedContentType.includes("multipart/form-data");
-
-      if (!isMultipart && normalizedContentType && normalizedContentType !== "application/json" && !normalizedContentType.endsWith("+json")) {
-        return apiError(
-          "Unsupported Media Type. Content-Type must be application/json.",
-          "UNSUPPORTED_MEDIA_TYPE",
-          415,
-          undefined,
-          req
-        );
+      const { isMultipart, errorResponse: mediaTypeError } = validateMutationContentType(req, {
+        allowMultipart: !config.schema,
+      });
+      if (mediaTypeError) {
+        return mediaTypeError;
       }
 
       if (isMultipart) {
