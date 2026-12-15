@@ -27,7 +27,7 @@ import { Badge, BadgeVariant } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { Card } from "@/components/ui/Card";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import {
   TaxRegimeComparisonData,
   useTaxAnalysisQuery,
@@ -39,6 +39,7 @@ import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import EntityLogo from "@/components/EntityLogo";
 import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 import { formatINRWhole } from "@/utils/money";
+import { formatDisplayDateTime } from "@/utils/monthUtils";
 import {
   TaxRuleOverride,
   TaxRuleOverrideSchema,
@@ -871,20 +872,24 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       )}
 
       {/* TOP METRIC CARDS */}
+      {isLoading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {statCards.map((c) => (
           <StatCard
             key={c.label}
             label={c.label}
             value={
-              isLoading ? (
-                <Skeleton className="h-8 w-32 rounded-lg" />
-              ) : (
-                <span className={`font-mono ${c.valCls}`}>
-                  {c.prefix || ""}
-                  {formatINRWhole(c.val)}
-                </span>
-              )
+              <span className={`font-mono ${c.valCls}`}>
+                {c.prefix || ""}
+                {formatINRWhole(c.val)}
+              </span>
             }
             subtitle={c.subtitle}
             icon={c.icon}
@@ -892,6 +897,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           />
         ))}
       </div>
+      )}
 
       {/* SUB-TAB NAVIGATION */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[var(--app-border)]">
@@ -1346,7 +1352,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               </p>
               {autoStatus?.checkedAt && (
                 <p className="text-[11px] text-[var(--app-muted)] font-mono">
-                  Last auto-check: {new Date(autoStatus.checkedAt).toLocaleString("en-IN")} • Source: {autoStatus.source}
+                  Last auto-check: {formatDisplayDateTime(autoStatus.checkedAt)} • Source: {autoStatus.source}
                 </p>
               )}
               {Array.isArray(autoStatus?.citations) && autoStatus.citations.length > 0 && (

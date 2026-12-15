@@ -462,6 +462,15 @@ export function formatINRFlex(val: MoneyInput): string {
 }
 
 /**
+ * Formats a monetary number in Indian standard currency format, omitting trailing .00 for whole numbers
+ * while preserving 2 decimal places for fractional amounts (e.g. ₹1,50,000 or ₹1,50,000.50).
+ */
+export function formatINRClean(val: MoneyInput): string {
+  const formatted = formatINR(val);
+  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
+}
+
+/**
  * Formats a monetary number rounded to whole INR rupees (₹1,50,000).
  */
 export function formatINRWhole(val: MoneyInput): string {
@@ -473,4 +482,51 @@ export function formatINRWhole(val: MoneyInput): string {
  */
 export function formatUSD(val: MoneyInput): string {
   return USD_FORMATTER_2DP.format(roundMoney(val));
+}
+
+export interface AccountBalanceCandidate {
+  type?: string | null;
+  name?: string | null;
+  classification?: string | null;
+  balance?: MoneyInput;
+}
+
+/**
+ * Computes consistent Decimal-precision account asset & liability totals.
+ * Negative balances on liability accounts (e.g. credit card overpayment / refund)
+ * are treated as credit surplus (liquid asset) rather than increasing debt via Math.abs.
+ */
+export function summarizeAccountBalances(accounts: AccountBalanceCandidate[]): {
+  liquidAssets: number;
+  totalLiabilities: number;
+  netAccountBalance: number;
+} {
+  let liquidAssets = 0;
+  let totalLiabilities = 0;
+
+  for (const acc of accounts) {
+    const bal = roundMoney(acc.balance ?? 0);
+    const classStr = (acc.classification || "").trim().toLowerCase();
+    const typeStr = (acc.type || "").trim().toLowerCase();
+    const nameStr = (acc.name || "").trim().toLowerCase();
+    const isLiab =
+      classStr === "liability" ||
+      (classStr !== "asset" && (/credit|loan|borrow/.test(typeStr) || nameStr.includes("credit")));
+
+    if (isLiab) {
+      if (bal >= 0) {
+        totalLiabilities = addMoney(totalLiabilities, bal);
+      } else {
+        liquidAssets = addMoney(liquidAssets, Math.abs(bal));
+      }
+    } else {
+      liquidAssets = addMoney(liquidAssets, bal);
+    }
+  }
+
+  return {
+    liquidAssets,
+    totalLiabilities,
+    netAccountBalance: subMoney(liquidAssets, totalLiabilities),
+  };
 }

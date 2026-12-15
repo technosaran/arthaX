@@ -41,8 +41,19 @@ export async function GET(req: NextRequest) {
       return apiError("Invalid interval parameter.", "VALIDATION_ERROR", 400, undefined, req);
     }
 
-    // 1. Fetch 24h Tickers (Live Binance public market rates)
-    const tickersRes = await fetchBinance24hrTickers();
+    // 1. Fetch 24h Tickers and Terminal Sub-data concurrently
+    const [tickersRes, depthRes, klinesRes, tradesRes, avgPriceRes, bookTickerRes, systemRes, timeRes] =
+      await Promise.all([
+        fetchBinance24hrTickers(),
+        fetchBinanceDepth(symbolParam, 20),
+        fetchBinanceKlines(symbolParam, intervalParam, 40),
+        fetchBinanceRecentTrades(symbolParam, 25),
+        fetchBinanceAvgPrice(symbolParam),
+        fetchBinanceBookTicker(symbolParam),
+        fetchBinanceSystemStatus(),
+        fetchBinanceTime(),
+      ]);
+
     const tickersMap: Record<string, BinanceTicker> =
       tickersRes.success && tickersRes.data && Object.keys(tickersRes.data).length > 0
         ? tickersRes.data
@@ -60,18 +71,6 @@ export async function GET(req: NextRequest) {
     };
 
     const currentPriceNum = parseFloat(currentTicker.lastPrice) || 0;
-
-    // 2. Fetch Terminal Sub-data Concurrently (Depth, Klines, Recent Trades, Avg Price, Book Ticker, System Status, Server Time)
-    const [depthRes, klinesRes, tradesRes, avgPriceRes, bookTickerRes, systemRes, timeRes] =
-      await Promise.all([
-        fetchBinanceDepth(symbolParam, 20),
-        fetchBinanceKlines(symbolParam, intervalParam, 40),
-        fetchBinanceRecentTrades(symbolParam, 25),
-        fetchBinanceAvgPrice(symbolParam),
-        fetchBinanceBookTicker(symbolParam),
-        fetchBinanceSystemStatus(),
-        fetchBinanceTime(),
-      ]);
 
     // Live or empty depth
     const depth =

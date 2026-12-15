@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import dynamic from "next/dynamic";
 import {
   PieChart as PieChartIcon,
   Plus,
@@ -22,9 +23,12 @@ import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
-import { getFromLocalCache, saveToCache } from "@/utils/cacheClient";
+import { getLocalCacheMeta, saveToCache } from "@/utils/cacheClient";
+import { getAccountAllocationLabel, isBrokerCashAccount } from "@/utils/accountGuards";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import type { LinePoint } from "@/components/charts/InteractiveLineChart";
+
+const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
@@ -32,8 +36,23 @@ import { getTimeGreeting } from "@/utils/greeting";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
-import { formatINR, formatUSD as formatUsdShared } from "@/utils/money";
-import { getCurrentMonthYear, getMonthDateRange } from "@/utils/monthUtils";
+import {
+  addMoney,
+  formatINR,
+  formatINRClean,
+  formatUSD as formatUsdShared,
+  mulMoney,
+  roundMoney,
+  subMoney,
+  sumMoney,
+  summarizeAccountBalances,
+} from "@/utils/money";
+import {
+  formatDisplayDate,
+  formatLastUpdatedStamp,
+  getCurrentMonthYear,
+  getMonthDateRange,
+} from "@/utils/monthUtils";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -152,8 +171,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const redisPortfolioKey = getUserCacheKey(user?.id, CACHE_KEYS.PORTFOLIO);
 
   // Synchronous Tier 1 & 2 Local Cache load (0ms latency for warm sessions < 120s)
-  const initialCache = useMemo(() => {
-    return getFromLocalCache<{
+  const initialCacheMeta = useMemo(() => {
+    return getLocalCacheMeta<{
       name: string;
       netWorth: number;
       accounts: AccountItem[];
@@ -172,6 +191,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       };
     }>(redisPortfolioKey);
   }, [redisPortfolioKey]);
+  const initialCache = initialCacheMeta?.data ?? null;
 
   const [name, setName] = useState<string>(profile?.name || initialCache?.name || "");
   const [netWorth, setNetWorth] = useState<number>(initialCache?.netWorth || 0);
@@ -224,6 +244,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const [runwaySummary, setRunwaySummary] = useState<RunwaySummary | null>(null);
   const [anomalyCount, setAnomalyCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(!initialCache);
+  const [analyticsPending, setAnalyticsPending] = useState<boolean>(false);
+  const [valuationPartialFallback, setValuationPartialFallback] = useState<boolean>(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialCacheMeta?.timestamp ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { showToast } = useToast();
   const inFlightRef = useRef<boolean>(false);
@@ -231,6 +254,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const pendingForceRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
   const activeUserIdRef = useRef<string | null>(user?.id ?? null);
+  const fetchSeqRef = useRef<number>(0);
   const investmentsBreakdownRef = useRef(investmentsBreakdown);
   const totalCryptoUsdRef = useRef(totalCryptoUsd);
 
@@ -282,6 +306,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     if (!user) return;
     const reqUserId = user.id;
+    const reqSeq = ++fetchSeqRef.current;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
       if (forceRefresh) pendingForceRef.current = true;
@@ -295,7 +320,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       const istMonth = getCurrentMonthYear();
       const { start: monthStart, nextMonthStart } = getMonthDateRange(istMonth);
 
-      // Parallel concurrent burst: accounts, active month expenses/income, recent activity, investments, analytics, goals
+      // Fire slower live-valuation analytics in parallel without blocking fast Supabase first-paint data
+      setAnalyticsPending(true);
+      const analyticsPromise = fetch(
+        `/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+
+      // Fast concurrent DB burst: accounts, active month expenses/income, recent activity, investments, goals
       const [
         accountsRes,
         expensesRes,
@@ -307,7 +340,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         bondsRes,
         bullionRes,
         goalsRes,
-        analyticsRes,
       ] = await Promise.all([
         supabase
           .from("accounts")
@@ -320,7 +352,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .gte("expense_date", monthStart)
           .lt("expense_date", nextMonthStart)
           .order("expense_date", { ascending: false })
-          .limit(500),
+          .limit(250),
         supabase
           .from("income")
           .select("id, title, amount, category, account_id, received_date, notes, tags, created_at, transaction_type, transfer_id")
@@ -328,7 +360,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .gte("received_date", monthStart)
           .lt("received_date", nextMonthStart)
           .order("received_date", { ascending: false })
-          .limit(500),
+          .limit(200),
         supabase
           .from("transfers")
           .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
@@ -361,9 +393,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           .eq("user_id", user.id)
           .order("created_at", { ascending: false })
           .limit(4),
-        fetch(`/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .catch(() => null),
       ]);
 
       const queryErrors = [accountsRes.error, expensesRes.error, incomeRes.error, transfersRes.error].filter(Boolean);
@@ -392,9 +421,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         if (cryptoRes?.data && cryptoRes.data.length > 0) {
           cryptoList = cryptoRes.data.map((c: any) => ({
             asset: c.asset,
-            total_value_usd: Number(c.total_value_usd) || 0,
+            total_value_usd: roundMoney(c.total_value_usd || 0),
           }));
-          cryptoUsdTotal = cryptoList.reduce((acc, curr) => acc + curr.total_value_usd, 0);
+          cryptoUsdTotal = sumMoney(cryptoList.map((curr) => curr.total_value_usd));
         }
         setCryptoHoldings(cryptoList);
         setTotalCryptoUsd(cryptoUsdTotal);
@@ -403,36 +432,38 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       const prevBreakdown = investmentsBreakdownRef.current;
       // Investment Valuations (preserve prior slice on transient query errors)
       const stocksTotal = !stocksRes.error
-        ? (stocksRes?.data || []).reduce(
-            (sum: number, s: any) => sum + (Number(s.quantity) || 0) * (Number(s.avg_buy_price) || 0),
-            0
+        ? sumMoney(
+            (stocksRes?.data || []).map((s: any) =>
+              mulMoney(Number(s.quantity) || 0, Number(s.avg_buy_price) || 0)
+            )
           )
         : prevBreakdown.stocks;
       const mfTotal = !mfRes.error
-        ? (mfRes?.data || []).reduce((sum: number, m: any) => {
-            const inv = Number(m.invested_amount) || 0;
-            if (inv > 0) return sum + inv;
-            const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
-            return sum + (Number(m.units) || 0) * nav;
-          }, 0)
+        ? sumMoney(
+            (mfRes?.data || []).map((m: any) => {
+              const inv = roundMoney(m.invested_amount || 0);
+              if (inv > 0) return inv;
+              const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
+              return mulMoney(Number(m.units) || 0, nav);
+            })
+          )
         : prevBreakdown.mutualFunds;
       const bondsTotal = !bondsRes.error
-        ? (bondsRes?.data || []).reduce((sum: number, b: any) => {
-            const inv = Number(b.invested_amount) || 0;
-            if (inv > 0) return sum + inv;
-            const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
-            return sum + (Number(b.quantity) || 0) * p;
-          }, 0)
+        ? sumMoney(
+            (bondsRes?.data || []).map((b: any) => {
+              const inv = roundMoney(b.invested_amount || 0);
+              if (inv > 0) return inv;
+              const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
+              return mulMoney(Number(b.quantity) || 0, p);
+            })
+          )
         : prevBreakdown.bonds;
       const bullionTotal = !bullionRes.error
-        ? (bullionRes?.data || []).reduce(
-            (sum: number, bul: any) => sum + (Number(bul.total_buy_price) || 0),
-            0
-          )
+        ? sumMoney((bullionRes?.data || []).map((bul: any) => roundMoney(bul.total_buy_price || 0)))
         : prevBreakdown.bullion;
       // Strict Currency Separation: INR investments are strictly INR (Stocks, MFs, Bonds, Bullion).
       // Crypto holdings are denominated in USD and kept independent for the USD currency view.
-      const totalInvestments = stocksTotal + mfTotal + bondsTotal + bullionTotal;
+      const totalInvestments = sumMoney([stocksTotal, mfTotal, bondsTotal, bullionTotal]);
       const nextBreakdown = {
         stocks: stocksTotal,
         mutualFunds: mfTotal,
@@ -443,7 +474,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       };
       setInvestmentsBreakdown(nextBreakdown);
 
-      // 2. Resolve accounts and accurate net worth (Total Assets - Total Liabilities)
+      // 2. Resolve accounts and accurate net worth (Total Assets - Total Liabilities, handling overpaid credit balances cleanly)
       let mapped: AccountItem[] = [];
       let total = 0;
       if (accountsRes.data && accountsRes.data.length > 0) {
@@ -451,7 +482,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           id: item.id,
           name: item.name,
           type: item.type,
-          balance: Number(item.balance) || 0,
+          balance: roundMoney(item.balance || 0),
           last_four: item.last_four,
           classification:
             item.classification ||
@@ -462,21 +493,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               : "asset"),
         }));
 
-        const totalAccountAssets = mapped
-          .filter((a) => a.classification !== "liability")
-          .reduce((acc, curr) => acc + curr.balance, 0);
-
-        const totalLiabilities = mapped
-          .filter((a) => a.classification === "liability")
-          .reduce((acc, curr) => acc + Math.abs(curr.balance), 0);
-
-        total = totalAccountAssets + totalInvestments - totalLiabilities;
+        const { netAccountBalance } = summarizeAccountBalances(mapped);
+        total = addMoney(netAccountBalance, totalInvestments);
       } else {
         total = totalInvestments;
       }
 
       setAccounts(mapped);
       setNetWorth(total);
+      setLastUpdatedAt(Date.now());
 
       const cleanMonthlyExpenses = ((expensesRes.data as ExpenseItem[]) || []).filter((e) => {
         if (isFamilyTransfer(e)) return false;
@@ -490,50 +515,6 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       if (incomeRes.data) setIncomes(incomeRes.data as IncomeItem[]);
       if (transfersRes.data) setTransfers(transfersRes.data as TransferItem[]);
 
-      // Hydrate live analytics telemetry (live stocks/bullion pricing, snapshot history, budget pace)
-      const analyticsPayload = analyticsRes?.data;
-      let resolvedBreakdown = nextBreakdown;
-      let resolvedLiveAssets: number | null = null;
-      if (analyticsPayload) {
-        if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
-          resolvedLiveAssets = analyticsPayload.portfolio.totalAssets;
-          setLivePortfolioAssets(resolvedLiveAssets);
-          setNetWorth(analyticsPayload.portfolio.netWorth);
-        } else {
-          setLivePortfolioAssets(null);
-        }
-        if (analyticsPayload.portfolio?.breakdown) {
-          const bd = analyticsPayload.portfolio.breakdown;
-          resolvedBreakdown = {
-            stocks: Number(bd.stocks || 0),
-            mutualFunds: Number(bd.mutualFunds || 0),
-            bonds: Number(bd.bonds || 0),
-            bullion: Number(bd.bullion || 0),
-            cryptoInr: 0,
-            total: Number(bd.totalInvestments || 0),
-          };
-          setInvestmentsBreakdown(resolvedBreakdown);
-        }
-        if (Array.isArray(analyticsPayload.netWorthHistory)) {
-          setNetWorthHistory(analyticsPayload.netWorthHistory);
-        }
-        if (Array.isArray(analyticsPayload.budgetStatus)) {
-          setBudgetStatus(analyticsPayload.budgetStatus);
-        }
-        if (analyticsPayload.monthlyCashFlow && analyticsPayload.velocity) {
-          setAnalyticsCashFlow({
-            totalIncome: Number(analyticsPayload.monthlyCashFlow.totalIncome || 0),
-            totalExpense: Number(analyticsPayload.monthlyCashFlow.totalExpense || 0),
-            netSavings: Number(analyticsPayload.monthlyCashFlow.netSavings || 0),
-            savingsRatePercent: Number(analyticsPayload.monthlyCashFlow.savingsRatePercent || 0),
-            dailyAverageSpend: Number(analyticsPayload.velocity.dailyAverageSpend || 0),
-            projectedMonthEndExpense: Number(analyticsPayload.velocity.projectedMonthEndExpense || 0),
-          });
-        }
-      } else {
-        setLivePortfolioAssets(null);
-      }
-
       if (!goalsRes.error && Array.isArray(goalsRes.data)) {
         setGoalsSummary(
           goalsRes.data.map((g: any) => ({
@@ -546,19 +527,40 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         );
       }
 
-      // Compute Liquidity Runway & Spending Anomalies via server calculation bridge (non-blocking)
-      const liquidBalance = mapped
-        .filter((a) => a.classification !== "liability" && !/investment|demat|broker/i.test(a.type || ""))
-        .reduce((acc, a) => acc + Math.max(0, a.balance), 0);
-      const monthlyBurnEst =
-        analyticsPayload?.monthlyCashFlow?.totalExpense ??
-        cleanMonthlyExpenses.reduce((acc, e) => acc + Math.max(0, getSignedNetExpenseAmount(e)), 0);
+      // Immediately save Tier 1/2 local snapshot so first-paint data is cached right away
+      saveToCache(
+        redisPortfolioKey,
+        {
+          name: resolvedName,
+          netWorth: total,
+          accounts: mapped,
+          expenses: cleanMonthlyExpenses,
+          incomes: (incomeRes.data as IncomeItem[]) || [],
+          transfers: (transfersRes.data as TransferItem[]) || [],
+          totalCryptoUsd: cryptoUsdTotal,
+          livePortfolioAssets: null,
+          investmentsBreakdown: nextBreakdown,
+        },
+        120
+      );
+
+      // Compute Liquidity Runway & Spending Anomalies immediately using fast DB data (non-blocking)
+      const liquidBalance = sumMoney(
+        mapped
+          .filter((a) => a.classification !== "liability" && !isBrokerCashAccount(a))
+          .map((a) => Math.max(0, a.balance))
+      );
+      const monthlyBurnEst = sumMoney(
+        cleanMonthlyExpenses.map((e) => Math.max(0, getSignedNetExpenseAmount(e)))
+      );
+      const monthlyIncomeEst = sumMoney(
+        ((incomeRes.data as IncomeItem[]) || []).map((i) => Number(i.amount) || 0)
+      );
 
       if (cleanMonthlyExpenses.length < 4) {
         setAnomalyCount(0);
       }
 
-      const monthlyIncomeEst = analyticsPayload?.monthlyCashFlow?.totalIncome;
       void Promise.all([
         fetch("/api/v1/calculations/forecast/runway", {
           method: "POST",
@@ -566,9 +568,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           body: JSON.stringify({
             liquid_cash: liquidBalance,
             monthly_expenses: [Math.max(0, monthlyBurnEst)],
-            ...(typeof monthlyIncomeEst === "number" && Number.isFinite(monthlyIncomeEst)
-              ? { monthly_income: [Math.max(0, monthlyIncomeEst)] }
-              : {}),
+            ...(Number.isFinite(monthlyIncomeEst) ? { monthly_income: [Math.max(0, monthlyIncomeEst)] } : {}),
           }),
         })
           .then((r) => (r.ok ? r.json() : null))
@@ -609,23 +609,75 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           : Promise.resolve(null),
       ]);
 
-      // 3. Update multi-tier cache (synchronized snapshot with 120s warm TTL)
-      saveToCache(
-        redisPortfolioKey,
-        {
-          name: resolvedName,
-          netWorth: analyticsPayload?.portfolio?.netWorth ?? total,
-          accounts: mapped,
-          expenses: cleanMonthlyExpenses,
-          incomes: (incomeRes.data as IncomeItem[]) || [],
-          transfers: (transfersRes.data as TransferItem[]) || [],
-          totalCryptoUsd: cryptoUsdTotal,
-          livePortfolioAssets: resolvedLiveAssets,
-          investmentsBreakdown: resolvedBreakdown,
-        },
-        120
-      );
+      // Progressive hydration when live-valuation /api/v1/analytics completes (never blocks initial render)
+      void analyticsPromise.then((analyticsRes) => {
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId || fetchSeqRef.current !== reqSeq) {
+          return;
+        }
+        setAnalyticsPending(false);
+        const analyticsPayload = analyticsRes?.data;
+        let resolvedBreakdown = nextBreakdown;
+        let resolvedLiveAssets: number | null = null;
+        if (analyticsPayload) {
+          setValuationPartialFallback(Boolean(analyticsPayload.valuationMetadata?.isPartialFallback));
+          if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
+            resolvedLiveAssets = analyticsPayload.portfolio.totalAssets;
+            setLivePortfolioAssets(resolvedLiveAssets);
+            setNetWorth(analyticsPayload.portfolio.netWorth);
+          } else {
+            setLivePortfolioAssets(null);
+          }
+          if (analyticsPayload.portfolio?.breakdown) {
+            const bd = analyticsPayload.portfolio.breakdown;
+            resolvedBreakdown = {
+              stocks: Number(bd.stocks || 0),
+              mutualFunds: Number(bd.mutualFunds || 0),
+              bonds: Number(bd.bonds || 0),
+              bullion: Number(bd.bullion || 0),
+              cryptoInr: 0,
+              total: Number(bd.totalInvestments || 0),
+            };
+            setInvestmentsBreakdown(resolvedBreakdown);
+          }
+          if (Array.isArray(analyticsPayload.netWorthHistory)) {
+            setNetWorthHistory(analyticsPayload.netWorthHistory);
+          }
+          if (Array.isArray(analyticsPayload.budgetStatus)) {
+            setBudgetStatus(analyticsPayload.budgetStatus);
+          }
+          if (analyticsPayload.monthlyCashFlow && analyticsPayload.velocity) {
+            setAnalyticsCashFlow({
+              totalIncome: Number(analyticsPayload.monthlyCashFlow.totalIncome || 0),
+              totalExpense: Number(analyticsPayload.monthlyCashFlow.totalExpense || 0),
+              netSavings: Number(analyticsPayload.monthlyCashFlow.netSavings || 0),
+              savingsRatePercent: Number(analyticsPayload.monthlyCashFlow.savingsRatePercent || 0),
+              dailyAverageSpend: Number(analyticsPayload.velocity.dailyAverageSpend || 0),
+              projectedMonthEndExpense: Number(analyticsPayload.velocity.projectedMonthEndExpense || 0),
+            });
+          }
+          setLastUpdatedAt(Date.now());
+          saveToCache(
+            redisPortfolioKey,
+            {
+              name: resolvedName,
+              netWorth: analyticsPayload.portfolio?.netWorth ?? total,
+              accounts: mapped,
+              expenses: cleanMonthlyExpenses,
+              incomes: (incomeRes.data as IncomeItem[]) || [],
+              transfers: (transfersRes.data as TransferItem[]) || [],
+              totalCryptoUsd: cryptoUsdTotal,
+              livePortfolioAssets: resolvedLiveAssets,
+              investmentsBreakdown: resolvedBreakdown,
+            },
+            120
+          );
+        } else {
+          setLivePortfolioAssets(null);
+          setValuationPartialFallback(true);
+        }
+      });
     } catch (err) {
+      setAnalyticsPending(false);
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       const msg = err instanceof Error ? err.message : "Failed to load dashboard telemetry.";
       setLoadError(msg);
@@ -661,54 +713,63 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
     fetchDashboardData();
 
-    // Cross-device Realtime synchronization for Dashboard
+    // Debounced Cross-device Realtime synchronization for Dashboard (collapses batch insert storms)
+    let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRealtimeRefresh = () => {
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
+      realtimeDebounceTimer = setTimeout(() => {
+        realtimeDebounceTimer = null;
+        void fetchDashboardData(true);
+      }, 350);
+    };
+
     const supabase = createClient();
     const channel = supabase
       .channel(`realtime-dashboard-${user.id}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "accounts", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "income", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "transfers", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "stock_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "mutual_fund_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "bullion_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "bond_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "crypto_holdings", filter: `user_id=eq.${user.id}` },
-        () => fetchDashboardData(true)
+        scheduleRealtimeRefresh
       )
       .on(
         "postgres_changes",
@@ -727,6 +788,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       .subscribe();
 
     return () => {
+      if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
       clearInterval(greetingInterval);
       supabase.removeChannel(channel);
     };
@@ -760,16 +822,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const totalMonthIncome = useMemo(() => {
     if (analyticsCashFlow) return analyticsCashFlow.totalIncome;
-    return currentMonthIncomes.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+    return sumMoney(currentMonthIncomes.map((curr) => Number(curr.amount) || 0));
   }, [analyticsCashFlow, currentMonthIncomes]);
 
   const totalMonthExpense = useMemo(() => {
     if (analyticsCashFlow) return analyticsCashFlow.totalExpense;
-    return currentMonthExpenses.reduce((acc, curr) => acc + getSignedNetExpenseAmount(curr), 0);
+    return sumMoney(currentMonthExpenses.map((curr) => getSignedNetExpenseAmount(curr)));
   }, [analyticsCashFlow, currentMonthExpenses]);
 
   const netSavings = useMemo(() => {
-    return totalMonthIncome - totalMonthExpense;
+    return subMoney(totalMonthIncome, totalMonthExpense);
   }, [totalMonthIncome, totalMonthExpense]);
 
   const savingsRate = useMemo(() => {
@@ -790,25 +852,20 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return totalMonthExpense / dayOfMonth;
   }, [analyticsCashFlow, totalMonthExpense, dayOfMonth]);
 
+  const accountBalanceSummary = useMemo(() => summarizeAccountBalances(accounts), [accounts]);
+
   // Asset Totals (prefers live analytics valuation when hydrated)
   const totalAssets = useMemo(() => {
     if (livePortfolioAssets !== null) return livePortfolioAssets;
-    const liquidAssets = accounts
-      .filter((a) => a.classification !== "liability")
-      .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
-    return liquidAssets + (investmentsBreakdown?.total || 0);
-  }, [livePortfolioAssets, accounts, investmentsBreakdown]);
+    return addMoney(accountBalanceSummary.liquidAssets, investmentsBreakdown?.total || 0);
+  }, [livePortfolioAssets, accountBalanceSummary.liquidAssets, investmentsBreakdown]);
 
-  const totalLiabilities = useMemo(() => {
-    return accounts
-      .filter((a) => a.classification === "liability")
-      .reduce((acc, curr) => acc + Math.abs(Number(curr.balance) || 0), 0);
-  }, [accounts]);
+  const totalLiabilities = accountBalanceSummary.totalLiabilities;
 
   // Derived Net Worth (Guaranteed mathematically consistent with totalAssets - totalLiabilities)
   const calculatedNetWorth = useMemo(() => {
     if (accounts.length > 0 || (investmentsBreakdown?.total || 0) > 0) {
-      return totalAssets - totalLiabilities;
+      return subMoney(totalAssets, totalLiabilities);
     }
     return netWorth;
   }, [totalAssets, totalLiabilities, accounts.length, investmentsBreakdown?.total, netWorth]);
@@ -828,10 +885,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   // Formatted Net Worth (omitting trailing .00 for whole numbers to ensure crisp elegance & avoid truncation)
   const formattedNetWorth = useMemo(() => {
-    const formatted =
-      currencyView === "USD" ? formatUSD(displayedNetWorth) : formatCurrency(displayedNetWorth);
-    return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
-  }, [currencyView, formatUSD, formatCurrency, displayedNetWorth]);
+    return currencyView === "USD"
+      ? (() => {
+          const f = formatUSD(displayedNetWorth);
+          return f.endsWith(".00") ? f.slice(0, -3) : f;
+        })()
+      : formatINRClean(displayedNetWorth);
+  }, [currencyView, formatUSD, displayedNetWorth]);
 
   // Dynamic Net Worth font sizing based on string length to guarantee zero overflow
   const netWorthFontSize = useMemo(() => {
@@ -848,41 +908,48 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, [formattedNetWorth]);
 
   const liquidPct = useMemo(() => {
-    if (totalAssets <= 0) return 100;
-    const liquid = accounts
-      .filter(
-        (a) =>
-          a.classification !== "liability" &&
-          (a.type?.toLowerCase().includes("cash") ||
-            a.type?.toLowerCase().includes("saving") ||
-            a.type?.toLowerCase().includes("bank") ||
-            a.name?.toLowerCase().includes("cash"))
-      )
-      .reduce((acc, curr) => acc + (curr.balance > 0 ? curr.balance : 0), 0);
+    if (totalAssets <= 0) return 0;
+    const liquid = sumMoney(
+      accounts
+        .filter(
+          (a) =>
+            a.classification !== "liability" &&
+            !isBrokerCashAccount(a) &&
+            (a.type?.toLowerCase().includes("cash") ||
+              a.type?.toLowerCase().includes("saving") ||
+              a.type?.toLowerCase().includes("bank") ||
+              a.name?.toLowerCase().includes("cash"))
+        )
+        .map((curr) => (curr.balance > 0 ? curr.balance : 0))
+    );
     return Math.min(100, Math.round((liquid / totalAssets) * 100));
   }, [accounts, totalAssets]);
 
-  // Group portfolio assets by type for Donut Chart
+  // Group portfolio assets by type for Donut Chart (relabeling Zerodha/broker margin cash cleanly)
   const typeMap = useMemo(() => {
     const map = accounts
-      .filter((a) => a.classification !== "liability")
+      .filter((a) => a.classification !== "liability" || a.balance < 0)
       .reduce((acc, curr) => {
-        const key = curr.type || curr.name || "Other";
-        acc[key] = (acc[key] || 0) + curr.balance;
+        if (curr.classification === "liability") {
+          acc["Card Credit Balance"] = addMoney(acc["Card Credit Balance"] || 0, Math.abs(curr.balance));
+          return acc;
+        }
+        const key = getAccountAllocationLabel(curr);
+        acc[key] = addMoney(acc[key] || 0, curr.balance);
         return acc;
       }, {} as Record<string, number>);
 
     if (investmentsBreakdown?.stocks && investmentsBreakdown.stocks > 0) {
-      map["Stocks"] = (map["Stocks"] || 0) + investmentsBreakdown.stocks;
+      map["Stocks"] = addMoney(map["Stocks"] || 0, investmentsBreakdown.stocks);
     }
     if (investmentsBreakdown?.mutualFunds && investmentsBreakdown.mutualFunds > 0) {
-      map["Mutual Funds"] = (map["Mutual Funds"] || 0) + investmentsBreakdown.mutualFunds;
+      map["Mutual Funds"] = addMoney(map["Mutual Funds"] || 0, investmentsBreakdown.mutualFunds);
     }
     if (investmentsBreakdown?.bonds && investmentsBreakdown.bonds > 0) {
-      map["Bonds"] = (map["Bonds"] || 0) + investmentsBreakdown.bonds;
+      map["Bonds"] = addMoney(map["Bonds"] || 0, investmentsBreakdown.bonds);
     }
     if (investmentsBreakdown?.bullion && investmentsBreakdown.bullion > 0) {
-      map["Gold & Silver"] = (map["Gold & Silver"] || 0) + investmentsBreakdown.bullion;
+      map["Gold & Silver"] = addMoney(map["Gold & Silver"] || 0, investmentsBreakdown.bullion);
     }
 
     return map;
@@ -914,7 +981,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     }));
 
     if (others.length > 0) {
-      const othersTotal = others.reduce((acc, curr) => acc + curr.total_value_usd, 0);
+      const othersTotal = sumMoney(others.map((curr) => curr.total_value_usd));
       segments.push({
         label: "Others",
         value: othersTotal,
@@ -931,7 +998,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     const catMap = currentMonthExpenses.reduce((acc, curr) => {
       for (const alloc of expandExpenseCategoryAllocations(curr)) {
         const cat = alloc.category || "Other";
-        acc[cat] = (acc[cat] || 0) + (Number(alloc.amount) || 0);
+        acc[cat] = addMoney(acc[cat] || 0, Number(alloc.amount) || 0);
       }
       return acc;
     }, {} as Record<string, number>);
@@ -1061,6 +1128,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
         {/* HERO CARD: Total Net Worth Card + Integrated Portfolio Asset Allocation */}
         <div
+          aria-busy={loading}
           className="rounded-2xl sm:rounded-3xl p-6 sm:p-8 border relative transition-all shadow-sm hover:border-[var(--app-border-hover)]"
           style={{
             backgroundColor: "var(--app-card)",
@@ -1073,26 +1141,36 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             <div className="xl:col-span-6 space-y-5 min-w-0">
               {/* Top Label & Segmented Currency View Toggle */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-medium text-[var(--app-muted)]">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-semibold text-[var(--app-fg)]">
-                    Total Net Worth
+                    {currencyView === "USD" ? "Crypto Net Worth (USD)" : "INR Net Worth"}
                   </span>
                   {currencyView === "INR" ? (
-                    totalLiabilities > 0 && (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                        <span className="text-[var(--app-muted)]">Assets − Liabilities</span>
-                      </>
-                    )
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      <span className="text-xs text-[var(--app-muted)]">
+                        {livePortfolioAssets !== null
+                          ? valuationPartialFallback
+                            ? "Live + cost fallback"
+                            : "Live valuation"
+                          : (investmentsBreakdown?.total || 0) > 0
+                          ? analyticsPending
+                            ? "Cost basis (updating live prices…)"
+                            : "Cost basis"
+                          : totalLiabilities > 0
+                          ? "Assets − Liabilities"
+                          : "Excludes USD crypto"}
+                      </span>
+                    </>
                   ) : (
                     <>
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                      <span className="text-[var(--app-muted)]">Crypto (Binance)</span>
+                      <span className="text-xs text-[var(--app-muted)]">Binance Spot only (not converted from INR)</span>
                     </>
                   )}
                 </div>
 
-                {/* Independent Currency View Toggle: [ ₹ INR | $ USD ] (No conversion) */}
+                {/* Independent Currency View Toggle: [ ₹ INR | $ USD Crypto ] (No conversion) */}
                 <div
                   data-privacy="false"
                   className="flex items-center p-0.5 rounded-lg bg-[var(--app-card-subtle)] border border-[var(--app-border)] text-xs font-mono select-none"
@@ -1108,7 +1186,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     }}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
                       currencyView === "INR"
-                        ? "bg-[var(--app-card-elevated)] text-emerald-400 border border-[var(--app-border)] shadow-xs"
+                        ? "bg-[var(--app-card-elevated)] text-emerald-700 dark:text-emerald-400 border border-[var(--app-border)] shadow-xs"
                         : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                     }`}
                   >
@@ -1129,7 +1207,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                         : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
                     }`}
                   >
-                    $ USD
+                    $ USD Crypto
                   </button>
                 </div>
               </div>
@@ -1146,6 +1224,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                     formattedNetWorth
                   )}
                 </div>
+                {!loading && lastUpdatedAt && (
+                  <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5">
+                    <Clock size={11} className="shrink-0" />
+                    <span>
+                      {analyticsPending && initialCache ? "Cached • " : ""}
+                      {formatLastUpdatedStamp(lastUpdatedAt)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Asset & Liability Quick Badges */}
@@ -1156,7 +1243,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                       className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] transition-colors min-w-0"
                       style={{ backgroundColor: "var(--app-card-subtle)" }}
                     >
-                      <div className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
+                      <div className="text-[11px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
                         Crypto Assets (USD)
                       </div>
                       <div
@@ -1171,11 +1258,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                       className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] transition-colors min-w-0"
                       style={{ backgroundColor: "var(--app-card-subtle)" }}
                     >
-                      <div className="text-[10px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
-                        USD Liabilities
+                      <div className="text-[11px] uppercase font-mono tracking-wider text-[var(--app-muted)] font-semibold truncate">
+                        Spot Liabilities
                       </div>
                       <div
-                        className="text-sm sm:text-base font-bold font-mono text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums truncate"
+                        className="text-sm sm:text-base font-bold font-mono text-[var(--app-fg)] mt-0.5 tabular-nums truncate"
                         title={formatUSD(displayedLiabilities)}
                       >
                         {loading ? <Skeleton className="h-5 w-20 rounded-md" /> : formatUSD(displayedLiabilities)}
@@ -1252,7 +1339,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
               {/* Sub-Badges Pill Row */}
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                {currencyView === "INR" ? (
+                {loading ? (
+                  <Skeleton className="h-5 w-32 rounded-full" />
+                ) : currencyView === "INR" ? (
                   <>
                     <Badge variant="success" dot={true}>
                       {liquidPct}% Liquid Assets
@@ -1302,7 +1391,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
         {/* MONTHLY FINANCIAL PULSE (3 Key High-Impact Metrics) */}
         {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
+          <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
             <StatCardSkeleton />
             <StatCardSkeleton />
             <StatCardSkeleton />
@@ -1680,7 +1769,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                           {acc.name}
                         </div>
                         <div className="text-[11px] text-[var(--app-muted)] flex items-center gap-1.5">
-                          <span>{acc.type}</span>
+                          <span>{isBrokerCashAccount(acc) ? getAccountAllocationLabel(acc) : acc.type}</span>
                           {acc.last_four &&
                             acc.last_four.toUpperCase() !== "CASH" &&
                             /^\d+$/.test(acc.last_four.trim()) && (
@@ -1818,11 +1907,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                           )}
                           <span>
                             {act.date
-                              ? new Date(act.date).toLocaleDateString("en-IN", {
-                                  timeZone: "UTC",
-                                  day: "numeric",
-                                  month: "short",
-                                })
+                              ? formatDisplayDate(act.date, { includeYear: false })
                               : "—"}
                           </span>
                           {act.accountName && (

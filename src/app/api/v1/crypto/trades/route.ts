@@ -23,12 +23,21 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    // 1. Fetch trades from public.crypto_trades
-    const { data: rawTrades, error: dbErr } = await supabaseAdmin
-      .from("crypto_trades")
-      .select("*")
-      .eq("user_id", userId)
-      .order("executed_at", { ascending: false });
+    // 1. Fetch trades and current holdings concurrently
+    const [
+      { data: rawTrades, error: dbErr },
+      { data: holdings, error: holdingsErr },
+    ] = await Promise.all([
+      supabaseAdmin
+        .from("crypto_trades")
+        .select("trade_id, order_id, symbol, side, price, qty, quote_qty, commission, commission_asset, is_buyer, is_maker, executed_at")
+        .eq("user_id", userId)
+        .order("executed_at", { ascending: false }),
+      supabaseAdmin
+        .from("crypto_holdings")
+        .select("asset")
+        .eq("user_id", userId),
+    ]);
 
     if (dbErr) {
       logger.error("Failed to fetch crypto trades", "CryptoTradesAPI", dbErr, { userId });
@@ -40,12 +49,6 @@ export async function GET(req: NextRequest) {
         req
       );
     }
-
-    // 2. Fetch current holdings to determine active vs exited positions
-    const { data: holdings, error: holdingsErr } = await supabaseAdmin
-      .from("crypto_holdings")
-      .select("asset")
-      .eq("user_id", userId);
 
     if (holdingsErr) {
       logger.error("Failed to fetch crypto holdings for trades view", "CryptoTradesAPI", holdingsErr, { userId });

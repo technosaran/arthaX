@@ -186,15 +186,19 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       (classStr !== "asset" && /credit|loan|borrow/.test(typeStr));
 
     if (isLiab) {
-      const debtAmt = Math.abs(bal);
-      if (typeStr.includes("credit") || nameStr.includes("credit")) {
-        creditCardDebt = addMoney(creditCardDebt, debtAmt);
-      } else if (typeStr.includes("loan") || nameStr.includes("loan")) {
-        loanLiabilities = addMoney(loanLiabilities, debtAmt);
+      if (bal < 0) {
+        // Negative liability balance (e.g. overpaid credit card) is a credit surplus, not debt
+        liquidCash = addMoney(liquidCash, Math.abs(bal));
       } else {
-        otherLiabilities = addMoney(otherLiabilities, debtAmt);
+        if (typeStr.includes("credit") || nameStr.includes("credit")) {
+          creditCardDebt = addMoney(creditCardDebt, bal);
+        } else if (typeStr.includes("loan") || nameStr.includes("loan")) {
+          loanLiabilities = addMoney(loanLiabilities, bal);
+        } else {
+          otherLiabilities = addMoney(otherLiabilities, bal);
+        }
+        totalLiabilities = addMoney(totalLiabilities, bal);
       }
-      totalLiabilities = addMoney(totalLiabilities, debtAmt);
     } else {
       liquidCash = addMoney(liquidCash, bal);
     }

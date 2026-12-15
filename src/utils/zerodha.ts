@@ -2,7 +2,8 @@ import crypto from "crypto";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { getAutoLoginCredentials, performZerodhaAutoLogin } from "@/utils/zerodhaAutoLogin";
-import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { addMoney, roundMoney } from "@/utils/money";
 import { encryptSensitiveData, decryptSensitiveData } from "@/utils/crypto";
 
 export interface ZerodhaProfile {
@@ -330,29 +331,56 @@ export async function fetchKiteMfHoldings(apiKey: string, accessToken: string) {
   }
 }
 
+export interface ZerodhaMarginSegment {
+  enabled?: boolean;
+  net?: number;
+  available?: {
+    live_balance?: number;
+    cash?: number;
+    collateral?: number;
+    opening_balance?: number;
+    intraday_payin?: number;
+  };
+}
+
+export interface ZerodhaMarginsPayload {
+  equity?: ZerodhaMarginSegment;
+  commodity?: ZerodhaMarginSegment;
+}
+
+function extractCashOnlyMargin(segment?: ZerodhaMarginSegment | null): number {
+  if (!segment) return 0;
+  const avail = segment.available;
+  if (typeof avail?.live_balance === "number" && Number.isFinite(avail.live_balance)) {
+    return roundMoney(avail.live_balance);
+  }
+  if (typeof avail?.cash === "number" && Number.isFinite(avail.cash)) {
+    return roundMoney(avail.cash);
+  }
+  if (typeof segment.net === "number" && Number.isFinite(segment.net)) {
+    // Subtract pledged collateral so securities already counted in holdings are never double-counted as cash
+    const collateral =
+      typeof avail?.collateral === "number" && Number.isFinite(avail.collateral)
+        ? Math.max(0, avail.collateral)
+        : 0;
+    return roundMoney(segment.net - collateral);
+  }
+  return 0;
+}
+
+/**
+ * Computes cash-only Zerodha broker margin balance across equity and commodity segments,
+ * excluding pledged collateral to avoid double-counting held stocks/mutual funds in net worth.
+ */
+export function computeZerodhaCashMarginBalance(margins?: ZerodhaMarginsPayload | null): number {
+  if (!margins) return 0;
+  return addMoney(extractCashOnlyMargin(margins.equity), extractCashOnlyMargin(margins.commodity));
+}
+
 /**
  * Fetch Cash Balance / Margins (Zerodha Wallet) from Kite Connect.
  */
-export async function fetchKiteMargins(apiKey: string, accessToken: string): Promise<{
-  equity?: {
-    enabled?: boolean;
-    net?: number;
-    available?: {
-      live_balance?: number;
-      cash?: number;
-      opening_balance?: number;
-      intraday_payin?: number;
-    };
-  };
-  commodity?: {
-    enabled?: boolean;
-    net?: number;
-    available?: {
-      live_balance?: number;
-      cash?: number;
-    };
-  };
-} | null> {
+export async function fetchKiteMargins(apiKey: string, accessToken: string): Promise<ZerodhaMarginsPayload | null> {
   try {
     const json = await fetchKiteGet(
       "https://api.kite.trade/user/margins",
@@ -667,13 +695,11 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       };
     }
 
-    // Compute live wallet/margin cash balance ONLY when marginsRes succeeded
+    // Compute cash-only wallet/margin balance ONLY when marginsRes succeeded (excludes pledged collateral)
     let walletBalance = 0;
     let marginsFetched = false;
     if (marginsRes.status === "fulfilled" && marginsRes.value) {
-      const eqNet = Number(marginsRes.value?.equity?.net ?? marginsRes.value?.equity?.available?.live_balance ?? 0);
-      const comNet = Number(marginsRes.value?.commodity?.net ?? marginsRes.value?.commodity?.available?.live_balance ?? 0);
-      walletBalance = Math.round((eqNet + comNet) * 100) / 100;
+      walletBalance = computeZerodhaCashMarginBalance(marginsRes.value);
       marginsFetched = true;
     }
 
@@ -1105,15 +1131,16 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       })
       .eq("user_id", userId);
 
-    // Invalidate Redis caches so Accounts & Portfolio views instantly reflect the fresh balance
+    // Invalidate versioned and legacy Redis caches so Analytics, Stocks, and Accounts update immediately
     try {
-      await Promise.allSettled([
-        invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS)),
-        invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.STOCKS)),
-        invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.BONDS)),
-        invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS)),
-        invalidateCachedData(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO)),
-        invalidateCachedData(getUserCacheKey(userId, `analytics:${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format(new Date()).slice(0, 7)}`)),
+      await invalidateUserCaches(userId, [
+        "ACCOUNTS",
+        "STOCKS",
+        "BONDS",
+        "MUTUAL_FUNDS",
+        "PORTFOLIO",
+        "ANALYTICS",
+        "TAX",
       ]);
     } catch (cacheErr) {
       logger.warn("Cache invalidation skipped", "ZerodhaSync", undefined, cacheErr);

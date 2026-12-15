@@ -558,14 +558,15 @@ async function computeTaxAnalysis(
     getCachedAutoTaxRecord(assessmentYear),
   ]);
 
-  let autoRecord = initialAutoRecord;
+  const autoRecord = initialAutoRecord;
   if (
     !autoRecord &&
     explicitOverride === undefined &&
     process.env.NODE_ENV !== "test" &&
     (process.env.TAX_RULES_FEED_URL || process.env.GEMINI_API_KEY)
   ) {
-    autoRecord = await checkAndAutoUpdateTaxRules({ assessmentYear });
+    // Warm Redis in background instead of blocking user GET latency on external feed / Gemini calls
+    void checkAndAutoUpdateTaxRules({ assessmentYear }).catch(() => {});
   }
 
   const override = explicitOverride !== undefined

@@ -3,6 +3,8 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { addMoney, formatINRFlex as formatINR, mulMoney, roundMoney, subMoney } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
+import { isZerodhaAccount } from "@/utils/accountGuards";
+import { formatLastUpdatedStamp, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   TrendingUp,
@@ -29,7 +31,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
@@ -125,6 +127,7 @@ export default function StocksSection() {
 
   // UI state
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
@@ -178,7 +181,7 @@ export default function StocksSection() {
   const [formTargetPrice, setFormTargetPrice] = useState("");
   const [formStopLoss, setFormStopLoss] = useState("");
   const [formAccountId, setFormAccountId] = useState("");
-  const [formTransactionDate, setFormTransactionDate] = useState(() => new Date().toISOString().split("T")[0]);
+  const [formTransactionDate, setFormTransactionDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [formNotes, setFormNotes] = useState("");
 
   // Formatters
@@ -205,19 +208,32 @@ export default function StocksSection() {
 
       const mergedQuotes: Record<string, StockQuote> = {};
       let hadError = false;
-      for (const chunk of chunks) {
-        const symbolParams = chunk.join(",");
-        const url = `/api/v1/stocks/quote?symbols=${encodeURIComponent(symbolParams)}${
-          force ? "&refresh=true" : ""
-        }`;
-        const res = await fetch(url);
-        if (!res.ok) {
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) {
+        headers["Authorization"] = `Bearer ${session.access_token}`;
+      }
+      const chunkResults = await Promise.all(
+        chunks.map(async (chunk) => {
+          const symbolParams = chunk.join(",");
+          const url = `/api/v1/stocks/quote?symbols=${encodeURIComponent(symbolParams)}${
+            force ? "&refresh=true" : ""
+          }`;
+          const res = await fetch(url, { headers });
+          if (!res.ok) {
+            return { ok: false as const, quotes: null };
+          }
+          const data = await readJsonSafe<{ quotes?: Record<string, StockQuote> }>(res);
+          return { ok: true as const, quotes: data?.quotes ?? null };
+        })
+      );
+      for (const result of chunkResults) {
+        if (!result.ok) {
           hadError = true;
           continue;
         }
-        const data = await readJsonSafe<{ quotes?: Record<string, StockQuote> }>(res);
-        if (data?.quotes) {
-          Object.assign(mergedQuotes, data.quotes);
+        if (result.quotes) {
+          Object.assign(mergedQuotes, result.quotes);
         }
       }
 
@@ -238,7 +254,7 @@ export default function StocksSection() {
         showToast("Quote Refresh Failed", "Could not fetch latest market prices from NSE/BSE.", "error");
       }
     }
-  }, [showToast]);
+  }, [showToast, supabase]);
 
   // Fetch initial data: holdings, transactions, accounts
   const fetchData = useCallback(async () => {
@@ -277,6 +293,7 @@ export default function StocksSection() {
       const holdingsData: StockHolding[] = json?.holdings || [];
       setHoldings(holdingsData);
       setTransactions(json?.transactions || []);
+      setLastUpdatedAt(Date.now());
 
       // Immediately fetch live quotes for all active holdings
       if (holdingsData.length > 0) {
@@ -350,7 +367,7 @@ export default function StocksSection() {
         "Zerodha Synced!",
         count > 0
           ? `Successfully synced ${count} stocks from Zerodha Kite.`
-          : `Zerodha sync completed! Wallet balance: ${formatINR(Number(wallet) || 0)}. No active stock holdings in Zerodha DEMAT.`,
+          : `Zerodha sync completed! Broker Cash (Zerodha margin): ${formatINR(Number(wallet) || 0)}. No active stock holdings in Zerodha DEMAT.`,
         "success"
       );
       await invalidateAllFinancialCache(user?.id);
@@ -374,7 +391,7 @@ export default function StocksSection() {
     setFormTargetPrice(holding.target_price ? String(holding.target_price) : "");
     setFormStopLoss(holding.stop_loss ? String(holding.stop_loss) : "");
     setFormAccountId(holding.account_id || "");
-    setFormTransactionDate(new Date().toISOString().split("T")[0]);
+    setFormTransactionDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setFormNotes(holding.notes || "");
     setStockModalOpen(true);
   };
@@ -630,8 +647,7 @@ export default function StocksSection() {
   const zerodhaAccount = useMemo(() => {
     return accounts.find(
       (a) =>
-        a.name.toLowerCase().includes("zerodha") ||
-        a.name.toLowerCase().includes("kite") ||
+        isZerodhaAccount(a) ||
         a.type.toUpperCase() === "INVESTMENT"
     );
   }, [accounts]);
@@ -645,7 +661,11 @@ export default function StocksSection() {
       <PageHeader
         title="Stocks & Equities"
         icon={<TrendingUp className="text-emerald-400" size={26} />}
-        description="Indian markets (NSE & BSE) portfolio with live price updates and Zerodha Kite sync."
+        description={
+          lastUpdatedAt
+            ? `Indian markets (NSE & BSE) portfolio with Zerodha Kite sync • ${formatLastUpdatedStamp(lastUpdatedAt)}`
+            : "Indian markets (NSE & BSE) portfolio with live price updates and Zerodha Kite sync."
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -674,12 +694,34 @@ export default function StocksSection() {
 
       <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
+      {!loading && zerodhaAccount && (
+        <div className="px-4 py-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-[var(--app-muted)]">
+            <span className="font-semibold text-[var(--app-fg)]">Broker Cash (Zerodha margin):</span>
+            <span className="font-mono font-bold text-cyan-700 dark:text-cyan-400 privacy-mask">
+              {formatINR(Number(zerodhaAccount.balance) || 0)}
+            </span>
+          </div>
+          <span className="text-[11px] text-[var(--app-muted)]">
+            Tracked in Accounts separately from equity holdings
+          </span>
+        </div>
+      )}
+
       {/* TOP PORTFOLIO STATS (ZERODHA KITE STYLE) */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* Total Invested */}
         <StatCard
           label="Total Invested"
-          value={loading ? <Skeleton className="h-8 w-32 rounded-lg" /> : formatINR(portfolioStats.totalInvested)}
+          value={formatINR(portfolioStats.totalInvested)}
           subtitle={`${holdings.filter((h) => Number(h.quantity) > 0).length} active stocks across NSE & BSE`}
           icon={<Layers className="text-sky-400" size={18} />}
         />
@@ -688,13 +730,9 @@ export default function StocksSection() {
         <StatCard
           label="Current Portfolio Value"
           value={
-            loading ? (
-              <Skeleton className="h-8 w-36 rounded-lg" />
-            ) : (
-              <span className="text-[var(--app-fg)] font-bold">
-                {formatINR(portfolioStats.totalCurrentValue)}
-              </span>
-            )
+            <span className="text-[var(--app-fg)] font-bold">
+              {formatINR(portfolioStats.totalCurrentValue)}
+            </span>
           }
           subtitle={
             portfolioStats.totalInvested > 0
@@ -710,18 +748,14 @@ export default function StocksSection() {
         <StatCard
           label="Overall Returns (P&L)"
           value={
-            loading ? (
-              <Skeleton className="h-8 w-32 rounded-lg" />
-            ) : (
-              <span
-                className={`font-mono font-bold ${
-                  portfolioStats.totalPnL >= 0 ? "text-emerald-400" : "text-rose-400"
-                }`}
-              >
-                {portfolioStats.totalPnL >= 0 ? "+" : ""}
-                {formatINR(portfolioStats.totalPnL)}
-              </span>
-            )
+            <span
+              className={`font-mono font-bold ${
+                portfolioStats.totalPnL >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {portfolioStats.totalPnL >= 0 ? "+" : ""}
+              {formatINR(portfolioStats.totalPnL)}
+            </span>
           }
           subtitle={
             <span
@@ -746,18 +780,14 @@ export default function StocksSection() {
         <StatCard
           label="Day's P&L (Today)"
           value={
-            loading ? (
-              <Skeleton className="h-8 w-32 rounded-lg" />
-            ) : (
-              <span
-                className={`font-mono font-bold ${
-                  portfolioStats.totalDayChange >= 0 ? "text-emerald-400" : "text-rose-400"
-                }`}
-              >
-                {portfolioStats.totalDayChange >= 0 ? "+" : ""}
-                {formatINR(portfolioStats.totalDayChange)}
-              </span>
-            )
+            <span
+              className={`font-mono font-bold ${
+                portfolioStats.totalDayChange >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {portfolioStats.totalDayChange >= 0 ? "+" : ""}
+              {formatINR(portfolioStats.totalDayChange)}
+            </span>
           }
           subtitle={
             <span
@@ -778,6 +808,7 @@ export default function StocksSection() {
           }
         />
       </div>
+      )}
 
       {/* VIEW TABS & TOOLBAR */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[var(--app-border)]">
@@ -858,7 +889,7 @@ export default function StocksSection() {
               title="No Stocks Found in Portfolio"
               description={
                 zerodhaAccount && Number(zerodhaAccount.balance) > 0
-                  ? `Zerodha Demat wallet cash margin is active: ${formatINR(Number(zerodhaAccount.balance))}. Stock holdings will appear automatically once purchased in Zerodha Kite.`
+                  ? `Broker Cash (Zerodha margin) is active: ${formatINR(Number(zerodhaAccount.balance))}. Margin cash is tracked separately from Stocks — equity holdings appear here once purchased or synced.`
                   : "Your Demat stock holdings from Zerodha Kite will automatically synchronize and appear here."
               }
               action={

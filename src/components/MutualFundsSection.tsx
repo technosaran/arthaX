@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR, mulMoney, roundMoney } from "@/utils/money";
+import { addMoney, formatINRFlex as formatINR, mulMoney, percentMoney, roundMoney, subMoney } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
-import { getLocalDateString } from "@/utils/monthUtils";
+import { formatLastUpdatedStamp, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Coins,
@@ -27,7 +27,7 @@ import { Button } from "@/components/ui/Button";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -152,6 +152,7 @@ export default function MutualFundsSection() {
 
   // UI state
   const [loading, setLoading] = useState(true);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const autoSyncedRef = useRef<boolean>(false);
@@ -249,15 +250,23 @@ export default function MutualFundsSection() {
 
       const mergedQuotes: Record<string, NavQuote> = {};
       let hadError = false;
-      for (const chunk of chunks) {
-        const res = await fetch(`/api/v1/mutual-funds/nav?codes=${encodeURIComponent(chunk.join(","))}`);
-        if (!res.ok) {
+      const chunkResults = await Promise.all(
+        chunks.map(async (chunk) => {
+          const res = await fetch(`/api/v1/mutual-funds/nav?codes=${encodeURIComponent(chunk.join(","))}`);
+          if (!res.ok) {
+            return { ok: false as const, quotes: null };
+          }
+          const json = await readJsonSafe<{ quotes?: Record<string, NavQuote> }>(res);
+          return { ok: true as const, quotes: json?.quotes ?? null };
+        })
+      );
+      for (const result of chunkResults) {
+        if (!result.ok) {
           hadError = true;
           continue;
         }
-        const json = await readJsonSafe<{ quotes?: Record<string, NavQuote> }>(res);
-        if (json?.quotes) {
-          Object.assign(mergedQuotes, json.quotes);
+        if (result.quotes) {
+          Object.assign(mergedQuotes, result.quotes);
         }
       }
 
@@ -310,6 +319,7 @@ export default function MutualFundsSection() {
       const holdingsData: MutualFundHolding[] = json?.holdings || [];
       setHoldings(holdingsData);
       setTransactions(json?.transactions || []);
+      setLastUpdatedAt(Date.now());
 
       // Immediately fetch live NAVs for all holdings
       if (holdingsData.length > 0) {
@@ -686,34 +696,35 @@ export default function MutualFundsSection() {
       const change = Number(liveQuote?.change) || 0;
 
       const units = Number(h.units) || 0;
-      const invested = units === 0 ? 0 : (Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * (Number(h.avg_nav) || 0)).toFixed(2));
-      const currentVal = +(units * nav).toFixed(2);
+      const invested = units === 0 ? 0 : (Number(h.invested_amount) > 0 ? roundMoney(h.invested_amount) : mulMoney(units, Number(h.avg_nav) || 0));
+      const currentVal = mulMoney(units, nav);
 
-      totalInvested += invested;
-      totalCurrentValue += currentVal;
-      todayChange += +(units * change).toFixed(2);
+      totalInvested = addMoney(totalInvested, invested);
+      totalCurrentValue = addMoney(totalCurrentValue, currentVal);
+      todayChange = addMoney(todayChange, mulMoney(units, change));
 
       if (h.is_sip_active) {
         activeSipsCount++;
         const sAmount = Number(h.sip_amount) || 0;
         if (h.sip_frequency === "MONTHLY") {
-          monthlySipCommitment += sAmount;
+          monthlySipCommitment = addMoney(monthlySipCommitment, sAmount);
         } else if (h.sip_frequency === "WEEKLY") {
-          monthlySipCommitment += sAmount * 4.33;
+          monthlySipCommitment = addMoney(monthlySipCommitment, mulMoney(sAmount, 4.33));
         } else if (h.sip_frequency === "QUARTERLY") {
-          monthlySipCommitment += sAmount / 3;
+          monthlySipCommitment = addMoney(monthlySipCommitment, roundMoney(sAmount / 3));
         }
       }
 
       if (h.category.toLowerCase().includes("elss") || h.scheme_name.toLowerCase().includes("elss") || h.scheme_name.toLowerCase().includes("tax saver")) {
-        elssInvested += invested;
+        elssInvested = addMoney(elssInvested, invested);
       }
     }
 
-    const totalPnL = totalCurrentValue - totalInvested;
-    const totalPnLPercent = totalInvested > 0 ? +((totalPnL / totalInvested) * 100).toFixed(2) : 0;
+    const totalPnL = subMoney(totalCurrentValue, totalInvested);
+    const totalPnLPercent = totalInvested > 0 ? percentMoney(totalPnL, totalInvested, { clamp: false }) : 0;
+    const prevValue = subMoney(totalCurrentValue, todayChange);
     const todayChangePercent =
-      totalCurrentValue - todayChange > 0 ? +((todayChange / (totalCurrentValue - todayChange)) * 100).toFixed(2) : 0;
+      prevValue > 0 ? percentMoney(todayChange, prevValue, { clamp: false }) : 0;
 
     return {
       totalInvested,
@@ -799,7 +810,11 @@ export default function MutualFundsSection() {
       {/* 1. SECTION PAGE HEADER & ZERODHA COIN BADGE */}
       <PageHeader
         title="Mutual Funds"
-        description="AMFI mutual fund holdings, live NAVs, and SIP allocations."
+        description={
+          lastUpdatedAt
+            ? `AMFI mutual fund holdings, live NAVs, and SIP allocations • ${formatLastUpdatedStamp(lastUpdatedAt)}`
+            : "AMFI mutual fund holdings, live NAVs, and SIP allocations."
+        }
         icon={<Coins className="text-[#387ED1]" size={26} />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -830,6 +845,14 @@ export default function MutualFundsSection() {
       <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
       {/* 2. STAT CARDS / EXECUTIVE KPI BAR */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Current Portfolio Value */}
         <StatCard
@@ -904,6 +927,7 @@ export default function MutualFundsSection() {
           </div>
         </div>
       </div>
+      )}
 
       {/* 3. TABS NAVIGATION */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-border)] pb-1 overflow-x-auto max-w-full">

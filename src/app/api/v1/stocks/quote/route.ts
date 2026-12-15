@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { apiRateLimited, extractRequestId } from "@/utils/apiResponse";
+import { getAuthenticatedUser } from "@/utils/auth";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import {
@@ -17,7 +18,16 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const symbolsParam = searchParams.get("symbols") || "";
-  const forceRefresh = searchParams.get("refresh") === "true";
+  const wantsRefresh = searchParams.get("refresh") === "true";
+  let forceRefresh = false;
+  if (wantsRefresh) {
+    try {
+      const auth = await getAuthenticatedUser(req);
+      forceRefresh = Boolean(auth?.userId);
+    } catch {
+      forceRefresh = false;
+    }
+  }
 
   if (!symbolsParam.trim()) {
     return NextResponse.json(

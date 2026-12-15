@@ -51,13 +51,6 @@ export const GET = createApiRoute({
     const syncError = intRes.data?.sync_error || null;
     const rawHoldings = holdingsRes.data || [];
 
-    // Tickers from live Binance API
-    const tickersRes = await fetchBinance24hrTickers();
-    const tickers: Record<string, BinanceTicker> =
-      tickersRes.success && tickersRes.data && Object.keys(tickersRes.data).length > 0
-        ? tickersRes.data
-        : {};
-
     if (rawHoldings.length === 0) {
       return {
         isBinanceConnected: isConnected,
@@ -77,6 +70,13 @@ export const GET = createApiRoute({
         canDeposit: isConnected,
       };
     }
+
+    // Tickers from live Binance API (only needed when holdings exist)
+    const tickersRes = await fetchBinance24hrTickers();
+    const tickers: Record<string, BinanceTicker> =
+      tickersRes.success && tickersRes.data && Object.keys(tickersRes.data).length > 0
+        ? tickersRes.data
+        : {};
 
     const balances = rawHoldings.map((h) => ({
       asset: h.asset,

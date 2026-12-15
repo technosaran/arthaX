@@ -20,11 +20,12 @@ const memoryCache = new Map<string, CacheEntry<unknown>>();
 const DEFAULT_MAX_STALENESS_MS = 120 * 1000;
 
 /**
- * Synchronous instant retrieval from Tier 1 (Memory) or Tier 2 (LocalStorage).
- * If the cached entry is older than maxAgeMs, it is treated as expired to prevent
- * showing stale/old financial figures on cold loads.
+ * Synchronous instant retrieval with cache timestamp from Tier 1 (Memory) or Tier 2 (LocalStorage).
  */
-export function getFromLocalCache<T>(key: string, maxAgeMs: number = DEFAULT_MAX_STALENESS_MS): T | null {
+export function getLocalCacheMeta<T>(
+  key: string,
+  maxAgeMs: number = DEFAULT_MAX_STALENESS_MS
+): { data: T; timestamp: number } | null {
   if (typeof window === "undefined" || !key) return null;
 
   const now = Date.now();
@@ -34,7 +35,7 @@ export function getFromLocalCache<T>(key: string, maxAgeMs: number = DEFAULT_MAX
   if (mem) {
     const age = now - mem.timestamp;
     if (age < mem.ttl && age < maxAgeMs) {
-      return mem.data as T;
+      return { data: mem.data as T, timestamp: mem.timestamp };
     }
     memoryCache.delete(key);
   }
@@ -48,7 +49,7 @@ export function getFromLocalCache<T>(key: string, maxAgeMs: number = DEFAULT_MAX
       if (age < parsed.ttl && age < maxAgeMs) {
         // Hydrate memory cache for fast subsequent reads
         memoryCache.set(key, parsed);
-        return parsed.data;
+        return { data: parsed.data, timestamp: parsed.timestamp };
       }
       // Expired or stale entry: purge to prevent flashing outdated data
       window.localStorage.removeItem(`arthax_c_${key}`);
@@ -58,6 +59,15 @@ export function getFromLocalCache<T>(key: string, maxAgeMs: number = DEFAULT_MAX
   }
 
   return null;
+}
+
+/**
+ * Synchronous instant retrieval from Tier 1 (Memory) or Tier 2 (LocalStorage).
+ * If the cached entry is older than maxAgeMs, it is treated as expired to prevent
+ * showing stale/old financial figures on cold loads.
+ */
+export function getFromLocalCache<T>(key: string, maxAgeMs: number = DEFAULT_MAX_STALENESS_MS): T | null {
+  return getLocalCacheMeta<T>(key, maxAgeMs)?.data ?? null;
 }
 
 /**

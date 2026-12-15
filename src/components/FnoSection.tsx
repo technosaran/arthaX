@@ -27,7 +27,8 @@ import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
+import { formatDisplayDate } from "@/utils/monthUtils";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Modal } from "@/components/ui/Modal";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -601,6 +602,14 @@ export default function FnoSection() {
       )}
 
       {/* 2. TOP METRICS DASHBOARD CARDS */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* Unrealized MTM P&L */}
         <StatCard
@@ -697,6 +706,7 @@ export default function FnoSection() {
           iconColor="amber"
         />
       </div>
+      )}
 
       {/* POSITIONS & TRADES */}
       <div className="space-y-5">
@@ -1001,14 +1011,9 @@ export default function FnoSection() {
                         Number(t.exchange_charges || 0) +
                         Number(t.gst || 0) +
                         Number(t.stt || 0);
-                      const parsedTradeDate = new Date(t.trade_date || t.created_at);
-                      const formattedTradeDate = Number.isNaN(parsedTradeDate.getTime())
-                        ? t.trade_date || "—"
-                        : parsedTradeDate.toLocaleDateString("en-IN", {
-                            timeZone: "UTC",
-                            day: "2-digit",
-                            month: "short",
-                          });
+                      const formattedTradeDate = formatDisplayDate(t.trade_date || t.created_at, {
+                        includeYear: false,
+                      });
                       return (
                         <tr key={t.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
                           <td className="py-2.5 px-4 text-[11px] text-[var(--app-muted)] whitespace-nowrap">

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRWhole as formatINR } from "@/utils/money";
+import dynamic from "next/dynamic";
+import { formatINRWhole as formatINR, roundMoney, subMoney, sumMoney } from "@/utils/money";
 import {
   Users,
   UserPlus,
@@ -39,13 +40,17 @@ import {
   parseUpiVpaList,
 } from "@/utils/familyMatcher";
 import BankLogo from "@/components/BankLogo";
-import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+
+const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   getCurrentMonthYear,
   getLocalDateString,
   formatMonthDisplay,
+  formatDisplayDate,
+  formatChartMonthLabels,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
@@ -60,7 +65,7 @@ import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton, CardSkeleton } from "@/components/ui/Skeleton";
+import { Skeleton, CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 
 // ==========================================
 // TypeScript Interfaces
@@ -307,22 +312,32 @@ export default function FamilySection() {
     fetchAllData();
     if (!user) return;
 
+    let familyTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleFamilyRefresh = () => {
+      if (familyTimer) clearTimeout(familyTimer);
+      familyTimer = setTimeout(() => {
+        familyTimer = null;
+        fetchAllData();
+      }, 350);
+    };
+
     const supabase = createClient();
     const channel = supabase
       .channel(`family_realtime_sync:${user.id}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "family_members", filter: `user_id=eq.${user.id}` },
-        () => fetchAllData()
+        scheduleFamilyRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` },
-        () => fetchAllData()
+        scheduleFamilyRefresh
       )
       .subscribe();
 
     return () => {
+      if (familyTimer) clearTimeout(familyTimer);
       supabase.removeChannel(channel);
     };
   }, [user, fetchAllData]);
@@ -466,14 +481,8 @@ export default function FamilySection() {
 
   const formatHistoryDate = useCallback((dateStr: string) => {
     if (!dateStr) return "-";
-    const d = parseLocalDateSafe(dateStr);
-    if (!d) return dateStr;
-    return d.toLocaleDateString("en-IN", {
-      day: "numeric",
-      month: "short",
-      year: "numeric",
-    });
-  }, [parseLocalDateSafe]);
+    return formatDisplayDate(dateStr);
+  }, []);
 
   const getRelativeDateTag = useCallback((dateStr: string) => {
     const target = parseLocalDateSafe(dateStr);
@@ -490,15 +499,15 @@ export default function FamilySection() {
 
   const totalCurrentSpending = useMemo(() => {
     if (members.length > 0) {
-      const membersSum = members.reduce((sum, m) => sum + getMemberSpendingForMonth(m), 0);
-      const expenseSum = displayedFamilyExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      return Math.max(membersSum + unassignedSpending, expenseSum);
+      const membersSum = sumMoney(members.map((m) => getMemberSpendingForMonth(m)));
+      const expenseSum = sumMoney(displayedFamilyExpenses.map((e) => Number(e.amount) || 0));
+      return Math.max(roundMoney(membersSum + unassignedSpending), expenseSum);
     }
-    return displayedFamilyExpenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    return sumMoney(displayedFamilyExpenses.map((e) => Number(e.amount) || 0));
   }, [members, getMemberSpendingForMonth, displayedFamilyExpenses, unassignedSpending]);
 
   const totalMonthlyAllowance = useMemo(
-    () => members.reduce((sum, m) => sum + (Number(m.monthly_allowance) || 0), 0),
+    () => sumMoney(members.map((m) => Number(m.monthly_allowance) || 0)),
     [members]
   );
 
@@ -508,7 +517,7 @@ export default function FamilySection() {
   );
 
   const remainingBudget = useMemo(
-    () => totalMonthlyAllowance - totalCurrentSpending,
+    () => subMoney(totalMonthlyAllowance, totalCurrentSpending),
     [totalMonthlyAllowance, totalCurrentSpending]
   );
 
@@ -587,8 +596,7 @@ export default function FamilySection() {
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const label = d.toLocaleString("default", { month: "short" });
-      const fullLabel = d.toLocaleString("default", { month: "long", year: "numeric" });
+      const { short: label, long: fullLabel } = formatChartMonthLabels(d);
       months.push({ key, label, fullLabel, value: 0 });
     }
 
@@ -1115,6 +1123,14 @@ export default function FamilySection() {
       />
 
       {/* 4 KPI Summary Cards */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
           title={isAllTime ? "Annual Commitment" : "Pending Support"}
@@ -1175,6 +1191,7 @@ export default function FamilySection() {
           iconColor="sky"
         />
       </div>
+      )}
 
       {/* Row 2: Charts (Line Chart + Donut Chart) */}
       {members.length > 0 && (

@@ -64,6 +64,8 @@ export async function invalidateUserCaches(
         break;
       case "ACCOUNTS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS));
+        versionBumps.push(bumpUserCacheVersion(userId, "accounts"));
+        versionBumps.push(bumpUserCacheVersion(userId, "automation"));
         break;
       case "EXPENSES":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.EXPENSES));
@@ -94,6 +96,7 @@ export async function invalidateUserCaches(
         keysToPurge.push(getUserCacheKey(userId, `analytics:${prevMonth}`));
         versionBumps.push(bumpUserCacheVersion(userId, "analytics"));
         versionBumps.push(bumpUserCacheVersion(userId, "tax"));
+        versionBumps.push(bumpUserCacheVersion(userId, "automation"));
         break;
       }
       case "TAX": {

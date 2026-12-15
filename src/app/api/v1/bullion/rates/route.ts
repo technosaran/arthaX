@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
+import { getAuthenticatedUser } from "@/utils/auth";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
 import { fetchLiveBullionRates } from "@/lib/backend/marketValuation";
@@ -16,7 +17,16 @@ export async function GET(req: NextRequest) {
   }
 
   const { searchParams } = new URL(req.url);
-  const forceRefresh = searchParams.get("refresh") === "true";
+  const wantsRefresh = searchParams.get("refresh") === "true";
+  let forceRefresh = false;
+  if (wantsRefresh) {
+    try {
+      const auth = await getAuthenticatedUser(req);
+      forceRefresh = Boolean(auth?.userId);
+    } catch {
+      forceRefresh = false;
+    }
+  }
 
   const result = await fetchLiveBullionRates({
     forceRefresh,

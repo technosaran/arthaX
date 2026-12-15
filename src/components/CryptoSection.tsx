@@ -29,7 +29,9 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
+import { formatUSD as formatUsdShared, formatINRWhole as formatInrWholeShared } from "@/utils/money";
+import { formatDisplayDate } from "@/utils/monthUtils";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import CryptoLogo from "@/components/CryptoLogo";
@@ -167,20 +169,12 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
 
   const formatUSD = useCallback((val: number) => {
     const safeVal = Number.isFinite(val) ? val : 0;
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: 2,
-    }).format(safeVal);
+    return formatUsdShared(safeVal);
   }, []);
 
   const formatINR = useCallback((valUsd: number): string | null => {
     if (!usdInrRate || usdInrRate <= 0 || !Number.isFinite(valUsd)) return null;
-    return new Intl.NumberFormat("en-IN", {
-      style: "currency",
-      currency: "INR",
-      maximumFractionDigits: 0,
-    }).format(valUsd * usdInrRate);
+    return formatInrWholeShared(valUsd * usdInrRate);
   }, [usdInrRate]);
 
   const formatCryptoQuantity = useCallback((val: number) => {
@@ -453,6 +447,14 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
       )}
 
       {/* Key Metric Cards */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* Card 1: Total Portfolio in USD */}
         <StatCard
@@ -544,6 +546,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
           }
         />
       </div>
+      )}
 
       {/* Navigation Sub-Tabs */}
       <div className="flex items-center gap-1.5 p-1 rounded-xl bg-[var(--app-card-subtle)] border border-[var(--app-border)] overflow-x-auto max-w-full">
@@ -1118,7 +1121,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                               {t.commission} {t.commissionAsset}
                             </td>
                             <td className="py-3 text-right text-[var(--app-muted)] text-[11px]">
-                              {new Date(t.executedAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                              {formatDisplayDate(t.executedAt)}
                             </td>
                           </tr>
                         );
@@ -1189,7 +1192,7 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
                             {formatUSD(ex.totalRealizedUsd)}
                           </td>
                           <td className="py-3 text-right text-[var(--app-muted)]">
-                            {new Date(ex.lastSoldAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+                            {formatDisplayDate(ex.lastSoldAt)}
                           </td>
                         </tr>
                       ))}

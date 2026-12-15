@@ -3,6 +3,8 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import * as redisUtils from "@/utils/redis";
+import { coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
 import { logger } from "@/utils/logger";
 import {
   getUserAccountCreditMetaMap,
@@ -31,26 +33,56 @@ const CreateAccountSchema = z.object({
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 120, windowSeconds: 60 },
-  handler: async ({ userId, req }) => {
-    const [accRes, metaMap] = await Promise.all([
-      supabaseAdmin
-        .from("accounts")
-        .select("*")
-        .eq("user_id", userId!)
-        .order("created_at", { ascending: true }),
-      getUserAccountCreditMetaMap(userId!),
-    ]);
+  handler: async ({ userId, query, req }) => {
+    const bypassCache = query.get("refresh") === "true";
+    const hasRedisCache =
+      typeof redisUtils.getCachedData === "function" &&
+      typeof redisUtils.setCachedData === "function" &&
+      typeof redisUtils.getUserCacheKey === "function";
+    const cacheVer = hasRedisCache ? await getUserCacheVersion(userId!, "accounts") : 1;
+    const cacheKey = hasRedisCache
+      ? redisUtils.getUserCacheKey(userId!, `accounts:list:v${cacheVer}`)
+      : `accounts:list:${userId!}`;
 
-    if (accRes.error) {
-      logger.error("Failed to load accounts", "AccountsAPI", accRes.error, { userId });
+    if (!bypassCache && hasRedisCache) {
+      const cached = await redisUtils.getCachedData<Array<Record<string, unknown>>>(cacheKey);
+      if (cached) {
+        return apiSuccess(cached, { cached: true }, 200, req);
+      }
+    }
+
+    const result = await coalesceInFlight(
+      bypassCache ? `${cacheKey}:refresh` : cacheKey,
+      async () => {
+        const [accRes, metaMap] = await Promise.all([
+          supabaseAdmin
+            .from("accounts")
+            .select("*")
+            .eq("user_id", userId!)
+            .order("created_at", { ascending: true }),
+          getUserAccountCreditMetaMap(userId!),
+        ]);
+
+        if (accRes.error) {
+          logger.error("Failed to load accounts", "AccountsAPI", accRes.error, { userId });
+          return { error: true as const };
+        }
+
+        const merged = (accRes.data || []).map((row) =>
+          mergeAccountRowWithCreditMeta(row as Record<string, unknown>, metaMap[String(row.id)])
+        );
+        return { error: false as const, merged };
+      }
+    );
+
+    if (result.error) {
       return apiError("Failed to load accounts.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    const merged = (accRes.data || []).map((row) =>
-      mergeAccountRowWithCreditMeta(row as Record<string, unknown>, metaMap[String(row.id)])
-    );
-
-    return apiSuccess(merged, undefined, 200, req);
+    if (hasRedisCache) {
+      await redisUtils.setCachedData(cacheKey, result.merged, 120);
+    }
+    return apiSuccess(result.merged, undefined, 200, req);
   },
 });
 

@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { roundMoney } from "@/utils/money";
-import { getLocalDateString } from "@/utils/monthUtils";
+import { formatINRWhole, roundMoney } from "@/utils/money";
+import { formatDisplayTime, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Gem,
@@ -39,7 +39,7 @@ import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import {
@@ -212,8 +212,14 @@ export default function GoldSilverSection() {
     async (force = false) => {
       try {
         setRefreshingRates(true);
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        const headers: HeadersInit = session?.access_token
+          ? { Authorization: `Bearer ${session.access_token}` }
+          : {};
         const url = `/api/v1/bullion/rates${force ? "?refresh=true" : ""}`;
-        const res = await fetchWithRetry(url);
+        const res = await fetchWithRetry(url, { headers });
         if (!res.ok) {
           const errJson = await readJsonSafe(res);
           const errMsg = extractApiErrorMessage(errJson, `Could not fetch latest spot rates (HTTP ${res.status})`);
@@ -243,7 +249,7 @@ export default function GoldSilverSection() {
         }
       }
     },
-    [fetchWithRetry, showToast]
+    [fetchWithRetry, showToast, supabase]
   );
 
   // 2. Fetch Holdings & Transactions
@@ -408,7 +414,7 @@ export default function GoldSilverSection() {
     );
     setFormMakingCharges("0");
     setFormTaxGst("0");
-    setFormPurchaseDate(new Date().toISOString().split("T")[0]);
+    setFormPurchaseDate(getLocalDateString(new Date(), "Asia/Kolkata"));
     setFormStorageLocation("Home Safe");
     setFormCertId("");
     setFormAccountId("");
@@ -756,7 +762,7 @@ export default function GoldSilverSection() {
           </div>
 
           <div className="text-[11px] text-[var(--app-muted)] font-mono">
-            Updated: {new Date(rates.lastUpdated).toLocaleTimeString("en-IN")}
+            Updated: {formatDisplayTime(rates.lastUpdated)}
           </div>
         </div>
 
@@ -780,7 +786,7 @@ export default function GoldSilverSection() {
               <span className="text-xs text-[var(--app-muted)] font-normal"> /g</span>
             </div>
             <div className="text-[10px] text-[var(--app-muted)] font-mono">
-              ₹{(rates.gold24kPerGram * 10).toLocaleString("en-IN")} per 10g
+              {formatINRWhole(rates.gold24kPerGram * 10)} per 10g
             </div>
           </div>
 
@@ -795,7 +801,7 @@ export default function GoldSilverSection() {
               <span className="text-xs text-[var(--app-muted)] font-normal"> /g</span>
             </div>
             <div className="text-[10px] text-[var(--app-muted)] font-mono">
-              ₹{(rates.gold22kPerGram * 10).toLocaleString("en-IN")} per 10g
+              {formatINRWhole(rates.gold22kPerGram * 10)} per 10g
             </div>
           </div>
 
@@ -817,7 +823,7 @@ export default function GoldSilverSection() {
               <span className="text-xs text-[var(--app-muted)] font-normal"> /g</span>
             </div>
             <div className="text-[10px] text-[var(--app-muted)] font-mono">
-              ₹{(rates.silver999PerGram * 1000).toLocaleString("en-IN")} per 1 kg
+              {formatINRWhole(rates.silver999PerGram * 1000)} per 1 kg
             </div>
           </div>
 
@@ -832,13 +838,21 @@ export default function GoldSilverSection() {
               <span className="text-xs text-[var(--app-muted)] font-normal"> /g</span>
             </div>
             <div className="text-[10px] text-[var(--app-muted)] font-mono">
-              ₹{(rates.silver925PerGram * 1000).toLocaleString("en-IN")} per 1 kg
+              {formatINRWhole(rates.silver925PerGram * 1000)} per 1 kg
             </div>
           </div>
         </div>
       </div>
 
       {/* 3. EXECUTIVE STAT CARDS */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         {/* Total Bullion Net Worth */}
         <StatCard
@@ -923,6 +937,7 @@ export default function GoldSilverSection() {
           }
         />
       </div>
+      )}
 
       {/* 4. VISUAL ALLOCATION & VAULT STORAGE BREAKDOWN */}
       {holdings.length > 0 && (

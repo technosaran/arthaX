@@ -367,7 +367,7 @@ export async function fetchBinance24hrTickers(
         headers: {
           "User-Agent": "arthaX-Portfolio/1.0",
         },
-        next: { revalidate: 15 },
+        cache: "no-store",
         signal: AbortSignal.timeout(8_000),
       });
 

@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
+import dynamic from "next/dynamic";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Mail,
   Lock,
@@ -11,11 +13,14 @@ import {
   FileText,
   ShieldCheck,
   X,
+  Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
-import { StatementPasswordModal } from "@/components/StatementPasswordModal";
-import BankLogo from "@/components/BankLogo";
+
+const StatementPasswordModal = dynamic(() =>
+  import("@/components/StatementPasswordModal").then((mod) => mod.StatementPasswordModal)
+);
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -92,6 +97,76 @@ function getSourceKey(item: PendingEmailAttachmentItem): string {
   return item.is_cas ? "CAS Statement" : "BANK";
 }
 
+const SNOOZE_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type BannerCategory = "password" | "quarantined" | "pending_error" | "expired";
+
+export function getBannerSnoozeKey(
+  userId: string | undefined,
+  scope: "investments" | "accounts",
+  category: BannerCategory
+): string {
+  return `arthax_banner_snooze_${userId || "anon"}_${scope}_${category}`;
+}
+
+export function isBannerSnoozed(
+  userId: string | undefined,
+  scope: "investments" | "accounts",
+  category: BannerCategory,
+  nowMs: number = Date.now()
+): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const raw = window.localStorage.getItem(getBannerSnoozeKey(userId, scope, category));
+    if (!raw) return false;
+    const until = Number(raw);
+    if (!Number.isFinite(until) || until <= nowMs) {
+      window.localStorage.removeItem(getBannerSnoozeKey(userId, scope, category));
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function persistBannerSnooze(
+  userId: string | undefined,
+  scope: "investments" | "accounts",
+  category: BannerCategory,
+  nowMs: number = Date.now()
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      getBannerSnoozeKey(userId, scope, category),
+      String(nowMs + SNOOZE_DURATION_MS)
+    );
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+/**
+ * Translates raw parser/backend error codes and messages into a single calm, plain-language sentence.
+ */
+export function formatPlainLanguageBannerReason(item: PendingEmailAttachmentItem): string {
+  const code = String(item.error_code || "").toLowerCase();
+  const msg = String(item.error_message || "").toLowerCase();
+  const combined = `${code} ${msg}`;
+
+  if (/discrepancy|mismatch|reconcil|balance|total|validation/.test(combined)) {
+    return "Statement totals did not match the PDF summary, so nothing was imported yet.";
+  }
+  if (/timeout|timed out|unavailable|502|503|504|network|econn/.test(combined)) {
+    return "The statement engine timed out while reading this file. Try again shortly.";
+  }
+  if (/ocr|parse|format|unsupported|corrupt|empty|unreadable/.test(combined)) {
+    return "We could not read transactions from this PDF format automatically.";
+  }
+  return "We could not import this statement automatically.";
+}
+
 export interface UseEmailStatementSyncOptions {
   scope: "investments" | "accounts";
   onSynced?: () => void | Promise<void>;
@@ -104,7 +179,6 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   const userId = user?.id;
 
   const [state, setState] = useState<AutomationEmailState>(INITIAL_STATE);
-  const [loadingStatus, setLoadingStatus] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
@@ -123,8 +197,8 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
     detectedFiles: {},
   });
 
+  const queryClient = useQueryClient();
   const isMountedRef = useRef(true);
-  const inFlightStatusRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -144,73 +218,78 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
     return headers;
   }, []);
 
-  const fetchStatus = useCallback(async () => {
-    if (!userId || inFlightStatusRef.current) {
-      setLoadingStatus(false);
-      return;
-    }
-    inFlightStatusRef.current = true;
-    try {
+  // Deduplicated via TanStack Query across all mounted tabs (Accounts, Stocks, MF, Bonds, Gold/Silver)
+  const {
+    data: automationData,
+    isLoading: loadingStatus,
+    refetch: refetchAutomationStatus,
+  } = useQuery<Record<string, any> | null>({
+    queryKey: ["automation_status", userId],
+    queryFn: async () => {
       const headers = await getAuthHeaders(false);
       const res = await fetch("/api/v1/automation/status", { headers, cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) return null;
       const json = await res.json().catch(() => null);
-      const auto = json?.data?.automation || json?.automation;
-      if (!auto || !isMountedRef.current) return;
-
-      const allItems: PendingEmailAttachmentItem[] = Array.isArray(auto.pendingAttachments?.items)
-        ? auto.pendingAttachments.items
-        : [];
-      const scopedItems = allItems.filter((item) =>
-        scope === "investments" ? Boolean(item.is_cas) : !item.is_cas
-      );
-
-      const passwordRequiredJobs = scopedItems.filter(isPasswordErrorCode);
-      const otherPendingJobs = scopedItems.filter((item) => !isPasswordErrorCode(item));
-      const quarantinedInvestments: QuarantinedInvestmentItem[] =
-        scope === "investments" && Array.isArray(auto.pendingAttachments?.quarantinedInvestments)
-          ? auto.pendingAttachments.quarantinedInvestments
-          : [];
-
-      const hintsMap: Record<string, string> =
-        auto.pendingAttachments?.passwordHints && typeof auto.pendingAttachments.passwordHints === "object"
-          ? auto.pendingAttachments.passwordHints
-          : {};
-
-      setState({
-        gmailConnected: Boolean(auto.gmail?.connected),
-        gmailEmail: auto.gmail?.email || null,
-        gmailSyncStatus: String(auto.gmail?.syncStatus || "DISCONNECTED"),
-        lastSyncAt: auto.gmail?.lastSyncAt || null,
-        passwordRequiredJobs,
-        otherPendingJobs,
-        quarantinedInvestments,
-        passwordHints: hintsMap,
-      });
-
-      if (auto.gmail?.connected) {
-        setShowConnectPrompt(false);
-      }
-    } catch {
-      // Non-blocking status check
-    } finally {
-      inFlightStatusRef.current = false;
-      if (isMountedRef.current) setLoadingStatus(false);
-    }
-  }, [userId, scope, getAuthHeaders]);
+      return (json?.data?.automation || json?.automation || null) as Record<string, any> | null;
+    },
+    enabled: Boolean(userId),
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+  });
 
   useEffect(() => {
-    void fetchStatus();
-  }, [fetchStatus]);
+    if (!automationData) return;
+
+    const allItems: PendingEmailAttachmentItem[] = Array.isArray(automationData.pendingAttachments?.items)
+      ? automationData.pendingAttachments.items
+      : [];
+    const scopedItems = allItems.filter((item) =>
+      scope === "investments" ? Boolean(item.is_cas) : !item.is_cas
+    );
+
+    const passwordRequiredJobs = scopedItems.filter(isPasswordErrorCode);
+    const otherPendingJobs = scopedItems.filter((item) => !isPasswordErrorCode(item));
+    const quarantinedInvestments: QuarantinedInvestmentItem[] =
+      scope === "investments" && Array.isArray(automationData.pendingAttachments?.quarantinedInvestments)
+        ? automationData.pendingAttachments.quarantinedInvestments
+        : [];
+
+    const hintsMap: Record<string, string> =
+      automationData.pendingAttachments?.passwordHints &&
+      typeof automationData.pendingAttachments.passwordHints === "object"
+        ? automationData.pendingAttachments.passwordHints
+        : {};
+
+    setState({
+      gmailConnected: Boolean(automationData.gmail?.connected),
+      gmailEmail: automationData.gmail?.email || null,
+      gmailSyncStatus: String(automationData.gmail?.syncStatus || "DISCONNECTED"),
+      lastSyncAt: automationData.gmail?.lastSyncAt || null,
+      passwordRequiredJobs,
+      otherPendingJobs,
+      quarantinedInvestments,
+      passwordHints: hintsMap,
+    });
+
+    if (automationData.gmail?.connected) {
+      setShowConnectPrompt(false);
+    }
+  }, [automationData, scope]);
+
+  const fetchStatus = useCallback(async () => {
+    if (!userId) return;
+    await refetchAutomationStatus();
+  }, [userId, refetchAutomationStatus]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleUpdate = () => {
-      void fetchStatus();
+      void queryClient.invalidateQueries({ queryKey: ["automation_status"] });
     };
     window.addEventListener("arthax:financial_data_updated", handleUpdate);
     return () => window.removeEventListener("arthax:financial_data_updated", handleUpdate);
-  }, [fetchStatus]);
+  }, [queryClient]);
 
   const handleConnectGoogle = useCallback(() => {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -549,6 +628,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
 
   return {
     ...state,
+    userId,
     loadingStatus,
     syncing,
     approvingId,
@@ -587,6 +667,7 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
   scope,
 }) => {
   const {
+    userId,
     gmailConnected,
     gmailSyncStatus,
     gmailEmail,
@@ -606,77 +687,114 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
     passwordModalProps,
   } = automation;
 
-  const hasPasswordBanner = passwordRequiredJobs.length > 0;
-  const hasQuarantinedBanner = scope === "investments" && quarantinedInvestments.length > 0;
-  const hasOtherPending = otherPendingJobs.length > 0;
-  const isExpired = gmailConnected && gmailSyncStatus === "EXPIRED";
+  const [snoozed, setSnoozed] = useState<Record<BannerCategory, boolean>>({
+    password: false,
+    quarantined: false,
+    pending_error: false,
+    expired: false,
+  });
+
+  useEffect(() => {
+    setSnoozed({
+      password: isBannerSnoozed(userId, scope, "password"),
+      quarantined: isBannerSnoozed(userId, scope, "quarantined"),
+      pending_error: isBannerSnoozed(userId, scope, "pending_error"),
+      expired: isBannerSnoozed(userId, scope, "expired"),
+    });
+  }, [userId, scope]);
+
+  const handleSnooze = useCallback(
+    (category: BannerCategory) => {
+      persistBannerSnooze(userId, scope, category);
+      setSnoozed((prev) => ({ ...prev, [category]: true }));
+    },
+    [userId, scope]
+  );
+
+  const hasPasswordBanner = passwordRequiredJobs.length > 0 && !snoozed.password;
+  const hasQuarantinedBanner =
+    scope === "investments" && quarantinedInvestments.length > 0 && !snoozed.quarantined;
+  const hasOtherPending = otherPendingJobs.length > 0 && !snoozed.pending_error;
+  const isExpired = gmailConnected && gmailSyncStatus === "EXPIRED" && !snoozed.expired;
 
   if (!hasPasswordBanner && !hasQuarantinedBanner && !hasOtherPending && !isExpired && !showConnectPrompt) {
     return <StatementPasswordModal {...passwordModalProps} />;
   }
 
+  // Show at most one actionable banner at a time to reduce alarm fatigue (priority: password -> review -> error -> expired)
+  const activeMode: BannerCategory | "connect" | null = hasPasswordBanner
+    ? "password"
+    : hasQuarantinedBanner
+    ? "quarantined"
+    : hasOtherPending
+    ? "pending_error"
+    : isExpired
+    ? "expired"
+    : showConnectPrompt && !gmailConnected
+    ? "connect"
+    : null;
+
+  const extraNoticeCount =
+    (hasPasswordBanner ? passwordRequiredJobs.length : 0) +
+    (hasQuarantinedBanner ? quarantinedInvestments.length : 0) +
+    (hasOtherPending ? otherPendingJobs.length : 0) -
+    1;
+
   return (
     <div className="space-y-3">
       {/* 1. Password Required for Detected Email Statement(s) */}
-      {hasPasswordBanner && (
+      {activeMode === "password" && (
         <div className="p-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <Badge variant="amber" size="xs">
-                <Mail size={10} className="mr-1" />
-                Detected in Email
+                <Lock size={11} className="mr-1" />
+                Password Needed
               </Badge>
-              <Badge variant="amber" size="xs">
-                <Lock size={10} className="mr-1" />
-                Password Required
-              </Badge>
-            </div>
-            <p className="text-xs sm:text-sm font-semibold text-amber-200">
-              {passwordRequiredJobs.length}{" "}
-              {scope === "investments" ? "CAS / investment" : "bank"} statement(s) detected in{" "}
-              {gmailEmail || "your email"} — needs password to parse
-            </p>
-            <div className="space-y-0.5 text-[11px] text-[var(--app-fg)]/85">
-              {passwordRequiredJobs.slice(0, 3).map((job) => {
-                const sourceKey = getSourceKey(job);
-                const isCas = Boolean(job.is_cas) || /cas|nsdl|cdsl|cams|kfin/i.test(sourceKey);
-                return (
-                  <div key={job.id} className="flex items-center gap-1.5 truncate">
-                    {isCas ? (
-                      <FileText size={11} className="text-amber-400 flex-shrink-0" />
-                    ) : (
-                      <BankLogo name={sourceKey} size={15} />
-                    )}
-                    <span className="font-mono truncate">{job.filename}</span>
-                    <span className="opacity-70">({sourceKey})</span>
-                  </div>
-                );
-              })}
-              {passwordRequiredJobs.length > 3 && (
-                <div className="text-[10px] opacity-70">
-                  +{passwordRequiredJobs.length - 3} more detected statement(s)
-                </div>
+              {passwordRequiredJobs.length > 1 && (
+                <Badge variant="neutral" size="xs">
+                  {passwordRequiredJobs.length} files waiting
+                </Badge>
               )}
             </div>
+            <p className="text-xs sm:text-sm font-semibold text-amber-900 dark:text-amber-200">
+              {passwordRequiredJobs.length === 1
+                ? `${getSourceKey(passwordRequiredJobs[0])} statement is password-protected`
+                : `${passwordRequiredJobs.length} ${scope === "investments" ? "investment" : "bank"} statements are password-protected`}
+            </p>
+            <p className="text-xs text-[var(--app-muted)] truncate">
+              Found in {gmailEmail || "your email"} ({passwordRequiredJobs[0].filename}). Unlock once to import automatically.
+            </p>
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Clock size={12} />}
+              onClick={() => handleSnooze("password")}
+              title="Hide this reminder for 7 days"
+              className="min-h-[36px]"
+            >
+              Snooze 7d
+            </Button>
             <Button
               variant="primary"
               size="sm"
               icon={<KeyRound size={13} />}
               onClick={openPasswordPrompt}
-              className="whitespace-nowrap font-semibold"
+              className="whitespace-nowrap font-semibold min-h-[36px]"
             >
-              Enter Password &amp; Parse
+              Unlock Statement
             </Button>
           </div>
         </div>
       )}
 
       {/* 2. Quarantined / Review-Required Email Investment Statements */}
-      {hasQuarantinedBanner &&
-        quarantinedInvestments.map((stmt) => {
+      {activeMode === "quarantined" &&
+        (() => {
+          const stmt = quarantinedInvestments[0];
           const hasConflict =
             String(stmt.reconciliation_status || "").toUpperCase() === "CONFLICT" ||
             (Array.isArray(stmt.conflict_details) && stmt.conflict_details.length > 0);
@@ -692,54 +810,83 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               <div className="space-y-1 min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
                   <Badge variant={hasConflict ? "rose" : "sky"} size="xs">
-                    <Mail size={10} className="mr-1" />
-                    Detected in Email
+                    <FileText size={11} className="mr-1" />
+                    {hasConflict ? "Needs Review" : "Ready to Import"}
                   </Badge>
-                  <Badge variant={hasConflict ? "rose" : "amber"} size="xs">
-                    {hasConflict ? "Reconciliation Conflict" : "Needs Approval to Parse"}
-                  </Badge>
+                  {quarantinedInvestments.length > 1 && (
+                    <Badge variant="neutral" size="xs">
+                      +{quarantinedInvestments.length - 1} more
+                    </Badge>
+                  )}
                 </div>
                 <p className="text-xs sm:text-sm font-semibold text-[var(--app-fg)] truncate">
                   {stmt.file_name} ({stmt.source_type})
                 </p>
-                <p className="text-[11px] text-[var(--app-muted)]">
+                <p className="text-xs text-[var(--app-muted)]">
                   {hasConflict
-                    ? "Multiple matching demat holdings exist for one or more ISINs. Resolve duplicate holdings before importing."
-                    : `Parsed ${stmt.holdings_count ?? 0} holding(s) and ${stmt.transactions_count ?? 0} transaction(s). Confirm to import into your portfolio.`}
+                    ? "Duplicate demat holdings were detected for one or more ISINs. Resolve conflicts before importing."
+                    : `Found ${stmt.holdings_count ?? 0} holding(s) and ${stmt.transactions_count ?? 0} transaction(s) ready to import.`}
                 </p>
               </div>
 
-              {!hasConflict && (
+              <div className="flex items-center gap-2 flex-shrink-0">
                 <Button
-                  variant="primary"
+                  variant="ghost"
                   size="sm"
-                  icon={<CheckCircle2 size={13} />}
-                  loading={approvingId === stmt.id}
-                  disabled={approvingId !== null}
-                  onClick={() => void approveQuarantined(stmt.id)}
-                  className="whitespace-nowrap flex-shrink-0"
+                  icon={<Clock size={12} />}
+                  onClick={() => handleSnooze("quarantined")}
+                  title="Hide this reminder for 7 days"
+                  className="min-h-[36px]"
                 >
-                  Approve &amp; Parse
+                  Snooze 7d
                 </Button>
-              )}
+                {!hasConflict && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<CheckCircle2 size={13} />}
+                    loading={approvingId === stmt.id}
+                    disabled={approvingId !== null}
+                    onClick={() => void approveQuarantined(stmt.id)}
+                    className="whitespace-nowrap min-h-[36px]"
+                  >
+                    Approve &amp; Import
+                  </Button>
+                )}
+              </div>
             </div>
           );
-        })}
+        })()}
 
       {/* 3. Other Pending / Failed Email Attachments */}
-      {hasOtherPending && !hasPasswordBanner && (
+      {activeMode === "pending_error" && (
         <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="space-y-1 min-w-0">
-            <div className="font-semibold text-amber-300 flex items-center gap-1.5">
-              <AlertTriangle size={13} />
-              <span>Detected Email Statement Needs Attention</span>
+            <div className="font-semibold text-amber-900 dark:text-amber-200 flex items-center gap-1.5 flex-wrap">
+              <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>Email statement skipped ({getSourceKey(otherPendingJobs[0])})</span>
+              {extraNoticeCount > 0 && (
+                <Badge variant="neutral" size="xs">
+                  +{extraNoticeCount} more
+                </Badge>
+              )}
             </div>
-            <p className="text-[11px] text-[var(--app-muted)] truncate">
-              {otherPendingJobs[0].filename}:{" "}
-              {otherPendingJobs[0].error_message || otherPendingJobs[0].error_code || "Could not parse automatically"}
+            <p className="text-xs text-[var(--app-muted)] truncate">
+              {otherPendingJobs[0].filename} — {formatPlainLanguageBannerReason(otherPendingJobs[0])}
             </p>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Clock size={12} />}
+              disabled={syncing || dismissingId !== null}
+              onClick={() => handleSnooze("pending_error")}
+              title="Snooze statement alerts for 7 days"
+              className="min-h-[36px]"
+            >
+              Snooze 7d
+            </Button>
             <Button
               variant="ghost"
               size="sm"
@@ -747,7 +894,8 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               loading={dismissingId === otherPendingJobs[0].id}
               disabled={syncing || dismissingId !== null}
               onClick={() => void dismissPendingJob(otherPendingJobs[0].id)}
-              title="Dismiss this notice"
+              title="Dismiss this notice permanently"
+              className="min-h-[36px]"
             >
               Dismiss
             </Button>
@@ -757,51 +905,64 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
               icon={<RefreshCw size={12} className={syncing ? "animate-spin" : ""} />}
               disabled={syncing || dismissingId !== null}
               onClick={() => void syncEmail()}
+              className="min-h-[36px]"
             >
-              Retry Email Sync
+              Retry Sync
             </Button>
           </div>
         </div>
       )}
 
       {/* 4. Gmail Expired Warning */}
-      {isExpired && (
+      {activeMode === "expired" && (
         <div className="p-3.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-amber-200">
-            <AlertTriangle size={14} className="text-amber-400 flex-shrink-0" />
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200 min-w-0">
+            <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
             <span>
-              Gmail authorization expired for <strong>{gmailEmail}</strong>. Reconnect Google to keep auto-parsing email statements.
+              Gmail connection expired for <strong>{gmailEmail || "your account"}</strong>. Reconnect Google to resume automatic statement sync.
             </span>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            icon={<RefreshCw size={12} />}
-            onClick={handleConnectGoogle}
-            className="border-amber-500/40 text-amber-300 hover:bg-amber-500/20 flex-shrink-0"
-          >
-            Reconnect Google
-          </Button>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<Clock size={12} />}
+              onClick={() => handleSnooze("expired")}
+              title="Snooze for 7 days"
+              className="min-h-[36px]"
+            >
+              Snooze 7d
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<RefreshCw size={12} />}
+              onClick={handleConnectGoogle}
+              className="border-amber-600/40 text-amber-900 dark:border-amber-500/40 dark:text-amber-300 hover:bg-amber-500/20 flex-shrink-0 min-h-[36px]"
+            >
+              Reconnect Google
+            </Button>
+          </div>
         </div>
       )}
 
       {/* 5. Connect Gmail Prompt when user triggers Email Sync without Gmail connected */}
-      {showConnectPrompt && !gmailConnected && (
+      {activeMode === "connect" && (
         <div className="p-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="space-y-1">
-            <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
+            <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
               <ShieldCheck size={14} />
               <span>Connect Gmail for Automatic Statement Parsing</span>
             </div>
-            <p className="text-[11px] text-[var(--app-muted)]">
+            <p className="text-xs text-[var(--app-muted)]">
               Statements (NSDL/CDSL e-CAS, CAMS/KFintech CAS, Zerodha/Groww CSV, and bank e-statements) are discovered and parsed automatically from your email — no manual upload required.
             </p>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
-            <Button variant="ghost" size="sm" onClick={() => setShowConnectPrompt(false)}>
+            <Button variant="ghost" size="sm" onClick={() => setShowConnectPrompt(false)} className="min-h-[36px]">
               Dismiss
             </Button>
-            <Button variant="primary" size="sm" icon={<Mail size={13} />} onClick={handleConnectGoogle}>
+            <Button variant="primary" size="sm" icon={<Mail size={13} />} onClick={handleConnectGoogle} className="min-h-[36px]">
               Connect Gmail
             </Button>
           </div>

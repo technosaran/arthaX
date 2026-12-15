@@ -1,8 +1,15 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
-import { formatINRFlex as formatINR } from "@/utils/money";
+import dynamic from "next/dynamic";
 import {
+  addMoney,
+  formatINRClean,
+  formatINRFlex as formatINR,
+  summarizeAccountBalances,
+} from "@/utils/money";
+import {
+  Clock,
   Plus,
   Loader2,
   PieChart as PieChartIcon,
@@ -19,19 +26,21 @@ import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import {
+  getAccountAllocationLabel,
   isCashAccount,
   isDematAccount,
   isZerodhaAccount,
   getProtectedAccountReason,
 } from "@/utils/accountGuards";
-import { getLocalDateString } from "@/utils/monthUtils";
+import { formatLastUpdatedStamp, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import AppleWalletCard from "@/components/AppleWalletCard";
 import BankLogo from "@/components/BankLogo";
-import AccountAdjustModal from "@/components/AccountAdjustModal";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
+
+const AccountAdjustModal = dynamic(() => import("@/components/AccountAdjustModal"));
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
-import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
+import { saveToCache, getFromLocalCache, getLocalCacheMeta, invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -88,9 +97,10 @@ export default function AccountsSection() {
   const redisTransfersKey = getUserCacheKey(user?.id, CACHE_KEYS.TRANSFERS);
 
   // Synchronous Tier 1 & 2 Local Cache load (0ms latency)
-  const initialAccounts = React.useMemo(() => {
-    return getFromLocalCache<Account[]>(redisKey) || [];
+  const initialAccountsMeta = React.useMemo(() => {
+    return getLocalCacheMeta<Account[]>(redisKey);
   }, [redisKey]);
+  const initialAccounts = initialAccountsMeta?.data || [];
 
   const initialHistory = React.useMemo(() => {
     return getFromLocalCache<AccountActivity[]>(redisTransfersKey) || [];
@@ -98,6 +108,7 @@ export default function AccountsSection() {
 
   const [accounts, setAccounts] = useState<Account[]>(initialAccounts);
   const [loading, setLoading] = useState<boolean>(initialAccounts.length === 0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialAccountsMeta?.timestamp ?? null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -303,6 +314,7 @@ export default function AccountsSection() {
       }
 
       setAccounts(fetchedAccounts);
+      setLastUpdatedAt(Date.now());
       saveToCache(redisKey, fetchedAccounts);
 
       if (transfersRes.error) {
@@ -835,22 +847,14 @@ export default function AccountsSection() {
     onSynced: () => fetchAccounts(true),
   });
 
-  const totalAssets = accounts
-    .filter((a) => a.classification !== "liability")
-    .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
-
-  const totalLiabilities = accounts
-    .filter((a) => a.classification === "liability")
-    .reduce((acc, curr) => acc + Math.abs(Number(curr.balance) || 0), 0);
-
-  const netWorth = totalAssets - totalLiabilities;
+  const { liquidAssets: totalAssets, totalLiabilities, netAccountBalance: netWorth } = useMemo(
+    () => summarizeAccountBalances(accounts),
+    [accounts]
+  );
   const totalBalance = totalAssets;
 
   // Formatted Net Worth (omitting trailing .00 for whole numbers to ensure clean elegance & prevent truncation)
-  const formattedNetWorth = useMemo(() => {
-    const formatted = formatINR(netWorth);
-    return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
-  }, [netWorth]);
+  const formattedNetWorth = useMemo(() => formatINRClean(netWorth), [netWorth]);
 
   // Dynamic Net Worth font sizing based on string length to guarantee zero overflow
   const netWorthFontSize = useMemo(() => {
@@ -865,9 +869,13 @@ export default function AccountsSection() {
   }, [formattedNetWorth]);
 
   const typeMap = accounts
-    .filter((a) => a.classification !== "liability" && Number(a.balance) > 0)
+    .filter((a) => (a.classification !== "liability" && Number(a.balance) > 0) || (a.classification === "liability" && Number(a.balance) < 0))
     .reduce((acc, curr) => {
-      acc[curr.type] = (acc[curr.type] || 0) + curr.balance;
+      const label =
+        curr.classification === "liability"
+          ? "Card Credit Balance"
+          : getAccountAllocationLabel(curr);
+      acc[label] = addMoney(acc[label] || 0, Math.abs(Number(curr.balance) || 0));
       return acc;
     }, {} as Record<string, number>);
 
@@ -931,6 +939,7 @@ export default function AccountsSection() {
 
       {/* COMBINED HERO CARD: Total Portfolio Value + Asset Allocation Chart */}
       <div
+        aria-busy={loading}
         className="rounded-2xl sm:rounded-3xl p-6 sm:p-8 border border-[var(--app-border)] transition-colors shadow-sm mb-6 sm:mb-8"
         style={{ backgroundColor: "var(--app-card)" }}
       >
@@ -947,6 +956,12 @@ export default function AccountsSection() {
               >
                 {loading ? <Skeleton className="h-12 w-56 rounded-xl" /> : formattedNetWorth}
               </div>
+              {!loading && lastUpdatedAt && (
+                <div className="text-[11px] text-[var(--app-muted)] font-mono flex items-center gap-1.5 mt-1">
+                  <Clock size={11} className="shrink-0" />
+                  <span>{formatLastUpdatedStamp(lastUpdatedAt)}</span>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
@@ -1084,7 +1099,7 @@ export default function AccountsSection() {
         </div>
 
         {activeTab === "accounts" ? (
-          <section aria-label="Account Cards">
+          <section aria-label="Account Cards" aria-busy={loading}>
             {loading ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
                 <Skeleton className="h-48 rounded-2xl" />

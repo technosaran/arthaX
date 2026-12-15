@@ -57,8 +57,102 @@ export function formatMonthDisplay(monthYear: string): string {
   if (isNaN(year) || isNaN(month) || month < 0 || month > 11) {
     return formatMonthDisplay(getCurrentMonthYear());
   }
-  const date = new Date(year, month, 1);
-  return date.toLocaleString("en-US", { month: "long", year: "numeric" });
+  const date = new Date(Date.UTC(year, month, 1));
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "UTC",
+    month: "long",
+    year: "numeric",
+  }).format(date);
+}
+
+/**
+ * Unified IST/UTC-safe date formatter across all UI tabs.
+ * Date-only YYYY-MM-DD strings format in UTC so midnight IST never shifts the calendar day.
+ */
+export function formatDisplayDate(
+  dateInput: string | Date | null | undefined,
+  options?: { includeYear?: boolean; weekday?: boolean; timeZone?: string }
+): string {
+  if (!dateInput) return "—";
+  const includeYear = options?.includeYear ?? true;
+  const rawStr = typeof dateInput === "string" ? dateInput.trim() : "";
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(rawStr);
+  const d =
+    dateInput instanceof Date
+      ? dateInput
+      : new Date(isDateOnly ? `${rawStr}T00:00:00Z` : rawStr);
+  if (Number.isNaN(d.getTime())) return rawStr || "—";
+
+  const timeZone = isDateOnly ? "UTC" : options?.timeZone || "Asia/Kolkata";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone,
+    ...(options?.weekday ? { weekday: "short" as const } : {}),
+    day: "numeric",
+    month: "short",
+    ...(includeYear ? { year: "numeric" as const } : {}),
+  }).format(d);
+}
+
+/**
+ * Formats a timestamp in IST ("en-IN", Asia/Kolkata) for activity & sync stamps.
+ */
+export function formatDisplayTime(dateInput: string | Date | number | null | undefined): string {
+  if (dateInput === null || dateInput === undefined) return "—";
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+}
+
+/**
+ * Formats a date+time timestamp in IST ("en-IN", Asia/Kolkata).
+ */
+export function formatDisplayDateTime(dateInput: string | Date | number | null | undefined): string {
+  if (dateInput === null || dateInput === undefined) return "—";
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
+}
+
+/**
+ * Formats month chart labels consistently in IST ("en-IN").
+ */
+export function formatChartMonthLabels(date: Date): { short: string; long: string } {
+  return {
+    short: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", month: "short" }).format(date),
+    long: new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      month: "long",
+      year: "numeric",
+    }).format(date),
+  };
+}
+
+/**
+ * Formats a human-readable "Last updated ..." stamp for stale/cached data banners.
+ */
+export function formatLastUpdatedStamp(timestamp: number | string | Date | null | undefined): string | null {
+  if (timestamp === null || timestamp === undefined) return null;
+  const d = timestamp instanceof Date ? timestamp : new Date(timestamp);
+  if (Number.isNaN(d.getTime())) return null;
+  const todayIst = getLocalDateString(new Date(), "Asia/Kolkata");
+  const stampIst = getLocalDateString(d, "Asia/Kolkata");
+  if (todayIst === stampIst) {
+    return `Last updated ${formatDisplayTime(d)}`;
+  }
+  return `Last updated ${formatDisplayDate(d, { includeYear: false })}, ${formatDisplayTime(d)}`;
 }
 
 export function getEarliestDataMonth(

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRWhole as formatINR } from "@/utils/money";
+import dynamic from "next/dynamic";
+import { formatINRWhole as formatINR, sumMoney } from "@/utils/money";
 import {
   Target,
   Plus,
@@ -28,6 +29,7 @@ import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/u
 import {
   getCurrentMonthYear,
   formatMonthDisplay,
+  formatChartMonthLabels,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
@@ -35,7 +37,9 @@ import {
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount } from "@/utils/transactionSemantics";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
+import type { LinePoint } from "@/components/charts/InteractiveLineChart";
+
+const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
 import { ensureDistinctSegmentColors } from "@/utils/chartColors";
 import {
   BudgetItem,
@@ -184,7 +188,7 @@ export default function BudgetsSection() {
       const supabase = createClient();
       const { data, error } = await supabase
         .from("budgets")
-        .select("*")
+        .select("id, user_id, category, amount, period, month_year, alert_threshold, notes, created_at")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false });
 
@@ -278,22 +282,41 @@ export default function BudgetsSection() {
     fetchBudgets();
     fetchExpenses();
 
+    let budTimer: ReturnType<typeof setTimeout> | null = null;
+    let expTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleBudgetsRefresh = () => {
+      if (budTimer) clearTimeout(budTimer);
+      budTimer = setTimeout(() => {
+        budTimer = null;
+        fetchBudgets(true);
+      }, 350);
+    };
+    const scheduleExpensesRefresh = () => {
+      if (expTimer) clearTimeout(expTimer);
+      expTimer = setTimeout(() => {
+        expTimer = null;
+        fetchExpenses();
+      }, 350);
+    };
+
     const supabase = createClient();
     const channel = supabase
       .channel(`realtime-budgets-${user.id}`)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "budgets", filter: `user_id=eq.${user.id}` },
-        () => fetchBudgets(true)
+        scheduleBudgetsRefresh
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` },
-        () => fetchExpenses()
+        scheduleExpensesRefresh
       )
       .subscribe();
 
     return () => {
+      if (budTimer) clearTimeout(budTimer);
+      if (expTimer) clearTimeout(expTimer);
       supabase.removeChannel(channel);
     };
   }, [user, fetchBudgets, fetchExpenses]);
@@ -500,22 +523,23 @@ export default function BudgetsSection() {
     for (let offset = 5; offset >= 0; offset--) {
       const d = new Date(baseY, baseM - 1 - offset, 1);
       const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const label = d.toLocaleString("default", { month: "short" });
-      const fullLabel = d.toLocaleString("default", { month: "long", year: "numeric" });
+      const { short: label, long: fullLabel } = formatChartMonthLabels(d);
       const monthBudgets = budgets.filter((b) => b.month_year === ym);
       const monthHasFamilyBudget = monthBudgets.some(
         (b) => normalizeCategoryName(b.category) === "Family & Child Care"
       );
-      const spent = expenses
-        .filter((e) => {
-          if (!e.expense_date || !e.expense_date.startsWith(ym)) return false;
-          if (isFamilyTransfer(e)) {
-            return monthHasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
-          }
-          return true;
-        })
-        .reduce((sum, e) => sum + getSignedNetExpenseAmount(e), 0);
-      const budgetCap = monthBudgets.reduce((sum, b) => sum + b.amount, 0);
+      const spent = sumMoney(
+        expenses
+          .filter((e) => {
+            if (!e.expense_date || !e.expense_date.startsWith(ym)) return false;
+            if (isFamilyTransfer(e)) {
+              return monthHasFamilyBudget && normalizeCategoryName(e.category) === "Family & Child Care";
+            }
+            return true;
+          })
+          .map((e) => getSignedNetExpenseAmount(e))
+      );
+      const budgetCap = sumMoney(monthBudgets.map((b) => b.amount));
       pts.push({ key: ym, label, fullLabel, value: spent, budgetCap });
     }
     return pts;
@@ -816,7 +840,7 @@ export default function BudgetsSection() {
 
       {/* 2. SEPARATE KPI TELEMETRY CARDS */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-6">
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-6">
           <StatCardSkeleton />
           <StatCardSkeleton />
           <StatCardSkeleton />

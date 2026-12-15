@@ -261,7 +261,12 @@ export const GET = createApiRoute({
         const bal = roundMoney(a.balance);
         const isLiab = a.classification === "liability" || /credit|loan/i.test(a.type);
         if (isLiab) {
-          totalLiabilities = addMoney(totalLiabilities, Math.abs(bal));
+          if (bal >= 0) {
+            totalLiabilities = addMoney(totalLiabilities, bal);
+          } else {
+            // Overpaid credit card / negative liability balance represents a credit surplus
+            liquidAssets = addMoney(liquidAssets, Math.abs(bal));
+          }
         } else {
           liquidAssets = addMoney(liquidAssets, bal);
         }

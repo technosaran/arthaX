@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR } from "@/utils/money";
+import { addMoney, formatINRFlex as formatINR, subMoney, summarizeAccountBalances } from "@/utils/money";
 import {
   BookOpen,
   Trash2,
@@ -28,6 +28,7 @@ import {
   getCurrentMonthYear,
   getLocalDateString,
   formatMonthDisplay,
+  formatDisplayDate,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
@@ -40,7 +41,7 @@ import { Modal } from "@/components/ui/Modal";
 import { StatCard } from "@/components/ui/StatCard";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { CardSkeleton } from "@/components/ui/Skeleton";
+import { CardSkeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 
 const DEFAULT_CASH_ID = "00000000-0000-0000-0000-000000000001";
 
@@ -214,18 +215,8 @@ export default function LedgerSection() {
 
   // Format Date cleanly without UTC-offset shift on YYYY-MM-DD strings
   const formatDateDisplay = (dateStr: string) => {
-    try {
-      const d = new Date(dateStr);
-      if (isNaN(d.getTime())) return dateStr;
-      return d.toLocaleDateString("en-IN", {
-        timeZone: "UTC",
-        day: "2-digit",
-        month: "short",
-        year: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
+    if (!dateStr) return "—";
+    return formatDisplayDate(dateStr);
   };
 
   const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
@@ -284,10 +275,26 @@ export default function LedgerSection() {
       const supabase = createClient();
 
       const [accountsRes, incomeRes, expensesRes, transfersRes] = await Promise.all([
-        supabase.from("accounts").select("*").eq("user_id", user.id).order("name", { ascending: true }),
-        supabase.from("income").select("*").eq("user_id", user.id).order("received_date", { ascending: false }),
-        supabase.from("expenses").select("*").eq("user_id", user.id).order("expense_date", { ascending: false }),
-        supabase.from("transfers").select("*").eq("user_id", user.id).order("transfer_date", { ascending: false }),
+        supabase
+          .from("accounts")
+          .select("id, name, type, balance, classification, last_four, created_at")
+          .eq("user_id", user.id)
+          .order("name", { ascending: true }),
+        supabase
+          .from("income")
+          .select("id, title, amount, category, frequency, account_id, received_date, notes, created_at")
+          .eq("user_id", user.id)
+          .order("received_date", { ascending: false }),
+        supabase
+          .from("expenses")
+          .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
+          .eq("user_id", user.id)
+          .order("expense_date", { ascending: false }),
+        supabase
+          .from("transfers")
+          .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
+          .eq("user_id", user.id)
+          .order("transfer_date", { ascending: false }),
       ]);
 
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
@@ -389,24 +396,26 @@ export default function LedgerSection() {
     if (!user) return;
     fetchAllData();
 
+    let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleLedgerRefresh = () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
+      realtimeTimer = setTimeout(() => {
+        realtimeTimer = null;
+        fetchAllData(true);
+      }, 350);
+    };
+
     const supabase = createClient();
     const channel = supabase
       .channel(`realtime-ledger-${user.id}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "income", filter: `user_id=eq.${user.id}` }, () => {
-        fetchAllData(true);
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` }, () => {
-        fetchAllData(true);
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "accounts", filter: `user_id=eq.${user.id}` }, () => {
-        fetchAllData(true);
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "transfers", filter: `user_id=eq.${user.id}` }, () => {
-        fetchAllData(true);
-      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "income", filter: `user_id=eq.${user.id}` }, scheduleLedgerRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "expenses", filter: `user_id=eq.${user.id}` }, scheduleLedgerRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "accounts", filter: `user_id=eq.${user.id}` }, scheduleLedgerRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "transfers", filter: `user_id=eq.${user.id}` }, scheduleLedgerRefresh)
       .subscribe();
 
     return () => {
+      if (realtimeTimer) clearTimeout(realtimeTimer);
       supabase.removeChannel(channel);
     };
   }, [user, fetchAllData]);
@@ -433,13 +442,7 @@ export default function LedgerSection() {
   }, [accounts]);
 
   const totalPortfolioBalance = useMemo(() => {
-    const assets = accounts
-      .filter((a) => a.classification !== "liability")
-      .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
-    const liabilities = accounts
-      .filter((a) => a.classification === "liability")
-      .reduce((acc, curr) => acc + (Number(curr.balance) || 0), 0);
-    return assets - liabilities;
+    return summarizeAccountBalances(accounts).netAccountBalance;
   }, [accounts]);
 
   // Master Chronological Ledger & Running Balance Calculation
@@ -554,7 +557,7 @@ export default function LedgerSection() {
 
     sourceEntries.forEach((entry) => {
       if (entry.type === "CREDIT") {
-        creditsTotal += entry.amount;
+        creditsTotal = addMoney(creditsTotal, entry.amount);
         creditsCount += 1;
       } else if (entry.type === "DEBIT") {
         const net = Math.max(
@@ -567,15 +570,15 @@ export default function LedgerSection() {
             tags: entry.tags,
           })
         );
-        debitsTotal += net;
+        debitsTotal = addMoney(debitsTotal, net);
         if (!parseExpenseSemantics({ amount: entry.amount, tags: entry.tags }).excludeFromCashflow) {
           debitsCount += 1;
         }
       }
     });
 
-    const netFlow = creditsTotal - debitsTotal;
-    const totalVolume = creditsTotal + debitsTotal;
+    const netFlow = subMoney(creditsTotal, debitsTotal);
+    const totalVolume = addMoney(creditsTotal, debitsTotal);
 
     return {
       creditsTotal,
@@ -734,6 +737,14 @@ export default function LedgerSection() {
       )}
 
       {/* KPI OVERVIEW SUMMARY METRICS */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
         <StatCard
           title="Credits (Inflow)"
@@ -788,6 +799,7 @@ export default function LedgerSection() {
           iconColor="sky"
         />
       </div>
+      )}
 
       {/* ENTRY COUNT BADGE */}
       <div className="flex justify-end mb-4">

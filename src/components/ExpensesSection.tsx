@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRFlex as formatINR } from "@/utils/money";
+import dynamic from "next/dynamic";
+import { addMoney, formatINRFlex as formatINR } from "@/utils/money";
 import {
   Plus,
   Trash2,
@@ -34,9 +35,11 @@ import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import BankLogo from "@/components/BankLogo";
 import EntityLogo from "@/components/EntityLogo";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
-import InteractiveLineChart, { LinePoint } from "@/components/charts/InteractiveLineChart";
-import ClassificationRulesModal from "@/components/ClassificationRulesModal";
-import MerchantsManagerModal from "@/components/MerchantsManagerModal";
+import type { LinePoint } from "@/components/charts/InteractiveLineChart";
+
+const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
+const ClassificationRulesModal = dynamic(() => import("@/components/ClassificationRulesModal"));
+const MerchantsManagerModal = dynamic(() => import("@/components/MerchantsManagerModal"));
 import { BUDGET_CATEGORY_COLORS, MASTER_EXPENSE_CATEGORIES, normalizeCategoryName } from "@/utils/budgetUtils";
 import { buildDistinctColorMap, getCategoryColor } from "@/utils/chartColors";
 import { saveToCache, getFromLocalCache, invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -51,6 +54,8 @@ import {
   getCurrentMonthYear,
   getLocalDateString,
   formatMonthDisplay,
+  formatDisplayDate as formatDisplayDateShared,
+  formatChartMonthLabels,
   getEarliestDataMonth,
   computeNextMonth,
   computePrevMonth,
@@ -246,20 +251,10 @@ export default function ExpensesSection() {
       const d = parseInt(parts[2], 10);
       if (isNaN(y) || isNaN(m) || isNaN(d)) return dStr;
 
-      const date = new Date(y, m - 1, d);
-      const today = new Date();
-      const isToday =
-        today.getFullYear() === y &&
-        today.getMonth() === m - 1 &&
-        today.getDate() === d;
+      const isToday = dStr === getLocalDateString(new Date(), "Asia/Kolkata");
+      const formatted = formatDisplayDateShared(dStr);
 
-      const formatted = date.toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      });
-
-      return isToday ? `Today, ${date.toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : formatted;
+      return isToday ? `Today, ${formatDisplayDateShared(dStr, { includeYear: false })}` : formatted;
     } catch {
       return dStr;
     }
@@ -275,24 +270,17 @@ export default function ExpensesSection() {
       const d = parseInt(parts[2], 10);
       if (isNaN(y) || isNaN(m) || isNaN(d)) return { dateStr: dStr, weekday: "", badge: null };
 
-      const targetDate = new Date(y, m - 1, d);
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const compDate = new Date(y, m - 1, d);
-      compDate.setHours(0, 0, 0, 0);
-
-      const diffDays = Math.round((today.getTime() - compDate.getTime()) / (1000 * 60 * 60 * 24));
+      const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
+      const yesterdayStr = getLocalDateString(new Date(Date.now() - 86400000), "Asia/Kolkata");
+      const currentIstYear = Number(todayStr.slice(0, 4));
 
       let badge: "today" | "yesterday" | null = null;
-      if (diffDays === 0) badge = "today";
-      else if (diffDays === 1) badge = "yesterday";
+      if (dStr === todayStr) badge = "today";
+      else if (dStr === yesterdayStr) badge = "yesterday";
 
-      const dateStr = targetDate.toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: targetDate.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
-      });
-      const weekday = targetDate.toLocaleDateString("en-US", { weekday: "short" });
+      const dateStr = formatDisplayDateShared(dStr, { includeYear: y !== currentIstYear });
+      const targetUtc = new Date(Date.UTC(y, m - 1, d));
+      const weekday = new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", weekday: "short" }).format(targetUtc);
 
       return { dateStr, weekday, badge };
     } catch {
@@ -385,7 +373,7 @@ export default function ExpensesSection() {
       const supabase = createClient();
       const { data, error } = await supabase
         .from("expenses")
-        .select("*")
+        .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
         .eq("user_id", user.id)
         .order("expense_date", { ascending: false });
 
@@ -432,6 +420,23 @@ export default function ExpensesSection() {
     fetchExpenses();
     fetchAccounts();
 
+    let expTimer: ReturnType<typeof setTimeout> | null = null;
+    let accTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleExpensesRefresh = () => {
+      if (expTimer) clearTimeout(expTimer);
+      expTimer = setTimeout(() => {
+        expTimer = null;
+        fetchExpenses(true);
+      }, 350);
+    };
+    const scheduleAccountsRefresh = () => {
+      if (accTimer) clearTimeout(accTimer);
+      accTimer = setTimeout(() => {
+        accTimer = null;
+        fetchAccounts(true);
+      }, 350);
+    };
+
     const supabase = createClient();
     const channel = supabase
       .channel(`realtime-expenses-${user.id}`)
@@ -443,9 +448,7 @@ export default function ExpensesSection() {
           table: "expenses",
           filter: `user_id=eq.${user.id}`,
         },
-        () => {
-          fetchExpenses(true);
-        }
+        scheduleExpensesRefresh
       )
       .on(
         "postgres_changes",
@@ -455,13 +458,13 @@ export default function ExpensesSection() {
           table: "accounts",
           filter: `user_id=eq.${user.id}`,
         },
-        () => {
-          fetchAccounts(true);
-        }
+        scheduleAccountsRefresh
       )
       .subscribe();
 
     return () => {
+      if (expTimer) clearTimeout(expTimer);
+      if (accTimer) clearTimeout(accTimer);
       supabase.removeChannel(channel);
     };
   }, [user, fetchExpenses, fetchAccounts]);
@@ -981,8 +984,7 @@ export default function ExpensesSection() {
     for (let i = 5; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const label = d.toLocaleString("default", { month: "short" });
-      const fullLabel = d.toLocaleString("default", { month: "long", year: "numeric" });
+      const { short: label, long: fullLabel } = formatChartMonthLabels(d);
       months.push({ key, label, fullLabel, value: 0, count: 0 });
     }
 
@@ -994,7 +996,7 @@ export default function ExpensesSection() {
         const itemKey = item.expense_date.substring(0, 7);
         const target = months.find((m) => m.key === itemKey);
         if (target) {
-          target.value += net;
+          target.value = addMoney(target.value, net);
           target.count = (target.count || 0) + 1;
         }
       }
@@ -1163,7 +1165,7 @@ export default function ExpensesSection() {
 
       {/* ROW 1: 4 SEPARATE KPI METRIC CARDS */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-6">
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 mb-6">
           <StatCardSkeleton />
           <StatCardSkeleton />
           <StatCardSkeleton />

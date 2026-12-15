@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
-import { getLocalDateString } from "@/utils/monthUtils";
+import { formatDisplayDate, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   ShieldCheck,
@@ -35,7 +35,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { StatCard } from "@/components/ui/StatCard";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { Skeleton } from "@/components/ui/Skeleton";
+import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -235,16 +235,7 @@ export default function BondsSection() {
 
   const formatDate = useCallback((dateStr?: string | null) => {
     if (!dateStr) return "N/A";
-    try {
-      const d = new Date(dateStr);
-      return d.toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
+    return formatDisplayDate(dateStr);
   }, []);
 
   // Fetch initial data
@@ -792,6 +783,14 @@ export default function BondsSection() {
       <EmailStatementStatusBanner automation={emailSync} scope="investments" />
 
       {/* 3. Stat Cards Grid */}
+      {loading ? (
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+          <StatCardSkeleton />
+        </div>
+      ) : (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
         <StatCard
           title="Total Invested"
@@ -859,6 +858,7 @@ export default function BondsSection() {
           }
         />
       </div>
+      )}
 
       {/* 4. Tab Navigation Strip */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-b border-[var(--app-border)] pb-3">
@@ -1454,7 +1454,7 @@ export default function BondsSection() {
                           }`}
                         >
                           <span className="text-[10px] uppercase font-mono">
-                            {validDate ? d.toLocaleString("en-IN", { timeZone: "UTC", month: "short" }) : "—"}
+                            {validDate ? new Intl.DateTimeFormat("en-IN", { timeZone: "UTC", month: "short" }).format(d) : "—"}
                           </span>
                           <span className="text-base leading-none">{validDate ? d.getUTCDate() : "—"}</span>
                         </div>

@@ -32,7 +32,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
 import { saveToCache, invalidateCacheKeys, getFromLocalCache } from "@/utils/cacheClient";
-import { getLocalDateString } from "@/utils/monthUtils";
+import { formatDisplayDate, getLocalDateString } from "@/utils/monthUtils";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 import { Button } from "@/components/ui/Button";
@@ -542,7 +542,7 @@ export default function GoalsSection() {
         ? "active"
         : depositTargetGoal.status;
 
-      const stamp = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+      const stamp = formatDisplayDate(getLocalDateString(new Date(), "Asia/Kolkata"), { includeYear: false });
       const signPrefix = depositType === "add" ? "+" : "-";
       const logEntry = depositNote.trim()
         ? `[${stamp} ${signPrefix}${formatINR(delta)}: ${depositNote.trim()}]`
@@ -743,11 +743,7 @@ export default function GoalsSection() {
       friendlyRemaining,
       isOverdue: diffDays < 0,
       requiredPerMonth,
-      formattedDate: target.toLocaleDateString("en-IN", {
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      }),
+      formattedDate: formatDisplayDate(target),
     };
   };
 
@@ -777,7 +773,7 @@ export default function GoalsSection() {
 
       {/* 2. Stat Cards Grid */}
       {loading ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        <div aria-busy="true" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
           <StatCardSkeleton />
           <StatCardSkeleton />
           <StatCardSkeleton />
