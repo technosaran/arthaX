@@ -177,7 +177,7 @@ describe("Feature 4: Credit Card Billing Cycle, Due Date & Utilization", () => {
         name: "HDFC Regalia Credit Card",
         type: "Credit Card",
         classification: "liability",
-        balance: -85000,
+        balance: 85000,
         credit_limit: 100000,
         billing_cycle_day: 31,
         payment_due_day: 24,
