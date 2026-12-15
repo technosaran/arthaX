@@ -117,7 +117,7 @@ jobs:
           echo "✔ Secret validation passed. Proceeding with migration."
 
       - name: 3. Set Up Supabase CLI
-        uses: supabase/setup-cli@v1
+        uses: supabase/setup-cli@v3
         with:
           version: v2.116.0
 
