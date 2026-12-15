@@ -126,11 +126,10 @@ describe("Developer Observability & Admin Security Suite", () => {
       expect(pubRes.status).toBe(200);
       const pubJson = await pubRes.json();
       expect(pubJson.success).toBe(true);
-      expect(pubJson.services).toHaveProperty("database");
-      expect(pubJson.services).toHaveProperty("calculationEngine");
-      expect(pubJson.services).not.toHaveProperty("redis");
+      expect(pubJson.status).toBe("ok");
+      expect(pubJson.services).toBeUndefined();
 
-      // CRON_SECRET cannot unlock admin integrations or internal latency diagnostics
+      // CRON_SECRET sees database/calculationEngine status, but cannot unlock admin integrations or internal latency diagnostics
       const cronRes = await healthGet(
         new Request("http://localhost:3000/api/health", {
           headers: { Authorization: "Bearer cron-health-secret-222" },
@@ -138,6 +137,8 @@ describe("Developer Observability & Admin Security Suite", () => {
       );
       expect(cronRes.status).toBe(200);
       const cronJson = await cronRes.json();
+      expect(cronJson.services).toHaveProperty("database");
+      expect(cronJson.services).toHaveProperty("calculationEngine");
       expect(cronJson.services).not.toHaveProperty("redis");
       expect(cronJson.services.database.latencyMs).toBeUndefined();
 

@@ -56,14 +56,16 @@ export function PublicHeader({
             <Link
               key={item.href}
               href={item.href}
-              className="py-2 px-1 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
+              prefetch={false}
+              className="min-h-10 inline-flex items-center px-1.5 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
             >
               {item.label}
             </Link>
           ))}
           <Link
             href="/privacy"
-            className={`py-2 px-1 transition-colors ${
+            prefetch={false}
+            className={`min-h-10 inline-flex items-center px-1.5 transition-colors ${
               currentPath === "/privacy"
                 ? "text-emerald-700 dark:text-emerald-400 font-semibold"
                 : "hover:text-emerald-700 dark:hover:text-emerald-400"
@@ -73,7 +75,8 @@ export function PublicHeader({
           </Link>
           <Link
             href="/terms"
-            className={`py-2 px-1 transition-colors ${
+            prefetch={false}
+            className={`min-h-10 inline-flex items-center px-1.5 transition-colors ${
               currentPath === "/terms"
                 ? "text-emerald-700 dark:text-emerald-400 font-semibold"
                 : "hover:text-emerald-700 dark:hover:text-emerald-400"
@@ -165,12 +168,13 @@ export function PublicFooter() {
         <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 text-center md:text-left">
           <Link
             href="/"
+            prefetch={false}
             className="inline-flex items-center py-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
             aria-label="arthaX Home"
           >
             <Logo size={28} showText={true} />
           </Link>
-          <span aria-hidden="true" className="opacity-40 hidden sm:inline">|</span>
+          <span aria-hidden="true" className="text-[var(--app-fg-subtle)] hidden sm:inline">|</span>
           <span>© {currentYear} {siteConfig.name}. All rights reserved.</span>
         </div>
 
@@ -178,27 +182,27 @@ export function PublicFooter() {
           aria-label="Footer navigation"
           className="flex flex-wrap items-center justify-center gap-x-5 gap-y-1"
         >
-          <Link href="/privacy" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/privacy" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Privacy Policy
           </Link>
-          <Link href="/terms" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/terms" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Terms of Service
           </Link>
-          <Link href="/login" className="py-2 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
+          <Link href="/login" prefetch={false} className="min-h-10 inline-flex items-center hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors">
             Sign In
           </Link>
           <a
             href="https://developers.google.com/terms/api-services-user-data-policy"
             target="_blank"
             rel="noopener noreferrer"
-            className="py-2 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="min-h-10 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
             <span>Google API User Data Policy</span>
             <ExternalLink aria-hidden="true" size={11} />
           </a>
           <a
             href={`mailto:${siteConfig.links.supportEmail}`}
-            className="py-2 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
+            className="min-h-10 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors inline-flex items-center gap-1"
           >
             <Mail aria-hidden="true" size={11} />
             <span>{siteConfig.links.supportEmail}</span>

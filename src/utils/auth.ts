@@ -1,8 +1,9 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest } from "next/server";
-import { User } from "@supabase/supabase-js";
+import { type JWK, User } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
 
 export interface AuthResult {
   user: User | null;
@@ -12,7 +13,8 @@ export interface AuthResult {
 
 /**
  * Validates the authenticated user from cookies or Bearer Authorization header.
- * Always verifies cryptographically with Supabase Auth (getUser).
+ * Uses cryptographic local JWKS verification (getClaims) when supported, falling
+ * back cleanly to Supabase Auth getUser() when needed.
  */
 const TRANSIENT_NETWORK_RE = /fetch failed|econnreset|etimedout|enotfound|eai_again|und_err_|socket hang up|network/i;
 
@@ -26,9 +28,9 @@ function isTransientNetworkError(err: unknown): boolean {
   return TRANSIENT_NETWORK_RE.test(msg);
 }
 
-async function resolveUserWithRetry<
-  T extends { data: { user: AuthResult["user"] }; error: { message?: string } | null },
->(fetcher: () => Promise<T>): Promise<T> {
+async function resolveWithRetry<T extends { error: { message?: string } | null }>(
+  fetcher: () => Promise<T>
+): Promise<T> {
   try {
     const res = await fetcher();
     if (!res.error || !isTransientNetworkError(res.error)) {
@@ -41,6 +43,38 @@ async function resolveUserWithRetry<
   }
   await new Promise((r) => setTimeout(r, 150));
   return fetcher();
+}
+
+type ClaimsClient = {
+  getClaims?: (
+    jwt?: string,
+    options?: { jwks?: { keys: JWK[] } }
+  ) => Promise<{
+    data: { claims: Record<string, unknown> } | null;
+    error: { message?: string } | null;
+  }>;
+};
+
+function claimsToUser(claims: Record<string, unknown> | undefined | null): User | null {
+  if (!claims || typeof claims.sub !== "string" || !claims.sub) {
+    return null;
+  }
+  return {
+    id: claims.sub,
+    aud: typeof claims.aud === "string" ? claims.aud : "authenticated",
+    role: typeof claims.role === "string" ? claims.role : "authenticated",
+    email: typeof claims.email === "string" ? claims.email : undefined,
+    phone: typeof claims.phone === "string" ? claims.phone : undefined,
+    app_metadata:
+      claims.app_metadata && typeof claims.app_metadata === "object"
+        ? (claims.app_metadata as User["app_metadata"])
+        : {},
+    user_metadata:
+      claims.user_metadata && typeof claims.user_metadata === "object"
+        ? (claims.user_metadata as User["user_metadata"])
+        : {},
+    created_at: "",
+  } as User;
 }
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {
@@ -63,10 +97,27 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
     }
 
     try {
+      const adminAuth = supabaseAdmin.auth as unknown as ClaimsClient & typeof supabaseAdmin.auth;
+      if (typeof adminAuth.getClaims === "function") {
+        const jwks = await getCachedSupabaseJwks(supabaseUrl);
+        const claimsRes = await resolveWithRetry(() =>
+          adminAuth.getClaims!(bearerMatch[1], jwks ? { jwks } : undefined)
+        );
+        const claimedUser = claimsToUser(claimsRes.data?.claims);
+        if (claimedUser && !claimsRes.error) {
+          return { user: claimedUser, userId: claimedUser.id, error: null };
+        }
+        return {
+          user: null,
+          userId: null,
+          error: claimsRes.error?.message || "Invalid bearer token",
+        };
+      }
+
       const {
         data: { user },
         error: jwtErr,
-      } = await resolveUserWithRetry(() => supabaseAdmin.auth.getUser(bearerMatch[1]));
+      } = await resolveWithRetry(() => supabaseAdmin.auth.getUser(bearerMatch[1]));
       if (user && !jwtErr) {
         return { user, userId: user.id, error: null };
       }
@@ -91,10 +142,23 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
       },
     });
 
+    const cookieAuth = supabase.auth as unknown as ClaimsClient & typeof supabase.auth;
+    if (typeof cookieAuth.getClaims === "function") {
+      const jwks = await getCachedSupabaseJwks(supabaseUrl);
+      const claimsRes = await resolveWithRetry(() =>
+        cookieAuth.getClaims!(undefined, jwks ? { jwks } : undefined)
+      );
+      const claimedUser = claimsToUser(claimsRes.data?.claims);
+      if (claimedUser && !claimsRes.error) {
+        return { user: claimedUser, userId: claimedUser.id, error: null };
+      }
+      return { user: null, userId: null, error: claimsRes.error?.message || "Unauthorized" };
+    }
+
     const {
       data: { user },
       error,
-    } = await resolveUserWithRetry(() => supabase.auth.getUser());
+    } = await resolveWithRetry(() => supabase.auth.getUser());
 
     if (user && !error) {
       return { user, userId: user.id, error: null };

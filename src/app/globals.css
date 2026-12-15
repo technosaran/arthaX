@@ -23,7 +23,7 @@
   --app-card-subtle: #11141e;
   --app-fg: #ffffff;
   --app-fg-muted: #94a3b8;
-  --app-fg-subtle: #64748b;
+  --app-fg-subtle: #8091a8;
   --app-border: rgba(255, 255, 255, 0.09);
   --app-border-subtle: rgba(255, 255, 255, 0.05);
   --app-border-hover: rgba(255, 255, 255, 0.18);
@@ -61,7 +61,7 @@
   --app-card-subtle: #f1f5f9;
   --app-fg: #0f172a;
   --app-fg-muted: #475569;
-  --app-fg-subtle: #64748b;
+  --app-fg-subtle: #55657a;
   --app-border: #cbd5e1;
   --app-border-subtle: #e2e8f0;
   --app-border-hover: #94a3b8;
@@ -441,6 +441,27 @@ a,
   will-change: transform, opacity;
 }
 
+@keyframes toastProgress {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.toast-progress-bar {
+  transform-origin: left center;
+  animation-name: toastProgress;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
+.group:hover .toast-progress-bar {
+  animation-play-state: paused;
+}
+
 /* Subtle Card Hover */
 .card-hover-dynamic {
   transition: border-color 0.2s ease, background-color 0.2s ease;
@@ -496,36 +517,46 @@ a,
 
 /* Pale Tailwind status colors fail contrast on the light canvas. */
 [data-theme="light"] :is(
+  .text-emerald-200,
   .text-emerald-300,
   .text-emerald-400,
   .text-emerald-500,
+  .text-teal-200,
   .text-teal-300,
   .text-teal-400
 ),
 .light :is(
+  .text-emerald-200,
   .text-emerald-300,
   .text-emerald-400,
   .text-emerald-500,
+  .text-teal-200,
   .text-teal-300,
   .text-teal-400
 ) {
   color: #047857;
 }
 
-[data-theme="light"] :is(.text-rose-300, .text-rose-400, .text-rose-500),
-.light :is(.text-rose-300, .text-rose-400, .text-rose-500) {
+[data-theme="light"] :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-rose-500),
+.light :is(.text-rose-200, .text-rose-300, .text-rose-400, .text-rose-500) {
   color: #be123c;
 }
 
-[data-theme="light"] :is(.text-sky-300, .text-sky-400, .text-sky-500, .text-cyan-400),
-.light :is(.text-sky-300, .text-sky-400, .text-sky-500, .text-cyan-400) {
+[data-theme="light"] :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-sky-500, .text-cyan-300, .text-cyan-400),
+.light :is(.text-sky-200, .text-sky-300, .text-sky-400, .text-sky-500, .text-cyan-300, .text-cyan-400) {
   color: #0369a1;
 }
 
-[data-theme="light"] :is(.text-amber-300, .text-amber-400, .text-amber-500),
-.light :is(.text-amber-300, .text-amber-400, .text-amber-500) {
-  color: #b45309;
+[data-theme="light"] :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500),
+.light :is(.text-amber-200, .text-amber-300, .text-amber-400, .text-amber-500) {
+  color: #92400e;
 }
+
+/* Semantic status text utilities backed by theme tokens */
+.text-status-profit { color: var(--app-profit); }
+.text-status-loss { color: var(--app-loss); }
+.text-status-warning { color: var(--app-warning); }
+.text-status-info { color: var(--app-info); }
 
 /* Visible keyboard focus even when a control removes the default outline. */
 :where(a, button, input, select, textarea, summary, [role="button"], [tabindex]):focus-visible {

@@ -32,7 +32,7 @@ export const getToastThemeConfig = (type: ToastType): ToastThemeConfig => {
       return {
         badgeBg: "bg-rose-500/15 dark:bg-rose-500/20",
         badgeBorder: "border-rose-500/30",
-        badgeText: "text-rose-600 dark:text-rose-400",
+        badgeText: "text-rose-700 dark:text-rose-400",
         progressBar: "bg-rose-500",
         glowColor: "rgba(244, 63, 94, 0.16)",
         borderColor: "rgba(244, 63, 94, 0.28)",
@@ -41,7 +41,7 @@ export const getToastThemeConfig = (type: ToastType): ToastThemeConfig => {
       return {
         badgeBg: "bg-amber-500/15 dark:bg-amber-500/20",
         badgeBorder: "border-amber-500/30",
-        badgeText: "text-amber-600 dark:text-amber-400",
+        badgeText: "text-amber-800 dark:text-amber-400",
         progressBar: "bg-amber-500",
         glowColor: "rgba(245, 158, 11, 0.16)",
         borderColor: "rgba(245, 158, 11, 0.28)",
@@ -50,7 +50,7 @@ export const getToastThemeConfig = (type: ToastType): ToastThemeConfig => {
       return {
         badgeBg: "bg-sky-500/15 dark:bg-sky-500/20",
         badgeBorder: "border-sky-500/30",
-        badgeText: "text-sky-600 dark:text-sky-400",
+        badgeText: "text-sky-700 dark:text-sky-400",
         progressBar: "bg-sky-500",
         glowColor: "rgba(14, 165, 233, 0.16)",
         borderColor: "rgba(14, 165, 233, 0.28)",
@@ -60,7 +60,7 @@ export const getToastThemeConfig = (type: ToastType): ToastThemeConfig => {
       return {
         badgeBg: "bg-emerald-500/15 dark:bg-emerald-500/20",
         badgeBorder: "border-emerald-500/30",
-        badgeText: "text-emerald-600 dark:text-emerald-400",
+        badgeText: "text-emerald-700 dark:text-emerald-400",
         progressBar: "bg-emerald-500",
         glowColor: "rgba(16, 185, 129, 0.16)",
         borderColor: "rgba(16, 185, 129, 0.28)",
@@ -113,36 +113,24 @@ function ToastItem({
 }) {
   const duration = getToastDuration(toast.type);
   const theme = getToastThemeConfig(toast.type);
-  const [progress, setProgress] = useState(100);
   const [isHovered, setIsHovered] = useState(false);
-  const startTimeRef = useRef<number>(Date.now());
+  const startTimeRef = useRef<number>(0);
   const remainingTimeRef = useRef<number>(duration);
 
   useEffect(() => {
     if (isHovered) return;
 
     startTimeRef.current = Date.now();
-    const intervalTime = 30;
-
-    const timer = setInterval(() => {
-      const elapsed = Date.now() - startTimeRef.current;
-      const currentRemaining = Math.max(0, remainingTimeRef.current - elapsed);
-      const nextProgress = Math.max(0, (currentRemaining / duration) * 100);
-
-      setProgress(nextProgress);
-
-      if (currentRemaining <= 0) {
-        clearInterval(timer);
-        onDismiss(toast.id);
-      }
-    }, intervalTime);
+    const timeout = setTimeout(() => {
+      onDismiss(toast.id);
+    }, Math.max(0, remainingTimeRef.current));
 
     return () => {
-      clearInterval(timer);
+      clearTimeout(timeout);
       const elapsed = Date.now() - startTimeRef.current;
       remainingTimeRef.current = Math.max(0, remainingTimeRef.current - elapsed);
     };
-  }, [isHovered, duration, onDismiss, toast.id]);
+  }, [isHovered, onDismiss, toast.id]);
 
   return (
     <div
@@ -177,7 +165,7 @@ function ToastItem({
             {toast.title}
           </div>
           {toast.message && (
-            <div className="text-[11px] sm:text-xs text-[var(--app-muted)] mt-1 leading-relaxed break-words">
+            <div className="text-xs text-[var(--app-fg-muted)] mt-1 leading-relaxed break-words">
               {toast.message}
             </div>
           )}
@@ -187,18 +175,18 @@ function ToastItem({
         <button
           type="button"
           onClick={() => onDismiss(toast.id)}
-          className="w-6 h-6 rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] hover:bg-[var(--app-card-hover)] flex items-center justify-center text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer opacity-70 group-hover:opacity-100 flex-shrink-0 active:scale-95"
+          className="w-10 h-10 -mr-1.5 -mt-1.5 rounded-xl border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] hover:bg-[var(--app-card-hover)] flex items-center justify-center text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer flex-shrink-0 active:scale-95 fintech-focus"
           aria-label="Dismiss notification"
         >
-          <X size={13} strokeWidth={2.2} />
+          <X aria-hidden="true" size={16} strokeWidth={2.2} />
         </button>
       </div>
 
-      {/* Micro Countdown Progress Bar */}
+      {/* Micro Countdown Progress Bar (pure GPU CSS animation; zero JS interval re-renders) */}
       <div className="h-[2px] w-full bg-[var(--app-border-subtle)] overflow-hidden">
         <div
-          className={`h-full ${theme.progressBar} opacity-80 transition-[width] ease-linear`}
-          style={{ width: `${progress}%` }}
+          className={`h-full w-full ${theme.progressBar} opacity-80 toast-progress-bar`}
+          style={{ animationDuration: `${duration}ms` }}
         />
       </div>
     </div>

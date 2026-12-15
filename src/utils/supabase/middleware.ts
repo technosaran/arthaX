@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
+import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
 
 export const updateSession = async (request: NextRequest) => {
   const url = request.nextUrl.clone();
@@ -98,11 +99,40 @@ export const updateSession = async (request: NextRequest) => {
     },
   });
 
-  // IMPORTANT: Do NOT run code between createServerClient and supabase.auth.getUser().
+  // IMPORTANT: Do NOT run code between createServerClient and auth verification.
   // A simple mistake could compromise user sessions.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Verify JWT locally with cached JWKS when getClaims is available (still refreshes
+  // expiring sessions via getSession() inside getClaims), avoiding a blocking /auth/v1/user
+  // HTTP round-trip on every navigation.
+  let user: { id: string } | null = null;
+  const authClient = supabase.auth as unknown as {
+    getClaims?: (
+      jwt?: string,
+      options?: { jwks?: { keys: Array<Record<string, unknown>> } }
+    ) => Promise<{ data?: { claims?: { sub?: string } } | null; error?: unknown }>;
+    getUser: typeof supabase.auth.getUser;
+  };
+  try {
+    if (typeof authClient.getClaims === "function") {
+      const jwks = await getCachedSupabaseJwks(supabaseUrl);
+      const { data: claimsData, error: claimsError } = await authClient.getClaims(
+        undefined,
+        jwks ? { jwks: jwks as { keys: Array<Record<string, unknown>> } } : undefined
+      );
+      if (!claimsError && typeof claimsData?.claims?.sub === "string" && claimsData.claims.sub) {
+        user = { id: claimsData.claims.sub };
+      }
+    } else {
+      const {
+        data: { user: fetchedUser },
+      } = await authClient.getUser();
+      if (fetchedUser) {
+        user = { id: fetchedUser.id };
+      }
+    }
+  } catch {
+    user = null;
+  }
 
   // If user is not authenticated and trying to access private application routes (e.g. /settings)
   if (!user && isProtectedAppRoute) {

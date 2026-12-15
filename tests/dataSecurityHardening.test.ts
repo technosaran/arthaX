@@ -256,7 +256,7 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
     expect(res.headers.get("Pragma")).toBe("no-cache");
   });
 
-  it("health endpoint redacts internal telemetry for unauthenticated requests", async () => {
+  it("health endpoint returns minimal fast response for unauthenticated requests and redacts internals", async () => {
     const { GET } = await import("@/app/api/health/route");
     const req = new NextRequest("http://localhost:3000/api/health", {
       headers: { "x-forwarded-for": "203.0.113.10" },
@@ -266,11 +266,9 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
 
     expect(res.status).toBe(200);
     expect(body.success).toBe(true);
-    expect(body.services).toBeDefined();
-    expect(body.services.database).toBeDefined();
-    expect(body.services.calculationEngine).toBeDefined();
-    expect(body.services.redis).toBeUndefined();
-    expect(body.services.database.latencyMs).toBeUndefined();
+    expect(body.status).toBe("ok");
+    expect(body.services).toBeUndefined();
     expect(body.durationMs).toBeUndefined();
+    expect(body.accessLevel).toBeUndefined();
   });
 });

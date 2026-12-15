@@ -1,5 +1,3 @@
-"use client";
-
 import React from "react";
 import Link from "next/link";
 import {
@@ -43,7 +41,7 @@ export default function PublicLandingView() {
           </h1>
 
           <p className="text-sm sm:text-base md:text-lg text-[var(--app-fg-muted)] leading-relaxed">
-            <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives, protected with AES-256 encryption and PostgreSQL Row-Level Security.
+            <strong>arthaX</strong> tracks bank accounts, expenses, and investments across Indian Equities, AMFI Mutual Funds, Fixed Income Bonds, Gold/Silver Bullion, and F&amp;O derivatives, protected with HTTPS/TLS in transit, AES-256-GCM credential encryption, and PostgreSQL Row-Level Security.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
@@ -67,11 +65,11 @@ export default function PublicLandingView() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-8 border-t border-[var(--app-border-subtle)] text-xs font-mono text-[var(--app-fg-muted)]">
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>Free &amp; Private</span>
+              <span>Free for Personal Use</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
-              <span>AES-256 Encrypted</span>
+              <span>AES-256 Credential Vault</span>
             </div>
             <div className="flex items-center justify-center gap-1.5">
               <CheckCircle2 aria-hidden="true" size={14} className="text-emerald-700 dark:text-emerald-400" />
@@ -90,7 +88,7 @@ export default function PublicLandingView() {
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">
               Core Features
             </h2>
-            <p className="text-xs sm:text-sm opacity-70">
+            <p className="text-xs sm:text-sm text-[var(--app-fg-muted)]">
               Track bank accounts, expenses, and multi-asset portfolios in one unified ledger.
             </p>
           </div>
@@ -142,7 +140,7 @@ export default function PublicLandingView() {
               </div>
               <h3 className="text-base font-bold">PostgreSQL Row-Level Security</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                All records are strictly isolated at the database level with Supabase PostgreSQL RLS. Only your verified session can decrypt or access your records.
+                Database records are isolated per account with Supabase PostgreSQL RLS (auth.uid()). Sensitive credentials, tokens, and identity keys are encrypted at rest with AES-256-GCM.
               </p>
             </Card>
 
@@ -150,9 +148,9 @@ export default function PublicLandingView() {
               <div aria-hidden="true" className="p-2.5 w-fit rounded-xl bg-rose-500/10 text-rose-700 dark:text-rose-400 border border-rose-500/20">
                 <EyeOff size={22} />
               </div>
-              <h3 className="text-base font-bold">Zero Data Monetization</h3>
+              <h3 className="text-base font-bold">No Ads or Data Selling</h3>
               <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] leading-relaxed">
-                We believe financial privacy is a fundamental human right. We do not display ads, sell data to brokers, or share records with third parties.
+                We never display ads or sell your financial data. Data is processed only by core infrastructure and user-connected integrations (Supabase, Vercel, Render, Sentry, and optional Google or broker APIs).
               </p>
             </Card>
           </div>
@@ -211,13 +209,13 @@ export default function PublicLandingView() {
               <h4 className="text-xs font-bold font-mono uppercase tracking-wider text-sky-700 dark:text-sky-400">
                 Google API Services User Data Policy: Limited Use Disclosure
               </h4>
-              <p className="text-xs sm:text-sm font-medium leading-relaxed opacity-90">
+              <p className="text-xs sm:text-sm font-medium leading-relaxed text-[var(--app-fg)]">
                 arthaX&apos;s use and transfer to any other app of information received from Google APIs will adhere to{" "}
                 <a
                   href="https://developers.google.com/terms/api-services-user-data-policy"
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5 py-1"
+                  className="text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-0.5 min-h-10"
                 >
                   <span>Google API Services User Data Policy</span>
                   <ExternalLink aria-hidden="true" size={12} />
@@ -234,12 +232,12 @@ export default function PublicLandingView() {
 
             {/* Quick Links */}
             <div className="flex flex-wrap items-center gap-4 pt-2 text-xs font-medium">
-              <Link href="/privacy" className="py-2 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
+              <Link href="/privacy" prefetch={false} className="min-h-10 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
                 <span>Read Full Privacy Policy</span>
                 <ArrowRight aria-hidden="true" size={13} />
               </Link>
-              <span aria-hidden="true" className="opacity-30">•</span>
-              <Link href="/terms" className="py-2 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
+              <span aria-hidden="true" className="text-[var(--app-fg-subtle)]">•</span>
+              <Link href="/terms" prefetch={false} className="min-h-10 text-emerald-700 dark:text-emerald-400 hover:underline inline-flex items-center gap-1">
                 <span>View Terms of Service</span>
                 <ArrowRight aria-hidden="true" size={13} />
               </Link>
@@ -271,15 +269,15 @@ export default function PublicLandingView() {
               <ShieldCheck aria-hidden="true" size={20} className="text-sky-700 dark:text-sky-400" />
               <h3 className="text-sm font-bold">Right to Erasure</h3>
               <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-                Permanently purge your account, database entries, and OAuth credentials with zero lingering backups upon request.
+                Wipe your workspace in Settings or request account deletion to purge database entries and stored OAuth tokens, subject to standard provider backup retention windows.
               </p>
             </Card>
 
             <Card className="p-6 space-y-2">
               <Lock aria-hidden="true" size={20} className="text-amber-700 dark:text-amber-400" />
-              <h3 className="text-sm font-bold">Zero Third-Party Trackers</h3>
+              <h3 className="text-sm font-bold">No Advertising Trackers</h3>
               <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-                No third-party tracking scripts, marketing pixels, or invasive session recorders are deployed on arthaX.
+                No ad networks, marketing pixels, or behavioral session recorders are deployed on arthaX. Reliability error telemetry (Sentry) operates with PII redaction.
               </p>
             </Card>
           </div>
@@ -291,11 +289,12 @@ export default function PublicLandingView() {
             Ready to Take Control of Your Wealth?
           </h2>
           <p className="text-xs sm:text-sm text-[var(--app-fg-muted)] max-w-lg mx-auto leading-relaxed">
-            Join arthaX today. Free forever for personal use, completely open, and private by design.
+            Join arthaX today. Free for personal use within standard tier limits, with full CSV and JSON export available anytime.
           </p>
           <div className="pt-2">
             <Link
               href="/login"
+              prefetch={false}
               className="min-h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-semibold text-sm sm:text-base px-6 py-3 shadow-md transition-colors"
             >
               <span>Get Started Now</span>

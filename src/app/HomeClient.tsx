@@ -7,12 +7,10 @@ import { useToast } from "@/context/ToastContext";
 import { createClient } from "@/utils/supabase/client";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runSilentBackgroundAutoSync } from "@/utils/autoSyncClient";
-import Logo from "@/components/Logo";
-import PublicLandingView from "@/components/PublicLandingView";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 import { siteConfig } from "@/config/seo";
-import { Loader2 } from "lucide-react";
 
+const PublicLandingView = dynamic(() => import("@/components/PublicLandingView"));
 const Sidebar = dynamic(() => import("@/components/Sidebar"));
 const TopNav = dynamic(() => import("@/components/TopNav"));
 const MobileBottomNav = dynamic(() => import("@/components/MobileBottomNav"));
@@ -203,7 +201,15 @@ function normalizeTab(raw: string | null): string {
   return raw && VALID_TABS.has(raw) ? raw : "dashboard";
 }
 
-export default function HomeClient() {
+interface HomeClientProps {
+  initialHasAuthCookie?: boolean;
+  publicLanding?: React.ReactNode;
+}
+
+export default function HomeClient({
+  initialHasAuthCookie = false,
+  publicLanding,
+}: HomeClientProps) {
   const { user, loading } = useAuth();
   const { showToast } = useToast();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -321,10 +327,19 @@ export default function HomeClient() {
     };
   }, []);
 
-  // Silent background auto-sync on app open and tab return (cooldown-guarded, zero extra clicks)
+  // Preload authenticated shell chunks in parallel with session resolution when auth cookie exists
+  useEffect(() => {
+    if (!initialHasAuthCookie) return;
+    void import("@/components/Sidebar");
+    void import("@/components/TopNav");
+    void import("@/components/DashboardSection");
+  }, [initialHasAuthCookie]);
+
+  // Silent background auto-sync on app open and tab return (deferred so first-paint dashboard queries get full bandwidth)
   useEffect(() => {
     if (!user?.id || typeof document === "undefined") return;
     let cancelled = false;
+    let initialTimer: ReturnType<typeof setTimeout> | null = null;
 
     const triggerAutoSync = async (forceCheck: boolean) => {
       const now = Date.now();
@@ -371,7 +386,11 @@ export default function HomeClient() {
       }
     };
 
-    void triggerAutoSync(true);
+    initialTimer = setTimeout(() => {
+      if (!cancelled) {
+        void triggerAutoSync(true);
+      }
+    }, 1800);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
@@ -381,6 +400,7 @@ export default function HomeClient() {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       cancelled = true;
+      if (initialTimer) clearTimeout(initialTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [user?.id, showToast]);
@@ -403,25 +423,39 @@ export default function HomeClient() {
     }
   }, [user, loading, activeTab]);
 
-  // Loading Screen while authenticating session
-  if (loading) {
+  // Unauthenticated visitors (no auth cookie) immediately see the SSR public landing page with zero blocking spinner
+  if (!user && (!loading || !initialHasAuthCookie)) {
+    return <>{publicLanding ?? <PublicLandingView />}</>;
+  }
+
+  // Returning authenticated visitors (auth cookie present) render the app shell immediately while session hydrates
+  if (loading && initialHasAuthCookie && !user) {
     return (
       <div
-        className="min-h-dvh w-full flex flex-col items-center justify-center p-4 space-y-4 select-none transition-colors"
+        className="flex h-dvh w-full overflow-hidden transition-colors"
         style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
       >
-        <Logo size={52} showText={false} />
-        <div className="flex items-center gap-2.5 text-xs font-mono opacity-60">
-          <Loader2 size={16} className="animate-spin text-emerald-400" />
-          <span>Securing session credentials...</span>
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={handleTabChange}
+          collapsed={collapsed}
+          setCollapsed={updateCollapsed}
+          sidebarReady={sidebarReady}
+        />
+        <div className="flex-1 h-dvh flex flex-col overflow-hidden relative w-full min-w-0">
+          <TopNav
+            activeTab={activeTab}
+            setActiveTab={handleTabChange}
+            collapsed={collapsed}
+            setCollapsed={updateCollapsed}
+          />
+          <main id="main-content" tabIndex={-1} className="flex-1 h-full overflow-hidden relative w-full min-w-0 outline-hidden">
+            <TabLoadingFallback />
+          </main>
+          <MobileBottomNav activeTab={activeTab} onSelectTab={handleTabChange} />
         </div>
       </div>
     );
-  }
-
-  // Public Landing Page for unauthenticated visitors (Google OAuth Brand Verification requirement)
-  if (!user) {
-    return <PublicLandingView />;
   }
 
   return (

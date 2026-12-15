@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { User } from "@supabase/supabase-js";
 import { createClient } from "@/utils/supabase/client";
 import { useRouter } from "next/navigation";
@@ -105,9 +105,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? rawName
             : (defaultName && defaultName.toLowerCase() !== "user" ? defaultName : (rawName || "User"));
 
+          const rawTheme = data.theme === "light" ? "light" : "dark";
           const newProf: UserProfile = {
             name: resolvedName,
-            theme: data.theme === "light" ? "light" : "dark",
+            theme: rawTheme,
             telegram_chat_id: data.telegram_chat_id || null,
             telegram_username: data.telegram_username || null,
             telegram_link_token: data.telegram_link_token || null,
@@ -122,6 +123,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Auto-heal: If database had placeholder 'User' and we have an authentic name, persist it
           if (isPlaceholder && defaultName && defaultName.toLowerCase() !== "user") {
             supabase.from("user_settings").update({ name: defaultName }).eq("id", userId).then(() => {});
+          }
+          if (data.theme === "ultra") {
+            supabase.from("user_settings").update({ theme: "dark" }).eq("id", userId).then(() => {});
           }
         } else if (!error) {
           // Fallback upsert if profile record was not created
@@ -269,7 +273,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id]);
 
-  const signOut = async () => {
+  const signOut = useCallback(async () => {
     const supabase = createClient();
     const uid = user?.id;
     clearLocalFinancialCache();
@@ -283,15 +287,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setProfile(null);
     router.push("/login");
-  };
+  }, [user?.id, router]);
 
-  const refreshProfile = async () => {
+  const refreshProfile = useCallback(async () => {
     if (user) {
       inFlightFetchRef.current = null;
       profileFetchedForRef.current = null;
       await fetchProfile(user.id, undefined, true);
     }
-  };
+  }, [user, fetchProfile]);
 
   const updateProfileLocally = useCallback(
     (updates: Partial<UserProfile>) => {
@@ -316,17 +320,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user?.id]
   );
 
+  const contextValue = useMemo(
+    () => ({
+      user,
+      profile,
+      loading,
+      signOut,
+      refreshProfile,
+      updateProfileLocally,
+    }),
+    [user, profile, loading, signOut, refreshProfile, updateProfileLocally]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        profile,
-        loading,
-        signOut,
-        refreshProfile,
-        updateProfileLocally,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

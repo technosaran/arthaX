@@ -266,20 +266,34 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
   });
 
   describe("GET /api/health calculationEngine readiness & secret hygiene", () => {
-    it("distinguishes unreachable, degraded, unconfigured, and healthy while redacting diagnostics from public/cron callers", async () => {
-      // 1. Unreachable (must NOT collapse to 'configured')
+    it("returns minimal ok for public callers and distinguishes unreachable, degraded, unconfigured, and healthy behind auth", async () => {
+      // 0. Public caller receives minimal fast response without probing internal services
+      const fetchSpy = vi.fn();
+      global.fetch = fetchSpy;
+      const pubRes = await healthGet(new Request("http://localhost:3000/api/health"));
+      expect(pubRes.status).toBe(200);
+      const pubJson = await pubRes.json();
+      expect(pubJson).toMatchObject({ success: true, status: "ok" });
+      expect(pubJson.services).toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 1. Unreachable (must NOT collapse to 'configured') for cron caller
       global.fetch = vi.fn().mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:8000"));
-      const pubUnreachableRes = await healthGet(new Request("http://localhost:3000/api/health"));
-      expect(pubUnreachableRes.status).toBe(200);
-      const pubUnreachableJson = await pubUnreachableRes.json();
-      expect(pubUnreachableJson.services.calculationEngine).toEqual({
+      const cronUnreachableRes = await healthGet(
+        new Request("http://localhost:3000/api/health", {
+          headers: { Authorization: "Bearer test-cron-secret-123456" },
+        })
+      );
+      expect(cronUnreachableRes.status).toBe(200);
+      const cronUnreachableJson = await cronUnreachableRes.json();
+      expect(cronUnreachableJson.services.calculationEngine).toEqual({
         status: "unreachable",
         configured: true,
         reachable: false,
         ready: false,
       });
-      expect(pubUnreachableJson.services.calculationEngine.error).toBeUndefined();
-      expect(pubUnreachableJson.services.calculationEngine.latencyMs).toBeUndefined();
+      expect(cronUnreachableJson.services.calculationEngine.error).toBeUndefined();
+      expect(cronUnreachableJson.services.calculationEngine.latencyMs).toBeUndefined();
 
       // 2. Degraded (503 from Python) — admin sees latency & error, cron does not
       global.fetch = vi.fn().mockResolvedValueOnce(

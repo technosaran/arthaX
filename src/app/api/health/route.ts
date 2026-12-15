@@ -69,6 +69,25 @@ export async function GET(req: Request) {
   }
 
   const accessLevel = resolveHealthAccessLevel(req);
+  if (accessLevel === "public") {
+    return NextResponse.json(
+      {
+        success: true,
+        status: "ok",
+        timestamp: new Date().toISOString(),
+        version: "2.0.0",
+        requestId,
+      },
+      {
+        status: 200,
+        headers: {
+          "X-Request-Id": requestId,
+          "Cache-Control": "no-store, max-age=0",
+        },
+      }
+    );
+  }
+
   const canViewLatency = accessLevel === "admin" || accessLevel === "internal_service";
   const canViewAdminIntegrations = accessLevel === "admin";
   const checks: Record<
@@ -85,48 +104,56 @@ export async function GET(req: Request) {
     }
   > = {};
 
-  // 1. Supabase PostgreSQL Connectivity
-  try {
-    const dbStart = Date.now();
-    const { error } = await supabaseAdmin.from("user_settings").select("id").limit(1);
-    const dbLatency = Date.now() - dbStart;
-    if (error) {
-      logger.warn("Database health check failed", "HealthCheck", { requestId, error: error.message });
-      checks.database = {
-        status: "unhealthy",
-        ...(canViewLatency ? { latencyMs: dbLatency } : {}),
-        error: "Database check failed",
-      };
-    } else {
-      checks.database = { status: "healthy", ...(canViewLatency ? { latencyMs: dbLatency } : {}) };
-    }
-  } catch (err: unknown) {
-    logger.error("Database health check exception", "HealthCheck", err);
-    checks.database = {
-      status: "unhealthy",
-      error: "Database connection failed",
-    };
-  }
+  const pyUrl = getPythonServiceUrl();
 
-  // 2. Upstash Redis & Integration Configuration (strictly isolated to admin access)
-  if (canViewAdminIntegrations) {
-    if (isRedisConfigured && redis) {
+  // Run DB, optional Redis, and Calculation Engine readiness checks concurrently
+  const [dbResult, redisResult, calcReadiness] = await Promise.all([
+    (async () => {
       try {
-        const redisStart = Date.now();
-        await redis.ping();
-        const redisLatency = Date.now() - redisStart;
-        checks.redis = { status: "healthy", latencyMs: redisLatency };
+        const dbStart = Date.now();
+        const { error } = await supabaseAdmin.from("user_settings").select("id").limit(1);
+        const dbLatency = Date.now() - dbStart;
+        if (error) {
+          logger.warn("Database health check failed", "HealthCheck", { requestId, error: error.message });
+          return {
+            status: "unhealthy" as const,
+            ...(canViewLatency ? { latencyMs: dbLatency } : {}),
+            error: "Database check failed",
+          };
+        }
+        return { status: "healthy" as const, ...(canViewLatency ? { latencyMs: dbLatency } : {}) };
       } catch (err: unknown) {
-        logger.warn("Redis health check failed", "HealthCheck", { requestId, error: String(err) });
-        checks.redis = {
-          status: "unhealthy",
-          error: "Redis ping failed",
+        logger.error("Database health check exception", "HealthCheck", err);
+        return {
+          status: "unhealthy" as const,
+          error: "Database connection failed",
         };
       }
-    } else {
-      checks.redis = { status: "disabled" };
-    }
+    })(),
+    (async () => {
+      if (!canViewAdminIntegrations) return null;
+      if (isRedisConfigured && redis) {
+        try {
+          const redisStart = Date.now();
+          await redis.ping();
+          const redisLatency = Date.now() - redisStart;
+          return { status: "healthy" as const, latencyMs: redisLatency };
+        } catch (err: unknown) {
+          logger.warn("Redis health check failed", "HealthCheck", { requestId, error: String(err) });
+          return {
+            status: "unhealthy" as const,
+            error: "Redis ping failed",
+          };
+        }
+      }
+      return { status: "disabled" as const };
+    })(),
+    checkPythonServiceReadiness(pyUrl, 2500),
+  ]);
 
+  checks.database = dbResult;
+  if (canViewAdminIntegrations && redisResult) {
+    checks.redis = redisResult;
     checks.telegram = {
       status: process.env.TELEGRAM_BOT_TOKEN ? "healthy" : "disabled",
     };
@@ -134,10 +161,6 @@ export async function GET(req: Request) {
       status: process.env.GEMINI_API_KEY ? "healthy" : "disabled",
     };
   }
-
-  // 3. ArthaX Financial Calculation Engine (AFCE) Health Check
-  const pyUrl = getPythonServiceUrl();
-  const calcReadiness = await checkPythonServiceReadiness(pyUrl, 4000);
   checks.calculationEngine = {
     status: calcReadiness.status,
     configured: calcReadiness.configured,

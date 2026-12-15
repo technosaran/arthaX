@@ -64,46 +64,6 @@ export async function GET(request: Request) {
 
     const { data: authData, error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error && authData?.session) {
-      const session = authData.session;
-      const sessionWithProviders = session as typeof session & {
-        provider_token?: string | null;
-        provider_refresh_token?: string | null;
-      };
-      const providerToken = sessionWithProviders.provider_token;
-      const providerRefreshToken = sessionWithProviders.provider_refresh_token;
-      const user = session.user;
-
-      if (providerToken && user?.id) {
-        try {
-          const { supabaseAdmin } = await import("@/utils/supabase/admin");
-          const { encryptSensitiveData } = await import("@/utils/crypto");
-          const encAccess = encryptSensitiveData(providerToken, "gmail-tokens");
-          const encRefresh = providerRefreshToken ? encryptSensitiveData(providerRefreshToken, "gmail-tokens") : null;
-
-          const payload: Record<string, unknown> = {
-            user_id: user.id,
-            email_address: user.email?.toLowerCase() || "",
-            access_token_encrypted: encAccess,
-            token_expiry: new Date(Date.now() + 3500 * 1000).toISOString(),
-            sync_status: "ACTIVE",
-            error_details: null,
-            updated_at: new Date().toISOString(),
-          };
-
-          // Only update refresh token if Google provided a new one (prevents wiping existing refresh token on re-login)
-          if (encRefresh) {
-            payload.refresh_token_encrypted = encRefresh;
-          }
-
-          await supabaseAdmin.from("gmail_integrations").upsert(
-            payload,
-            { onConflict: "user_id" }
-          );
-        } catch (tokenErr) {
-          console.warn("[Auth Callback] Failed to store Google provider tokens:", tokenErr);
-        }
-      }
-
       const redirectResponse = NextResponse.redirect(`${baseOrigin}${safeNext}`);
       pendingCookies.forEach(({ name, value, options }) => {
         redirectResponse.cookies.set(name, value, options);

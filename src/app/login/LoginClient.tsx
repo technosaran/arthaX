@@ -6,11 +6,9 @@ import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
-import { useToast } from "@/context/ToastContext";
 import Logo from "@/components/Logo";
 import { siteConfig } from "@/config/seo";
 import {
-  Loader2,
   Mail,
   Lock,
   User,
@@ -39,7 +37,6 @@ export default function LoginClient() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const { theme, setTheme } = useTheme();
-  const { showToast } = useToast();
 
   const [mode, setMode] = useState<"signin" | "signup" | "forgot">("signin");
 
@@ -53,9 +50,22 @@ export default function LoginClient() {
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    fullName?: string;
+    email?: string;
+    password?: string;
+    confirmPassword?: string;
+  }>({});
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [safeNextPath, setSafeNextPath] = useState<string>("/");
   const redirectTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (errorMessage && errorBannerRef.current) {
+      errorBannerRef.current.focus();
+    }
+  }, [errorMessage]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -125,6 +135,7 @@ export default function LoginClient() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setFieldErrors({});
     setSuccessMessage(null);
 
     const supabase = createClient();
@@ -134,8 +145,8 @@ export default function LoginClient() {
     if (mode === "forgot") {
       if (!cleanEmail) {
         const msg = "Please enter your registered email address.";
+        setFieldErrors({ email: msg });
         setErrorMessage(msg);
-        showToast("Email Required", msg, "warning");
         return;
       }
       setLoading(true);
@@ -147,16 +158,13 @@ export default function LoginClient() {
         if (error) {
           const formatted = formatAuthError(error.message);
           setErrorMessage(formatted);
-          showToast("Password Reset Failed", formatted, "error");
         } else {
           const successText = "Password reset instructions have been dispatched to your email address.";
           setSuccessMessage(successText);
-          showToast("Reset Link Dispatched", successText, "success");
         }
       } catch (err: unknown) {
         const errText = err instanceof Error ? err.message : "Failed to initiate password reset.";
         setErrorMessage(errText);
-        showToast("Reset Error", errText, "error");
       } finally {
         setLoading(false);
       }
@@ -167,20 +175,26 @@ export default function LoginClient() {
     if (mode === "signup") {
       if (!fullName.trim()) {
         const msg = "Please enter your full name.";
+        setFieldErrors({ fullName: msg });
         setErrorMessage(msg);
-        showToast("Name Required", msg, "warning");
+        return;
+      }
+      if (!cleanEmail) {
+        const msg = "Please enter a valid email address.";
+        setFieldErrors({ email: msg });
+        setErrorMessage(msg);
         return;
       }
       if (password.length < 8) {
         const msg = "Password must be at least 8 characters long.";
+        setFieldErrors({ password: msg });
         setErrorMessage(msg);
-        showToast("Password Too Short", msg, "warning");
         return;
       }
       if (password !== confirmPassword) {
         const msg = "Passwords do not match. Please re-enter.";
+        setFieldErrors({ confirmPassword: msg });
         setErrorMessage(msg);
-        showToast("Passwords Mismatch", msg, "warning");
         return;
       }
 
@@ -199,7 +213,6 @@ export default function LoginClient() {
         if (error) {
           const formatted = formatAuthError(error.message);
           setErrorMessage(formatted);
-          showToast("Sign Up Failed", formatted, "error");
           setLoading(false);
           return;
         }
@@ -207,7 +220,6 @@ export default function LoginClient() {
         if (data.session) {
           const welcomeMsg = "Account created successfully! Setting up your workspace...";
           setSuccessMessage(welcomeMsg);
-          showToast("Account Created", welcomeMsg, "success");
           redirectTimersRef.current.push(
             setTimeout(() => {
               router.push(safeNextPath);
@@ -222,13 +234,11 @@ export default function LoginClient() {
           if (signInError) {
             const registeredMsg = "Account registered successfully! Please sign in with your credentials.";
             setSuccessMessage(registeredMsg);
-            showToast("Registration Complete", registeredMsg, "success");
             setMode("signin");
             setLoading(false);
           } else {
             const welcomeMsg = "Welcome to arthaX! Loading your dashboard...";
             setSuccessMessage(welcomeMsg);
-            showToast("Welcome to arthaX", welcomeMsg, "success");
             redirectTimersRef.current.push(
               setTimeout(() => {
                 router.push(safeNextPath);
@@ -239,13 +249,25 @@ export default function LoginClient() {
       } catch (err: unknown) {
         const errText = err instanceof Error ? err.message : "An unexpected error occurred during signup.";
         setErrorMessage(errText);
-        showToast("Signup Error", errText, "error");
         setLoading(false);
       }
       return;
     }
 
     // 3. SIGN IN MODE
+    if (!cleanEmail) {
+      const msg = "Please enter your email address.";
+      setFieldErrors({ email: msg });
+      setErrorMessage(msg);
+      return;
+    }
+    if (!password) {
+      const msg = "Please enter your password.";
+      setFieldErrors({ password: msg });
+      setErrorMessage(msg);
+      return;
+    }
+
     setLoading(true);
     try {
       const { error } = await supabase.auth.signInWithPassword({
@@ -255,13 +277,14 @@ export default function LoginClient() {
 
       if (error) {
         const formatted = formatAuthError(error.message);
+        if (formatted.toLowerCase().includes("email or password")) {
+          setFieldErrors({ password: "Verify your email or password." });
+        }
         setErrorMessage(formatted);
-        showToast("Sign In Failed", formatted, "error");
         setLoading(false);
       } else {
         const successText = "Identity verified. Navigating to personal dashboard...";
         setSuccessMessage(successText);
-        showToast("Welcome Back!", successText, "success");
         redirectTimersRef.current.push(
           setTimeout(() => {
             router.push(safeNextPath);
@@ -271,15 +294,14 @@ export default function LoginClient() {
     } catch (err: unknown) {
       const errText = err instanceof Error ? err.message : "An unexpected error occurred during login.";
       setErrorMessage(errText);
-      showToast("Sign In Error", errText, "error");
       setLoading(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
     setErrorMessage(null);
+    setFieldErrors({});
     setLoading(true);
-    showToast("Connecting to Google", "Redirecting to Google secure authentication...", "info");
     try {
       const supabase = createClient();
       const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -291,42 +313,21 @@ export default function LoginClient() {
         provider: "google",
         options: {
           redirectTo,
-          scopes: "email profile openid https://www.googleapis.com/auth/gmail.readonly",
-          queryParams: {
-            access_type: "offline",
-            prompt: "consent",
-          },
+          scopes: "email profile openid",
         },
       });
 
       if (error) {
         const formatted = formatAuthError(error.message);
         setErrorMessage(formatted);
-        showToast("Google Auth Failed", formatted, "error");
         setLoading(false);
       }
     } catch (err: unknown) {
       const errText = err instanceof Error ? err.message : "Failed to initiate Google authentication.";
       setErrorMessage(errText);
-      showToast("Google Auth Error", errText, "error");
       setLoading(false);
     }
   };
-
-  if (authLoading) {
-    return (
-      <div
-        className="min-h-dvh w-full flex flex-col items-center justify-center p-4 space-y-4"
-        style={{ backgroundColor: "var(--app-bg)", color: "var(--app-fg)" }}
-      >
-        <Logo size={48} showText={false} />
-        <div className="flex items-center gap-2.5 text-xs font-mono opacity-60">
-          <Loader2 size={16} className="animate-spin text-emerald-400" />
-          <span>Signing you in...</span>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div
@@ -362,7 +363,7 @@ export default function LoginClient() {
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-between space-y-8 pr-4">
           <div className="space-y-6">
             {/* Header Brand */}
-            <Link href="/" aria-label="arthaX Home" className="flex items-center gap-3 w-fit group rounded-xl fintech-focus">
+            <Link href="/" prefetch={false} aria-label="arthaX Home" className="flex items-center gap-3 w-fit group rounded-xl fintech-focus">
               <Logo size={42} showText={true} />
             </Link>
 
@@ -372,7 +373,7 @@ export default function LoginClient() {
                 Intelligent Personal Finance & Wealth Management
               </h1>
               <p className="text-sm text-[var(--app-fg-muted)] leading-relaxed font-normal">
-                Manage accounts, track liquidity, automate bookkeeping, and monitor cashflow with complete privacy.
+                Manage accounts, track liquidity, automate bookkeeping, and monitor cashflow in an account-isolated workspace.
               </p>
             </div>
 
@@ -385,7 +386,7 @@ export default function LoginClient() {
                 <div>
                   <h2 className="text-xs font-bold">Private &amp; Protected</h2>
                   <p className="text-[11px] text-[var(--app-fg-muted)] leading-relaxed mt-0.5">
-                    Your financial data is strictly yours. Every account, transaction, and budget is encrypted and protected by Row-Level Security.
+                    Database records are isolated per user by PostgreSQL Row-Level Security, with TLS in transit and AES-256-GCM encryption for stored credentials and tokens.
                   </p>
                 </div>
               </Card>
@@ -433,7 +434,7 @@ export default function LoginClient() {
           >
             {/* Mobile Header Brand */}
             <div className="flex lg:hidden flex-col items-center text-center space-y-2 pb-2">
-              <Link href="/" aria-label="arthaX Home" className="group rounded-xl fintech-focus py-1">
+              <Link href="/" prefetch={false} aria-label="arthaX Home" className="group rounded-xl fintech-focus py-1">
                 <Logo size={42} showText={true} />
               </Link>
               <h1 className="text-base font-bold tracking-tight text-[var(--app-fg)] max-w-xs">
@@ -452,6 +453,7 @@ export default function LoginClient() {
                 onChange={(val) => {
                   setMode(val as "signin" | "signup");
                   setErrorMessage(null);
+                  setFieldErrors({});
                   setSuccessMessage(null);
                 }}
               />
@@ -471,6 +473,7 @@ export default function LoginClient() {
                   onClick={() => {
                     setMode("signin");
                     setErrorMessage(null);
+                    setFieldErrors({});
                     setSuccessMessage(null);
                   }}
                   className="min-h-10 px-2.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-lg fintech-focus"
@@ -480,9 +483,15 @@ export default function LoginClient() {
               </div>
             )}
 
-            {/* Error Banner */}
+            {/* Persistent Error Banner */}
             {errorMessage && (
-              <div role="alert" className="flex items-start gap-2.5 p-3.5 text-xs border border-rose-500/30 rounded-2xl bg-rose-500/10 text-rose-700 dark:text-rose-400 animate-in fade-in">
+              <div
+                ref={errorBannerRef}
+                tabIndex={-1}
+                role="alert"
+                aria-live="assertive"
+                className="flex items-start gap-2.5 p-3.5 text-xs border border-rose-500/30 rounded-2xl bg-rose-500/10 text-rose-700 dark:text-rose-400 outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+              >
                 <AlertCircle aria-hidden="true" size={16} className="flex-shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{errorMessage}</span>
               </div>
@@ -490,14 +499,14 @@ export default function LoginClient() {
 
             {/* Success Banner */}
             {successMessage && (
-              <div role="status" className="flex items-start gap-2.5 p-3.5 text-xs border border-emerald-500/30 rounded-2xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 animate-in fade-in">
+              <div role="status" className="flex items-start gap-2.5 p-3.5 text-xs border border-emerald-500/30 rounded-2xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400">
                 <CheckCircle2 aria-hidden="true" size={16} className="flex-shrink-0 mt-0.5" />
                 <span className="leading-relaxed font-medium">{successMessage}</span>
               </div>
             )}
 
             {/* Authentication Form */}
-            <form onSubmit={handleAuthSubmit} className="space-y-3">
+            <form onSubmit={handleAuthSubmit} className="space-y-3" noValidate>
               {/* Full Name Field (Sign Up Only) */}
               {mode === "signup" && (
                 <Input
@@ -505,7 +514,11 @@ export default function LoginClient() {
                   name="name"
                   autoComplete="name"
                   value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
+                  onChange={(e) => {
+                    setFullName(e.target.value);
+                    if (fieldErrors.fullName) setFieldErrors((prev) => ({ ...prev, fullName: undefined }));
+                  }}
+                  error={fieldErrors.fullName}
                   placeholder="Enter your full name"
                   leftIcon={<User size={13} className="text-emerald-700 dark:text-emerald-400" />}
                   required
@@ -519,7 +532,11 @@ export default function LoginClient() {
                 name="email"
                 autoComplete="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+                }}
+                error={fieldErrors.email}
                 placeholder="Enter your email address"
                 leftIcon={<Mail size={13} className="text-emerald-700 dark:text-emerald-400" />}
                 required
@@ -541,9 +558,10 @@ export default function LoginClient() {
                         onClick={() => {
                           setMode("forgot");
                           setErrorMessage(null);
+                          setFieldErrors({});
                           setSuccessMessage(null);
                         }}
-                        className="py-1.5 px-1.5 -my-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
+                        className="min-h-10 inline-flex items-center px-2 -my-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                       >
                         Forgot password?
                       </button>
@@ -555,8 +573,12 @@ export default function LoginClient() {
                     name="password"
                     autoComplete={mode === "signin" ? "current-password" : "new-password"}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                    }}
+                    error={fieldErrors.password}
+                    placeholder="Enter your password"
                     leftIcon={<Lock size={13} className="text-emerald-700 dark:text-emerald-400" />}
                     rightIcon={
                       <button
@@ -584,8 +606,12 @@ export default function LoginClient() {
                     name="confirmPassword"
                     autoComplete="new-password"
                     value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="••••••••"
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (fieldErrors.confirmPassword) setFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
+                    }}
+                    error={fieldErrors.confirmPassword}
+                    placeholder="Re-enter your password"
                     leftIcon={<Lock size={13} className="text-emerald-700 dark:text-emerald-400" />}
                     rightIcon={
                       <button
@@ -607,13 +633,13 @@ export default function LoginClient() {
                     <div className="flex items-center gap-3 pt-1 text-[11px] font-mono">
                       <span
                         className={`inline-flex items-center gap-1.5 ${
-                          password.length >= 8 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"
+                          password.length >= 8 ? "text-emerald-700 dark:text-emerald-400" : "text-amber-800 dark:text-amber-400"
                         }`}
                       >
                         {password.length >= 8 ? (
                           <Check aria-hidden="true" size={12} />
                         ) : (
-                          <Circle aria-hidden="true" size={10} className="opacity-70" />
+                          <Circle aria-hidden="true" size={10} />
                         )}
                         8+ characters
                       </span>
@@ -672,7 +698,7 @@ export default function LoginClient() {
                       className="w-full border-t border-[var(--app-border-subtle)]"
                     />
                   </div>
-                  <div className="relative flex justify-center text-[10px] uppercase font-mono tracking-widest">
+                  <div className="relative flex justify-center text-[11px] uppercase font-mono tracking-widest">
                     <span
                       className="px-3 text-[var(--app-fg-muted)] bg-[var(--app-card)]"
                     >
@@ -724,9 +750,10 @@ export default function LoginClient() {
                     onClick={() => {
                       setMode("signup");
                       setErrorMessage(null);
+                      setFieldErrors({});
                       setSuccessMessage(null);
                     }}
-                    className="py-1.5 px-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
+                    className="min-h-10 inline-flex items-center px-1.5 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                   >
                     Create one now
                   </button>
@@ -739,9 +766,10 @@ export default function LoginClient() {
                     onClick={() => {
                       setMode("signin");
                       setErrorMessage(null);
+                      setFieldErrors({});
                       setSuccessMessage(null);
                     }}
-                    className="py-1.5 px-1 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
+                    className="min-h-10 inline-flex items-center px-1.5 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                   >
                     Sign In
                   </button>
@@ -752,9 +780,10 @@ export default function LoginClient() {
                   onClick={() => {
                     setMode("signin");
                     setErrorMessage(null);
+                    setFieldErrors({});
                     setSuccessMessage(null);
                   }}
-                  className="py-2 px-2 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
+                  className="min-h-10 inline-flex items-center px-2 font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer rounded-md fintech-focus"
                 >
                   Return to Sign In
                 </button>
@@ -770,19 +799,19 @@ export default function LoginClient() {
                 <span>Private &amp; Secure • Protected Sessions</span>
               </div>
               <nav aria-label="Legal and support links" className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[11px]">
-                <Link href="/" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <Link href="/" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Home
                 </Link>
                 <span aria-hidden="true">•</span>
-                <Link href="/privacy" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <Link href="/privacy" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Privacy Policy
                 </Link>
                 <span aria-hidden="true">•</span>
-                <Link href="/terms" className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <Link href="/terms" prefetch={false} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Terms of Service
                 </Link>
                 <span aria-hidden="true">•</span>
-                <a href={`mailto:${siteConfig.links.supportEmail}`} className="py-1.5 px-1.5 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
+                <a href={`mailto:${siteConfig.links.supportEmail}`} className="min-h-10 inline-flex items-center px-2 hover:underline hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors rounded-md fintech-focus">
                   Support
                 </a>
               </nav>

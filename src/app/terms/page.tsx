@@ -37,7 +37,7 @@ export default function TermsPage() {
           {/* Title */}
           <div className="space-y-2">
             <h1 className="text-3xl font-extrabold tracking-tight">Terms of Service</h1>
-            <p className="text-xs font-mono text-[var(--app-fg-muted)]">Last updated: November 29, 2026</p>
+            <p className="text-xs font-mono text-[var(--app-fg-muted)]">Last updated: December 15, 2026</p>
           </div>
 
           {/* Detailed Content */}
@@ -47,40 +47,40 @@ export default function TermsPage() {
                 <CheckCircle2 aria-hidden="true" size={16} className="text-emerald-700 dark:text-emerald-400" />
                 1. Agreement to Terms
               </h2>
-              <p className="opacity-85">
+              <p className="text-[var(--app-fg-muted)]">
                 By accessing or using arthaX (&ldquo;the Application&rdquo;), you agree to be bound by these Terms of Service. If you disagree with any part of these terms, you must discontinue use of the service.
               </p>
             </section>
 
             <section className="space-y-2">
-              <h2 className="text-base font-bold">2. Personal Use &amp; Financial Information</h2>
-              <p className="opacity-85">
-                arthaX provides self-directed personal wealth tracking, cashflow management, and budgeting tools for informational and personal record-keeping purposes only. arthaX does not provide investment advice, brokerage services, or financial consulting.
+              <h2 className="text-base font-bold">2. Personal Use, Limits &amp; Financial Information</h2>
+              <p className="text-[var(--app-fg-muted)]">
+                arthaX is provided free for personal, non-commercial wealth tracking, cashflow management, and budgeting within standard hosting and API rate limits. arthaX is provided on an &ldquo;as-is&rdquo; basis without SLA guarantees and does not provide investment advice, brokerage services, tax filing, or financial consulting. You retain full ownership of your records and may export your data to CSV or JSON at any time.
               </p>
             </section>
 
             <section className="space-y-2">
               <h2 className="text-base font-bold">3. Account Security</h2>
-              <p className="opacity-85">
+              <p className="text-[var(--app-fg-muted)]">
                 You are responsible for maintaining the confidentiality of your credentials and OAuth authentication sessions. You agree to notify us immediately of any unauthorized access to your account.
               </p>
             </section>
 
             <section className="space-y-2">
               <h2 className="text-base font-bold">4. Intellectual Property &amp; Brand</h2>
-              <p className="opacity-85">
+              <p className="text-[var(--app-fg-muted)]">
                 The arthaX name, trademarks, logos, and user interface designs are the intellectual property of the operator. All rights not expressly granted are reserved.
               </p>
             </section>
 
             <section className="space-y-2">
               <h2 className="text-base font-bold">5. Contact Information</h2>
-              <p className="opacity-85">
+              <p className="text-[var(--app-fg-muted)]">
                 For any questions regarding these Terms, please contact us at:
               </p>
               <a
                 href={`mailto:${siteConfig.links.supportEmail}`}
-                className="inline-flex items-center gap-1.5 py-2 font-mono text-xs text-emerald-700 dark:text-emerald-400 hover:underline break-all"
+                className="inline-flex items-center gap-1.5 min-h-10 font-mono text-xs text-emerald-700 dark:text-emerald-400 hover:underline break-all"
               >
                 <Mail aria-hidden="true" size={13} />
                 <span>{siteConfig.links.supportEmail}</span>

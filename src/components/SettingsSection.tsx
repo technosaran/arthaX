@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
 import {
   Check,
   CheckCircle2,
@@ -65,9 +66,16 @@ import { Modal } from "@/components/ui/Modal";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import BankLogo from "@/components/BankLogo";
-import { McpIntegrationCard } from "@/components/McpIntegrationCard";
-import { EmailAlertsCard } from "@/components/EmailAlertsCard";
-import { StatementPasswordModal } from "@/components/StatementPasswordModal";
+
+const McpIntegrationCard = dynamic(() =>
+  import("@/components/McpIntegrationCard").then((mod) => mod.McpIntegrationCard)
+);
+const EmailAlertsCard = dynamic(() =>
+  import("@/components/EmailAlertsCard").then((mod) => mod.EmailAlertsCard)
+);
+const StatementPasswordModal = dynamic(() =>
+  import("@/components/StatementPasswordModal").then((mod) => mod.StatementPasswordModal)
+);
 import {
   getDeferredInstallPrompt,
   isIosSafariBrowser,
@@ -835,17 +843,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     };
   }, [userId, user, refreshCounts, updateProfileLocally, fetchTelegramStatus]);
 
-  // Pre-fetch integration statuses on mount in the background so data is ready instantly (only if not on integrations tab)
-  useEffect(() => {
-    if (activeTab !== "integrations") {
-      fetchTelegramStatus(false);
-      fetchZerodhaStatus(false);
-      fetchBinanceStatus(false);
-      fetchGmailStatus(false);
-      fetchStoredBankPasswords();
-    }
-  }, [fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, activeTab]);
-
   // Sync profile telegram changes if profile arrives after mount
   useEffect(() => {
     if (profile?.telegram_chat_id && !telegramData.is_linked) {
@@ -885,10 +882,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       window.addEventListener("focus", onFocus);
 
       const interval = setInterval(() => {
-        if (!telegramLinkedRef.current) {
+        if (!telegramLinkedRef.current && document.visibilityState === "visible") {
           fetchTelegramStatus(false);
         }
-      }, 4000);
+      }, 15_000);
 
       return () => {
         window.removeEventListener("focus", onFocus);
@@ -2415,10 +2412,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold tracking-tight text-rose-400">Danger Zone: Delete All Data</h2>
+              <h2 className="text-sm font-bold tracking-tight text-rose-700 dark:text-rose-400">Danger Zone: Delete All Data</h2>
               <Badge variant="rose">Irreversible</Badge>
             </div>
-            <p className="text-xs opacity-60 mt-0.5">
+            <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
               Permanently delete all transactions, accounts, budgets, and family data.
             </p>
           </div>
@@ -2433,14 +2430,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         className="p-4 sm:p-5 rounded-xl border border-rose-500/20 bg-[var(--app-bg)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
         <div className="space-y-1.5 max-w-xl">
-          <div className="font-bold text-xs text-rose-600 dark:text-rose-300">
+          <div className="font-bold text-xs text-rose-700 dark:text-rose-300">
             Delete All Data & Reset Account
           </div>
-          <p className="text-xs opacity-70 leading-relaxed">
+          <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
             Deletes all expenses, income records, transfers, category budgets, family records, and custom accounts. Cash balance will reset to ₹0.00. This action cannot be undone.
           </p>
 
-          <div className="flex items-center gap-3 pt-1 text-[11px] font-mono opacity-60 flex-wrap">
+          <div className="flex items-center gap-3 pt-1 text-[11px] font-mono text-[var(--app-fg-muted)] flex-wrap">
             <span>• {counts.ledger} Transactions</span>
             <span>• {counts.accounts} Accounts</span>
             <span>• {counts.budgets} Budgets</span>
@@ -2550,7 +2547,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Profile & Greeting Identity</h2>
-                    <p className="text-xs opacity-60">Personal name header and report signature</p>
+                    <p className="text-xs text-[var(--app-fg-muted)]">Personal name header and report signature</p>
                   </div>
                 </div>
 
@@ -2589,7 +2586,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       </span>
                       <CheckCircle2 size={14} className="text-emerald-400 flex-shrink-0" />
                     </div>
-                    <p className="text-xs font-mono opacity-60 truncate">
+                    <p className="text-xs font-mono text-[var(--app-fg-muted)] truncate">
                       {user?.email || "Personal Workspace"}
                     </p>
                   </div>
@@ -2597,11 +2594,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 {/* Account ID with Copy Button */}
                 <div className="flex items-center gap-2 self-start sm:self-center">
-                  <span className="text-[10px] font-mono opacity-50 uppercase tracking-wider">Account ID:</span>
+                  <span className="text-[11px] font-mono text-[var(--app-fg-subtle)] uppercase tracking-wider">Account ID:</span>
                   <button
                     type="button"
                     onClick={handleCopyAccountId}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono rounded-lg border hover:border-emerald-500/40 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                    className="min-h-10 inline-flex items-center gap-1.5 px-3 text-[11px] font-mono rounded-lg border hover:border-emerald-500/40 hover:bg-emerald-500/10 transition-colors cursor-pointer"
                     style={{
                       borderColor: "var(--app-border)",
                       backgroundColor: "var(--app-card)",
@@ -2611,9 +2608,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   >
                     <span>{user?.id ? `${user.id.substring(0, 8)}...` : "local_account"}</span>
                     {copiedAccountId ? (
-                      <Check size={11} className="text-emerald-400" />
+                      <Check size={12} className="text-emerald-700 dark:text-emerald-400" />
                     ) : (
-                      <Copy size={11} className="opacity-60" />
+                      <Copy size={12} className="text-[var(--app-fg-muted)]" />
                     )}
                   </button>
                 </div>
@@ -2622,10 +2619,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               {/* Display Name Input Form */}
               <div className="space-y-3 pt-2">
                 <div>
-                  <label className="text-xs font-bold uppercase tracking-wider block opacity-75 font-mono">
+                  <label className="text-xs font-bold uppercase tracking-wider block text-[var(--app-fg-muted)] font-mono">
                     Greeting Name
                   </label>
-                  <p className="text-xs opacity-60 mt-0.5">
+                  <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
                     Controls your personalized dashboard greeting and report signatory name.
                   </p>
                 </div>
@@ -2683,15 +2680,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             Personal &amp; Banking Identity Vault
                           </h2>
                         </div>
-                        <p className="text-xs opacity-60 mt-0.5">
+                        <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
                           AES-256 encrypted identity details for tax reconciliation and e-statement decryption
                         </p>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--app-bg)] border border-[var(--app-border-subtle)] text-[10px] font-mono text-[var(--app-muted)]">
-                        <Lock size={10} className="text-emerald-400" />
+                      <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--app-bg)] border border-[var(--app-border-subtle)] text-[11px] font-mono text-[var(--app-fg-muted)]">
+                        <Lock size={11} className="text-emerald-700 dark:text-emerald-400" />
                         <span>AES-256 GCM</span>
                       </div>
                       {hasAnySaved ? (
@@ -2709,10 +2706,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   {/* Current Active Credentials Display */}
                   <div className="space-y-2 relative">
                     <div className="flex items-center justify-between text-xs font-semibold text-[var(--app-fg)]">
-                      <span className="font-mono text-[11px] uppercase tracking-wider opacity-75">
+                      <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--app-fg-muted)]">
                         Current Vault Status
                       </span>
-                      <span className="text-[11px] opacity-50 font-normal">
+                      <span className="text-[11px] text-[var(--app-fg-subtle)] font-normal">
                         {hasAnySaved ? "Active credentials are encrypted and ready" : "No credentials saved yet"}
                       </span>
                     </div>
@@ -2722,22 +2719,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
                         <div className="flex items-center justify-between">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="w-6 h-6 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center">
+                            <div className="w-6 h-6 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center">
                               <CreditCard size={13} />
                             </div>
-                            <span className="text-[11px] font-medium opacity-75">PAN Number</span>
+                            <span className="text-[11px] font-medium text-[var(--app-fg-muted)]">PAN Number</span>
                           </div>
                           {gmailStatus.bankingIdentity?.hasPan ? (
-                            <Badge variant="emerald" size="xs">Encrypted</Badge>
+                            <Badge variant="emerald" size="sm">Encrypted</Badge>
                           ) : (
-                            <Badge variant="neutral" size="xs">Not Configured</Badge>
+                            <Badge variant="neutral" size="sm">Not Configured</Badge>
                           )}
                         </div>
                         <div className="flex items-baseline justify-between mt-1">
                           <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
                             {gmailStatus.bankingIdentity?.panMasked || "••••••••••"}
                           </span>
-                          <span className="text-[10px] opacity-40 font-mono">10 chars</span>
+                          <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono">10 chars</span>
                         </div>
                       </div>
 
@@ -2745,22 +2742,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
                         <div className="flex items-center justify-between">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="w-6 h-6 rounded-lg bg-teal-500/10 text-teal-400 border border-teal-500/20 flex items-center justify-center">
+                            <div className="w-6 h-6 rounded-lg bg-teal-500/10 text-teal-700 dark:text-teal-400 border border-teal-500/20 flex items-center justify-center">
                               <Calendar size={13} />
                             </div>
-                            <span className="text-[11px] font-medium opacity-75">Date of Birth (DOB)</span>
+                            <span className="text-[11px] font-medium text-[var(--app-fg-muted)]">Date of Birth (DOB)</span>
                           </div>
                           {gmailStatus.bankingIdentity?.hasDob ? (
-                            <Badge variant="emerald" size="xs">Configured</Badge>
+                            <Badge variant="emerald" size="sm">Configured</Badge>
                           ) : (
-                            <Badge variant="neutral" size="xs">Not Configured</Badge>
+                            <Badge variant="neutral" size="sm">Not Configured</Badge>
                           )}
                         </div>
                         <div className="flex items-baseline justify-between mt-1">
                           <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
                             {gmailStatus.bankingIdentity?.dobMasked || "••••-••-••"}
                           </span>
-                          <span className="text-[10px] opacity-40 font-mono">YYYY-MM-DD</span>
+                          <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono">YYYY-MM-DD</span>
                         </div>
                       </div>
 
@@ -2768,22 +2765,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
                         <div className="flex items-center justify-between">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="w-6 h-6 rounded-lg bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center justify-center">
+                            <div className="w-6 h-6 rounded-lg bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 border border-cyan-500/20 flex items-center justify-center">
                               <Smartphone size={13} />
                             </div>
-                            <span className="text-[11px] font-medium opacity-75">Registered Mobile</span>
+                            <span className="text-[11px] font-medium text-[var(--app-fg-muted)]">Registered Mobile</span>
                           </div>
                           {gmailStatus.bankingIdentity?.hasPhone ? (
-                            <Badge variant="emerald" size="xs">Linked</Badge>
+                            <Badge variant="emerald" size="sm">Linked</Badge>
                           ) : (
-                            <Badge variant="neutral" size="xs">Not Configured</Badge>
+                            <Badge variant="neutral" size="sm">Not Configured</Badge>
                           )}
                         </div>
                         <div className="flex items-baseline justify-between mt-1">
                           <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
                             {gmailStatus.bankingIdentity?.phoneMasked ? `+91 ${gmailStatus.bankingIdentity.phoneMasked}` : "••••••••••"}
                           </span>
-                          <span className="text-[10px] opacity-40 font-mono">10 digits</span>
+                          <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono">10 digits</span>
                         </div>
                       </div>
 
@@ -2791,22 +2788,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/80 flex flex-col justify-between gap-2.5 transition-all hover:border-[var(--app-border)]">
                         <div className="flex items-center justify-between">
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="w-6 h-6 rounded-lg bg-sky-500/10 text-sky-400 border border-sky-500/20 flex items-center justify-center">
+                            <div className="w-6 h-6 rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center">
                               <Landmark size={13} />
                             </div>
-                            <span className="text-[11px] font-medium opacity-75">Account Number</span>
+                            <span className="text-[11px] font-medium text-[var(--app-fg-muted)]">Account Number</span>
                           </div>
                           {gmailStatus.bankingIdentity?.hasAccountNumber ? (
-                            <Badge variant="emerald" size="xs">Encrypted</Badge>
+                            <Badge variant="emerald" size="sm">Encrypted</Badge>
                           ) : (
-                            <Badge variant="neutral" size="xs">Not Configured</Badge>
+                            <Badge variant="neutral" size="sm">Not Configured</Badge>
                           )}
                         </div>
                         <div className="flex items-baseline justify-between mt-1">
                           <span className="font-mono text-xs sm:text-sm font-semibold tracking-wider text-[var(--app-fg)]">
                             {gmailStatus.bankingIdentity?.accountNumberMasked || "••••••••••••"}
                           </span>
-                          <span className="inline-flex items-center gap-1 text-[10px] opacity-75 font-mono">
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--app-fg-muted)] font-mono">
                             <BankLogo name="Indian Bank" size={13} />
                             <span>Indian Bank</span>
                           </span>
@@ -2815,17 +2812,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     </div>
                   </div>
 
-                  {/* Zero-Touch Bank Statement Decryption Showcase */}
+                  {/* Automated Bank Statement Decryption Showcase */}
                   <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]/40 space-y-3 relative">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)]">
-                        <Zap size={14} className="text-amber-400" />
+                        <Zap size={14} className="text-amber-700 dark:text-amber-400" />
                         <span>Automatic Statement Decryption</span>
                       </div>
-                      <span className="text-[11px] opacity-60 font-mono">In-Memory Matching</span>
+                      <span className="text-[11px] text-[var(--app-fg-muted)] font-mono">In-Memory Matching</span>
                     </div>
 
-                    <p className="text-xs opacity-70 leading-relaxed">
+                    <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
                       ArthaX automatically compiles standard decryption passwords on-the-fly in memory when parsing PDF e-statements from supported banks and monthly investment CAS statements (NSDL/CDSL e-CAS, CAMS, KFintech). Saving your PAN below unlocks e-CAS PDFs automatically and filters out mismatched family PANs during Gmail sync.
                     </p>
 
@@ -2849,7 +2846,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             <BankLogo name={b.id} size={20} />
                           </div>
                           <span className="font-semibold text-[11px] text-[var(--app-fg)]">{b.name}</span>
-                          <span className="text-[9px] font-mono opacity-50 truncate max-w-full">{b.formula}</span>
+                          <span className="text-[11px] font-mono text-[var(--app-fg-subtle)] truncate max-w-full">{b.formula}</span>
                         </div>
                       ))}
                     </div>
@@ -2858,10 +2855,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="pt-3 border-t border-[var(--app-border-subtle)] space-y-2.5">
                       <div className="flex items-center justify-between text-xs font-semibold text-[var(--app-fg)]">
                         <div className="flex flex-wrap items-center gap-2">
-                          <KeyRound size={13} className="text-emerald-400" />
+                          <KeyRound size={13} className="text-emerald-700 dark:text-emerald-400" />
                           <span>Saved Bank Statement Passwords</span>
                         </div>
-                        <span className="text-[10px] font-mono opacity-60">
+                        <span className="text-[11px] font-mono text-[var(--app-fg-muted)]">
                           {storedBankPasswords.length} custom key(s)
                         </span>
                       </div>
@@ -2882,18 +2879,19 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                                     {sp.bank.replace(/_/g, " ")}
                                     {sp.hintPattern === "ACCOUNT_NUMBER" ? " (Account #)" : ""}
                                   </div>
-                                  <div className="text-[10px] text-emerald-400 font-mono flex items-center gap-1">
-                                    <Check size={9} /> Saved &amp; Encrypted
+                                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono flex items-center gap-1">
+                                    <Check size={10} /> Saved &amp; Encrypted
                                   </div>
                                 </div>
                               </div>
                               <button
                                 type="button"
                                 onClick={() => handleDeleteCustomBankPassword(sp.bank, sp.hintPattern)}
-                                className="text-[var(--app-muted)] hover:text-rose-400 p-1 rounded transition-colors cursor-pointer"
+                                className="w-10 h-10 flex items-center justify-center text-[var(--app-fg-muted)] hover:text-rose-700 dark:hover:text-rose-400 rounded-lg transition-colors cursor-pointer fintech-focus"
                                 title={`Delete saved key for ${sp.bank}`}
+                                aria-label={`Delete saved key for ${sp.bank}`}
                               >
-                                <Trash2 size={12} />
+                                <Trash2 size={14} />
                               </button>
                             </div>
                           ))}
@@ -2932,17 +2930,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             value={newBankPassword}
                             onChange={(e) => setNewBankPassword(e.target.value)}
                             placeholder={`Enter ${newBankName.replace(/_/g, " ")} password`}
-                            className="w-full text-xs font-mono px-3 pr-9 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] placeholder:text-[var(--app-muted)] placeholder:font-sans focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
+                            className="w-full min-h-10 text-xs font-mono px-3 pr-11 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card)] text-[var(--app-fg)] placeholder:text-[var(--app-muted)] placeholder:font-sans focus:outline-none focus:ring-1 focus:ring-emerald-500/50"
                           />
                           <button
                             type="button"
                             onClick={() => setShowNewBankPassword(!showNewBankPassword)}
-                            className="absolute inset-y-0 right-0 px-2.5 flex items-center text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                            className="absolute inset-y-0 right-0 w-10 flex items-center justify-center text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] cursor-pointer rounded-r-lg fintech-focus"
                             title={showNewBankPassword ? "Hide password" : "Show password"}
                             aria-label={showNewBankPassword ? "Hide password" : "Show password"}
                             aria-pressed={showNewBankPassword}
                           >
-                            {showNewBankPassword ? <EyeOff aria-hidden="true" size={12} /> : <Eye aria-hidden="true" size={12} />}
+                            {showNewBankPassword ? <EyeOff aria-hidden="true" size={14} /> : <Eye aria-hidden="true" size={14} />}
                           </button>
                         </div>
 
@@ -2968,7 +2966,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         <h3 className="text-xs font-bold uppercase tracking-wider font-mono text-[var(--app-fg)]">
                           {hasAnySaved ? "Update Identity Keys" : "Configure Identity Keys"}
                         </h3>
-                        <p className="text-[11px] opacity-60 mt-0.5">
+                        <p className="text-[11px] text-[var(--app-fg-muted)] mt-0.5">
                           Leave fields blank to keep their existing saved values. Only populated fields will be updated.
                         </p>
                       </div>
@@ -2981,7 +2979,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             setPhoneInput("");
                             setAccountNumberInput("");
                           }}
-                          className="text-[11px] text-[var(--app-muted)] hover:text-rose-400 transition-colors cursor-pointer"
+                          className="min-h-10 px-2 text-[11px] text-[var(--app-fg-muted)] hover:text-rose-700 dark:hover:text-rose-400 transition-colors cursor-pointer rounded-lg fintech-focus"
                         >
                           Clear inputs
                         </button>
@@ -2997,16 +2995,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                               <span>PAN Number</span>
                               {panInput.length === 10 ? (
                                 isPanValid ? (
-                                  <span className="text-[10px] text-emerald-400 font-mono font-normal flex items-center gap-0.5">
-                                    <Check size={10} /> Valid PAN
+                                  <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono font-normal flex items-center gap-0.5">
+                                    <Check size={11} /> Valid PAN
                                   </span>
                                 ) : (
-                                  <span className="text-[10px] text-amber-400 font-mono font-normal">
+                                  <span className="text-[11px] text-amber-800 dark:text-amber-400 font-mono font-normal">
                                     Format: 5L-4N-1L
                                   </span>
                                 )
                               ) : panInput.length > 0 ? (
-                                <span className="text-[10px] opacity-60 font-mono font-normal">
+                                <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono font-normal">
                                   {panInput.length}/10
                                 </span>
                               ) : null}
@@ -3044,11 +3042,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             <div className="flex items-center justify-between">
                               <span>Registered Mobile</span>
                               {phoneInput.length === 10 ? (
-                                <span className="text-[10px] text-emerald-400 font-mono font-normal flex items-center gap-0.5">
-                                  <Check size={10} /> 10 digits
+                                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono font-normal flex items-center gap-0.5">
+                                  <Check size={11} /> 10 digits
                                 </span>
                               ) : phoneInput.length > 0 ? (
-                                <span className="text-[10px] opacity-60 font-mono font-normal">
+                                <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono font-normal">
                                   {phoneInput.length}/10
                                 </span>
                               ) : null}
@@ -3072,11 +3070,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             <div className="flex items-center justify-between">
                               <span>Account Number</span>
                               {accountNumberInput.length >= 9 ? (
-                                <span className="text-[10px] text-emerald-400 font-mono font-normal flex items-center gap-0.5">
-                                  <Check size={10} /> Valid Digits
+                                <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-mono font-normal flex items-center gap-0.5">
+                                  <Check size={11} /> Valid Digits
                                 </span>
                               ) : accountNumberInput.length > 0 ? (
-                                <span className="text-[10px] opacity-60 font-mono font-normal">
+                                <span className="text-[11px] text-[var(--app-fg-subtle)] font-mono font-normal">
                                   {accountNumberInput.length} digits
                                 </span>
                               ) : null}
@@ -3097,10 +3095,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                   {/* Action Bar */}
                   <div className="flex items-center justify-between flex-wrap gap-3 pt-3 border-t border-[var(--app-border-subtle)] relative">
-                    <div className="flex items-center gap-2 text-xs text-[var(--app-muted)] max-w-md">
-                      <ShieldCheck size={15} className="text-emerald-400 flex-shrink-0" />
+                    <div className="flex items-center gap-2 text-xs text-[var(--app-fg-muted)] max-w-md">
+                      <ShieldCheck size={15} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
                       <span className="leading-tight text-[11px]">
-                        Protected by AES-256 GCM client-level encryption. Your keys are never exposed in logs or network requests.
+                        Protected by AES-256-GCM server-side encryption at rest. Your keys are never exposed in logs or client responses.
                       </span>
                     </div>
 
@@ -3131,7 +3129,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Account Profile Details</h2>
-                    <p className="text-xs opacity-60">Verified credentials and active authentication session</p>
+                    <p className="text-xs text-[var(--app-fg-muted)]">Verified credentials and active authentication session</p>
                   </div>
                 </div>
 
@@ -3144,16 +3142,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 {/* Email Item */}
                 <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-mono uppercase tracking-wider opacity-60 flex items-center gap-1.5">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-fg-muted)] flex items-center gap-1.5">
                       <Mail size={11} />
                       <span>Primary Email</span>
                     </span>
-                    <Badge variant="emerald" size="xs">Verified</Badge>
+                    <Badge variant="emerald" size="sm">Verified</Badge>
                   </div>
                   {user?.email ? (
                     <a
                       href={`mailto:${user.email}`}
-                      className="block text-xs font-semibold font-mono truncate text-[var(--app-fg)] hover:text-emerald-400 transition-colors"
+                      className="block text-xs font-semibold font-mono truncate text-[var(--app-fg)] hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
                     >
                       {user.email}
                     </a>
@@ -3166,7 +3164,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 {/* Full Legal / Auth Name */}
                 <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider opacity-60 flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-fg-muted)] flex items-center gap-1.5">
                     <User size={11} />
                     <span>Auth Identity Name</span>
                   </span>
@@ -3177,15 +3175,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 {/* Auth Provider */}
                 <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider opacity-60 flex items-center gap-1.5">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-fg-muted)] flex items-center gap-1.5">
                     <KeyRound size={11} />
                     <span>Authentication Provider</span>
                   </span>
                   <div className="text-xs font-semibold truncate text-[var(--app-fg)] flex items-center gap-1.5">
                     {isGoogleUser ? (
                       <>
-                        <span className="text-sky-400">Google OAuth (SSO)</span>
-                        <CheckCircle2 size={12} className="text-emerald-400" />
+                        <span className="text-sky-700 dark:text-sky-400">Google OAuth (SSO)</span>
+                        <CheckCircle2 size={12} className="text-emerald-700 dark:text-emerald-400" />
                       </>
                     ) : (
                       <span>Email & Secure Password</span>
@@ -3195,20 +3193,21 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 {/* Account UUID */}
                 <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-1">
-                  <span className="text-[10px] font-mono uppercase tracking-wider opacity-60">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-[var(--app-fg-muted)]">
                     Account UUID
                   </span>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono opacity-80 truncate select-all">
+                    <span className="text-xs font-mono text-[var(--app-fg-muted)] truncate select-all">
                       {user?.id || "-"}
                     </span>
                     <button
                       type="button"
                       onClick={handleCopyAccountId}
-                      className="p-1 rounded hover:bg-[var(--app-card-hover)] text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer"
+                      className="w-10 h-10 flex items-center justify-center rounded-lg hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-colors cursor-pointer fintech-focus"
                       title="Copy full UUID"
+                      aria-label="Copy full account UUID"
                     >
-                      {copiedAccountId ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                      {copiedAccountId ? <Check size={14} className="text-emerald-700 dark:text-emerald-400" /> : <Copy size={14} />}
                     </button>
                   </div>
                 </div>
@@ -3219,23 +3218,23 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             <Card className="p-6 sm:p-7 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start sm:items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 flex items-center justify-center flex-shrink-0">
                     <Smartphone size={18} />
                   </div>
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-bold tracking-tight">ArthaX Web App</h2>
                       {isPwaInstalled ? (
-                        <Badge variant="emerald" dot size="xs">
+                        <Badge variant="emerald" dot size="sm">
                           Installed
                         </Badge>
                       ) : (
-                        <Badge variant="neutral" size="xs">
+                        <Badge variant="neutral" size="sm">
                           Fast &amp; Offline Ready
                         </Badge>
                       )}
                     </div>
-                    <p className="text-xs opacity-60">
+                    <p className="text-xs text-[var(--app-fg-muted)]">
                       {isPwaInstalled
                         ? "Running in standalone app mode with offline access and instant launch."
                         : "Install ArthaX to your home screen or desktop for fullscreen view, offline access, and faster navigation."}
@@ -3244,7 +3243,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 </div>
 
                 {isPwaInstalled ? (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400 text-xs font-semibold self-start sm:self-center">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-xs font-semibold self-start sm:self-center">
                     <CheckCircle2 size={14} />
                     <span>App Installed</span>
                   </div>
@@ -3263,7 +3262,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               </div>
 
               {!isPwaInstalled && !canPromptNativePwa && (
-                <p className="text-[11px] opacity-55 pt-2 border-t border-[var(--app-border-subtle)]">
+                <p className="text-[11px] text-[var(--app-fg-muted)] pt-2 border-t border-[var(--app-border-subtle)]">
                   Click {isIosPwa ? '"Add to Home Screen"' : '"Install App"'} for step-by-step installation instructions in your browser.
                 </p>
               )}
@@ -3278,12 +3277,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               {/* Compact Header & Quick Bulk Actions */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--app-border-subtle)]">
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-6 h-6 rounded-md bg-sky-500/10 text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
+                  <div className="w-6 h-6 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
                     <FileText size={13} />
                   </div>
                   <div className="flex items-center gap-2 min-w-0">
                     <h2 className="text-xs font-semibold tracking-tight text-[var(--app-fg)] truncate">Statements & Reports</h2>
-                    <Badge variant="neutral" size="xs" className="font-mono text-[10px] px-1.5 py-0">
+                    <Badge variant="neutral" size="sm" className="font-mono text-[11px] px-2 py-0.5">
                       {loadingCounts ? "..." : `${counts.total} items`}
                     </Badge>
                   </div>
@@ -3346,39 +3345,39 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         <span className="font-medium text-xs tracking-tight truncate text-[var(--app-fg)]">
                           {ds.name}
                         </span>
-                        <span className="text-[10px] font-mono text-[var(--app-fg-muted)] bg-[var(--app-card)] px-1.5 py-0.5 rounded border border-[var(--app-border-subtle)] flex-shrink-0">
+                        <span className="text-[11px] font-mono text-[var(--app-fg-muted)] bg-[var(--app-card)] px-2 py-0.5 rounded border border-[var(--app-border-subtle)] flex-shrink-0">
                           {ds.count} {ds.count === 1 ? "row" : "rows"}
                         </span>
                       </div>
 
                       {/* Compact Dual Action Buttons */}
-                      <div className="flex items-center gap-1 flex-shrink-0">
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
                         <button
                           type="button"
-                          className="inline-flex items-center gap-1 h-6 px-2 text-[10px] font-medium rounded-md border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95"
+                          className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
                           disabled={exportingTarget !== null}
                           onClick={ds.pdfFn}
                           title={`Export ${ds.name} as PDF`}
                         >
                           {exportingTarget === ds.pdfTarget ? (
-                            <Loader2 size={10} className="animate-spin text-rose-400" />
+                            <Loader2 size={12} className="animate-spin text-rose-700 dark:text-rose-400" />
                           ) : (
-                            <FileText size={10} className="text-rose-400" />
+                            <FileText size={12} className="text-rose-700 dark:text-rose-400" />
                           )}
                           <span>PDF</span>
                         </button>
 
                         <button
                           type="button"
-                          className="inline-flex items-center gap-1 h-6 px-2 text-[10px] font-medium rounded-md border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95"
+                          className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
                           disabled={exportingTarget !== null}
                           onClick={ds.csvFn}
                           title={`Export ${ds.name} as CSV`}
                         >
                           {exportingTarget === ds.csvTarget ? (
-                            <Loader2 size={10} className="animate-spin text-emerald-400" />
+                            <Loader2 size={12} className="animate-spin text-emerald-700 dark:text-emerald-400" />
                           ) : (
-                            <FileSpreadsheet size={10} className="text-emerald-400" />
+                            <FileSpreadsheet size={12} className="text-emerald-700 dark:text-emerald-400" />
                           )}
                           <span>CSV</span>
                         </button>
@@ -3409,14 +3408,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Telegram Bot Integration</h2>
-                    <p className="text-xs opacity-60">Log expenses, check balances, and parse bank SMS alerts right from Telegram</p>
+                    <p className="text-xs text-[var(--app-fg-muted)]">Log expenses, check balances, and parse bank SMS alerts right from Telegram</p>
                   </div>
                 </div>
 
                 <div>
                   {loadingTelegram ? (
-                    <Badge variant="neutral" className="opacity-75 animate-pulse flex items-center gap-1.5 text-[10px]">
-                      <Loader2 size={11} className="animate-spin text-[#229ED9]" />
+                    <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
+                      <Loader2 size={11} className="animate-spin text-sky-700 dark:text-[#229ED9]" />
                       <span>Checking...</span>
                     </Badge>
                   ) : telegramData.is_linked ? (
@@ -3435,20 +3434,20 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                     <div className="space-y-1.5 flex-1 min-w-[200px]">
                       <div className="h-4 w-40 rounded bg-[var(--app-border-subtle)]" />
-                      <div className="h-3 w-56 rounded bg-[var(--app-border-subtle)] opacity-70" />
+                      <div className="h-3 w-56 rounded bg-[var(--app-border-subtle)]" />
                     </div>
-                    <div className="h-8 w-24 rounded-lg bg-[var(--app-border-subtle)] opacity-60" />
+                    <div className="h-8 w-24 rounded-lg bg-[var(--app-border-subtle)]" />
                   </div>
                 </div>
               ) : telegramData.is_linked ? (
                 <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                     <div className="space-y-1">
-                      <div className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
                         <CheckCircle2 size={14} />
                         <span>Telegram Chat Active</span>
                       </div>
-                      <p className="opacity-70 text-[11px]">
+                      <p className="text-[var(--app-fg-muted)] text-[11px]">
                         Chat ID: <span className="font-mono text-xs">{telegramData.telegram_chat_id}</span>
                         {telegramData.telegram_username && (
                           <span> • Username: <span className="font-mono">@{telegramData.telegram_username}</span></span>
@@ -3459,7 +3458,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="flex flex-wrap items-center gap-2">
                       <a
                         href={`tg://resolve?domain=${telegramData.bot_username}`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-medium transition-all shadow-sm"
+                        className="min-h-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-medium transition-all shadow-sm"
                       >
                         <Send size={12} />
                         <span>Open in App</span>
@@ -3469,16 +3468,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         href={`https://telegram.me/${telegramData.bot_username}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all shadow-sm"
+                        className="min-h-10 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all shadow-sm"
                       >
                         <span>Browser</span>
-                        <ExternalLink size={10} className="opacity-70" />
+                        <ExternalLink size={11} className="text-[var(--app-fg-muted)]" />
                       </a>
 
                       <Button
                         variant="outline"
                         size="sm"
-                        className="border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
+                        className="border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10"
                         loading={refreshingTelegram}
                         onClick={handleUnlinkTelegram}
                       >
@@ -3491,7 +3490,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 <div className="p-5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] space-y-4">
                   <div className="text-xs space-y-1">
                     <h3 className="font-semibold">Connect Your Telegram Account</h3>
-                    <p className="opacity-60">
+                    <p className="text-[var(--app-fg-muted)]">
                       Link your Telegram chat to automatically record expenses from text messages and forwarded bank debit alerts.
                     </p>
                   </div>
@@ -3500,7 +3499,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     {/* Option 1: 1-Click Deep Link */}
                     <div className="p-3.5 rounded-lg border border-[#229ED9]/20 bg-[#229ED9]/5 space-y-2.5 flex flex-col justify-between">
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#229ED9]">Quick Connect</span>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700 dark:text-[#229ED9]">Quick Connect</span>
                       </div>
 
                       <div className="space-y-2 pt-1">
@@ -3513,7 +3512,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                               ? `tg://resolve?domain=${telegramData.bot_username}&start=${encodeURIComponent(user.id)}`
                               : `tg://resolve?domain=${telegramData.bot_username}`
                           }
-                          className="inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-semibold transition-all shadow-sm"
+                          className="min-h-10 inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg bg-[#229ED9] hover:bg-[#1e8ec3] text-white text-xs font-semibold transition-all shadow-sm"
                         >
                           <Send size={13} />
                           <span>Open in Telegram App</span>
@@ -3530,10 +3529,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           }
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center justify-center gap-2 w-full py-1.5 px-3 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all"
+                          className="min-h-10 inline-flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg border border-[#229ED9]/30 hover:bg-[#229ED9]/10 text-xs font-medium transition-all"
                         >
                           <span>Open in Browser (telegram.me)</span>
-                          <ExternalLink size={11} className="opacity-70" />
+                          <ExternalLink size={11} className="text-[var(--app-fg-muted)]" />
                         </a>
                       </div>
                     </div>
@@ -3541,7 +3540,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     {/* Option 2: Copy Command */}
                     <div className="p-3.5 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5 flex flex-col justify-between">
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider opacity-60">Link Token</span>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--app-fg-muted)]">Link Token</span>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-[var(--app-bg)] border border-[var(--app-border-subtle)] min-w-0">
@@ -3606,7 +3605,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Gmail Bank Statement Discovery</h2>
-                    <p className="text-xs opacity-60">
+                    <p className="text-xs text-[var(--app-fg-muted)]">
                       Auto-discover monthly e-statements (SBI, HDFC, ICICI, etc.) and automatically create account cards
                     </p>
                   </div>
@@ -3614,8 +3613,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 <div>
                   {loadingGmail ? (
-                    <Badge variant="neutral" className="opacity-75 animate-pulse flex items-center gap-1.5 text-[10px]">
-                      <Loader2 size={11} className="animate-spin text-rose-500" />
+                    <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
+                      <Loader2 size={11} className="animate-spin text-rose-700 dark:text-rose-500" />
                       <span>Checking...</span>
                     </Badge>
                   ) : gmailStatus.connected ? (
@@ -3638,16 +3637,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               {gmailStatus.connected ? (
                 <div className="space-y-4">
                   {gmailStatus.syncStatus === "EXPIRED" && (
-                    <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs flex items-center justify-between flex-wrap gap-2.5 shadow-sm">
+                    <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-xs flex items-center justify-between flex-wrap gap-2.5 shadow-sm">
                       <div className="flex flex-wrap items-center gap-2">
-                        <AlertTriangle size={15} className="flex-shrink-0 text-amber-400" />
+                        <AlertTriangle size={15} className="flex-shrink-0 text-amber-700 dark:text-amber-400" />
                         <span>Google OAuth session expired. Re-authenticate to renew bank statement scanning authorization.</span>
                       </div>
                       <Button
                         variant="outline"
                         size="sm"
                         onClick={handleGoogleOAuthConnect}
-                        className="border-amber-500/40 text-amber-300 hover:bg-amber-500/20 text-[11px] gap-1.5 font-medium"
+                        className="border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 text-[11px] gap-1.5 font-medium"
                       >
                         <RefreshCw size={11} />
                         <span>Reconnect Google</span>
@@ -3659,10 +3658,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div>
                         <div className="font-semibold text-[var(--app-foreground)] flex items-center gap-2">
-                          <CheckCircle2 size={15} className="text-emerald-400" />
+                          <CheckCircle2 size={15} className="text-emerald-700 dark:text-emerald-400" />
                           <span>Active Connection: {gmailStatus.email}</span>
                         </div>
-                        <p className="text-[11px] opacity-60 mt-0.5">
+                        <p className="text-[11px] text-[var(--app-fg-muted)] mt-0.5">
                           {(() => {
                             const checkpointMs = gmailStatus.lastSyncAt ? Date.parse(gmailStatus.lastSyncAt) : 0;
                             const latestJobDate =
@@ -3781,7 +3780,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       >
                         <div
                           className={`font-semibold flex items-center gap-1.5 ${
-                            hasWarnings ? "text-amber-400" : "text-emerald-400"
+                            hasWarnings ? "text-amber-800 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"
                           }`}
                         >
                           {hasWarnings ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
@@ -3789,7 +3788,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             {hasWarnings ? "Discovery & Ingestion Completed with Warnings" : "Discovery & Ingestion Completed"}
                           </span>
                         </div>
-                        <div className="text-[11px] opacity-80 space-y-1">
+                        <div className="text-[11px] text-[var(--app-fg-muted)] space-y-1">
                           {"messagesScanned" in displayResult && displayResult.messagesScanned !== undefined && (
                             <div>Messages matched in Gmail: <strong>{displayResult.messagesScanned}</strong></div>
                           )}
@@ -3800,22 +3799,22 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                               : null}
                           </div>
                           {(displayResult.failedCount || 0) > 0 && (
-                            <div className="text-amber-400 font-medium">
+                            <div className="text-amber-800 dark:text-amber-400 font-medium">
                               Failed to parse: <strong>{displayResult.failedCount}</strong> statement(s)
                               {displayResult.error ? ` — ${displayResult.error}` : ""}
                             </div>
                           )}
                           {"skippedNonFinancial" in displayResult && (displayResult.skippedNonFinancial || 0) > 0 && (
-                            <div className="text-amber-400">
+                            <div className="text-amber-800 dark:text-amber-400">
                               Skipped <strong>{displayResult.skippedNonFinancial}</strong> non-statement or unreadable attachment(s).
                             </div>
                           )}
                           <div>Extracted: <strong>{displayResult.transactionsExtracted}</strong> transaction(s) {displayResult.transactionsImported !== undefined && (
-                            <span className="opacity-75 font-normal">({displayResult.transactionsImported} new imported{displayResult.duplicatesSkipped ? `, ${displayResult.duplicatesSkipped} verified duplicates` : ""})</span>
+                            <span className="text-[var(--app-fg-muted)] font-normal">({displayResult.transactionsImported} new imported{displayResult.duplicatesSkipped ? `, ${displayResult.duplicatesSkipped} verified duplicates` : ""})</span>
                           )}</div>
                           {displayResult.accountsCreated && displayResult.accountsCreated.length > 0 && (
-                            <div className="text-emerald-300 font-semibold flex items-center flex-wrap gap-1.5 mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
-                              <Landmark size={14} className="text-emerald-400 flex-shrink-0" />
+                            <div className="text-emerald-800 dark:text-emerald-300 font-semibold flex items-center flex-wrap gap-1.5 mt-1.5 p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
+                              <Landmark size={14} className="text-emerald-700 dark:text-emerald-400 flex-shrink-0" />
                               <span>Auto-created account cards:</span>
                               {displayResult.accountsCreated.map((accName: string) => (
                                 <span
@@ -3836,13 +3835,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   {automationStatus?.pendingAttachments && automationStatus.pendingAttachments.passwordRequiredCount > 0 && (
                     <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs flex items-center justify-between flex-wrap gap-3">
                       <div className="space-y-0.5">
-                        <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+                        <div className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                           <Lock size={13} />
                           <span>
                             {automationStatus.pendingAttachments.passwordRequiredCount} encrypted statement(s) waiting for password
                           </span>
                         </div>
-                        <div className="text-[11px] opacity-85 flex items-center flex-wrap gap-1.5">
+                        <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center flex-wrap gap-1.5">
                           <span>Detected source(s):</span>
                           {(automationStatus.pendingAttachments.banksRequiringPassword || []).length > 0 ? (
                             (automationStatus.pendingAttachments.banksRequiringPassword || []).map((b) => (
@@ -3896,7 +3895,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             noticeMessage: "Provide decryption password(s) to unlock pending Gmail statements.",
                           });
                         }}
-                        className="border-amber-500/40 text-amber-300 hover:bg-amber-500/20 text-xs"
+                        className="border-amber-500/40 text-amber-800 dark:text-amber-300 hover:bg-amber-500/20 text-xs"
                       >
                         <KeyRound size={12} className="mr-1.5" />
                         <span>Unlock Pending Statements</span>
@@ -3910,19 +3909,19 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   {/* Instructions */}
                   <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] text-xs space-y-2">
                     <div className="font-semibold flex items-center gap-1.5 text-[var(--app-foreground)]">
-                      <Zap size={13} className="text-amber-400" />
+                      <Zap size={13} className="text-amber-700 dark:text-amber-400" />
                       <span>How Gmail Automated Statement Discovery Works:</span>
                     </div>
-                    <ol className="list-decimal list-inside space-y-1.5 opacity-80 text-[11px] leading-relaxed">
+                    <ol className="list-decimal list-inside space-y-1.5 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
                       <li>Click <strong>Connect with Google</strong> below to authorize statement read access with Google OAuth.</li>
                       <li>ArthaX automatically discovers incoming bank e-statements (SBI, HDFC, ICICI, Axis, Kotak, PNB &amp; more).</li>
-                      <li>Statements are automatically unlocked in the background using your basic details saved in <strong>Profile &amp; Identity</strong> (zero password prompts).</li>
+                      <li>Statements are automatically unlocked in the background using your basic details saved in <strong>Profile &amp; Identity</strong> (without repeated password prompts).</li>
                       <li>Account cards, transactions, and live balances are created and reconciled automatically.</li>
                     </ol>
                   </div>
 
                   <div className="flex items-center justify-between flex-wrap gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-                    <div className="text-[11px] opacity-75 flex items-center gap-2 flex-wrap">
+                    <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-2 flex-wrap">
                       <div className="flex items-center -space-x-1.5">
                         {["SBI", "HDFC", "ICICI", "Axis", "Kotak", "Indian Bank"].map((bankName) => (
                           <div key={bankName} className="ring-1 ring-[var(--app-card)] rounded-md">
@@ -3975,7 +3974,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Zerodha Kite &amp; Coin Integration</h2>
-                    <p className="text-xs opacity-60">
+                    <p className="text-xs text-[var(--app-fg-muted)]">
                       Sync your live Demat Stocks, F&amp;O Positions, and Mutual Funds (Coin) directly into ArthaX
                     </p>
                   </div>
@@ -3983,8 +3982,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 <div>
                   {loadingZerodha ? (
-                    <Badge variant="neutral" className="opacity-75 animate-pulse flex items-center gap-1.5 text-[10px]">
-                      <Loader2 size={11} className="animate-spin text-orange-400" />
+                    <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
+                      <Loader2 size={11} className="animate-spin text-amber-700 dark:text-amber-400" />
                       <span>Checking...</span>
                     </Badge>
                   ) : zerodhaStatus.connected ? (
@@ -4007,30 +4006,30 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                     <div className="space-y-1.5 flex-1 min-w-[200px]">
                       <div className="h-4 w-48 rounded bg-[var(--app-border-subtle)]" />
-                      <div className="h-3 w-72 rounded bg-[var(--app-border-subtle)] opacity-70" />
+                      <div className="h-3 w-72 rounded bg-[var(--app-border-subtle)]" />
                     </div>
-                    <div className="h-8 w-28 rounded-lg bg-[var(--app-border-subtle)] opacity-60" />
+                    <div className="h-8 w-28 rounded-lg bg-[var(--app-border-subtle)]" />
                   </div>
                 </div>
               ) : zerodhaStatus.connected ? (
                 <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 space-y-4">
                   <div className="flex items-center justify-between flex-wrap gap-3 text-xs">
                     <div className="space-y-1">
-                      <div className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                      <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
                         <CheckCircle2 size={14} />
                         <span>Kite Session Active &amp; Ready</span>
                       </div>
-                      <p className="opacity-70 text-[11px]">
+                      <p className="text-[var(--app-fg-muted)] text-[11px]">
                         Client ID: <span className="font-mono text-xs font-semibold">{zerodhaStatus.userProfile?.client_id || "ZERODHA"}</span>
                         {zerodhaStatus.apiKeyMasked && (
-                          <span> • API Key: <span className="font-mono font-semibold text-emerald-400">{zerodhaStatus.apiKeyMasked}</span></span>
+                          <span> • API Key: <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">{zerodhaStatus.apiKeyMasked}</span></span>
                         )}
                         {zerodhaStatus.userProfile?.email && (
                           <span>
                             {" • "}
                             <a
                               href={`mailto:${zerodhaStatus.userProfile.email}`}
-                              className="hover:text-emerald-400 hover:underline transition-colors break-all"
+                              className="hover:text-emerald-700 dark:hover:text-emerald-400 hover:underline transition-colors break-all"
                             >
                               {zerodhaStatus.userProfile.email}
                             </a>
@@ -4069,11 +4068,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   {zerodhaStatus.autoLoginConfigured ? (
                     <div className="p-4 rounded-xl border border-emerald-500/20 bg-emerald-500/5 flex items-center justify-between flex-wrap gap-3">
                       <div className="text-xs space-y-1">
-                        <div className="font-semibold text-emerald-400 flex items-center gap-1.5">
-                          <Zap size={14} className="fill-emerald-400" />
+                        <div className="font-semibold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                          <Zap size={14} className="fill-emerald-700 dark:fill-emerald-400" />
                           <span>Automated Daily Login Active</span>
                         </div>
-                        <p className="opacity-70 text-[11px]">
+                        <p className="text-[var(--app-fg-muted)] text-[11px]">
                           Auto-login is configured for user {zerodhaStatus.autoLoginUserIdMasked || "Kite"}. Your session automatically renews daily at 8:30 AM IST and on page load without manual button clicks.
                         </p>
                       </div>
@@ -4092,11 +4091,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   ) : zerodhaStatus.configured ? (
                     <div className="p-4 rounded-xl border border-amber-500/20 bg-amber-500/5 flex items-center justify-between flex-wrap gap-3">
                       <div className="text-xs space-y-1">
-                        <div className="font-semibold text-amber-400 flex items-center gap-1.5">
+                        <div className="font-semibold text-amber-800 dark:text-amber-400 flex items-center gap-1.5">
                           <AlertTriangle size={14} />
                           <span>Daily Session Required</span>
                         </div>
-                        <p className="opacity-70 text-[11px]">
+                        <p className="text-[var(--app-fg-muted)] text-[11px]">
                           Your API keys ({zerodhaStatus.apiKeyMasked}) are saved. Zerodha access tokens expire daily at 6:00 AM IST. Log in to renew today&apos;s session, or enable auto-login below.
                         </p>
                       </div>
@@ -4106,7 +4105,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                             href={zerodhaStatus.loginUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold shadow-sm transition-all"
+                            className="min-h-10 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-sm transition-all"
                           >
                             <BankLogo name="zerodha" size={14} />
                             <span>Login with Kite</span>
@@ -4123,7 +4122,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <label className="text-xs font-semibold flex items-center justify-between">
                         <span>Kite API Key</span>
                         {zerodhaStatus.configured && zerodhaStatus.apiKeyMasked && (
-                          <span className="text-[10px] text-emerald-400 font-normal">
+                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-normal">
                             Saved ({zerodhaStatus.apiKeyMasked})
                           </span>
                         )}
@@ -4142,7 +4141,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <label className="text-xs font-semibold flex items-center justify-between">
                         <span>Kite API Secret</span>
                         {zerodhaStatus.configured && (
-                          <span className="text-[10px] text-emerald-400 font-normal">
+                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 font-normal">
                             Saved &amp; Encrypted
                           </span>
                         )}
@@ -4152,7 +4151,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         name="kite_api_secret_custom"
                         autoComplete="new-password"
                         data-form-type="other"
-                        placeholder={zerodhaStatus.configured ? "•••••••••••••••• (Saved)" : "e.g. 32-character API Secret"}
+                        placeholder={zerodhaStatus.configured ? "Saved (enter new secret to replace)" : "e.g. 32-character API Secret"}
                         value={zerodhaApiSecret}
                         onChange={(e) => setZerodhaApiSecret(e.target.value)}
                         className="font-mono text-xs"
@@ -4161,9 +4160,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
 
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold flex items-center justify-between">
+                    <label className="text-xs font-semibold flex items-center justify-between gap-2 flex-wrap">
                       <span>Request Token (Optional / Direct Token Exchange)</span>
-                      <span className="text-[10px] opacity-60">Paste from Kite redirect URL or leave blank to authenticate via button</span>
+                      <span className="text-[11px] text-[var(--app-fg-muted)] font-normal">Paste from Kite redirect URL or leave blank to authenticate via button</span>
                     </label>
                     <Input
                       placeholder="Paste request_token from Kite redirect (optional)"
@@ -4174,9 +4173,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
 
                   <div className="flex items-center justify-between flex-wrap gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-                    <div className="text-[11px] opacity-60 flex items-center gap-1.5 flex-wrap min-w-0">
+                    <div className="text-[11px] text-[var(--app-fg-muted)] flex items-center gap-1.5 flex-wrap min-w-0">
                       <span>Redirect URL for Kite Developer Portal:</span>
-                      <code className="bg-[var(--app-bg)] px-1.5 py-0.5 rounded border font-mono text-[10px] break-all max-w-full">
+                      <code className="bg-[var(--app-bg)] px-1.5 py-0.5 rounded border font-mono text-[11px] break-all max-w-full">
                         {typeof window !== "undefined"
                           ? `${window.location.origin}/api/v1/integrations/zerodha/callback`
                           : "https://arthax.vercel.app/api/v1/integrations/zerodha/callback"}
@@ -4198,23 +4197,23 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   {/* Auto-Login Instructions Card */}
                   <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] text-xs space-y-2">
                     <div className="font-semibold flex items-center gap-1.5 text-[var(--app-foreground)]">
-                      <Zap size={13} className="text-amber-400" />
+                      <Zap size={13} className="text-amber-700 dark:text-amber-400" />
                       <span>How to enable Daily Auto-Login:</span>
                     </div>
-                    <ol className="list-decimal list-inside space-y-1 opacity-80 text-[11px] leading-relaxed">
+                    <ol className="list-decimal list-inside space-y-1 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
                       <li>In Kite Web, open <strong>My Profile &rarr; Password & Security &rarr; Enable External TOTP</strong>.</li>
                       <li>Copy the 32-character secret key underneath the QR code.</li>
                       <li>Add your credentials to <code className="font-mono bg-[var(--app-bg)] px-1 rounded">.env.local</code>:</li>
                     </ol>
-                    <div className="p-2.5 rounded-lg bg-[var(--app-bg)] border border-[var(--app-border-subtle)] font-mono text-[11px] space-y-0.5 select-all text-emerald-400 overflow-x-auto break-all">
+                    <div className="p-2.5 rounded-lg bg-[var(--app-bg)] border border-[var(--app-border-subtle)] font-mono text-[11px] space-y-0.5 select-all text-emerald-700 dark:text-emerald-400 overflow-x-auto break-all">
                       <div>ZERODHA_USER_ID=your_client_id</div>
                       <div>ZERODHA_PASSWORD=your_kite_password</div>
                       <div>ZERODHA_TOTP_SECRET=your_32_char_totp_secret</div>
                       <div>ZERODHA_API_KEY=your_kite_api_key</div>
                       <div>ZERODHA_API_SECRET=your_kite_api_secret</div>
                     </div>
-                    <p className="text-[10px] opacity-60">
-                      Once added, ArthaX computes the 6-digit 2FA code programmatically and syncs your portfolio silently every morning with zero clicks.
+                    <p className="text-[11px] text-[var(--app-fg-muted)]">
+                      Once added, ArthaX computes the 6-digit 2FA code programmatically and syncs your portfolio silently every morning automatically.
                     </p>
                   </div>
                 </div>
@@ -4236,7 +4235,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   </div>
                   <div>
                     <h2 className="text-sm font-bold tracking-tight">Binance Spot Integration</h2>
-                    <p className="text-xs opacity-60">
+                    <p className="text-xs text-[var(--app-fg-muted)]">
                       Auto-sync spot coin balances, real-time USD valuation, and portfolio allocations
                     </p>
                   </div>
@@ -4244,8 +4243,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
                 <div>
                   {loadingBinance ? (
-                    <Badge variant="neutral" className="opacity-75 animate-pulse flex items-center gap-1.5 text-[10px]">
-                      <Loader2 size={11} className="animate-spin text-amber-400" />
+                    <Badge variant="neutral" className="animate-pulse flex items-center gap-1.5 text-[11px]">
+                      <Loader2 size={11} className="animate-spin text-amber-700 dark:text-amber-400" />
                       <span>Checking...</span>
                     </Badge>
                   ) : binanceStatus.connected ? (
@@ -4265,10 +4264,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div>
                         <div className="font-semibold text-[var(--app-foreground)] flex items-center gap-2">
-                          <CheckCircle2 size={15} className="text-emerald-400" />
+                          <CheckCircle2 size={15} className="text-emerald-700 dark:text-emerald-400" />
                           <span>Active Binance Spot Connection</span>
                         </div>
-                        <p className="text-[11px] opacity-60 mt-0.5">
+                        <p className="text-[11px] text-[var(--app-fg-muted)] mt-0.5">
                           {binanceStatus.lastSyncedAt
                             ? `Last synchronized: ${new Date(binanceStatus.lastSyncedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
                             : "Never synced"}
@@ -4307,12 +4306,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                       <KeyRound size={14} />
                       <span>How to generate a Read-Only Binance API Key:</span>
                     </div>
-                    <ol className="list-decimal list-inside space-y-1 text-[11px] opacity-90 pl-1 leading-relaxed">
+                    <ol className="list-decimal list-inside space-y-1 text-[11px] pl-1 leading-relaxed">
                       <li>Log in to Binance and navigate to <strong>Profile &rarr; API Management</strong>.</li>
                       <li>Click <strong>Create API</strong> and choose <strong>System generated</strong>.</li>
                       <li>Label it (e.g. <code>arthaX</code>) and finish 2FA.</li>
                       <li>Under API Restrictions, ensure <strong>ONLY &quot;Enable Reading&quot;</strong> is checked.</li>
-                      <li>Leave Spot Trading, Margin, and Withdrawals <strong>UNCHECKED</strong> for zero risk.</li>
+                      <li>Leave Spot Trading, Margin, and Withdrawals <strong>UNCHECKED</strong> to keep the key strictly read-only.</li>
                     </ol>
                   </div>
 
@@ -4387,17 +4386,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             {/* Safeguard & Export Options Card */}
             <Card className="p-6 space-y-4 text-xs">
               <div className="flex items-center gap-2.5 font-bold text-sm">
-                <ShieldCheck size={16} className="text-emerald-400" />
+                <ShieldCheck size={16} className="text-emerald-700 dark:text-emerald-400" />
                 <span>Safeguards & Export Options Prior to Deletion</span>
               </div>
-              <p className="opacity-70 leading-relaxed">
+              <p className="text-[var(--app-fg-muted)] leading-relaxed">
                 Before initiating a master wipe, we strongly encourage generating an offline JSON backup or downloading your consolidated CSV statements. Once the wipe is processed, all data will be permanently expunged from the PostgreSQL database and Redis caching layer.
               </p>
               <div className="flex items-center gap-3 pt-1 flex-wrap">
                 <Button
                   variant="outline"
                   size="sm"
-                  className="border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
+                  className="border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
                   icon={<Download size={13} />}
                   disabled={exportingTarget !== null}
                   onClick={handleExportAllJSON}
@@ -4407,7 +4406,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 <Button
                   variant="outline"
                   size="sm"
-                  className="border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
+                  className="border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10"
                   icon={<FileText size={13} />}
                   disabled={exportingTarget !== null}
                   onClick={handleExportMasterPDF}
@@ -4434,10 +4433,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             <div className="font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
               <span>Are you absolutely certain?</span>
             </div>
-            <p className="opacity-80 leading-relaxed text-rose-950 dark:text-rose-200">
+            <p className="leading-relaxed text-rose-950 dark:text-rose-200">
               You are about to delete all data from your account. The following records will be permanently removed:
             </p>
-            <ul className="list-disc list-inside space-y-1 opacity-90 pl-1 font-mono text-[11px] text-rose-800 dark:text-rose-200">
+            <ul className="list-disc list-inside space-y-1 pl-1 font-mono text-[11px] text-rose-800 dark:text-rose-200">
               <li>All Expenses & Receipts ({counts.expenses} items)</li>
               <li>All Income Records ({counts.income} items)</li>
               <li>All Account Transfers</li>
@@ -4454,13 +4453,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           >
             <div className="min-w-0">
               <div className="font-semibold text-xs">Recommended: Download Backup</div>
-              <div className="text-[11px] opacity-60 truncate">Save a complete JSON snapshot prior to wiping.</div>
+              <div className="text-[11px] text-[var(--app-fg-muted)] truncate">Save a complete JSON snapshot prior to wiping.</div>
             </div>
             <Button
               variant="outline"
               size="xs"
-              className="border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
-              icon={exportingTarget === "all_json" ? <Loader2 size={12} className="animate-spin text-emerald-400" /> : <Download size={12} />}
+              className="min-h-10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
+              icon={exportingTarget === "all_json" ? <Loader2 size={12} className="animate-spin text-emerald-700 dark:text-emerald-400" /> : <Download size={12} />}
               disabled={exportingTarget !== null || isWiping}
               onClick={handleExportAllJSON}
             >
@@ -4473,7 +4472,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
             <Input
               label={
                 <span>
-                  To confirm, type <span className="font-mono text-rose-400 font-extrabold select-all">DELETE</span> in the box below:
+                  To confirm, type <span className="font-mono text-rose-700 dark:text-rose-400 font-extrabold select-all">DELETE</span> in the box below:
                 </span>
               }
               value={wipeConfirmationInput}
