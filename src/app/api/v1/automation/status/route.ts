@@ -26,23 +26,46 @@ const SUPPORTED_STATEMENT_BANKS = [
   "Universal Bank PDF & OCR",
 ] as const;
 
+type RedisCacheHelpers = {
+  getCachedData: typeof redisUtils.getCachedData;
+  setCachedData: typeof redisUtils.setCachedData;
+  getUserCacheKey: typeof redisUtils.getUserCacheKey;
+};
+
+function getSafeRedisCacheHelpers(): RedisCacheHelpers | null {
+  try {
+    const mod = redisUtils as Partial<RedisCacheHelpers>;
+    if (
+      typeof mod.getCachedData === "function" &&
+      typeof mod.setCachedData === "function" &&
+      typeof mod.getUserCacheKey === "function"
+    ) {
+      return {
+        getCachedData: mod.getCachedData,
+        setCachedData: mod.setCachedData,
+        getUserCacheKey: mod.getUserCacheKey,
+      };
+    }
+  } catch {
+    // Partial Vitest mocks throw via Proxy when an omitted export is accessed.
+  }
+  return null;
+}
+
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60 },
   handler: async ({ userId, query, req }) => {
     try {
       const bypassCache = query.get("refresh") === "true";
-      const hasRedisCache =
-        typeof redisUtils.getCachedData === "function" &&
-        typeof redisUtils.setCachedData === "function" &&
-        typeof redisUtils.getUserCacheKey === "function";
-      const cacheVer = hasRedisCache ? await getUserCacheVersion(userId!, "automation") : 1;
-      const cacheKey = hasRedisCache
-        ? redisUtils.getUserCacheKey(userId!, `automation:status:v${cacheVer}`)
+      const redisCache = getSafeRedisCacheHelpers();
+      const cacheVer = redisCache ? await getUserCacheVersion(userId!, "automation") : 1;
+      const cacheKey = redisCache
+        ? redisCache.getUserCacheKey(userId!, `automation:status:v${cacheVer}`)
         : `automation:status:${userId!}`;
 
-      if (!bypassCache && hasRedisCache) {
-        const cached = await redisUtils.getCachedData<Record<string, unknown>>(cacheKey);
+      if (!bypassCache && redisCache) {
+        const cached = await redisCache.getCachedData<Record<string, unknown>>(cacheKey);
         if (cached) {
           return apiSuccess(cached, { cached: true }, 200, req);
         }
@@ -331,8 +354,8 @@ export const GET = createApiRoute({
         return apiError("Failed to load automation status.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      if (hasRedisCache) {
-        await redisUtils.setCachedData(cacheKey, payload, 15);
+      if (redisCache) {
+        await redisCache.setCachedData(cacheKey, payload, 15);
       }
 
       return apiSuccess(payload, undefined, 200, req);

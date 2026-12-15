@@ -98,6 +98,21 @@ def test_overdraft_negative_bank_balance(engine):
     assert res["net_worth"] == "5000.00"
 
 
+def test_negative_liability_balance_is_credit_surplus_not_debt(engine):
+    res = engine.calculate({
+        "accounts": [
+            {"id": "a1", "name": "Savings", "type": "Bank", "classification": "asset", "balance": "10000.00"},
+            {"id": "a2", "name": "ICICI Credit Card", "type": "Credit Card", "classification": "liability", "balance": "-500.00"},
+            {"id": "a3", "name": "Axis Credit Card", "type": "Credit Card", "classification": "liability", "balance": "2000.00"},
+        ]
+    })
+    assert res["total_assets"] == "10500.00"
+    assert res["assets_breakdown"]["liquid_cash"] == "500.00"
+    assert res["total_liabilities"] == "2000.00"
+    assert res["liabilities_breakdown"]["credit_cards"] == "2000.00"
+    assert res["net_worth"] == "8500.00"
+
+
 def test_crypto_unavailable_or_stale_fx_degrades_pricing_fidelity(engine):
     payload_unavailable = {
         "accounts": [{"name": "Bank", "balance": "10000.00", "classification": "asset"}],

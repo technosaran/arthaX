@@ -87,15 +87,20 @@ class NetWorthEngine(BaseCalculator):
             )
 
             if is_liability:
-                # Liability balance: standard balance represents outstanding debt
-                debt_amt = abs(bal) if bal > 0 else abs(bal)
-                if "credit" in acc_type or "credit" in acc_name:
-                    credit_card_debt += debt_amt
-                elif "loan" in acc_type or "loan" in acc_name:
-                    loan_liabilities += debt_amt
+                # Liability balance: positive balance represents outstanding debt;
+                # negative balance (e.g. overpaid credit card / refund) is a credit surplus.
+                if bal < Decimal("0"):
+                    surplus = abs(bal)
+                    liquid_cash += surplus
+                    total_account_assets += surplus
                 else:
-                    other_liabilities += debt_amt
-                total_liabilities += debt_amt
+                    if "credit" in acc_type or "credit" in acc_name:
+                        credit_card_debt += bal
+                    elif "loan" in acc_type or "loan" in acc_name:
+                        loan_liabilities += bal
+                    else:
+                        other_liabilities += bal
+                    total_liabilities += bal
             else:
                 # Asset account: can be positive or negative (overdraft)
                 if "cash" in acc_type or "cash" in acc_name:
