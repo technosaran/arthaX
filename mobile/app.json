@@ -28,7 +28,9 @@
     "web": {
       "favicon": "./assets/icon.png"
     },
-    "extra": {},
+    "extra": {
+      "apiUrl": "https://arthax.vercel.app"
+    },
     "plugins": [
       [
         "expo-splash-screen",

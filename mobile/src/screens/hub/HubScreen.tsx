@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, TextInput, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, TextInput, Alert, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   PieChart,
@@ -15,9 +15,14 @@ import {
   TrendingUp,
   TrendingDown,
   FileCheck,
+  Sparkles,
+  RefreshCw,
+  Mail,
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
+import { useAuth } from '../../context/AuthContext';
 import { useFinancial } from '../../context/FinancialContext';
+import { askAiAdvisor, triggerGmailSync, triggerZerodhaSync } from '../../api/webApiClient';
 import { Header } from '../../components/Header';
 import { Card } from '../../components/Card';
 import { CurrencyText } from '../../components/CurrencyText';
@@ -29,6 +34,7 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding, MONO_FONT, NUMERIC_KEYBOARD }
 export const HubScreen = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const { isDemoUser } = useAuth();
   const {
     goals,
     addNewGoal,
@@ -39,9 +45,17 @@ export const HubScreen = () => {
     budgets,
     familyMembersCount,
     isPrivacyMasked,
+    refreshData,
   } = useFinancial();
 
   const [goalModalVisible, setGoalModalVisible] = useState(false);
+
+  // AI Financial Advisor state
+  const [aiQuestion, setAiQuestion] = useState('');
+  const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [aiMode, setAiMode] = useState<string | null>(null);
+  const [isAskingAi, setIsAskingAi] = useState(false);
+  const [syncingTarget, setSyncingTarget] = useState<'gmail' | 'zerodha' | null>(null);
 
   // New Goal Form
   const [goalTitle, setGoalTitle] = useState('');
@@ -80,6 +94,50 @@ export const HubScreen = () => {
     setGoalCurrent('');
     setGoalDeadline('');
     Alert.alert('Goal Added', `Created target for ${goalTitle.trim()}`);
+  };
+
+  const handleAskAi = async () => {
+    const trimmed = aiQuestion.trim();
+    if (trimmed.length < 2) {
+      Alert.alert('Enter a Question', 'Ask about your spending, runway, tax harvesting, or portfolio.');
+      return;
+    }
+    setIsAskingAi(true);
+    const res = await askAiAdvisor(trimmed, true);
+    setIsAskingAi(false);
+    if (!res.ok || !res.data) {
+      Alert.alert('AI Advisor', res.error || 'Could not reach ArthaX AI right now.');
+      return;
+    }
+    setAiAnswer(res.data.answer);
+    setAiMode(res.data.mode);
+  };
+
+  const handleCloudSync = async (target: 'gmail' | 'zerodha') => {
+    setSyncingTarget(target);
+    if (target === 'gmail') {
+      const res = await triggerGmailSync({ maxMessages: 30 });
+      setSyncingTarget(null);
+      if (!res.ok) {
+        Alert.alert('Gmail Sync', res.error || 'Failed to sync Gmail statements and alerts.');
+        return;
+      }
+      await refreshData();
+      Alert.alert('Gmail Sync Complete', res.data?.message || 'Statements and bank alerts synced.');
+      return;
+    }
+
+    const res = await triggerZerodhaSync();
+    setSyncingTarget(null);
+    if (!res.ok) {
+      Alert.alert('Zerodha Sync', res.error || 'Failed to sync Zerodha portfolio.');
+      return;
+    }
+    await refreshData();
+    Alert.alert(
+      'Zerodha Sync Complete',
+      res.data?.message || 'Synced stocks, mutual funds, bonds, and F&O.'
+    );
   };
 
   return (
@@ -293,7 +351,51 @@ export const HubScreen = () => {
           <View style={{ gap: 14 }}>
             {goals.map((g) => {
               const pct = g.targetAmount > 0 ? Math.min(100, Math.max(0, (g.currentAmount / g.targetAmount) * 100)) : 0;
-              return (
+              const handleAskAi = async () => {
+    const trimmed = aiQuestion.trim();
+    if (trimmed.length < 2) {
+      Alert.alert('Enter a Question', 'Ask about your spending, runway, tax harvesting, or portfolio.');
+      return;
+    }
+    setIsAskingAi(true);
+    const res = await askAiAdvisor(trimmed, true);
+    setIsAskingAi(false);
+    if (!res.ok || !res.data) {
+      Alert.alert('AI Advisor', res.error || 'Could not reach ArthaX AI right now.');
+      return;
+    }
+    setAiAnswer(res.data.answer);
+    setAiMode(res.data.mode);
+  };
+
+  const handleCloudSync = async (target: 'gmail' | 'zerodha') => {
+    setSyncingTarget(target);
+    if (target === 'gmail') {
+      const res = await triggerGmailSync({ maxMessages: 30 });
+      setSyncingTarget(null);
+      if (!res.ok) {
+        Alert.alert('Gmail Sync', res.error || 'Failed to sync Gmail statements and alerts.');
+        return;
+      }
+      await refreshData();
+      Alert.alert('Gmail Sync Complete', res.data?.message || 'Statements and bank alerts synced.');
+      return;
+    }
+
+    const res = await triggerZerodhaSync();
+    setSyncingTarget(null);
+    if (!res.ok) {
+      Alert.alert('Zerodha Sync', res.error || 'Failed to sync Zerodha portfolio.');
+      return;
+    }
+    await refreshData();
+    Alert.alert(
+      'Zerodha Sync Complete',
+      res.data?.message || 'Synced stocks, mutual funds, bonds, and F&O.'
+    );
+  };
+
+  return (
                 <View key={g.id} style={{ backgroundColor: colors.background, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>{g.title}</Text>
@@ -382,7 +484,71 @@ export const HubScreen = () => {
           )}
         </Card>
 
-        {/* 6. Automation Matrix */}
+        {/* 6. ArthaX AI Advisor (Vercel Gemini + Live RAG) */}
+        <Card style={{ marginBottom: 20, padding: 18 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Sparkles size={18} color="#a855f7" />
+              <Text style={{ fontSize: 16, fontWeight: '800', color: colors.text }}>
+                ArthaX AI Advisor
+              </Text>
+            </View>
+            <Badge
+              label={isDemoUser ? 'Live Only' : aiMode === 'gemini_rag' ? 'Gemini RAG' : 'Cloud AI'}
+              variant={isDemoUser ? 'warning' : 'primary'}
+              size="sm"
+            />
+          </View>
+
+          <Text style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 10 }}>
+            Ask about your cashflow, tax harvesting, credit card spend, or investments.
+          </Text>
+
+          <TextInput
+            placeholder="e.g. How much can I harvest under Section 112A?"
+            placeholderTextColor={colors.textMuted}
+            value={aiQuestion}
+            onChangeText={setAiQuestion}
+            multiline
+            style={{
+              backgroundColor: colors.background,
+              borderWidth: 1,
+              borderColor: colors.border,
+              borderRadius: 12,
+              padding: 12,
+              color: colors.text,
+              minHeight: 54,
+              marginBottom: 10,
+            }}
+          />
+
+          <Button
+            title={isAskingAi ? 'Analyzing Vault...' : 'Ask ArthaX AI'}
+            variant="primary"
+            onPress={handleAskAi}
+            disabled={isAskingAi}
+            icon={isAskingAi ? <ActivityIndicator size="small" color="#ffffff" /> : <Sparkles size={16} color="#ffffff" />}
+          />
+
+          {aiAnswer && (
+            <View
+              style={{
+                marginTop: 12,
+                padding: 12,
+                borderRadius: 12,
+                backgroundColor: colors.background,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text style={{ fontSize: 13, lineHeight: 19, color: colors.text }}>
+                {aiAnswer}
+              </Text>
+            </View>
+          )}
+        </Card>
+
+        {/* 7. Automation Matrix */}
         <Card style={{ marginBottom: 20, padding: 18 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 }}>
             <Zap size={18} color="#38bdf8" />
@@ -392,6 +558,70 @@ export const HubScreen = () => {
           </View>
 
           <View style={{ gap: 10 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <Mail size={18} color="#f59e0b" />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Gmail Statements &amp; Alerts</Text>
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>Auto-ingest PDFs &amp; bank alert emails</Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => handleCloudSync('gmail')}
+                disabled={syncingTarget !== null}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  backgroundColor: colors.primaryGlow,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: colors.primary,
+                }}
+              >
+                {syncingTarget === 'gmail' ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <RefreshCw size={13} color={colors.primary} />
+                )}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>Sync</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <TrendingUp size={18} color="#10b981" />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Zerodha Kite Sync</Text>
+                  <Text style={{ fontSize: 11, color: colors.textMuted }}>Pull stocks, mutual funds, bonds &amp; F&amp;O</Text>
+                </View>
+              </View>
+              <TouchableOpacity
+                onPress={() => handleCloudSync('zerodha')}
+                disabled={syncingTarget !== null}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  backgroundColor: colors.primaryGlow,
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: colors.primary,
+                }}
+              >
+                {syncingTarget === 'zerodha' ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : (
+                  <RefreshCw size={13} color={colors.primary} />
+                )}
+                <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary }}>Sync</Text>
+              </TouchableOpacity>
+            </View>
+
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <Bot size={18} color="#22c55e" />

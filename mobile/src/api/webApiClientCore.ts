@@ -1,0 +1,247 @@
+export interface WebApiClientDeps {
+  baseUrl: string;
+  getAccessToken: () => Promise<string | null>;
+  isDemoMode?: () => Promise<boolean> | boolean;
+  fetchImpl?: typeof fetch;
+}
+
+export interface WebApiResult<T> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+  code?: string;
+}
+
+export interface AiAskResponse {
+  answer: string;
+  mode: 'gemini_rag' | 'rag_fallback';
+  liveSummary: string | null;
+  sources: Array<{ id: string; title: string; source: string; score: number }>;
+}
+
+export interface GmailSyncStatus {
+  connected: boolean;
+  email?: string | null;
+  syncStatus?: string;
+  lastSyncAt?: string | null;
+  errorDetails?: string | null;
+  status?: string;
+  message?: string;
+}
+
+export interface GmailSyncTriggerResponse {
+  message: string;
+  statementsCount?: number;
+  casStatementsCount?: number;
+  transactionsImported?: number;
+  alertTransactionsImported?: number;
+}
+
+export interface ZerodhaStatus {
+  configured?: boolean;
+  connected?: boolean;
+  isTokenExpired?: boolean;
+  autoLoginConfigured?: boolean;
+  lastSyncAt?: string | null;
+  lastSyncStatus?: string | null;
+}
+
+export interface ZerodhaSyncResponse {
+  message: string;
+  stocksSynced: number;
+  bondsSynced: number;
+  fnoSynced: number;
+  mfSynced: number;
+  walletBalance: number;
+}
+
+export interface EmailAlertPreferences {
+  enabled: boolean;
+  emailOverride: string | null;
+  creditCardDue: boolean;
+  budgetAlerts: boolean;
+  anomalyAlerts: boolean;
+  weeklyDigest: boolean;
+}
+
+export interface EmailAlertSettingsResponse {
+  configured: boolean;
+  recipientEmail: string | null;
+  preferences: EmailAlertPreferences;
+  preview: {
+    monthLabel: string;
+    ccDueCount: number;
+    budgetAlertCount: number;
+    anomalyCount: number;
+    totalAlerts: number;
+  };
+}
+
+export interface CalculationHealthResponse {
+  status: string;
+  healthy?: boolean;
+  ready?: boolean;
+  fallback_active?: boolean;
+  engine_provenance?: string;
+  _engine?: string;
+}
+
+const DEFAULT_API_BASE_URL = 'https://arthax.vercel.app';
+
+export function normalizeApiBaseUrl(rawUrl?: string | null): string {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_API_BASE_URL;
+  return trimmed;
+}
+
+export function createWebApiClient(deps: WebApiClientDeps) {
+  const baseUrl = normalizeApiBaseUrl(deps.baseUrl);
+  const fetchFn = deps.fetchImpl || fetch;
+
+  async function request<T>(
+    path: string,
+    options: {
+      method?: 'GET' | 'POST' | 'PATCH';
+      body?: Record<string, unknown>;
+      allowInDemo?: boolean;
+      idempotencyKey?: string;
+    } = {}
+  ): Promise<WebApiResult<T>> {
+    const method = options.method || 'GET';
+    const isDemo = deps.isDemoMode ? await deps.isDemoMode() : false;
+    if (isDemo && !options.allowInDemo) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEMO_MODE_READ_ONLY',
+        error: 'Sign in with a live ArthaX account to use cloud sync and AI services.',
+      };
+    }
+
+    const token = await deps.getAccessToken();
+    if (!token && !options.allowInDemo) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'UNAUTHORIZED',
+        error: 'Your session has expired. Please sign in again.',
+      };
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (options.idempotencyKey) {
+      headers['X-Idempotency-Key'] = options.idempotencyKey;
+    }
+
+    try {
+      const res = await fetchFn(`${baseUrl}${path}`, {
+        method,
+        headers,
+        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      });
+
+      const json = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        const errMsg =
+          (json && typeof json.error === 'string' && json.error) ||
+          (json && typeof json.message === 'string' && json.message) ||
+          `Request failed with status ${res.status}`;
+        const errCode =
+          json && typeof json.code === 'string' ? json.code : `HTTP_${res.status}`;
+        return {
+          ok: false,
+          status: res.status,
+          code: errCode,
+          error: errMsg,
+        };
+      }
+
+      const payload =
+        json && typeof json === 'object' && 'data' in json && json.data !== undefined
+          ? (json.data as T)
+          : (json as unknown as T);
+
+      return {
+        ok: true,
+        status: res.status,
+        data: payload,
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        status: 0,
+        code: 'NETWORK_ERROR',
+        error: err instanceof Error ? err.message : 'Network request failed',
+      };
+    }
+  }
+
+  return {
+    baseUrl,
+    askAiAdvisor(question: string, includeLiveContext = true) {
+      return request<AiAskResponse>('/api/v1/ai/ask', {
+        method: 'POST',
+        body: { question, includeLiveContext },
+      });
+    },
+    fetchGmailSyncStatus() {
+      return request<GmailSyncStatus>('/api/v1/integrations/gmail/sync', {
+        method: 'GET',
+      });
+    },
+    triggerGmailSync(payload: { maxMessages?: number; lookbackDays?: number } = {}) {
+      return request<GmailSyncTriggerResponse>('/api/v1/integrations/gmail/sync', {
+        method: 'POST',
+        body: payload,
+        idempotencyKey: `mobile-gmail-${Date.now()}`,
+      });
+    },
+    fetchZerodhaStatus() {
+      return request<ZerodhaStatus>('/api/v1/integrations/zerodha', {
+        method: 'GET',
+      });
+    },
+    triggerZerodhaSync() {
+      return request<ZerodhaSyncResponse>('/api/v1/integrations/zerodha/sync', {
+        method: 'POST',
+      });
+    },
+    fetchEmailAlertSettings() {
+      return request<EmailAlertSettingsResponse>('/api/v1/notifications/email', {
+        method: 'GET',
+      });
+    },
+    updateEmailAlertSettings(patch: Partial<EmailAlertPreferences>) {
+      return request<{ preferences: EmailAlertPreferences; recipientEmail: string | null }>(
+        '/api/v1/notifications/email',
+        {
+          method: 'PATCH',
+          body: patch as Record<string, unknown>,
+        }
+      );
+    },
+    triggerEmailAlertAction(action: 'send_test' | 'send_digest' | 'send_alerts' = 'send_test') {
+      return request<{ success: boolean; skipped?: boolean; error?: string }>(
+        '/api/v1/notifications/email',
+        {
+          method: 'POST',
+          body: { action },
+        }
+      );
+    },
+    fetchCalculationHealth() {
+      return request<CalculationHealthResponse>('/api/v1/calculations/health', {
+        method: 'GET',
+      });
+    },
+  };
+}
