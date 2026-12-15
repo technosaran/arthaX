@@ -31,8 +31,10 @@ def resolve_reload_enabled() -> bool:
 
 
 if __name__ == "__main__":
-    host = os.getenv("PYTHON_SERVICE_HOST", "127.0.0.1")
-    port = int(os.getenv("PYTHON_SERVICE_PORT", "8000"))
+    is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+    default_host = "0.0.0.0" if (is_render or os.getenv("PORT")) else "127.0.0.1"
+    host = os.getenv("PYTHON_SERVICE_HOST", default_host)
+    port = int(os.getenv("PORT") or os.getenv("PYTHON_SERVICE_PORT") or "8000")
     reload_enabled = resolve_reload_enabled()
     uvicorn.run(
         "api.index:app",

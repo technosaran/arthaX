@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: arthax-python-engine
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    region: singapore
+    plan: free
+    healthCheckPath: /api/py/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ARTHAX_ENV
+        value: production
+      - key: PYTHON_SERVICE_RELOAD
+        value: "0"
+      - key: ALLOWED_ORIGINS
+        value: https://arthax.vercel.app
+      - key: NEXT_PUBLIC_APP_URL
+        value: https://arthax.vercel.app
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false
+      - key: INTERNAL_SERVICE_KEY
+        sync: false
+      - key: SERVICE_DELEGATION_SECRET
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: ADMIN_USER_ID
+        sync: false

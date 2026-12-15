@@ -9,6 +9,7 @@ import os
 import sys
 import hmac
 import math
+import shutil
 from datetime import datetime
 from typing import List, Optional, Any, Union, Dict
 from fastapi import FastAPI, HTTPException, Depends, Header, Request
@@ -351,6 +352,14 @@ def calculate_cgt_and_harvesting_logic(payload: TaxAnalysisRequest, user_id: Opt
 # ---------------------------------------------------------------------------
 # API Endpoints
 # ---------------------------------------------------------------------------
+def resolve_runtime_platform() -> str:
+    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+        return "render-container-python"
+    if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+        return "vercel-serverless-python"
+    return "local-python"
+
+
 @app.get("/api/py/health", dependencies=[Depends(rate_limit_ip_dependency)])
 @app.get("/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def health_check():
@@ -365,7 +374,8 @@ def health_check():
         "ready": afce_ready,
         "service": "arthax-python-analytics",
         "engine_provenance": "python_fastapi_afce",
-        "runtime": "vercel-serverless-python",
+        "runtime": resolve_runtime_platform(),
+        "ocr_available": shutil.which("tesseract") is not None,
         "version": "2.0.0",
         "numpy_accelerated": NUMPY_AVAILABLE,
         "auth_enabled": IS_PROD,

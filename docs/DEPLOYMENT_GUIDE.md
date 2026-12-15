@@ -1,8 +1,11 @@
 # ArthaX Deployment & Operations Guide
 
-## 1. Hosting Architecture
-- **Web & API Tier**: Hosted on [Vercel](https://arthax.vercel.app) with edge-optimized regions (`bom1` / Mumbai for low latency across Indian users).
-- **Python Calculation Engine**: Deployed natively as Vercel Python Serverless Functions under `api/index.py` (`/api/py/*`, proxied via `/api/v1/calculations/*`).
+## 1. Hosting Architecture (Hybrid Vercel + Render)
+- **Web & Next.js API Tier**: Hosted on [Vercel](https://arthax.vercel.app) (`bom1` / Mumbai). Handles SSR, auth, Next.js API routes, webhooks, Resend email alerts, MCP HTTP endpoint (`/api/v1/mcp`), and cron scheduling.
+- **Python Calculation, PDF & OCR Engine (Render)**: Offloaded to Render via [`Dockerfile`](file:///c:/Users/saran/Desktop/arthaX/Dockerfile) and [`render.yaml`](file:///c:/Users/saran/Desktop/arthaX/render.yaml) (`arthax-python-engine` in `singapore`).
+  - Solves Vercel's `3.2MB` serverless statement upload cap (unlocking the full `10MB` limit in `/api/v1/statements/upload` and `/api/v1/investments/statements/upload`), includes system `tesseract-ocr` + `tesseract-ocr-eng` for scanned PDFs, and avoids Python serverless cold-start/bundle limits.
+  - Set `PYTHON_BACKEND_URL=https://<your-render-service>.onrender.com` in Vercel environment variables so Next.js routes all `/api/py/*` calls to Render (while keeping `api/index.py` on Vercel as a fallback when `PYTHON_BACKEND_URL` is unset).
+  - **Keep-Alive**: `vercel.json` schedules `render-keepalive` (`*/10 * * * *` → `/api/v1/jobs/keepalive`) to ping Render's `/api/py/health` every 10 minutes with a 45s wake timeout so free-tier instances stay warm (with `.github/workflows/render_keepalive.yml` available as a manual/optional backup).
 - **Database**: Managed PostgreSQL on Supabase.
 - **Distributed Cache & Rate Limiter**: Serverless Redis on Upstash.
 - **Monitoring & Telemetry**: Sentry exception tracking and performance tracing.

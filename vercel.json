@@ -36,6 +36,12 @@
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/integrations/gmail/cron",
       "requestMethod": "GET"
+    },
+    "render-keepalive": {
+      "schedule": "*/10 * * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/v1/jobs/keepalive",
+      "requestMethod": "GET"
     }
   }
 }

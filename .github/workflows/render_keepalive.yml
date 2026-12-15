@@ -1,0 +1,32 @@
+name: Render Python Keep-Alive
+
+# Optional backup pinger for the external Render Python engine.
+# Primary keep-alive runs every 10 minutes via Vercel Cron (`render-keepalive` -> /api/v1/jobs/keepalive).
+# Uncomment the `schedule` block below if your Vercel plan restricts sub-daily crons, and set
+# `PYTHON_BACKEND_URL` in GitHub Repository Secrets or Variables.
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "*/10 * * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  ping-render-python:
+    name: Wake / Ping Render Python Engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping /api/py/health
+        env:
+          PYTHON_URL: ${{ secrets.PYTHON_BACKEND_URL || vars.PYTHON_BACKEND_URL }}
+        run: |
+          if [ -z "$PYTHON_URL" ]; then
+            echo "PYTHON_BACKEND_URL is not configured in GitHub Secrets/Variables; skipping."
+            exit 0
+          fi
+          TARGET="${PYTHON_URL%/}/api/py/health"
+          echo "Pinging $TARGET ..."
+          curl -fsS --max-time 60 "$TARGET"
+          echo ""
