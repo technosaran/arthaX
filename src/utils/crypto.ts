@@ -375,16 +375,13 @@ export function constantTimeCompare(a: string | null | undefined, b: string | nu
  */
 export function createServiceDelegationToken(
   userId: string,
-  internalKey?: string,
-  ttlSeconds: number = 120
+  ttlSecondsOrUnused?: number | string,
+  maybeTtlSeconds: number = 120
 ): string {
   const cleanUserId = (userId || "").trim();
-  const baseSecret = (
-    process.env.SERVICE_DELEGATION_SECRET ||
-    internalKey ||
-    process.env.INTERNAL_SERVICE_KEY ||
-    ""
-  ).trim();
+  // Strictly require distinct SERVICE_DELEGATION_SECRET; never fall back to INTERNAL_SERVICE_KEY.
+  const baseSecret = (process.env.SERVICE_DELEGATION_SECRET || "").trim();
+  const ttlSeconds = typeof ttlSecondsOrUnused === "number" ? ttlSecondsOrUnused : maybeTtlSeconds;
   if (!cleanUserId || !baseSecret) {
     return "";
   }

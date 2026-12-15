@@ -6,6 +6,8 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { logger } from "@/utils/logger";
 
+export const maxDuration = 120;
+
 /**
  * GET: Check Gmail statement discovery status and last sync telemetry
  */
@@ -40,7 +42,7 @@ export const GET = createApiRoute({
     // Fetch latest automation job for this user
     const { data: latestJob } = await supabaseAdmin
       .from("automation_jobs")
-      .select("*")
+      .select("id, status, started_at, completed_at, error_message, metadata, created_at")
       .eq("user_id", userId!)
       .eq("job_type", "GMAIL_SYNC")
       .order("created_at", { ascending: false })
@@ -175,12 +177,15 @@ export const POST = createApiRoute({
         return rateRes;
       }
       const isPassword = Boolean(syncResult.passwordRequired || (syncResult.passwordBanks && syncResult.passwordBanks.length > 0));
+      const isUnavailable = Boolean(syncResult.serviceUnavailable);
       return apiError(
         isPassword
           ? (syncResult.error || "Gmail statement is password-protected.")
-          : safeServerErrorMessage(syncResult.error, "Gmail statement synchronization failed"),
-        isPassword ? "PASSWORD_REQUIRED" : "SYNC_FAILED",
-        isPassword ? 422 : 500,
+          : isUnavailable
+            ? (syncResult.error || "Calculation engine is temporarily unavailable. Please try again shortly.")
+            : safeServerErrorMessage(syncResult.error, "Gmail statement synchronization failed"),
+        isPassword ? "PASSWORD_REQUIRED" : isUnavailable ? "SERVICE_UNAVAILABLE" : "SYNC_FAILED",
+        isPassword ? 422 : isUnavailable ? 503 : 500,
         syncResult,
         req
       );

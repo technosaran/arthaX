@@ -57,8 +57,10 @@ def test_networth_api_with_internal_service_key(client, monkeypatch):
     from calculation_engine.api.auth import create_service_delegation_token
 
     test_key = "test-service-key-999"
+    delegation_secret = "test-delegation-secret-999-distinct"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
-    delegation_token = create_service_delegation_token("test_user_1", test_key)
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", delegation_secret)
+    delegation_token = create_service_delegation_token("test_user_1")
     payload = {
         "user_id": "test_user_1",
         "accounts": [
@@ -295,3 +297,14 @@ def test_calculation_health_readiness_and_extended_request_schemas(client):
     assert tax_res.status_code == 200
     assert tax_res.json()["data"]["realized"]["equityStcgGain"] == 0.0
     assert tax_res.json()["data"]["realized"]["equityLtcgGain"] == 5000.0
+
+
+def test_py_health_reports_render_runtime_and_ocr_flag(client, monkeypatch):
+    monkeypatch.setenv("RENDER", "true")
+    res = client.get("/api/py/health")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "healthy"
+    assert data["runtime"] == "render-container-python"
+    assert isinstance(data["ocr_available"], bool)
+

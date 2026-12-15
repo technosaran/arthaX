@@ -218,9 +218,11 @@ def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypat
 
     # 4. /calculations/goals per-user isolation: user_a throttled does not block user_b via proxy
     test_key = "test-rl-internal-key"
+    delegation_secret = "test-rl-delegation-secret-distinct"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
-    tok_a = create_service_delegation_token("rl_user_a", test_key)
-    tok_b = create_service_delegation_token("rl_user_b", test_key)
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", delegation_secret)
+    tok_a = create_service_delegation_token("rl_user_a")
+    tok_b = create_service_delegation_token("rl_user_b")
     goals_body = {"target_amount": 100000, "months_remaining": 12, "random_seed": 1}
     headers_a = {
         "X-Internal-Service-Key": test_key,
@@ -584,7 +586,15 @@ def test_pyjwt_rs256_and_es256_jwks_verification_and_confusion_rejection(monkeyp
 
 def test_pyjwt_service_delegation_roundtrip_and_rejections(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-delegation-internal-key-32b")
+    monkeypatch.delenv("SERVICE_DELEGATION_SECRET", raising=False)
+    # Without distinct SERVICE_DELEGATION_SECRET, must NOT fall back to INTERNAL_SERVICE_KEY
+    assert create_service_delegation_token("tenant-123", ttl_seconds=60) == ""
+    with pytest.raises(ValueError, match="Service delegation signing secret unavailable"):
+        _verify_service_delegation_token("a.b.c")
+
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", "test-distinct-delegation-secret-32b")
     tok = create_service_delegation_token("tenant-123", ttl_seconds=60)
+    assert tok
     assert _verify_service_delegation_token(tok) == "tenant-123"
 
     # Tampered signature and alg=none must fail

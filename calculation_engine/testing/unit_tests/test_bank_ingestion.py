@@ -430,3 +430,111 @@ Value Date,Particulars,Debit,Credit,Balance
     assert res.transactions[0].amount == Decimal("450.00")
     assert res.transactions[0].direction == "DEBIT"
     assert res.transactions[1].direction == "CREDIT"
+
+
+def test_sbi_pdf_blank_debit_cell_with_rrn_never_reads_rrn_as_amount():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "STATE BANK OF INDIA - ACCOUNT STATEMENT",
+        "Account Number: 12345678901   IFSC: SBIN0001234",
+        "Opening Balance: 10,000.00   Closing Balance: 14,550.00",
+        "01/11/2026 01/11/2026 BY TRANSFER UPI/CR/430112345678/ALICE 430112345678 5,000.00 15,000.00",
+        "02/11/2026 02/11/2026 TO TRANSFER UPI/DR/987654321/SWIGGY 987654321 450.00 - 14,550.00",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=9)
+        y += 16
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    adapter = SbiBankAdapter()
+    assert adapter.PARSER_VERSION == "2.1.0"
+    res = adapter.parse(pdf_bytes, "sbi_rrn_blank_debit.pdf")
+
+    assert res.success is True
+    assert res.validation.is_valid is True
+    assert res.reconciliation_status == "RECONCILED"
+    assert len(res.transactions) == 2
+
+    assert res.transactions[0].direction == "CREDIT"
+    assert res.transactions[0].amount == Decimal("5000.00")
+    assert res.transactions[0].balance_after_transaction == Decimal("15000.00")
+    assert res.transactions[0].transaction_reference == "430112345678"
+
+    assert res.transactions[1].direction == "DEBIT"
+    assert res.transactions[1].amount == Decimal("450.00")
+    assert res.transactions[1].balance_after_transaction == Decimal("14550.00")
+    assert res.transactions[1].transaction_reference == "987654321"
+
+
+def test_parser_registry_tries_gemini_fallback_when_best_candidate_discrepant(monkeypatch):
+    import pymupdf
+    from calculation_engine.bank_ingestion.models import StatementParseResult, ValidationResult
+    from calculation_engine.bank_ingestion.pdf_decryptor import compute_file_hash
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    lines = [
+        "STATE BANK OF INDIA - ACCOUNT STATEMENT",
+        "Account Number: 12345678901   IFSC: SBIN0001234",
+        "Opening Balance: 10,000.00   Closing Balance: 20,000.00",
+        "01/11/2026 01/11/2026 BY TRANSFER SALARY 5,000.00 15,000.00",
+    ]
+    y = 50
+    for ln in lines:
+        page.insert_text((40, y), ln, fontsize=9)
+        y += 16
+    pdf_bytes = doc.tobytes()
+    doc.close()
+    file_hash = compute_file_hash(pdf_bytes)
+
+    calls = []
+
+    def fake_gemini_fallback(**kwargs):
+        calls.append(kwargs)
+        meta = StatementMetadata(
+            bank_name="SBI",
+            account_number_masked="******8901",
+            statement_period_start=date(2026, 11, 1),
+            statement_period_end=date(2026, 11, 5),
+            opening_balance=Decimal("10000.00"),
+            closing_balance=Decimal("20000.00"),
+        )
+        txs = [
+            ParsedTransactionItem(
+                transaction_date=date(2026, 11, 1),
+                amount=Decimal("10000.00"),
+                direction="CREDIT",
+                original_narration="BY TRANSFER SALARY",
+                normalized_narration="BY TRANSFER SALARY",
+                balance_after_transaction=Decimal("20000.00"),
+                raw_row_index=1,
+            )
+        ]
+        val = validate_statement_math(meta, txs)
+        return StatementParseResult(
+            success=val.is_valid,
+            status="RECONCILED",
+            bank_name="SBI",
+            metadata=meta,
+            transactions=txs,
+            validation=val,
+            parser_version="gemini-vision-fallback-1.0",
+            file_hash=file_hash,
+            file_name="sbi_discrepant.pdf",
+        )
+
+    monkeypatch.setattr(
+        "calculation_engine.bank_ingestion.gemini_pdf_fallback.try_gemini_pdf_fallback",
+        fake_gemini_fallback,
+    )
+
+    res = parser_registry.parse_statement(pdf_bytes, "sbi_discrepant.pdf")
+    assert len(calls) == 1
+    assert res.success is True
+    assert res.parser_version == "gemini-vision-fallback-1.0"
+    assert res.transactions[0].amount == Decimal("10000.00")

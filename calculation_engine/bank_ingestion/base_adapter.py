@@ -747,6 +747,36 @@ def resolve_transaction_directions_and_balances(
     return transactions, ambiguous_rows, chain_breaks, is_chain_complete
 
 
+_STRICT_PDF_MONEY_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d{1,8})\.\d{2}$")
+
+
+def parse_strict_pdf_money_token(tok: str) -> Optional[Decimal]:
+    """
+    Parse a PDF monetary token requiring .dd precision and valid grouping.
+    Rejects bare integers (e.g., 9+-digit UPI RRNs/reference numbers) and
+    unformatted 9+-digit numbers so reference IDs are never read as amounts.
+    """
+    if not tok:
+        return None
+    s = str(tok).strip()
+    s = re.sub(r"^(?:₹|RS\.?|INR)\s*", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"\s*(?:\((?:CR\.?|DR\.?)\)|CR\.?|DR\.?)$", "", s, flags=re.IGNORECASE).strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+        s = re.sub(r"^(?:₹|RS\.?|INR)\s*", "", s, flags=re.IGNORECASE).strip()
+        s = re.sub(r"\s*(?:CR\.?|DR\.?)$", "", s, flags=re.IGNORECASE).strip()
+    if not _STRICT_PDF_MONEY_RE.match(s):
+        return None
+    digits_only = s.lstrip("+-").split(".")[0].replace(",", "")
+    if "," not in s and len(digits_only) >= 9:
+        return None
+    try:
+        val = Decimal(s.replace(",", ""))
+        return val if val.is_finite() else None
+    except Exception:
+        return None
+
+
 class BaseBankAdapter(ABC):
     BANK_NAME: str = "GENERIC"
     PARSER_VERSION: str = "1.0.0"
@@ -786,15 +816,8 @@ class BaseBankAdapter(ABC):
             if t_up in ("INR", "RS", "RS.", "₹"):
                 continue
 
-            stripped = t.replace(",", "").replace("₹", "").strip()
-            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
-            stripped = re.sub(
-                r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$",
-                "",
-                stripped,
-            ).strip("()")
-
-            if re.match(r"^[+-]?\d+\.\d{2}$", stripped):
+            val = BaseBankAdapter.parse_strict_pdf_money_token_static(t)
+            if val is not None:
                 inline_slot_dir = pending_slot_dir
                 if inline_slot_dir is None:
                     if re.search(r"(?i)CR\.?\)?$", t_up):
@@ -802,12 +825,8 @@ class BaseBankAdapter(ABC):
                     elif re.search(r"(?i)DR\.?\)?$", t_up):
                         inline_slot_dir = "DEBIT"
                 pending_slot_dir = None
-                try:
-                    val = Decimal(stripped).quantize(Decimal("0.01"))
-                    amt_candidates.append(val)
-                    dir_by_slot.append(inline_slot_dir)
-                except Exception:
-                    break
+                amt_candidates.append(val.quantize(Decimal("0.01")))
+                dir_by_slot.append(inline_slot_dir)
             elif amt_candidates:
                 break
 
@@ -821,6 +840,10 @@ class BaseBankAdapter(ABC):
         return amt_candidates, tx_dir
 
     @staticmethod
+    def parse_strict_pdf_money_token_static(tok: str) -> Optional[Decimal]:
+        return parse_strict_pdf_money_token(tok)
+
+    @staticmethod
     def _strip_trailing_amount_tokens(tokens: List[str]) -> List[str]:
         """Removes only the trailing monetary/balance/CR/DR tokens from a visual PDF row."""
         idx = len(tokens) - 1
@@ -831,14 +854,7 @@ class BaseBankAdapter(ABC):
             if t_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)", "INR", "RS", "RS.", "₹"):
                 idx -= 1
                 continue
-            stripped = t.replace(",", "").replace("₹", "").strip()
-            stripped = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", stripped)
-            stripped = re.sub(
-                r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$",
-                "",
-                stripped,
-            ).strip("()")
-            if re.match(r"^[+-]?\d+\.\d{2}$", stripped):
+            if parse_strict_pdf_money_token(t) is not None:
                 seen_amounts += 1
                 idx -= 1
                 if seen_amounts >= 3:

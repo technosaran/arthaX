@@ -21,7 +21,9 @@ if (
     os.environ.setdefault("ARTHAX_ENV", "development")
 
 from api.index import app
-from calculation_engine.api.auth import is_production_env
+from calculation_engine.api.auth import check_startup_env_alignment, is_production_env
+
+check_startup_env_alignment()
 
 
 def resolve_reload_enabled() -> bool:

@@ -265,7 +265,7 @@ export async function GET(
   }
 
   const internalKey = getInternalServiceKey();
-  const delegationToken = createServiceDelegationToken(userId, internalKey);
+  const delegationToken = createServiceDelegationToken(userId);
   const adminKey = isAdminCaller ? getAdminApiKey() : "";
 
   const baseUrl = getPythonServiceUrl();
@@ -489,14 +489,15 @@ export async function POST(
   body.user_id = userId;
 
   const internalKey = getInternalServiceKey();
-  const delegationToken = createServiceDelegationToken(userId, internalKey);
+  const delegationToken = createServiceDelegationToken(userId);
 
+  const isFallbackCapable = !PYTHON_ONLY_POST_ROUTES.has(subPath);
   const pyResult = await callPythonCalculationService({
     baseUrl,
     path: targetPath,
     method: "POST",
     body,
-    timeoutMs: DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+    timeoutMs: isFallbackCapable ? 1200 : DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
     maxRetries: 1,
     headers: {
       "X-Request-Id": requestId,

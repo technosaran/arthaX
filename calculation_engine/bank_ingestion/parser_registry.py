@@ -232,14 +232,25 @@ class StatementParserRegistry:
                 except Exception as e:
                     last_error = str(e)
 
-        # 5. Return best candidate if any adapter successfully extracted transactions
+        # 5. Return best candidate immediately if it passed mathematical reconciliation cleanly
         if best_candidate is not None:
             if not best_candidate.errors and best_candidate.validation and best_candidate.validation.errors:
                 best_candidate.errors = list(best_candidate.validation.errors)
-            return _enrich_result(best_candidate)
+            is_valid_candidate = bool(
+                best_candidate.success
+                and best_candidate.import_eligible
+                and best_candidate.validation
+                and best_candidate.validation.is_valid
+            )
+            if is_valid_candidate:
+                return _enrich_result(best_candidate)
 
-        # 5b. Optional Gemini Multimodal Vision fallback for scanned/unseen PDFs (gated by validate_statement_math)
-        if is_pdf:
+        # 5b. Optional Gemini Multimodal Vision fallback for scanned/unseen/discrepant PDFs (gated by validate_statement_math)
+        is_non_financial_diag = bool(
+            diagnostic_failure is not None
+            and "NON_FINANCIAL_DOCUMENT" in (diagnostic_failure.errors or [])
+        )
+        if is_pdf and not is_non_financial_diag:
             try:
                 from .gemini_pdf_fallback import try_gemini_pdf_fallback
                 vision_res = try_gemini_pdf_fallback(
@@ -250,9 +261,13 @@ class StatementParserRegistry:
                     bank_hint=bank_hint,
                 )
                 if vision_res is not None and vision_res.transactions:
-                    return _enrich_result(vision_res)
+                    if vision_res.success or best_candidate is None:
+                        return _enrich_result(vision_res)
             except Exception:
                 pass
+
+        if best_candidate is not None:
+            return _enrich_result(best_candidate)
 
         if diagnostic_failure is not None:
             return _enrich_result(diagnostic_failure)

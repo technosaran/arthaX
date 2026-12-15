@@ -1,12 +1,30 @@
+import { createServiceDelegationToken } from "./crypto";
 import { logger } from "./logger";
+
+/**
+ * Returns the distinct SERVICE_DELEGATION_SECRET without falling back to INTERNAL_SERVICE_KEY.
+ */
+export function getServiceDelegationSecret(): string {
+  return (process.env.SERVICE_DELEGATION_SECRET || "").trim();
+}
+
+/**
+ * Mints a short-lived per-user delegation token header using only SERVICE_DELEGATION_SECRET.
+ */
+export function getPythonDelegationHeaders(userId: string): Record<string, string> {
+  const token = createServiceDelegationToken(userId);
+  return token ? { "X-Service-Delegation-Token": token } : {};
+}
 
 export const DEFAULT_PYTHON_REQUEST_TIMEOUT_MS = 2500;
 export const DEFAULT_PYTHON_HEALTH_TIMEOUT_MS = 1500;
 const RECURRING_FAILURE_THRESHOLD = 3;
+const PYTHON_CIRCUIT_OPEN_COOLDOWN_MS = 60_000;
 
 let isSpawning = false;
 let lastSpawnAttempt = 0;
 let activeSpawnPromise: Promise<boolean> | null = null;
+const circuitOpenUntilByUrl = new Map<string, number>();
 
 interface PythonServiceTelemetry {
   totalRequests: number;
@@ -26,18 +44,27 @@ const telemetry: PythonServiceTelemetry = {
   lastSuccessAt: null,
 };
 
-function recordPythonSuccess(): void {
+function recordPythonSuccess(baseUrl?: string): void {
   telemetry.totalRequests += 1;
   telemetry.consecutiveFailures = 0;
   telemetry.lastSuccessAt = new Date().toISOString();
+  if (baseUrl) {
+    circuitOpenUntilByUrl.delete(baseUrl);
+  } else {
+    circuitOpenUntilByUrl.clear();
+  }
 }
 
-function recordPythonFailure(context: string, errMessage: string): void {
+function recordPythonFailure(context: string, errMessage: string, baseUrl?: string): void {
   telemetry.totalRequests += 1;
   telemetry.totalFailures += 1;
   telemetry.consecutiveFailures += 1;
   telemetry.lastError = errMessage;
   telemetry.lastFailureAt = new Date().toISOString();
+
+  if (baseUrl && telemetry.consecutiveFailures >= RECURRING_FAILURE_THRESHOLD) {
+    circuitOpenUntilByUrl.set(baseUrl, Date.now() + PYTHON_CIRCUIT_OPEN_COOLDOWN_MS);
+  }
 
   if (telemetry.consecutiveFailures >= RECURRING_FAILURE_THRESHOLD) {
     logger.error("Recurring Python calculation engine failures detected", "PythonServiceManager", {
@@ -55,6 +82,14 @@ function recordPythonFailure(context: string, errMessage: string): void {
   }
 }
 
+function isTimeoutError(err: unknown): boolean {
+  if (err instanceof Error) {
+    if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+    return /timed?\s*out|aborted/i.test(err.message);
+  }
+  return /timed?\s*out|aborted/i.test(String(err ?? ""));
+}
+
 export function getPythonServiceHealthStats(): Readonly<PythonServiceTelemetry> {
   return { ...telemetry };
 }
@@ -69,6 +104,7 @@ export function resetPythonServiceHealthStatsForTests(): void {
   isSpawning = false;
   lastSpawnAttempt = 0;
   activeSpawnPromise = null;
+  circuitOpenUntilByUrl.clear();
 }
 
 function isProductionRuntime(): boolean {
@@ -273,9 +309,9 @@ export async function checkPythonServiceReadiness(
         : null;
     const healthy = res.ok && isValidHealthPayload(parsedObj);
     if (healthy) {
-      recordPythonSuccess();
+      recordPythonSuccess(normalizedUrl);
     } else {
-      recordPythonFailure("health_check", `HTTP ${res.status} / invalid readiness payload`);
+      recordPythonFailure("health_check", `HTTP ${res.status} / invalid readiness payload`, normalizedUrl);
     }
     return {
       configured: true,
@@ -299,7 +335,7 @@ export async function checkPythonServiceReadiness(
   } catch (err) {
     const latencyMs = Math.max(0, Date.now() - startMs);
     const errMessage = err instanceof Error ? err.message : String(err);
-    recordPythonFailure("health_check", errMessage);
+    recordPythonFailure("health_check", errMessage, normalizedUrl);
     return {
       configured: true,
       reachable: false,
@@ -389,6 +425,22 @@ export async function callPythonCalculationService<T extends Record<string, unkn
     };
   }
 
+  const circuitOpenUntil = circuitOpenUntilByUrl.get(baseUrl) ?? 0;
+  if (circuitOpenUntil > Date.now()) {
+    const errMessage = "Python calculation engine circuit open (cooling down after consecutive failures)";
+    recordPythonFailure(cleanPath, errMessage, baseUrl);
+    return {
+      ok: false,
+      status: 503,
+      data: null,
+      engineProvenance: "python_fastapi_afce",
+      latencyMs: 0,
+      attempts: 0,
+      retryableFailure: true,
+      error: errMessage,
+    };
+  }
+
   const timeoutMs =
     typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
       ? options.timeoutMs
@@ -427,7 +479,7 @@ export async function callPythonCalculationService<T extends Record<string, unkn
       if (res.ok) {
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           lastError = `Invalid JSON object response from Python endpoint ${cleanPath}`;
-          recordPythonFailure(cleanPath, lastError);
+          recordPythonFailure(cleanPath, lastError, baseUrl);
           return {
             ok: false,
             status: 502,
@@ -439,7 +491,7 @@ export async function callPythonCalculationService<T extends Record<string, unkn
             error: lastError,
           };
         }
-        recordPythonSuccess();
+        recordPythonSuccess(baseUrl);
         return {
           ok: true,
           status: resStatus,
@@ -463,7 +515,7 @@ export async function callPythonCalculationService<T extends Record<string, unkn
 
       if (!isRetryableStatus(resStatus) || attempt === maxRetries) {
         if (resStatus >= 500 || isRetryableStatus(resStatus)) {
-          recordPythonFailure(cleanPath, lastError);
+          recordPythonFailure(cleanPath, lastError, baseUrl);
         }
         return {
           ok: false,
@@ -479,8 +531,8 @@ export async function callPythonCalculationService<T extends Record<string, unkn
     } catch (err) {
       lastStatus = 503;
       lastError = err instanceof Error ? err.message : String(err);
-      if (attempt === maxRetries) {
-        recordPythonFailure(cleanPath, lastError);
+      if (attempt === maxRetries || isTimeoutError(err)) {
+        recordPythonFailure(cleanPath, lastError, baseUrl);
         return {
           ok: false,
           status: 503,
@@ -497,7 +549,7 @@ export async function callPythonCalculationService<T extends Record<string, unkn
     await new Promise((r) => setTimeout(r, 75 * (attempt + 1)));
   }
 
-  recordPythonFailure(cleanPath, lastError);
+  recordPythonFailure(cleanPath, lastError, baseUrl);
   return {
     ok: false,
     status: lastStatus,

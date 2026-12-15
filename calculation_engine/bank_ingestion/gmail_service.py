@@ -305,6 +305,22 @@ def detect_bank_from_metadata(
             return "IDFC_FIRST"
         if "federal" in combined:
             return "FEDERAL_BANK"
+        if "yesbank" in combined or "yes bank" in combined or "yes.bank.in" in combined:
+            return "YES_BANK"
+        if "rblbank" in combined or "rbl bank" in combined:
+            return "RBL_BANK"
+        if "aubank" in combined or "au small finance" in combined:
+            return "AU_BANK"
+        if "americanexpress" in combined or "american express" in combined or "amex" in combined:
+            return "AMEX"
+        if "hsbc" in combined:
+            return "HSBC"
+        if "payments-noreply@google.com" in combined or "google pay" in combined or "gpay" in combined:
+            return "GOOGLE_PAY"
+        if "phonepe" in combined:
+            return "PHONEPE"
+        if "paytm" in combined:
+            return "PAYTM"
         if "cams" in combined or "kfintech" in combined or "ecas" in combined:
             return "MUTUAL_FUND_CAS"
         return "GENERIC"
@@ -355,16 +371,21 @@ DEFAULT_GMAIL_CAS_QUERY = (
 
 DEFAULT_GMAIL_ALERT_QUERY = (
     "(from:alerts.sbi.co.in OR from:alerts.sbi.bank.in OR from:alerts@sbi.co.in OR from:sbicard.com "
-    "OR from:hdfcbank.net OR from:hdfcbank.com OR from:hdfcbank.bank.in "
-    "OR from:icicibank.com OR from:icicibank.bank.in "
-    "OR from:axisbank.com OR from:axis.bank.in "
-    "OR from:kotak.com OR from:kotakbank.com "
-    "OR from:alerts.indianbank.co.in OR from:indianbank.bank.in "
+    "OR from:hdfcbank.net OR from:hdfcbank.com OR from:hdfcbank.bank.in OR from:hdfcbankcard.com "
+    "OR from:icicibank.com OR from:icicibank.bank.in OR from:icicibankltd.com "
+    "OR from:axisbank.com OR from:axis.bank.in OR from:axisbank.net "
+    "OR from:kotak.com OR from:kotakbank.com OR from:kotak.bank.in "
+    "OR from:alerts.indianbank.co.in OR from:indianbank.bank.in OR from:indianbank.co.in "
+    "OR from:indusind.com OR from:indusindbank.com OR from:idfcfirstbank.com OR from:federalbank.co.in "
+    "OR from:yesbank.in OR from:yes.bank.in OR from:rblbank.com OR from:aubank.in "
+    "OR from:pnb.co.in OR from:bankofbaroda.co.in OR from:bobfinancial.com "
+    "OR from:canarabank.com OR from:unionbankofindia.co.in "
+    "OR from:sc.com OR from:hsbc.co.in OR from:americanexpress.com "
     "OR from:payments-noreply@google.com OR from:noreply@phonepe.com OR from:alerts@paytm.com) "
     "(subject:\"Transaction alert\" OR subject:\"CBSSBI\" OR subject:\"InstaAlert\" "
     "OR subject:\"Debit Card\" OR subject:\"Credit Card\" OR subject:\"Transaction Alert\" "
     "OR subject:\"Account Alert\" OR subject:\"UPI\" OR subject:debited OR subject:credited "
-    "OR subject:Paid OR subject:Payment OR subject:Alert) "
+    "OR subject:Paid OR subject:Payment OR subject:Alert OR subject:Received OR subject:Sent) "
     "-has:attachment"
 )
 
@@ -547,11 +568,11 @@ def parse_transaction_alert_email(
         or re.search(r"\bcredited\s+(?:to|with|by|in)\s+(?:your\s+)?(?:a/c|ac\b|acct|account)", pre_bal, re.IGNORECASE)
     )
     has_debit = bool(
-        re.search(r"\b(?:debited|spent|withdrawn|charged|purchase\s+of|used\s+for|paid)\b", pre_bal, re.IGNORECASE)
+        re.search(r"\b(?:debited|spent|withdrawn|charged|purchase\s+of|used\s+for|paid|sent)\b", pre_bal, re.IGNORECASE)
     )
     if has_debit and not has_own_credit:
         direction = "DEBIT"
-    elif has_own_credit or re.search(r"\b(?:credited|deposited)\b", pre_bal, re.IGNORECASE):
+    elif has_own_credit or re.search(r"\b(?:credited|deposited|received|cashback)\b", pre_bal, re.IGNORECASE):
         direction = "CREDIT"
     else:
         return None

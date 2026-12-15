@@ -90,8 +90,10 @@ def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
     from api.index import app
 
     test_key = "test-internal-key-123456"
+    delegation_secret = "test-delegation-secret-123456-distinct"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
-    delegation_token = create_service_delegation_token("user-test-123", test_key)
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", delegation_secret)
+    delegation_token = create_service_delegation_token("user-test-123")
 
     client = TestClient(app)
     headers = {

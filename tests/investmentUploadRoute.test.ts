@@ -48,7 +48,10 @@ vi.mock("@/lib/backend/cacheInvalidation", () => ({
 
 vi.stubGlobal("fetch", mockFetch);
 
-import { POST as uploadInvestmentStatement } from "@/app/api/v1/investments/statements/upload/route";
+import {
+  GET as getInvestmentUploadCapabilities,
+  POST as uploadInvestmentStatement,
+} from "@/app/api/v1/investments/statements/upload/route";
 import { GET as listInvestmentStatements } from "@/app/api/v1/investments/statements/route";
 import { POST as approveInvestmentStatement } from "@/app/api/v1/investments/statements/[id]/approve/route";
 import { clearAmfiLookupCache, evaluatePanMatch } from "@/utils/investmentIngestor";
@@ -463,5 +466,41 @@ describe("POST /api/v1/investments/statements/upload", () => {
     const okApproveBody = await okApproveResp.json();
     expect(okApproveBody.importStatus).toBe("APPROVED_IMPORTED");
     expect(okApproveBody.holdingsAdded).toBe(1);
+  });
+
+  it("enforces honest 3.2MB Vercel multipart limit even when PYTHON_BACKEND_URL is set, and reports limits on GET", async () => {
+    const prevVercel = process.env.VERCEL;
+    const prevBackend = process.env.PYTHON_BACKEND_URL;
+    process.env.VERCEL = "1";
+    process.env.PYTHON_BACKEND_URL = "https://arthax-python-engine.onrender.com";
+
+    try {
+      const capsResp = await getInvestmentUploadCapabilities(
+        new NextRequest("http://localhost:3000/api/v1/investments/statements/upload", { method: "GET" })
+      );
+      expect(capsResp.status).toBe(200);
+      const capsBody = await capsResp.json();
+      expect(capsBody.maxUploadBytes).toBe(Math.floor(3.2 * 1024 * 1024));
+      expect(capsBody.vercelBodyLimitBytes).toBe(Math.floor(4.5 * 1024 * 1024));
+      expect(capsBody.hostedOnVercel).toBe(true);
+
+      const bigBuffer = new Uint8Array(Math.floor(3.5 * 1024 * 1024));
+      bigBuffer.set([37, 80, 68, 70, 45]);
+      const form = new FormData();
+      form.append("file", new File([bigBuffer], "LargeCAS.pdf", { type: "application/pdf" }));
+      const req = new NextRequest("http://localhost:3000/api/v1/investments/statements/upload", {
+        method: "POST",
+        body: form,
+      });
+      const resp = await uploadInvestmentStatement(req);
+      expect(resp.status).toBe(413);
+      const body = await resp.json();
+      expect(body.error?.code).toBe("PAYLOAD_TOO_LARGE");
+    } finally {
+      if (prevVercel !== undefined) process.env.VERCEL = prevVercel;
+      else delete process.env.VERCEL;
+      if (prevBackend !== undefined) process.env.PYTHON_BACKEND_URL = prevBackend;
+      else delete process.env.PYTHON_BACKEND_URL;
+    }
   });
 });

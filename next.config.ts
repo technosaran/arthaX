@@ -35,7 +35,7 @@ const nextConfig: NextConfig = {
     ];
   },
   experimental: {
-    optimizePackageImports: ["lucide-react"],
+    optimizePackageImports: ["lucide-react", "@tanstack/react-query"],
   },
   headers: async () => [
     {
@@ -63,6 +63,7 @@ const nextConfig: NextConfig = {
     },
   ],
   images: {
+    formats: ["image/avif", "image/webp"],
     remotePatterns: [
       { protocol: "https", hostname: "*.googleusercontent.com" },
       { protocol: "https", hostname: "lh3.googleusercontent.com" },
@@ -86,6 +87,11 @@ export default withSentryConfig(nextConfig, {
   project: process.env.SENTRY_PROJECT || "arthax",
   sourcemaps: {
     deleteSourcemapsAfterUpload: true,
+  },
+  bundleSizeOptimizations: {
+    excludeDebugStatements: true,
+    excludeReplayShadowDom: true,
+    excludeReplayIframe: true,
   },
 
   // Only print logs for uploading source maps in CI

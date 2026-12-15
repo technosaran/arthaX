@@ -22,6 +22,7 @@ from .base_adapter import (
     resolve_transaction_directions_and_balances,
     extract_transaction_reference,
     is_malformed_date_token,
+    parse_strict_pdf_money_token,
     sanitize_csv_cell,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
@@ -463,23 +464,17 @@ class IndianBankAdapter(BaseBankAdapter):
                 saw_dash_slot = True
                 continue
 
-            clean_tok = raw_tok.replace(",", "").replace("₹", "").strip()
-            clean_tok = re.sub(r"(?i)^(?:₹|RS\.?|INR)\s*", "", clean_tok)
-            clean_tok = re.sub(r"(?i)(?:CR\.?|DR\.?|\(CR\.?\)|\(DR\.?\)|₹|RS\.?|INR)$", "", clean_tok).strip("()")
-            if _AMOUNT_TOKEN_RE.match(raw_tok) or re.match(r"^[+-]?\d+(?:\.\d{1,2})?$", clean_tok):
-                try:
-                    val = Decimal(clean_tok)
-                    if not numeric_tokens and ("DR" in up_tok or "CR" in up_tok):
-                        trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
-                    elif len(numeric_tokens) == 1 and ("DR" in up_tok or "CR" in up_tok):
-                        trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
-                    numeric_tokens.append(val)
-                    amt_token_idx = i
-                    if len(numeric_tokens) >= 3:
-                        break
-                    continue
-                except Exception:
-                    pass
+            val = parse_strict_pdf_money_token(raw_tok)
+            if val is not None:
+                if not numeric_tokens and ("DR" in up_tok or "CR" in up_tok):
+                    trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
+                elif len(numeric_tokens) == 1 and ("DR" in up_tok or "CR" in up_tok):
+                    trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
+                numeric_tokens.append(val)
+                amt_token_idx = i
+                if len(numeric_tokens) >= 3:
+                    break
+                continue
 
             if numeric_tokens:
                 break

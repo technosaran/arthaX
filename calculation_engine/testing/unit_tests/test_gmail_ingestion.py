@@ -270,3 +270,49 @@ def test_demat_sot_and_broker_funds_pdfs_rejected_never_create_bank_accounts():
     assert is_non_statement_attachment("Email_Statement_11122026.pdf") is False
 
 
+def test_parse_upi_app_and_extended_bank_alert_emails():
+    from calculation_engine.bank_ingestion.gmail_service import (
+        DEFAULT_GMAIL_ALERT_QUERY,
+        parse_transaction_alert_email,
+    )
+
+    for domain in ("idfcfirstbank.com", "indusind.com", "yesbank.in", "rblbank.com", "federalbank.co.in"):
+        assert f"from:{domain}" in DEFAULT_GMAIL_ALERT_QUERY
+
+    gpay_paid = parse_transaction_alert_email(
+        sender="payments-noreply@google.com",
+        subject="Payment alert",
+        email_date="Mon, 14 Dec 2026 09:30:00 +0530",
+        body="You paid ₹450.00 to Swiggy on 14-12-2026 via UPI Ref No 634800112233.",
+    )
+    assert gpay_paid is not None
+    assert gpay_paid["bank_name"] == "GOOGLE_PAY"
+    assert gpay_paid["direction"] == "DEBIT"
+    assert gpay_paid["amount"] == 450.0
+    assert gpay_paid["transaction_reference"] == "634800112233"
+
+    phonepe_recv = parse_transaction_alert_email(
+        sender="noreply@phonepe.com",
+        subject="Payment Received",
+        email_date="Mon, 14 Dec 2026 11:00:00 +0530",
+        body="Received Rs.1,200.00 from Ankit Verma on 14/12/2026 UTR 634899887766.",
+    )
+    assert phonepe_recv is not None
+    assert phonepe_recv["bank_name"] == "PHONEPE"
+    assert phonepe_recv["direction"] == "CREDIT"
+    assert phonepe_recv["amount"] == 1200.0
+
+    yes_debit = parse_transaction_alert_email(
+        sender="alerts@yesbank.in",
+        subject="Transaction Alert",
+        email_date="Mon, 14 Dec 2026 15:10:00 +0530",
+        body="INR 2,150.00 has been debited from your A/C X9012 on 14-12-2026 at Amazon. Avl Bal INR 40,000.00.",
+    )
+    assert yes_debit is not None
+    assert yes_debit["bank_name"] == "YES_BANK"
+    assert yes_debit["direction"] == "DEBIT"
+    assert yes_debit["amount"] == 2150.0
+    assert yes_debit["account_last_four"] == "9012"
+
+
+

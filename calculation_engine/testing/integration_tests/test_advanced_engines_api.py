@@ -224,8 +224,10 @@ def test_new_endpoints_honor_internal_service_auth_isolation(client, monkeypatch
     from calculation_engine.api.auth import create_service_delegation_token
 
     test_key = "test-phase2-service-key"
+    delegation_secret = "test-phase2-delegation-secret-distinct"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
-    token = create_service_delegation_token("user_a", test_key)
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", delegation_secret)
+    token = create_service_delegation_token("user_a")
 
     ok_res = client.post(
         "/api/calculations/goals",

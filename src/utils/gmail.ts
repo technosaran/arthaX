@@ -264,6 +264,7 @@ export interface GmailSyncResult {
   }>;
   rateLimited?: boolean;
   retryAfterSeconds?: number;
+  serviceUnavailable?: boolean;
   details?: Record<string, unknown>;
 }
 
@@ -292,19 +293,54 @@ function setGmailQuotaCooldown(userId: string, seconds: number): number {
   return clamped;
 }
 
-async function loadProcessedGmailSkips(userId: string): Promise<{
+export const MAX_ATTACHMENT_PARSE_RETRIES = 3;
+
+export const ACTIVE_STATEMENT_PARSER_VERSIONS: Record<string, string> = {
+  SBI: "2.1.0",
+  GENERIC_CSV: "2.1.0",
+  DEFAULT: "2.0.0",
+};
+
+export function getExpectedStatementParserVersion(bankName?: string | null): string {
+  const norm = String(bankName || "").trim().toUpperCase();
+  if (norm.includes("SBI") || norm.includes("STATE BANK")) {
+    return ACTIVE_STATEMENT_PARSER_VERSIONS.SBI;
+  }
+  if (norm === "GENERIC_CSV") {
+    return ACTIVE_STATEMENT_PARSER_VERSIONS.GENERIC_CSV;
+  }
+  return ACTIVE_STATEMENT_PARSER_VERSIONS.DEFAULT;
+}
+
+export function computeAttachmentRetryBackoffMs(retryCount: number): number {
+  const exp = Math.max(0, Math.min(4, retryCount - 1));
+  return Math.min(24, Math.pow(4, exp)) * 60 * 60 * 1000;
+}
+
+interface PriorAttachmentJobState {
+  retryCount: number;
+  parserVersion: string | null;
+}
+
+async function loadProcessedGmailSkips(
+  userId: string,
+  options?: { hasUserProvidedPasswords?: boolean }
+): Promise<{
   skipMessageIds: string[];
   skipAttachmentKeys: string[];
+  priorJobStates: Map<string, PriorAttachmentJobState>;
 }> {
   const skipAttachmentKeys: string[] = [];
+  const priorJobStates = new Map<string, PriorAttachmentJobState>();
   const msgStatus = new Map<string, { allSettled: boolean }>();
+  const hasUserProvidedPasswords = Boolean(options?.hasUserProvidedPasswords);
   try {
     const table = supabaseAdmin.from("statement_attachment_jobs");
     if (!table || typeof table.select !== "function") {
-      return { skipMessageIds: [], skipAttachmentKeys: [] };
+      return { skipMessageIds: [], skipAttachmentKeys: [], priorJobStates };
     }
     let query: any = table
-      .select("message_id, attachment_id, status, error_code, metadata")
+      .select("message_id, attachment_id, status, error_code, bank_name, retry_count, updated_at, metadata")
       .eq("user_id", userId);
     if (typeof query?.order === "function") {
       query = query.order("updated_at", { ascending: false });
@@ -314,15 +350,31 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
     }
     const res = await query;
     const rows = Array.isArray(res?.data) ? res.data : [];
+    const nowMs = Date.now();
     for (const row of rows) {
       const msgId = String(row?.message_id || "").trim();
       const attId = String(row?.attachment_id || "").trim();
       const status = String(row?.status || "").toUpperCase();
       const errCode = String(row?.error_code || "").toUpperCase();
-      const isDismissed = Boolean(
-        row?.metadata && typeof row.metadata === "object" && (row.metadata as Record<string, unknown>).dismissed === true
-      );
-      const isSettled =
+      const meta =
+        row?.metadata && typeof row.metadata === "object"
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+      const isDismissed = Boolean(meta.dismissed === true);
+      const retryCount = Number.isFinite(Number(row?.retry_count)) ? Math.max(0, Number(row.retry_count)) : 0;
+      const recordedParserVer = typeof meta.parser_version === "string" && meta.parser_version.trim()
+        ? meta.parser_version.trim()
+        : null;
+      const expectedParserVer = getExpectedStatementParserVersion(row?.bank_name);
+
+      if (msgId && attId) {
+        priorJobStates.set(`${msgId}:${attId}`, {
+          retryCount,
+          parserVersion: recordedParserVer,
+        });
+      }
+
+      const isTerminalSettled =
         status === "RECONCILED" ||
         status === "COMPLETED" ||
         status === "IMPORTED" ||
@@ -333,6 +385,29 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
         errCode === "SKIPPED_PAN_MISMATCH" ||
         errCode === "EMPTY_DOCUMENT_TEXT" ||
         errCode === "DISMISSED";
+
+      let isRetryDeferredOrCapped = false;
+      if (!isTerminalSettled && (status === "FAILED" || status === "RETRY_PENDING") && retryCount >= 1) {
+        const isPasswordFailure = errCode === "PASSWORD_REQUIRED" || errCode === "PASSWORD_INCORRECT";
+        const parserUpgraded = recordedParserVer !== expectedParserVer;
+        if (hasUserProvidedPasswords && isPasswordFailure) {
+          isRetryDeferredOrCapped = false;
+        } else if (parserUpgraded) {
+          isRetryDeferredOrCapped = false;
+        } else if (retryCount >= MAX_ATTACHMENT_PARSE_RETRIES) {
+          isRetryDeferredOrCapped = true;
+        } else {
+          const updatedAtMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
+          if (Number.isFinite(updatedAtMs)) {
+            const backoffMs = computeAttachmentRetryBackoffMs(retryCount);
+            if (nowMs - updatedAtMs < backoffMs) {
+              isRetryDeferredOrCapped = true;
+            }
+          }
+        }
+      }
+
+      const isSettled = isTerminalSettled || isRetryDeferredOrCapped;
 
       if (msgId && attId && isSettled) {
         const key = `${msgId}:${attId}`;
@@ -362,6 +437,7 @@ async function loadProcessedGmailSkips(userId: string): Promise<{
   return {
     skipMessageIds,
     skipAttachmentKeys: skipAttachmentKeys.slice(0, 1000),
+    priorJobStates,
   };
 }
 
@@ -642,8 +718,39 @@ async function executeSyncUserGmailStatements(
     }
   }
 
-  // 4. Resolve Password candidates strictly from authorized hints & current provided inputs
-  const rawCandidates = await fetchUserPasswordCandidates(userId);
+  const hasUserProvidedPasswords = Boolean(
+    (options?.passwords && options.passwords.length > 0) ||
+      (options?.bankPasswords && Object.keys(options.bankPasswords).length > 0)
+  );
+
+  // 4. Fetch password hints, saved PAN, classification context, processed skips, and create running job concurrently
+  const [
+    rawCandidates,
+    { data: jobRecord },
+    savedPan,
+    classificationCtx,
+    { skipMessageIds, skipAttachmentKeys, priorJobStates },
+  ] = await Promise.all([
+    fetchUserPasswordCandidates(userId),
+    supabaseAdmin
+      .from("automation_jobs")
+      .insert({
+        user_id: userId,
+        job_type: "GMAIL_SYNC",
+        status: "RUNNING",
+        started_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single(),
+    fetchUserSavedPan(userId),
+    fetchUserClassificationContext(userId).catch(() => ({
+      familyMembers: [],
+      userRules: [],
+      labeledExamples: [],
+    })),
+    loadProcessedGmailSkips(userId, { hasUserProvidedPasswords }),
+  ]);
+
   const providedPasswords: string[] = [];
   if (options?.passwords) {
     for (const p of options.passwords) {
@@ -668,22 +775,10 @@ async function executeSyncUserGmailStatements(
   }
   const passwordCandidates = mergedCandidates.slice(0, 25);
 
-  // 4. Create running automation_jobs record
-  const { data: jobRecord } = await supabaseAdmin
-    .from("automation_jobs")
-    .insert({
-      user_id: userId,
-      job_type: "GMAIL_SYNC",
-      status: "RUNNING",
-      started_at: new Date().toISOString(),
-    })
-    .select("id")
-    .single();
-
   const pythonServiceUrl = options?.baseUrl || getPythonServiceUrl();
 
   const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-  const delegationToken = createServiceDelegationToken(userId, internalKey);
+  const delegationToken = createServiceDelegationToken(userId);
 
   // Determine bounded batch size (min 5, max 50, default 20) to respect Gmail API minute quota
   const batchLimit = Math.min(Math.max(options?.maxMessages ?? 20, 5), 50);
@@ -725,8 +820,6 @@ async function executeSyncUserGmailStatements(
     .format(casCheckpointDate)
     .replace(/-/g, "/");
 
-  const savedPan = await fetchUserSavedPan(userId);
-
   const markJobFailed = async (errMsg: string) => {
     if (!jobRecord) return;
     try {
@@ -745,14 +838,6 @@ async function executeSyncUserGmailStatements(
   };
 
   try {
-    const [classificationCtx, { skipMessageIds, skipAttachmentKeys }] = await Promise.all([
-      fetchUserClassificationContext(userId).catch(() => ({
-        familyMembers: [],
-        userRules: [],
-        labeledExamples: [],
-      })),
-      loadProcessedGmailSkips(userId),
-    ]);
     const { familyMembers, userRules, labeledExamples } = classificationCtx;
     const classificationContext = { familyMembers, userRules, labeledExamples };
 
@@ -789,11 +874,19 @@ async function executeSyncUserGmailStatements(
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
         body: JSON.stringify({ ...pyPayload, access_token: tokenToUse }),
-        signal: AbortSignal.timeout(45_000),
+        signal: AbortSignal.timeout(90_000),
       });
 
     try {
       let pyRes = await callPythonGmailSync(accessToken);
+
+      if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
+        const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+        if (!isTest) {
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+        pyRes = await callPythonGmailSync(accessToken);
+      }
 
       if (!pyRes.ok) {
         let errText = await pyRes.text().catch(() => "");
@@ -934,8 +1027,18 @@ async function executeSyncUserGmailStatements(
     } catch (fetchErr) {
       logger.warn("Calculation engine service unreachable during Gmail sync, checking auto-start...", "GmailService", { error: String(fetchErr) });
 
-      // In local development, attempt to auto-start Python service and retry once
-      const recovered = await ensurePythonServiceOnline(pythonServiceUrl);
+      const isProdRuntime =
+        process.env.NODE_ENV === "production" ||
+        Boolean(process.env.VERCEL) ||
+        Boolean(process.env.VERCEL_ENV);
+      const isTimeoutAbort =
+        fetchErr instanceof Error &&
+        (fetchErr.name === "TimeoutError" || fetchErr.name === "AbortError" || /timed?\s*out|aborted/i.test(fetchErr.message));
+
+      // In local development, attempt to auto-start Python service and retry once (skip redundant health probe after a prod timeout)
+      const recovered = !isProdRuntime && !isTimeoutAbort
+        ? await ensurePythonServiceOnline(pythonServiceUrl)
+        : false;
       if (recovered) {
         try {
           const retryRes = await callPythonGmailSync(accessToken);
@@ -958,6 +1061,7 @@ async function executeSyncUserGmailStatements(
           transfersMatched: 0,
           failedCount: 1,
           status: "FAILED",
+          serviceUnavailable: true,
           error: unreachableMsg,
         };
       }
@@ -1241,6 +1345,32 @@ async function executeSyncUserGmailStatements(
       }
     };
 
+    const resolveNextFailureMeta = (
+      messageId: string,
+      attachmentId: string,
+      bankName: string,
+      stmtParserVersion?: unknown,
+      baseMeta?: Record<string, unknown>
+    ) => {
+      const parserVer =
+        typeof stmtParserVersion === "string" && stmtParserVersion.trim()
+          ? stmtParserVersion.trim()
+          : getExpectedStatementParserVersion(bankName);
+      const prev = priorJobStates.get(`${messageId}:${attachmentId}`);
+      const nextRetryCount =
+        prev && prev.parserVersion === parserVer
+          ? Math.min(MAX_ATTACHMENT_PARSE_RETRIES + 1, prev.retryCount + 1)
+          : 1;
+      return {
+        retryCount: nextRetryCount,
+        metadata: {
+          ...(baseMeta || {}),
+          parser_version: parserVer,
+          last_error_at: new Date().toISOString(),
+        },
+      };
+    };
+
     for (const stmt of statements) {
       // Compute stable, deterministic message and attachment IDs (no random strings)
       const messageId =
@@ -1261,6 +1391,13 @@ async function executeSyncUserGmailStatements(
           stmt.error_code ||
           stmtErrList.find((e: string) => /^[A-Z0-9_]{3,50}$/.test(e)) ||
           null;
+        const failMeta = resolveNextFailureMeta(
+          messageId,
+          attachmentId,
+          bankName,
+          stmt.parser_version,
+          stmt.email_metadata || {}
+        );
         const { error: failJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
             user_id: userId,
@@ -1272,8 +1409,8 @@ async function executeSyncUserGmailStatements(
             status: "FAILED",
             error_code: resolvedErrorCode,
             error_message: stmtErrList.join("; ") || "Statement ingestion failed",
-            retry_count: 1,
-            metadata: stmt.email_metadata || {},
+            retry_count: failMeta.retryCount,
+            metadata: failMeta.metadata,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id,message_id,attachment_id" }
@@ -1318,6 +1455,17 @@ async function executeSyncUserGmailStatements(
           ? stmt.errors.map(String)
           : [`Statement requires manual review (${blockCode})`];
 
+        const blockMeta = resolveNextFailureMeta(
+          messageId,
+          attachmentId,
+          bankName,
+          stmt.parser_version,
+          {
+            ...(stmt.email_metadata || {}),
+            reconciliation_status: blockCode,
+            import_eligible: false,
+          }
+        );
         const { error: blockJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
             user_id: userId,
@@ -1329,12 +1477,8 @@ async function executeSyncUserGmailStatements(
             status: "FAILED",
             error_code: blockCode,
             error_message: errList.join("; "),
-            retry_count: 1,
-            metadata: {
-              ...(stmt.email_metadata || {}),
-              reconciliation_status: blockCode,
-              import_eligible: false,
-            },
+            retry_count: blockMeta.retryCount,
+            metadata: blockMeta.metadata,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id,message_id,attachment_id" }
@@ -1360,6 +1504,17 @@ async function executeSyncUserGmailStatements(
       // silently auto-create a bogus "Bank Account" card or hijack an existing real bank card.
       if (isGenericBankIdentifier(bankName)) {
         const unidentifiedMsg = `Could not identify a specific bank for "${fileName}" (${bankName}); skipped automatic import to prevent creating a generic Bank Account card.`;
+        const unidMeta = resolveNextFailureMeta(
+          messageId,
+          attachmentId,
+          bankName,
+          stmt.parser_version,
+          {
+            ...(stmt.email_metadata || {}),
+            reconciliation_status: "REVIEW_REQUIRED",
+            import_eligible: false,
+          }
+        );
         const { error: unidJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
             user_id: userId,
@@ -1371,12 +1526,8 @@ async function executeSyncUserGmailStatements(
             status: "FAILED",
             error_code: "BANK_UNIDENTIFIED",
             error_message: unidentifiedMsg,
-            retry_count: 1,
-            metadata: {
-              ...(stmt.email_metadata || {}),
-              reconciliation_status: "REVIEW_REQUIRED",
-              import_eligible: false,
-            },
+            retry_count: unidMeta.retryCount,
+            metadata: unidMeta.metadata,
             updated_at: new Date().toISOString(),
           },
           { onConflict: "user_id,message_id,attachment_id" }

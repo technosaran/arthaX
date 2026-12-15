@@ -38,7 +38,7 @@
       "requestMethod": "GET"
     },
     "render-keepalive": {
-      "schedule": "*/15 * * * *",
+      "schedule": "*/15 6-23 * * *",
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/jobs/keepalive",
       "requestMethod": "GET"

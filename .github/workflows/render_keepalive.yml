@@ -1,13 +1,14 @@
 name: Render Python Keep-Alive
 
 # Optional backup pinger for the external Render Python engine.
-# Primary keep-alive runs every 10 minutes via Vercel Cron (`render-keepalive` -> /api/v1/jobs/keepalive).
-# Uncomment the `schedule` block below if your Vercel plan restricts sub-daily crons, and set
-# `PYTHON_BACKEND_URL` in GitHub Repository Secrets or Variables.
+# Primary keep-alive runs via Vercel Cron (`render-keepalive`: `*/15 6-23 * * *` Asia/Kolkata -> /api/v1/jobs/keepalive, ~558h/mo within Render's 750h free cap).
+# For 10-minute daytime coverage (preventing Render's 15-min idle spin-down despite Vercel Hobby schedule jitter),
+# configure a free external pinger (UptimeRobot / cron-job.org) every 10 min from 06:00-24:00 IST on `/api/py/health`,
+# or uncomment the `schedule` block below (06:00-24:00 IST in UTC = 00:30-18:30 UTC) and set `PYTHON_BACKEND_URL`.
 on:
   workflow_dispatch:
   # schedule:
-  #   - cron: "*/10 * * * *"
+  #   - cron: "*/10 1-18 * * *"
 
 permissions:
   contents: read

@@ -126,11 +126,10 @@ def reset_jwks_client_cache() -> None:
         _JWKS_CLIENTS.clear()
 
 
-def _get_delegation_signing_key(internal_key: Optional[str] = None) -> Optional[bytes]:
+def _get_delegation_signing_key(delegation_secret: Optional[str] = None) -> Optional[bytes]:
     secret = (
-        os.getenv("SERVICE_DELEGATION_SECRET")
-        or internal_key
-        or os.getenv("INTERNAL_SERVICE_KEY")
+        delegation_secret
+        or os.getenv("SERVICE_DELEGATION_SECRET")
         or ""
     ).strip()
     if not secret:
@@ -140,12 +139,12 @@ def _get_delegation_signing_key(internal_key: Optional[str] = None) -> Optional[
 
 def create_service_delegation_token(
     user_id: str,
-    internal_key: Optional[str] = None,
+    delegation_secret: Optional[str] = None,
     ttl_seconds: int = 120,
 ) -> str:
-    """Mints a short-lived HS256 per-user service delegation JWT matching Next.js server assertions."""
+    """Mints a short-lived HS256 per-user service delegation JWT signed strictly by SERVICE_DELEGATION_SECRET."""
     clean_uid = (user_id or "").strip()
-    key = _get_delegation_signing_key(internal_key)
+    key = _get_delegation_signing_key(delegation_secret)
     if not clean_uid or not key:
         return ""
     now = int(time.time())
@@ -162,8 +161,8 @@ def create_service_delegation_token(
     return jwt.encode(payload, key, algorithm="HS256")
 
 
-def _verify_service_delegation_token(token: str, internal_key: Optional[str] = None) -> str:
-    key = _get_delegation_signing_key(internal_key)
+def _verify_service_delegation_token(token: str, delegation_secret: Optional[str] = None) -> str:
+    key = _get_delegation_signing_key(delegation_secret)
     if not key:
         raise ValueError("Service delegation signing secret unavailable")
     clean_token = token.strip()
@@ -341,7 +340,7 @@ def verify_auth_dependency(
             delegated_uid: Optional[str] = None
             if x_service_delegation_token:
                 try:
-                    delegated_uid = _verify_service_delegation_token(x_service_delegation_token, internal_key)
+                    delegated_uid = _verify_service_delegation_token(x_service_delegation_token)
                 except Exception:
                     raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired service delegation token")
             return {
@@ -501,3 +500,32 @@ def require_admin_or_service(auth: dict = Depends(verify_auth_dependency)) -> di
     if auth.get("is_admin") or has_scope(auth, ("admin", "metrics:read")):
         return auth
     raise HTTPException(status_code=403, detail="Forbidden: Administrator API key or admin privileges required")
+
+
+def check_startup_env_alignment() -> list[str]:
+    """Emit non-blocking startup warnings when required production env vars are missing or unseparated."""
+    if not is_production_env() or os.getenv("PYTEST_CURRENT_TEST"):
+        return []
+    import logging
+
+    log = logging.getLogger("arthax.startup")
+    warnings: list[str] = []
+    for name in ("INTERNAL_SERVICE_KEY", "SERVICE_DELEGATION_SECRET", "NEXT_PUBLIC_SUPABASE_URL"):
+        if not (os.getenv(name) or "").strip():
+            warnings.append(f"missing:{name}")
+    if not (
+        (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
+        or (os.getenv("SUPABASE_JWKS_URL") or "").strip()
+        or (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip()
+    ):
+        warnings.append("missing:SUPABASE_JWT_SECRET|SUPABASE_JWKS_URL")
+    isk = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
+    sds = (os.getenv("SERVICE_DELEGATION_SECRET") or "").strip()
+    if isk and sds and isk == sds:
+        warnings.append("unseparated:SERVICE_DELEGATION_SECRET==INTERNAL_SERVICE_KEY")
+    if warnings:
+        log.warning("Python service env alignment warnings: %s", ", ".join(warnings))
+    return warnings
+
+
+check_startup_env_alignment()

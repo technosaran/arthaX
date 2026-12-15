@@ -139,8 +139,9 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     )
     assert reg_val.status_code == 403
 
-    # 7. Scope separation: INTERNAL_SERVICE_KEY vs CRON_SECRET vs ADMIN_API_KEY
+    # 7. Scope separation: INTERNAL_SERVICE_KEY vs SERVICE_DELEGATION_SECRET vs CRON_SECRET vs ADMIN_API_KEY
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-internal-key-secret")
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", "test-distinct-delegation-secret-32b")
     monkeypatch.setenv("CRON_SECRET", "test-cron-secret")
     monkeypatch.setenv("ADMIN_API_KEY", "test-admin-api-key")
 
@@ -190,7 +191,7 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     )
 
     # Signed delegation token bound to user-alpha-111 works ONLY for user-alpha-111
-    alpha_delegation = create_service_delegation_token("user-alpha-111", "test-internal-key-secret")
+    alpha_delegation = create_service_delegation_token("user-alpha-111")
     scoped_svc_hist = client.get(
         "/api/calculations/history?user_id=user-alpha-111",
         headers={
@@ -201,6 +202,20 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     )
     assert scoped_svc_hist.status_code == 200
     assert all(r["user_id"] == "user-alpha-111" for r in scoped_svc_hist.json()["history"])
+
+    # Delegation token signed with INTERNAL_SERVICE_KEY instead of SERVICE_DELEGATION_SECRET is rejected (401)
+    forged_with_internal_key = create_service_delegation_token("user-alpha-111", "test-internal-key-secret")
+    assert (
+        client.get(
+            "/api/calculations/history?user_id=user-alpha-111",
+            headers={
+                "X-Internal-Service-Key": "test-internal-key-secret",
+                "X-Service-Delegation-Token": forged_with_internal_key,
+                "X-User-Id": "user-alpha-111",
+            },
+        ).status_code
+        == 401
+    )
 
     # Cannot reuse user-alpha-111 delegation token to access user-beta-222
     assert (
@@ -217,10 +232,10 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
     )
 
     # Tampered or expired delegation token -> 401
-    expired_delegation = create_service_delegation_token("user-alpha-111", "test-internal-key-secret", ttl_seconds=-30)
+    expired_delegation = create_service_delegation_token("user-alpha-111", ttl_seconds=-30)
     # Manually build an expired JWT cleanly for verification
     import base64 as _b64, hmac as _hmac, hashlib as _hl, json as _json, time as _time
-    _dk = _hmac.new(b"test-internal-key-secret", b"arthax-service-delegation-v1", _hl.sha256).digest()
+    _dk = _hmac.new(b"test-distinct-delegation-secret-32b", b"arthax-service-delegation-v1", _hl.sha256).digest()
     _hb = _b64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').rstrip(b"=").decode("ascii")
     _pb = _b64.urlsafe_b64encode(
         _json.dumps({

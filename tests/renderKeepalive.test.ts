@@ -90,14 +90,14 @@ describe("Render Python Keep-Alive Cron Route (/api/v1/jobs/keepalive)", () => {
     });
   });
 
-  it("configures render-keepalive cron schedule every 10 minutes in vercel.json", () => {
+  it("configures render-keepalive cron schedule every 15m during 06:00-23:59 IST in vercel.json (~558h/mo within Render 750h cap)", () => {
     const vercelConfig = JSON.parse(
       fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8")
     ) as {
       schedules?: Record<string, { schedule: string; path: string; requestMethod: string }>;
     };
     expect(vercelConfig.schedules?.["render-keepalive"]).toEqual({
-      schedule: "*/10 * * * *",
+      schedule: "*/15 6-23 * * *",
       timezone: "Asia/Kolkata",
       path: "/api/v1/jobs/keepalive",
       requestMethod: "GET",

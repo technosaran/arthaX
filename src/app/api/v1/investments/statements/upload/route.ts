@@ -17,7 +17,37 @@ import {
 import { logger } from "@/utils/logger";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+const VERCEL_SAFE_MULTIPART_MAX_BYTES = Math.floor(3.2 * 1024 * 1024);
+const VERCEL_PLATFORM_BODY_LIMIT_BYTES = Math.floor(4.5 * 1024 * 1024);
+const PYTHON_MAX_STATEMENT_BYTES = 10 * 1024 * 1024;
+const STATEMENT_PARSE_TIMEOUT_MS = 90_000;
+
+function isVercelRuntime(): boolean {
+  return Boolean(process.env.VERCEL) || Boolean(process.env.VERCEL_ENV);
+}
+
+export const GET = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 60, windowSeconds: 60 },
+  handler: async ({ req }) => {
+    const onVercel = isVercelRuntime();
+    return apiSuccess(
+      {
+        maxUploadBytes: onVercel ? VERCEL_SAFE_MULTIPART_MAX_BYTES : PYTHON_MAX_STATEMENT_BYTES,
+        vercelMultipartLimitBytes: VERCEL_SAFE_MULTIPART_MAX_BYTES,
+        vercelBodyLimitBytes: VERCEL_PLATFORM_BODY_LIMIT_BYTES,
+        pythonEngineLimitBytes: PYTHON_MAX_STATEMENT_BYTES,
+        directUploadSupported: false,
+        hostedOnVercel: onVercel,
+      },
+      undefined,
+      200,
+      req
+    );
+  },
+});
 
 export const POST = createApiRoute({
   auth: "required",
@@ -37,18 +67,18 @@ export const POST = createApiRoute({
         return apiError("No statement file provided for upload.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const isVercelDirect =
-        Boolean(process.env.VERCEL) && !process.env.PYTHON_BACKEND_URL && !process.env.PYTHON_SERVICE_URL;
-      if (isVercelDirect && file.size > 3.2 * 1024 * 1024) {
+      // Vercel Serverless Functions enforce a ~4.5MB request body limit before the handler runs
+      // regardless of whether PYTHON_BACKEND_URL is offloaded to Render; cap multipart uploads honestly at 3.2MB on Vercel.
+      if (isVercelRuntime() && file.size > VERCEL_SAFE_MULTIPART_MAX_BYTES) {
         return apiError(
-          "File exceeds the 3.2MB serverless parsing payload limit. Please upload a smaller or split statement.",
+          "File exceeds the 3.2MB web upload limit (Vercel 4.5MB request body cap). Please upload a smaller or split statement.",
           "PAYLOAD_TOO_LARGE",
           413,
           undefined,
           req
         );
       }
-      if (file.size > 10 * 1024 * 1024) {
+      if (file.size > PYTHON_MAX_STATEMENT_BYTES) {
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
 
@@ -74,7 +104,7 @@ export const POST = createApiRoute({
 
       const pythonServiceUrl = getPythonServiceUrl();
       const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-      const delegationToken = createServiceDelegationToken(userId!, internalKey);
+      const delegationToken = createServiceDelegationToken(userId!);
 
       const parseHeaders: Record<string, string> = {
         "Content-Type": "application/json",
@@ -92,26 +122,28 @@ export const POST = createApiRoute({
         source_hint: sourceHint,
       });
 
-      let pyRes: Response;
-      try {
-        pyRes = await fetch(`${pythonServiceUrl}/api/py/investments/parse-statement`, {
+      const callParseEndpoint = () =>
+        fetch(`${pythonServiceUrl}/api/py/investments/parse-statement`, {
           method: "POST",
           headers: parseHeaders,
           body: pyBody,
-          signal: AbortSignal.timeout(25000),
+          signal: AbortSignal.timeout(STATEMENT_PARSE_TIMEOUT_MS),
         });
-      } catch {
-        const recovered = await ensurePythonServiceOnline(pythonServiceUrl);
-        if (!recovered) {
-          return apiError(getCalculationEngineUnreachableMessage(pythonServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
+
+      let pyRes: Response;
+      try {
+        pyRes = await callParseEndpoint();
+        if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
+          const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+          if (!isTest) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          pyRes = await callParseEndpoint();
         }
+      } catch {
+        await ensurePythonServiceOnline(pythonServiceUrl);
         try {
-          pyRes = await fetch(`${pythonServiceUrl}/api/py/investments/parse-statement`, {
-            method: "POST",
-            headers: parseHeaders,
-            body: pyBody,
-            signal: AbortSignal.timeout(25000),
-          });
+          pyRes = await callParseEndpoint();
         } catch {
           return apiError(getCalculationEngineUnreachableMessage(pythonServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
         }

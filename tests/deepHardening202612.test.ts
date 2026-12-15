@@ -249,6 +249,12 @@ describe("Deep Hardening 2026-12 Verification Suite", () => {
         expect(createServiceDelegationToken("user-123")).toBe("");
         vi.unstubAllEnvs();
       }
+
+      // Distinct SERVICE_DELEGATION_SECRET is required: INTERNAL_SERVICE_KEY alone must NOT mint delegation tokens
+      vi.stubEnv("INTERNAL_SERVICE_KEY", "a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4");
+      delete process.env.SERVICE_DELEGATION_SECRET;
+      expect(createServiceDelegationToken("user-123")).toBe("");
+      vi.unstubAllEnvs();
     });
 
     it("accepts genuine cryptographic secrets in production", async () => {

@@ -16,7 +16,7 @@ export const GET = createApiRoute({
       let query = supabaseAdmin
         .from("investment_statements")
         .select(
-          "id, source_type, file_name, file_hash, statement_date, period_start, period_end, pan_masked, parse_status, parsing_status, completeness_status, identity_verification_status, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, duplicates_skipped, rejected_rows_count, warnings, approved_by, approved_at, approval_note, created_at"
+          "id, source_type, file_name, file_hash, statement_date, period_start, period_end, status, raw_metadata, parsing_status, completeness_status, identity_verification_status, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, approved_by, approved_at, approval_note, created_at"
         )
         .eq("user_id", userId!)
         .order("created_at", { ascending: false })
@@ -38,7 +38,23 @@ export const GET = createApiRoute({
         );
       }
 
-      return apiSuccess({ statements: data || [] }, undefined, 200, req);
+      const statements = (data || []).map((row) => {
+        const meta =
+          row.raw_metadata && typeof row.raw_metadata === "object"
+            ? (row.raw_metadata as Record<string, unknown>)
+            : {};
+        const { raw_metadata: _ignoredMeta, status: rowStatus, ...rest } = row;
+        return {
+          ...rest,
+          pan_masked: typeof meta.pan_masked === "string" ? meta.pan_masked : null,
+          parse_status: typeof meta.parse_status === "string" ? meta.parse_status : rowStatus ?? null,
+          duplicates_skipped: Number(meta.duplicates_skipped ?? 0),
+          rejected_rows_count: Number(meta.rejected_count ?? meta.rejected_rows_count ?? 0),
+          warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
+        };
+      });
+
+      return apiSuccess({ statements }, undefined, 200, req);
     } catch (err: unknown) {
       logger.error("Unexpected error listing investment statements", "InvestmentStatementsAPI", err);
       return apiError(

@@ -17,7 +17,10 @@ import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import crypto from "crypto";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
+
+const VERCEL_SAFE_MULTIPART_MAX_BYTES = Math.floor(3.2 * 1024 * 1024);
+const STATEMENT_PARSE_TIMEOUT_MS = 90_000;
 
 function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
@@ -86,11 +89,12 @@ export const POST = createApiRoute({
         return apiError("No file provided for upload.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      // Limit statement size to 10MB (and 3.2MB on Vercel Serverless due to 4.5MB base64 JSON limit)
-      const isVercelDirect = Boolean(process.env.VERCEL) && !process.env.PYTHON_BACKEND_URL && !process.env.PYTHON_SERVICE_URL;
-      if (isVercelDirect && file.size > 3.2 * 1024 * 1024) {
+      // Vercel Serverless Functions enforce a ~4.5MB request body limit before the handler runs
+      // regardless of whether PYTHON_BACKEND_URL is offloaded to Render; cap multipart uploads honestly at 3.2MB on Vercel.
+      const isVercelHosted = Boolean(process.env.VERCEL) || Boolean(process.env.VERCEL_ENV);
+      if (isVercelHosted && file.size > VERCEL_SAFE_MULTIPART_MAX_BYTES) {
         return apiError(
-          "File exceeds the 3.2MB serverless parsing payload limit. Please upload a smaller or split statement.",
+          "File exceeds the 3.2MB web upload limit (Vercel 4.5MB request body cap). Please upload a smaller or split statement.",
           "PAYLOAD_TOO_LARGE",
           413,
           undefined,
@@ -147,7 +151,7 @@ export const POST = createApiRoute({
 
       // 2. Send to Python Calculation & Parsing Engine
       const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-      const delegationToken = createServiceDelegationToken(userId!, internalKey);
+      const delegationToken = createServiceDelegationToken(userId!);
 
       const base64Content = buffer.toString("base64");
       const [defaultCandidates, classificationContext] = await Promise.all([
@@ -178,25 +182,30 @@ export const POST = createApiRoute({
         ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
         ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
       };
-      let pyRes: Response;
-      try {
-        pyRes = await fetch(`${pyServiceUrl}/api/py/statements/parse`, {
+      const callParseEndpoint = () =>
+        fetch(`${pyServiceUrl}/api/py/statements/parse`, {
           method: "POST",
           headers: parseHeaders,
           body: JSON.stringify(pyPayload),
-          signal: AbortSignal.timeout(25000),
+          signal: AbortSignal.timeout(STATEMENT_PARSE_TIMEOUT_MS),
         });
+
+      let pyRes: Response;
+      try {
+        pyRes = await callParseEndpoint();
+        if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
+          const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+          if (!isTest) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+          pyRes = await callParseEndpoint();
+        }
       } catch (fetchErr) {
-        logger.warn("Calculation engine unreachable during upload, checking auto-start...", "StatementUpload", { error: String(fetchErr) });
+        logger.warn("Calculation engine unreachable during upload, checking wake/auto-start...", "StatementUpload", { error: String(fetchErr) });
         const recovered = await ensurePythonServiceOnline(pyServiceUrl);
         if (recovered) {
           try {
-            pyRes = await fetch(`${pyServiceUrl}/api/py/statements/parse`, {
-              method: "POST",
-              headers: parseHeaders,
-              body: JSON.stringify(pyPayload),
-              signal: AbortSignal.timeout(25000),
-            });
+            pyRes = await callParseEndpoint();
           } catch {
             return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
           }

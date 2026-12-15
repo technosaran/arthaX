@@ -1,6 +1,8 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
+import * as redisUtils from "@/utils/redis";
+import { bumpUserCacheVersion, coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
@@ -27,8 +29,28 @@ const SUPPORTED_STATEMENT_BANKS = [
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60 },
-  handler: async ({ userId, req }) => {
+  handler: async ({ userId, query, req }) => {
     try {
+      const bypassCache = query.get("refresh") === "true";
+      const hasRedisCache =
+        typeof redisUtils.getCachedData === "function" &&
+        typeof redisUtils.setCachedData === "function" &&
+        typeof redisUtils.getUserCacheKey === "function";
+      const cacheVer = hasRedisCache ? await getUserCacheVersion(userId!, "automation") : 1;
+      const cacheKey = hasRedisCache
+        ? redisUtils.getUserCacheKey(userId!, `automation:status:v${cacheVer}`)
+        : `automation:status:${userId!}`;
+
+      if (!bypassCache && hasRedisCache) {
+        const cached = await redisUtils.getCachedData<Record<string, unknown>>(cacheKey);
+        if (cached) {
+          return apiSuccess(cached, { cached: true }, 200, req);
+        }
+      }
+
+      const payload = await coalesceInFlight(
+        bypassCache ? `${cacheKey}:refresh` : cacheKey,
+        async () => {
       const todayIst = getLocalDateString(new Date(), "Asia/Kolkata");
 
       // Single-.eq() queries for clean multi-tenant isolation & fast parallel execution
@@ -83,7 +105,7 @@ export const GET = createApiRoute({
           .limit(25),
         supabaseAdmin
           .from("investment_statements")
-          .select("id, source_type, file_name, pan_masked, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, warnings, created_at")
+          .select("id, source_type, file_name, import_status, reconciliation_status, conflict_details, holdings_count, transactions_count, raw_metadata, created_at")
           .eq("user_id", userId!)
           .order("created_at", { ascending: false })
           .limit(20),
@@ -113,7 +135,7 @@ export const GET = createApiRoute({
       }
 
       if (statementsRes.error && txRes.error && recurringRes.error) {
-        return apiError("Failed to load automation status.", "DATABASE_ERROR", 500, undefined, req);
+        return null;
       }
 
       const statements = statementsRes.data || [];
@@ -218,9 +240,20 @@ export const GET = createApiRoute({
         passwordHints[source] = getBankPasswordFormatDescription(source);
       }
 
-      const quarantinedInvestments = ((investmentStatementsRes?.data || []) as Array<Record<string, unknown>>).filter(
-        (s) => String(s.import_status || "").toUpperCase() === "QUARANTINED"
-      );
+      const quarantinedInvestments = ((investmentStatementsRes?.data || []) as Array<Record<string, unknown>>)
+        .filter((s) => String(s.import_status || "").toUpperCase() === "QUARANTINED")
+        .map((s) => {
+          const meta =
+            s.raw_metadata && typeof s.raw_metadata === "object"
+              ? (s.raw_metadata as Record<string, unknown>)
+              : {};
+          const { raw_metadata: _ignoredMeta, ...rest } = s;
+          return {
+            ...rest,
+            pan_masked: typeof meta.pan_masked === "string" ? meta.pan_masked : null,
+            warnings: Array.isArray(meta.warnings) ? meta.warnings : [],
+          };
+        });
 
       const formattedPendingItems = pendingAttachments.slice(0, 10).map((item) => ({
         id: item.id,
@@ -233,69 +266,76 @@ export const GET = createApiRoute({
         updated_at: item.updated_at,
       }));
 
-      return apiSuccess(
-        {
-          automation: {
-            gmail: {
-              connected: Boolean(
-                gmailRes.data &&
-                  gmailRes.data.sync_status !== "DISCONNECTED" &&
-                  gmailRes.data.sync_status !== "PENDING_AUTH"
-              ),
-              email: gmailRes.data?.email_address || null,
-              syncStatus: gmailRes.data?.sync_status || "DISCONNECTED",
-              lastSyncAt: gmailRes.data?.last_sync_at || null,
-              error: gmailRes.data?.error_details || null,
-            },
-            statements: {
-              totalIngested: totalStatements,
-              reconciled: reconciledStatements,
-              discrepancies: discrepantStatements,
-              reconciliationPassRate:
-                totalStatements > 0 ? ((reconciledStatements / totalStatements) * 100).toFixed(1) : "N/A",
-              supportedBanks: [...SUPPORTED_STATEMENT_BANKS],
-            },
-            transactions: {
-              totalCanonical: txCount,
-              transfersMatched: transfersCount,
-              averageConfidence: avgConfidence,
-            },
-            zerodha: {
-              configured: Boolean(zerodhaRes.data?.api_key),
-              active: zerodhaRes.data?.is_active ?? false,
-              lastSyncAt: zerodhaRes.data?.last_sync_at || null,
-              lastSyncStatus: zerodhaRes.data?.last_sync_status || null,
-            },
-            binance: {
-              connected: Boolean(binanceRes?.data?.is_active),
-              lastSyncAt: binanceRes?.data?.last_synced_at || null,
-              syncError: binanceRes?.data?.sync_error || null,
-            },
-            recurring: {
-              activeCount: activeRecurring.length,
-              dueCount: dueRecurring.length,
-              nextRunDate: nextScheduledRunDate,
-              todayIst,
-            },
-            pendingAttachments: {
-              totalPending: pendingAttachments.length,
-              passwordRequiredCount: passwordRequiredJobs.length,
-              banksRequiringPassword,
-              casPasswordRequiredCount: casPasswordJobs.length,
-              casSourcesRequiringPassword,
-              bankPasswordRequiredCount: bankPasswordJobs.length,
-              bankSourcesRequiringPassword,
-              passwordHints,
-              items: formattedPendingItems,
-              quarantinedInvestments,
-            },
-            recentJobs: jobsRes.data || [],
+      return {
+        automation: {
+          gmail: {
+            connected: Boolean(
+              gmailRes.data &&
+                gmailRes.data.sync_status !== "DISCONNECTED" &&
+                gmailRes.data.sync_status !== "PENDING_AUTH"
+            ),
+            email: gmailRes.data?.email_address || null,
+            syncStatus: gmailRes.data?.sync_status || "DISCONNECTED",
+            lastSyncAt: gmailRes.data?.last_sync_at || null,
+            error: gmailRes.data?.error_details || null,
           },
+          statements: {
+            totalIngested: totalStatements,
+            reconciled: reconciledStatements,
+            discrepancies: discrepantStatements,
+            reconciliationPassRate:
+              totalStatements > 0 ? ((reconciledStatements / totalStatements) * 100).toFixed(1) : "N/A",
+            supportedBanks: [...SUPPORTED_STATEMENT_BANKS],
+          },
+          transactions: {
+            totalCanonical: txCount,
+            transfersMatched: transfersCount,
+            averageConfidence: avgConfidence,
+          },
+          zerodha: {
+            configured: Boolean(zerodhaRes.data?.api_key),
+            active: zerodhaRes.data?.is_active ?? false,
+            lastSyncAt: zerodhaRes.data?.last_sync_at || null,
+            lastSyncStatus: zerodhaRes.data?.last_sync_status || null,
+          },
+          binance: {
+            connected: Boolean(binanceRes?.data?.is_active),
+            lastSyncAt: binanceRes?.data?.last_synced_at || null,
+            syncError: binanceRes?.data?.sync_error || null,
+          },
+          recurring: {
+            activeCount: activeRecurring.length,
+            dueCount: dueRecurring.length,
+            nextRunDate: nextScheduledRunDate,
+            todayIst,
+          },
+          pendingAttachments: {
+            totalPending: pendingAttachments.length,
+            passwordRequiredCount: passwordRequiredJobs.length,
+            banksRequiringPassword,
+            casPasswordRequiredCount: casPasswordJobs.length,
+            casSourcesRequiringPassword,
+            bankPasswordRequiredCount: bankPasswordJobs.length,
+            bankSourcesRequiringPassword,
+            passwordHints,
+            items: formattedPendingItems,
+            quarantinedInvestments,
+          },
+          recentJobs: jobsRes.data || [],
         },
-        undefined,
-        200,
-        req
+      };
+        }
       );
+
+      if (!payload) {
+        return apiError("Failed to load automation status.", "DATABASE_ERROR", 500, undefined, req);
+      }
+
+      if (hasRedisCache) {
+        await redisUtils.setCachedData(cacheKey, payload, 15);
+      }
+
+      return apiSuccess(payload, undefined, 200, req);
     } catch (err: unknown) {
       logger.error("Failed to fetch automation status", "AutomationStatus", err);
       return apiError("Failed to fetch automation status", "INTERNAL_ERROR", 500, undefined, req);
@@ -349,6 +389,8 @@ export const POST = createApiRoute({
         })
         .eq("id", jobId)
         .eq("user_id", userId!);
+
+      await bumpUserCacheVersion(userId!, "automation").catch(() => {});
 
       if (updateErr) {
         return apiError("Failed to dismiss attachment notice.", "DATABASE_ERROR", 500, undefined, req);

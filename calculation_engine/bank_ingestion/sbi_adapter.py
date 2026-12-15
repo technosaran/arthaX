@@ -18,6 +18,7 @@ from .base_adapter import (
     extract_transaction_reference,
     is_malformed_date_token,
     is_non_financial_document,
+    parse_strict_pdf_money_token,
     sanitize_csv_cell,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
@@ -206,7 +207,7 @@ def parse_amount(val: Any) -> Decimal:
 
 class SbiBankAdapter(BaseBankAdapter):
     BANK_NAME = "SBI"
-    PARSER_VERSION = "2.0.0"
+    PARSER_VERSION = "2.1.0"
 
     def can_parse(self, content: bytes, filename: str) -> bool:
         fn = filename.lower()
@@ -543,10 +544,13 @@ class SbiBankAdapter(BaseBankAdapter):
         combined_text = tx_dict["full_line"] + " " + " ".join(tx_dict["narration_parts"])
         tokens = combined_text.split()
 
-        # Find numbers from the end of tokens: balance, credit/debit (tracking slot-specific DR/CR tokens)
-        numeric_tokens = []
+        # Find monetary numbers from the end of tokens: balance, credit/debit
+        # Strictly requires .dd format and rejects bare/9+-digit integers (e.g. UPI RRNs)
+        numeric_tokens: List[Decimal] = []
         slot_dirs: List[Optional[str]] = []
         pending_slot_dir: Optional[str] = None
+        saw_debit_dash = False
+        saw_credit_dash = False
         for tok in reversed(tokens):
             tok_up = tok.upper()
             if tok_up in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
@@ -554,27 +558,33 @@ class SbiBankAdapter(BaseBankAdapter):
                 continue
             if tok_up in ("INR", "RS", "RS.", "₹"):
                 continue
-            clean_tok = tok.replace(",", "").replace("₹", "")
-            clean_tok = re.sub(r"(?i)(?:CR\.?|DR\.?)$", "", clean_tok).strip()
-            try:
-                val = Decimal(clean_tok)
-                if not val.is_finite():
-                    if numeric_tokens:
-                        break
+            if tok in ("-", "--", "NIL", "Nil", "N/A", "NA"):
+                if len(numeric_tokens) == 1:
+                    saw_credit_dash = True
                     pending_slot_dir = None
                     continue
+                if len(numeric_tokens) == 2:
+                    saw_debit_dash = True
+                    break
+                if numeric_tokens:
+                    break
+                pending_slot_dir = None
+                continue
+
+            val = parse_strict_pdf_money_token(tok)
+            if val is not None:
                 inline_slot_dir = pending_slot_dir
                 if inline_slot_dir is None:
-                    if "CR" in tok_up:
+                    if re.search(r"(?i)CR\.?\)?$", tok_up):
                         inline_slot_dir = "CREDIT"
-                    elif "DR" in tok_up:
+                    elif re.search(r"(?i)DR\.?\)?$", tok_up):
                         inline_slot_dir = "DEBIT"
                 pending_slot_dir = None
                 numeric_tokens.append(val)
                 slot_dirs.append(inline_slot_dir)
                 if len(numeric_tokens) >= 3:
                     break
-            except Exception:
+            else:
                 if numeric_tokens:
                     break
                 pending_slot_dir = None
@@ -613,7 +623,13 @@ class SbiBankAdapter(BaseBankAdapter):
             bal = numeric_tokens[0]
             amt = numeric_tokens[1]
             tx_slot_dir = slot_dirs[1] if len(slot_dirs) >= 2 else None
-            if tx_slot_dir == "DEBIT":
+            if saw_debit_dash:
+                direction = "CREDIT"
+                dir_reason = "EXPLICIT_CREDIT_COLUMN"
+            elif saw_credit_dash:
+                direction = "DEBIT"
+                dir_reason = "EXPLICIT_DEBIT_COLUMN"
+            elif tx_slot_dir == "DEBIT":
                 direction = "DEBIT"
                 dir_reason = "EXPLICIT_DR_TOKEN"
             elif tx_slot_dir == "CREDIT":
@@ -689,7 +705,7 @@ class SbiBankAdapter(BaseBankAdapter):
             r"^(?:\d{2}[/\-]\d{2}[/\-]\d{2,4}|\d{2}[/\-\s][A-Za-z]{3}[/\-\s]\d{2,4})$"
         )
         num_re = re.compile(
-            r"^-?(?:₹|RS\.?|INR)?\s*(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})*,\d{3}|\d+)(?:\.\d{1,2})?(?:\s*(?:CR|DR)\.?)?$",
+            r"^-?(?:₹|RS\.?|INR)?\s*(?:\d{1,3}(?:,\d{2,3})+|\d{1,8})\.\d{2}(?:\s*(?:CR|DR)\.?)?$",
             re.IGNORECASE,
         )
 

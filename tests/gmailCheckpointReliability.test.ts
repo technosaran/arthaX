@@ -960,4 +960,106 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       ])
     );
   });
+
+  it("enforces retry cap + exponential backoff per parser_version on failed statement jobs", async () => {
+    resetGmailSyncGuardsForTests();
+    const retryUserId = "usr-gmail-retry-cap";
+    const recordedJobs: Array<Record<string, unknown>> = [];
+
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        statements: [
+          {
+            success: false,
+            import_eligible: false,
+            reconciliation_status: "DISCREPANCY",
+            parser_version: "2.1.0",
+            file_name: "sbi_retry_upgrade.pdf",
+            file_hash: "hash-sbi-retry-upgrade",
+            message_id: "gmail_sbi_old_parser",
+            attachment_id: "att_sbi_old_parser",
+            bank_name: "SBI",
+            email_metadata: { message_id: "gmail_sbi_old_parser", date: "2026-12-10T10:00:00Z" },
+            metadata: { opening_balance: 1000, closing_balance: 1500 },
+            validation: { is_valid: false, errors: ["Math discrepancy"] },
+            transactions: [{ transaction_date: "2026-12-05", amount: 100, direction: "DEBIT", original_narration: "TEST", normalized_narration: "TEST" }],
+          },
+        ],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-retry-cap",
+            user_id: retryUserId,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        });
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          queryData: [
+            // 1. Capped at 3 retries on current parser_version (2.0.0 for HDFC) -> MUST be skipped
+            {
+              message_id: "gmail_hdfc_capped",
+              attachment_id: "att_hdfc_capped",
+              bank_name: "HDFC",
+              status: "FAILED",
+              error_code: "DISCREPANCY",
+              retry_count: 3,
+              updated_at: new Date(Date.now() - 48 * 3600_000).toISOString(),
+              metadata: { parser_version: "2.0.0" },
+            },
+            // 2. In backoff window (<1h since retry 1 on 2.1.0 for SBI) -> MUST be skipped
+            {
+              message_id: "gmail_sbi_backoff",
+              attachment_id: "att_sbi_backoff",
+              bank_name: "SBI",
+              status: "FAILED",
+              error_code: "DISCREPANCY",
+              retry_count: 1,
+              updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+              metadata: { parser_version: "2.1.0" },
+            },
+            // 3. Previously capped on old SBI parser 2.0.0, now 2.1.0 -> MUST NOT be skipped!
+            {
+              message_id: "gmail_sbi_old_parser",
+              attachment_id: "att_sbi_old_parser",
+              bank_name: "SBI",
+              status: "FAILED",
+              error_code: "DISCREPANCY",
+              retry_count: 3,
+              updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+              metadata: { parser_version: "2.0.0" },
+            },
+          ],
+          onUpsert: (data) => recordedJobs.push(data),
+        });
+      }
+      return createChainedMock();
+    });
+
+    await syncUserGmailStatements(retryUserId);
+
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(sentBody.skip_message_ids).toContain("gmail_hdfc_capped");
+    expect(sentBody.skip_message_ids).toContain("gmail_sbi_backoff");
+    expect(sentBody.skip_message_ids).not.toContain("gmail_sbi_old_parser");
+
+    // Failed retry on new parser version 2.1.0 resets retry_count to 1 and records parser_version
+    expect(recordedJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message_id: "gmail_sbi_old_parser",
+          retry_count: 1,
+          metadata: expect.objectContaining({ parser_version: "2.1.0" }),
+        }),
+      ])
+    );
+  });
 });
