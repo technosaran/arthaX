@@ -94,7 +94,8 @@ export function computeCreditCardMetrics(
   referenceDate: Date = new Date()
 ): CreditCardMetrics {
   const isCreditCard = isCreditCardAccount(account);
-  const outstanding = Math.max(0, roundMoney(Math.abs(parseCleanNumber(account.balance ?? 0))));
+  // Canonical convention: positive liability balance = debt; negative = overpayment/credit surplus (0 debt)
+  const outstanding = Math.max(0, roundMoney(parseCleanNumber(account.balance ?? 0)));
 
   const rawLimit = parseCleanNumber(account.credit_limit ?? 0);
   const creditLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? roundMoney(rawLimit) : null;

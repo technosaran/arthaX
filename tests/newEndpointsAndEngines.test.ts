@@ -86,7 +86,7 @@ describe("TS fallback engines parity & solvency metrics", () => {
     const nw = executeNetWorthTS({
       accounts: [
         { id: "a1", type: "LOAN", classification: "asset", balance: 150000 },
-        { id: "a2", type: "CREDIT_CARD", balance: -25000 },
+        { id: "a2", type: "CREDIT_CARD", balance: 25000 },
       ],
       stocks: [],
       mutual_funds: [],
@@ -99,6 +99,22 @@ describe("TS fallback engines parity & solvency metrics", () => {
     expect(Number(nw.net_worth)).toBe(125000);
     expect(nw.liabilities_breakdown.credit_cards).toBe("25000.00");
     expect(nw.solvency_metrics).toBeDefined();
+
+    // Negative liability balance (e.g., overpaid credit card) counts as liquid asset surplus, not debt
+    const overpaidNw = executeNetWorthTS({
+      accounts: [
+        { id: "a1", type: "BANK", classification: "asset", balance: 100000 },
+        { id: "a2", type: "CREDIT_CARD", classification: "liability", balance: -5000 },
+      ],
+      stocks: [],
+      mutual_funds: [],
+      bonds: [],
+      bullion: [],
+      crypto: [],
+    });
+    expect(Number(overpaidNw.total_assets)).toBe(105000);
+    expect(Number(overpaidNw.total_liabilities)).toBe(0);
+    expect(Number(overpaidNw.net_worth)).toBe(105000);
   });
 });
 
