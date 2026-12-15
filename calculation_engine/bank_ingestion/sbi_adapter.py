@@ -146,6 +146,26 @@ class InvalidAmountError(ValueError):
     """Raised when an amount string is present but cannot be parsed as a valid finite Decimal."""
 
 
+# Sane ceiling for a personal bank-statement amount/balance (₹100 crore).
+# Anything above this is a reference/account number merged into a money cell
+# by PDF text extraction (e.g. "91452627767.17"), never a real transaction.
+MAX_SANE_AMOUNT = Decimal("1000000000")
+
+# Money must be plain digits or valid Indian/Western comma grouping, with an
+# optional 1-2 digit decimal part. Bare long digit strings are references.
+_MONEY_FORMAT_RE = re.compile(
+    r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?$"
+)
+
+
+def _reject_absurd_amount(d: Decimal, val: Any) -> Decimal:
+    if abs(d) > MAX_SANE_AMOUNT:
+        raise InvalidAmountError(
+            f"Amount exceeds sane statement limit, likely a reference number: '{val}'"
+        )
+    return d.quantize(Decimal("0.01"))
+
+
 def parse_amount(val: Any) -> Decimal:
     """
     Parses string or numeric amount into Decimal.
@@ -161,14 +181,11 @@ def parse_amount(val: Any) -> Decimal:
         d = Decimal(str(val))
         if d.is_nan() or d.is_infinite():
             raise InvalidAmountError(f"Amount cannot be NaN or Infinite: {val}")
-        return d.quantize(Decimal("0.01"))
+        return _reject_absurd_amount(d, val)
 
     s = str(val).strip()
     if not s or s in ("-", "--", "NA", "N/A", "Nil", "NIL", "None", "NONE", "null", "NULL"):
         return Decimal("0.00")
-
-    # Remove commas
-    s = s.replace(",", "")
 
     # Remove currency symbol
     s = s.replace("₹", "")
@@ -196,11 +213,22 @@ def parse_amount(val: Any) -> Decimal:
     # Clean any remaining trailing Dr/Cr indicators
     s = _strip_trailing_indicators(s)
 
+    if not _MONEY_FORMAT_RE.match(s):
+        raise InvalidAmountError(f"Invalid monetary amount format: '{val}'")
+    int_part = s.lstrip("+-").split(".")[0]
+    if "," not in int_part and "." not in s and len(int_part) >= 9:
+        # 9+ digit bare integer with no decimal/grouping = RRN/reference/account
+        # number, not money (real statement amounts carry .dd or grouping).
+        raise InvalidAmountError(
+            f"Long bare digit string is a reference number, not money: '{val}'"
+        )
     try:
-        d = Decimal(s)
+        d = Decimal(s.replace(",", ""))
         if d.is_nan() or d.is_infinite():
             raise InvalidAmountError(f"Amount cannot be NaN or Infinite: {val}")
-        return d.quantize(Decimal("0.01"))
+        return _reject_absurd_amount(d, val)
+    except InvalidAmountError:
+        raise
     except Exception as e:
         raise InvalidAmountError(f"Invalid monetary amount format: '{val}'")
 

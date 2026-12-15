@@ -58,6 +58,27 @@ def test_parse_amount_rejects_corrupted_strings():
         parse_amount("12.34.56.78")
 
 
+def test_parse_amount_rejects_reference_numbers_as_money():
+    # Regression (Dec 2026 SBI e-statement): a reference number merged into
+    # the credit cell parsed as Credits(91452627767.17), breaking reconciliation.
+    with pytest.raises(InvalidAmountError):
+        parse_amount("91452627767.17")
+    with pytest.raises(InvalidAmountError):
+        parse_amount("914526277671")  # bare 12-digit RRN, no decimal/grouping
+    with pytest.raises(InvalidAmountError):
+        parse_amount("123456789")  # 9-digit bare integer
+    with pytest.raises(InvalidAmountError):
+        parse_amount(91452627767.17)
+    with pytest.raises(InvalidAmountError):
+        parse_amount("91,45,26,27,767.17")  # grouped but above sane cap
+    with pytest.raises(InvalidAmountError):
+        parse_amount("1,2,3.45")  # invalid grouping
+    # Legit large-but-sane amounts still parse.
+    assert parse_amount("9,99,99,999.99") == Decimal("99999999.99")
+    assert parse_amount("500000.00") == Decimal("500000.00")
+    assert parse_amount("125000") == Decimal("125000.00")
+
+
 def test_sbi_csv_detects_malformed_amount_in_row():
     adapter = SbiBankAdapter()
     # CSV where Row 1 has valid amount, but Row 2 has a corrupted debit amount
