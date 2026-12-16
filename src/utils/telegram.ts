@@ -1,5 +1,5 @@
 import { formatINRFlex } from "@/utils/money";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 
 export interface SendTelegramMessageOptions {
@@ -400,14 +400,16 @@ export function verifyTelegramSecret(
   configuredSecret?: string
 ): boolean {
   const secret = configuredSecret !== undefined ? configuredSecret : process.env.TELEGRAM_WEBHOOK_SECRET;
-  const isProdLike = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL_ENV);
-  if (!secret) {
+  const isProdLike = isProductionOrPreviewEnv();
+  if (!secret || (isProdLike && isPlaceholderSecret(secret))) {
     if (isProdLike) {
-      console.error("[Telegram Security] TELEGRAM_WEBHOOK_SECRET is not configured in production. Rejecting incoming webhook.");
+      console.error("[Telegram Security] TELEGRAM_WEBHOOK_SECRET is missing or placeholder in production. Rejecting incoming webhook.");
       return false;
     }
-    // If no secret configured in environment during local development/testing, allow webhook through
-    return true;
+    if (!secret) {
+      // If no secret configured in environment during local development/testing, allow webhook through
+      return true;
+    }
   }
   if (!incomingSecret) {
     return false;

@@ -3,7 +3,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 
 export const maxDuration = 300;
@@ -21,8 +21,8 @@ async function handleGmailCron(req: NextRequest) {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 
   if (!isTest) {
-    if (!cronSecret) {
-      logger.error("CRON_SECRET missing from environment", "GmailCron");
+    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
+      logger.error("CRON_SECRET missing or placeholder from environment", "GmailCron");
       return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
     }
     const expected = `Bearer ${cronSecret}`;

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { createSignedOAuthState } from "@/utils/oauthSecurity";
 import {
   getZerodhaIntegration,
@@ -191,6 +192,15 @@ export async function POST(req: NextRequest) {
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
+  }
+
   const rl = await rateLimit(`zerodha_post:${userId}`, 20, 60, { failClosed: true });
   if (!rl.success) {
     return apiRateLimitFailure(rl, "Too many requests. Please slow down.", req);
@@ -292,6 +302,11 @@ export async function DELETE(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
   }
 
   const rl = await rateLimit(`api_zerodha_delete:${userId}`, 20, 60, { failClosed: true });

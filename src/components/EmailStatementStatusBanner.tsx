@@ -21,7 +21,7 @@ import { Badge } from "@/components/ui/Badge";
 const StatementPasswordModal = dynamic(() =>
   import("@/components/StatementPasswordModal").then((mod) => mod.StatementPasswordModal)
 );
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -208,13 +208,10 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   }, []);
 
   const getAuthHeaders = useCallback(async (withJson = false): Promise<Record<string, string>> => {
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+    const token = await getFreshAccessToken();
     const headers: Record<string, string> = {};
     if (withJson) headers["Content-Type"] = "application/json";
-    if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
     return headers;
   }, []);
 

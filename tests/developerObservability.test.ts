@@ -122,49 +122,64 @@ describe("Developer Observability & Admin Security Suite", () => {
       process.env.CRON_SECRET = "cron-health-secret-222";
       process.env.INTERNAL_SERVICE_KEY = "internal-health-secret-333";
 
-      const pubRes = await healthGet(new Request("http://localhost:3000/api/health"));
-      expect(pubRes.status).toBe(200);
-      const pubJson = await pubRes.json();
-      expect(pubJson.success).toBe(true);
-      expect(pubJson.status).toBe("ok");
-      expect(pubJson.services).toBeUndefined();
+      const originalFetch = global.fetch;
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          status: "healthy",
+          ready: true,
+          engine_provenance: "python_fastapi_afce",
+        }),
+      } as unknown as Response);
 
-      // CRON_SECRET sees database/calculationEngine status, but cannot unlock admin integrations or internal latency diagnostics
-      const cronRes = await healthGet(
-        new Request("http://localhost:3000/api/health", {
-          headers: { Authorization: "Bearer cron-health-secret-222" },
-        })
-      );
-      expect(cronRes.status).toBe(200);
-      const cronJson = await cronRes.json();
-      expect(cronJson.services).toHaveProperty("database");
-      expect(cronJson.services).toHaveProperty("calculationEngine");
-      expect(cronJson.services).not.toHaveProperty("redis");
-      expect(cronJson.services.database.latencyMs).toBeUndefined();
+      try {
+        const pubRes = await healthGet(new Request("http://localhost:3000/api/health"));
+        expect(pubRes.status).toBe(200);
+        const pubJson = await pubRes.json();
+        expect(pubJson.success).toBe(true);
+        expect(pubJson.status).toBe("ok");
+        expect(pubJson.services).toBeUndefined();
 
-      // INTERNAL_SERVICE_KEY gets latency diagnostics without admin integration disclosures
-      const svcRes = await healthGet(
-        new Request("http://localhost:3000/api/health", {
-          headers: { "X-Internal-Service-Key": "internal-health-secret-333" },
-        })
-      );
-      expect(svcRes.status).toBe(200);
-      const svcJson = await svcRes.json();
-      expect(typeof svcJson.services.database.latencyMs).toBe("number");
-      expect(svcJson.services).not.toHaveProperty("redis");
+        // CRON_SECRET sees database/calculationEngine status, but cannot unlock admin integrations or internal latency diagnostics
+        const cronRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { Authorization: "Bearer cron-health-secret-222" },
+          })
+        );
+        expect(cronRes.status).toBe(200);
+        const cronJson = await cronRes.json();
+        expect(cronJson.services).toHaveProperty("database");
+        expect(cronJson.services).toHaveProperty("calculationEngine");
+        expect(cronJson.services).not.toHaveProperty("redis");
+        expect(cronJson.services.database.latencyMs).toBeUndefined();
 
-      // ADMIN_API_KEY sees full privileged diagnostics
-      const adminRes = await healthGet(
-        new Request("http://localhost:3000/api/health", {
-          headers: { "X-Admin-Key": "admin-health-secret-111" },
-        })
-      );
-      expect(adminRes.status).toBe(200);
-      const adminJson = await adminRes.json();
-      expect(adminJson.accessLevel).toBe("admin");
-      expect(adminJson.services).toHaveProperty("redis");
-      expect(adminJson.services).toHaveProperty("telegram");
-      expect(adminJson.services).toHaveProperty("geminiAi");
+        // INTERNAL_SERVICE_KEY gets latency diagnostics without admin integration disclosures
+        const svcRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { "X-Internal-Service-Key": "internal-health-secret-333" },
+          })
+        );
+        expect(svcRes.status).toBe(200);
+        const svcJson = await svcRes.json();
+        expect(typeof svcJson.services.database.latencyMs).toBe("number");
+        expect(svcJson.services).not.toHaveProperty("redis");
+
+        // ADMIN_API_KEY sees full privileged diagnostics
+        const adminRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { "X-Admin-Key": "admin-health-secret-111" },
+          })
+        );
+        expect(adminRes.status).toBe(200);
+        const adminJson = await adminRes.json();
+        expect(adminJson.accessLevel).toBe("admin");
+        expect(adminJson.services).toHaveProperty("redis");
+        expect(adminJson.services).toHaveProperty("telegram");
+        expect(adminJson.services).toHaveProperty("geminiAi");
+      } finally {
+        global.fetch = originalFetch;
+      }
     });
   });
 

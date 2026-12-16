@@ -5,6 +5,7 @@ import { apiUnauthorized, apiError, apiSuccess } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
@@ -20,6 +21,11 @@ async function handleDisconnect(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
   }
 
   const rl = await rateLimit(`crypto:binance:disconnect:${userId}`, 15, 60, { failClosed: true });

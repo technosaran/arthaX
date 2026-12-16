@@ -5,6 +5,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
@@ -134,6 +135,15 @@ export async function POST(req: NextRequest) {
       { success: false, error: authErr || "Unauthorized", requestId },
       { status: 401, headers: { "X-Request-Id": requestId } }
     );
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   // Rate limit token generation/unlink actions: 15 per minute

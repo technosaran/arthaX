@@ -706,4 +706,86 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       expect(sentTexts).not.toContain("idx_internal_secret_pg");
     });
   });
+
+  describe("9. Manual Mutation Routes CSRF Origin & Content-Type Enforcement", () => {
+    it("blocks cross-origin cookie mutations (403) and text/plain bodies (415) on manual Binance, Zerodha, Telegram, Bond, and Bullion routes", async () => {
+      const userId = "11111111-1111-4111-8111-111111111111";
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({ user: { id: userId }, userId, error: null }),
+      }));
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 50 }),
+      }));
+
+      const [
+        binanceConnect,
+        binanceDisconnect,
+        binanceSync,
+        zerodhaRoute,
+        zerodhaAutoLogin,
+        zerodhaSync,
+        telegramLink,
+        bondsTx,
+        bullionTx,
+      ] = await Promise.all([
+        import("@/app/api/v1/crypto/binance/connect/route"),
+        import("@/app/api/v1/crypto/binance/disconnect/route"),
+        import("@/app/api/v1/crypto/binance/sync/route"),
+        import("@/app/api/v1/integrations/zerodha/route"),
+        import("@/app/api/v1/integrations/zerodha/auto-login/route"),
+        import("@/app/api/v1/integrations/zerodha/sync/route"),
+        import("@/app/api/v1/integrations/telegram/link/route"),
+        import("@/app/api/v1/bonds/transactions/route"),
+        import("@/app/api/v1/bullion/transactions/route"),
+      ]);
+
+      const csrfChecks: Array<{
+        name: string;
+        fn: (req: NextRequest) => Promise<Response>;
+        url: string;
+        method: string;
+        hasJsonBody?: boolean;
+      }> = [
+        { name: "binance/connect POST", fn: binanceConnect.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/connect", method: "POST", hasJsonBody: true },
+        { name: "binance/disconnect POST", fn: binanceDisconnect.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/disconnect", method: "POST" },
+        { name: "binance/disconnect DELETE", fn: binanceDisconnect.DELETE, url: "https://arthax.vercel.app/api/v1/crypto/binance/disconnect", method: "DELETE" },
+        { name: "binance/sync POST", fn: binanceSync.POST, url: "https://arthax.vercel.app/api/v1/crypto/binance/sync", method: "POST" },
+        { name: "zerodha POST", fn: zerodhaRoute.POST, url: "https://arthax.vercel.app/api/v1/integrations/zerodha", method: "POST", hasJsonBody: true },
+        { name: "zerodha DELETE", fn: zerodhaRoute.DELETE, url: "https://arthax.vercel.app/api/v1/integrations/zerodha", method: "DELETE" },
+        { name: "zerodha/auto-login POST", fn: zerodhaAutoLogin.POST, url: "https://arthax.vercel.app/api/v1/integrations/zerodha/auto-login", method: "POST", hasJsonBody: true },
+        { name: "zerodha/sync POST", fn: zerodhaSync.POST, url: "https://arthax.vercel.app/api/v1/integrations/zerodha/sync", method: "POST" },
+        { name: "telegram/link POST", fn: telegramLink.POST, url: "https://arthax.vercel.app/api/v1/integrations/telegram/link", method: "POST", hasJsonBody: true },
+        { name: "bonds/transactions POST", fn: bondsTx.POST, url: "https://arthax.vercel.app/api/v1/bonds/transactions", method: "POST", hasJsonBody: true },
+        { name: "bullion/transactions POST", fn: bullionTx.POST, url: "https://arthax.vercel.app/api/v1/bullion/transactions", method: "POST", hasJsonBody: true },
+      ];
+
+      for (const check of csrfChecks) {
+        const res = await check.fn(
+          new NextRequest(check.url, {
+            method: check.method,
+            headers: {
+              Origin: "https://attacker.evil",
+              ...(check.hasJsonBody ? { "Content-Type": "application/json" } : {}),
+            },
+            ...(check.hasJsonBody ? { body: JSON.stringify({}) } : {}),
+          })
+        );
+        expect(res.status, `${check.name} should reject cross-origin cookie request with 403`).toBe(403);
+
+        if (check.hasJsonBody) {
+          const mediaRes = await check.fn(
+            new NextRequest(check.url, {
+              method: check.method,
+              headers: {
+                Origin: "https://arthax.vercel.app",
+                "Content-Type": "text/plain",
+              },
+              body: "{}",
+            })
+          );
+          expect(mediaRes.status, `${check.name} should reject text/plain body with 415`).toBe(415);
+        }
+      }
+    });
+  });
 });

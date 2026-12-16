@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
-import { createClient } from "@/utils/supabase/client";
+import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -208,10 +208,10 @@ export default function StocksSection() {
 
       const mergedQuotes: Record<string, StockQuote> = {};
       let hadError = false;
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
       const chunkResults = await Promise.all(
         chunks.map(async (chunk) => {
@@ -254,7 +254,7 @@ export default function StocksSection() {
         showToast("Quote Refresh Failed", "Could not fetch latest market prices from NSE/BSE.", "error");
       }
     }
-  }, [showToast, supabase]);
+  }, [showToast]);
 
   // Fetch initial data: holdings, transactions, accounts
   const fetchData = useCallback(async () => {
@@ -269,10 +269,10 @@ export default function StocksSection() {
       if (holdingsRef.current.length === 0) {
         setLoading(true);
       }
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const [holdingsRes, accountsRes] = await Promise.all([
@@ -324,14 +324,14 @@ export default function StocksSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        const { data: { session } } = await supabase.auth.getSession();
-        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        const accessToken = await getFreshAccessToken();
+        const synced = await autoSyncZerodhaIfConnected(accessToken);
         if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
           void fetchData();
         }
       })();
     }
-  }, [user, fetchData, supabase]);
+  }, [user, fetchData]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -346,10 +346,10 @@ export default function StocksSection() {
   const handleSyncZerodha = async () => {
     setSyncingZerodha(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
@@ -426,9 +426,9 @@ export default function StocksSection() {
 
     setSavingStock(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const method = editingStock ? "PUT" : "POST";
       const payload = editingStock
@@ -493,9 +493,9 @@ export default function StocksSection() {
     if (!deleteConfirmHolding || deletingStock) return;
     setDeletingStock(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const res = await fetch(`/api/v1/stocks/holdings?id=${encodeURIComponent(deleteConfirmHolding.id)}`, {
         method: "DELETE",

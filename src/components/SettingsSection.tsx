@@ -35,7 +35,7 @@ import {
   Eye,
   EyeOff,
 } from "lucide-react";
-import { createClient } from "@/utils/supabase/client";
+import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
@@ -1917,10 +1917,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setExportingTarget("all_json");
       let serverBundle: Record<string, unknown> | null = null;
       try {
-        const supabase = createClient();
-        const { data: { session } } = await supabase.auth.getSession();
+        const token = await getFreshAccessToken();
         const headers: Record<string, string> = {};
-        if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+        if (token) headers["Authorization"] = `Bearer ${token}`;
         const exportRes = await fetch("/api/v1/workspace/export?format=json", { headers });
         if (exportRes.ok) {
           const json = await exportRes.json();

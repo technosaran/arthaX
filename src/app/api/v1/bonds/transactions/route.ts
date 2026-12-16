@@ -6,6 +6,7 @@ import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
@@ -79,6 +80,15 @@ export async function POST(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   const rl = await rateLimit(`bond_tx_post:${userId}`, 60, 60, { failClosed: true });

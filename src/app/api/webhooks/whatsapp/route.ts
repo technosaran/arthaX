@@ -7,7 +7,7 @@ import { sendWhatsAppTextMessage } from "@/utils/whatsapp";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { constantTimeCompare } from "@/utils/crypto";
+import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
@@ -26,12 +26,11 @@ export async function GET(req: NextRequest) {
   const challenge = searchParams.get("hub.challenge");
 
   const configuredToken = process.env.WHATSAPP_VERIFY_TOKEN;
-  const isProduction =
-    process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL_ENV);
+  const isProduction = isProductionOrPreviewEnv();
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 
-  if (isProduction && !configuredToken) {
-    return NextResponse.json({ error: "Server configuration error: WHATSAPP_VERIFY_TOKEN missing." }, { status: 500 });
+  if (isProduction && (!configuredToken || isPlaceholderSecret(configuredToken))) {
+    return NextResponse.json({ error: "Server configuration error: WHATSAPP_VERIFY_TOKEN missing or placeholder." }, { status: 500 });
   }
 
   const verifyToken = configuredToken || (isTest ? "arthax_secure_whatsapp_token_2026" : "");
@@ -96,8 +95,8 @@ export async function POST(req: NextRequest) {
 
     // Enforce HMAC-SHA256 signature verification in all non-test environments
     const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-    if (!isTest && !appSecret) {
-      return NextResponse.json({ error: "Server configuration error: WHATSAPP_APP_SECRET missing." }, { status: 500 });
+    if (!isTest && (!appSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(appSecret)))) {
+      return NextResponse.json({ error: "Server configuration error: WHATSAPP_APP_SECRET missing or placeholder." }, { status: 500 });
     }
 
     if (appSecret) {

@@ -38,6 +38,9 @@ export async function getFreshAccessToken(): Promise<string | null> {
       if (refreshed?.data?.session?.access_token) {
         return refreshed.data.session.access_token;
       }
+      if (expiresAtSec <= nowSec) {
+        return null;
+      }
     }
     return session.access_token || null;
   } catch {

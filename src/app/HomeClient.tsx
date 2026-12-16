@@ -4,7 +4,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from
 import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runSilentBackgroundAutoSync } from "@/utils/autoSyncClient";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
@@ -349,15 +349,12 @@ export default function HomeClient({
       lastVisibilityCheckRef.current = now;
 
       try {
-        const supabase = createClient();
-        const {
-          data: { session },
-        } = await supabase.auth.getSession();
+        const accessToken = await getFreshAccessToken();
         if (cancelled) return;
 
         const outcome = await runSilentBackgroundAutoSync({
           userId: user.id,
-          accessToken: session?.access_token,
+          accessToken,
         });
         if (cancelled) return;
 

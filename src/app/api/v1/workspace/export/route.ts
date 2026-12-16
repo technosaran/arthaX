@@ -176,22 +176,30 @@ export const GET = createApiRoute({
           csvContent += "\n=== PORTFOLIO HOLDINGS ===\n";
           csvContent += "Asset_Class,Identifier,Quantity_Or_Units,Avg_Buy_Price,Current_Price_Or_NAV,Status_Or_Source\n";
           for (const s of exportBundle.portfolio.stocks) {
-            csvContent += `${sanitizeCsvField("STOCK")},${sanitizeCsvField(s.symbol ?? s.company_name)},${sanitizeCsvField(s.quantity)},${sanitizeCsvField(s.avg_buy_price ?? s.avg_price)},${sanitizeCsvField(s.current_price ?? s.ltp)},${sanitizeCsvField(s.source)}\n`;
+            csvContent += `${sanitizeCsvField("STOCK")},${sanitizeCsvField(s.symbol ?? s.company_name)},${sanitizeCsvField(s.quantity)},${sanitizeCsvField(s.avg_buy_price ?? s.avg_price)},${sanitizeCsvField(s.current_price ?? s.ltp)},${sanitizeCsvField(s.source ?? s.exchange)}\n`;
           }
           for (const mf of exportBundle.portfolio.mutual_funds) {
             csvContent += `${sanitizeCsvField("MUTUAL_FUND")},${sanitizeCsvField(mf.scheme_name ?? mf.isin)},${sanitizeCsvField(mf.units)},${sanitizeCsvField(mf.avg_nav)},${sanitizeCsvField(mf.current_nav)},${sanitizeCsvField(mf.folio_number)}\n`;
           }
           for (const b of exportBundle.portfolio.bonds) {
-            csvContent += `${sanitizeCsvField("BOND")},${sanitizeCsvField(b.bond_name ?? b.isin)},${sanitizeCsvField(b.units ?? b.quantity)},${sanitizeCsvField(b.issue_price ?? b.buy_price)},${sanitizeCsvField(b.current_price ?? b.face_value)},${sanitizeCsvField(b.bond_type)}\n`;
+            csvContent += `${sanitizeCsvField("BOND")},${sanitizeCsvField(b.name ?? b.bond_name ?? b.isin)},${sanitizeCsvField(b.quantity ?? b.units)},${sanitizeCsvField(b.avg_buy_price ?? b.issue_price ?? b.buy_price)},${sanitizeCsvField(b.current_price ?? b.face_value)},${sanitizeCsvField(b.bond_type)}\n`;
           }
           for (const g of exportBundle.portfolio.bullion) {
-            csvContent += `${sanitizeCsvField("BULLION")},${sanitizeCsvField(g.metal_type ?? g.title)},${sanitizeCsvField(g.weight_grams)},${sanitizeCsvField(g.purchase_price_per_gram ?? g.total_cost)},${sanitizeCsvField(g.purity)},${sanitizeCsvField(g.storage_type)}\n`;
+            const bullionIdentifier = g.metal
+              ? (g.name ? `${g.metal} (${g.name})` : g.metal)
+              : (g.metal_type ?? g.title);
+            const rawQty = Number(g.quantity);
+            const bullionWeight =
+              g.weight_grams != null && Number.isFinite(rawQty) && rawQty > 1
+                ? +(Number(g.weight_grams) * rawQty).toFixed(4)
+                : g.weight_grams;
+            csvContent += `${sanitizeCsvField("BULLION")},${sanitizeCsvField(bullionIdentifier)},${sanitizeCsvField(bullionWeight)},${sanitizeCsvField(g.buy_price_per_gram ?? g.purchase_price_per_gram ?? g.total_buy_price ?? g.total_cost)},${sanitizeCsvField(g.purity)},${sanitizeCsvField(g.storage_location ?? g.storage_type)}\n`;
           }
           for (const c of exportBundle.portfolio.crypto) {
-            csvContent += `${sanitizeCsvField("CRYPTO")},${sanitizeCsvField(c.asset)},${sanitizeCsvField(c.quantity ?? c.total_balance)},${sanitizeCsvField(c.avg_buy_price_usd)},${sanitizeCsvField(c.current_price_usd)},${sanitizeCsvField(c.source)}\n`;
+            csvContent += `${sanitizeCsvField("CRYPTO")},${sanitizeCsvField(c.asset)},${sanitizeCsvField(c.total_quantity ?? c.quantity ?? c.total_balance)},${sanitizeCsvField(c.avg_buy_price_usd)},${sanitizeCsvField(c.current_price_usd)},${sanitizeCsvField(c.source ?? c.name ?? "BINANCE")}\n`;
           }
           for (const f of exportBundle.portfolio.fno_positions) {
-            csvContent += `${sanitizeCsvField("FNO")},${sanitizeCsvField(f.symbol)},${sanitizeCsvField(f.quantity)},${sanitizeCsvField(f.entry_price)},${sanitizeCsvField(f.ltp ?? f.exit_price)},${sanitizeCsvField(f.status)}\n`;
+            csvContent += `${sanitizeCsvField("FNO")},${sanitizeCsvField(f.symbol)},${sanitizeCsvField(f.quantity)},${sanitizeCsvField(f.avg_price ?? f.entry_price)},${sanitizeCsvField(f.ltp ?? f.exit_price)},${sanitizeCsvField(f.status)}\n`;
           }
         }
 

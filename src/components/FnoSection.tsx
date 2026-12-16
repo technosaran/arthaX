@@ -18,7 +18,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from "lucide-react";
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -85,7 +85,6 @@ export interface FnoTrade {
 export default function FnoSection() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const supabase = useMemo(() => createClient(), []);
 
   // Primary State
   const [positions, setPositions] = useState<FnoPosition[]>([]);
@@ -167,10 +166,10 @@ export default function FnoSection() {
       if (positionsRef.current.length === 0) {
         setLoading(true);
       }
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const posRes = await fetch("/api/v1/fno/positions", { headers });
@@ -201,7 +200,7 @@ export default function FnoSection() {
         pendingRefetchRef.current = false;
       }
     }
-  }, [user, supabase, showToast]);
+  }, [user, showToast]);
 
   useEffect(() => {
     if (!user) return;
@@ -210,14 +209,14 @@ export default function FnoSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        const { data: { session } } = await supabase.auth.getSession();
-        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        const accessToken = await getFreshAccessToken();
+        const synced = await autoSyncZerodhaIfConnected(accessToken);
         if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
           void fetchData();
         }
       })();
     }
-  }, [user, fetchData, supabase]);
+  }, [user, fetchData]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -233,10 +232,10 @@ export default function FnoSection() {
     if (syncingZerodha) return;
     setSyncingZerodha(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
@@ -353,9 +352,9 @@ export default function FnoSection() {
 
     setSavingPos(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const res = await fetch("/api/v1/fno/positions", {
         method: editingPos ? "PUT" : "POST",
@@ -393,9 +392,9 @@ export default function FnoSection() {
 
     setSquaringOff(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const res = await fetch("/api/v1/fno/positions", {
         method: "PUT",
@@ -431,9 +430,9 @@ export default function FnoSection() {
     if (!deleteConfirmPos || deletingPos) return;
     setDeletingPos(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const res = await fetch(`/api/v1/fno/positions?id=${encodeURIComponent(deleteConfirmPos.id)}`, {
         method: "DELETE",

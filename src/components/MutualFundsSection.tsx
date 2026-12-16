@@ -20,7 +20,7 @@ import {
   TrendingUp,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { Button } from "@/components/ui/Button";
@@ -143,7 +143,6 @@ const AMC_COLORS = DISTINCT_CHART_PALETTE;
 export default function MutualFundsSection() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const supabase = useMemo(() => createClient(), []);
 
   // Holdings & Quotes State
   const [holdings, setHoldings] = useState<MutualFundHolding[]>([]);
@@ -302,10 +301,10 @@ export default function MutualFundsSection() {
       if (holdingsRef.current.length === 0) {
         setLoading(true);
       }
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const holdingsRes = await fetch("/api/v1/mutual-funds/holdings", { headers });
@@ -341,7 +340,7 @@ export default function MutualFundsSection() {
         pendingRefetchRef.current = false;
       }
     }
-  }, [user, supabase, showToast, fetchNavsForHoldings]);
+  }, [user, showToast, fetchNavsForHoldings]);
 
   useEffect(() => {
     if (!user) return;
@@ -350,14 +349,14 @@ export default function MutualFundsSection() {
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
       (async () => {
-        const { data: { session } } = await supabase.auth.getSession();
-        const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+        const accessToken = await getFreshAccessToken();
+        const synced = await autoSyncZerodhaIfConnected(accessToken);
         if (synced && isMountedRef.current && activeUserIdRef.current === user.id) {
           void fetchData();
         }
       })();
     }
-  }, [user, fetchData, supabase]);
+  }, [user, fetchData]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -372,10 +371,10 @@ export default function MutualFundsSection() {
   const handleSyncZerodha = async () => {
     setSyncingZerodha(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
@@ -453,9 +452,9 @@ export default function MutualFundsSection() {
     const timer = setTimeout(() => {
       void (async () => {
         try {
-          const { data: { session } } = await supabase.auth.getSession();
+          const accessToken = await getFreshAccessToken();
           const headers: Record<string, string> = { "Content-Type": "application/json" };
-          if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+          if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
           const enrichedHoldings = holdings.map((h) => {
             const liveNav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
@@ -501,7 +500,7 @@ export default function MutualFundsSection() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [holdings, quotes, transactions, supabase]);
+  }, [holdings, quotes, transactions]);
 
   const openEditMfModal = (h: MutualFundHolding) => {
     setEditingMf(h);
@@ -576,9 +575,9 @@ export default function MutualFundsSection() {
 
     setSavingMf(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const method = editingMf ? "PUT" : "POST";
       const unitsOrAvgChanged = editingMf
@@ -657,9 +656,9 @@ export default function MutualFundsSection() {
     if (!deleteConfirmMf || deletingMf) return;
     setDeletingMf(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const res = await fetch(`/api/v1/mutual-funds/holdings?id=${encodeURIComponent(deleteConfirmMf.id)}`, {
         method: "DELETE",

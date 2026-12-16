@@ -9,6 +9,7 @@ import { getLocalDateString } from "@/utils/monthUtils";
 import { roundMoney, addMoney, subMoney, mulMoney } from "@/utils/money";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -77,6 +78,15 @@ export async function POST(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
+  }
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
   }
 
   const rl = await rateLimit(`bullion_tx_post:${userId}`, 30, 60, { failClosed: true });

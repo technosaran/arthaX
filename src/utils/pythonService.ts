@@ -150,7 +150,8 @@ export function resolvePythonExecutable(rootDir?: string): string {
 
   if (cpMod) {
     for (const cmd of isWin ? ["python", "py", "python3"] : ["python3", "python"]) {
-      const check = cpMod.spawnSync(cmd, ["--version"], { stdio: "ignore", shell: isWin });
+      const needsShell = isWin && /\.(?:cmd|bat)$/i.test(cmd);
+      const check = cpMod.spawnSync(cmd, ["--version"], { stdio: "ignore", shell: needsShell });
       if (check.status === 0) return cmd;
     }
   }

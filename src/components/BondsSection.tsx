@@ -27,7 +27,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -150,7 +150,6 @@ const RATING_COLORS: Record<string, string> = {
 export default function BondsSection() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const supabase = createClient();
 
   // State
   const [holdings, setHoldings] = useState<BondHolding[]>([]);
@@ -244,10 +243,10 @@ export default function BondsSection() {
     const reqUserId = user.id;
     try {
       setLoading(true);
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/bonds/holdings", { headers });
@@ -271,16 +270,16 @@ export default function BondsSection() {
         setLoading(false);
       }
     }
-  }, [user, supabase, showToast]);
+  }, [user, showToast]);
 
   // Sync Zerodha Demat holdings
   const handleSyncZerodha = useCallback(async (notify = true) => {
     setSyncingZerodha(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", { method: "POST", headers });
@@ -310,7 +309,7 @@ export default function BondsSection() {
     } finally {
       setSyncingZerodha(false);
     }
-  }, [user?.id, supabase, showToast, fetchData]);
+  }, [user?.id, showToast, fetchData]);
 
   // Initial load + Background Auto-Sync from Zerodha (0ms manual work)
   useEffect(() => {
@@ -324,13 +323,13 @@ export default function BondsSection() {
     autoSyncedUserRef.current = uid;
 
     (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      const synced = await autoSyncZerodhaIfConnected(session?.access_token);
+      const accessToken = await getFreshAccessToken();
+      const synced = await autoSyncZerodhaIfConnected(accessToken);
       if (synced) {
         void fetchData();
       }
     })();
-  }, [user?.id, fetchData, supabase]);
+  }, [user?.id, fetchData]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -384,10 +383,10 @@ export default function BondsSection() {
     }
     try {
       setSavingTransaction(true);
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
       }
 
       const res = await fetch("/api/v1/bonds/transactions", {
@@ -478,9 +477,9 @@ export default function BondsSection() {
 
     setSavingBond(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
 
       const payload = {
         ...(editingBond ? { id: editingBond.id } : { isin: bondIsin.trim().toUpperCase() }),
@@ -529,9 +528,9 @@ export default function BondsSection() {
     if (!deleteConfirmBond || deletingBond) return;
     setDeletingBond(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
-      if (session?.access_token) headers["Authorization"] = `Bearer ${session.access_token}`;
+      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
       const res = await fetch(`/api/v1/bonds/holdings?id=${encodeURIComponent(deleteConfirmBond.id)}`, {
         method: "DELETE",
         headers,

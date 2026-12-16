@@ -1,13 +1,30 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 
 const rootDir = process.cwd();
 const isWin = process.platform === "win32";
 
+function needsShellOnWindows(exe) {
+  return isWin && /\.(?:cmd|bat)$/i.test(exe);
+}
+
+function isPytestInvocation(args) {
+  if (args.length >= 2 && args[0] === "-m" && args[1] === "pytest") {
+    return true;
+  }
+  const first = args[0] ? path.basename(args[0]).toLowerCase() : "";
+  return first === "pytest" || first === "pytest.exe";
+}
+
+function hasBasetempArg(args) {
+  return args.some((arg) => arg === "--basetemp" || arg.startsWith("--basetemp="));
+}
+
 function canRun(cmd) {
-  const res = spawnSync(cmd, ["--version"], { stdio: "ignore", shell: isWin });
+  const res = spawnSync(cmd, ["--version"], { stdio: "ignore", shell: needsShellOnWindows(cmd) });
   return res.status === 0;
 }
 
@@ -38,13 +55,30 @@ function resolvePythonExecutable() {
   return isWin ? "python" : "python3";
 }
 
-const args = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+let autoBasetempDir = null;
+const args = [...rawArgs];
+if (isWin && isPytestInvocation(rawArgs) && !hasBasetempArg(rawArgs)) {
+  // Avoid pytest's Windows %TEMP%\pytest-of-<user>\pytest-current dead-symlink PermissionError on teardown
+  autoBasetempDir = path.join(os.tmpdir(), `arthax_pytest_${process.pid}_${Date.now()}`);
+  args.push(`--basetemp=${autoBasetempDir}`);
+}
+
 const pythonExe = resolvePythonExecutable();
 const child = spawn(pythonExe, args, {
   cwd: rootDir,
   stdio: "inherit",
-  shell: isWin,
+  shell: needsShellOnWindows(pythonExe),
 });
+
+function cleanupAutoBasetemp() {
+  if (!autoBasetempDir) return;
+  try {
+    rmSync(autoBasetempDir, { recursive: true, force: true });
+  } catch {
+    // Ignore best-effort cleanup errors
+  }
+}
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
@@ -55,11 +89,13 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 }
 
 child.on("error", (err) => {
+  cleanupAutoBasetemp();
   console.error(`Failed to launch Python (${pythonExe}): ${err.message}`);
   process.exit(1);
 });
 
 child.on("exit", (code, signal) => {
+  cleanupAutoBasetemp();
   if (signal) {
     process.kill(process.pid, signal);
     return;

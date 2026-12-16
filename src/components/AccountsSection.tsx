@@ -21,7 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
-import { createClient } from "@/utils/supabase/client";
+import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -197,13 +197,10 @@ export default function AccountsSection() {
   // Removed redundant per-render Intl.NumberFormat closure (shared via @/utils/money)
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    const supabase = createClient();
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+    const token = await getFreshAccessToken();
     const headers: Record<string, string> = {};
-    if (session?.access_token) {
-      headers["Authorization"] = `Bearer ${session.access_token}`;
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
     }
     return headers;
   }, []);

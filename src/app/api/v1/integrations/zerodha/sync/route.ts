@@ -3,6 +3,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
+import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
 import { syncAllZerodhaSections } from "@/utils/zerodha";
 
 // POST: Trigger manual sync of all 3 portfolio sections from Zerodha
@@ -11,6 +12,11 @@ export async function POST(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
   }
 
   // Rate limit: 10 syncs per minute

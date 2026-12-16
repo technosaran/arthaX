@@ -14,6 +14,7 @@ import {
 } from "@/utils/binance";
 import { decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
@@ -21,6 +22,11 @@ export async function POST(req: NextRequest) {
 
   if (!user || !userId) {
     return apiUnauthorized(authError || "Unauthorized", req);
+  }
+
+  const csrfError = verifyMutationCsrfOrigin(req, userId);
+  if (csrfError) {
+    return csrfError;
   }
 
   // Rate limit: 30 syncs per minute

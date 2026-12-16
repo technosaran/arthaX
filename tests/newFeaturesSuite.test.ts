@@ -141,7 +141,27 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           then: vi.fn((resolve) => {
             if (table === "stock_holdings") {
               resolve({
-                data: [{ symbol: "RELIANCE", quantity: 10, avg_buy_price: 2400, current_price: 2600, source: "ZERODHA" }],
+                data: [{ symbol: "RELIANCE", exchange: "NSE", quantity: 10, avg_buy_price: 2400, current_price: 2600, source: "ZERODHA" }],
+                error: null,
+              });
+            } else if (table === "bond_holdings") {
+              resolve({
+                data: [{ name: "NHAI 7.9% 2030", isin: "INE906B07FE1", quantity: 5, avg_buy_price: 1015, current_price: 1030, bond_type: "PSU" }],
+                error: null,
+              });
+            } else if (table === "bullion_holdings") {
+              resolve({
+                data: [{ metal: "GOLD", name: "24K Bar", weight_grams: 10, buy_price_per_gram: 7200, purity: "24K", storage_location: "LOCKER" }],
+                error: null,
+              });
+            } else if (table === "crypto_holdings") {
+              resolve({
+                data: [{ asset: "BTC", name: "Bitcoin", total_quantity: 0.25, current_price_usd: 95000 }],
+                error: null,
+              });
+            } else if (table === "fno_positions") {
+              resolve({
+                data: [{ symbol: "NIFTY26DEC25000CE", quantity: 75, avg_price: 145, ltp: 180, status: "OPEN" }],
                 error: null,
               });
             } else {
@@ -163,6 +183,13 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
       expect(csvRes.status).toBe(200);
       expect(csvText).toContain("=== PORTFOLIO HOLDINGS ===");
       expect(csvText).toContain("RELIANCE");
+      expect(csvText).toContain("NHAI 7.9% 2030");
+      expect(csvText).toContain("1015");
+      expect(csvText).toContain("GOLD (24K Bar)");
+      expect(csvText).toContain("7200");
+      expect(csvText).toContain("LOCKER");
+      expect(csvText).toContain('"BTC","0.25"');
+      expect(csvText).toContain('"NIFTY26DEC25000CE","75","145","180","OPEN"');
     });
   });
 
