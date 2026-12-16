@@ -222,4 +222,65 @@ describe("ML, Hybrid RAG & Analytics Upgrades", () => {
       }
     });
   });
+
+  describe("Engine Parity & Regression Fixes", () => {
+    it("models positive income volatility in executeCashRunwayTS Monte Carlo", () => {
+      const monthly_expenses = [45000, 48000, 46000, 47000];
+      const noIncomeRunway = executeCashRunwayTS({
+        liquid_cash: 250000,
+        monthly_expenses,
+        monthly_income: [],
+      });
+      const positiveIncomeRunway = executeCashRunwayTS({
+        liquid_cash: 250000,
+        monthly_expenses,
+        monthly_income: [35000, 38000, 36000, 37000],
+      });
+
+      expect(positiveIncomeRunway.monte_carlo?.models_income_volatility).toBe(true);
+      expect(noIncomeRunway.monte_carlo?.models_income_volatility).toBe(false);
+      expect(positiveIncomeRunway.monte_carlo!.p50_median_months).toBeGreaterThan(
+        noIncomeRunway.monte_carlo!.p50_median_months
+      );
+      expect(positiveIncomeRunway.monte_carlo!.probability_depleted_12m).toBeLessThan(
+        noIncomeRunway.monte_carlo!.probability_depleted_12m
+      );
+    });
+
+    it("unifies cross-key isin/symbol FIFO buckets and infers SPLIT ratio when split_ratio is omitted", () => {
+      const res = executePortfolioMetricsTS({
+        valuation_date: "2026-01-01",
+        holdings: [],
+        transactions: [
+          {
+            symbol: "INFY",
+            isin: "INE009A01021",
+            type: "BUY",
+            quantity: 10,
+            price: 1000,
+            amount: 10000,
+            transaction_date: "2025-01-01",
+          },
+          {
+            isin: "INE009A01021",
+            type: "SPLIT",
+            quantity: 10,
+            transaction_date: "2025-03-01",
+          },
+          {
+            symbol: "INFY",
+            type: "SELL",
+            quantity: 20,
+            price: 700,
+            amount: 14000,
+            transaction_date: "2025-06-01",
+          },
+        ],
+      });
+
+      expect(res.realized_pnl_incomplete).toBe(false);
+      expect(res.realized_pnl).toBe("4000.00");
+      expect(res.total_pnl).toBe("4000.00");
+    });
+  });
 });

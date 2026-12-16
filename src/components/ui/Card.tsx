@@ -110,18 +110,4 @@ export const CardContent = forwardRef<
 ));
 CardContent.displayName = "CardContent";
 
-export const CardFooter = forwardRef<
-  HTMLDivElement,
-  React.HTMLAttributes<HTMLDivElement>
->(({ className = "", children, ...props }, ref) => (
-  <div
-    ref={ref}
-    className={`p-5 sm:p-6 pt-0 border-t border-[var(--app-border-subtle)] flex items-center justify-between ${className}`}
-    {...props}
-  >
-    {children}
-  </div>
-));
-CardFooter.displayName = "CardFooter";
-
 export default Card;

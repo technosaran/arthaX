@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Alert } from 'react-native';
-import { AlertCircle, TrendingUp, ArrowRight, Zap, Scale } from 'lucide-react-native';
+import { TrendingUp, ArrowRight, Zap, Scale } from 'lucide-react-native';
 import { useTheme } from '../context/ThemeContext';
 import { FinancialInsight } from '../types';
 
@@ -9,7 +9,7 @@ interface InsightsCarouselProps {
 }
 
 export const InsightsCarousel: React.FC<InsightsCarouselProps> = ({ insights }) => {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
 
   return (
     <View style={{ marginBottom: 20 }}>

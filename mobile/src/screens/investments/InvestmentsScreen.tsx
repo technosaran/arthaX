@@ -4,17 +4,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   TrendingUp,
   PieChart,
-  Coins,
   Gem,
-  Award,
-  CircleDollarSign,
   ArrowUpRight,
   ArrowDownRight,
   ShieldCheck,
-  Zap,
   Bitcoin,
-  Building2,
-  Calendar,
 } from 'lucide-react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useFinancial } from '../../context/FinancialContext';

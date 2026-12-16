@@ -19,6 +19,7 @@ from .pdf_decryptor import (
     compute_file_hash,
     open_pdf_document,
     prioritize_passwords_by_hint,
+    release_pdf_memory,
     PasswordRequiredError,
     PasswordIncorrectError,
     CorruptedPdfError,
@@ -44,6 +45,32 @@ class StatementParserRegistry:
         self.adapters.insert(0, adapter)
 
     def parse_statement(
+        self,
+        content: bytes,
+        filename: str,
+        passwords: Optional[List[str]] = None,
+        bank_hint: Optional[str] = None,
+        metadata: Optional[dict] = None,
+        password_hints: Optional[dict] = None,
+        **kwargs,
+    ) -> StatementParseResult:
+        """Parses a bank statement and reclaims MuPDF C-store memory when finished."""
+        is_pdf = (filename or "").lower().endswith(".pdf") or (content or b"").startswith(b"%PDF")
+        try:
+            return self._parse_statement_impl(
+                content=content,
+                filename=filename,
+                passwords=passwords,
+                bank_hint=bank_hint,
+                metadata=metadata,
+                password_hints=password_hints,
+                **kwargs,
+            )
+        finally:
+            if is_pdf:
+                release_pdf_memory()
+
+    def _parse_statement_impl(
         self,
         content: bytes,
         filename: str,

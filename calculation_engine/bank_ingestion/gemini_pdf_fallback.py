@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
 from .models import ParsedTransactionItem, StatementMetadata, StatementParseResult
-from .pdf_decryptor import open_pdf_document
+from .pdf_decryptor import open_pdf_document, release_pdf_memory
 from .statement_validator import validate_statement_math
 from ..core.validators import parse_iso_date
 
@@ -101,6 +101,7 @@ def try_gemini_pdf_fallback(
                 doc.close()
             except Exception:
                 pass
+        release_pdf_memory(collect_gc=False)
 
     if not page_parts:
         return None

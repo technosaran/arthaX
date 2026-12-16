@@ -5,6 +5,8 @@ Enforces zero-plaintext logging, memory-buffered processing, bounded attempt lim
 and safe credential cleanup.
 """
 
+import ctypes
+import gc
 import hashlib
 import re
 from typing import Optional, List, Tuple
@@ -493,3 +495,41 @@ def prioritize_passwords_by_hint(
             normal_priority.append(pwd)
 
     return top_priority + high_priority + normal_priority
+
+
+_LIBC_HANDLE = None
+_LIBC_CHECKED = False
+
+
+def release_pdf_memory(collect_gc: bool = True) -> None:
+    """
+    Reclaims MuPDF's internal C-side object/glyph/pixmap store and OS heap arenas
+    after PDF parsing to keep memory bounded on 512 MB containers.
+    """
+    try:
+        if hasattr(pymupdf, "TOOLS") and hasattr(pymupdf.TOOLS, "store_shrink"):
+            pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+
+    if collect_gc:
+        try:
+            gc.collect()
+        except Exception:
+            pass
+
+    global _LIBC_HANDLE, _LIBC_CHECKED
+    if not _LIBC_CHECKED:
+        _LIBC_CHECKED = True
+        try:
+            libc = ctypes.CDLL("libc.so.6")
+            if hasattr(libc, "malloc_trim"):
+                _LIBC_HANDLE = libc
+        except Exception:
+            _LIBC_HANDLE = None
+
+    if _LIBC_HANDLE is not None:
+        try:
+            _LIBC_HANDLE.malloc_trim(0)
+        except Exception:
+            pass

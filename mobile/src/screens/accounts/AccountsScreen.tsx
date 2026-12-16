@@ -59,8 +59,6 @@ export const AccountsScreen = () => {
       .map((a) => Math.abs(a.current_balance))
   );
 
-  const selectedAccount = accounts.find((a) => a.id === selectedAccountId);
-
   const handleCreateAccount = async () => {
     const parsedBal = parseFloat(balance);
     if (!accName.trim() || !Number.isFinite(parsedBal)) {

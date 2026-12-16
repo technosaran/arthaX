@@ -7,6 +7,7 @@ across serverless container termination), with strict separation of persistent v
 in-memory metrics.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Tuple
 from collections import deque
@@ -53,6 +54,9 @@ _METRICS: Dict[str, Any] = {
 
 _MAX_WRITE_ATTEMPTS = 3
 _RETRY_BACKOFF_BASE_SEC = 0.05
+_REDIS_DLQ_EMPTY_TTL_SEC = 60.0
+_REDIS_DLQ_EMPTY_UNTIL = 0.0
+_ASYNC_AUDIT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="arthax_audit")
 
 
 def _default_spool_dir() -> str:
@@ -165,6 +169,7 @@ def _read_redis_list_raw(key_name: str) -> List[str]:
 
 
 def _push_redis_dlq(record: Dict[str, Any]) -> bool:
+    global _REDIS_DLQ_EMPTY_UNTIL
     creds = _get_redis_dlq_creds()
     if not creds:
         return False
@@ -172,7 +177,9 @@ def _push_redis_dlq(record: Dict[str, Any]) -> bool:
     enriched.setdefault("event_id", str(uuid.uuid4()))
     enriched.setdefault("dlq_retry_count", 0)
     ok, _res = _exec_redis_cmd(creds, ["RPUSH", _REDIS_DLQ_KEY, json.dumps(enriched, default=str)])
-    if not ok:
+    if ok:
+        _REDIS_DLQ_EMPTY_UNTIL = 0.0
+    else:
         _AUDIT_LOG.warning("Failed pushing audit fallback record to Redis DLQ")
     return ok
 
@@ -549,12 +556,13 @@ def _run_with_renewable_lease(
     return stop_event, t
 
 
-def flush_pending_audit_logs() -> Dict[str, int]:
+def flush_pending_audit_logs(skip_empty_redis_probe: bool = False) -> Dict[str, int]:
     """
     Drains previously spooled or Redis-DLQ audit records using an atomic renewable
     distributed Redis lease (`SET NX EX` + Lua `EVAL` renew/release) + `RPOPLPUSH`
     processing queue + post-commit `LREM` ACK, failing closed if lease acquisition fails.
     """
+    global _REDIS_DLQ_EMPTY_UNTIL
     with _FLUSH_LOCK:
         creds = _get_supabase_audit_creds()
         redis_creds = _get_redis_dlq_creds()
@@ -573,10 +581,17 @@ def flush_pending_audit_logs() -> Dict[str, int]:
         redis_remaining = 0
 
         if redis_creds:
+            now_mono = time.monotonic()
+            if skip_empty_redis_probe and not spool_pending and now_mono < _REDIS_DLQ_EMPTY_UNTIL:
+                return {"flushed": 0, "remaining": 0}
             has_redis_pending = bool(
                 _read_redis_list_raw(_REDIS_DLQ_KEY)
                 or _read_redis_list_raw(_REDIS_PROCESSING_KEY)
             )
+            if not has_redis_pending:
+                _REDIS_DLQ_EMPTY_UNTIL = now_mono + _REDIS_DLQ_EMPTY_TTL_SEC
+            else:
+                _REDIS_DLQ_EMPTY_UNTIL = 0.0
             if not has_redis_pending and not spool_pending:
                 return {"flushed": 0, "remaining": 0}
 
@@ -775,8 +790,8 @@ def _persist_audit_durable(record: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     url, key = creds
-    # Flush any prior backlog first so records remain recoverable in order
-    flush_pending_audit_logs()
+    # Flush any prior backlog first (skipping redundant Redis probes when recently verified empty)
+    flush_pending_audit_logs(skip_empty_redis_probe=True)
 
     ok, retries = _post_rows_with_retry(url, key, [record])
     with _AUDIT_LOCK:
@@ -822,9 +837,11 @@ def record_calculation_audit(
     status: str,
     error: Optional[str] = None,
     result_summary: Optional[Dict[str, Any]] = None,
+    persist_async: bool = False,
 ) -> Dict[str, Any]:
     """
-    Appends an immutable audit record to PostgreSQL (synchronously with retries),
+    Appends an immutable audit record to PostgreSQL (synchronously with retries or via
+    background thread pool on persistent servers when `persist_async=True`),
     falling back to Upstash Redis DLQ (serverless-durable) and best-effort ephemeral
     local spool when primary storage is unreachable, plus the local ring buffer.
     """
@@ -852,6 +869,17 @@ def record_calculation_audit(
 
         mod_counts = _METRICS["module_counts"]
         mod_counts[calculation_type] = mod_counts.get(calculation_type, 0) + 1
+
+    if persist_async:
+        try:
+            _ASYNC_AUDIT_EXECUTOR.submit(_persist_audit_durable, dict(record))
+            record["persisted"] = False
+            record["durably_preserved"] = False
+            record["serverless_durable"] = False
+            record["persistence_tier"] = "async_background_queue"
+            return record
+        except Exception:
+            pass
 
     durability = _persist_audit_durable(record)
     record["persisted"] = durability["persisted"]
@@ -1137,7 +1165,9 @@ def get_validation_metrics() -> Dict[str, Any]:
 
 def clear_audit_history_for_testing():
     """Testing helper to reset metrics, buffer, and spool file."""
+    global _REDIS_DLQ_EMPTY_UNTIL
     with _AUDIT_LOCK:
+        _REDIS_DLQ_EMPTY_UNTIL = 0.0
         _CALCULATION_HISTORY.clear()
         _METRICS["total_executed"] = 0
         _METRICS["successful"] = 0

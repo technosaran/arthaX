@@ -8,6 +8,7 @@ Sliding-Window Rate Limiter for ArthaX FastAPI Services.
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from dataclasses import dataclass
 import json
@@ -442,6 +443,72 @@ def enforce_request_rate_limit(
             response.headers[k] = v
 
 
+async def enforce_request_rate_limit_async(
+    request: Request,
+    response: Optional[Response] = None,
+    auth: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Async version of `enforce_request_rate_limit` running user and IP Redis checks
+    concurrently without blocking the FastAPI event loop.
+    """
+    if not is_rate_limiting_enabled():
+        return
+    if getattr(request.state, "_rate_limit_checked", False):
+        return
+    request.state._rate_limit_checked = True
+
+    policy = resolve_rate_limit_policy(request.url.path)
+    client_ip = extract_client_ip(request)
+
+    user_id = str((auth or {}).get("user_id") or "").strip()
+    auth_method = str((auth or {}).get("auth_method") or "")
+    has_delegated_user = bool(auth_method == "internal_service" and (auth or {}).get("delegated_user_id"))
+    ip_limit = policy.limit * 10 if has_delegated_user else policy.limit
+
+    tasks = []
+    if user_id:
+        tasks.append(
+            check_rate_limit_async(
+                f"user:{policy.bucket}:{user_id}",
+                limit=policy.limit,
+                window_seconds=policy.window_seconds,
+            )
+        )
+    tasks.append(
+        check_rate_limit_async(
+            f"ip:{policy.bucket}:{client_ip}",
+            limit=ip_limit,
+            window_seconds=policy.window_seconds,
+        )
+    )
+
+    decisions = list(await asyncio.gather(*tasks))
+    if user_id:
+        user_decision = decisions[0]
+        if not user_decision.allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Rate limit exceeded. Please retry after a short cooldown.",
+                headers=_rate_limit_headers(user_decision, include_retry=True),
+            )
+        ip_decision = decisions[1]
+    else:
+        ip_decision = decisions[0]
+
+    if not ip_decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded for client IP. Please retry after a short cooldown.",
+            headers=_rate_limit_headers(ip_decision, include_retry=True),
+        )
+
+    if response is not None and decisions:
+        tightest = min(decisions, key=lambda d: d.remaining)
+        for k, v in _rate_limit_headers(tightest, include_retry=False).items():
+            response.headers[k] = v
+
+
 def _get_preauth_ip_bucket(request: Request) -> Optional[Tuple[str, int, int]]:
     if not is_rate_limiting_enabled():
         return None
@@ -452,19 +519,6 @@ def _get_preauth_ip_bucket(request: Request) -> Optional[Tuple[str, int, int]]:
     global_ip_max = _env_int("ARTHAX_RATE_LIMIT_GLOBAL_IP_MAX", 300)
     client_ip = extract_client_ip(request)
     return f"ip:global:{client_ip}", global_ip_max, window
-
-
-def check_preauth_ip_rate_limit(request: Request) -> Optional[RateLimitDecision]:
-    """
-    Lightweight per-IP pre-auth guard for HTTP middleware to mitigate unauthenticated floods.
-    Returns a blocked RateLimitDecision if rejected, or None when allowed.
-    """
-    bucket = _get_preauth_ip_bucket(request)
-    if bucket is None:
-        return None
-    key, limit, window = bucket
-    decision = check_rate_limit(key, limit=limit, window_seconds=window)
-    return decision if not decision.allowed else None
 
 
 async def check_preauth_ip_rate_limit_async(request: Request) -> Optional[RateLimitDecision]:
@@ -480,18 +534,18 @@ async def check_preauth_ip_rate_limit_async(request: Request) -> Optional[RateLi
     return decision if not decision.allowed else None
 
 
-def rate_limit_dependency(
+async def rate_limit_dependency(
     request: Request,
     response: Response,
     auth: dict = Depends(verify_auth_dependency),
 ) -> None:
     """FastAPI dependency enforcing authenticated per-user + per-IP sliding-window limits."""
-    enforce_request_rate_limit(request, response=response, auth=auth)
+    await enforce_request_rate_limit_async(request, response=response, auth=auth)
 
 
-def rate_limit_ip_dependency(
+async def rate_limit_ip_dependency(
     request: Request,
     response: Response,
 ) -> None:
     """FastAPI dependency enforcing per-IP sliding-window limits for unauthenticated endpoints."""
-    enforce_request_rate_limit(request, response=response, auth=None)
+    await enforce_request_rate_limit_async(request, response=response, auth=None)

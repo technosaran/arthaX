@@ -20,12 +20,6 @@ function resolveSupabaseAdminConfig() {
   return { supabaseUrl, supabaseServiceKey, isTest };
 }
 
-export const isServiceRoleConfigured = Boolean(
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.SUPABASE_SERVICE_KEY ||
-  process.env.SUPABASE_SECRET_KEY
-);
-
 let cachedClient: SupabaseClient | null = null;
 let cachedConfigSignature = "";
 

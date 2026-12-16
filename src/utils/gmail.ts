@@ -15,11 +15,6 @@ import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
 import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions";
 import crypto from "crypto";
 
-export interface GoogleTokenRefreshResult {
-  accessToken: string;
-  expiresIn: number;
-}
-
 interface GoogleTokenRefreshDetailed {
   ok: boolean;
   accessToken?: string;
@@ -92,20 +87,6 @@ async function refreshGoogleAccessTokenDetailed(
     logger.error("Exception during Google OAuth token refresh", "GmailService", err);
     return { ok: false, revoked: false, error: err instanceof Error ? err.message : "Network error" };
   }
-}
-
-/**
- * Refreshes an expired Google OAuth access token using the stored encrypted refresh token.
- */
-export async function refreshGoogleAccessToken(
-  encryptedRefreshToken: string
-): Promise<GoogleTokenRefreshResult | null> {
-  const res = await refreshGoogleAccessTokenDetailed(encryptedRefreshToken);
-  if (!res.ok || !res.accessToken) return null;
-  return {
-    accessToken: res.accessToken,
-    expiresIn: res.expiresIn || 3600,
-  };
 }
 
 /**
@@ -233,6 +214,7 @@ export interface GmailSyncOptions {
   passwords?: string[];
   bankPasswords?: Record<string, string>;
   storePasswords?: boolean;
+  timeBudgetSeconds?: number;
 }
 
 export interface GmailSyncResult {
@@ -911,6 +893,7 @@ async function executeSyncUserGmailStatements(
       include_alerts: !options?.customQuery,
       cas_after_date: casAfterDateStr,
       saved_pan: savedPan,
+      time_budget_seconds: options?.timeBudgetSeconds ?? 50,
       ...(skipMessageIds.length > 0 ? { skip_message_ids: skipMessageIds } : {}),
       ...(skipAttachmentKeys.length > 0 ? { skip_attachment_keys: skipAttachmentKeys } : {}),
     };
@@ -928,7 +911,7 @@ async function executeSyncUserGmailStatements(
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
         body: JSON.stringify({ ...pyPayload, access_token: tokenToUse }),
-        signal: AbortSignal.timeout(90_000),
+        signal: AbortSignal.timeout(70_000),
       });
 
     try {
@@ -1123,6 +1106,7 @@ async function executeSyncUserGmailStatements(
     }
 
     const pyRateLimited = Boolean(pyData?.rate_limited);
+    const pyBudgetExhausted = Boolean(pyData?.time_budget_exceeded);
     let pyRetryAfterSeconds: number | undefined;
     if (pyRateLimited) {
       pyRetryAfterSeconds = setGmailQuotaCooldown(userId, Number(pyData?.retry_after_seconds || 65));
@@ -2715,11 +2699,15 @@ async function executeSyncUserGmailStatements(
     const effectiveHasFailures = hasFailures || isRateLimited;
     const effectiveFinalStatus: "COMPLETED" | "PARTIAL" | "FAILED" = isRateLimited
       ? (totalImported > 0 || casStatementsCount > 0 ? "PARTIAL" : "FAILED")
-      : finalJobStatus;
+      : pyBudgetExhausted && !hasFailures
+        ? "PARTIAL"
+        : finalJobStatus;
 
     let failureSummary: string | null = null;
     if (isRateLimited) {
       failureSummary = `Gmail API rate limit reached; saved available items and paused remaining downloads for ${pyRetryAfterSeconds || 65}s.`;
+    } else if (pyBudgetExhausted && !hasFailures) {
+      failureSummary = "Synced a partial Gmail batch within the per-run time budget; run Sync again to process remaining messages.";
     }
     const passwordBanks: string[] = [];
     const passwordRequiredStatements: Array<{
@@ -2821,10 +2809,13 @@ async function executeSyncUserGmailStatements(
     }
 
     // Durable Checkpoint Determination:
-    // If statements failed or quota was reached, do not advance last_sync_at past skipped/failed items
+    // If statements failed, quota was reached, or time budget cut off scanning early,
+    // do not advance last_sync_at past skipped/unscanned items.
     let nextSyncTimestamp: string;
-    if (!effectiveHasFailures) {
+    if (!effectiveHasFailures && !pyBudgetExhausted) {
       nextSyncTimestamp = new Date().toISOString();
+    } else if (!hasFailures && pyBudgetExhausted) {
+      nextSyncTimestamp = integration.last_sync_at || new Date(0).toISOString();
     } else if (actionableFailedStatements.length === financialStatements.length) {
       nextSyncTimestamp = integration.last_sync_at || new Date(0).toISOString();
     } else {

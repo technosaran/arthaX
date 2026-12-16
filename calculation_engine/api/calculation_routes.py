@@ -276,6 +276,7 @@ class GmailSyncRequest(CalculationBaseRequest):
     saved_pan: Optional[str] = None
     skip_message_ids: Optional[List[str]] = Field(default_factory=list, max_length=500)
     skip_attachment_keys: Optional[List[str]] = Field(default_factory=list, max_length=1000)
+    time_budget_seconds: Optional[float] = Field(None, ge=5.0, le=300.0)
 
 
 class TransactionClassifyBatchRequest(CalculationBaseRequest):
@@ -881,6 +882,7 @@ def sync_gmail_statements(
             saved_pan=payload.saved_pan,
             skip_message_ids=payload.skip_message_ids or None,
             skip_attachment_keys=payload.skip_attachment_keys or None,
+            time_budget_seconds=payload.time_budget_seconds,
         )
         return res
     except ValueError as ve:

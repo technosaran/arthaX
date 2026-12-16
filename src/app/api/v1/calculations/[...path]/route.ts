@@ -497,7 +497,7 @@ export async function POST(
     path: targetPath,
     method: "POST",
     body,
-    timeoutMs: isFallbackCapable ? 1200 : DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+    timeoutMs: isFallbackCapable ? DEFAULT_PYTHON_REQUEST_TIMEOUT_MS : 5000,
     maxRetries: 1,
     headers: {
       "X-Request-Id": requestId,

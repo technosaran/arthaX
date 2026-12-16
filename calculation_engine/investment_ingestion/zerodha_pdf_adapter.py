@@ -7,7 +7,7 @@ with Holding Statements (SoT PDFs) into canonical holdings and transactions.
 import re
 from datetime import date
 from decimal import Decimal
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 from .base_adapter import (
     BaseInvestmentAdapter,

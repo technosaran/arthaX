@@ -1139,6 +1139,7 @@ class GmailStatementIngestor:
         owner_names: Optional[List[str]] = None,
         labeled_examples: Optional[List[Dict[str, Any]]] = None,
         include_alerts: bool = True,
+        time_budget_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Full end-to-end automated pipeline:
@@ -1147,6 +1148,13 @@ class GmailStatementIngestor:
         When include_alerts=True, also discovers and parses bank transaction alert emails (e.g. debit card swipes).
         Never marks sync successful if individual statements failed.
         """
+        sync_start = time.monotonic()
+        deadline: Optional[float] = (
+            sync_start + float(time_budget_seconds)
+            if (time_budget_seconds is not None and float(time_budget_seconds) > 0)
+            else None
+        )
+        time_budget_exceeded = False
         messages = self.search_all_messages(
             max_total_messages=max_messages,
             query=self.build_query(custom_query, after_date),
@@ -1214,6 +1222,7 @@ class GmailStatementIngestor:
                 "skipped_pan_mismatch": [],
                 "review_required_cas": [],
                 "rate_limited": False,
+                "time_budget_exceeded": False,
                 "checkpoint": self.compute_sync_checkpoint(None, 0, status="COMPLETED"),
             }
 
@@ -1261,12 +1270,21 @@ class GmailStatementIngestor:
                 retry_after_seconds = rl_exc.retry_after_seconds
                 rate_limit_error = str(rl_exc)
 
+        processed_messages_in_loop = 0
         for msg_summary, from_cas_query, from_alert_query in combined_messages:
+            if deadline is not None and processed_messages_in_loop > 0 and time.monotonic() >= deadline:
+                time_budget_exceeded = True
+                logger.info(
+                    f"Gmail sync time budget reached after {processed_messages_in_loop} message(s); returning partial progress cleanly."
+                )
+                break
+            processed_messages_in_loop += 1
+
             msg_id = msg_summary.get("id")
             if not msg_id:
                 continue
 
-            msg_detail, fetch_err, rl_exc = fetched_details.get(msg_id, (None, "Missing detail", None))
+            msg_detail, fetch_err, rl_exc = fetched_details.pop(msg_id, (None, "Missing detail", None))
             if rl_exc is not None:
                 # Stop hammering Gmail API once quota is exhausted
                 rate_limited = True
@@ -1394,7 +1412,16 @@ class GmailStatementIngestor:
                     total_transactions += 1
                     continue
 
+            processed_atts_in_msg = 0
             for att_idx, att_meta in enumerate(attachments):
+                if (
+                    deadline is not None
+                    and (processed_atts_in_msg > 0 or processed_messages_in_loop > 1)
+                    and time.monotonic() >= deadline
+                ):
+                    time_budget_exceeded = True
+                    logger.info(f"Gmail sync time budget reached before attachment {att_idx} in msg {msg_id}.")
+                    break
                 att_id = att_meta.get("attachmentId")
                 fn = att_meta.get("filename", "statement.pdf")
                 inline_bytes = att_meta.get("data")
@@ -1454,6 +1481,8 @@ class GmailStatementIngestor:
                 if rate_limited:
                     break
 
+                processed_atts_in_msg += 1
+                content_bytes = None
                 try:
                     if inline_bytes:
                         content_bytes = inline_bytes
@@ -1673,8 +1702,10 @@ class GmailStatementIngestor:
                     }
                     parsed_statements.append(fail_info)
                     failed_statements.append(fail_info)
+                finally:
+                    content_bytes = None
 
-            if rate_limited:
+            if rate_limited or time_budget_exceeded:
                 break
 
         # Match internal transfers across all extracted transactions and propagate flag
@@ -1695,7 +1726,7 @@ class GmailStatementIngestor:
         overall_status = (
             "FAILED"
             if (has_failures and total_attempted_items > 0 and len(failed_statements) >= total_attempted_items)
-            else ("PARTIAL_FAILURE" if has_failures else "COMPLETED")
+            else ("PARTIAL_FAILURE" if has_failures else ("PARTIAL" if time_budget_exceeded else "COMPLETED"))
         )
         overall_success = not has_failures
 
@@ -1718,6 +1749,7 @@ class GmailStatementIngestor:
             "rate_limited": rate_limited,
             "retry_after_seconds": retry_after_seconds,
             "rate_limit_error": rate_limit_error,
+            "time_budget_exceeded": time_budget_exceeded,
             "checkpoint": self.compute_sync_checkpoint(
                 None,
                 len(parsed_statements) + len(investment_statements),

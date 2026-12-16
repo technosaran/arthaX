@@ -10,7 +10,6 @@ import {
   TrendingDown,
   Calendar,
   CreditCard,
-  Wallet,
   ArrowDownRight,
   Pencil,
   PieChart as PieChartIcon,
@@ -1027,6 +1026,7 @@ export default function ExpensesSection() {
             amount: Math.max(0, getSignedNetExpenseAmount(e)),
             date: e.expense_date,
             category: e.category,
+            is_recurring: Boolean((e as { is_recurring?: boolean }).is_recurring),
           })),
       }),
     })

@@ -20,7 +20,6 @@ from .base_adapter import (
     extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
-    resolve_transaction_directions_and_balances,
     extract_transaction_reference,
     is_malformed_date_token,
     parse_strict_pdf_money_token,

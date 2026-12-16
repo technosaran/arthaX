@@ -45,7 +45,7 @@ import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getLocalDateString, getCurrentMonthYear, formatMonthDisplay } from "@/utils/monthUtils";
 import { generateFinancialAnswer, parseFinancialInputWithGemini, ParsedFinancialAI } from "@/utils/gemini";
 import { buildLiveUserRagContext } from "@/utils/financialRag";
-import { fetchStockQuote } from "@/utils/stockQuote";
+import { fetchStockQuote } from "@/lib/backend/marketValuation";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import { ensureFamilyMemberCard } from "@/lib/backend/familyAutoCreate";
 import {

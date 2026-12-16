@@ -22,7 +22,6 @@ from ..core.exceptions import InvalidFinancialDataError
 from ..core.precision import (
     DEFAULT_CURRENCY,
     quantize_currency,
-    quantize_rate,
     to_decimal,
 )
 from ..core.validators import parse_iso_date, today_ist

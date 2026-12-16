@@ -1172,4 +1172,51 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(res.error).not.toContain("<html");
     expect(recordedFailures.some((p) => String(p.error_message || "").includes("HTTP 502") && !String(p.error_message || "").includes("<html"))).toBe(true);
   });
+
+  it("preserves prior last_sync_at and marks PARTIAL when Python reports time_budget_exceeded", async () => {
+    const uid = "usr-budget-partial-1";
+    resetGmailSyncGuardsForTests();
+    const priorSyncAt = "2026-12-01T10:00:00.000Z";
+    const integrationUpdates: any[] = [];
+
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        status: "PARTIAL",
+        time_budget_exceeded: true,
+        messages_scanned: 10,
+        statements: [],
+        alert_transactions: [],
+        investment_statements: [],
+        skipped_pan_mismatch: [],
+        review_required_cas: [],
+        rate_limited: false,
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        const mock = createChainedMock({
+          maybeSingleData: {
+            id: "int-budget-1",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            last_sync_at: priorSyncAt,
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+          onUpdate: (payload) => integrationUpdates.push(payload),
+        });
+        return mock;
+      }
+      return createChainedMock();
+    });
+
+    const res = await syncUserGmailStatements(uid);
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(sentBody.time_budget_seconds).toBe(50);
+    expect(res.status).toBe("PARTIAL");
+    expect(integrationUpdates.some((u) => u.last_sync_at === priorSyncAt)).toBe(true);
+  });
 });

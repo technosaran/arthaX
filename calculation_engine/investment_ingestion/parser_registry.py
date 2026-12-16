@@ -8,6 +8,7 @@ from typing import List, Optional
 from ..bank_ingestion.pdf_decryptor import (
     compute_file_hash,
     open_pdf_document,
+    release_pdf_memory,
     PasswordRequiredError,
     PasswordIncorrectError,
     CorruptedPdfError,
@@ -120,6 +121,7 @@ class InvestmentParserRegistry:
                 text = "\n".join(pages_text)
             finally:
                 doc.close()
+                release_pdf_memory()
 
             if not text.strip():
                 return InvestmentStatementParseResult(

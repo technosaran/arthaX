@@ -8,7 +8,7 @@ Provides:
 5. FOIR / DTI Health Metrics (Healthy <= 35%, Moderate <= 50%, Stressed > 50%)
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.base_calculator import BaseCalculator

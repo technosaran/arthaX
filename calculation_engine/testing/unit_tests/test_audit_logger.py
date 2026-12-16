@@ -911,3 +911,58 @@ def test_real_tcp_redis_fail_closed_lease_expiry_renewal_concurrency_and_quarant
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_skip_empty_redis_probe_caches_empty_queues_across_flushes(monkeypatch, tmp_path):
+    """Once Redis DLQ/processing queues are observed empty, subsequent skip_empty_redis_probe calls avoid LRANGE HTTP probes until TTL/enqueue."""
+    import json
+    import urllib.request
+
+    spool_file = tmp_path / "empty_probe_spool.jsonl"
+    monkeypatch.setenv("ARTHAX_AUDIT_SPOOL_PATH", str(spool_file))
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_DB_ENABLED", "1")
+    monkeypatch.setenv("NEXT_PUBLIC_SUPABASE_URL", "https://pg.example.invalid")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "pg-key")
+    monkeypatch.setenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://redis.example.invalid")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "redis-tok")
+    clear_audit_history_for_testing()
+
+    redis_calls = []
+
+    class _FakeResp:
+        def __init__(self, status, body):
+            self.status = status
+            self._body = body.encode("utf-8")
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def _fake_urlopen(req, timeout=None):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "redis.example.invalid" in url:
+            body = json.loads((req.data or b"[]").decode("utf-8"))
+            redis_calls.append(body[0] if body else "UNKNOWN")
+            return _FakeResp(200, json.dumps({"result": []}))
+        return _FakeResp(201, "[]")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    # First call probes Redis DLQ + processing queues, sees empty, caches empty state
+    flush_pending_audit_logs(skip_empty_redis_probe=True)
+    first_probe_count = len(redis_calls)
+    assert first_probe_count == 2
+
+    # Second call with skip_empty_redis_probe=True skips Redis LRANGE HTTP calls
+    flush_pending_audit_logs(skip_empty_redis_probe=True)
+    assert len(redis_calls) == first_probe_count
+
+    # Explicit non-skipped flush still probes Redis directly
+    flush_pending_audit_logs(skip_empty_redis_probe=False)
+    assert len(redis_calls) == first_probe_count + 2

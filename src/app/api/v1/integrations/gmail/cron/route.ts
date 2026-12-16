@@ -10,8 +10,8 @@ export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 const MIN_GMAIL_CRON_INTERVAL_MS = 45 * 60 * 1000; // 45 minutes
-const CRON_TIME_BUDGET_MS = 240_000;
-const GMAIL_BATCH_CONCURRENCY = 2;
+const CRON_TIME_BUDGET_MS = 45_000;
+const GMAIL_BATCH_CONCURRENCY = 1;
 const GMAIL_INLINE_MAX_USERS = 6;
 
 async function handleGmailCron(req: NextRequest) {

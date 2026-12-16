@@ -724,33 +724,70 @@ export function executeCashRunwayTS(inputs: CashRunwayInputs) {
   if (validExpenses.length >= 2 && (stdDev > 0 || incomeStd > 0)) {
     const simCenter = validExpenses.length >= 3 ? 0.5 * burnRate + 0.5 * ewmaBurn : burnRate;
     const floorBurn = Math.max(1, (recurringCommitments ?? 0) * 0.85);
-    const netStd = Math.sqrt(stdDev ** 2 + incomeStd ** 2);
-    const netMean = avgIncome !== null ? simCenter - avgIncome : simCenter;
-    cashflowAtRisk95 = roundMoney(Math.max(floorBurn - (avgIncome ?? 0), netMean + 1.6448536 * netStd));
+    const nSims = 500;
+    const maxHorizon = 120;
 
-    const highBurn = Math.max(1, simCenter + (1.28 * stdDev) / Math.sqrt(Math.max(1, runway)));
-    const lowBurn = Math.max(1, simCenter - (1.28 * stdDev) / Math.sqrt(Math.max(1, runway)));
-    const p10 = Math.min(120, +(liquidCash / highBurn).toFixed(1));
-    const p50 = Math.min(120, +(liquidCash / simCenter).toFixed(1));
-    const p90 = Math.min(120, +(liquidCash / lowBurn).toFixed(1));
-    const prob6m =
-      p10 >= 6
-        ? 0
-        : p50 <= 6
-        ? +(1 - Math.max(0, (p90 - 6) / Math.max(1, p90 - p10)) * 0.5).toFixed(3)
-        : +(((6 - p10) / Math.max(1, p90 - p10)) * 0.5).toFixed(3);
-    const prob12m =
-      p10 >= 12
-        ? 0
-        : p50 <= 12
-        ? +(1 - Math.max(0, (p90 - 12) / Math.max(1, p90 - p10)) * 0.5).toFixed(3)
-        : +(((12 - p10) / Math.max(1, p90 - p10)) * 0.5).toFixed(3);
+    // Deterministic seeded Mulberry32 + Box-Muller Net-Cashflow Monte Carlo matching Python
+    let seed = 42;
+    const nextRand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const nextGauss = (mean: number, std: number) => {
+      if (std <= 0) return mean;
+      const u1 = Math.max(1e-12, nextRand());
+      const u2 = nextRand();
+      const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      return mean + std * z;
+    };
+
+    const exhaustionMonths: number[] = new Array(nSims);
+    const allOutflows: number[] = [];
+    const expScale = Math.max(stdDev, 1);
+
+    for (let s = 0; s < nSims; s++) {
+      let cum = 0;
+      let depletedAt = maxHorizon;
+      for (let m = 1; m <= maxHorizon; m++) {
+        const burnM = Math.max(floorBurn, stdDev > 0 ? nextGauss(simCenter, expScale) : simCenter);
+        let netM = burnM;
+        if (avgIncome !== null) {
+          const incM = Math.max(0, incomeStd > 0 ? nextGauss(avgIncome, incomeStd) : avgIncome);
+          netM = burnM - incM;
+        }
+        allOutflows.push(netM);
+        cum += netM;
+        if (depletedAt === maxHorizon && cum >= liquidCash) {
+          depletedAt = m;
+        }
+      }
+      exhaustionMonths[s] = depletedAt;
+    }
+
+    exhaustionMonths.sort((a, b) => a - b);
+    allOutflows.sort((a, b) => a - b);
+    const pctSorted = (arr: number[], p: number) => {
+      const pos = (p / 100) * (arr.length - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.min(arr.length - 1, lo + 1);
+      return arr[lo] + (pos - lo) * (arr[hi] - arr[lo]);
+    };
+
+    const p10 = +pctSorted(exhaustionMonths, 10).toFixed(1);
+    const p50 = +pctSorted(exhaustionMonths, 50).toFixed(1);
+    const p90 = +pctSorted(exhaustionMonths, 90).toFixed(1);
+    const prob6m = +(exhaustionMonths.filter((m) => m <= 6).length / nSims).toFixed(3);
+    const prob12m = +(exhaustionMonths.filter((m) => m <= 12).length / nSims).toFixed(3);
+    cashflowAtRisk95 = roundMoney(pctSorted(allOutflows, 95));
+
     monteCarlo = {
       p10_conservative_months: p10,
       p50_median_months: p50,
       p90_optimistic_months: p90,
-      probability_depleted_6m: Math.min(1, Math.max(0, prob6m)),
-      probability_depleted_12m: Math.min(1, Math.max(0, prob12m)),
+      probability_depleted_6m: prob6m,
+      probability_depleted_12m: prob12m,
       cashflow_at_risk_95_monthly: cashflowAtRisk95,
       models_income_volatility: Boolean(avgIncome !== null && incomeStd > 0),
     };
@@ -905,7 +942,7 @@ export function executeAnomalyDetectionTS(inputs: {
 
   const merchantBaselines = new Map<string, { display: string; stats: ReturnType<typeof computeBaselineStatsTS> }>();
   for (const [mKey, info] of merchantGroups.entries()) {
-    if (info.vals.length >= 3) {
+    if (info.vals.length >= 4) {
       merchantBaselines.set(mKey, {
         display: info.display,
         stats: computeBaselineStatsTS(info.vals),
@@ -1631,6 +1668,7 @@ export function executePortfolioMetricsTS(inputs: {
     idx: number;
     tType: string;
     instrKey: string;
+    aliasKeys: string[];
     amt: number;
     qty: number;
     charges: number;
@@ -1680,11 +1718,10 @@ export function executePortfolioMetricsTS(inputs: {
       }
     }
 
-    const instrKey = String(
-      tx.isin || tx.symbol_or_scheme || tx.symbol || tx.name || tx.scheme_name || tx.scheme_code || "DEFAULT"
-    )
-      .trim()
-      .toUpperCase();
+    const aliasKeys = [tx.isin, tx.symbol_or_scheme, tx.symbol, tx.name, tx.scheme_name, tx.scheme_code]
+      .filter((v) => v !== undefined && v !== null && String(v).trim() !== "")
+      .map((v) => String(v).trim().toUpperCase());
+    const instrKey = aliasKeys[0] || "DEFAULT";
 
     if (tType === "BONUS" || tType === "SPLIT") {
       fifoEvents.push({
@@ -1693,6 +1730,7 @@ export function executePortfolioMetricsTS(inputs: {
         idx,
         tType,
         instrKey,
+        aliasKeys,
         amt: Math.max(0, amt),
         qty,
         charges,
@@ -1721,7 +1759,7 @@ export function executePortfolioMetricsTS(inputs: {
     if (BUY_TYPES.has(tType)) {
       datedFlows.push({ ms, amount: -addMoney(amt, charges) });
       totalContributions = addMoney(totalContributions, amt);
-      fifoEvents.push({ ms, order: 0, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+      fifoEvents.push({ ms, order: 0, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0 });
       if (txKeys.size > 0) {
         txKeys.forEach((k) => backedHoldingKeys.add(k));
       } else {
@@ -1736,7 +1774,7 @@ export function executePortfolioMetricsTS(inputs: {
         datedFlows.push({ ms, amount: netInflow });
       }
       totalWithdrawals = addMoney(totalWithdrawals, amt);
-      fifoEvents.push({ ms, order: 1, idx, tType, instrKey, amt, qty, charges, splitRatio: 0 });
+      fifoEvents.push({ ms, order: 1, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0 });
     } else if (WITHDRAWAL_TYPES.has(tType)) {
       const netInflow = subMoney(amt, charges);
       if (netInflow !== 0) {
@@ -1753,23 +1791,53 @@ export function executePortfolioMetricsTS(inputs: {
   });
 
   const fifoLots = new Map<string, Array<{ units: number; unitCost: number }>>();
+  const aliasToBucket = new Map<string, string>();
   let realizedPnl = 0;
   let realizedPnlIncomplete = zeroAmtSellIncomplete;
   let sellExceededLots = false;
   fifoEvents.sort((a, b) => a.ms - b.ms || a.order - b.order || a.idx - b.idx);
   for (const ev of fifoEvents) {
-    const lots = fifoLots.get(ev.instrKey) || [];
-    if (!fifoLots.has(ev.instrKey)) fifoLots.set(ev.instrKey, lots);
+    let bucketKey = ev.instrKey;
+    if (ev.aliasKeys.length > 0) {
+      const matchedBuckets = Array.from(
+        new Set(ev.aliasKeys.map((k) => aliasToBucket.get(k)).filter((b): b is string => Boolean(b)))
+      );
+      bucketKey = matchedBuckets[0] ?? ev.aliasKeys[0];
+      for (const oldB of matchedBuckets) {
+        if (oldB !== bucketKey) {
+          const oldLots = fifoLots.get(oldB);
+          if (oldLots && oldLots.length > 0) {
+            const targetLots = fifoLots.get(bucketKey) || [];
+            targetLots.push(...oldLots);
+            fifoLots.set(bucketKey, targetLots);
+          }
+          fifoLots.delete(oldB);
+          for (const [kMap, vMap] of aliasToBucket.entries()) {
+            if (vMap === oldB) aliasToBucket.set(kMap, bucketKey);
+          }
+        }
+      }
+      for (const k of ev.aliasKeys) {
+        aliasToBucket.set(k, bucketKey);
+      }
+    }
+    const lots = fifoLots.get(bucketKey) || [];
+    if (!fifoLots.has(bucketKey)) fifoLots.set(bucketKey, lots);
 
     if (ev.tType === "BONUS" && ev.qty > 0) {
       lots.push({ units: ev.qty, unitCost: 0 });
       continue;
     }
     if (ev.tType === "SPLIT") {
-      if (ev.splitRatio > 0) {
+      let ratio = ev.splitRatio;
+      if (ratio <= 0 && ev.qty > 0 && lots.length > 0) {
+        const openQty = lots.reduce((s, lot) => s + lot.units, 0);
+        if (openQty > 0) ratio = (openQty + ev.qty) / openQty;
+      }
+      if (ratio > 0) {
         for (const lot of lots) {
-          lot.units *= ev.splitRatio;
-          lot.unitCost /= ev.splitRatio;
+          lot.units *= ratio;
+          lot.unitCost /= ratio;
         }
       }
       continue;

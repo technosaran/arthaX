@@ -433,18 +433,6 @@ def has_scope(auth: dict, required: Iterable[str]) -> bool:
     return any(scope in auth_scopes for scope in required)
 
 
-def require_scope(*required_scopes: str):
-    def _dep(auth: dict = Depends(verify_auth_dependency)) -> dict:
-        if has_scope(auth, required_scopes):
-            return auth
-        raise HTTPException(
-            status_code=403,
-            detail=f"Forbidden: Required scope ({', '.join(required_scopes)}) missing",
-        )
-
-    return _dep
-
-
 def resolve_authorized_user_id(
     auth: dict,
     payload_user_id: Optional[str] = None,

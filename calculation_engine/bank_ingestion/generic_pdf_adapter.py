@@ -19,7 +19,6 @@ from .base_adapter import (
     extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
-    resolve_transaction_directions_and_balances,
     extract_transaction_reference,
 )
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem

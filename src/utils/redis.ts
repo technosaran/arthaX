@@ -66,41 +66,6 @@ export async function getCachedData<T>(key: string): Promise<T | null> {
 }
 
 /**
- * Read or bump an O(1) per-user cache generation token so wildcard/historical views
- * (like arbitrary analytics months or tax snapshots) invalidate cleanly without scanning keys.
- */
-export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {
-  if (!userId || !namespace || !redis) return 1;
-  const v = await getCachedData<number>(`arthax:ver:${userId}:${namespace}`);
-  return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
-}
-
-export async function bumpUserCacheVersion(userId: string, namespace: string): Promise<void> {
-  if (!userId || !namespace || !redis) return;
-  const verKey = `arthax:ver:${userId}:${namespace}`;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const op = (async () => {
-      const next = await redis.incr(verKey);
-      if (next <= 1) {
-        await redis.expire(verKey, 86400 * 30);
-      }
-    })();
-    op.catch(() => {});
-    await Promise.race([
-      op,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => resolve(), 1000);
-      }),
-    ]);
-  } catch {
-    // Non-blocking cache version bump
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/**
  * Set cached item in Upstash Redis with TTL (default 1 hour = 3600s) with timeout safeguard
  */
 export async function setCachedData<T>(

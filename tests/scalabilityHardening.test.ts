@@ -51,7 +51,7 @@ describe("Backend Scalability Hardening Suite", () => {
       },
     }));
 
-    const { rateLimit, checkAndSetIdempotency } = await import("@/utils/rateLimit");
+    const { rateLimit } = await import("@/utils/rateLimit");
     const rl = await rateLimit("test_user:api", 10, 60);
     expect(rl.success).toBe(true);
     expect(rl.backend).toBe("redis");

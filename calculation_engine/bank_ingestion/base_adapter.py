@@ -1126,7 +1126,7 @@ def extract_pdf_text_with_ocr_fallback(
     if len(full_text.strip()) >= 30 or doc.page_count <= 0:
         return full_text, False, 0.0
 
-    import gc
+    from .pdf_decryptor import release_pdf_memory
 
     ocr_text = ""
     capped_pages = min(doc.page_count, max_ocr_pages)
@@ -1135,7 +1135,7 @@ def extract_pdf_text_with_ocr_fallback(
         tp = page.get_textpage_ocr(language="eng", dpi=dpi)
         ocr_text += (page.get_text(textpage=tp) or "") + "\n"
         tp = None
-        gc.collect()
+        release_pdf_memory()
 
     if len(ocr_text.strip()) >= 30:
         ocr_conf = min(0.85, 0.5 + (len(ocr_text.splitlines()) * 0.02))

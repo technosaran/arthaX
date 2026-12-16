@@ -5,6 +5,7 @@ Abstract base class providing timing, deterministic execution, and audit trail h
 
 from abc import ABC, abstractmethod
 import logging
+import os
 import time
 import uuid
 from datetime import datetime, timezone
@@ -54,6 +55,12 @@ class BaseCalculator(ABC):
             # Record audit event without ever masking the underlying financial calculation exception
             try:
                 from ..audit.calculation_logger import record_calculation_audit
+                use_async_audit = (
+                    not os.getenv("PYTEST_CURRENT_TEST")
+                    and not os.getenv("VERCEL")
+                    and not os.getenv("VERCEL_ENV")
+                    and os.getenv("ARTHAX_AUDIT_SYNC") != "1"
+                )
                 audit_rec = record_calculation_audit(
                     calculation_id=calc_id,
                     calculation_type=self.CALCULATION_TYPE,
@@ -63,6 +70,7 @@ class BaseCalculator(ABC):
                     status=status,
                     error=error_msg,
                     result_summary=self.summarize_result(result) if status == "SUCCESS" else None,
+                    persist_async=use_async_audit,
                 )
                 audit_durability = {
                     "persisted": bool(audit_rec.get("persisted")),

@@ -12,7 +12,6 @@ import io
 from datetime import date
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
-import pymupdf
 
 from .base_adapter import (
     BaseBankAdapter,

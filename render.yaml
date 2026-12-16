@@ -7,6 +7,14 @@ services:
     plan: free
     healthCheckPath: /api/py/health
     autoDeploy: true
+    buildFilter:
+      paths:
+        - calculation_engine/**
+        - api/**
+        - python_service/**
+        - requirements.txt
+        - Dockerfile
+        - render.yaml
     envVars:
       - key: NODE_ENV
         value: production

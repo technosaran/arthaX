@@ -17,24 +17,6 @@ class InvalidFinancialDataError(CalculationEngineException):
         super().__init__(message, code="INVALID_FINANCIAL_DATA", details=details)
 
 
-class DivisionByZeroFinancialError(CalculationEngineException):
-    """Raised when an operation would divide by zero and no safe default is applicable."""
-    def __init__(self, message: str = "Attempted division by zero in financial formula", details: dict = None):
-        super().__init__(message, code="DIVISION_BY_ZERO", details=details)
-
-
-class InconsistentCurrencyError(CalculationEngineException):
-    """Raised when operations attempt to combine amounts with differing currencies without an FX rate."""
-    def __init__(self, message: str, details: dict = None):
-        super().__init__(message, code="INCONSISTENT_CURRENCY", details=details)
-
-
-class ReconciliationDiscrepancyError(CalculationEngineException):
-    """Raised when a reconciliation check detects a balance mismatch or unallocated delta."""
-    def __init__(self, message: str, details: dict = None):
-        super().__init__(message, code="RECONCILIATION_DISCREPANCY", details=details)
-
-
 class OutOfRangeFinancialValueError(CalculationEngineException):
     """Raised when input amounts exceed permissible realistic bounds (e.g., negative quantity, extreme values)."""
     def __init__(self, message: str, details: dict = None):

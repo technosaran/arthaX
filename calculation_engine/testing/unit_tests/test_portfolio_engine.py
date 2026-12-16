@@ -299,3 +299,38 @@ def test_contributions_withdrawals_mixed_snapshot_and_incomplete_cost_basis_guar
     assert incomplete["realized_pnl"] == "0.00"
     assert incomplete["total_pnl"] == "0.00"
     assert incomplete["cashflow_reconciliation"]["reconciliation_mode"] == "INCOMPLETE_COST_BASIS"
+
+
+def test_cross_key_fifo_alias_unification_and_split_fallback(engine):
+    res = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [],
+        "transactions": [
+            {
+                "symbol": "INFY",
+                "isin": "INE009A01021",
+                "type": "BUY",
+                "quantity": "10",
+                "price": "1000.00",
+                "amount": "10000.00",
+                "transaction_date": "2025-01-01",
+            },
+            {
+                "isin": "INE009A01021",
+                "type": "SPLIT",
+                "quantity": "10",
+                "transaction_date": "2025-03-01",
+            },
+            {
+                "symbol": "INFY",
+                "type": "SELL",
+                "quantity": "20",
+                "price": "700.00",
+                "amount": "14000.00",
+                "transaction_date": "2025-06-01",
+            },
+        ],
+    })
+    assert res["realized_pnl_incomplete"] is False
+    assert res["realized_pnl"] == "4000.00"
+    assert res["total_pnl"] == "4000.00"

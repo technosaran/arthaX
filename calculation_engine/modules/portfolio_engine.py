@@ -812,27 +812,54 @@ class PortfolioEngine(BaseCalculator):
 
         # FIFO Realized P&L calculation across dated transaction ledger
         fifo_lots: Dict[str, List[List[Decimal]]] = defaultdict(list)
+        alias_to_bucket: Dict[str, str] = {}
         realized_pnl = Decimal("0.00")
         realized_pnl_incomplete = zero_amt_sell_incomplete
         sell_exceeded_lots = False
         dated_tx_rows.sort(key=lambda r: (r[0], r[1], r[2]))
+
+        def _resolve_fifo_bucket(tx_obj: Dict[str, Any]) -> str:
+            ordered_keys = [
+                str(v).strip().upper()
+                for v in (
+                    tx_obj.get("isin"),
+                    tx_obj.get("symbol_or_scheme"),
+                    tx_obj.get("symbol"),
+                    tx_obj.get("name"),
+                    tx_obj.get("scheme_name"),
+                    tx_obj.get("scheme_code"),
+                )
+                if v is not None and str(v).strip()
+            ]
+            if not ordered_keys:
+                return "DEFAULT"
+            matched_buckets = [alias_to_bucket[k] for k in ordered_keys if k in alias_to_bucket]
+            canonical = matched_buckets[0] if matched_buckets else ordered_keys[0]
+            for old_b in set(matched_buckets):
+                if old_b != canonical:
+                    if fifo_lots.get(old_b):
+                        fifo_lots[canonical].extend(fifo_lots.pop(old_b))
+                    for k_map, v_map in list(alias_to_bucket.items()):
+                        if v_map == old_b:
+                            alias_to_bucket[k_map] = canonical
+            for k in ordered_keys:
+                alias_to_bucket[k] = canonical
+            return canonical
+
         for _, _, _, t_type, tx, amt, qty, charges in dated_tx_rows:
-            instr_key = str(
-                tx.get("isin")
-                or tx.get("symbol_or_scheme")
-                or tx.get("symbol")
-                or tx.get("name")
-                or tx.get("scheme_name")
-                or tx.get("scheme_code")
-                or "DEFAULT"
-            ).strip().upper()
+            instr_key = _resolve_fifo_bucket(tx)
             if t_type == "BONUS" and qty > Decimal("0"):
                 fifo_lots[instr_key].append([qty, Decimal("0")])
                 continue
             if t_type == "SPLIT":
                 ratio = to_decimal(tx.get("split_ratio") or tx.get("ratio") or 0)
-                if ratio > Decimal("0"):
-                    for lot in fifo_lots[instr_key]:
+                lots = fifo_lots[instr_key]
+                if ratio <= Decimal("0") and qty > Decimal("0") and lots:
+                    open_qty = sum((lot[0] for lot in lots), Decimal("0"))
+                    if open_qty > Decimal("0"):
+                        ratio = (open_qty + qty) / open_qty
+                if ratio > Decimal("0") and lots:
+                    for lot in lots:
                         lot[0] = lot[0] * ratio
                         lot[1] = lot[1] / ratio
                 continue

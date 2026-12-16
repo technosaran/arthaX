@@ -230,3 +230,45 @@ def test_skips_monthly_broker_txn_pdf_without_failing():
     assert res["failed_count"] == 0
     assert res["failed_statements"] == []
     assert res["success"] is True
+
+
+def test_sync_statements_honors_time_budget_and_returns_partial():
+    ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
+    downloaded_atts = []
+
+    def mock_detail(mid):
+        return {
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "alerts@hdfcbank.net"},
+                    {"name": "Subject", "value": "Statement"},
+                ],
+                "parts": [
+                    {
+                        "filename": f"{mid}.pdf",
+                        "mimeType": "application/pdf",
+                        "body": {"attachmentId": f"att_{mid}", "size": 5000},
+                    }
+                ],
+            }
+        }
+
+    # Simulated monotonic clock: 0.0 at start -> 10.0 after msg_1 finishes (exceeds budget 5.0)
+    clock_ticks = iter([0.0, 1.0, 10.0, 10.0, 10.0])
+
+    with (
+        patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_1"}, {"id": "msg_2"}]),
+        patch.object(ingestor, "fetch_message_detail", side_effect=mock_detail),
+        patch.object(ingestor, "download_attachment", side_effect=lambda mid, aid: downloaded_atts.append((mid, aid)) or b""),
+        patch("calculation_engine.bank_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
+    ):
+        res = ingestor.sync_statements(
+            include_cas=False,
+            include_alerts=False,
+            time_budget_seconds=5.0,
+        )
+
+    assert downloaded_atts == [("msg_1", "att_msg_1")]
+    assert res["time_budget_exceeded"] is True
+    assert res["status"] == "PARTIAL"
+    assert res["success"] is True

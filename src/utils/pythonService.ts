@@ -1,25 +1,10 @@
 import { createServiceDelegationToken } from "./crypto";
 import { logger } from "./logger";
 
-/**
- * Returns the distinct SERVICE_DELEGATION_SECRET without falling back to INTERNAL_SERVICE_KEY.
- */
-export function getServiceDelegationSecret(): string {
-  return (process.env.SERVICE_DELEGATION_SECRET || "").trim();
-}
-
-/**
- * Mints a short-lived per-user delegation token header using only SERVICE_DELEGATION_SECRET.
- */
-export function getPythonDelegationHeaders(userId: string): Record<string, string> {
-  const token = createServiceDelegationToken(userId);
-  return token ? { "X-Service-Delegation-Token": token } : {};
-}
-
 export const DEFAULT_PYTHON_REQUEST_TIMEOUT_MS = 2500;
 export const DEFAULT_PYTHON_HEALTH_TIMEOUT_MS = 1500;
 const RECURRING_FAILURE_THRESHOLD = 3;
-const PYTHON_CIRCUIT_OPEN_COOLDOWN_MS = 60_000;
+const PYTHON_CIRCUIT_OPEN_COOLDOWN_MS = 15_000;
 
 let isSpawning = false;
 let lastSpawnAttempt = 0;
@@ -435,7 +420,6 @@ export async function callPythonCalculationService<T extends Record<string, unkn
   const circuitOpenUntil = circuitOpenUntilByUrl.get(baseUrl) ?? 0;
   if (circuitOpenUntil > Date.now()) {
     const errMessage = "Python calculation engine circuit open (cooling down after consecutive failures)";
-    recordPythonFailure(cleanPath, errMessage, baseUrl);
     return {
       ok: false,
       status: 503,

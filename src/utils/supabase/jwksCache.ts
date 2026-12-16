@@ -17,11 +17,6 @@ function normalizeSupabaseOrigin(rawUrl: string): string | null {
   }
 }
 
-export function resetJwksCacheForTests(): void {
-  jwksCache.clear();
-  jwksInFlight.clear();
-}
-
 /**
  * Fetches and caches Supabase Auth public JWKS in module memory so per-request
  * createServerClient() instances verify ES256/RS256 JWTs locally with crypto.subtle

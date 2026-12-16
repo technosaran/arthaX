@@ -32,7 +32,7 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding } from '../../theme/platform';
 export const DashboardScreen = ({ navigation }: any) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { netWorth, cashFlow, accounts, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isPrivacyMasked, isRefreshing, refreshData } = useFinancial();
+  const { netWorth, cashFlow, transactions, investments, insights, netWorthHistory, cryptoTotalUsd, isPrivacyMasked, isRefreshing, refreshData } = useFinancial();
 
   const recentTransactions = transactions.slice(0, 5);
   const firstSnap = netWorthHistory[0]?.net_worth;

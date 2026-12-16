@@ -351,51 +351,8 @@ export const HubScreen = () => {
           <View style={{ gap: 14 }}>
             {goals.map((g) => {
               const pct = g.targetAmount > 0 ? Math.min(100, Math.max(0, (g.currentAmount / g.targetAmount) * 100)) : 0;
-              const handleAskAi = async () => {
-    const trimmed = aiQuestion.trim();
-    if (trimmed.length < 2) {
-      Alert.alert('Enter a Question', 'Ask about your spending, runway, tax harvesting, or portfolio.');
-      return;
-    }
-    setIsAskingAi(true);
-    const res = await askAiAdvisor(trimmed, true);
-    setIsAskingAi(false);
-    if (!res.ok || !res.data) {
-      Alert.alert('AI Advisor', res.error || 'Could not reach ArthaX AI right now.');
-      return;
-    }
-    setAiAnswer(res.data.answer);
-    setAiMode(res.data.mode);
-  };
 
-  const handleCloudSync = async (target: 'gmail' | 'zerodha') => {
-    setSyncingTarget(target);
-    if (target === 'gmail') {
-      const res = await triggerGmailSync({ maxMessages: 30 });
-      setSyncingTarget(null);
-      if (!res.ok) {
-        Alert.alert('Gmail Sync', res.error || 'Failed to sync Gmail statements and alerts.');
-        return;
-      }
-      await refreshData();
-      Alert.alert('Gmail Sync Complete', res.data?.message || 'Statements and bank alerts synced.');
-      return;
-    }
-
-    const res = await triggerZerodhaSync();
-    setSyncingTarget(null);
-    if (!res.ok) {
-      Alert.alert('Zerodha Sync', res.error || 'Failed to sync Zerodha portfolio.');
-      return;
-    }
-    await refreshData();
-    Alert.alert(
-      'Zerodha Sync Complete',
-      res.data?.message || 'Synced stocks, mutual funds, bonds, and F&O.'
-    );
-  };
-
-  return (
+              return (
                 <View key={g.id} style={{ backgroundColor: colors.background, padding: 14, borderRadius: 16, borderWidth: 1, borderColor: colors.border }}>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
                     <Text style={{ fontSize: 14, fontWeight: '800', color: colors.text }}>{g.title}</Text>

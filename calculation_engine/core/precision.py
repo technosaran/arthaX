@@ -127,16 +127,6 @@ def quantize_units(
     return dec.quantize(places, rounding=rounding)
 
 
-def quantize_crypto(
-    val: Union[Decimal, float, int, str],
-    places: Decimal = HIGH_PRECISION_PLACES,
-    rounding: str = ROUND_HALF_UP,
-) -> Decimal:
-    """Quantizes crypto asset quantities up to 8 decimal places to preserve fractional satoshis/wei."""
-    dec = to_decimal(val)
-    return dec.quantize(places, rounding=rounding)
-
-
 def quantize_rate(
     val: Union[Decimal, float, int, str],
     places: Decimal = RATE_PLACES,

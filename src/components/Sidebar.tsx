@@ -17,7 +17,6 @@ import {
   ShieldCheck,
   Bitcoin,
   ChevronLeft,
-  ChevronRight,
   LogOut,
   X,
   Trophy,
