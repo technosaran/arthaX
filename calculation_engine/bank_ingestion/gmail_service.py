@@ -1407,7 +1407,9 @@ class GmailStatementIngestor:
                     continue
 
                 fn_lower = fn.lower()
-                if att_id and f"{msg_id}:{att_id}" in skip_att_set:
+                if (att_id and f"{msg_id}:{att_id}" in skip_att_set) or (
+                    fn_lower and f"{msg_id}::filename:{fn_lower}" in skip_att_set
+                ):
                     logger.info(f"Skipping already processed attachment {fn} ({att_id}) from msg {msg_id}")
                     continue
 

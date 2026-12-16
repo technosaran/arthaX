@@ -17,7 +17,9 @@ import pymupdf
 from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
+    extract_pdf_table_transactions,
     extract_transaction_reference,
+    is_demat_or_broker_document,
     is_malformed_date_token,
     is_non_financial_document,
     sanitize_csv_cell,
@@ -43,12 +45,16 @@ class HdfcBankAdapter(BaseBankAdapter):
                 pass
         elif fn.endswith(".pdf"):
             from .pdf_decryptor import safe_peek_pdf_text
+            if is_demat_or_broker_document("", filename):
+                return False
             is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
             if is_encrypted:
                 return "hdfc" in fn
             if text:
+                if is_demat_or_broker_document(text, filename):
+                    return False
                 return "HDFC BANK" in text or "HDFCBANK.COM" in text or "HDFC" in text
-        return "hdfc" in fn
+        return "hdfc" in fn and not is_demat_or_broker_document("", filename)
 
     def parse(
         self,
@@ -239,99 +245,109 @@ class HdfcBankAdapter(BaseBankAdapter):
             full_text = ""
             for i in range(doc.page_count):
                 full_text += doc[i].get_text() + "\n"
-        finally:
-            doc.close()
 
-        account_number = None
-        ifsc_code = None
-        m_acc = re.search(r"(?i)(?:account\s*number|a/c\s*no\.?)[\s:]*([0-9]{10,16})", full_text)
-        if m_acc:
-            account_number = m_acc.group(1)
-
-        m_ifsc = re.search(r"(HDFC[0-9]{7})", full_text)
-        if m_ifsc:
-            ifsc_code = m_ifsc.group(1)
-
-        lines = full_text.splitlines()
-        transactions: List[ParsedTransactionItem] = []
-        current_tx: Optional[Dict[str, Any]] = None
-
-        date_re = re.compile(r"^\s*(\d{2}[/-]\d{2}[/-]\d{4}|\d{2}-[A-Za-z]{3}-\d{4})")
-
-        for idx, line in enumerate(lines):
-            line_str = line.strip()
-            if not line_str:
-                continue
-
-            m_date = date_re.match(line_str)
-            if m_date:
-                if current_tx:
-                    parsed = self._finalize_pdf_tx(current_tx)
-                    if parsed:
-                        transactions.append(parsed)
-                    current_tx = None
-
-                tokens = line_str.split()
-                d = parse_date(tokens[0])
-                if d:
-                    current_tx = {
-                        "date": d,
-                        "raw_idx": idx,
-                        "lines": [line_str],
-                    }
-            elif current_tx:
-                # Accumulate multi-line narration
-                if not any(k in line_str.upper() for k in ["STATEMENT SUMMARY", "STATEMENT PERIOD", "OPENING BALANCE", "BROUGHT FORWARD", "CARRIED FORWARD", "PAGE ", "TOTAL", "CLOSING BALANCE"]):
-                    current_tx["lines"].append(line_str)
-                else:
-                    parsed = self._finalize_pdf_tx(current_tx)
-                    if parsed:
-                        transactions.append(parsed)
-                    current_tx = None
-
-        if current_tx:
-            parsed = self._finalize_pdf_tx(current_tx)
-            if parsed:
-                transactions.append(parsed)
-
-        if not transactions:
-            if is_non_financial_document(full_text):
+            if is_demat_or_broker_document(full_text, filename):
                 return self._build_empty_failure(
                     filename,
                     file_hash,
-                    f"Document '{filename}' appears to be a non-financial document (terms & conditions, schedule of charges, or brochure) rather than an account statement.",
-                    error_code="NON_FINANCIAL_DOCUMENT",
+                    "Document appears to be a non-bank demat, depository, or broker statement.",
+                    error_code="NON_BANK_INVESTMENT_DOCUMENT",
                 )
-            return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from HDFC PDF.")
 
-        # Explicit closing & opening balance detection (never manufacture op_bal = cl_bal - cr + dr)
-        cl_bal = None
-        m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
-        if m_cl:
-            try:
-                cl_bal = parse_amount(m_cl.group(1))
-            except InvalidAmountError:
-                pass
+            account_number = None
+            ifsc_code = None
+            m_acc = re.search(r"(?i)(?:account\s*number|a/c\s*no\.?)[\s:]*([0-9]{10,16})", full_text)
+            if m_acc:
+                account_number = m_acc.group(1)
 
-        op_bal = None
-        m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
-        if m_op:
-            try:
-                op_bal = parse_amount(m_op.group(1))
-            except InvalidAmountError:
-                pass
+            m_ifsc = re.search(r"(HDFC[0-9]{7})", full_text)
+            if m_ifsc:
+                ifsc_code = m_ifsc.group(1)
 
-        return self.finalize_statement_parse(
-            filename=filename,
-            file_hash=file_hash,
-            bank_name=self.BANK_NAME,
-            account_number_masked=f"******{account_number[-4:]}" if account_number else None,
-            account_type=detect_account_type_from_text(full_text),
-            transactions=transactions,
-            explicit_opening_balance=op_bal,
-            explicit_closing_balance=cl_bal,
-            ifsc_code=ifsc_code or "HDFC0000001",
-        )
+            lines = full_text.splitlines()
+            transactions: List[ParsedTransactionItem] = []
+            current_tx: Optional[Dict[str, Any]] = None
+
+            date_re = re.compile(r"^\s*(\d{2}[/-]\d{2}[/-]\d{4}|\d{2}-[A-Za-z]{3}-\d{4})")
+
+            for idx, line in enumerate(lines):
+                line_str = line.strip()
+                if not line_str:
+                    continue
+
+                m_date = date_re.match(line_str)
+                if m_date:
+                    if current_tx:
+                        parsed = self._finalize_pdf_tx(current_tx)
+                        if parsed:
+                            transactions.append(parsed)
+                        current_tx = None
+
+                    tokens = line_str.split()
+                    d = parse_date(tokens[0])
+                    if d:
+                        current_tx = {
+                            "date": d,
+                            "raw_idx": idx,
+                            "lines": [line_str],
+                        }
+                elif current_tx:
+                    # Accumulate multi-line narration
+                    if not any(k in line_str.upper() for k in ["STATEMENT SUMMARY", "STATEMENT PERIOD", "OPENING BALANCE", "BROUGHT FORWARD", "CARRIED FORWARD", "PAGE ", "TOTAL", "CLOSING BALANCE"]):
+                        current_tx["lines"].append(line_str)
+                    else:
+                        parsed = self._finalize_pdf_tx(current_tx)
+                        if parsed:
+                            transactions.append(parsed)
+                        current_tx = None
+
+            if current_tx:
+                parsed = self._finalize_pdf_tx(current_tx)
+                if parsed:
+                    transactions.append(parsed)
+
+            if not transactions:
+                if is_non_financial_document(full_text):
+                    return self._build_empty_failure(
+                        filename,
+                        file_hash,
+                        f"Document '{filename}' appears to be a non-financial document (terms & conditions, schedule of charges, or brochure) rather than an account statement.",
+                        error_code="NON_FINANCIAL_DOCUMENT",
+                    )
+                transactions = extract_pdf_table_transactions(doc, parse_date, parse_amount, InvalidAmountError)
+                if not transactions:
+                    return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from HDFC PDF.")
+
+            # Explicit closing & opening balance detection (never manufacture op_bal = cl_bal - cr + dr)
+            cl_bal = None
+            m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
+            if m_cl:
+                try:
+                    cl_bal = parse_amount(m_cl.group(1))
+                except InvalidAmountError:
+                    pass
+
+            op_bal = None
+            m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
+            if m_op:
+                try:
+                    op_bal = parse_amount(m_op.group(1))
+                except InvalidAmountError:
+                    pass
+
+            return self.finalize_statement_parse(
+                filename=filename,
+                file_hash=file_hash,
+                bank_name=self.BANK_NAME,
+                account_number_masked=f"******{account_number[-4:]}" if account_number else None,
+                account_type=detect_account_type_from_text(full_text),
+                transactions=transactions,
+                explicit_opening_balance=op_bal,
+                explicit_closing_balance=cl_bal,
+                ifsc_code=ifsc_code or "HDFC0000001",
+            )
+        finally:
+            doc.close()
 
     def _finalize_pdf_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
         return self.finalize_visual_pdf_tx(tx_dict)

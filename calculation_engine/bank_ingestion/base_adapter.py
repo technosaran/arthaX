@@ -1111,3 +1111,33 @@ class BaseBankAdapter(ABC):
             file_name=filename,
             errors=err_list,
         )
+
+
+def extract_pdf_text_with_ocr_fallback(
+    doc: Any,
+    max_ocr_pages: int = 8,
+    dpi: int = 150,
+) -> Tuple[str, bool, float]:
+    """Extracts embedded PDF text, falling back to bounded OCR for scanned PDFs to guard memory."""
+    full_text = ""
+    for i in range(doc.page_count):
+        full_text += (doc[i].get_text() or "") + "\n"
+
+    if len(full_text.strip()) >= 30 or doc.page_count <= 0:
+        return full_text, False, 0.0
+
+    import gc
+
+    ocr_text = ""
+    capped_pages = min(doc.page_count, max_ocr_pages)
+    for i in range(capped_pages):
+        page = doc[i]
+        tp = page.get_textpage_ocr(language="eng", dpi=dpi)
+        ocr_text += (page.get_text(textpage=tp) or "") + "\n"
+        tp = None
+        gc.collect()
+
+    if len(ocr_text.strip()) >= 30:
+        ocr_conf = min(0.85, 0.5 + (len(ocr_text.splitlines()) * 0.02))
+        return ocr_text, True, ocr_conf
+    return full_text, False, 0.0

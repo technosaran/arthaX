@@ -326,5 +326,29 @@ describe("Python Service Manager Suite", () => {
       expect(unconfiguredCall.status).toBe(503);
       expect(unconfiguredCall.attempts).toBe(0);
     });
+
+    it("does not trip the calculation circuit breaker on passive health probe timeouts", async () => {
+      global.fetch = vi.fn().mockRejectedValue(new Error("The operation timed out"));
+      for (let i = 0; i < 4; i++) {
+        const res = await checkPythonServiceReadiness("https://arthax-python-engine.onrender.com", {
+          timeoutMs: 2500,
+        });
+        expect(res.healthy).toBe(false);
+      }
+
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { net_worth: "1.00" } }),
+      });
+
+      const rpc = await callPythonCalculationService({
+        baseUrl: "https://arthax-python-engine.onrender.com",
+        path: "/api/calculations/networth",
+        body: {},
+      });
+      expect(rpc.ok).toBe(true);
+      expect(rpc.attempts).toBe(1);
+    });
   });
 });

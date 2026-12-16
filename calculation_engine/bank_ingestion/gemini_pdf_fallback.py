@@ -8,6 +8,7 @@ All extracted transactions remain strictly gated by `validate_statement_math()`.
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from .pdf_decryptor import open_pdf_document
 from .statement_validator import validate_statement_math
 from ..core.validators import parse_iso_date
 
-_MAX_VISION_PAGES = 6
+_MAX_VISION_PAGES = 4
 
 
 def _extract_json_payload(raw_text: str) -> Optional[Dict[str, Any]]:
@@ -81,9 +82,11 @@ def try_gemini_pdf_fallback(
             txt = (page.get_text() or "").strip()
             if txt:
                 text_fallback.append(f"--- Page {i + 1} ---\n{txt[:4000]}")
-            # Render page image for scanned/tabular layout preservation
-            pix = page.get_pixmap(dpi=140, alpha=False)
+            # Render page image for scanned/tabular layout preservation (bounded DPI/memory for 512MB containers)
+            pix = page.get_pixmap(dpi=110, alpha=False)
             img_b64 = base64.b64encode(pix.tobytes("png")).decode("ascii")
+            pix = None
+            gc.collect()
             page_parts.append({
                 "inline_data": {
                     "mime_type": "image/png",

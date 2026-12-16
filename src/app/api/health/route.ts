@@ -148,7 +148,10 @@ export async function GET(req: Request) {
       }
       return { status: "disabled" as const };
     })(),
-    checkPythonServiceReadiness(pyUrl, 2500),
+    checkPythonServiceReadiness(pyUrl, {
+      timeoutMs: /^https?:\/\/(?:127\.0\.0\.1|localhost)\b/i.test(pyUrl) ? 2500 : 5000,
+      skipCircuitBreaker: true,
+    }),
   ]);
 
   checks.database = dbResult;

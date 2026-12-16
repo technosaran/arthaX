@@ -46,12 +46,14 @@ const STATEMENT_NOTE_PREFIX_RE = /^(?:(?:Bank\s+)?Statement\s+import|Gmail\s+ale
  */
 export async function reclassifyUserTransactions(
   supabaseAdmin: SupabaseClient,
-  userId: string
+  userId: string,
+  options?: { maxDurationMs?: number }
 ): Promise<ReclassifySummary> {
   if (!userId || typeof supabaseAdmin?.from !== "function") {
     return { scanned: 0, updated: 0 };
   }
 
+  const deadlineMs = Date.now() + Math.max(5_000, options?.maxDurationMs ?? 35_000);
   try {
     let expQuery = supabaseAdmin
       .from("expenses")
@@ -196,6 +198,7 @@ export async function reclassifyUserTransactions(
       });
 
       for (let i = 0; i < candidates.length; i += 1) {
+        if (Date.now() > deadlineMs) break;
         const orig = candidates[i];
         const next = enrichedByCandidate.get(i) || {};
 
@@ -304,6 +307,7 @@ export async function reclassifyUserTransactions(
         if (!incErr && Array.isArray(incRows) && incRows.length > 0) {
           totalScanned += incRows.length;
           for (const row of incRows) {
+            if (Date.now() > deadlineMs) break;
             const id = typeof row.id === "string" ? row.id : "";
             const title = String(row.title || "").trim();
             const category = String(row.category || "").trim();

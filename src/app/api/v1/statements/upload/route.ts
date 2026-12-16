@@ -196,7 +196,7 @@ export const POST = createApiRoute({
         if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
           const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
           if (!isTest) {
-            await new Promise((r) => setTimeout(r, 1500));
+            await new Promise((r) => setTimeout(r, 3500));
           }
           pyRes = await callParseEndpoint();
         }

@@ -16,6 +16,7 @@ from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
     is_demat_or_broker_document,
+    extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
@@ -90,33 +91,19 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         is_ocr = False
         ocr_confidence = 0.0
         try:
-            full_text = ""
-            for i in range(doc.page_count):
-                full_text += doc[i].get_text() + "\n"
-
-            # Check if document appears to be a scanned bitmap PDF with no text layer
-            if len(full_text.strip()) < 30 and doc.page_count > 0:
-                ocr_text = ""
-                max_ocr_pages = min(doc.page_count, 20)
-                try:
-                    for i in range(max_ocr_pages):
-                        tp = doc[i].get_textpage_ocr(language="eng")
-                        ocr_text += doc[i].get_text(textpage=tp) + "\n"
-                    if len(ocr_text.strip()) > 30:
-                        full_text = ocr_text
-                        is_ocr = True
-                        ocr_confidence = min(0.85, 0.5 + (len(ocr_text.splitlines()) * 0.02))
-                except Exception as ocr_err:
-                    doc.close()
-                    return self._build_empty_failure(
-                        filename=filename,
-                        file_hash=file_hash,
-                        error_msg=(
-                            "Scanned document detected: PDF contains bitmap images with no embedded text layer. "
-                            f"OCR extraction notice: {str(ocr_err)}"
-                        ),
-                        error_code="SCANNED_PDF_OCR_FAILED",
-                    )
+            try:
+                full_text, is_ocr, ocr_confidence = extract_pdf_text_with_ocr_fallback(doc)
+            except Exception as ocr_err:
+                doc.close()
+                return self._build_empty_failure(
+                    filename=filename,
+                    file_hash=file_hash,
+                    error_msg=(
+                        "Scanned document detected: PDF contains bitmap images with no embedded text layer. "
+                        f"OCR extraction notice: {str(ocr_err)}"
+                    ),
+                    error_code="SCANNED_PDF_OCR_FAILED",
+                )
 
             if len(full_text.strip()) < 30:
                 doc.close()

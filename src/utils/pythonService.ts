@@ -55,14 +55,19 @@ function recordPythonSuccess(baseUrl?: string): void {
   }
 }
 
-function recordPythonFailure(context: string, errMessage: string, baseUrl?: string): void {
+function recordPythonFailure(
+  context: string,
+  errMessage: string,
+  baseUrl?: string,
+  tripCircuitBreaker = true
+): void {
   telemetry.totalRequests += 1;
   telemetry.totalFailures += 1;
   telemetry.consecutiveFailures += 1;
   telemetry.lastError = errMessage;
   telemetry.lastFailureAt = new Date().toISOString();
 
-  if (baseUrl && telemetry.consecutiveFailures >= RECURRING_FAILURE_THRESHOLD) {
+  if (tripCircuitBreaker && baseUrl && telemetry.consecutiveFailures >= RECURRING_FAILURE_THRESHOLD) {
     circuitOpenUntilByUrl.set(baseUrl, Date.now() + PYTHON_CIRCUIT_OPEN_COOLDOWN_MS);
   }
 
@@ -227,6 +232,7 @@ export interface PythonReadinessOptions {
   timeoutMs?: number;
   healthPath?: string;
   headers?: Record<string, string>;
+  skipCircuitBreaker?: boolean;
 }
 
 export interface PythonServiceReadiness {
@@ -308,10 +314,11 @@ export async function checkPythonServiceReadiness(
         ? (rawData as Record<string, unknown>)
         : null;
     const healthy = res.ok && isValidHealthPayload(parsedObj);
+    const skipCircuitBreaker = opts.skipCircuitBreaker !== false;
     if (healthy) {
       recordPythonSuccess(normalizedUrl);
     } else {
-      recordPythonFailure("health_check", `HTTP ${res.status} / invalid readiness payload`, normalizedUrl);
+      recordPythonFailure("health_check", `HTTP ${res.status} / invalid readiness payload`, normalizedUrl, !skipCircuitBreaker);
     }
     return {
       configured: true,
@@ -335,7 +342,7 @@ export async function checkPythonServiceReadiness(
   } catch (err) {
     const latencyMs = Math.max(0, Date.now() - startMs);
     const errMessage = err instanceof Error ? err.message : String(err);
-    recordPythonFailure("health_check", errMessage, normalizedUrl);
+    recordPythonFailure("health_check", errMessage, normalizedUrl, !(opts.skipCircuitBreaker !== false));
     return {
       configured: true,
       reachable: false,

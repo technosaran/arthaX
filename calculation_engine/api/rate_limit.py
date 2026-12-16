@@ -352,7 +352,12 @@ def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
 
 
 def extract_client_ip(request: Request) -> str:
-    if os.getenv("VERCEL") or os.getenv("TRUST_PROXY_HEADERS") == "1":
+    if (
+        os.getenv("VERCEL")
+        or os.getenv("RENDER")
+        or os.getenv("RENDER_SERVICE_ID")
+        or os.getenv("TRUST_PROXY_HEADERS") == "1"
+    ):
         real_ip = (request.headers.get("x-real-ip") or "").strip()
         if real_ip:
             return real_ip[:64]

@@ -322,6 +322,17 @@ interface PriorAttachmentJobState {
   parserVersion: string | null;
 }
 
+const PYTHON_GATEWAY_RETRY_DELAY_MS = 3500;
+
+function sanitizePythonHttpErrorText(status: number, rawText: string): string {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return `HTTP ${status}`;
+  if (/^\s*<(?:!doctype|html)\b/i.test(trimmed) || /<\/html>/i.test(trimmed)) {
+    return `HTTP ${status}: Calculation engine gateway error`;
+  }
+  return trimmed.slice(0, 500);
+}
+
 async function loadProcessedGmailSkips(
   userId: string,
   options?: { hasUserProvidedPasswords?: boolean }
@@ -331,6 +342,7 @@ async function loadProcessedGmailSkips(
   priorJobStates: Map<string, PriorAttachmentJobState>;
 }> {
   const skipAttachmentKeys: string[] = [];
+  const skipAttachmentKeySet = new Set<string>();
   const priorJobStates = new Map<string, PriorAttachmentJobState>();
   const msgStatus = new Map<string, { allSettled: boolean }>();
   const hasUserProvidedPasswords = Boolean(options?.hasUserProvidedPasswords);
@@ -340,7 +352,7 @@ async function loadProcessedGmailSkips(
       return { skipMessageIds: [], skipAttachmentKeys: [], priorJobStates };
     }
     let query: any = table
-      .select("message_id, attachment_id, status, error_code, bank_name, retry_count, updated_at, metadata")
+      .select("message_id, attachment_id, filename, status, error_code, bank_name, retry_count, updated_at, metadata")
       .eq("user_id", userId);
     if (typeof query?.order === "function") {
       query = query.order("updated_at", { ascending: false });
@@ -349,11 +361,42 @@ async function loadProcessedGmailSkips(
       query = query.limit(1000);
     }
     const res = await query;
-    const rows = Array.isArray(res?.data) ? res.data : [];
+    const rawRows: any[] = Array.isArray(res?.data) ? res.data : [];
+    const sortedRows = rawRows
+      .map((r, idx) => ({
+        row: r,
+        idx,
+        ts: r?.updated_at ? Date.parse(String(r.updated_at)) : NaN,
+      }))
+      .sort((a, b) => {
+        const aOk = Number.isFinite(a.ts);
+        const bOk = Number.isFinite(b.ts);
+        if (aOk && bOk && a.ts !== b.ts) return b.ts - a.ts;
+        return a.idx - b.idx;
+      });
+
+    // Deduplicate historical rows per (message_id, filename) so a newer RECONCILED run
+    // overrides prior FAILED rows whose rotating Gmail attachment_id caused duplicates.
+    const seenAttachments = new Set<string>();
     const nowMs = Date.now();
-    for (const row of rows) {
+    for (const { row } of sortedRows) {
       const msgId = String(row?.message_id || "").trim();
       const attId = String(row?.attachment_id || "").trim();
+      const fnLower = String(row?.filename || "").trim().toLowerCase();
+      const dedupKey = msgId
+        ? fnLower
+          ? `${msgId}::fn:${fnLower}`
+          : attId
+            ? `${msgId}::att:${attId}`
+            : ""
+        : "";
+      if (dedupKey) {
+        if (seenAttachments.has(dedupKey)) {
+          continue;
+        }
+        seenAttachments.add(dedupKey);
+      }
+
       const status = String(row?.status || "").toUpperCase();
       const errCode = String(row?.error_code || "").toUpperCase();
       const meta =
@@ -381,6 +424,7 @@ async function loadProcessedGmailSkips(
         status === "PARSED" ||
         isDismissed ||
         errCode === "NON_FINANCIAL_DOCUMENT" ||
+        errCode === "NON_BANK_INVESTMENT_DOCUMENT" ||
         errCode === "PAN_MISMATCH" ||
         errCode === "SKIPPED_PAN_MISMATCH" ||
         errCode === "EMPTY_DOCUMENT_TEXT" ||
@@ -409,10 +453,20 @@ async function loadProcessedGmailSkips(
 
       const isSettled = isTerminalSettled || isRetryDeferredOrCapped;
 
-      if (msgId && attId && isSettled) {
-        const key = `${msgId}:${attId}`;
-        if (!skipAttachmentKeys.includes(key)) {
-          skipAttachmentKeys.push(key);
+      if (msgId && isSettled) {
+        if (attId) {
+          const attKey = `${msgId}:${attId}`;
+          if (!skipAttachmentKeySet.has(attKey)) {
+            skipAttachmentKeySet.add(attKey);
+            skipAttachmentKeys.push(attKey);
+          }
+        }
+        if (fnLower) {
+          const fnKey = `${msgId}::filename:${fnLower}`;
+          if (!skipAttachmentKeySet.has(fnKey)) {
+            skipAttachmentKeySet.add(fnKey);
+            skipAttachmentKeys.push(fnKey);
+          }
         }
       }
       if (msgId && !msgId.startsWith("msg_")) {
@@ -883,7 +937,7 @@ async function executeSyncUserGmailStatements(
       if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
         const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
         if (!isTest) {
-          await new Promise((r) => setTimeout(r, 1500));
+          await new Promise((r) => setTimeout(r, PYTHON_GATEWAY_RETRY_DELAY_MS));
         }
         pyRes = await callPythonGmailSync(accessToken);
       }
@@ -931,15 +985,16 @@ async function executeSyncUserGmailStatements(
         if (pyRes.ok) {
           pyData = await pyRes.json().catch(() => null);
         } else {
+          const safeErrSnippet = sanitizePythonHttpErrorText(pyRes.status, errText);
           logger.warn(`Calculation engine Gmail sync returned ${pyRes.status}`, "GmailService", {
             status: pyRes.status,
-            detail: errText.slice(0, 400),
+            detail: safeErrSnippet,
           });
-          let parsedDetail = errText;
+          let parsedDetail = safeErrSnippet;
           let parsedRetryAfter = 65;
           try {
             const parsed = JSON.parse(errText);
-            parsedDetail = parsed.detail || parsed.message || parsed.error || errText;
+            parsedDetail = parsed.detail || parsed.message || parsed.error || safeErrSnippet;
             if (Number.isFinite(Number(parsed.retry_after_seconds))) {
               parsedRetryAfter = Number(parsed.retry_after_seconds);
             }
@@ -2812,13 +2867,15 @@ async function executeSyncUserGmailStatements(
       ),
     ]);
 
-    // Self-heal any previously imported misclassified rows (e.g. POS purchases labeled ATM Withdrawal)
+    // Self-heal any previously imported misclassified rows only when this sync imported new activity
     let reclassifiedCount = 0;
-    try {
-      const healRes = await reclassifyUserTransactions(supabaseAdmin, userId);
-      reclassifiedCount = healRes.updated;
-    } catch {
-      reclassifiedCount = 0;
+    if (totalImported > 0 || alertTransactionsImported > 0) {
+      try {
+        const healRes = await reclassifyUserTransactions(supabaseAdmin, userId);
+        reclassifiedCount = healRes.updated;
+      } catch {
+        reclassifiedCount = 0;
+      }
     }
 
     const totalExtracted =

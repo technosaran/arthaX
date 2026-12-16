@@ -102,5 +102,11 @@ describe("Render Python Keep-Alive Cron Route (/api/v1/jobs/keepalive)", () => {
       path: "/api/v1/jobs/keepalive",
       requestMethod: "GET",
     });
+    expect(vercelConfig.schedules?.["gmail-periodic-sync"]).toEqual({
+      schedule: "0 6-23 * * *",
+      timezone: "Asia/Kolkata",
+      path: "/api/v1/integrations/gmail/cron",
+      requestMethod: "GET",
+    });
   });
 });

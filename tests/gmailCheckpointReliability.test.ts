@@ -1062,4 +1062,114 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       ])
     );
   });
+
+  it("deduplicates attachment skip history by (message_id, filename) when attachment_id rotates and skips reclassify on 0 imports", async () => {
+    const uid = "usr-dedup-fn-1";
+    resetGmailSyncGuardsForTests();
+
+    const queriedTables: string[] = [];
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: "SUCCESS",
+        statements: [],
+        alert_transactions: [],
+      }),
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      queriedTables.push(table);
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-dedup",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "statement_attachment_jobs") {
+        return createChainedMock({
+          queryData: [
+            // Older FAILED row for same message + filename with stale attachment_id
+            {
+              message_id: "1a27538a424e0277",
+              attachment_id: "att_old_1",
+              filename: "Email_Statement_14122026.pdf",
+              status: "FAILED",
+              error_code: "DISCREPANCY",
+              updated_at: "2026-12-15T08:00:00.000Z",
+            },
+            // Newer RECONCILED row with rotated attachment_id
+            {
+              message_id: "1a27538a424e0277",
+              attachment_id: "att_new_2",
+              filename: "Email_Statement_14122026.pdf",
+              status: "RECONCILED",
+              error_code: null,
+              updated_at: "2026-12-16T08:00:00.000Z",
+            },
+          ],
+        });
+      }
+      return createChainedMock();
+    });
+
+    const res = await syncUserGmailStatements(uid);
+    expect(res.success).toBe(true);
+    expect(res.transactionsImported).toBe(0);
+
+    const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
+    expect(sentBody.skip_message_ids).toContain("1a27538a424e0277");
+    expect(sentBody.skip_attachment_keys).toContain("1a27538a424e0277:att_new_2");
+    expect(sentBody.skip_attachment_keys).toContain("1a27538a424e0277::filename:email_statement_14122026.pdf");
+
+    // Zero-import sync must not scan expenses via reclassifyUserTransactions
+    expect(queriedTables).not.toContain("expenses");
+  });
+
+  it("sanitizes Render/Cloudflare HTML 502 responses instead of persisting raw HTML", async () => {
+    const uid = "usr-html-502-1";
+    resetGmailSyncGuardsForTests();
+
+    const recordedFailures: any[] = [];
+    vi.mocked(global.fetch).mockResolvedValue({
+      ok: false,
+      status: 502,
+      text: async () => "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>Bad Gateway</h1></body></html>",
+    } as any);
+
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+      if (table === "gmail_integrations") {
+        return createChainedMock({
+          maybeSingleData: {
+            id: "int-502",
+            user_id: uid,
+            sync_status: "ACTIVE",
+            access_token_encrypted: "plain-access-token",
+            token_expiry: new Date(Date.now() + 3600000).toISOString(),
+          },
+        });
+      }
+      if (table === "automation_jobs") {
+        return {
+          ...createChainedMock({ maybeSingleData: { id: "job-502" } }),
+          update: vi.fn((payload: any) => {
+            recordedFailures.push(payload);
+            return createChainedMock();
+          }),
+        };
+      }
+      return createChainedMock();
+    });
+
+    const res = await syncUserGmailStatements(uid);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain("HTTP 502: Calculation engine gateway error");
+    expect(res.error).not.toContain("<html");
+    expect(recordedFailures.some((p) => String(p.error_message || "").includes("HTTP 502") && !String(p.error_message || "").includes("<html"))).toBe(true);
+  });
 });

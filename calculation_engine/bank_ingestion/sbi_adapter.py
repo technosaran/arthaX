@@ -16,6 +16,7 @@ from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
     extract_transaction_reference,
+    is_demat_or_broker_document,
     is_malformed_date_token,
     is_non_financial_document,
     parse_strict_pdf_money_token,
@@ -248,12 +249,16 @@ class SbiBankAdapter(BaseBankAdapter):
                 pass
         elif fn.endswith(".pdf"):
             from .pdf_decryptor import safe_peek_pdf_text
+            if is_demat_or_broker_document("", filename):
+                return False
             is_encrypted, text = safe_peek_pdf_text(content, max_pages=2)
             if is_encrypted:
                 return "sbi" in fn or "email_statement" in fn
             if text:
+                if is_demat_or_broker_document(text, filename):
+                    return False
                 return "STATE BANK OF INDIA" in text or "SBIN" in text or "WWW.ONLINESBI.COM" in text or "sbi" in fn or "email_statement" in fn
-        return "sbi" in fn or "email_statement" in fn
+        return ("sbi" in fn or "email_statement" in fn) and not is_demat_or_broker_document("", filename)
 
     def parse(
         self,
@@ -452,6 +457,14 @@ class SbiBankAdapter(BaseBankAdapter):
             full_text = ""
             for page in doc:
                 full_text += page.get_text() + "\n"
+
+            if is_demat_or_broker_document(full_text, filename):
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    "Document appears to be a non-bank demat, depository, or broker statement.",
+                    error_code="NON_BANK_INVESTMENT_DOCUMENT",
+                )
 
             account_number = None
             m_acc = re.search(r"Account\s+Number\s*[:\-]?\s*(\d{9,18})", full_text, re.IGNORECASE)

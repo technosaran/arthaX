@@ -343,6 +343,7 @@ function getRedisEnrichmentKey(sig: string): string {
 }
 
 const REDIS_ENRICHMENT_TTL_SECONDS = 86400 * 30;
+const REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS = 6 * 60 * 60; // 6 hours for confirmed P2P / unresolved rows
 
 const MERCHANT_SIGNAL_FOR_SEARCH_RE =
   /(?:RAZORPAY|RZPX|RZP|PAYU|PYU|CASHFREE|BHARATPE|PINELABS|INSTAMOJO|JUSPAY|STRIPE|PAYTMQR|UPI\/P2M|\bPOS\b|\bECOM\b|\bPVT\b|\bLTD\b|\bLIMITED\b|\bLLP\b|\bM\s*\/?\s*S\.?\b|\bCORP\b|\bTECH(?:NOLOGIES)?\b|\bSOLUTIONS\b|\bENTERPRISES\b|\bTRADERS\b|\bVENTURES\b|\bRETAIL\b|\bCOMMERCE\b|\bSERVICES\b|\bINDIA\b|@okbiz|@yespay|@icici|@ybl|@hdfcbank)/i;
@@ -631,6 +632,10 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
     const sig = buildDedupSignature(tx);
     const cached = getCachedEnrichment(sig);
     if (cached) {
+      if (cached.category === "Person-to-Person") {
+        // Negative-cached P2P/unresolvable signature: skip redundant LLM/Search calls without mutating row
+        continue;
+      }
       applyEnrichmentToIndices(
         cloned,
         [i],
@@ -671,14 +676,16 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
             merchant_name: redisVal.merchant_name,
             confidence: redisVal.confidence,
           });
-          applyEnrichmentToIndices(
-            cloned,
-            indices,
-            redisVal.category,
-            redisVal.merchant_name,
-            redisVal.confidence,
-            redisVal.reason || "AI_ENRICHMENT:REDIS_CACHE"
-          );
+          if (redisVal.category !== "Person-to-Person") {
+            applyEnrichmentToIndices(
+              cloned,
+              indices,
+              redisVal.category,
+              redisVal.merchant_name,
+              redisVal.confidence,
+              redisVal.reason || "AI_ENRICHMENT:REDIS_CACHE"
+            );
+          }
           signatureGroups.delete(sig);
         }
       })
@@ -732,6 +739,25 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
 
             const rawCat = item.category.trim();
             if (rawCat.toLowerCase() === "person-to-person") {
+              const [negSig] = slice[item.id];
+              const negConf = Number(Math.min(0.9, Math.max(0.76, conf)).toFixed(4));
+              setCachedEnrichment(negSig, {
+                category: "Person-to-Person",
+                merchant_name: null,
+                confidence: negConf,
+              });
+              if (isRedisConfigured) {
+                void setCachedData(
+                  getRedisEnrichmentKey(negSig),
+                  {
+                    category: "Person-to-Person",
+                    merchant_name: null,
+                    confidence: negConf,
+                    reason: "AI_ENRICHMENT:P2P_NEGATIVE_CACHE",
+                  },
+                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
+                );
+              }
               resolvedLocalIds.add(item.id);
               continue;
             }
@@ -825,13 +851,35 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
 
         try {
           const results = await classifyBatchWithGeminiGrounded(promptBatch, apiKey);
+          const groundedHandledIds = new Set<number>();
           for (const item of results) {
             if (item.id < 0 || item.id >= slice.length) continue;
             const conf = Number(item.confidence ?? 0);
             if (!Number.isFinite(conf) || conf < 0.72) continue;
 
             const rawCat = item.category.trim();
-            if (rawCat.toLowerCase() === "person-to-person") continue;
+            if (rawCat.toLowerCase() === "person-to-person") {
+              const [negSig] = slice[item.id];
+              setCachedEnrichment(negSig, {
+                category: "Person-to-Person",
+                merchant_name: null,
+                confidence: 0.72,
+              });
+              if (isRedisConfigured) {
+                void setCachedData(
+                  getRedisEnrichmentKey(negSig),
+                  {
+                    category: "Person-to-Person",
+                    merchant_name: null,
+                    confidence: 0.72,
+                    reason: "AI_ENRICHMENT:P2P_NEGATIVE_CACHE",
+                  },
+                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
+                );
+              }
+              groundedHandledIds.add(item.id);
+              continue;
+            }
 
             const normalizedCat = ALLOWED_AI_CATEGORIES.has(rawCat)
               ? rawCat
@@ -874,6 +922,31 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
               cappedConf,
               "AI_ENRICHMENT:GEMINI_SEARCH"
             );
+            groundedHandledIds.add(item.id);
+          }
+
+          // Cache unresolved search candidates temporarily so repeated cron runs don't re-search them
+          for (let localIdx = 0; localIdx < slice.length; localIdx++) {
+            if (!groundedHandledIds.has(localIdx)) {
+              const [negSig] = slice[localIdx];
+              setCachedEnrichment(negSig, {
+                category: "Person-to-Person",
+                merchant_name: null,
+                confidence: 0.72,
+              });
+              if (isRedisConfigured) {
+                void setCachedData(
+                  getRedisEnrichmentKey(negSig),
+                  {
+                    category: "Person-to-Person",
+                    merchant_name: null,
+                    confidence: 0.72,
+                    reason: "AI_ENRICHMENT:UNRESOLVED_NEGATIVE_CACHE",
+                  },
+                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
+                );
+              }
+            }
           }
         } catch (err) {
           logger.warn("Non-blocking Gemini search grounding skipped", "StatementEnricher", {

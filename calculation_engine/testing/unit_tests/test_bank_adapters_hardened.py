@@ -199,3 +199,130 @@ def test_visual_pdf_balance_cr_marker_never_overrides_debit_direction():
     assert res.transactions[0].amount == Decimal("450.00")
     assert res.transactions[1].direction == "CREDIT"
     assert res.transactions[1].amount == Decimal("50000.00")
+
+
+def test_render_extract_client_ip_uses_forwarded_header(monkeypatch):
+    from starlette.requests import Request
+    from calculation_engine.api.rate_limit import extract_client_ip
+
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("TRUST_PROXY_HEADERS", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/py/health",
+        "headers": [
+            (b"x-forwarded-for", b"203.0.113.42, 10.237.26.192"),
+        ],
+        "client": ("10.237.26.192", 12345),
+    }
+    req = Request(scope)
+    assert extract_client_ip(req) == "203.0.113.42"
+
+
+def test_bank_adapters_reject_zerodha_demat_and_parse_bordered_hdfc_tables():
+    import pymupdf
+    from calculation_engine.bank_ingestion.hdfc_adapter import HdfcBankAdapter
+    from calculation_engine.bank_ingestion.icici_adapter import IciciBankAdapter
+    from calculation_engine.bank_ingestion.axis_adapter import AxisBankAdapter
+    from calculation_engine.bank_ingestion.kotak_adapter import KotakBankAdapter
+    from calculation_engine.bank_ingestion.sbi_adapter import SbiBankAdapter
+    from calculation_engine.bank_ingestion.parser_registry import parser_registry
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for idx, line in enumerate([
+        "Zerodha Broking Ltd - Retention Statement",
+        "DP ID: 12081600  BO ID: 1208160012345678",
+        "ISIN: INE002A01018  Client ID: HXH648",
+        "HDFC BANK settlement reference",
+    ]):
+        page.insert_text((50, 50 + idx * 14), line, fontsize=10)
+    demat_pdf = doc.tobytes()
+    doc.close()
+
+    for adapter in (HdfcBankAdapter(), IciciBankAdapter(), AxisBankAdapter(), KotakBankAdapter(), SbiBankAdapter()):
+        res = adapter.parse(demat_pdf, "HXH648-funds.pdf")
+        assert res.success is False
+        assert "NON_BANK_INVESTMENT_DOCUMENT" in res.errors
+
+    reg_res = parser_registry.parse_statement(demat_pdf, "HXH648-account.pdf")
+    assert reg_res.success is False
+    assert "NON_BANK_INVESTMENT_DOCUMENT" in reg_res.errors
+
+    # Bordered HDFC table PDF (with leading Sr No column so line regex returns 0 -> table extractor runs)
+    doc2 = pymupdf.open()
+    p2 = doc2.new_page()
+    p2.insert_text(
+        (40, 36),
+        "HDFC BANK LIMITED\nAccount Number: 50100123456789\nOpening Balance: 10,000.00  Closing Balance: 11,000.00",
+        fontsize=9,
+    )
+    cols = [40, 80, 160, 310, 395, 480, 565]
+    rows_y = [75, 100, 125, 150]
+    for y in rows_y:
+        p2.draw_line((cols[0], y), (cols[-1], y))
+    for x in cols:
+        p2.draw_line((x, rows_y[0]), (x, rows_y[-1]))
+    headers = ["Sr", "Date", "Narration", "Withdrawal", "Deposit", "Balance"]
+    r1 = ["1", "01/03/2026", "UPI/SWIGGY", "250.00", "", "9,750.00"]
+    r2 = ["2", "02/03/2026", "NEFT/SALARY", "", "1,250.00", "11,000.00"]
+    for c_idx, txt in enumerate(headers):
+        p2.insert_text((cols[c_idx] + 4, rows_y[0] + 16), txt, fontsize=8)
+    for c_idx, txt in enumerate(r1):
+        p2.insert_text((cols[c_idx] + 4, rows_y[1] + 16), txt, fontsize=8)
+    for c_idx, txt in enumerate(r2):
+        p2.insert_text((cols[c_idx] + 4, rows_y[2] + 16), txt, fontsize=8)
+    hdfc_table_pdf = doc2.tobytes()
+    doc2.close()
+
+    res_table = HdfcBankAdapter().parse(hdfc_table_pdf, "hdfc_bordered.pdf")
+    assert res_table.success is True
+    assert len(res_table.transactions) == 2
+    assert res_table.reconciliation_status == "RECONCILED"
+
+
+def test_gmail_service_skips_attachment_by_filename_when_attachment_id_rotates(monkeypatch):
+    import calculation_engine.bank_ingestion.gmail_service as gs
+
+    called = {"get_att": False}
+    svc = gs.GmailStatementIngestor(access_token="tok")
+
+    monkeypatch.setattr(svc, "search_all_messages", lambda **k: [{"id": "msg_rot_1"}])
+    monkeypatch.setattr(
+        svc,
+        "fetch_message_detail",
+        lambda mid: {
+            "id": mid,
+            "payload": {
+                "headers": [
+                    {"name": "Subject", "value": "Your e-Account Statement"},
+                    {"name": "From", "value": "estatement@sbi.co.in"},
+                    {"name": "Date", "value": "Wed, 16 Dec 2026 08:00:00 +0530"},
+                ],
+                "parts": [
+                    {
+                        "filename": "Email_Statement_14122026.pdf",
+                        "body": {"attachmentId": "ROTATED_NEW_ATT_ID_999", "size": 12345},
+                    }
+                ],
+            },
+        },
+    )
+
+    def fail_if_downloaded(*a, **k):
+        called["get_att"] = True
+        return b""
+
+    monkeypatch.setattr(svc, "download_attachment", fail_if_downloaded)
+    out = svc.sync_statements(
+        max_messages=5,
+        include_cas=False,
+        include_alerts=False,
+        skip_message_ids=[],
+        skip_attachment_keys=["msg_rot_1::filename:email_statement_14122026.pdf"],
+    )
+    assert called["get_att"] is False
+    assert out["statements"] == []

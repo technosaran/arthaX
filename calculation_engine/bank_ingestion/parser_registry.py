@@ -115,7 +115,12 @@ class StatementParserRegistry:
                     best_candidate = cand
             elif cand and cand.errors and diagnostic_failure is None:
                 for err in cand.errors:
-                    if err in ("SCANNED_PDF_OCR_FAILED", "EMPTY_DOCUMENT_TEXT", "NON_FINANCIAL_DOCUMENT"):
+                    if err in (
+                        "SCANNED_PDF_OCR_FAILED",
+                        "EMPTY_DOCUMENT_TEXT",
+                        "NON_FINANCIAL_DOCUMENT",
+                        "NON_BANK_INVESTMENT_DOCUMENT",
+                    ):
                         diagnostic_failure = cand
                         break
 
@@ -132,6 +137,13 @@ class StatementParserRegistry:
                         text_sample += doc[i].get_text() + "\n"
                 finally:
                     doc.close()
+
+                from .base_adapter import is_demat_or_broker_document
+                if is_demat_or_broker_document(text_sample, filename):
+                    return _build_failure(
+                        "Document appears to be a non-bank demat, depository, or broker statement.",
+                        error_code="NON_BANK_INVESTMENT_DOCUMENT",
+                    )
 
                 detected_bank = detect_bank_name_from_text(text_sample)
                 detected_pdf_bank = detected_bank

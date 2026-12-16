@@ -136,7 +136,7 @@ export const POST = createApiRoute({
         if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
           const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
           if (!isTest) {
-            await new Promise((r) => setTimeout(r, 1500));
+            await new Promise((r) => setTimeout(r, 3500));
           }
           pyRes = await callParseEndpoint();
         }
@@ -156,7 +156,11 @@ export const POST = createApiRoute({
           const parsedErr = JSON.parse(errText);
           detail = (parsedErr?.detail || parsedErr || {}) as Record<string, unknown>;
         } catch {
-          detail = { message: errText };
+          const safeText =
+            /^\s*<(?:!doctype|html)\b/i.test(errText) || /<\/html>/i.test(errText)
+              ? `HTTP ${pyRes.status}: Calculation engine gateway error`
+              : errText.slice(0, 500);
+          detail = { message: safeText };
         }
         const errorCode = String(detail.error_code || (pyRes.status === 422 ? "PARSE_FAILED" : "PYTHON_ENGINE_ERROR"));
         const errMessages = Array.isArray(detail.errors) ? (detail.errors as string[]) : [];

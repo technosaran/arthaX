@@ -17,6 +17,7 @@ from .base_adapter import (
     detect_account_type_from_text,
     is_demat_or_broker_document,
     is_non_financial_document,
+    extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
     resolve_transaction_directions_and_balances,
@@ -282,27 +283,15 @@ class IndianBankAdapter(BaseBankAdapter):
         doc, _ = open_pdf_document(content, passwords, bank_hint=self.BANK_NAME)
 
         try:
-            full_text = ""
-            for page in doc:
-                full_text += (page.get_text() or "") + "\n"
-
-            if len(full_text.strip()) < 30 and doc.page_count > 0:
-                ocr_text = ""
-                max_ocr_pages = min(doc.page_count, 20)
-                try:
-                    for page_idx in range(max_ocr_pages):
-                        page = doc[page_idx]
-                        tp = page.get_textpage_ocr(language="eng")
-                        ocr_text += (page.get_text(textpage=tp) or "") + "\n"
-                    if len(ocr_text.strip()) >= 30:
-                        full_text = ocr_text
-                except Exception as ocr_err:
-                    return self._build_empty_failure(
-                        filename,
-                        file_hash,
-                        f"Scanned Indian Bank PDF contains no text layer and OCR failed: {str(ocr_err)}",
-                        error_code="SCANNED_PDF_OCR_FAILED",
-                    )
+            try:
+                full_text, _, _ = extract_pdf_text_with_ocr_fallback(doc)
+            except Exception as ocr_err:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"Scanned Indian Bank PDF contains no text layer and OCR failed: {str(ocr_err)}",
+                    error_code="SCANNED_PDF_OCR_FAILED",
+                )
 
             if len(full_text.strip()) < 30:
                 return self._build_empty_failure(
