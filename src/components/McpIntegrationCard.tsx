@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/Button";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { useToast } from "@/context/ToastContext";
 import { getBaseUrl } from "@/config/seo";
+import { getFreshAccessToken } from "@/utils/supabase/client";
+import { fetchWithNetworkRetry } from "@/utils/apiClient";
 
 export type ConnectionMode = "remote" | "local";
 export type ClientPreset = "claude" | "cursor" | "muse";
@@ -89,24 +91,36 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
   const [showToken, setShowToken] = useState(false);
   const [personalToken, setPersonalToken] = useState<string>("");
   const [loadingToken, setLoadingToken] = useState<boolean>(false);
+  const [tokenError, setTokenError] = useState<boolean>(false);
 
   const fetchPersonalToken = useCallback(async (isRefresh = false) => {
     if (!userId) return;
     setLoadingToken(true);
+    setTokenError(false);
     try {
-      const res = await fetch("/api/v1/mcp/token", {
+      const accessToken = await getFreshAccessToken();
+      const headers: Record<string, string> = {};
+      if (accessToken) {
+        headers["Authorization"] = `Bearer ${accessToken}`;
+      }
+      const res = await fetchWithNetworkRetry("/api/v1/mcp/token", {
         method: "POST",
+        headers,
       });
       if (!res.ok) throw new Error("Failed to issue personal MCP token");
       const json = await res.json();
       const issued = json?.data?.token || json?.token;
       if (typeof issued === "string" && issued.startsWith("ax_mcp_")) {
         setPersonalToken(issued);
+        setTokenError(false);
         if (isRefresh) {
           showToast("MCP Token Refreshed", "Your signed personal MCP token has been updated.", "success");
         }
+      } else {
+        setTokenError(true);
       }
     } catch {
+      setTokenError(true);
       if (isRefresh) {
         showToast("Token Error", "Could not generate a personal MCP token right now.", "error");
       }
@@ -174,8 +188,14 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
             </p>
           </div>
         </div>
-        <Badge variant={personalToken ? "emerald" : "neutral"} dot size="xs">
-          {loadingToken ? "Issuing Token..." : personalToken ? "Signed Token Active" : "Sign In Required"}
+        <Badge variant={personalToken ? "emerald" : tokenError ? "amber" : "neutral"} dot size="xs">
+          {loadingToken
+            ? "Issuing Token..."
+            : personalToken
+              ? "Signed Token Active"
+              : userId && tokenError
+                ? "Token Unavailable — Refresh"
+                : "Sign In Required"}
         </Badge>
       </div>
 

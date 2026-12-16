@@ -6,7 +6,8 @@ import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/context/ToastContext";
-import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { readJsonSafe, extractApiErrorMessage, fetchWithNetworkRetry } from "@/utils/apiClient";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { Bell, Mail, RefreshCw, Send } from "lucide-react";
 
 interface AlertPreferencesState {
@@ -54,10 +55,19 @@ export function EmailAlertsCard() {
   });
   const [preview, setPreview] = useState<PreviewSummary | null>(null);
 
+  const getAuthHeaders = useCallback(async (withJson = false): Promise<Record<string, string>> => {
+    const token = await getFreshAccessToken();
+    return {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(withJson ? { "Content-Type": "application/json" } : {}),
+    };
+  }, []);
+
   const loadStatus = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/v1/notifications/email");
+      const headers = await getAuthHeaders();
+      const res = await fetchWithNetworkRetry("/api/v1/notifications/email", { headers });
       const json = (await readJsonSafe(res)) as { success?: boolean; data?: NotificationEmailData } | null;
       if (res.ok && json?.success && json.data) {
         setConfigured(Boolean(json.data.configured));
@@ -75,7 +85,7 @@ export function EmailAlertsCard() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [getAuthHeaders]);
 
   useEffect(() => {
     void loadStatus();
@@ -84,9 +94,10 @@ export function EmailAlertsCard() {
   const handleSavePrefs = async (nextPrefs: AlertPreferencesState) => {
     setSaving(true);
     try {
-      const res = await fetch("/api/v1/notifications/email", {
+      const headers = await getAuthHeaders(true);
+      const res = await fetchWithNetworkRetry("/api/v1/notifications/email", {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           enabled: nextPrefs.enabled,
           emailOverride: emailInput.trim() || "",
@@ -114,9 +125,10 @@ export function EmailAlertsCard() {
   const handleTriggerSend = async (action: "send_test" | "send_digest") => {
     setSendingAction(action);
     try {
-      const res = await fetch("/api/v1/notifications/email", {
+      const headers = await getAuthHeaders(true);
+      const res = await fetchWithNetworkRetry("/api/v1/notifications/email", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           action,
           ...(emailInput.trim() ? { recipientEmail: emailInput.trim() } : {}),

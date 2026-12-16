@@ -18,3 +18,29 @@ export const createClient = () => {
   }
   return clientInstance;
 };
+
+/**
+ * Resolves the active Supabase access token for client API requests, refreshing
+ * proactively when the JWT is within 60 seconds of expiry.
+ */
+export async function getFreshAccessToken(): Promise<string | null> {
+  try {
+    const supabase = createClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session) return null;
+
+    const expiresAtSec = typeof session.expires_at === "number" ? session.expires_at : 0;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (expiresAtSec > 0 && expiresAtSec - nowSec <= 60) {
+      const refreshed = await supabase.auth.refreshSession().catch(() => null);
+      if (refreshed?.data?.session?.access_token) {
+        return refreshed.data.session.access_token;
+      }
+    }
+    return session.access_token || null;
+  } catch {
+    return null;
+  }
+}

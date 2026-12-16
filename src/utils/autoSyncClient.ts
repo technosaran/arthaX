@@ -1,5 +1,7 @@
 "use client";
 
+import { fetchWithNetworkRetry, isTransientFetchError } from "@/utils/apiClient";
+
 export const AUTO_SYNC_COOLDOWNS_MS = {
   gmail: 20 * 60 * 1000, // 20 minutes
   gmailPasswordPending: 60 * 60 * 1000, // 60 minutes when encrypted PDF already awaiting password
@@ -91,6 +93,13 @@ function extractSyncErrorMessage(json: unknown, fallback: string): string {
   return fallback;
 }
 
+function formatSyncCatchError(err: unknown, fallback: string): string {
+  if (isTransientFetchError(err)) {
+    return "Network connection interrupted reaching server. Please refresh and try again.";
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 async function executeSyncCycle(params: {
   userId: string;
   accessToken?: string | null;
@@ -119,7 +128,7 @@ async function executeSyncCycle(params: {
 
   let auto: Record<string, unknown> | null = null;
   try {
-    const statusRes = await fetch("/api/v1/automation/status", {
+    const statusRes = await fetchWithNetworkRetry("/api/v1/automation/status", {
       method: "GET",
       headers: baseHeaders,
       cache: "no-store",
@@ -182,7 +191,7 @@ async function executeSyncCycle(params: {
 
     markClientAutoSyncNow(userId, "gmail", nowMs);
     try {
-      const res = await fetch("/api/v1/integrations/gmail/sync", {
+      const res = await fetchWithNetworkRetry("/api/v1/integrations/gmail/sync", {
         method: "POST",
         headers: { ...baseHeaders, "Content-Type": "application/json" },
         body: JSON.stringify(
@@ -230,7 +239,7 @@ async function executeSyncCycle(params: {
     } catch (err) {
       result.errors.push({
         provider: "gmail",
-        message: err instanceof Error ? err.message : "Gmail sync failed",
+        message: formatSyncCatchError(err, "Gmail sync failed"),
       });
     }
   };
@@ -252,7 +261,7 @@ async function executeSyncCycle(params: {
 
     markClientAutoSyncNow(userId, "zerodha", nowMs);
     try {
-      const res = await fetch("/api/v1/integrations/zerodha/sync", {
+      const res = await fetchWithNetworkRetry("/api/v1/integrations/zerodha/sync", {
         method: "POST",
         headers: baseHeaders,
       });
@@ -276,7 +285,7 @@ async function executeSyncCycle(params: {
     } catch (err) {
       result.errors.push({
         provider: "zerodha",
-        message: err instanceof Error ? err.message : "Zerodha sync failed",
+        message: formatSyncCatchError(err, "Zerodha sync failed"),
       });
     }
   };
@@ -298,7 +307,7 @@ async function executeSyncCycle(params: {
 
     markClientAutoSyncNow(userId, "binance", nowMs);
     try {
-      const res = await fetch("/api/v1/crypto/binance/sync", {
+      const res = await fetchWithNetworkRetry("/api/v1/crypto/binance/sync", {
         method: "POST",
         headers: baseHeaders,
       });
@@ -315,7 +324,7 @@ async function executeSyncCycle(params: {
     } catch (err) {
       result.errors.push({
         provider: "binance",
-        message: err instanceof Error ? err.message : "Binance sync failed",
+        message: formatSyncCatchError(err, "Binance sync failed"),
       });
     }
   };

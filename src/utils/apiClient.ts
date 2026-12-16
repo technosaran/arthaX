@@ -35,3 +35,43 @@ export function extractApiErrorMessage(payload: unknown, fallback: string): stri
   }
   return fallback;
 }
+
+const TRANSIENT_FETCH_RE = /failed to fetch|fetch failed|networkerror|load failed|network request failed|err_http2|err_connection|err_network/i;
+
+export function isTransientFetchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return TRANSIENT_FETCH_RE.test(msg);
+}
+
+/**
+ * Executes `fetch` with `credentials: "same-origin"`, `cache: "no-store"`, and a single
+ * retry on transport-level network errors (e.g. stale HTTP/2 sockets after deploy cutover).
+ */
+export async function fetchWithNetworkRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  retries: number = 1
+): Promise<Response> {
+  const reqInit: RequestInit = {
+    credentials: "same-origin",
+    cache: "no-store",
+    ...init,
+  };
+
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fetch(input, reqInit);
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= retries || !isTransientFetchError(err)) {
+        throw err;
+      }
+      const isTestEnv = typeof process !== "undefined" && (process.env.NODE_ENV === "test" || Boolean(process.env.VITEST));
+      if (!isTestEnv) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+  }
+  throw lastErr;
+}

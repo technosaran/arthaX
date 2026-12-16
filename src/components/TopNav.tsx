@@ -18,7 +18,7 @@ import { NAV_ITEMS } from "@/components/Sidebar";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme, ThemeMode } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
-import { createClient } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runMasterSync } from "@/utils/autoSyncClient";
 import { usePrivacyMode } from "@/utils/privacyMode";
@@ -120,14 +120,11 @@ export default function TopNav({
     if (!user?.id || isMasterSyncing) return;
     setIsMasterSyncing(true);
     try {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
+      const accessToken = await getFreshAccessToken();
 
       const outcome = await runMasterSync({
         userId: user.id,
-        accessToken: session?.access_token,
+        accessToken,
       });
 
       await invalidateAllFinancialCache(user.id);

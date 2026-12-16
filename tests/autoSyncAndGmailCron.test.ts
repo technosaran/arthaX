@@ -322,4 +322,59 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
       expect(src).not.toContain("Sync Mail");
     }
   });
+
+  it("runMasterSync retries transient 'Failed to fetch' network errors and formats persistent failures cleanly", async () => {
+    const now = 1_700_000_000_000;
+    const recentIso = new Date(now - 30_000).toISOString();
+    let gmailAttempts = 0;
+
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes("/api/v1/automation/status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            automation: {
+              gmail: { connected: true, syncStatus: "ACTIVE", lastSyncAt: recentIso },
+              zerodha: { configured: true, active: true, lastSyncAt: recentIso },
+              binance: { connected: true, lastSyncAt: recentIso },
+              pendingAttachments: { passwordRequiredCount: 0 },
+            },
+          }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/integrations/gmail/sync")) {
+        gmailAttempts += 1;
+        if (gmailAttempts === 1) {
+          throw new TypeError("Failed to fetch (arthax.vercel.app)");
+        }
+        return {
+          ok: true,
+          json: async () => ({ success: true, data: { statementsCount: 1, transactionsImported: 2 } }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/integrations/zerodha/sync")) {
+        throw new TypeError("Failed to fetch (arthax.vercel.app)");
+      }
+      if (s.includes("/api/v1/crypto/binance/sync")) {
+        return { ok: true, json: async () => ({ success: true }) } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    const outcome = await runMasterSync({
+      userId: "usr-retry-1",
+      accessToken: "tok",
+      nowMs: now,
+    });
+
+    expect(gmailAttempts).toBe(2);
+    expect(outcome.syncedProviders).toEqual(expect.arrayContaining(["gmail", "binance"]));
+    expect(outcome.errors).toEqual([
+      {
+        provider: "zerodha",
+        message: "Network connection interrupted reaching server. Please refresh and try again.",
+      },
+    ]);
+  });
 });

@@ -715,7 +715,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     inFlightBinanceRef.current = true;
     if (showLoading) setLoadingBinance(true);
     try {
-      const res = await fetch("/api/v1/crypto/holdings");
+      const supabase = createClient();
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = {};
+      if (session?.access_token) {
+        headers["Authorization"] = `Bearer ${session.access_token}`;
+      }
+      const res = await fetch("/api/v1/crypto/holdings", { headers });
       const json = await readJsonSafe<any>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && json?.success && json.data) {
