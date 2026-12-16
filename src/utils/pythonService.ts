@@ -554,6 +554,40 @@ export async function callPythonCalculationService<T extends Record<string, unkn
 }
 
 /**
+ * Builds the child-process environment for spawning the local Python service.
+ * Strips Next.js's `PORT` (which `next dev` sets to 3000) so `python_service/main.py`
+ * binds to the target port from `baseUrl` (default 8000) instead of colliding on 3000.
+ */
+export function buildPythonSpawnEnv(
+  baseUrl: string,
+  baseEnv: Record<string, string | undefined> = process.env
+): NodeJS.ProcessEnv {
+  const env: Record<string, string | undefined> = {
+    ...baseEnv,
+    PYTHON_SERVICE_RELOAD: baseEnv.PYTHON_SERVICE_RELOAD || "0",
+  };
+  delete env.PORT;
+
+  let targetHost = "127.0.0.1";
+  let targetPort = "8000";
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.port) {
+      targetPort = parsed.port;
+    }
+    if (parsed.hostname && parsed.hostname !== "localhost") {
+      targetHost = parsed.hostname;
+    }
+  } catch {
+    // Keep defaults when baseUrl is not a full URL
+  }
+
+  env.PYTHON_SERVICE_PORT = (baseEnv.PYTHON_SERVICE_PORT || "").trim() || targetPort;
+  env.PYTHON_SERVICE_HOST = (baseEnv.PYTHON_SERVICE_HOST || "").trim() || targetHost;
+  return env as NodeJS.ProcessEnv;
+}
+
+/**
  * Ensures the Python calculation service is online.
  * In local development, if the service on 127.0.0.1:8000 is unreachable,
  * it attempts to auto-spawn `python python_service/main.py` in the background,
@@ -605,17 +639,15 @@ export async function ensurePythonServiceOnline(baseUrl: string): Promise<boolea
         cwd: rootDir,
         detached: true,
         stdio: "ignore",
-        shell: process.platform === "win32",
-        env: {
-          ...process.env,
-          PYTHON_SERVICE_RELOAD: process.env.PYTHON_SERVICE_RELOAD || "0",
-        },
+        shell: false,
+        windowsHide: true,
+        env: buildPythonSpawnEnv(baseUrl, process.env),
       });
 
       child.unref();
 
-      // Poll health endpoint for up to 5 seconds
-      for (let i = 0; i < 10; i++) {
+      // Poll health endpoint for up to 8 seconds (cold-start imports can exceed 5s on Windows)
+      for (let i = 0; i < 16; i++) {
         await new Promise((r) => setTimeout(r, 500));
         if (await isPythonServiceHealthy(baseUrl)) {
           logger.info(`Python calculation engine service auto-started successfully on ${baseUrl}`, "PythonServiceManager");

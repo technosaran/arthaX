@@ -4200,27 +4200,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     </div>
                   </div>
 
-                  {/* Auto-Login Instructions Card */}
+                  {/* Kite Connect Setup Guide */}
                   <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg-subtle)] text-xs space-y-2">
                     <div className="font-semibold flex items-center gap-1.5 text-[var(--app-foreground)]">
                       <Zap size={13} className="text-amber-700 dark:text-amber-400" />
-                      <span>How to enable Daily Auto-Login:</span>
+                      <span>How to connect Zerodha Kite:</span>
                     </div>
                     <ol className="list-decimal list-inside space-y-1 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
-                      <li>In Kite Web, open <strong>My Profile &rarr; Password & Security &rarr; Enable External TOTP</strong>.</li>
-                      <li>Copy the 32-character secret key underneath the QR code.</li>
-                      <li>Add your credentials to <code className="font-mono bg-[var(--app-bg)] px-1 rounded">.env.local</code>:</li>
+                      <li>Sign in to the <strong>Kite Connect Developer Portal</strong> and create an app.</li>
+                      <li>Set the app Redirect URL to the callback URL shown above, then copy your <strong>API Key</strong> and <strong>API Secret</strong>.</li>
+                      <li>Save your credentials here and click <strong>Connect with Zerodha Kite</strong> to authorize daily portfolio sync.</li>
                     </ol>
-                    <div className="p-2.5 rounded-lg bg-[var(--app-bg)] border border-[var(--app-border-subtle)] font-mono text-[11px] space-y-0.5 select-all text-emerald-700 dark:text-emerald-400 overflow-x-auto break-all">
-                      <div>ZERODHA_USER_ID=your_client_id</div>
-                      <div>ZERODHA_PASSWORD=your_kite_password</div>
-                      <div>ZERODHA_TOTP_SECRET=your_32_char_totp_secret</div>
-                      <div>ZERODHA_API_KEY=your_kite_api_key</div>
-                      <div>ZERODHA_API_SECRET=your_kite_api_secret</div>
-                    </div>
-                    <p className="text-[11px] text-[var(--app-fg-muted)]">
-                      Once added, ArthaX computes the 6-digit 2FA code programmatically and syncs your portfolio silently every morning automatically.
-                    </p>
                   </div>
                 </div>
               )}

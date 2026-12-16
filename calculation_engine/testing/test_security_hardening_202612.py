@@ -293,6 +293,34 @@ def test_python_service_reload_defaults_false_in_prod(monkeypatch):
     assert py_main.resolve_reload_enabled() is True
 
 
+def test_python_service_host_and_port_ignore_nextjs_dev_port(monkeypatch):
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("RENDER_SERVICE_ID", raising=False)
+    monkeypatch.delenv("PYTHON_SERVICE_HOST", raising=False)
+    monkeypatch.delenv("PYTHON_SERVICE_PORT", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.delenv("VERCEL_ENV", raising=False)
+    monkeypatch.setenv("ARTHAX_ENV", "development")
+    monkeypatch.setenv("NODE_ENV", "development")
+    monkeypatch.setenv("PORT", "3000")
+
+    # Local dev must bind 127.0.0.1:8000 even if parent Next.js process passed PORT=3000
+    assert py_main.resolve_service_host() == "127.0.0.1"
+    assert py_main.resolve_service_port() == 8000
+
+    # Explicit PYTHON_SERVICE_PORT overrides in local dev
+    monkeypatch.setenv("PYTHON_SERVICE_PORT", "8123")
+    assert py_main.resolve_service_port() == 8123
+
+    # Render/production still honors platform PORT and 0.0.0.0
+    monkeypatch.delenv("PYTHON_SERVICE_PORT", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("PORT", "10000")
+    assert py_main.resolve_service_host() == "0.0.0.0"
+    assert py_main.resolve_service_port() == 10000
+
+
 # ---------------------------------------------------------------------------
 # 4. GenericCsvBankAdapter Row Cap & Formula Neutralization
 # ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
 
     if (!finalCreds.userId || !finalCreds.password || !finalCreds.totpSecret) {
       return apiError(
-        "Missing auto-login credentials. Please provide Zerodha User ID, Password, and TOTP Secret (or set ZERODHA_USER_ID, ZERODHA_PASSWORD, ZERODHA_TOTP_SECRET in .env.local).",
+        "Missing auto-login credentials. Please provide your Zerodha User ID, Password, and TOTP Secret.",
         "BAD_REQUEST",
         400,
         undefined,
@@ -91,7 +91,7 @@ export async function POST(req: NextRequest) {
 
     if (!finalCreds.apiKey || !finalCreds.apiSecret) {
       return apiError(
-        "Missing Kite API Key or API Secret. Please configure them in Settings or .env.local.",
+        "Missing Kite API Key or API Secret. Please configure them in Settings first.",
         "BAD_REQUEST",
         400,
         undefined,

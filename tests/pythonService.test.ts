@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   DEFAULT_PYTHON_REQUEST_TIMEOUT_MS,
+  buildPythonSpawnEnv,
   callPythonCalculationService,
   checkPythonServiceReadiness,
   getPythonServiceHealthStats,
@@ -349,6 +350,26 @@ describe("Python Service Manager Suite", () => {
       });
       expect(rpc.ok).toBe(true);
       expect(rpc.attempts).toBe(1);
+    });
+
+    it("strips Next.js PORT=3000 when building the local Python auto-spawn env", () => {
+      const env = buildPythonSpawnEnv("http://localhost:8000", {
+        PATH: "/usr/bin",
+        PORT: "3000",
+      });
+      expect(env.PORT).toBeUndefined();
+      expect(env.PYTHON_SERVICE_PORT).toBe("8000");
+      expect(env.PYTHON_SERVICE_HOST).toBe("127.0.0.1");
+      expect(env.PYTHON_SERVICE_RELOAD).toBe("0");
+
+      const customEnv = buildPythonSpawnEnv("http://127.0.0.1:8123", {
+        PORT: "3000",
+        PYTHON_SERVICE_RELOAD: "1",
+      });
+      expect(customEnv.PORT).toBeUndefined();
+      expect(customEnv.PYTHON_SERVICE_PORT).toBe("8123");
+      expect(customEnv.PYTHON_SERVICE_HOST).toBe("127.0.0.1");
+      expect(customEnv.PYTHON_SERVICE_RELOAD).toBe("1");
     });
   });
 });

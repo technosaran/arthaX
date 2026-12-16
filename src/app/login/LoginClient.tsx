@@ -124,7 +124,7 @@ export default function LoginClient() {
       return "Your password must be at least 8 characters long.";
     }
     if (lower.includes("email not confirmed")) {
-      return "Your account was created. Please sign in with your email and password.";
+      return "Please confirm your email address using the verification link sent to your inbox before signing in.";
     }
     if (lower.includes("unable to validate email address") || lower.includes("invalid email")) {
       return "Please enter a valid email address.";
@@ -232,7 +232,10 @@ export default function LoginClient() {
           });
 
           if (signInError) {
-            const registeredMsg = "Account registered successfully! Please sign in with your credentials.";
+            const isUnconfirmed = signInError.message.toLowerCase().includes("email not confirmed");
+            const registeredMsg = isUnconfirmed
+              ? "Account created! Please check your email inbox and click the verification link before signing in."
+              : "Account registered successfully! Please sign in with your credentials.";
             setSuccessMessage(registeredMsg);
             setMode("signin");
             setLoading(false);

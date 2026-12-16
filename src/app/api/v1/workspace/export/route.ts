@@ -26,7 +26,15 @@ const ALLOWED_EXPORT_ENTITIES = new Set([
   "accounts",
   "canonical_transactions",
   "transactions",
+  "portfolio",
 ]);
+
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "42P01" || err.code === "PGRST205") return true;
+  const msg = (err.message || "").toLowerCase();
+  return msg.includes("does not exist") || msg.includes("could not find the table");
+}
 
 export const GET = createApiRoute({
   auth: "required",
@@ -46,7 +54,21 @@ export const GET = createApiRoute({
     try {
       // 1. Fetch user data scoped strictly to authenticated userId with safe memory ceiling
       const EXPORT_ROW_CAP = 25000;
-      const [accountsRes, expensesRes, incomeRes, transfersRes, statementsRes, canonicalRes, auditRes] = await Promise.all([
+      const [
+        accountsRes,
+        expensesRes,
+        incomeRes,
+        transfersRes,
+        statementsRes,
+        canonicalRes,
+        auditRes,
+        stocksRes,
+        mfRes,
+        bondsRes,
+        bullionRes,
+        cryptoRes,
+        fnoRes,
+      ] = await Promise.all([
         supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
         supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }).limit(EXPORT_ROW_CAP),
         supabaseAdmin.from("income").select("*").eq("user_id", userId!).order("received_date", { ascending: false }).limit(EXPORT_ROW_CAP),
@@ -54,9 +76,15 @@ export const GET = createApiRoute({
         supabaseAdmin.from("bank_statements").select("*").eq("user_id", userId!).order("period_end", { ascending: false }).limit(1000),
         supabaseAdmin.from("canonical_transactions").select("*").eq("user_id", userId!).order("transaction_date", { ascending: false }).limit(EXPORT_ROW_CAP),
         supabaseAdmin.from("financial_audit_logs").select("*").eq("user_id", userId!).order("created_at", { ascending: false }).limit(200),
+        supabaseAdmin.from("stock_holdings").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("mutual_fund_holdings").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("bond_holdings").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("bullion_holdings").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("crypto_holdings").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("fno_positions").select("*").eq("user_id", userId!).limit(5000),
       ]);
 
-      const queryError =
+      const requiredError =
         accountsRes.error ||
         expensesRes.error ||
         incomeRes.error ||
@@ -64,6 +92,15 @@ export const GET = createApiRoute({
         statementsRes.error ||
         canonicalRes.error ||
         auditRes.error;
+      const optionalErrors = [
+        stocksRes.error,
+        mfRes.error,
+        bondsRes.error,
+        bullionRes.error,
+        cryptoRes.error,
+        fnoRes.error,
+      ].find((err) => err && !isMissingRelationError(err));
+      const queryError = requiredError || optionalErrors;
       if (queryError) {
         logger.error("Workspace export query failed", "WorkspaceExportAPI", queryError);
         return apiError(
@@ -88,6 +125,14 @@ export const GET = createApiRoute({
         transfers: transfersRes.data || [],
         bank_statements: statementsRes.data || [],
         canonical_transactions: canonicalRes.data || [],
+        portfolio: {
+          stocks: stocksRes.data || [],
+          mutual_funds: mfRes.data || [],
+          bonds: bondsRes.data || [],
+          bullion: bullionRes.data || [],
+          crypto: cryptoRes.data || [],
+          fno_positions: fnoRes.data || [],
+        },
         audit_trail: auditRes.data || [],
       };
 
@@ -124,6 +169,29 @@ export const GET = createApiRoute({
           csvContent += "ID,Date,Direction,Amount,Currency,Category,Channel,Narration,Merchant,Reference\n";
           for (const t of exportBundle.canonical_transactions) {
             csvContent += `${sanitizeCsvField(t.id)},${sanitizeCsvField(t.transaction_date)},${sanitizeCsvField(t.direction)},${sanitizeCsvField(t.amount)},${sanitizeCsvField(t.currency)},${sanitizeCsvField(t.category)},${sanitizeCsvField(t.channel)},${sanitizeCsvField(t.original_narration)},${sanitizeCsvField(t.merchant_name)},${sanitizeCsvField(t.transaction_reference)}\n`;
+          }
+        }
+
+        if (entity === "portfolio" || entity === "all") {
+          csvContent += "\n=== PORTFOLIO HOLDINGS ===\n";
+          csvContent += "Asset_Class,Identifier,Quantity_Or_Units,Avg_Buy_Price,Current_Price_Or_NAV,Status_Or_Source\n";
+          for (const s of exportBundle.portfolio.stocks) {
+            csvContent += `${sanitizeCsvField("STOCK")},${sanitizeCsvField(s.symbol ?? s.company_name)},${sanitizeCsvField(s.quantity)},${sanitizeCsvField(s.avg_buy_price ?? s.avg_price)},${sanitizeCsvField(s.current_price ?? s.ltp)},${sanitizeCsvField(s.source)}\n`;
+          }
+          for (const mf of exportBundle.portfolio.mutual_funds) {
+            csvContent += `${sanitizeCsvField("MUTUAL_FUND")},${sanitizeCsvField(mf.scheme_name ?? mf.isin)},${sanitizeCsvField(mf.units)},${sanitizeCsvField(mf.avg_nav)},${sanitizeCsvField(mf.current_nav)},${sanitizeCsvField(mf.folio_number)}\n`;
+          }
+          for (const b of exportBundle.portfolio.bonds) {
+            csvContent += `${sanitizeCsvField("BOND")},${sanitizeCsvField(b.bond_name ?? b.isin)},${sanitizeCsvField(b.units ?? b.quantity)},${sanitizeCsvField(b.issue_price ?? b.buy_price)},${sanitizeCsvField(b.current_price ?? b.face_value)},${sanitizeCsvField(b.bond_type)}\n`;
+          }
+          for (const g of exportBundle.portfolio.bullion) {
+            csvContent += `${sanitizeCsvField("BULLION")},${sanitizeCsvField(g.metal_type ?? g.title)},${sanitizeCsvField(g.weight_grams)},${sanitizeCsvField(g.purchase_price_per_gram ?? g.total_cost)},${sanitizeCsvField(g.purity)},${sanitizeCsvField(g.storage_type)}\n`;
+          }
+          for (const c of exportBundle.portfolio.crypto) {
+            csvContent += `${sanitizeCsvField("CRYPTO")},${sanitizeCsvField(c.asset)},${sanitizeCsvField(c.quantity ?? c.total_balance)},${sanitizeCsvField(c.avg_buy_price_usd)},${sanitizeCsvField(c.current_price_usd)},${sanitizeCsvField(c.source)}\n`;
+          }
+          for (const f of exportBundle.portfolio.fno_positions) {
+            csvContent += `${sanitizeCsvField("FNO")},${sanitizeCsvField(f.symbol)},${sanitizeCsvField(f.quantity)},${sanitizeCsvField(f.entry_price)},${sanitizeCsvField(f.ltp ?? f.exit_price)},${sanitizeCsvField(f.status)}\n`;
           }
         }
 

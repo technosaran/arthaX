@@ -32,11 +32,33 @@ def resolve_reload_enabled() -> bool:
     return os.getenv("PYTHON_SERVICE_RELOAD", default_reload).strip() == "1"
 
 
-if __name__ == "__main__":
+def resolve_service_host() -> str:
+    """Resolve bind host: honor PYTHON_SERVICE_HOST, bind 0.0.0.0 on Render/prod PORT, else 127.0.0.1."""
+    explicit = (os.getenv("PYTHON_SERVICE_HOST") or "").strip()
+    if explicit:
+        return explicit
     is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
-    default_host = "0.0.0.0" if (is_render or os.getenv("PORT")) else "127.0.0.1"
-    host = os.getenv("PYTHON_SERVICE_HOST", default_host)
-    port = int(os.getenv("PORT") or os.getenv("PYTHON_SERVICE_PORT") or "8000")
+    if is_render or (is_production_env() and os.getenv("PORT")):
+        return "0.0.0.0"
+    return "127.0.0.1"
+
+
+def resolve_service_port() -> int:
+    """Resolve listen port: prefer PYTHON_SERVICE_PORT locally so parent PORT=3000 cannot hijack port 8000."""
+    is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+    if is_render and os.getenv("PORT"):
+        return int(os.getenv("PORT") or "8000")
+    explicit = (os.getenv("PYTHON_SERVICE_PORT") or "").strip()
+    if explicit:
+        return int(explicit)
+    if is_production_env() and os.getenv("PORT"):
+        return int(os.getenv("PORT") or "8000")
+    return 8000
+
+
+if __name__ == "__main__":
+    host = resolve_service_host()
+    port = resolve_service_port()
     reload_enabled = resolve_reload_enabled()
     uvicorn.run(
         "api.index:app",

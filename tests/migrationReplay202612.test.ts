@@ -174,15 +174,33 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
       const publicOrAnonExecutable = secDefFuncs.rows.filter((fn) => fn.anon_exec || fn.pub_exec);
       expect(publicOrAnonExecutable).toEqual([]);
 
-      // Confirm dropped legacy balance RPC overloads do not exist
+      // Confirm dropped legacy balance RPC overloads and auto_confirm_user do not exist
       const legacyBalanceFuncs = await db.query<{ proname: string }>(
         `SELECT p.proname
          FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
          WHERE n.nspname = 'public'
-           AND p.proname IN ('increment_account_balance', 'decrement_account_balance')`
+           AND p.proname IN ('increment_account_balance', 'decrement_account_balance', 'auto_confirm_user')`
       );
       expect(legacyBalanceFuncs.rows).toEqual([]);
+
+      // Confirm internal-only SECURITY DEFINER RPCs are not executable by authenticated
+      const internalRpcAuthExec = await db.query<{ proname: string }>(
+        `SELECT p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+           AND p.proname IN (
+             'fn_claim_idempotency_key',
+             'fn_complete_idempotency_key',
+             'fn_release_api_idempotency',
+             'fn_consume_oauth_nonce',
+             'fn_guard_mf_provenance',
+             'fn_sync_canonical_transaction_to_ledger'
+           )
+           AND has_function_privilege('authenticated', p.oid, 'EXECUTE')`
+      );
+      expect(internalRpcAuthExec.rows).toEqual([]);
     } finally {
       await db.close();
     }

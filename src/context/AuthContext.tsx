@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef, useMemo } from "react";
+import * as Sentry from "@sentry/nextjs";
 import { User } from "@supabase/supabase-js";
 import { createClient } from "@/utils/supabase/client";
 import { useRouter } from "next/navigation";
@@ -56,6 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ) {
         return prev;
       }
+      Sentry.setUser(currentUser ? { id: currentUser.id } : null);
       return currentUser;
     });
   }, []);
@@ -284,6 +286,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {}
     }
     await supabase.auth.signOut();
+    Sentry.setUser(null);
     setUser(null);
     setProfile(null);
     router.push("/login");

@@ -126,6 +126,44 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
       expect(text).toContain("Office Supplies");
       expect(text).toContain("Amazon");
     });
+
+    it("exports portfolio holdings in both JSON and CSV formats", async () => {
+      mockedSupabase.from.mockImplementation((table: string) => {
+        const queryBuilder: any = {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockImplementation((col: string, val: string) => {
+            expect(col).toBe("user_id");
+            expect(val).toBe(testUserId);
+            return queryBuilder;
+          }),
+          order: vi.fn().mockReturnThis(),
+          limit: vi.fn().mockReturnThis(),
+          then: vi.fn((resolve) => {
+            if (table === "stock_holdings") {
+              resolve({
+                data: [{ symbol: "RELIANCE", quantity: 10, avg_buy_price: 2400, current_price: 2600, source: "ZERODHA" }],
+                error: null,
+              });
+            } else {
+              resolve({ data: [], error: null });
+            }
+          }),
+        };
+        return queryBuilder;
+      });
+
+      const jsonRes = await exportGet(new NextRequest("https://arthax.vercel.app/api/v1/workspace/export?format=json"));
+      const jsonBody = await jsonRes.json();
+      expect(jsonRes.status).toBe(200);
+      expect(jsonBody.data.portfolio.stocks).toHaveLength(1);
+      expect(jsonBody.data.portfolio.stocks[0].symbol).toBe("RELIANCE");
+
+      const csvRes = await exportGet(new NextRequest("https://arthax.vercel.app/api/v1/workspace/export?format=csv&entity=portfolio"));
+      const csvText = await csvRes.text();
+      expect(csvRes.status).toBe(200);
+      expect(csvText).toContain("=== PORTFOLIO HOLDINGS ===");
+      expect(csvText).toContain("RELIANCE");
+    });
   });
 
   // =========================================================================

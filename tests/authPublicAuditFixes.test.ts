@@ -105,4 +105,20 @@ describe("Auth, Public Pages, Accessibility & Health Audit Fixes (2026-12-15)", 
     expect(body.services).toBeUndefined();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it("Launch Readiness: LoginClient surfaces email confirmation guidance and Settings/Zerodha UI omits .env.local instructions", () => {
+    const loginClient = readRel("src/app/login/LoginClient.tsx");
+    expect(loginClient).toContain("verification link sent to your inbox");
+    expect(loginClient).toContain("check your email inbox and click the verification link");
+
+    const settings = readRel("src/components/SettingsSection.tsx");
+    expect(settings).not.toContain(".env.local");
+    expect(settings).not.toContain("ZERODHA_TOTP_SECRET=");
+
+    const autoLoginRoute = readRel("src/app/api/v1/integrations/zerodha/auto-login/route.ts");
+    expect(autoLoginRoute).not.toContain(".env.local");
+
+    const authContext = readRel("src/context/AuthContext.tsx");
+    expect(authContext).toContain("Sentry.setUser(currentUser ? { id: currentUser.id } : null)");
+  });
 });
