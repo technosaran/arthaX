@@ -1415,8 +1415,27 @@ function startE2EMockServer(options = {}) {
 
     if (pathname === "/api/py/statements/parse" && req.method === "POST") {
       const body = await readJsonBody(req);
-      const rawCsv = Buffer.from(String(body.content_base64 || ""), "base64").toString("utf8");
-      const parsed = parseStatementCsvTransactions(rawCsv, state.meta.todayIso);
+      const rawBuf = Buffer.from(String(body.content_base64 || ""), "base64");
+      const rawText = rawBuf.toString("utf8");
+      const fileName = String(body.filename || "").toLowerCase();
+      if (fileName.endsWith(".pdf") && (fileName.includes("scanned") || rawText.startsWith("%PDF"))) {
+        return sendJson(res, 422, {
+          detail: {
+            message: "Bank statement parsing failed",
+            errors: [
+              "SCANNED_PDF_OCR_UNAVAILABLE",
+              "PDF contains no embedded text and server-side OCR is unavailable.",
+            ],
+            bank_name: "GENERIC_PDF",
+            parsing_success: false,
+            validation_passed: false,
+            reconciliation_status: "FAILED",
+            import_eligible: false,
+            ocr_available: false,
+          },
+        });
+      }
+      const parsed = parseStatementCsvTransactions(rawText, state.meta.todayIso);
 
       return sendJson(res, 200, {
         success: true,

@@ -308,3 +308,19 @@ def test_py_health_reports_render_runtime_and_ocr_flag(client, monkeypatch):
     assert data["runtime"] == "render-container-python"
     assert isinstance(data["ocr_available"], bool)
 
+
+def test_fastapi_openapi_schema_contract():
+    from api.index import app
+
+    spec = app.openapi()
+    paths = spec.get("paths", {})
+    for expected in (
+        "/api/py/health",
+        "/api/py/statements/parse",
+        "/api/py/investments/parse-statement",
+        "/api/py/analytics/tax",
+        "/api/py/forecast/runway",
+    ):
+        assert expected in paths, f"Missing OpenAPI route {expected}"
+    assert "schemas" in spec.get("components", {})
+

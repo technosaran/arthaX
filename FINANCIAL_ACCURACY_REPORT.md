@@ -50,6 +50,6 @@
 
 ## 3. Financial Suite Execution Evidence
 
-- `npm run test:py`: **`400 passed, 0 failed`** (`3` deprecation warnings, `26.25s`) — includes Hypothesis property-based invariants (`test_financial_invariants.py`), golden statements (`test_golden_statements.py`), cost basis (`test_investment_cost_basis_integrity.py`), F&O (`test_fno_engine.py`), tax (`test_tax_engine.py`), post-remediation gap tests (`test_post_remediation_gaps.py`), and `test_remaining_priorities_202612.py`.
+- `npm run test:py`: **`401 passed, 0 failed`** (`3` deprecation warnings, `39.56s`) — includes Hypothesis property-based invariants (`test_financial_invariants.py`), golden statements (`test_golden_statements.py`), cost basis (`test_investment_cost_basis_integrity.py`), F&O (`test_fno_engine.py`), tax (`test_tax_engine.py`), post-remediation gap tests (`test_post_remediation_gaps.py`), OpenAPI contract test (`test_api_routes.py`), and `test_remaining_priorities_202612.py`.
 - `npm test`: **`134 passed` files, `989 passed` tests, `0 failed`** (`58.86s`) — includes `goldenFinancialParity.test.ts`, `financialPrecisionStrict.test.ts`, `mobileAfceCore.test.ts`, `fnoQuantEngine.test.ts`, `taxCorporateActions.test.ts`, `taxRulesAndApi.test.ts`, `transfersReconciliation.test.ts`.
 - `mobile/scripts/verifyAfceEngine.js`: **`4/4` mathematical checks passed**.

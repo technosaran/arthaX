@@ -187,4 +187,49 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
 
     await ctxB.close();
   });
+
+  test("verifies statement CSV reconciliation, SCANNED_PDF_OCR_UNAVAILABLE feedback, and approval-gated Tax Rules UI", async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await signInUser(page, PRIMARY_EMAIL, PRIMARY_PASSWORD);
+
+    // 1. Verify approval-gated Tax Rules UI
+    await page.goto("/?tab=tax");
+    const taxRulesTab = page.getByRole("tab", { name: /Tax Rules/i });
+    await taxRulesTab.waitFor({ state: "visible", timeout: 25_000 });
+    await taxRulesTab.click();
+    await expect(page.getByText(/Approval Required/i).first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole("button", { name: /Check Official Tax Updates/i })).toBeVisible();
+
+    // 2. Verify CSV statement upload succeeds and scanned PDF surfaces SCANNED_PDF_OCR_UNAVAILABLE
+    const uploadOutcomes = await page.evaluate(async () => {
+      const csvBody =
+        "Date,Narration,Chq/Ref No,Value Dt,Withdrawal Amt,Deposit Amt,Closing Balance\n" +
+        "2026-12-01,Salary Deposit,REF100,2026-12-01,,50000,150000\n" +
+        "2026-12-02,E2E Grocery,REF101,2026-12-02,1200,,148800\n";
+      const csvForm = new FormData();
+      csvForm.append("file", new File([csvBody], "hdfc_e2e.csv", { type: "text/csv" }));
+      const csvRes = await fetch("/api/v1/statements/upload", { method: "POST", body: csvForm });
+
+      const scannedForm = new FormData();
+      scannedForm.append(
+        "file",
+        new File(["%PDF-1.4\n%%EOF\n"], "scanned_bank.pdf", { type: "application/pdf" })
+      );
+      const pdfRes = await fetch("/api/v1/statements/upload", { method: "POST", body: scannedForm });
+
+      return {
+        csvStatus: csvRes.status,
+        csvJson: await csvRes.json(),
+        pdfStatus: pdfRes.status,
+        pdfJson: await pdfRes.json(),
+      };
+    });
+
+    expect(uploadOutcomes.csvStatus).toBe(200);
+    expect(uploadOutcomes.csvJson?.success).toBe(true);
+    expect(uploadOutcomes.pdfStatus).toBe(422);
+    expect(uploadOutcomes.pdfJson?.code).toBe("SCANNED_PDF_OCR_UNAVAILABLE");
+  });
 });

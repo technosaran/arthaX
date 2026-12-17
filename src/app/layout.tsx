@@ -117,7 +117,7 @@ export default async function RootLayout({
   const structuredDataJson = JSON.stringify(generateStructuredData()).replace(/</g, "\\u003c");
 
   return (
-    <html lang="en" className="dark h-full" data-theme="dark" suppressHydrationWarning>
+    <html lang="en" className="dark h-full" data-theme="dark" data-scroll-behavior="smooth" suppressHydrationWarning>
       <head>
         {process.env.NEXT_PUBLIC_SUPABASE_URL && (
           <>
