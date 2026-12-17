@@ -30,6 +30,7 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Skeleton, StatCardSkeleton } from "@/components/ui/Skeleton";
 import {
   TaxRegimeComparisonData,
+  TaxRulesConfigResponse,
   useTaxAnalysisQuery,
   useTaxRulesConfigQuery,
 } from "@/hooks/usePortfolioQueries";
@@ -141,23 +142,24 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   const [sortBy, setSortBy] = useState<"savings" | "loss" | "holding">("savings");
   const [deselectedIds, setDeselectedIds] = useState<Set<string>>(new Set());
 
-  // Rehydrate user-scoped tax overrides on user switch
-  useEffect(() => {
+  const [trackedStorageKey, setTrackedStorageKey] = useState<string>("");
+  if (localOverridesStorageKey !== trackedStorageKey) {
+    setTrackedStorageKey(localOverridesStorageKey);
     setDraftEdit(null);
     setDeselectedIds(new Set());
     setResetYears(new Set());
     if (!localOverridesStorageKey || typeof window === "undefined") {
       setCustomOverrides({});
-      return;
+    } else {
+      try {
+        const raw = window.localStorage.getItem(localOverridesStorageKey);
+        const parsed = raw ? TaxRuleOverridesMapSchema.safeParse(JSON.parse(raw)) : null;
+        setCustomOverrides(parsed?.success ? parsed.data : {});
+      } catch {
+        setCustomOverrides({});
+      }
     }
-    try {
-      const raw = window.localStorage.getItem(localOverridesStorageKey);
-      const parsed = raw ? TaxRuleOverridesMapSchema.safeParse(JSON.parse(raw)) : null;
-      setCustomOverrides(parsed?.success ? parsed.data : {});
-    } catch {
-      setCustomOverrides({});
-    }
-  }, [localOverridesStorageKey]);
+  }
 
   const { data: taxRulesConfig } = useTaxRulesConfigQuery();
   const mergedOverrides = useMemo(() => {
@@ -256,7 +258,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           window.localStorage.setItem(localOverridesStorageKey, JSON.stringify(nextMap));
         } catch {}
       }
-      queryClient.setQueryData(["tax_rules_config"], (prev: any) =>
+      queryClient.setQueryData<TaxRulesConfigResponse>(["tax_rules_config"], (prev) =>
         prev ? { ...prev, overrides: nextMap } : prev
       );
 
@@ -267,7 +269,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ overrides: nextMap }),
         });
-        const json = await readJsonSafe<any>(res);
+        const json = await readJsonSafe<{
+          success?: boolean;
+          data?: { savedInDatabase?: boolean };
+          error?: unknown;
+        }>(res);
         if (!res.ok) {
           throw new Error(extractApiErrorMessage(json, "Could not sync tax rules to server."));
         }
@@ -279,11 +285,12 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           "success"
         );
         return true;
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : null;
         showToast(
           "Cloud Sync Warning",
-          err?.message
-            ? `${message} Applied locally — ${err.message}`
+          errMsg
+            ? `${message} Applied locally — ${errMsg}`
             : `${message} Applied locally — server sync failed.`,
           "warning"
         );
@@ -301,7 +308,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     setIsCheckingAutoUpdate(true);
     try {
       const res = await fetch("/api/v1/analytics/tax/rules", { method: "POST" });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: { record?: TaxRulesConfigResponse["autoUpdateStatus"] };
+        error?: unknown;
+      }>(res);
       if (!res.ok) throw new Error(extractApiErrorMessage(json, "Official rule check failed"));
       const rec = json?.data?.record;
 

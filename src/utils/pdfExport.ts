@@ -1,6 +1,59 @@
+import type { jsPDF as JsPdfInstance } from "jspdf";
 import { summarizeAccountBalances } from "@/utils/money";
 import { getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
+
+type JsPdfWithAutoTable = JsPdfInstance & {
+  lastAutoTable?: { finalY?: number };
+};
+
+export interface PdfAccountItem {
+  id: string;
+  name: string;
+  type?: string | null;
+  classification?: "asset" | "liability" | string | null;
+  balance?: number | string | null;
+  last_four?: string | null;
+  account_number?: string | null;
+  is_active?: boolean | null;
+  archived_at?: string | null;
+}
+
+export interface PdfIncomeItem {
+  id?: string;
+  title?: string | null;
+  amount: number | string;
+  category?: string | null;
+  frequency?: string | null;
+  received_date: string;
+  account_id?: string | null;
+  notes?: string | null;
+  transfer_id?: string | null;
+  transaction_type?: string | null;
+}
+
+export interface PdfExpenseItem {
+  id?: string;
+  title?: string | null;
+  amount: number | string;
+  category?: string | null;
+  expense_date: string;
+  account_id?: string | null;
+  notes?: string | null;
+  transfer_id?: string | null;
+  transaction_type?: string | null;
+  tags?: string[] | null;
+  raw_data?: Record<string, unknown> | null;
+}
+
+export interface PdfBudgetItem {
+  id?: string;
+  category?: string | null;
+  amount?: number | string | null;
+  period?: string | null;
+  month_year?: string | null;
+  alert_threshold?: number | string | null;
+}
 
 async function initPdf() {
   const [{ jsPDF }, autoTableModule] = await Promise.all([
@@ -33,7 +86,7 @@ function formatDateDisplay(dateString?: string): string {
   }
 }
 
-function addHeader(doc: any, title: string, subtitle: string, recordCount: number) {
+function addHeader(doc: JsPdfInstance, title: string, subtitle: string, recordCount: number) {
   const pageWidth = doc.internal.pageSize.getWidth();
   const dateStr = new Date().toLocaleDateString("en-IN", {
     day: "2-digit",
@@ -75,8 +128,8 @@ function addHeader(doc: any, title: string, subtitle: string, recordCount: numbe
   doc.text(`${subtitle} • Total Records: ${recordCount}`, 14, 39);
 }
 
-function addFooter(doc: any) {
-  const pageCount = (doc as any).internal.getNumberOfPages();
+function addFooter(doc: JsPdfInstance) {
+  const pageCount = doc.getNumberOfPages();
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
@@ -105,7 +158,11 @@ function addFooter(doc: any) {
 /* =========================================================================
    1. CONSOLIDATED LEDGER STATEMENT PDF
    ========================================================================= */
-export async function exportLedgerPDF(income: any[], expenses: any[], accounts: any[]) {
+export async function exportLedgerPDF(
+  income: PdfIncomeItem[],
+  expenses: PdfExpenseItem[],
+  accounts: PdfAccountItem[]
+) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
@@ -123,24 +180,24 @@ export async function exportLedgerPDF(income: any[], expenses: any[], accounts: 
 
   const entries: UnifiedTx[] = [
     ...expenses.map((e) => ({
-      id: e.id,
+      id: e.id || "",
       date: e.expense_date,
       type: "DEBIT" as const,
-      title: e.title,
-      category: e.category,
-      account_id: e.account_id,
+      title: e.title || "",
+      category: e.category || "General",
+      account_id: e.account_id ?? null,
       amount: Number(e.amount) || 0,
-      notes: e.notes,
+      notes: e.notes ?? null,
     })),
     ...income.map((i) => ({
-      id: i.id,
+      id: i.id || "",
       date: i.received_date,
       type: "CREDIT" as const,
-      title: i.title,
-      category: i.category,
-      account_id: i.account_id,
+      title: i.title || "",
+      category: i.category || "General",
+      account_id: i.account_id ?? null,
       amount: Number(i.amount) || 0,
-      notes: i.notes,
+      notes: i.notes ?? null,
     })),
   ];
 
@@ -263,7 +320,7 @@ export async function exportLedgerPDF(income: any[], expenses: any[], accounts: 
 /* =========================================================================
    2. EXPENSES STATEMENT PDF
    ========================================================================= */
-export async function exportExpensesPDF(expenses: any[], accounts: any[]) {
+export async function exportExpensesPDF(expenses: PdfExpenseItem[], accounts: PdfAccountItem[]) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
@@ -359,7 +416,7 @@ export async function exportExpensesPDF(expenses: any[], accounts: any[]) {
 /* =========================================================================
    3. INCOME STATEMENT PDF
    ========================================================================= */
-export async function exportIncomePDF(income: any[], accounts: any[]) {
+export async function exportIncomePDF(income: PdfIncomeItem[], accounts: PdfAccountItem[]) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
@@ -456,7 +513,7 @@ export async function exportIncomePDF(income: any[], accounts: any[]) {
 /* =========================================================================
    4. CATEGORY BUDGETS STATEMENT PDF
    ========================================================================= */
-export async function exportBudgetsPDF(budgets: any[], expenses: any[]) {
+export async function exportBudgetsPDF(budgets: PdfBudgetItem[], expenses: PdfExpenseItem[]) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
@@ -487,7 +544,7 @@ export async function exportBudgetsPDF(budgets: any[], expenses: any[]) {
     const utilPct = budgetLimit > 0 ? Math.round((spentInCategory / budgetLimit) * 100) : 0;
 
     return [
-      b.category,
+      b.category || "General",
       `INR ${formatCurrency(budgetLimit)}`,
       `INR ${formatCurrency(spentInCategory)}`,
       remaining >= 0 ? `INR ${formatCurrency(remaining)}` : `-INR ${formatCurrency(Math.abs(remaining))}`,
@@ -528,7 +585,7 @@ export async function exportBudgetsPDF(budgets: any[], expenses: any[]) {
 /* =========================================================================
    5. BANK & LIQUID ACCOUNTS PDF
    ========================================================================= */
-export async function exportAccountsPDF(accounts: any[]) {
+export async function exportAccountsPDF(accounts: PdfAccountItem[]) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
@@ -593,10 +650,10 @@ export async function exportAccountsPDF(accounts: any[]) {
    6. COMPREHENSIVE MASTER PORTFOLIO PDF
    ========================================================================= */
 export async function exportMasterPortfolioPDF(
-  accounts: any[],
-  income: any[],
-  expenses: any[],
-  _budgets?: any[]
+  accounts: PdfAccountItem[],
+  income: PdfIncomeItem[],
+  expenses: PdfExpenseItem[],
+  _budgets?: PdfBudgetItem[]
 ) {
   const { jsPDF, autoTable } = await initPdf();
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -720,7 +777,7 @@ export async function exportMasterPortfolioPDF(
   });
 
   // Section 2: Recent Transactions Ledger
-  const lastY = (doc as any).lastAutoTable?.finalY || 100;
+  const lastY = (doc as JsPdfWithAutoTable).lastAutoTable?.finalY || 100;
 
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
@@ -746,7 +803,7 @@ export async function exportMasterPortfolioPDF(
 
   const txTable = unifiedTx.map((tx) => [
     formatDateDisplay(tx.date),
-    tx.title,
+    tx.title || "",
     tx.category || "General",
     tx.type,
     tx.type === "DEBIT"

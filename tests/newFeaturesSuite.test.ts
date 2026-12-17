@@ -36,7 +36,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
   beforeEach(() => {
     vi.clearAllMocks();
     mockedAuth.mockResolvedValue({
-      user: { id: testUserId, email: "finance@arthax.test" } as any,
+      user: { id: testUserId, email: "finance@arthax.test" } as unknown as import("@supabase/supabase-js").User,
       userId: testUserId,
       error: null,
     });
@@ -47,8 +47,8 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
   // =========================================================================
   describe("Workspace Data Export & Recovery (/api/v1/workspace/export)", () => {
     it("exports complete JSON tenant data bundle scoped strictly to authenticated user", async () => {
-      mockedSupabase.from.mockImplementation((table: string) => {
-        const queryBuilder: any = {
+      mockedSupabase.from.mockImplementation(((table: string) => {
+        const queryBuilder: Record<string, unknown> = {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockImplementation((col: string, val: string) => {
             expect(col).toBe("user_id");
@@ -78,7 +78,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           }),
         };
         return queryBuilder;
-      });
+      }) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("https://arthax.vercel.app/api/v1/workspace/export?format=json");
       const res = await exportGet(req);
@@ -93,8 +93,8 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
     });
 
     it("exports standard CSV format with correct Content-Type and Disposition headers", async () => {
-      mockedSupabase.from.mockImplementation((table: string) => {
-        const queryBuilder: any = {
+      mockedSupabase.from.mockImplementation(((table: string) => {
+        const queryBuilder: Record<string, unknown> = {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
           order: vi.fn().mockReturnThis(),
@@ -113,7 +113,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           }),
         };
         return queryBuilder;
-      });
+      }) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("https://arthax.vercel.app/api/v1/workspace/export?format=csv&entity=expenses");
       const res = await exportGet(req);
@@ -128,8 +128,8 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
     });
 
     it("exports portfolio holdings in both JSON and CSV formats", async () => {
-      mockedSupabase.from.mockImplementation((table: string) => {
-        const queryBuilder: any = {
+      mockedSupabase.from.mockImplementation(((table: string) => {
+        const queryBuilder: Record<string, unknown> = {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockImplementation((col: string, val: string) => {
             expect(col).toBe("user_id");
@@ -170,7 +170,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           }),
         };
         return queryBuilder;
-      });
+      }) as unknown as typeof supabaseAdmin.from);
 
       const jsonRes = await exportGet(new NextRequest("https://arthax.vercel.app/api/v1/workspace/export?format=json"));
       const jsonBody = await jsonRes.json();
@@ -198,8 +198,8 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
   // =========================================================================
   describe("Transaction Intelligence Rules (/api/v1/transactions/rules)", () => {
     it("creates a new user classification rule and applies it retrospectively", async () => {
-      mockedSupabase.from.mockImplementation(() => {
-        const queryBuilder: any = {
+      mockedSupabase.from.mockImplementation((() => {
+        const queryBuilder: Record<string, unknown> = {
           upsert: vi.fn().mockReturnThis(),
           select: vi.fn().mockReturnThis(),
           single: vi.fn().mockResolvedValue({
@@ -218,7 +218,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           ilike: vi.fn().mockResolvedValue({ data: [], error: null }),
         };
         return queryBuilder;
-      });
+      }) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("https://arthax.vercel.app/api/v1/transactions/rules", {
         method: "POST",
@@ -241,8 +241,8 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
     });
 
     it("deletes a user classification rule cleanly with user_id scoping", async () => {
-      mockedSupabase.from.mockImplementation(() => {
-        const queryBuilder: any = {
+      mockedSupabase.from.mockImplementation((() => {
+        const queryBuilder: Record<string, unknown> = {
           delete: vi.fn().mockReturnThis(),
           eq: vi.fn().mockImplementation((col: string, val: string) => {
             if (col === "user_id") expect(val).toBe(testUserId);
@@ -252,7 +252,7 @@ describe("ArthaX Production Re-Engineering: New Financial Features Suite", () =>
           then: vi.fn((resolve) => resolve({ error: null })),
         };
         return queryBuilder;
-      });
+      }) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("https://arthax.vercel.app/api/v1/transactions/rules?id=rule-1", {
         method: "DELETE",

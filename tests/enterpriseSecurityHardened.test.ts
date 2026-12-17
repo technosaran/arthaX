@@ -92,8 +92,9 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("fails closed on OAuth start if database fails to persist nonce", async () => {
+      type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
       mockedAuth.mockResolvedValueOnce({
-        user: { id: "test-user-123" } as any,
+        user: { id: "test-user-123" } as unknown as AuthUser,
         userId: "test-user-123",
         error: null,
       });
@@ -102,7 +103,7 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
         insert: vi.fn().mockResolvedValueOnce({
           error: { message: "Database connection refused" },
         }),
-      } as any);
+      } as unknown as ReturnType<typeof supabaseAdmin.from>);
 
       process.env.GOOGLE_CLIENT_ID = "test-google-client-id";
 
@@ -143,8 +144,9 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("rejects OAuth callback if initiating user does not match currently authenticated session (Session Binding)", async () => {
+      type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
       mockedAuth.mockResolvedValueOnce({
-        user: { id: "victim-user-456" } as any,
+        user: { id: "victim-user-456" } as unknown as AuthUser,
         userId: "victim-user-456",
         error: null,
       });
@@ -163,8 +165,9 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("rejects OAuth callback if CSRF nonce cookie is missing (Fail Closed)", async () => {
+      type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
       mockedAuth.mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as AuthUser,
         userId: "user-123",
         error: null,
       });
@@ -180,8 +183,10 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("rejects OAuth callback if PKCE code verifier cookie is missing (Fail Closed)", async () => {
+      type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
+      type RpcResult = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
       mockedAuth.mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as AuthUser,
         userId: "user-123",
         error: null,
       });
@@ -189,7 +194,7 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
       mockedSupabase.rpc.mockResolvedValueOnce({
         data: true,
         error: null,
-      } as any);
+      } as unknown as RpcResult);
 
       const state = createSignedOAuthState({ userId: "user-123", nonce: "nonce-abc-123" });
       const req = new NextRequest(`https://arthax.vercel.app/api/v1/integrations/gmail/callback?code=test-code&state=${state}`, {
@@ -205,8 +210,10 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("rejects OAuth callback if atomic database nonce consumption fails (Fail Closed)", async () => {
+      type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
+      type RpcResult = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
       mockedAuth.mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as AuthUser,
         userId: "user-123",
         error: null,
       });
@@ -215,7 +222,7 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
       mockedSupabase.rpc.mockResolvedValueOnce({
         data: false,
         error: null,
-      } as any);
+      } as unknown as RpcResult);
 
       const state = createSignedOAuthState({ userId: "user-123", nonce: "nonce-consumed-already" });
       const req = new NextRequest(`https://arthax.vercel.app/api/v1/integrations/gmail/callback?code=test-code&state=${state}`, {
@@ -343,10 +350,11 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("claims idempotency key through stored procedure and returns action", async () => {
+      type RpcResult = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
       mockedSupabase.rpc.mockResolvedValueOnce({
         data: { action: "CLAIMED" },
         error: null,
-      } as any);
+      } as unknown as RpcResult);
 
       const claim = await claimDatabaseIdempotency("user-1", "idem-uuid-001", "TRANSFER", { amount: 500 });
       expect(claim.action).toBe("CLAIMED");
@@ -359,6 +367,7 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("detects and returns cached response for already completed idempotency keys", async () => {
+      type RpcResult = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
       mockedSupabase.rpc.mockResolvedValueOnce({
         data: {
           action: "CACHED_RESPONSE",
@@ -366,7 +375,7 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
           response_body: { transfer_id: "tr-999", amount: 500 },
         },
         error: null,
-      } as any);
+      } as unknown as RpcResult);
 
       const claim = await claimDatabaseIdempotency("user-1", "idem-uuid-001", "TRANSFER", { amount: 500 });
       expect(claim.action).toBe("CACHED_RESPONSE");
@@ -376,13 +385,14 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
     });
 
     it("rejects concurrent in-flight conflict for simultaneously executed requests", async () => {
+      type RpcResult = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
       mockedSupabase.rpc.mockResolvedValueOnce({
         data: {
           action: "IN_FLIGHT_CONFLICT",
           message: "Concurrent operation with same idempotency key is actively processing",
         },
         error: null,
-      } as any);
+      } as unknown as RpcResult);
 
       const claim = await claimDatabaseIdempotency("user-1", "idem-uuid-001", "TRANSFER", { amount: 500 });
       expect(claim.action).toBe("IN_FLIGHT_CONFLICT");

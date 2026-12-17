@@ -468,7 +468,7 @@ export async function reconcileInternalTransfers(
 
         // 1. Mark both canonical transactions as internal transfers
         // Safe concurrency: ensure transfer_counterpart_id is still null before claiming when supported
-        let debQ: any = supabaseAdmin
+        const debBase = supabaseAdmin
           .from("canonical_transactions")
           .update({
             is_transfer: true,
@@ -477,10 +477,8 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", debit.id)
           .eq("user_id", userId);
-        if (typeof debQ.is === "function") {
-          debQ = debQ.is("transfer_counterpart_id", null);
-        }
-        const { error: updDebErr } = await debQ;
+        const debWithIs = debBase as unknown as { is?: (col: string, val: null) => typeof debBase };
+        const { error: updDebErr } = await (typeof debWithIs.is === "function" ? debWithIs.is("transfer_counterpart_id", null) : debBase);
 
         if (updDebErr) {
           matchedCreditIds.delete(bestCredit.id);
@@ -488,7 +486,7 @@ export async function reconcileInternalTransfers(
           continue;
         }
 
-        let credQ: any = supabaseAdmin
+        const credBase = supabaseAdmin
           .from("canonical_transactions")
           .update({
             is_transfer: true,
@@ -497,10 +495,8 @@ export async function reconcileInternalTransfers(
           })
           .eq("id", bestCredit.id)
           .eq("user_id", userId);
-        if (typeof credQ.is === "function") {
-          credQ = credQ.is("transfer_counterpart_id", null);
-        }
-        const { error: updCredErr } = await credQ;
+        const credWithIs = credBase as unknown as { is?: (col: string, val: null) => typeof credBase };
+        const { error: updCredErr } = await (typeof credWithIs.is === "function" ? credWithIs.is("transfer_counterpart_id", null) : credBase);
 
         if (updCredErr) {
           // Revert debit update if credit update failed

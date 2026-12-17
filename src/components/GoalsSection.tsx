@@ -56,7 +56,7 @@ export interface GoalItem {
   target_date?: string | null;
   category: string;
   icon: string;
-  assigned_members?: any;
+  assigned_members?: string[] | null;
   status: "active" | "completed" | "paused";
   notes?: string | null;
   created_at?: string;
@@ -251,18 +251,23 @@ export default function GoalsSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id;
-    pendingRefetchRef.current = false;
+  const [trackedUserId, setTrackedUserId] = useState<string | undefined>(user?.id);
+  if (trackedUserId !== user?.id) {
+    setTrackedUserId(user?.id);
     if (!user?.id) {
       setGoals([]);
       setLoading(false);
-      return;
+    } else {
+      const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey) || [];
+      setGoals(cached);
+      setLoading(cached.length === 0);
     }
-    const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey) || [];
-    setGoals(cached);
-    setLoading(cached.length === 0);
-  }, [user?.id, redisGoalsKey]);
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id;
+    pendingRefetchRef.current = false;
+  }, [user?.id]);
 
   // 1. Fetch Goals from Supabase
   const fetchGoals = useCallback(
@@ -274,52 +279,64 @@ export default function GoalsSection() {
       }
       const fetchUserId = user.id;
       inFlightRef.current = true;
+      let shouldBypassCache = skipCache;
       try {
-        if (!skipCache) {
-          const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey);
-          if (cached && cached.length > 0 && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
-            setGoals(cached);
-            setLoading(false);
-          }
-        }
-
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("family_goals")
-          .select("*")
-          .eq("user_id", fetchUserId)
-          .order("created_at", { ascending: false });
-
-        if (error) throw error;
-
+        await Promise.resolve();
         if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
-        const normalized: GoalItem[] = (data || []).map((row) => ({
-          ...row,
-          target_amount: Number(row.target_amount) || 0,
-          current_amount: Number(row.current_amount) || 0,
-          status:
-            Number(row.current_amount) >= Number(row.target_amount) && Number(row.target_amount) > 0
-              ? "completed"
-              : row.status || "active",
-        }));
+        let keepFetching = true;
+        while (keepFetching) {
+          keepFetching = false;
+          if (!shouldBypassCache) {
+            const cached = getFromLocalCache<GoalItem[]>(redisGoalsKey);
+            if (cached && cached.length > 0 && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+              setGoals(cached);
+              setLoading(false);
+            }
+          }
 
-        setGoals(normalized);
-        saveToCache(redisGoalsKey, normalized);
-      } catch (err: any) {
+          const supabase = createClient();
+          const { data, error } = await supabase
+            .from("family_goals")
+            .select("*")
+            .eq("user_id", fetchUserId)
+            .order("created_at", { ascending: false });
+
+          if (error) throw error;
+
+          if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
+
+          const normalized: GoalItem[] = (data || []).map((row) => ({
+            ...row,
+            target_amount: Number(row.target_amount) || 0,
+            current_amount: Number(row.current_amount) || 0,
+            status:
+              Number(row.current_amount) >= Number(row.target_amount) && Number(row.target_amount) > 0
+                ? "completed"
+                : row.status || "active",
+          }));
+
+          setGoals(normalized);
+          saveToCache(redisGoalsKey, normalized);
+
+          if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+            pendingRefetchRef.current = false;
+            shouldBypassCache = true;
+            keepFetching = true;
+          }
+        }
+      } catch (err: unknown) {
         console.error("[Goals] Fetch Error:", err);
+        const msg = err instanceof Error ? err.message : "Failed to load financial goals.";
         if (isMountedRef.current && activeUserIdRef.current === fetchUserId) {
-          showToast("Load Failed", err?.message || "Failed to load financial goals.", "error");
+          showToast("Load Failed", msg, "error");
         }
       } finally {
         if (isMountedRef.current) {
           setLoading(false);
         }
         inFlightRef.current = false;
-        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
-          pendingRefetchRef.current = false;
-          void fetchGoals(true);
-        }
+        pendingRefetchRef.current = false;
       }
     },
     [user, redisGoalsKey, showToast]
@@ -327,8 +344,10 @@ export default function GoalsSection() {
 
   // 2. Initial Fetch, App Event Listeners & Realtime Subscription
   useEffect(() => {
-    fetchGoals();
-    if (!user) return;
+    const initTimer = setTimeout(() => {
+      void fetchGoals();
+    }, 0);
+    if (!user) return () => clearTimeout(initTimer);
 
     const handleWorkspaceWiped = () => {
       setGoals([]);
@@ -498,9 +517,10 @@ export default function GoalsSection() {
       setEditingGoal(null);
       invalidateCacheKeys([redisGoalsKey]);
       await fetchGoals(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Goals] Save error:", err);
-      showToast("Goal Save Failed", err.message || "Failed to save goal.", "error");
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Goal Save Failed", msg || "Failed to save goal.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -581,9 +601,10 @@ export default function GoalsSection() {
       setDepositNote("");
       invalidateCacheKeys([redisGoalsKey]);
       await fetchGoals(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Goals] Deposit error:", err);
-      showToast("Update Failed", err.message || "Failed to update goal balance.", "error");
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Update Failed", msg || "Failed to update goal balance.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -616,8 +637,9 @@ export default function GoalsSection() {
       );
       invalidateCacheKeys([redisGoalsKey]);
       await fetchGoals(true);
-    } catch (err: any) {
-      showToast("Status Update Failed", err.message || "Failed to update status", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Status Update Failed", msg || "Failed to update status", "error");
     } finally {
       setTogglingId(null);
     }
@@ -640,9 +662,10 @@ export default function GoalsSection() {
       setDeleteConfirmationId(null);
       invalidateCacheKeys([redisGoalsKey]);
       await fetchGoals(true);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Goals] Delete error:", err);
-      showToast("Deletion Failed", err.message || "Failed to delete goal.", "error");
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Deletion Failed", msg || "Failed to delete goal.", "error");
     } finally {
       setSubmitting(false);
     }
@@ -871,7 +894,7 @@ export default function GoalsSection() {
           <select
             aria-label="Sort financial goals"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as any)}
+            onChange={(e) => setSortBy(e.target.value as "date" | "progress" | "amount" | "newest")}
             className="px-2.5 py-1.5 text-xs rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-[var(--app-fg)] cursor-pointer focus:outline-hidden focus:border-[var(--app-accent)] h-9"
           >
             <option value="date">Target Date (Soonest)</option>
@@ -1331,7 +1354,7 @@ export default function GoalsSection() {
               <Select
                 label="Goal Status"
                 value={formStatus}
-                onChange={(e) => setFormStatus(e.target.value as any)}
+                onChange={(e) => setFormStatus(e.target.value as "active" | "completed" | "paused")}
                 options={[
                   { value: "active", label: "In Progress (Active)" },
                   { value: "completed", label: "Completed (Goal Achieved)" },

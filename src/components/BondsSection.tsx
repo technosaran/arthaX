@@ -170,13 +170,20 @@ export default function BondsSection() {
     };
   }, []);
 
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
+    if (!user) {
+      setHoldings([]);
+      setTransactions([]);
+      setLoading(false);
+    }
+  }
+
   useEffect(() => {
     activeUserIdRef.current = user?.id ?? null;
     if (!user) {
       autoSyncedUserRef.current = null;
-      setHoldings([]);
-      setTransactions([]);
-      setLoading(false);
     }
   }, [user]);
 
@@ -309,7 +316,7 @@ export default function BondsSection() {
     } finally {
       setSyncingZerodha(false);
     }
-  }, [user?.id, showToast, fetchData]);
+  }, [user, showToast, fetchData]);
 
   // Initial load + Background Auto-Sync from Zerodha (0ms manual work)
   useEffect(() => {

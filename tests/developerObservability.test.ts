@@ -37,8 +37,9 @@ describe("Developer Observability & Admin Security Suite", () => {
   describe("GET /api/v1/calculations/validation", () => {
     it("denies access with 403 Forbidden to regular non-admin authenticated users", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "regular-user-uuid" } as any,
+        user: { id: "regular-user-uuid" } as unknown as AuthUser,
         userId: "regular-user-uuid",
         error: null,
       });
@@ -53,22 +54,25 @@ describe("Developer Observability & Admin Security Suite", () => {
 
     it("allows access to authorized admin using x-admin-key", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "admin-user-uuid" } as any,
+        user: { id: "admin-user-uuid" } as unknown as AuthUser,
         userId: "admin-user-uuid",
         error: null,
       });
 
       // Mock fetch to Python calculation engine
       const originalFetch = global.fetch;
-      global.fetch = vi.fn().mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          total_executed: 120,
-          pass_rate_percent: 100.0,
-          status: "healthy",
-        }),
-      } as any);
+      global.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            total_executed: 120,
+            pass_rate_percent: 100.0,
+            status: "healthy",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
 
       const req = new NextRequest("http://localhost:3000/api/v1/calculations/validation", {
         headers: {
@@ -88,8 +92,9 @@ describe("Developer Observability & Admin Security Suite", () => {
   describe("GET /api/v1/calculations/history", () => {
     it("scopes history query to requesting user_id for regular users", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "user-456" } as any,
+        user: { id: "user-456" } as unknown as AuthUser,
         userId: "user-456",
         error: null,
       });

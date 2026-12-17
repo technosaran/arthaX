@@ -62,15 +62,20 @@ export async function handleGetCashFlowForecast(
 
   const monthBuckets = new Map<string, { income: number; expense: number }>();
   for (const exp of expensesRes.data || []) {
+    const expRecord = exp as unknown as {
+      transaction_type?: string | null;
+      tags?: unknown;
+      transfer_id?: string | null;
+    };
     const cat = String(exp.category || "").toLowerCase();
     const title = String(exp.title || "").toLowerCase();
     const notes = String(exp.notes || "").toLowerCase();
-    const txType = String((exp as any).transaction_type || "").toLowerCase();
-    const tags = Array.isArray((exp as any).tags)
-      ? ((exp as any).tags as string[]).map((t) => String(t).toLowerCase())
+    const txType = String(expRecord.transaction_type || "").toLowerCase();
+    const tags = Array.isArray(expRecord.tags)
+      ? expRecord.tags.map((t) => String(t).toLowerCase())
       : [];
     const isTransferOrFamily =
-      Boolean((exp as any).transfer_id) ||
+      Boolean(expRecord.transfer_id) ||
       txType === "transfer_out" ||
       txType === "transfer_in" ||
       txType === "transfer" ||

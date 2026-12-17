@@ -35,7 +35,21 @@ export async function handleQueryTransactions(
     throw new Error("Invalid endDate format: expected YYYY-MM-DD.");
   }
 
-  const results: any[] = [];
+  interface QueryTransactionItem {
+    id: string;
+    type: "EXPENSE" | "INCOME" | "TRANSFER";
+    title: string | null;
+    amount: number;
+    category: string | null;
+    date: string;
+    notes: string | null;
+    accountId?: string | null;
+    fromAccountId?: string | null;
+    toAccountId?: string | null;
+    createdAt: string | null;
+  }
+
+  const results: QueryTransactionItem[] = [];
 
   if (targetType === "all" || targetType === "expense") {
     let q = db

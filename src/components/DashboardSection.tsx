@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback, useMemo, useRef } from "react";
+import React, { useEffect, useState, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import {
   PieChart as PieChartIcon,
@@ -195,14 +195,21 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const [name, setName] = useState<string>(profile?.name || initialCache?.name || "");
   const [netWorth, setNetWorth] = useState<number>(initialCache?.netWorth || 0);
-  const [currencyView, setCurrencyView] = useState<"INR" | "USD">("INR");
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const saved = localStorage.getItem("arthax_networth_currency");
-    if (saved === "USD" || saved === "INR") {
-      setCurrencyView(saved);
-    }
-  }, []);
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const initialCurrencyView = useSyncExternalStore(
+    subscribeNoop,
+    () => {
+      try {
+        const saved = window.localStorage.getItem("arthax_networth_currency");
+        return saved === "USD" || saved === "INR" ? saved : "INR";
+      } catch {
+        return "INR";
+      }
+    },
+    (): "INR" | "USD" => "INR"
+  );
+  const [manualCurrencyView, setCurrencyView] = useState<"INR" | "USD" | null>(null);
+  const currencyView = manualCurrencyView ?? initialCurrencyView;
   const [totalCryptoUsd, setTotalCryptoUsd] = useState<number>(initialCache?.totalCryptoUsd || 0);
   const [cryptoHoldings, setCryptoHoldings] = useState<{ asset: string; total_value_usd: number }[]>([]);
   const [investmentsBreakdown, setInvestmentsBreakdown] = useState<{
@@ -314,17 +321,22 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const fetchDashboardData = useCallback(async (forceRefresh = false) => {
     if (!user) return;
     const reqUserId = user.id;
-    const reqSeq = ++fetchSeqRef.current;
     if (inFlightRef.current) {
       pendingRefetchRef.current = true;
       if (forceRefresh) pendingForceRef.current = true;
       return;
     }
     inFlightRef.current = true;
-    setLoadError(null);
-
+    let keepFetching = true;
+    let nextForce = forceRefresh;
     try {
-      const supabase = createClient();
+      while (keepFetching) {
+        keepFetching = false;
+        const forceRefresh = nextForce;
+        const reqSeq = ++fetchSeqRef.current;
+        setLoadError(null);
+        try {
+          const supabase = createClient();
       const istMonth = getCurrentMonthYear();
       const { start: monthStart, nextMonthStart } = getMonthDateRange(istMonth);
 
@@ -427,7 +439,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         let cryptoList: { asset: string; total_value_usd: number }[] = [];
         cryptoUsdTotal = 0;
         if (cryptoRes?.data && cryptoRes.data.length > 0) {
-          cryptoList = cryptoRes.data.map((c: any) => ({
+          cryptoList = (cryptoRes.data as Array<{ asset: string; total_value_usd?: number | null }>).map((c) => ({
             asset: c.asset,
             total_value_usd: roundMoney(c.total_value_usd || 0),
           }));
@@ -441,14 +453,14 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       // Investment Valuations (preserve prior slice on transient query errors)
       const stocksTotal = !stocksRes.error
         ? sumMoney(
-            (stocksRes?.data || []).map((s: any) =>
+            ((stocksRes?.data || []) as Array<{ quantity?: number | string | null; avg_buy_price?: number | string | null }>).map((s) =>
               mulMoney(Number(s.quantity) || 0, Number(s.avg_buy_price) || 0)
             )
           )
         : prevBreakdown.stocks;
       const mfTotal = !mfRes.error
         ? sumMoney(
-            (mfRes?.data || []).map((m: any) => {
+            ((mfRes?.data || []) as Array<{ invested_amount?: number | string | null; current_nav?: number | string | null; avg_nav?: number | string | null; units?: number | string | null }>).map((m) => {
               const inv = roundMoney(m.invested_amount || 0);
               if (inv > 0) return inv;
               const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
@@ -458,7 +470,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         : prevBreakdown.mutualFunds;
       const bondsTotal = !bondsRes.error
         ? sumMoney(
-            (bondsRes?.data || []).map((b: any) => {
+            ((bondsRes?.data || []) as Array<{ invested_amount?: number | string | null; current_price?: number | string | null; avg_buy_price?: number | string | null; face_value?: number | string | null; quantity?: number | string | null }>).map((b) => {
               const inv = roundMoney(b.invested_amount || 0);
               if (inv > 0) return inv;
               const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
@@ -467,7 +479,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           )
         : prevBreakdown.bonds;
       const bullionTotal = !bullionRes.error
-        ? sumMoney((bullionRes?.data || []).map((bul: any) => roundMoney(bul.total_buy_price || 0)))
+        ? sumMoney(((bullionRes?.data || []) as Array<{ total_buy_price?: number | string | null }>).map((bul) => roundMoney(bul.total_buy_price || 0)))
         : prevBreakdown.bullion;
       // Strict Currency Separation: INR investments are strictly INR (Stocks, MFs, Bonds, Bullion).
       // Crypto holdings are denominated in USD and kept independent for the USD currency view.
@@ -533,7 +545,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
       if (!goalsRes.error && Array.isArray(goalsRes.data)) {
         setGoalsSummary(
-          goalsRes.data.map((g: any) => ({
+          (goalsRes.data as Array<{
+            id: string;
+            title: string;
+            current_amount?: number | string | null;
+            target_amount?: number | string | null;
+            target_date?: string | null;
+          }>).map((g) => ({
             id: g.id,
             title: g.title,
             current_amount: Number(g.current_amount || 0),
@@ -693,22 +711,24 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           setValuationPartialFallback(true);
         }
       });
-    } catch (err) {
-      setAnalyticsPending(false);
-      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-      const msg = err instanceof Error ? err.message : "Failed to load dashboard telemetry.";
-      setLoadError(msg);
-      showToast("Dashboard Sync Issue", msg, "error");
+        } catch (err) {
+          setAnalyticsPending(false);
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+          const msg = err instanceof Error ? err.message : "Failed to load dashboard telemetry.";
+          setLoadError(msg);
+          showToast("Dashboard Sync Issue", msg, "error");
+        }
+        if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current) {
+          nextForce = pendingForceRef.current;
+          pendingRefetchRef.current = false;
+          pendingForceRef.current = false;
+          keepFetching = true;
+        }
+      }
     } finally {
       inFlightRef.current = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current) {
-          const shouldForce = pendingForceRef.current;
-          pendingRefetchRef.current = false;
-          pendingForceRef.current = false;
-          fetchDashboardData(shouldForce);
-        }
       } else {
         pendingRefetchRef.current = false;
         pendingForceRef.current = false;
@@ -728,7 +748,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       return () => clearInterval(greetingInterval);
     }
 
-    fetchDashboardData();
+    const initTimer = setTimeout(() => {
+      void fetchDashboardData();
+    }, 0);
 
     // Debounced Cross-device Realtime synchronization for Dashboard (collapses batch insert storms)
     let realtimeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -796,7 +818,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           table: "user_settings",
           filter: `id=eq.${user.id}`,
         },
-        (payload: any) => {
+        (payload: { new?: { name?: string | null } }) => {
           if (payload.new?.name) {
             setName(payload.new.name);
           }
@@ -805,6 +827,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       if (realtimeDebounceTimer) clearTimeout(realtimeDebounceTimer);
       clearInterval(greetingInterval);
       supabase.removeChannel(channel);

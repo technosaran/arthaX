@@ -144,8 +144,9 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
     });
 
     it("blocks cross-origin and text/plain CSRF attempts on /api/v1/workspace/wipe", async () => {
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValue({
-        user: { id: "user_wipe_1" } as any,
+        user: { id: "user_wipe_1" } as unknown as AuthUser,
         userId: "user_wipe_1",
         error: null,
       });
@@ -180,8 +181,9 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
     });
 
     it("blocks cross-origin, text/plain CSRF, and control/whitespace keys on /api/cache", async () => {
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValue({
-        user: { id: "user_cache_1" } as any,
+        user: { id: "user_cache_1" } as unknown as AuthUser,
         userId: "user_cache_1",
         error: null,
       });
@@ -406,8 +408,9 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
     });
 
     it("escapes LIKE wildcards (_, \\) in GET /api/v1/transactions search", async () => {
+      type AuthUser = import("@supabase/supabase-js").User;
       vi.mocked(getAuthenticatedUser).mockResolvedValue({
-        user: { id: "user_tx_1" } as any,
+        user: { id: "user_tx_1" } as unknown as AuthUser,
         userId: "user_tx_1",
         error: null,
       });
@@ -443,9 +446,11 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
       expect(res.status).toBe(200);
       const body = await res.json();
       expect(Array.isArray(body)).toBe(true);
-      const duplicateErr = body.find((item: any) => item?.error?.code === -32600);
+      const duplicateErr = (body as Array<{ error?: { code?: number; message?: string } }>).find(
+        (item) => item?.error?.code === -32600
+      );
       expect(duplicateErr).toBeDefined();
-      expect(duplicateErr.error.message).toMatch(/duplicate/i);
+      expect(duplicateErr?.error?.message).toMatch(/duplicate/i);
     });
   });
 
@@ -622,8 +627,8 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
           `SELECT public.fn_update_expense_atomic($1::uuid, $2, 'Missing', 50, 'Food', $3::uuid, current_date)`,
           ["dddddddd-dddd-4ddd-8ddd-dddddddddddd", userA, accA]
         );
-      } catch (err: any) {
-        errCode = err?.code || "";
+      } catch (err: unknown) {
+        errCode = (err as { code?: string } | null)?.code || "";
       }
       expect(errCode).toBe("P0002");
 

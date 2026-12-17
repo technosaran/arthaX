@@ -387,7 +387,7 @@ describe("parser and sync bug fixes", () => {
     const mockSupabase = {
       from: vi.fn((table: string) => {
         if (table === "expenses") {
-          const chain: any = {
+          const chain: Record<string, unknown> = {
             select: vi.fn(() => chain),
             eq: vi.fn(() => chain),
             order: vi.fn(() => chain),
@@ -438,7 +438,7 @@ describe("parser and sync bug fixes", () => {
           })),
         };
       }),
-    } as any;
+    } as unknown as import("@supabase/supabase-js").SupabaseClient;
 
     const summary = await reclassifyUserTransactions(mockSupabase, "usr-test-1");
     expect(summary.updated).toBe(1);

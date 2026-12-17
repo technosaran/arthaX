@@ -145,8 +145,9 @@ export default function LedgerSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setIncomes([]);
       setExpenses([]);
@@ -154,11 +155,15 @@ export default function LedgerSection() {
       setAccounts([]);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
   // Active month in YYYY-MM format with strict boundary constraints
   const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
-  const [selectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
+  const [rawSelectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
 
   // Compute earliest month that actually has ledger records (including transfers)
@@ -171,14 +176,12 @@ export default function LedgerSection() {
     return getEarliestDataMonth(dates, currentMonthYear);
   }, [incomes, expenses, transfers, currentMonthYear]);
 
-  // Clamp selectedMonthYear so it cannot be in the future or before earliest data
-  useEffect(() => {
-    if (selectedMonthYear > currentMonthYear) {
-      setSelectedMonthYear(currentMonthYear);
-    } else if (earliestMonthYear && selectedMonthYear < earliestMonthYear) {
-      setSelectedMonthYear(earliestMonthYear);
-    }
-  }, [selectedMonthYear, currentMonthYear, earliestMonthYear]);
+  const selectedMonthYear =
+    rawSelectedMonthYear > currentMonthYear
+      ? currentMonthYear
+      : earliestMonthYear && rawSelectedMonthYear < earliestMonthYear
+        ? earliestMonthYear
+        : rawSelectedMonthYear;
 
   const canGoPrev = selectedMonthYear > earliestMonthYear;
   const canGoNext = selectedMonthYear < currentMonthYear;
@@ -220,7 +223,8 @@ export default function LedgerSection() {
   };
 
   const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
-  const yesterdayStr = getLocalDateString(new Date(Date.now() - 86400000), "Asia/Kolkata");
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const yesterdayStr = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().slice(0, 10);
 
   // Get relative date tag
   const getRelativeDateTag = (dateStr: string) => {
@@ -253,140 +257,154 @@ export default function LedgerSection() {
       return;
     }
     inFlightRef.current = true;
-    setErrorMsg(null);
 
-    if (!skipCache) {
-      const cached = getFromLocalCache<{
-        incomes: RawIncomeItem[];
-        expenses: RawExpenseItem[];
-        transfers?: RawTransferItem[];
-        accounts: AccountItem[];
-      }>(redisLedgerKey);
-      if (cached) {
-        if (Array.isArray(cached.incomes)) setIncomes(cached.incomes);
-        if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
-        if (Array.isArray(cached.transfers)) setTransfers(cached.transfers);
-        if (Array.isArray(cached.accounts)) setAccounts(cached.accounts);
-        setLoading(false);
-      }
-    }
-
+    let shouldBypassCache = skipCache;
     try {
-      const supabase = createClient();
-
-      const [accountsRes, incomeRes, expensesRes, transfersRes] = await Promise.all([
-        supabase
-          .from("accounts")
-          .select("id, name, type, balance, classification, last_four, created_at")
-          .eq("user_id", user.id)
-          .order("name", { ascending: true }),
-        supabase
-          .from("income")
-          .select("id, title, amount, category, frequency, account_id, received_date, notes, transaction_type, transfer_id, created_at")
-          .eq("user_id", user.id)
-          .order("received_date", { ascending: false }),
-        supabase
-          .from("expenses")
-          .select("id, title, amount, category, account_id, expense_date, notes, tags, transaction_type, transfer_id, created_at")
-          .eq("user_id", user.id)
-          .order("expense_date", { ascending: false }),
-        supabase
-          .from("transfers")
-          .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
-          .eq("user_id", user.id)
-          .order("transfer_date", { ascending: false }),
-      ]);
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      setErrorMsg(null);
 
-      if (accountsRes.error || incomeRes.error || expensesRes.error || transfersRes.error) {
-        setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
-      } else {
-        const mappedAccounts: AccountItem[] = (accountsRes.data || []).map((a) => ({
-          id: a.id,
-          name: a.name,
-          type: a.type,
-          balance: Number(a.balance) || 0,
-          classification:
-            a.classification ||
-            (a.type?.toLowerCase().includes("credit") ||
-            a.name?.toLowerCase().includes("credit") ||
-            a.type?.toLowerCase().includes("loan")
-              ? "liability"
-              : "asset"),
-          last_four: a.last_four,
-          created_at: a.created_at,
-        }));
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        if (!shouldBypassCache) {
+          const cached = getFromLocalCache<{
+            incomes: RawIncomeItem[];
+            expenses: RawExpenseItem[];
+            transfers?: RawTransferItem[];
+            accounts: AccountItem[];
+          }>(redisLedgerKey);
+          if (cached) {
+            if (Array.isArray(cached.incomes)) setIncomes(cached.incomes);
+            if (Array.isArray(cached.expenses)) setExpenses(cached.expenses);
+            if (Array.isArray(cached.transfers)) setTransfers(cached.transfers);
+            if (Array.isArray(cached.accounts)) setAccounts(cached.accounts);
+            setLoading(false);
+          }
+        }
 
-        mappedAccounts.sort((a, b) => {
-          if (a.id === DEFAULT_CASH_ID || a.type === "Liquid Cash") return -1;
-          if (b.id === DEFAULT_CASH_ID || b.type === "Liquid Cash") return 1;
-          return a.name.localeCompare(b.name);
-        });
+        const supabase = createClient();
 
-        const mappedIncome: RawIncomeItem[] = (incomeRes.data || [])
-          .filter((item) => {
-            const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
-            if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-            if ((item as { transfer_id?: string | null }).transfer_id) return false;
-            return true;
-          })
-          .map((item) => ({
-            id: item.id,
-            title: item.title,
-            amount: Number(item.amount) || 0,
-            category: item.category,
-            frequency: item.frequency || "Monthly",
-            account_id: item.account_id,
-            received_date: item.received_date,
-            notes: item.notes,
-            created_at: item.created_at,
+        const [accountsRes, incomeRes, expensesRes, transfersRes] = await Promise.all([
+          supabase
+            .from("accounts")
+            .select("id, name, type, balance, classification, last_four, created_at")
+            .eq("user_id", user.id)
+            .order("name", { ascending: true }),
+          supabase
+            .from("income")
+            .select("id, title, amount, category, frequency, account_id, received_date, notes, transaction_type, transfer_id, created_at")
+            .eq("user_id", user.id)
+            .order("received_date", { ascending: false }),
+          supabase
+            .from("expenses")
+            .select("id, title, amount, category, account_id, expense_date, notes, tags, transaction_type, transfer_id, created_at")
+            .eq("user_id", user.id)
+            .order("expense_date", { ascending: false }),
+          supabase
+            .from("transfers")
+            .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
+            .eq("user_id", user.id)
+            .order("transfer_date", { ascending: false }),
+        ]);
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+        if (accountsRes.error || incomeRes.error || expensesRes.error || transfersRes.error) {
+          setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
+        } else {
+          const mappedAccounts: AccountItem[] = (accountsRes.data || []).map((a) => ({
+            id: a.id,
+            name: a.name,
+            type: a.type,
+            balance: Number(a.balance) || 0,
+            classification:
+              a.classification ||
+              (a.type?.toLowerCase().includes("credit") ||
+              a.name?.toLowerCase().includes("credit") ||
+              a.type?.toLowerCase().includes("loan")
+                ? "liability"
+                : "asset"),
+            last_four: a.last_four,
+            created_at: a.created_at,
           }));
 
-        const mappedExpenses: RawExpenseItem[] = (expensesRes.data || [])
-          .filter((item) => {
-            const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
-            if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-            if ((item as { transfer_id?: string | null }).transfer_id) return false;
-            return true;
-          })
-          .map((item) => ({
-            id: item.id,
-            title: item.title,
-            amount: Number(item.amount) || 0,
-            category: item.category,
-            account_id: item.account_id,
-            expense_date: item.expense_date,
-            notes: item.notes,
-            tags: Array.isArray(item.tags) ? item.tags : [],
-            created_at: item.created_at,
+          mappedAccounts.sort((a, b) => {
+            if (a.id === DEFAULT_CASH_ID || a.type === "Liquid Cash") return -1;
+            if (b.id === DEFAULT_CASH_ID || b.type === "Liquid Cash") return 1;
+            return a.name.localeCompare(b.name);
+          });
+
+          const mappedIncome: RawIncomeItem[] = (incomeRes.data || [])
+            .filter((item) => {
+              const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+              if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+              if ((item as { transfer_id?: string | null }).transfer_id) return false;
+              return true;
+            })
+            .map((item) => ({
+              id: item.id,
+              title: item.title,
+              amount: Number(item.amount) || 0,
+              category: item.category,
+              frequency: item.frequency || "Monthly",
+              account_id: item.account_id,
+              received_date: item.received_date,
+              notes: item.notes,
+              created_at: item.created_at,
+            }));
+
+          const mappedExpenses: RawExpenseItem[] = (expensesRes.data || [])
+            .filter((item) => {
+              const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+              if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+              if ((item as { transfer_id?: string | null }).transfer_id) return false;
+              return true;
+            })
+            .map((item) => ({
+              id: item.id,
+              title: item.title,
+              amount: Number(item.amount) || 0,
+              category: item.category,
+              account_id: item.account_id,
+              expense_date: item.expense_date,
+              notes: item.notes,
+              tags: Array.isArray(item.tags) ? item.tags : [],
+              created_at: item.created_at,
+            }));
+
+          const mappedTransfers: RawTransferItem[] = (transfersRes?.data || []).map((t) => ({
+            id: t.id,
+            from_account_id: t.from_account_id,
+            to_account_id: t.to_account_id,
+            amount: Number(t.amount) || 0,
+            transfer_date: t.transfer_date,
+            notes: t.notes,
+            created_at: t.created_at,
           }));
 
-        const mappedTransfers: RawTransferItem[] = (transfersRes?.data || []).map((t) => ({
-          id: t.id,
-          from_account_id: t.from_account_id,
-          to_account_id: t.to_account_id,
-          amount: Number(t.amount) || 0,
-          transfer_date: t.transfer_date,
-          notes: t.notes,
-          created_at: t.created_at,
-        }));
+          setAccounts(mappedAccounts);
+          setIncomes(mappedIncome);
+          setExpenses(mappedExpenses);
+          setTransfers(mappedTransfers);
 
-        setAccounts(mappedAccounts);
-        setIncomes(mappedIncome);
-        setExpenses(mappedExpenses);
-        setTransfers(mappedTransfers);
+          saveToCache(
+            redisLedgerKey,
+            {
+              incomes: mappedIncome,
+              expenses: mappedExpenses,
+              transfers: mappedTransfers,
+              accounts: mappedAccounts,
+            },
+            3600
+          );
+        }
 
-        saveToCache(
-          redisLedgerKey,
-          {
-            incomes: mappedIncome,
-            expenses: mappedExpenses,
-            transfers: mappedTransfers,
-            accounts: mappedAccounts,
-          },
-          3600
-        );
+        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current = false;
+          shouldBypassCache = true;
+          keepFetching = true;
+        }
       }
     } catch {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -394,21 +412,18 @@ export default function LedgerSection() {
       }
     } finally {
       inFlightRef.current = false;
+      pendingRefetchRef.current = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current) {
-          pendingRefetchRef.current = false;
-          void fetchAllData(true);
-        }
-      } else {
-        pendingRefetchRef.current = false;
       }
     }
   }, [user, redisLedgerKey]);
 
   useEffect(() => {
     if (!user) return;
-    fetchAllData();
+    const initTimer = setTimeout(() => {
+      void fetchAllData();
+    }, 0);
 
     let realtimeTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleLedgerRefresh = () => {
@@ -429,6 +444,7 @@ export default function LedgerSection() {
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       if (realtimeTimer) clearTimeout(realtimeTimer);
       supabase.removeChannel(channel);
     };

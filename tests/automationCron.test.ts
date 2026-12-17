@@ -49,7 +49,7 @@ describe("Universal Automation Cron Route Suite", () => {
 
   it("rejects unauthorized cron triggers with 401 when Bearer secret is wrong", async () => {
     (process.env as Record<string, string>).NODE_ENV = "production";
-    delete (process.env as any).VITEST;
+    delete (process.env as Record<string, string | undefined>).VITEST;
 
     const req = new NextRequest("http://localhost:3000/api/v1/automation/cron", {
       method: "GET",

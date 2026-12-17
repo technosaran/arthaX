@@ -178,13 +178,18 @@ export default function GoldSilverSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setHoldings([]);
       setTransactions([]);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
   const fetchWithRetry = useCallback(async (url: string, init?: RequestInit): Promise<Response> => {
@@ -292,8 +297,11 @@ export default function GoldSilverSection() {
   }, [user, supabase, fetchWithRetry, showToast]);
 
   useEffect(() => {
-    void fetchRates();
-    void fetchData();
+    const t = setTimeout(() => {
+      void fetchRates();
+      void fetchData();
+    }, 0);
+    return () => clearTimeout(t);
   }, [fetchRates, fetchData]);
 
   // 3. Supabase Realtime Subscription for live multi-tab updates

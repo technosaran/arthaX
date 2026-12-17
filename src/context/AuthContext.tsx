@@ -247,18 +247,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           table: "user_settings",
           filter: `id=eq.${user.id}`,
         },
-        (payload: any) => {
+        (payload: {
+          new?: {
+            name?: string | null;
+            theme?: string | null;
+            telegram_chat_id?: string | null;
+            telegram_username?: string | null;
+            telegram_link_token?: string | null;
+          } | null;
+        }) => {
           if (payload.new) {
+            const incoming = payload.new;
             setProfile((prev) => {
               const updated: UserProfile = {
-                name: payload.new.name || prev?.name || "User",
-                theme: payload.new.theme === "light" ? "light" : "dark",
-                telegram_chat_id: payload.new.telegram_chat_id !== undefined ? payload.new.telegram_chat_id : (prev?.telegram_chat_id ?? null),
-                telegram_username: payload.new.telegram_username !== undefined ? payload.new.telegram_username : (prev?.telegram_username ?? null),
-                telegram_link_token: payload.new.telegram_link_token !== undefined ? payload.new.telegram_link_token : (prev?.telegram_link_token ?? null),
+                name: incoming.name || prev?.name || "User",
+                theme: incoming.theme === "light" ? "light" : "dark",
+                telegram_chat_id: incoming.telegram_chat_id !== undefined ? incoming.telegram_chat_id : (prev?.telegram_chat_id ?? null),
+                telegram_username: incoming.telegram_username !== undefined ? incoming.telegram_username : (prev?.telegram_username ?? null),
+                telegram_link_token: incoming.telegram_link_token !== undefined ? incoming.telegram_link_token : (prev?.telegram_link_token ?? null),
               };
               try {
-                if (user?.id) {
+                if (user.id) {
                   const { telegram_link_token: _omitToken, ...cacheSafeUpdated } = updated;
                   window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeUpdated));
                 }
@@ -273,7 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user?.id]);
+  }, [user]);
 
   const signOut = useCallback(async () => {
     const supabase = createClient();
@@ -312,7 +321,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           ...(updates.telegram_link_token !== undefined ? { telegram_link_token: updates.telegram_link_token } : {}),
         };
         try {
-          if (user?.id) {
+          if (user) {
             const { telegram_link_token: _omitToken, ...cacheSafeMerged } = merged;
             window.localStorage.setItem(`arthax_cached_profile_${user.id}`, JSON.stringify(cacheSafeMerged));
           }
@@ -320,7 +329,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return merged;
       });
     },
-    [user?.id]
+    [user]
   );
 
   const contextValue = useMemo(

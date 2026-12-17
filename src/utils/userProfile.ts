@@ -3,11 +3,26 @@
  * Handles Google OAuth, Gmail identities, profile pictures, and fallback names.
  */
 
+export interface UserMetadataFields {
+  iss?: string;
+  avatar_url?: string;
+  picture?: string;
+  full_name?: string;
+  name?: string;
+  [key: string]: unknown;
+}
+
+export interface UserAppMetadataFields {
+  provider?: string;
+  providers?: string[];
+  [key: string]: unknown;
+}
+
 export interface ResolvableUser {
   email?: string | null;
-  user_metadata?: Record<string, any> | null;
-  app_metadata?: Record<string, any> | null;
-  identities?: Array<{ provider?: string; identity_data?: Record<string, any> }> | null;
+  user_metadata?: UserMetadataFields | null;
+  app_metadata?: UserAppMetadataFields | null;
+  identities?: Array<{ provider?: string; identity_data?: UserMetadataFields }> | null;
 }
 
 /**
@@ -30,7 +45,7 @@ export function isGoogleAccount(user?: ResolvableUser | null): boolean {
  */
 export function resolveDisplayName(
   profileName?: string | null,
-  userMetadata?: Record<string, any> | null,
+  userMetadata?: UserMetadataFields | null,
   email?: string | null
 ): string {
   const rawProfileName = profileName?.trim();

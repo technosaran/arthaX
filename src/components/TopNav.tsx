@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import Image from "next/image";
 import {
   User,
   Settings,
@@ -117,7 +118,7 @@ export default function TopNav({
   }, [theme, setTheme, showToast]);
 
   const handleMasterSync = useCallback(async () => {
-    if (!user?.id || isMasterSyncing) return;
+    if (!user || isMasterSyncing) return;
     setIsMasterSyncing(true);
     try {
       const accessToken = await getFreshAccessToken();
@@ -192,7 +193,7 @@ export default function TopNav({
     } finally {
       setIsMasterSyncing(false);
     }
-  }, [user?.id, isMasterSyncing, showToast]);
+  }, [user, isMasterSyncing, showToast]);
 
   return (
     <header
@@ -308,9 +309,12 @@ export default function TopNav({
           >
             <div className="w-7 h-7 md:w-6 md:h-6 rounded-full overflow-hidden flex items-center justify-center relative shrink-0">
               {googleAvatarUrl && !avatarError ? (
-                <img
+                <Image
                   src={googleAvatarUrl}
                   alt={displayName || "Google profile"}
+                  width={28}
+                  height={28}
+                  unoptimized
                   className="w-full h-full object-cover rounded-full"
                   referrerPolicy="no-referrer"
                   onError={() => setFailedAvatarUrl(googleAvatarUrl)}
@@ -348,9 +352,12 @@ export default function TopNav({
               >
                 <div className="w-10 h-10 rounded-full border border-[var(--app-border)] overflow-hidden flex-shrink-0 flex items-center justify-center">
                   {googleAvatarUrl && !avatarError ? (
-                    <img
+                    <Image
                       src={googleAvatarUrl}
                       alt={displayName}
+                      width={40}
+                      height={40}
+                      unoptimized
                       className="w-full h-full object-cover"
                       referrerPolicy="no-referrer"
                       onError={() => setFailedAvatarUrl(googleAvatarUrl)}

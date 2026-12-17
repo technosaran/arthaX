@@ -47,6 +47,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
   const mockedAuth = vi.mocked(getAuthenticatedUser);
   const mockedSupabase = vi.mocked(supabaseAdmin);
   const mockedSync = vi.mocked(syncUserGmailStatements);
+  type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -54,12 +55,12 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("GET /api/v1/integrations/gmail returns disconnected status when no integration exists", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           select: vi.fn().mockReturnValue({
@@ -89,8 +90,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
           }),
         }),
       };
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail", { method: "GET" });
     const res = await getGmailStatus(req);
@@ -103,12 +103,12 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("POST /api/v1/integrations/gmail saves email and password hint as PENDING_AUTH when no OAuth tokens exist", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           select: vi.fn().mockReturnValue({
@@ -137,8 +137,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail", {
       method: "POST",
@@ -161,14 +160,14 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("POST /api/v1/integrations/gmail preserves tokens and keeps status ACTIVE when updating email for existing OAuth integration", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
     const realTokenEncrypted = "aes-gcm:real-google-access-token";
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           select: vi.fn().mockReturnValue({
@@ -206,8 +205,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail", {
       method: "POST",
@@ -228,13 +226,13 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("POST /api/v1/integrations/gmail saves Banking Identity (PAN, DOB, Phone) and auto-generates permutations", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
     const mockUpsert = vi.fn().mockResolvedValue({ data: null, error: null });
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return { upsert: mockUpsert };
       }
@@ -248,8 +246,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail", {
       method: "POST",
@@ -270,12 +267,12 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("DELETE /api/v1/integrations/gmail marks integration as DISCONNECTED", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           update: vi.fn().mockReturnValue({
@@ -284,8 +281,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail", { method: "DELETE" });
     const res = await disconnectGmail(req);
@@ -296,12 +292,12 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
 
   it("POST /api/v1/integrations/gmail/sync discovers SBI statement and returns auto-created account cards", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as AuthUser,
       userId: "user_123",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           select: vi.fn().mockReturnValue({
@@ -318,8 +314,7 @@ describe("Gmail Bank Statement Integration & Auto-Account Creation", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     mockedSync.mockResolvedValueOnce({
       success: true,

@@ -55,21 +55,38 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     global.fetch = vi.fn();
   });
 
+  type SupabaseFromReturn = ReturnType<typeof supabaseAdmin.from>;
+  type AuthUser = NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>;
+  type MockRow = Record<string, unknown>;
+  interface JobPayload {
+    status?: string;
+    error_code?: string | null;
+    statement_id?: string | null;
+    bank_name?: string;
+    metadata?: {
+      is_cas?: boolean;
+      investment_statement_id?: string;
+      dismissed?: boolean;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  }
+
   function createChain(options?: {
-    maybeSingleData?: any;
-    singleData?: any;
-    queryData?: any[];
-    onUpsert?: (payload: any) => void;
-    onUpdate?: (payload: any) => void;
-  }) {
-    const chain: any = {
+    maybeSingleData?: MockRow | null;
+    singleData?: MockRow | null;
+    queryData?: MockRow[];
+    onUpsert?: (payload: JobPayload) => void;
+    onUpdate?: (payload: JobPayload) => void;
+  }): SupabaseFromReturn {
+    const chain: Record<string, unknown> = {
       select: vi.fn().mockReturnThis(),
       insert: vi.fn().mockReturnThis(),
-      update: vi.fn().mockImplementation((payload: any) => {
+      update: vi.fn().mockImplementation((payload: JobPayload) => {
         if (options?.onUpdate) options.onUpdate(payload);
         return chain;
       }),
-      upsert: vi.fn().mockImplementation((payload: any) => {
+      upsert: vi.fn().mockImplementation((payload: JobPayload) => {
         if (options?.onUpsert) options.onUpsert(payload);
         return Promise.resolve({ data: null, error: null });
       }),
@@ -78,10 +95,10 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
       limit: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.queryData ?? [], error: null })),
       maybeSingle: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.maybeSingleData ?? null, error: null })),
       single: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.singleData ?? { id: "job-1" }, error: null })),
-      then: (resolve: (value: { data: any[]; error: null }) => void) =>
+      then: (resolve: (value: { data: MockRow[]; error: null }) => void) =>
         resolve({ data: options?.queryData ?? [], error: null }),
     };
-    return chain;
+    return chain as unknown as SupabaseFromReturn;
   }
 
   it("provides CAS-specific password hints for NSDL, CDSL, and CAMS", () => {
@@ -91,13 +108,12 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
   });
 
   it("records detected encrypted CAS statement in statement_attachment_jobs and surfaces passwordRequired", async () => {
-    const upsertedJobs: any[] = [];
+    const upsertedJobs: JobPayload[] = [];
 
-    vi.mocked(global.fetch).mockImplementation(async (url: any) => {
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
       if (typeof url === "string" && url.includes("/api/py/statements/gmail/sync")) {
-        return {
-          ok: true,
-          json: async () => ({
+        return new Response(
+          JSON.stringify({
             statements: [],
             investment_statements: [],
             review_required_cas: [],
@@ -118,12 +134,13 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
               },
             ],
           }),
-        } as any;
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
       }
-      return { ok: true, json: async () => ({}) } as any;
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChain({
           maybeSingleData: {
@@ -155,17 +172,16 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     expect(upsertedJobs[0].error_code).toBe("PASSWORD_REQUIRED");
     expect(upsertedJobs[0].statement_id).toBeNull();
     expect(upsertedJobs[0].bank_name).toBe("NSDL e-CAS");
-    expect(upsertedJobs[0].metadata.is_cas).toBe(true);
+    expect(upsertedJobs[0].metadata?.is_cas).toBe(true);
   });
 
   it("marks statement_attachment_jobs as RECONCILED once CAS statement parses and ingests", async () => {
-    const upsertedJobs: any[] = [];
+    const upsertedJobs: JobPayload[] = [];
 
-    vi.mocked(global.fetch).mockImplementation(async (url: any) => {
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
       if (typeof url === "string" && url.includes("/api/py/statements/gmail/sync")) {
-        return {
-          ok: true,
-          json: async () => ({
+        return new Response(
+          JSON.stringify({
             statements: [],
             investment_statements: [
               {
@@ -183,9 +199,10 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
             skipped_pan_mismatch: [],
             failed_statements: [],
           }),
-        } as any;
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
       }
-      return { ok: true, json: async () => ({}) } as any;
+      return new Response(JSON.stringify({}), { status: 200, headers: { "Content-Type": "application/json" } });
     });
 
     vi.mocked(supabaseAdmin.rpc).mockResolvedValue({
@@ -198,9 +215,9 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
         duplicates_skipped: 0,
       },
       error: null,
-    } as any);
+    } as unknown as Awaited<ReturnType<typeof supabaseAdmin.rpc>>);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChain({
           maybeSingleData: {
@@ -229,17 +246,17 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     expect(upsertedJobs).toHaveLength(1);
     expect(upsertedJobs[0].status).toBe("RECONCILED");
     expect(upsertedJobs[0].error_code).toBeNull();
-    expect(upsertedJobs[0].metadata.investment_statement_id).toBe("stmt-inv-uuid-1");
+    expect(upsertedJobs[0].metadata?.investment_statement_id).toBe("stmt-inv-uuid-1");
   });
 
   it("automation status separates CAS password jobs and includes quarantined investments", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: userId } as any,
+      user: { id: userId } as unknown as AuthUser,
       userId,
       error: null,
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "statement_attachment_jobs") {
         return createChain({
           queryData: [
@@ -290,13 +307,13 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
 
   it("excludes EMPTY_DOCUMENT_TEXT and dismissed attachment jobs from pendingAttachments and supports dismiss action", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValue({
-      user: { id: userId } as any,
+      user: { id: userId } as unknown as AuthUser,
       userId,
       error: null,
     });
 
-    const updatedPayloads: any[] = [];
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    const updatedPayloads: JobPayload[] = [];
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "statement_attachment_jobs") {
         return createChain({
           maybeSingleData: { id: "33333333-3333-4333-8333-333333333333", metadata: { is_cas: false } },
@@ -354,6 +371,6 @@ describe("Email CAS Detection & Password Prompt Flow", () => {
     expect(postRes.status).toBe(200);
     expect(updatedPayloads).toHaveLength(1);
     expect(updatedPayloads[0].error_code).toBe("DISMISSED");
-    expect(updatedPayloads[0].metadata.dismissed).toBe(true);
+    expect(updatedPayloads[0].metadata?.dismissed).toBe(true);
   });
 });

@@ -5,7 +5,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 vi.mock("../../src/mcp/db", () => ({
   getMcpDb: () => ({
     from: vi.fn(() => {
-      const builder: any = {
+      const builder: Record<string, unknown> = {
         select: vi.fn().mockReturnThis(),
         eq: vi.fn().mockReturnThis(),
         gte: vi.fn().mockReturnThis(),
@@ -75,31 +75,34 @@ describe("ArthaX MCP Server Protocol E2E", () => {
     expect(resourceUris).toContain("arthax://budgets");
 
     // 4. Verify Tool Execution over Protocol
-    const toolCallRes: any = await client.callTool({
+    const toolCallRes = await client.callTool({
       name: "get_net_worth",
       arguments: { currency: "INR" },
     });
     expect(toolCallRes).toHaveProperty("content");
-    expect(Array.isArray(toolCallRes.content)).toBe(true);
-    const parsedNetWorth = JSON.parse(toolCallRes.content[0].text);
+    const toolContent = toolCallRes.content as Array<{ text: string }>;
+    expect(Array.isArray(toolContent)).toBe(true);
+    const parsedNetWorth = JSON.parse(toolContent[0].text);
     expect(parsedNetWorth).toHaveProperty("totalNetWorth");
     expect(parsedNetWorth).toHaveProperty("currency", "INR");
 
-    const forecastRes: any = await client.callTool({
+    const forecastRes = await client.callTool({
       name: "get_cash_flow_forecast",
       arguments: { monthsHistory: 6 },
     });
     expect(forecastRes.isError).not.toBe(true);
-    const parsedForecast = JSON.parse(forecastRes.content[0].text);
+    const forecastContent = forecastRes.content as Array<{ text: string }>;
+    const parsedForecast = JSON.parse(forecastContent[0].text);
     expect(parsedForecast).toHaveProperty("runway");
     expect(parsedForecast).toHaveProperty("currency", "INR");
 
     // 5. Verify Resource Read over Protocol
-    const resourceReadRes: any = await client.readResource({
+    const resourceReadRes = await client.readResource({
       uri: "arthax://portfolio/summary",
     });
     expect(resourceReadRes).toHaveProperty("contents");
-    expect(resourceReadRes.contents[0].uri).toBe("arthax://portfolio/summary");
+    const resourceContents = resourceReadRes.contents as Array<{ uri: string }>;
+    expect(resourceContents[0].uri).toBe("arthax://portfolio/summary");
 
     // Clean up
     await client.close();

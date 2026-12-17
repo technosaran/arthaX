@@ -14,14 +14,16 @@ vi.mock("@/utils/supabase/admin", () => {
 });
 
 // Helper for type-safe PostgrestSingleResponse mocks
-function postgrestMock<T>(data: T, error: any = null): any {
+type RpcReturn = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
+
+function postgrestMock<T>(data: T, error: { message: string } | null = null): RpcReturn {
   return {
     data,
     error,
     count: null,
     status: error ? 400 : 200,
     statusText: error ? "Bad Request" : "OK",
-  };
+  } as unknown as RpcReturn;
 }
 
 describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
@@ -71,7 +73,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       }),
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -107,7 +109,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         return { delete: mockDelete };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
 
@@ -177,7 +179,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       postgrestMock(null, { message: "RPC not available" })
     );
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -200,7 +202,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
 
@@ -257,7 +259,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       }),
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -293,7 +295,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
 
@@ -330,7 +332,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
     );
 
     // Simulate concurrent worker updating debitTx first, so our update returns a conflict/error
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -358,7 +360,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
     // Verified: Safely skipped the pair without throwing or double-inserting
@@ -393,7 +395,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       postgrestMock(null, { message: "RPC not available" })
     );
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -416,7 +418,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
     expect(result.success).toBe(true);
@@ -450,7 +452,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       postgrestMock(null, { message: "RPC not available" })
     );
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "accounts") {
         return {
           select: vi.fn().mockReturnValue({
@@ -473,7 +475,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
     expect(result.success).toBe(true);
@@ -582,7 +584,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
       }),
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "user_settings") {
         return {
           select: vi.fn().mockReturnValue({
@@ -650,7 +652,7 @@ describe("Internal Transfer Reconciliation & Ledger Ingestion Suite", () => {
         return { delete: mockDelete };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const result = await reconcileInternalTransfers(userId, 60);
     expect(result.success).toBe(true);

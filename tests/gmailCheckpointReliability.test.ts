@@ -44,15 +44,40 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     global.fetch = vi.fn();
   });
 
+  type SupabaseFromReturn = ReturnType<typeof supabaseAdmin.from>;
+  type MockRow = Record<string, unknown>;
+
+  function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
   function createChainedMock(options?: {
-    singleData?: any;
-    maybeSingleData?: any;
-    queryData?: any[];
-    onUpsert?: (data: any) => void;
-    onUpdate?: (data: any) => void;
-    errorMap?: Record<string, any>;
+    singleData?: MockRow | null;
+    maybeSingleData?: MockRow | null;
+    queryData?: MockRow[];
+    onUpsert?: (data: MockRow) => void;
+    onUpdate?: (data: MockRow) => void;
+    errorMap?: Record<string, { message: string; code?: string }>;
   }) {
-    const chain: any = {
+    const chain: Record<string, unknown> & {
+      select: ReturnType<typeof vi.fn>;
+      insert: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+      upsert: ReturnType<typeof vi.fn>;
+      delete: ReturnType<typeof vi.fn>;
+      eq: ReturnType<typeof vi.fn>;
+      gt: ReturnType<typeof vi.fn>;
+      gte: ReturnType<typeof vi.fn>;
+      is: ReturnType<typeof vi.fn>;
+      in: ReturnType<typeof vi.fn>;
+      order: ReturnType<typeof vi.fn>;
+      limit: ReturnType<typeof vi.fn>;
+      maybeSingle: ReturnType<typeof vi.fn>;
+      single: ReturnType<typeof vi.fn>;
+    } = {
       select: vi.fn().mockReturnThis(),
       insert: vi.fn().mockImplementation(() => {
         if (options?.errorMap?.insert) {
@@ -60,14 +85,14 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         }
         return chain;
       }),
-      update: vi.fn().mockImplementation((data: any) => {
+      update: vi.fn().mockImplementation((data: MockRow) => {
         if (options?.onUpdate) options.onUpdate(data);
         if (options?.errorMap?.update) {
           return Promise.resolve({ data: null, error: options.errorMap.update });
         }
         return chain;
       }),
-      upsert: vi.fn().mockImplementation((data: any) => {
+      upsert: vi.fn().mockImplementation((data: MockRow) => {
         if (options?.onUpsert) options.onUpsert(data);
         if (options?.errorMap?.upsert) {
           return Promise.resolve({ data: null, error: options.errorMap.upsert });
@@ -90,24 +115,21 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         return Promise.resolve({ data: options?.singleData ?? { id: "test-id" }, error: null });
       }),
     };
-    return chain;
+    return chain as unknown as SupabaseFromReturn & typeof chain;
   }
 
   it("passes configurable bounded batch size to Python calculation service", async () => {
-    let capturedPayload: any = null;
+    let capturedPayload: Record<string, unknown> | null = null;
 
-    vi.mocked(global.fetch).mockImplementation(async (url: any, init?: any) => {
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (typeof url === "string" && url.includes("/api/py/statements/gmail/sync")) {
-        capturedPayload = JSON.parse(init?.body || "{}");
-        return {
-          ok: true,
-          json: async () => ({ statements: [] }),
-        } as any;
+        capturedPayload = JSON.parse(String(init?.body || "{}"));
+        return jsonResponse({ statements: [] });
       }
-      return { ok: true, json: async () => ({}) } as any;
+      return jsonResponse({});
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -128,11 +150,11 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     expect(result.success).toBe(true);
     expect(capturedPayload).not.toBeNull();
     // Verified: Configurable batch size of 50 passed
-    expect(capturedPayload.max_messages).toBe(50);
+    expect((capturedPayload as Record<string, unknown> | null)?.max_messages).toBe(50);
   });
 
   it("tracks attachment states in statement_attachment_jobs with stable deterministic identifiers (no random strings)", async () => {
-    const recordedAttachmentJobs: any[] = [];
+    const recordedAttachmentJobs: MockRow[] = [];
 
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
@@ -152,9 +174,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -203,9 +225,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -217,7 +239,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
             last_sync_at: initialCheckpoint,
           },
           onUpdate: (data) => {
-            if (data.last_sync_at) updatedLastSyncAt = data.last_sync_at;
+            if (typeof data.last_sync_at === "string") updatedLastSyncAt = data.last_sync_at;
           },
         });
       }
@@ -247,9 +269,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -283,10 +305,10 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
   });
 
   it("blocks auto-creating accounts and blocks silent canonical import on DISCREPANCY or REVIEW_REQUIRED", async () => {
-    const insertedAccounts: any[] = [];
-    const upsertedStatements: any[] = [];
-    const upsertedCanonical: any[] = [];
-    const recordedJobs: any[] = [];
+    const insertedAccounts: MockRow[] = [];
+    const upsertedStatements: MockRow[] = [];
+    const upsertedCanonical: MockRow[] = [];
+    const recordedJobs: MockRow[] = [];
 
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
@@ -333,9 +355,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -363,7 +385,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           ],
           error: null,
         });
-        chain.insert = vi.fn().mockImplementation((payload: any) => {
+        chain.insert = vi.fn().mockImplementation((payload: MockRow) => {
           insertedAccounts.push(payload);
           return chain;
         });
@@ -384,12 +406,13 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         const chain = createChainedMock({
           onUpsert: (rows) => upsertedCanonical.push(rows),
         });
-        chain.select = vi.fn().mockImplementation(() =>
-          Promise.resolve({
-            data: [{ id: "canon-tx-1", dedup_hash: upsertedCanonical[0]?.[0]?.dedup_hash || "h1" }],
+        chain.select = vi.fn().mockImplementation(() => {
+          const firstRow = (upsertedCanonical[0] as unknown as MockRow[] | undefined)?.[0];
+          return Promise.resolve({
+            data: [{ id: "canon-tx-1", dedup_hash: String(firstRow?.dedup_hash || "h1") }],
             error: null,
-          })
-        );
+          });
+        });
         return chain;
       }
       return createChainedMock();
@@ -407,7 +430,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
   });
 
   it("does not silently mark sync COMPLETED when account auto-creation fails or when a generic 'Account' card exists", async () => {
-    const recordedFailedJobs: any[] = [];
+    const recordedFailedJobs: MockRow[] = [];
 
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
@@ -442,9 +465,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -487,18 +510,17 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     const quotaUserId = "usr-quota-guard-test";
     resetGmailSyncGuardsForTests();
 
-    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: false,
-      status: 429,
-      headers: { get: (k: string) => (k.toLowerCase() === "retry-after" ? "65" : null) },
-      text: async () =>
+    const fetchMock = vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(
         JSON.stringify({
           detail: "Gmail API quota temporarily exceeded (totalQueryCostPerMinutePerUser)",
           retry_after_seconds: 65,
         }),
-    } as any);
+        { status: 429, headers: { "retry-after": "65", "Content-Type": "application/json" } }
+      )
+    );
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -595,9 +617,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -630,7 +652,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         chain.insert = vi.fn(async (row: Record<string, unknown>) => {
           insertedExpenses.push(row);
           return { data: null, error: null };
-        });
+        }) as unknown as typeof chain.insert;
         return chain;
       }
       if (table === "statement_attachment_jobs") {
@@ -721,9 +743,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         alert_transactions: [],
         failed_statements: [],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -799,9 +821,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       ok: false,
       status: 503,
       text: async () => "Service Unavailable",
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -830,35 +852,25 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     process.env.GOOGLE_CLIENT_SECRET = "client-secret";
 
     let pyCalls = 0;
-    vi.mocked(global.fetch).mockImplementation(async (url: any, init?: any) => {
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
       const s = String(url);
       if (s.includes("/api/py/statements/gmail/sync")) {
         pyCalls++;
-        const payload = JSON.parse(init?.body || "{}");
+        const payload = JSON.parse(String(init?.body || "{}"));
         if (pyCalls === 1) {
           expect(payload.access_token).toBe("stale-access-token");
-          return {
-            ok: false,
-            status: 401,
-            text: async () => JSON.stringify({ detail: "Invalid Credentials" }),
-          } as any;
+          return jsonResponse({ detail: "Invalid Credentials" }, 401);
         }
         expect(payload.access_token).toBe("fresh-access-token-after-401");
-        return {
-          ok: true,
-          json: async () => ({ statements: [] }),
-        } as any;
+        return jsonResponse({ statements: [] });
       }
       if (s.includes("oauth2.googleapis.com/token")) {
-        return {
-          ok: true,
-          json: async () => ({ access_token: "fresh-access-token-after-401", expires_in: 3600 }),
-        } as any;
+        return jsonResponse({ access_token: "fresh-access-token-after-401", expires_in: 3600 });
       }
-      return { ok: true, json: async () => ({}) } as any;
+      return jsonResponse({});
     });
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -910,9 +922,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -937,7 +949,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           upsert: vi.fn().mockReturnValue({
             select: vi.fn().mockResolvedValue({ data: null, error: { message: "canonical db write failed" } }),
           }),
-        };
+        } as unknown as SupabaseFromReturn;
       }
       if (table === "statement_attachment_jobs") {
         return createChainedMock({
@@ -987,9 +999,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
           },
         ],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -1076,9 +1088,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         statements: [],
         alert_transactions: [],
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       queriedTables.push(table);
       if (table === "gmail_integrations") {
         return createChainedMock({
@@ -1135,14 +1147,15 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     const uid = "usr-html-502-1";
     resetGmailSyncGuardsForTests();
 
-    const recordedFailures: any[] = [];
-    vi.mocked(global.fetch).mockResolvedValue({
-      ok: false,
-      status: 502,
-      text: async () => "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>Bad Gateway</h1></body></html>",
-    } as any);
+    const recordedFailures: MockRow[] = [];
+    vi.mocked(global.fetch).mockResolvedValue(
+      new Response(
+        "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>Bad Gateway</h1></body></html>",
+        { status: 502, headers: { "Content-Type": "text/html" } }
+      )
+    );
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         return createChainedMock({
           maybeSingleData: {
@@ -1157,11 +1170,11 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
       if (table === "automation_jobs") {
         return {
           ...createChainedMock({ maybeSingleData: { id: "job-502" } }),
-          update: vi.fn((payload: any) => {
+          update: vi.fn((payload: MockRow) => {
             recordedFailures.push(payload);
             return createChainedMock();
           }),
-        };
+        } as unknown as SupabaseFromReturn;
       }
       return createChainedMock();
     });
@@ -1177,7 +1190,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     const uid = "usr-budget-partial-1";
     resetGmailSyncGuardsForTests();
     const priorSyncAt = "2026-12-01T10:00:00.000Z";
-    const integrationUpdates: any[] = [];
+    const integrationUpdates: MockRow[] = [];
 
     const fetchMock = vi.mocked(global.fetch).mockResolvedValue({
       ok: true,
@@ -1193,9 +1206,9 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
         review_required_cas: [],
         rate_limited: false,
       }),
-    } as any);
+    } as Response);
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "gmail_integrations") {
         const mock = createChainedMock({
           maybeSingleData: {

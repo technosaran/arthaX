@@ -49,7 +49,7 @@ describe("Zerodha Scheduled Cron API Endpoint", () => {
   it("rejects unauthorized cron triggers with 401 when CRON_SECRET does not match", async () => {
     // Override NODE_ENV and VITEST to test authentication logic
     (process.env as Record<string, string>).NODE_ENV = "production";
-    delete (process.env as any).VITEST;
+    delete (process.env as Record<string, string | undefined>).VITEST;
 
     const req = new NextRequest("https://arthax.vercel.app/api/v1/integrations/zerodha/cron", {
       method: "GET",

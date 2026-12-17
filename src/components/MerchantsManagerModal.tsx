@@ -68,9 +68,11 @@ export default function MerchantsManagerModal({
   }, [showToast]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const t = setTimeout(() => {
       void loadMerchants();
-    }
+    }, 0);
+    return () => clearTimeout(t);
   }, [isOpen, loadMerchants]);
 
   const filteredMerchants = useMemo(() => {

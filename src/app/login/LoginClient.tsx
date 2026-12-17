@@ -54,7 +54,7 @@ export default function LoginClient() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [manualErrorMessage, setErrorMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{
     fullName?: string;
     email?: string;
@@ -62,7 +62,46 @@ export default function LoginClient() {
     confirmPassword?: string;
   }>({});
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [safeNextPath, setSafeNextPath] = useState<string>("/");
+
+  const clientSearchAndHash = useSyncExternalStore(
+    () => () => {},
+    () => `${window.location.search}:::${window.location.hash}`,
+    () => ":::"
+  );
+  const [rawSearch, rawHash] = clientSearchAndHash.split(":::");
+  const urlAuthError = (() => {
+    if (!rawSearch && !rawHash) return null;
+    const params = new URLSearchParams(rawSearch);
+    const hashParams = new URLSearchParams((rawHash || "").replace(/^#/, ""));
+    const err =
+      params.get("error_description") ||
+      params.get("error") ||
+      hashParams.get("error_description") ||
+      hashParams.get("error");
+    if (!err) return null;
+    if (err === "auth_callback_failed") {
+      return "Google authentication failed or was cancelled. Please try again.";
+    }
+    if (err === "missing_config") {
+      return "Authentication configuration error: Supabase URL or keys are missing.";
+    }
+    return `Authentication error: ${err}`;
+  })();
+  const errorMessage = manualErrorMessage ?? urlAuthError;
+  const safeNextPath = (() => {
+    const rawNext = new URLSearchParams(rawSearch).get("next");
+    if (
+      rawNext &&
+      /^\/(?![/\\])[^\r\n]*$/.test(rawNext) &&
+      rawNext !== "/login" &&
+      !rawNext.startsWith("/login?") &&
+      !rawNext.startsWith("/login#")
+    ) {
+      return rawNext;
+    }
+    return "/";
+  })();
+
   const redirectTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const errorBannerRef = useRef<HTMLDivElement>(null);
 
@@ -73,33 +112,6 @@ export default function LoginClient() {
   }, [errorMessage]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    const err =
-      params.get("error_description") ||
-      params.get("error") ||
-      hashParams.get("error_description") ||
-      hashParams.get("error");
-    if (err) {
-      if (err === "auth_callback_failed") {
-        setErrorMessage("Google authentication failed or was cancelled. Please try again.");
-      } else if (err === "missing_config") {
-        setErrorMessage("Authentication configuration error: Supabase URL or keys are missing.");
-      } else {
-        setErrorMessage(`Authentication error: ${err}`);
-      }
-    }
-    const rawNext = params.get("next");
-    if (
-      rawNext &&
-      /^\/(?![/\\])[^\r\n]*$/.test(rawNext) &&
-      rawNext !== "/login" &&
-      !rawNext.startsWith("/login?") &&
-      !rawNext.startsWith("/login#")
-    ) {
-      setSafeNextPath(rawNext);
-    }
     return () => {
       redirectTimersRef.current.forEach((t) => clearTimeout(t));
       redirectTimersRef.current = [];

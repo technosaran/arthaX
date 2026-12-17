@@ -24,14 +24,21 @@ describe("Integrations State Hydration & Caching (Zero-Flash)", () => {
       key: (i: number) => Array.from(storageMap.keys())[i] ?? null,
     };
 
-    (globalThis as any).window = {
+    type MockWindowHost = {
+      window?: {
+        localStorage: typeof mockLocalStorage;
+        dispatchEvent: () => boolean;
+      };
+    };
+
+    (globalThis as unknown as MockWindowHost).window = {
       localStorage: mockLocalStorage,
       dispatchEvent: () => true,
     };
   });
 
   afterAll(() => {
-    delete (globalThis as any).window;
+    delete (globalThis as unknown as { window?: unknown }).window;
   });
 
   beforeEach(() => {

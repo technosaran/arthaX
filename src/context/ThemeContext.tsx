@@ -1,6 +1,14 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 
@@ -51,37 +59,44 @@ function applyThemeToDOM(t: ThemeMode, suppressTransition: boolean) {
   }
 }
 
+function readLocalStorageTheme(): ThemeMode {
+  if (typeof window === "undefined") return "dark";
+  try {
+    const saved = window.localStorage.getItem("arthax_theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
+  return "dark";
+}
+
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const { user, profile, loading: authLoading, updateProfileLocally } = useAuth();
-  const [theme, setThemeState] = useState<ThemeMode>("dark");
-  const hasMountedRef = useRef(false);
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const initialLocalTheme = useSyncExternalStore(subscribeNoop, readLocalStorageTheme, (): ThemeMode => "dark");
+  const [manualTheme, setManualTheme] = useState<ThemeMode | null>(null);
+  const [trackedProfileTheme, setTrackedProfileTheme] = useState<string | undefined>(profile?.theme);
+  const theme: ThemeMode =
+    manualTheme ??
+    (profile?.theme === "light" || profile?.theme === "dark" ? profile.theme : initialLocalTheme);
 
-  // Sync initial theme from localStorage without forcing a layout reflow
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const saved = localStorage.getItem("arthax_theme");
-    if (saved === "light" || saved === "dark") {
-      setThemeState(saved);
-      applyThemeToDOM(saved, false);
+  if (profile?.theme !== trackedProfileTheme) {
+    setTrackedProfileTheme(profile?.theme);
+    if (profile?.theme === "light" || profile?.theme === "dark") {
+      setManualTheme(profile.theme);
     }
-    hasMountedRef.current = true;
-  }, []);
+  }
 
-  // Reuse AuthContext's user_settings profile & Realtime channel instead of duplicating DB queries & WebSockets
   useEffect(() => {
-    const profileTheme = profile?.theme;
-    if (profileTheme === "light" || profileTheme === "dark") {
-      setThemeState(profileTheme);
-      applyThemeToDOM(profileTheme, hasMountedRef.current);
+    applyThemeToDOM(theme, false);
+    if (profile?.theme === "light" || profile?.theme === "dark") {
       try {
-        localStorage.setItem("arthax_theme", profileTheme);
+        localStorage.setItem("arthax_theme", profile.theme);
       } catch {}
     }
-  }, [profile?.theme]);
+  }, [theme, profile?.theme]);
 
   const setTheme = useCallback(
     async (newTheme: ThemeMode) => {
-      setThemeState(newTheme);
+      setManualTheme(newTheme);
       applyThemeToDOM(newTheme, true);
       try {
         localStorage.setItem("arthax_theme", newTheme);

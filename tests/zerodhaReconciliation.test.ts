@@ -35,7 +35,7 @@ vi.stubGlobal("fetch", mockFetch);
 import { syncAllZerodhaSections } from "@/utils/zerodha";
 
 describe("Zerodha Multi-Demat Isolation & ISIN Sync", () => {
-  const upsertedCalls: Array<{ table: string; rows: any[]; opts: any }> = [];
+  const upsertedCalls: Array<{ table: string; rows: Array<Record<string, unknown>>; opts: Record<string, unknown> }> = [];
   const deletedCalls: Array<{ table: string; ids: string[] }> = [];
 
   beforeEach(() => {
@@ -125,7 +125,7 @@ describe("Zerodha Multi-Demat Isolation & ISIN Sync", () => {
       }
       if (table === "mutual_fund_holdings") {
         return {
-          upsert: async (rows: any[], opts: any) => {
+          upsert: async (rows: Array<Record<string, unknown>>, opts: Record<string, unknown>) => {
             upsertedCalls.push({ table, rows, opts });
             return { error: null };
           },
@@ -141,7 +141,7 @@ describe("Zerodha Multi-Demat Isolation & ISIN Sync", () => {
       }
       if (table === "stock_holdings") {
         return {
-          upsert: async (rows: any[], opts: any) => {
+          upsert: async (rows: Array<Record<string, unknown>>, opts: Record<string, unknown>) => {
             upsertedCalls.push({ table, rows, opts });
             return { error: null };
           },
@@ -177,12 +177,16 @@ describe("Zerodha Multi-Demat Isolation & ISIN Sync", () => {
           eq: async () => ({ data: [], error: null }),
           ilike: async () => ({ data: [], error: null }),
         }),
-        upsert: async (rows: any[], opts: any) => {
+        upsert: async (rows: Array<Record<string, unknown>>, opts: Record<string, unknown>) => {
           upsertedCalls.push({ table, rows, opts });
           return { error: null };
         },
         delete: () => {
-          const delChain: any = {
+          interface DelChain {
+            eq: () => DelChain;
+            then: (resolve: (v: unknown) => void) => void;
+          }
+          const delChain: DelChain = {
             eq: () => delChain,
             then: (resolve: (v: unknown) => void) => resolve({ error: null }),
           };

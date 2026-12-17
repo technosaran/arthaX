@@ -317,9 +317,18 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
     const { handleListAccounts } = await import("@/mcp/tools/accounts");
     const { handleRecordExpense, handleRecordTransfer } = await import("@/mcp/tools/recordAction");
 
-    const mockDb: any = {
+    interface MockBuilder {
+      select: () => MockBuilder;
+      eq: () => MockBuilder;
+      is: () => MockBuilder;
+      gte: () => MockBuilder;
+      lte: () => MockBuilder;
+      then: (resolve: (v: { data: unknown[]; error: null }) => void) => void;
+    }
+
+    const mockDb = {
       from: vi.fn((table: string) => {
-        const b: any = {
+        const b: MockBuilder = {
           select: () => b,
           eq: () => b,
           is: () => b,
@@ -368,12 +377,12 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
         };
         return b;
       }),
-    };
+    } as unknown as import("@supabase/supabase-js").SupabaseClient<import("@/types/database.types").Database>;
 
     const holdings = await handleGetHoldings(mockDb, "u-1", "all");
-    expect(holdings.bullion[0].weightGrams).toBe(40);
-    expect(holdings.bullion[0].currentValue).toBe(320000);
-    expect(holdings.crypto[0].symbol).toBe("BTC");
+    expect(holdings.bullion?.[0].weightGrams).toBe(40);
+    expect(holdings.bullion?.[0].currentValue).toBe(320000);
+    expect(holdings.crypto?.[0].symbol).toBe("BTC");
 
     const budgets = await handleGetBudgets(mockDb, "u-1", "2026-11");
     expect(budgets.budgets).toHaveLength(1);
@@ -411,7 +420,14 @@ describe("Audit Fixes Regression Suite (TypeScript Calculations & APIs)", () => 
     vi.doMock("@/utils/supabase/admin", () => ({
       supabaseAdmin: {
         from: vi.fn((table: string) => {
-          const b: any = {
+          interface MockAdminBuilder {
+            select: () => MockAdminBuilder;
+            eq: () => MockAdminBuilder;
+            limit: () => MockAdminBuilder;
+            maybeSingle: () => Promise<{ data: unknown; error: null }>;
+            then: (resolve: (v: { data: unknown[]; error: null }) => void) => void;
+          }
+          const b: MockAdminBuilder = {
             select: () => b,
             eq: () => b,
             limit: () => b,

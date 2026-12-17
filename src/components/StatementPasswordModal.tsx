@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
   Lock,
   Eye,
@@ -77,22 +77,24 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
   const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const [storeForFuture, setStoreForFuture] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [prevModalSignature, setPrevModalSignature] = useState<string>("");
+  const currentModalSignature = `${isOpen ? "1" : "0"}:${banks.join("|")}`;
 
-  // Initialize password inputs when banks change
-  useEffect(() => {
-    if (isOpen && banks.length > 0) {
-      setPasswords((prev) => {
-        const next: Record<string, string> = { ...prev };
-        for (const b of banks) {
-          if (next[b] === undefined) {
-            next[b] = "";
-          }
+  if (isOpen && banks.length > 0 && currentModalSignature !== prevModalSignature) {
+    setPrevModalSignature(currentModalSignature);
+    setPasswords((prev) => {
+      const next: Record<string, string> = { ...prev };
+      for (const b of banks) {
+        if (next[b] === undefined) {
+          next[b] = "";
         }
-        return next;
-      });
-      setErrorMessage(null);
-    }
-  }, [isOpen, banks]);
+      }
+      return next;
+    });
+    setErrorMessage(null);
+  } else if (!isOpen && prevModalSignature !== "") {
+    setPrevModalSignature("");
+  }
 
   const handlePasswordChange = (bank: string, val: string) => {
     setPasswords((prev) => ({ ...prev, [bank]: val }));
@@ -120,8 +122,9 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
         }
       }
       await onDecrypt(cleanPasswords, storeForFuture);
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Failed to decrypt statements with provided password(s).");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      setErrorMessage(msg || "Failed to decrypt statements with provided password(s).");
     }
   };
 

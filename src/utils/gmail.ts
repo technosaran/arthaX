@@ -17,7 +17,7 @@ import {
   getVercelPythonFallbackUrl,
 } from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
-import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
+import { enrichAmbiguousTransactions, type EnrichableTransaction } from "@/utils/statementEnricher";
 import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
 import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions";
 import crypto from "crypto";
@@ -341,9 +341,26 @@ async function loadProcessedGmailSkips(
     if (!table || typeof table.select !== "function") {
       return { skipMessageIds: [], skipAttachmentKeys: [], priorJobStates };
     }
-    let query: any = table
+    interface PriorAttachmentQueryRow {
+      message_id?: string | null;
+      attachment_id?: string | null;
+      filename?: string | null;
+      status?: string | null;
+      error_code?: string | null;
+      bank_name?: string | null;
+      retry_count?: number | null;
+      updated_at?: string | null;
+      metadata?: Record<string, unknown> | null;
+    }
+
+    const baseQuery = table
       .select("message_id, attachment_id, filename, status, error_code, bank_name, retry_count, updated_at, metadata")
       .eq("user_id", userId);
+    type ChainableQuery = typeof baseQuery & {
+      order?: (col: string, opts?: { ascending?: boolean }) => ChainableQuery;
+      limit?: (n: number) => ChainableQuery;
+    };
+    let query: ChainableQuery = baseQuery as ChainableQuery;
     if (typeof query?.order === "function") {
       query = query.order("updated_at", { ascending: false });
     }
@@ -351,7 +368,7 @@ async function loadProcessedGmailSkips(
       query = query.limit(1000);
     }
     const res = await query;
-    const rawRows: any[] = Array.isArray(res?.data) ? res.data : [];
+    const rawRows: PriorAttachmentQueryRow[] = Array.isArray(res?.data) ? (res.data as PriorAttachmentQueryRow[]) : [];
     const sortedRows = rawRows
       .map((r, idx) => ({
         row: r,
@@ -940,7 +957,112 @@ async function executeSyncUserGmailStatements(
       }
     }
 
-    let pyData: any = null;
+    interface GmailTransactionPayload extends EnrichableTransaction {
+      transaction_date?: string | null;
+      value_date?: string | null;
+      transaction_reference?: string | null;
+      matched_family_member_id?: string | null;
+      matched_family_member_name?: string | null;
+      channel?: string | null;
+      requires_review?: boolean | null;
+      tags?: string[] | null;
+      raw_metadata?: Record<string, unknown> | null;
+      email_metadata?: Record<string, unknown> | null;
+      is_card?: boolean | null;
+      card_type?: string | null;
+      account_last_four?: string | null;
+      account_last4?: string | null;
+      card_last_four?: string | null;
+      card_last4?: string | null;
+      bank_name?: string | null;
+      message_id?: string | null;
+      subject?: string | null;
+    }
+
+    interface GmailStatementPayload {
+      success?: boolean;
+      is_cas?: boolean;
+      file_name?: string;
+      file_hash?: string;
+      message_id?: string;
+      attachment_id?: string;
+      bank_name?: string;
+      detected_bank?: string;
+      error_code?: string;
+      errors?: unknown[];
+      parser_version?: string;
+      reconciliation_status?: string;
+      import_eligible?: boolean;
+      email_metadata?: Record<string, unknown> & { message_id?: string; date?: string };
+      raw_metadata?: Record<string, unknown>;
+      metadata?: Record<string, unknown> & {
+        account_number?: string;
+        account_number_masked?: string | null;
+        account_last_four?: string;
+        account_last4?: string;
+        account_type?: string;
+        statement_period_start?: string;
+        statement_period_end?: string;
+        opening_balance?: number | string | null;
+        closing_balance?: number | string | null;
+      };
+      validation?: {
+        is_valid?: boolean;
+        reconciliation_tier?: string;
+        ambiguous_rows_count?: number;
+        total_credits?: number | string;
+        total_debits?: number | string;
+        errors?: unknown[];
+        warnings?: unknown[];
+      };
+      transactions?: GmailTransactionPayload[];
+      password_hints?: unknown;
+      [key: string]: unknown;
+    }
+
+    type InvestmentStatementArg = Parameters<typeof enrichAndIngestInvestmentStatement>[1];
+
+    interface GmailCasItem extends Omit<InvestmentStatementArg, "source_type" | "file_name" | "file_hash"> {
+      is_cas?: boolean;
+      file_name?: string;
+      file_hash?: string;
+      message_id?: string;
+      attachment_id?: string;
+      detected_bank?: string;
+      bank_name?: string;
+      source_type?: string;
+      error_code?: string;
+      errors?: string[];
+      email_date?: string;
+      email_metadata?: Record<string, unknown> & { message_id?: string; date?: string };
+      pan_masked?: string;
+      password_hints?: unknown;
+      statement_payload?: InvestmentStatementArg & Record<string, unknown>;
+      quarantined?: boolean;
+      statement_id?: string;
+      import_status?: string;
+      [key: string]: unknown;
+    }
+
+    interface PythonGmailSyncResponse {
+      rate_limited?: boolean;
+      retry_after_seconds?: number;
+      time_budget_exceeded?: boolean;
+      messages_scanned?: number;
+      skipped_non_financial?: number;
+      statements?: GmailStatementPayload[];
+      investment_statements?: GmailCasItem[];
+      alert_transactions?: GmailTransactionPayload[];
+      failed_statements?: Array<GmailStatementPayload & { is_cas?: boolean; password_hints?: unknown }>;
+      skipped_pan_mismatch?: GmailCasItem[];
+      review_required_cas?: GmailCasItem[];
+      password_required?: Array<Record<string, unknown>>;
+      password_required_count?: number;
+      error?: string;
+      message?: string;
+    }
+
+    let pyData: PythonGmailSyncResponse | null = null;
     const callPythonGmailSync = async (
       tokenToUse: string,
       targetBaseUrl = activePythonUrl,
@@ -1186,20 +1308,20 @@ async function executeSyncUserGmailStatements(
       pyRetryAfterSeconds = setGmailQuotaCooldown(userId, Number(pyData?.retry_after_seconds || 65));
     }
 
-    const statements: any[] = pyData?.statements || [];
-    const pyInvestmentStatements: any[] = pyData?.investment_statements || [];
-    const pyAlertTransactions: any[] = Array.isArray(pyData?.alert_transactions) ? pyData.alert_transactions : [];
-    const pyFailedStatements: any[] = pyData?.failed_statements || [];
-    const pySkippedPanMismatch: any[] = pyData?.skipped_pan_mismatch || [];
-    const pyReviewRequiredCas: any[] = pyData?.review_required_cas || [];
+    const statements: GmailStatementPayload[] = pyData?.statements || [];
+    const pyInvestmentStatements: GmailCasItem[] = pyData?.investment_statements || [];
+    const pyAlertTransactions: GmailTransactionPayload[] = Array.isArray(pyData?.alert_transactions) ? pyData.alert_transactions : [];
+    const pyFailedStatements: GmailStatementPayload[] = pyData?.failed_statements || [];
+    const pySkippedPanMismatch: GmailCasItem[] = pyData?.skipped_pan_mismatch || [];
+    const pyReviewRequiredCas: GmailCasItem[] = pyData?.review_required_cas || [];
 
     let casStatementsCount = 0;
     let investmentTransactionsImported = 0;
-    const casFailedStatements: any[] = [
-      ...pyFailedStatements.filter((f: any) => Boolean(f?.is_cas)),
+    const casFailedStatements: Array<GmailStatementPayload | GmailCasItem> = [
+      ...pyFailedStatements.filter((f) => Boolean(f?.is_cas)),
     ];
 
-    const resolveCasIds = (item: any, fallbackFileName: string) => {
+    const resolveCasIds = (item: GmailCasItem | GmailStatementPayload, fallbackFileName: string) => {
       const fileName = item?.file_name || fallbackFileName;
       const messageId =
         item?.email_metadata?.message_id ||
@@ -1215,7 +1337,7 @@ async function executeSyncUserGmailStatements(
     };
 
     const upsertCasAttachmentJob = async (params: {
-      item: any;
+      item: GmailCasItem | GmailStatementPayload;
       fallbackFileName: string;
       status: "PARSED" | "RECONCILED" | "FAILED";
       errorCode?: string | null;
@@ -1310,7 +1432,8 @@ async function executeSyncUserGmailStatements(
             status: isQ ? "PARSED" : quarantineRes.success ? "RECONCILED" : "FAILED",
             errorCode: isQ ? "PAN_UNVERIFIED_REVIEW_REQUIRED" : quarantineRes.success ? null : "REVIEW_REQUIRED",
             errorMessage: isQ
-              ? (Array.isArray(revCas?.errors) ? revCas.errors[0] : null) || "CAS PAN could not be verified; review & approve to import."
+              ? (Array.isArray(revCas?.errors) && typeof revCas.errors[0] === "string" ? revCas.errors[0] : null) ||
+                "CAS PAN could not be verified; review & approve to import."
               : null,
             investmentStatementId: quarantineRes.statementId || null,
             extraMeta: { quarantined: isQ },
@@ -1345,7 +1468,15 @@ async function executeSyncUserGmailStatements(
 
     for (const casStmt of pyInvestmentStatements) {
       try {
-        const ingestRes = await enrichAndIngestInvestmentStatement(userId, casStmt);
+        const ingestRes = await enrichAndIngestInvestmentStatement(
+          userId,
+          {
+            ...casStmt,
+            source_type: casStmt.source_type || "CAMS_CAS",
+            file_name: casStmt.file_name || "CAS.pdf",
+            file_hash: casStmt.file_hash || "",
+          } as InvestmentStatementArg
+        );
         if (ingestRes.quarantined) {
           const quarantineMsg = ingestRes.conflict
             ? "Holdings reconciliation conflict detected; statement quarantined for review."
@@ -1418,7 +1549,7 @@ async function executeSyncUserGmailStatements(
       }
     }
 
-    const isStatementFatalFailure = (s: any): boolean => {
+    const isStatementFatalFailure = (s: GmailStatementPayload): boolean => {
       if (s?.success) return false;
       const stmtErrors = Array.isArray(s?.errors) ? s.errors.map(String) : [];
       const hasFatalError =
@@ -1435,7 +1566,7 @@ async function executeSyncUserGmailStatements(
     };
 
     const accountsCreated: string[] = [];
-    const persistenceFailedStatements: any[] = [];
+    const persistenceFailedStatements: GmailStatementPayload[] = [];
     let totalImported = 0;
     let totalDuplicates = 0;
 
@@ -1804,10 +1935,17 @@ async function executeSyncUserGmailStatements(
       }
 
       // Attempt atomic SQL ingestion via fn_ingest_bank_statement_atomic first (single-txn account + statement + canonical + ledger + balance)
-      const enrichedTxs = await enrichAmbiguousTransactions(txs as any[]);
+      const enrichedTxs = await enrichAmbiguousTransactions(
+        txs.map((t) => ({
+          ...t,
+          amount: t.amount ?? 0,
+          transaction_date: String(t.transaction_date || ""),
+          direction: t.direction || "DEBIT",
+        }))
+      );
       const isProdRuntime =
         process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
-      const rpcTxPayload = enrichedTxs.map((t: any) => {
+      const rpcTxPayload = enrichedTxs.map((t) => {
         const parsedAmount = validateMonetaryAmount(t.amount, {
           fieldName: "Gmail transaction amount",
           allowNegative: false,
@@ -1882,7 +2020,23 @@ async function executeSyncUserGmailStatements(
           p_new_account_type: newAccountSpec?.type || null,
           p_new_account_classification: newAccountSpec?.classification || null,
           p_new_account_last_four: newAccountSpec?.lastFour || null,
-        })) as { data?: any; error?: { code?: string; message?: string } | null } | undefined;
+        })) as {
+          data?: {
+            success?: boolean;
+            blocked?: boolean;
+            duplicate?: boolean;
+            statement?: { id?: string } | null;
+            statement_id?: string;
+            imported?: number;
+            imported_count?: number;
+            duplicates?: number;
+            duplicate_count?: number;
+            account_id?: string;
+            balance_conflict?: boolean;
+            balance_conflict_error?: string;
+          } | null;
+          error?: { code?: string; message?: string } | null;
+        } | undefined;
 
         if (rpcRes && typeof rpcRes === "object" && ("data" in rpcRes || "error" in rpcRes)) {
           const { data: atomicData, error: atomicErr } = rpcRes;
@@ -2226,8 +2380,8 @@ async function executeSyncUserGmailStatements(
         ledgerRows.push({
           amount: parsedAmount,
           category: normalizedCat,
-          transaction_date: t.transaction_date,
-          direction: t.direction,
+          transaction_date: String(t.transaction_date || ""),
+          direction: t.direction || "DEBIT",
           original_narration: t.original_narration,
           normalized_narration: t.normalized_narration,
           counterparty_name: t.counterparty_name,
@@ -2382,7 +2536,7 @@ async function executeSyncUserGmailStatements(
     // as immediate ledger entries so POS/local spends appear even before the monthly PDF arrives.
     let alertTransactionsImported = 0;
     if (pyAlertTransactions.length > 0) {
-      let enrichedAlerts: any[] = pyAlertTransactions;
+      let enrichedAlerts: GmailTransactionPayload[] = pyAlertTransactions;
       try {
         enrichedAlerts = await enrichAmbiguousTransactions(pyAlertTransactions);
       } catch (enrichAlertErr) {
@@ -2390,7 +2544,7 @@ async function executeSyncUserGmailStatements(
       }
 
       const userAccounts = await getOrLoadUserAccounts();
-      const resolveAlertAccountId = (alertTx: any): string | null => {
+      const resolveAlertAccountId = (alertTx: GmailTransactionPayload): string | null => {
         const isCard = Boolean(alertTx.is_card);
         const cardType = String(alertTx.card_type || alertTx.channel || "").toUpperCase();
         const acctLast4 = isCard ? "" : String(alertTx.account_last_four || alertTx.account_last4 || "").trim();
@@ -2471,14 +2625,17 @@ async function executeSyncUserGmailStatements(
         const minStr = minDate.toISOString().slice(0, 10);
         const maxStr = maxDate.toISOString().slice(0, 10);
 
-        const expQuery: any = supabaseAdmin
+        const expBase = supabaseAdmin
           .from("expenses")
           .select("id, amount, expense_date, account_id, notes, canonical_transaction_id, tags")
           .eq("user_id", userId);
-        const incQuery: any = supabaseAdmin
+        const incBase = supabaseAdmin
           .from("income")
           .select("id, amount, received_date, account_id, notes, canonical_transaction_id, tags")
           .eq("user_id", userId);
+        type DateFilterQuery<Q> = Q & { gte?: (col: string, val: string) => Q & { lte: (col: string, val: string) => Q } };
+        const expQuery = expBase as DateFilterQuery<typeof expBase>;
+        const incQuery = incBase as DateFilterQuery<typeof incBase>;
 
         const [expRes, incRes] = await Promise.all([
           typeof expQuery.gte === "function" && typeof expQuery.lte === "function"
@@ -2771,8 +2928,8 @@ async function executeSyncUserGmailStatements(
       logger.warn("Transfer reconciliation notice during Gmail sync", "GmailService", { error: String(recErr) });
     }
 
-    const isNonFinancialFailure = (f: any) => {
-      const errsStr = (f.errors || []).join(" ").toLowerCase();
+    const isNonFinancialFailure = (f: GmailStatementPayload | GmailCasItem) => {
+      const errsStr = (f.errors || []).map(String).join(" ").toLowerCase();
       return (
         f.error_code === "NON_FINANCIAL_DOCUMENT" ||
         f.error_code === "NON_BANK_INVESTMENT_DOCUMENT" ||
@@ -2782,13 +2939,13 @@ async function executeSyncUserGmailStatements(
       );
     };
 
-    const failedStatements = [
-      ...statements.filter((s: any) => isStatementFatalFailure(s)),
+    const failedStatements: Array<GmailStatementPayload | GmailCasItem> = [
+      ...statements.filter((s) => isStatementFatalFailure(s)),
       ...persistenceFailedStatements,
       ...casFailedStatements,
     ];
-    const actionableFailedStatements = failedStatements.filter((f: any) => !isNonFinancialFailure(f));
-    const financialStatements = statements.filter((s: any) => !isNonFinancialFailure(s));
+    const actionableFailedStatements = failedStatements.filter((f) => !isNonFinancialFailure(f));
+    const financialStatements = statements.filter((s) => !isNonFinancialFailure(s));
     const totalActionableSources = financialStatements.length + casStatementsCount + casFailedStatements.length;
     const hasFailures = actionableFailedStatements.length > 0;
     const allSourcesFailed =
@@ -2977,7 +3134,7 @@ async function executeSyncUserGmailStatements(
     }
 
     const totalExtracted =
-      statements.reduce((acc: number, s: any) => acc + (s.transactions?.length || 0), 0) +
+      statements.reduce((acc: number, s) => acc + (s.transactions?.length || 0), 0) +
       pyAlertTransactions.length;
 
     // Update job record

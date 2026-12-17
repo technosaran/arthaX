@@ -49,7 +49,7 @@ describe("Statements & Automation API Route Suite", () => {
     it("returns statement records when authenticated", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as import("@supabase/supabase-js").User,
         userId: "user-123",
         error: null,
       });
@@ -82,7 +82,7 @@ describe("Statements & Automation API Route Suite", () => {
     it("returns 400 when no file is uploaded", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as import("@supabase/supabase-js").User,
         userId: "user-123",
         error: null,
       });
@@ -117,7 +117,7 @@ describe("Statements & Automation API Route Suite", () => {
     it("returns comprehensive automation telemetry when authenticated", async () => {
       const { getAuthenticatedUser } = await import("@/utils/auth");
       vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-        user: { id: "user-123" } as any,
+        user: { id: "user-123" } as unknown as import("@supabase/supabase-js").User,
         userId: "user-123",
         error: null,
       });

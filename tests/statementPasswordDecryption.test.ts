@@ -98,7 +98,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
         error: null,
       });
 
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockResolvedValue({
             data: [
@@ -120,7 +120,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
             error: null,
           }),
         }),
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("http://localhost:3000/api/v1/user/bank-passwords", { method: "GET" });
       const res = await getBankPasswords(req);
@@ -145,7 +145,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       });
 
       const mockInsert = vi.fn().mockResolvedValue({ data: null, error: null });
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
             eq: vi.fn().mockReturnValue({
@@ -154,7 +154,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
           }),
         }),
         insert: mockInsert,
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("http://localhost:3000/api/v1/user/bank-passwords", {
         method: "POST",
@@ -196,9 +196,9 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
           }),
         }),
       });
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         delete: mockDelete,
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       const req = new NextRequest("http://localhost:3000/api/v1/user/bank-passwords?bank=INDIAN_BANK", {
         method: "DELETE",
@@ -221,7 +221,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
         error: null,
       });
 
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
             maybeSingle: vi.fn().mockResolvedValue({
@@ -230,7 +230,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
             }),
           }),
         }),
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       mockedSync.mockResolvedValueOnce({
         success: false,
@@ -277,7 +277,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
         error: null,
       });
 
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockReturnValue({
             maybeSingle: vi.fn().mockResolvedValue({
@@ -286,7 +286,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
             }),
           }),
         }),
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       mockedSync.mockResolvedValueOnce({
         success: true,
@@ -343,7 +343,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       const encIndianBank = encryptSensitiveData(customIndianBankPwd, "statement-passwords");
       const encSbi = encryptSensitiveData(customSbiPwd, "statement-passwords");
 
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockResolvedValue({
             data: [
@@ -353,7 +353,7 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
             error: null,
           }),
         }),
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       const candidates = await fetchUserPasswordCandidates(userId);
 
@@ -372,14 +372,14 @@ describe("Bank Statement Decryption & Password Storage Suite", () => {
       });
       const encIdentity = encryptSensitiveData(identityPayload, "statement-passwords");
 
-      mockedSupabase.from = vi.fn().mockReturnValue({
+      mockedSupabase.from.mockImplementation((() => ({
         select: vi.fn().mockReturnValue({
           eq: vi.fn().mockResolvedValue({
             data: [{ encrypted_secret: encIdentity, hint_pattern: "BANKING_IDENTITY" }],
             error: null,
           }),
         }),
-      }) as any;
+      })) as unknown as typeof supabaseAdmin.from);
 
       const candidates = await fetchUserPasswordCandidates(userId);
       expect(candidates.length).toBeLessThanOrEqual(20);

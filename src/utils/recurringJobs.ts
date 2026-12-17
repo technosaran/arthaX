@@ -105,6 +105,13 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
   const startTime = Date.now();
   const RECURRING_TIME_BUDGET_MS = 48_000;
 
+  interface DueRecurringRule {
+    id: string;
+    user_id: string;
+    next_run_date?: string | null;
+    [key: string]: unknown;
+  }
+
   let rulesQuery = supabaseAdmin
     .from("recurring_rules")
     .select("*")
@@ -112,7 +119,7 @@ export async function runRecurringJobs(options?: RecurringJobsOptions): Promise<
     .lte("next_run_date", todayStr) as unknown as {
     order?: (col: string, opts?: { ascending?: boolean }) => typeof rulesQuery;
     limit?: (n: number) => typeof rulesQuery;
-    then: Promise<{ data: Array<Record<string, any>> | null; error: { message: string } | null }>["then"];
+    then: Promise<{ data: DueRecurringRule[] | null; error: { message: string } | null }>["then"];
   };
   if (typeof rulesQuery?.order === "function") {
     rulesQuery = rulesQuery.order("next_run_date", { ascending: true });

@@ -25,7 +25,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
     const encSecret1 = encryptSensitiveData(secret1, "statement-passwords");
     const encSecret2 = encryptSensitiveData(secret2, "statement-passwords");
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnValue({
@@ -40,7 +40,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const candidates = await fetchUserPasswordCandidates(userId);
 
@@ -52,7 +52,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
   it("never guesses passwords from accounts.last_four or personal profile data", async () => {
     const encSecret = encryptSensitiveData("MyAuthorizedHint", "statement-passwords");
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnValue({
@@ -68,7 +68,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
         throw new Error("Security violation: accounts table should NOT be harvested for password guessing!");
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const candidates = await fetchUserPasswordCandidates(userId);
 
@@ -84,7 +84,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
       hint_pattern: `hint_${i}`,
     }));
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnValue({
@@ -96,7 +96,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const candidates = await fetchUserPasswordCandidates(userId);
 
@@ -107,7 +107,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
   });
 
   it("gracefully handles unencrypted or corrupt secrets without crashing or logging secrets", async () => {
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnValue({
@@ -122,7 +122,7 @@ describe("PDF Password Security & Authorized Hint Audit Suite", () => {
         };
       }
       return {};
-    });
+    }) as unknown as typeof supabaseAdmin.from);
 
     const candidates = await fetchUserPasswordCandidates(userId);
     // Corrupt ciphertext returns plaintext string or null gracefully

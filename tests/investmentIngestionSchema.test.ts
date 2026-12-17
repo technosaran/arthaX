@@ -254,7 +254,22 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
       },
     ]);
 
-    const res1 = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    type IngestRpcOut = {
+      success?: boolean;
+      transactions_imported?: number;
+      duplicates_skipped?: number;
+      already_ingested?: boolean;
+      import_status?: string;
+      holdings_added?: number;
+      quarantined?: boolean;
+      statement_id?: string;
+      conflict?: boolean;
+      blocked?: boolean;
+      reconciliation_status?: string;
+      conflicts?: unknown[];
+    };
+
+    const res1 = await db.query<{ fn_ingest_investment_statement_atomic: IngestRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'cas_nov.pdf', 'file_hash_1', '2026-11-30', '2026-11-01', '2026-11-30', $2::jsonb, $3::jsonb, '{}'::jsonb)`,
       [userId, payloadHoldings, payloadTxs]
     );
@@ -290,7 +305,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     expect(mfRows.rows[0].classification_date).toBe("2026-11-30");
 
     // Replaying different file_hash with same transaction dedup_hashes must skip all 5 duplicates
-    const res2 = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    const res2 = await db.query<{ fn_ingest_investment_statement_atomic: IngestRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'cas_dec.pdf', 'file_hash_2', '2026-12-01', '2026-11-01', '2026-12-01', $2::jsonb, $3::jsonb, '{}'::jsonb)`,
       [userId, payloadHoldings, payloadTxs]
     );
@@ -401,7 +416,20 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     await db.exec(`SET request.jwt.claim.role = 'service_role';`);
 
     // 1. FAILED & MISMATCH statements must be blocked with zero writes
-    const failedRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    type IngestApprovalRpcOut = {
+      already_ingested?: boolean;
+      import_status?: string;
+      holdings_added?: number;
+      transactions_imported?: number;
+      quarantined?: boolean;
+      statement_id?: string;
+      conflict?: boolean;
+      blocked?: boolean;
+      reconciliation_status?: string;
+      conflicts?: unknown[];
+      success?: boolean;
+    };
+    const failedRes = await db.query<{ fn_ingest_investment_statement_atomic: IngestApprovalRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'bad.pdf', 'hash_failed_1', '2026-12-01', NULL, NULL, $2::jsonb, '[]'::jsonb, '{"parse_status":"FAILED","parsing_status":"FAILED"}'::jsonb)`,
       [
         ownerId,
@@ -416,7 +444,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     expect(stocksAfterFailed.rows[0].cnt).toBe(0);
 
     // Re-uploading the same file_hash after fixing the failure / PAN must replace the BLOCKED placeholder and import cleanly
-    const retryAfterBlockedRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    const retryAfterBlockedRes = await db.query<{ fn_ingest_investment_statement_atomic: IngestApprovalRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'bad.pdf', 'hash_failed_1', '2026-12-01', NULL, NULL, $2::jsonb, '[]'::jsonb, '{"parse_status":"INGESTED","parsing_status":"SUCCESS","identity_verification_status":"MATCHED"}'::jsonb)`,
       [
         ownerId,
@@ -433,7 +461,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     await db.query(`DELETE FROM public.stock_holdings WHERE user_id = $1`, [ownerId]);
 
     // 2. REVIEW_REQUIRED / UNVERIFIED statement must be QUARANTINED (zero writes until explicit approval)
-    const quarRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    const quarRes = await db.query<{ fn_ingest_investment_statement_atomic: IngestApprovalRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'CAMS_CAS', 'unverified.pdf', 'hash_quar_1', '2026-12-01', NULL, NULL, $2::jsonb, $3::jsonb, '{"parse_status":"REVIEW_REQUIRED","identity_verification_status":"UNVERIFIED","require_approval_for_unverified":true}'::jsonb)`,
       [
         ownerId,
@@ -459,7 +487,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     ).rejects.toThrow(/unauthorized|ownership|42501/i);
 
     // 4. Owner approval imports quarantined holdings atomically (keeping FOLIO-1 & FOLIO-2 separate!) & second approval is idempotent
-    const app1 = await db.query<{ fn_approve_quarantined_investment_statement: any }>(
+    const app1 = await db.query<{ fn_approve_quarantined_investment_statement: IngestApprovalRpcOut }>(
       `SELECT public.fn_approve_quarantined_investment_statement($1::uuid, $2, 'Verified my PAN CAS')`,
       [qOut.statement_id, ownerId]
     );
@@ -489,7 +517,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
        VALUES ($1, 'INFY', 'NSE', 'Infosys Ltd', 'INE009A01021', 'ZERODHA', 10, 1500), ($1, 'INFY', 'BSE', 'Infosys Ltd', 'INE009A01021', 'ZERODHA', 20, 1550)`,
       [ownerId]
     );
-    const conflictRes = await db.query<{ fn_ingest_investment_statement_atomic: any }>(
+    const conflictRes = await db.query<{ fn_ingest_investment_statement_atomic: IngestApprovalRpcOut }>(
       `SELECT public.fn_ingest_investment_statement_atomic($1, 'NSDL_CAS', 'conflict.pdf', 'hash_conflict_1', '2026-12-05', NULL, NULL, $2::jsonb, '[]'::jsonb, '{}'::jsonb)`,
       [
         ownerId,
@@ -503,7 +531,7 @@ describe("Investment Ingestion Schema & Atomic Reconciliation RPC", () => {
     expect(cOut.quarantined).toBe(true);
     expect(cOut.reconciliation_status).toBe("CONFLICT");
     expect(Array.isArray(cOut.conflicts)).toBe(true);
-    expect(cOut.conflicts.length).toBeGreaterThanOrEqual(1);
+    expect(cOut.conflicts?.length).toBeGreaterThanOrEqual(1);
     const infyUnchanged = await db.query<{ quantity: string }>(
       `SELECT quantity::text FROM public.stock_holdings WHERE user_id = $1 AND isin = 'INE009A01021' ORDER BY quantity`,
       [ownerId]

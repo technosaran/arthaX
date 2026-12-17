@@ -35,8 +35,19 @@ describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
     ];
     const firstNewCanonicalMap = new Map(firstInsertResult.map((r) => [r.dedup_hash, r.id]));
 
-    const firstExpensesToInsert: any[] = [];
-    const firstIncomeToInsert: any[] = [];
+    interface TestTxRow {
+      transaction_date: string;
+      amount: number;
+      direction: string;
+      dedup_hash: string;
+      is_transfer: boolean;
+      original_narration?: string;
+      canonical_transaction_id?: string;
+      canonical_transfer_id?: string;
+    }
+
+    const firstExpensesToInsert: TestTxRow[] = [];
+    const firstIncomeToInsert: TestTxRow[] = [];
 
     for (const row of rawTransactions) {
       if (row.is_transfer) continue;
@@ -57,11 +68,11 @@ describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
 
     // Second upload (Identical statement re-uploaded):
     // Database returns empty array because onConflict(dedup_hash) DO NOTHING ignored all rows
-    const secondInsertResult: any[] = [];
+    const secondInsertResult: Array<{ id: string; dedup_hash: string }> = [];
     const secondNewCanonicalMap = new Map(secondInsertResult.map((r) => [r.dedup_hash, r.id]));
 
-    const secondExpensesToInsert: any[] = [];
-    const secondIncomeToInsert: any[] = [];
+    const secondExpensesToInsert: TestTxRow[] = [];
+    const secondIncomeToInsert: TestTxRow[] = [];
 
     for (const row of rawTransactions) {
       if (row.is_transfer) continue;
@@ -114,8 +125,18 @@ describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
     ];
     const newCanonicalMap = new Map(dbUpsertResult.map((r) => [r.dedup_hash, r.id]));
 
-    const expensesToInsert: any[] = [];
-    const incomeToInsert: any[] = [];
+    interface TestTxRow2 {
+      transaction_date: string;
+      amount: number;
+      direction: string;
+      dedup_hash: string;
+      is_transfer: boolean;
+      canonical_transaction_id?: string;
+      canonical_transfer_id?: string;
+    }
+
+    const expensesToInsert: TestTxRow2[] = [];
+    const incomeToInsert: TestTxRow2[] = [];
 
     for (const row of statementBTransactions) {
       if (row.is_transfer) continue;
@@ -159,8 +180,18 @@ describe("Financial Data Integrity & Idempotent Ingestion Test Suite", () => {
     ];
     const newCanonicalMap = new Map(dbUpsertResult.map((r) => [r.dedup_hash, r.id]));
 
-    const expensesToInsert: any[] = [];
-    const transfersToInsert: any[] = [];
+    interface TestTxRow3 {
+      transaction_date: string;
+      amount: number;
+      direction: string;
+      dedup_hash: string;
+      is_transfer: boolean;
+      canonical_transaction_id?: string;
+      canonical_transfer_id?: string;
+    }
+
+    const expensesToInsert: TestTxRow3[] = [];
+    const transfersToInsert: TestTxRow3[] = [];
 
     for (const row of mixedTransactions) {
       const canonicalId = newCanonicalMap.get(row.dedup_hash);

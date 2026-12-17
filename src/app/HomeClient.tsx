@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
@@ -214,44 +214,52 @@ export default function HomeClient({
   const { showToast } = useToast();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [tabNavigationSeq, setTabNavigationSeq] = useState(0);
-  const [activeTab, setActiveTab] = useState("dashboard");
-  const [collapsed, setCollapsed] = useState(false);
-  const [sidebarReady, setSidebarReady] = useState(false);
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const sidebarReady = useSyncExternalStore(subscribeNoop, () => true, () => false);
+  const initialUrlTab = useSyncExternalStore(
+    subscribeNoop,
+    () => normalizeTab(new URLSearchParams(window.location.search).get("tab")),
+    () => "dashboard"
+  );
+  const initialMobileCollapsed = useSyncExternalStore(
+    subscribeNoop,
+    () => window.innerWidth < 768,
+    () => false
+  );
+  const [manualTab, setActiveTab] = useState<string | null>(null);
+  const [manualCollapsed, setCollapsed] = useState<boolean | null>(null);
+  const activeTab = manualTab ?? initialUrlTab;
+  const collapsed = manualCollapsed ?? initialMobileCollapsed;
   const desktopCollapsedRef = useRef(false);
   const lastVisibilityCheckRef = useRef<number>(0);
 
-  const updateCollapsed = useCallback((value: React.SetStateAction<boolean>) => {
-    setCollapsed((prev) => {
-      const next = typeof value === "function" ? value(prev) : value;
-      if (typeof window !== "undefined" && window.innerWidth >= 768) {
-        desktopCollapsedRef.current = next;
-      }
-      return next;
-    });
-  }, []);
+  const updateCollapsed = useCallback(
+    (value: React.SetStateAction<boolean>) => {
+      setCollapsed((prev) => {
+        const current = prev ?? (typeof window !== "undefined" ? window.innerWidth < 768 : false);
+        const next = typeof value === "function" ? value(current) : value;
+        if (typeof window !== "undefined" && window.innerWidth >= 768) {
+          desktopCollapsedRef.current = next;
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   // Lazy-mount and keep visited tabs alive for 0ms instant switching without re-renders
-  const [visitedTabs, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
-
-  useLayoutEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const urlTab = normalizeTab(params.get("tab"));
-    setActiveTab(urlTab);
-    setCollapsed(window.innerWidth < 768);
-    setSidebarReady(true);
-    setVisitedTabs((prev) => {
-      const next: Record<string, boolean> = { ...prev, dashboard: true, [urlTab]: true };
-      if (urlTab === "tax" || urlTab === "tax-harvesting") {
-        next.tax = true;
-        next["tax-harvesting"] = true;
-      }
-      if (urlTab === "profile") {
-        next.settings = true;
-      }
-      return next;
-    });
-  }, []);
+  const [visitedTabsState, setVisitedTabs] = useState<Record<string, boolean>>({ dashboard: true });
+  const visitedTabs = useMemo(() => {
+    const next: Record<string, boolean> = { ...visitedTabsState, dashboard: true, [activeTab]: true };
+    if (activeTab === "tax" || activeTab === "tax-harvesting") {
+      next.tax = true;
+      next["tax-harvesting"] = true;
+    }
+    if (activeTab === "profile") {
+      next.settings = true;
+    }
+    return next;
+  }, [visitedTabsState, activeTab]);
 
   const handleTabChange = (rawTab: string) => {
     const tab = normalizeTab(rawTab);

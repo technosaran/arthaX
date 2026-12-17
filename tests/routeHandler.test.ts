@@ -49,7 +49,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
 
   it("executes handler and wraps response when authenticated", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: "user_123", email: "test@example.com" } as any,
+      user: { id: "user_123", email: "test@example.com" } as unknown as import("@supabase/supabase-js").User,
       userId: "user_123",
       error: null,
     });
@@ -74,7 +74,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
 
   it("validates request body with Zod schema and returns 422 on error", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as import("@supabase/supabase-js").User,
       userId: "user_123",
       error: null,
     });
@@ -107,7 +107,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
 
   it("handles rate limiting properly and returns 429", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as import("@supabase/supabase-js").User,
       userId: "user_123",
       error: null,
     });
@@ -135,7 +135,7 @@ describe("Enterprise Route Handler Middleware Suite", () => {
 
   it("enforces idempotency on duplicate replay", async () => {
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: "user_123" } as any,
+      user: { id: "user_123" } as unknown as import("@supabase/supabase-js").User,
       userId: "user_123",
       error: null,
     });

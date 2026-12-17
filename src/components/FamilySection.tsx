@@ -157,7 +157,7 @@ export default function FamilySection() {
 
   // Active month in YYYY-MM format with strict boundary constraints
   const currentMonthYear = useMemo(() => getCurrentMonthYear(), []);
-  const [selectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
+  const [rawSelectedMonthYear, setSelectedMonthYear] = useState<string>(() => getCurrentMonthYear());
   const [isAllTime, setIsAllTime] = useState<boolean>(false);
 
   // States initialized from 0ms Tier 1/2 Local Cache
@@ -205,23 +205,28 @@ export default function FamilySection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id;
-    pendingRefetchRef.current = false;
-    hasAutoReconciledRef.current = false;
+  const [trackedUserId, setTrackedUserId] = useState<string | undefined>(user?.id);
+  if (trackedUserId !== user?.id) {
+    setTrackedUserId(user?.id);
     if (!user?.id) {
       setMembers([]);
       setAccounts([]);
       setFamilyExpenses([]);
       setLoading(false);
-      return;
+    } else {
+      const cached = getFromLocalCache<FamilyMember[]>(membersKey) || [];
+      setMembers(cached);
+      setAccounts([]);
+      setFamilyExpenses([]);
+      setLoading(cached.length === 0);
     }
-    const cached = getFromLocalCache<FamilyMember[]>(membersKey) || [];
-    setMembers(cached);
-    setAccounts([]);
-    setFamilyExpenses([]);
-    setLoading(cached.length === 0);
-  }, [user?.id, membersKey]);
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id;
+    pendingRefetchRef.current = false;
+    hasAutoReconciledRef.current = false;
+  }, [user?.id]);
 
   // ==========================================
   // Fetch Family Members & Accounts
@@ -235,82 +240,94 @@ export default function FamilySection() {
     const fetchUserId = user.id;
     inFlightRef.current = true;
     try {
-      const supabase = createClient();
-
-      const [mRes, aRes, expRes] = await Promise.all([
-        supabase.from("family_members").select("*").eq("user_id", fetchUserId).order("created_at", { ascending: true }),
-        supabase.from("accounts").select("id, name, type, balance").eq("user_id", fetchUserId).order("name", { ascending: true }),
-        supabase
-          .from("expenses")
-          .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
-          .eq("user_id", fetchUserId)
-          .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
-          .order("expense_date", { ascending: false }),
-      ]);
-
-      if (mRes.error) throw mRes.error;
-      if (aRes.error) throw aRes.error;
-      if (expRes.error) throw expRes.error;
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
-      if (mRes.data) {
-        const mappedMembers: FamilyMember[] = mRes.data.map((item: any) => ({
-          ...item,
-          monthly_allowance: Number(item.monthly_allowance) || 0,
-          current_spending: Number(item.current_spending) || 0,
-        }));
-        setMembers(mappedMembers);
-        saveToLocalCache(membersKey, mappedMembers, 3600);
-      }
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        const supabase = createClient();
 
-      if (aRes.data) {
-        setAccounts(
-          aRes.data.map((acc: any) => ({
-            id: acc.id,
-            name: acc.name,
-            type: acc.type,
-            balance: Number(acc.balance) || 0,
-          }))
-        );
-      }
+        const [mRes, aRes, expRes] = await Promise.all([
+          supabase.from("family_members").select("*").eq("user_id", fetchUserId).order("created_at", { ascending: true }),
+          supabase.from("accounts").select("id, name, type, balance").eq("user_id", fetchUserId).order("name", { ascending: true }),
+          supabase
+            .from("expenses")
+            .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
+            .eq("user_id", fetchUserId)
+            .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
+            .order("expense_date", { ascending: false }),
+        ]);
 
-      if (expRes.data) {
-        setFamilyExpenses(
-          expRes.data
-            .filter((e: any) => isFamilyTransfer(e) || e.category === "Family & Child Care")
-            .map((e: any) => ({
-              id: e.id,
-              amount: Number(e.amount) || 0,
-              expense_date: e.expense_date,
-              title: e.title,
-              notes: e.notes,
-              account_id: e.account_id,
-              tags: e.tags || [],
-              created_at: e.created_at,
+        if (mRes.error) throw mRes.error;
+        if (aRes.error) throw aRes.error;
+        if (expRes.error) throw expRes.error;
+
+        if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
+
+        if (mRes.data) {
+          const mappedMembers: FamilyMember[] = (mRes.data as Array<Record<string, unknown>>).map((item) => ({
+            ...(item as unknown as FamilyMember),
+            monthly_allowance: Number(item.monthly_allowance) || 0,
+            current_spending: Number(item.current_spending) || 0,
+          }));
+          setMembers(mappedMembers);
+          saveToLocalCache(membersKey, mappedMembers, 3600);
+        }
+
+        if (aRes.data) {
+          setAccounts(
+            aRes.data.map((acc) => ({
+              id: acc.id,
+              name: acc.name,
+              type: acc.type,
+              balance: Number(acc.balance) || 0,
             }))
-        );
+          );
+        }
+
+        if (expRes.data) {
+          setFamilyExpenses(
+            expRes.data
+              .filter((e) => isFamilyTransfer(e) || e.category === "Family & Child Care")
+              .map((e) => ({
+                id: e.id,
+                amount: Number(e.amount) || 0,
+                expense_date: e.expense_date,
+                title: e.title,
+                notes: e.notes,
+                account_id: e.account_id,
+                tags: e.tags || [],
+                created_at: e.created_at,
+              }))
+          );
+        }
+
+        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
+          pendingRefetchRef.current = false;
+          keepFetching = true;
+        }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[FamilySection] Failed to fetch data:", err);
+      const msg = err instanceof Error ? err.message : "Failed to load family tracking data.";
       if (isMountedRef.current && activeUserIdRef.current === fetchUserId) {
-        showToast("Load Failed", err?.message || "Failed to load family tracking data.", "error");
+        showToast("Load Failed", msg, "error");
       }
     } finally {
       if (isMountedRef.current) {
         setLoading(false);
       }
       inFlightRef.current = false;
-      if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === fetchUserId) {
-        pendingRefetchRef.current = false;
-        void fetchAllData();
-      }
+      pendingRefetchRef.current = false;
     }
   }, [user, membersKey, showToast]);
 
   useEffect(() => {
-    fetchAllData();
-    if (!user) return;
+    const initTimer = setTimeout(() => {
+      void fetchAllData();
+    }, 0);
+    if (!user) return () => clearTimeout(initTimer);
 
     let familyTimer: ReturnType<typeof setTimeout> | null = null;
     const scheduleFamilyRefresh = () => {
@@ -381,14 +398,12 @@ export default function FamilySection() {
     return getEarliestDataMonth(dates, currentMonthYear);
   }, [familyExpenses, members, currentMonthYear]);
 
-  // Clamp selectedMonthYear so it cannot be in the future or before earliest data
-  useEffect(() => {
-    if (selectedMonthYear > currentMonthYear) {
-      setSelectedMonthYear(currentMonthYear);
-    } else if (earliestMonthYear && selectedMonthYear < earliestMonthYear) {
-      setSelectedMonthYear(earliestMonthYear);
-    }
-  }, [selectedMonthYear, currentMonthYear, earliestMonthYear]);
+  const selectedMonthYear =
+    rawSelectedMonthYear > currentMonthYear
+      ? currentMonthYear
+      : earliestMonthYear && rawSelectedMonthYear < earliestMonthYear
+        ? earliestMonthYear
+        : rawSelectedMonthYear;
 
   const canGoPrev = selectedMonthYear > earliestMonthYear;
   const canGoNext = selectedMonthYear < currentMonthYear;
@@ -678,7 +693,10 @@ export default function FamilySection() {
     );
     if (!hasConfiguredIdentifiers) return;
     hasAutoReconciledRef.current = true;
-    void handleReconcileFamilyUpi(true);
+    const t = setTimeout(() => {
+      void handleReconcileFamilyUpi(true);
+    }, 0);
+    return () => clearTimeout(t);
   }, [user, members, handleReconcileFamilyUpi]);
 
   // Member Operations

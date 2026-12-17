@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useId } from "react";
+import Image from "next/image";
 import {
   normalizeCryptoSymbol,
   getCryptoFallbackColor,
@@ -597,11 +598,12 @@ export default function CryptoLogo({
       {builtIn ? (
         builtIn
       ) : !imgFailed ? (
-        <img
+        <Image
           src={iconSrc}
           alt={displaySymbol}
           width={size}
           height={size}
+          unoptimized
           className="w-full h-full object-contain rounded-[inherit]"
           loading="lazy"
           decoding="async"

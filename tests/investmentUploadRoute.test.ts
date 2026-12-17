@@ -210,14 +210,22 @@ describe("POST /api/v1/investments/statements/upload", () => {
 
     expect(mockRpc).toHaveBeenCalledTimes(1);
     const rpcArgs = mockRpc.mock.calls[0][1];
-    const mfHolding = rpcArgs.p_holdings.find((h: any) => h.asset_class === "MUTUAL_FUND");
-    expect(mfHolding.scheme_code).toBe("122639");
-    expect(mfHolding.rta_verified).toBe(true);
-    expect(mfHolding.classification_source).toBe("RTA_VERIFIED");
+    const holdingsArg = rpcArgs.p_holdings as Array<{
+      asset_class?: string;
+      scheme_code?: string;
+      rta_verified?: boolean;
+      classification_source?: string;
+      coupon_rate?: number;
+      maturity_date?: string;
+    }>;
+    const mfHolding = holdingsArg.find((h) => h.asset_class === "MUTUAL_FUND");
+    expect(mfHolding?.scheme_code).toBe("122639");
+    expect(mfHolding?.rta_verified).toBe(true);
+    expect(mfHolding?.classification_source).toBe("RTA_VERIFIED");
 
-    const bondHolding = rpcArgs.p_holdings.find((h: any) => h.asset_class === "BOND");
-    expect(bondHolding.coupon_rate).toBe(7.5);
-    expect(bondHolding.maturity_date).toBe("2033-04-15");
+    const bondHolding = holdingsArg.find((h) => h.asset_class === "BOND");
+    expect(bondHolding?.coupon_rate).toBe(7.5);
+    expect(bondHolding?.maturity_date).toBe("2033-04-15");
   });
 
   it("does NOT assign RTA_VERIFIED provenance when mfapi fuzzy search returns non-matching ISIN", async () => {

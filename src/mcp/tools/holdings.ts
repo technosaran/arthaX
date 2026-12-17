@@ -16,17 +16,85 @@ import { mulMoney, roundMoney, subMoney } from "../../utils/money";
 
 export type AssetClassFilter = "all" | "stocks" | "mutual_funds" | "bullion" | "bonds" | "crypto";
 
+export interface HoldingsToolResult {
+  stocks?: Array<{
+    id?: string;
+    symbol?: string;
+    exchange: string;
+    companyName?: string | null;
+    quantity: number;
+    avgBuyPrice: number;
+    currentPrice: number;
+    investedValue: number;
+    currentValue: number;
+    pnl: number;
+    isPriceFallback: boolean;
+  }>;
+  mutualFunds?: Array<{
+    id?: string;
+    schemeName?: string | null;
+    schemeCode: string | null;
+    units: number;
+    avgNav: number;
+    currentNav: number;
+    investedAmount: number;
+    currentValue: number;
+    isPriceFallback: boolean;
+  }>;
+  bullion?: Array<{
+    id?: string;
+    name: string | null;
+    metal?: string;
+    quantity: number;
+    unitWeightGrams: number;
+    weightGrams: number;
+    purity?: string | null;
+    ratePerGram: number;
+    investedAmount: number;
+    investedValue: number;
+    currentValue: number;
+    isPriceFallback: boolean;
+  }>;
+  bonds?: Array<{
+    id?: string;
+    name?: string | null;
+    isin?: string | null;
+    quantity: number;
+    couponRate: number;
+    currentPrice: number;
+    currentValue: number;
+    isPriceFallback: boolean;
+  }>;
+  crypto?: Array<{
+    id?: string;
+    symbol: string;
+    asset: string;
+    totalQuantity: number;
+    currentPriceUsd: number;
+    totalValueUsd: number;
+    currency: "USD";
+  }>;
+}
+
 export async function handleGetHoldings(
   db: SupabaseClient<Database>,
   userId: string,
   assetClass: AssetClassFilter = "all"
-) {
-  const result: Record<string, any> = {};
+): Promise<HoldingsToolResult> {
+  const result: HoldingsToolResult = {};
 
   if (assetClass === "all" || assetClass === "stocks") {
     const { data: stocks, error } = await db.from("stock_holdings").select("*").eq("user_id", userId);
     if (error) throw new Error(`Failed to fetch stocks: ${error.message}`);
-    const stockList = ((stocks || []) as Array<Record<string, any>>).filter(
+    const stockList = ((stocks || []) as Array<{
+      id?: string;
+      symbol?: string;
+      exchange?: string | null;
+      company_name?: string | null;
+      quantity?: number | string | null;
+      avg_buy_price?: number | string | null;
+      current_price?: number | string | null;
+    }>).filter(
       (s) => Number(s.quantity || 0) > 0
     );
     const needsQuotes = stockList.some((s) => !(Number(s.current_price) > 0));
@@ -44,7 +112,7 @@ export async function handleGetHoldings(
         {
           symbol: s.symbol,
           exchange: s.exchange,
-          current_price: s.current_price,
+          current_price: s.current_price !== null && s.current_price !== undefined ? Number(s.current_price) : null,
           avg_buy_price: avgBuy,
         },
         quoteRes.quotes
@@ -70,9 +138,17 @@ export async function handleGetHoldings(
   if (assetClass === "all" || assetClass === "mutual_funds") {
     const { data: mfs, error } = await db.from("mutual_fund_holdings").select("*").eq("user_id", userId);
     if (error) throw new Error(`Failed to fetch mutual funds: ${error.message}`);
-    result.mutualFunds = (mfs || [])
-      .filter((m: any) => Number(m.units || 0) > 0)
-      .map((m: any) => {
+    result.mutualFunds = ((mfs || []) as Array<{
+      id?: string;
+      scheme_name?: string | null;
+      scheme_code?: string | null;
+      units?: number | string | null;
+      current_nav?: number | string | null;
+      avg_nav?: number | string | null;
+      invested_amount?: number | string | null;
+    }>)
+      .filter((m) => Number(m.units || 0) > 0)
+      .map((m) => {
         const units = Number(m.units || 0);
         const curNav = Number(m.current_nav || 0);
         const avgNav = Number(m.avg_nav || 0);
@@ -94,7 +170,17 @@ export async function handleGetHoldings(
   if (assetClass === "all" || assetClass === "bullion") {
     const { data: bullion, error } = await db.from("bullion_holdings").select("*").eq("user_id", userId);
     if (error) throw new Error(`Failed to fetch bullion: ${error.message}`);
-    const bullionList = ((bullion || []) as Array<Record<string, any>>).filter(
+    const bullionList = ((bullion || []) as Array<{
+      id?: string;
+      name?: string | null;
+      metal?: string;
+      purity?: string | null;
+      purity_percentage?: number | null;
+      weight_grams?: number | string | null;
+      quantity?: number | string | null;
+      total_buy_price?: number | string | null;
+      current_rate_per_gram?: number | string | null;
+    }>).filter(
       (b) => Number(b.weight_grams || 0) > 0 && Number(b.quantity ?? 1) > 0
     );
     const needsRates = bullionList.some((b) => !(Number(b.current_rate_per_gram) > 0));
@@ -114,8 +200,8 @@ export async function handleGetHoldings(
           purity_percentage: b.purity_percentage,
           weight_grams: weightGrams,
           quantity: qty,
-          total_buy_price: b.total_buy_price,
-          current_rate_per_gram: b.current_rate_per_gram,
+          total_buy_price: Number(b.total_buy_price || 0),
+          current_rate_per_gram: b.current_rate_per_gram !== null && b.current_rate_per_gram !== undefined ? Number(b.current_rate_per_gram) : null,
         },
         rateRes.rates
       );
@@ -140,9 +226,17 @@ export async function handleGetHoldings(
   if (assetClass === "all" || assetClass === "bonds") {
     const { data: bonds, error } = await db.from("bond_holdings").select("*").eq("user_id", userId);
     if (error) throw new Error(`Failed to fetch bonds: ${error.message}`);
-    result.bonds = (bonds || [])
-      .filter((bo: any) => Number(bo.quantity || 0) > 0)
-      .map((bo: any) => ({
+    result.bonds = ((bonds || []) as Array<{
+      id?: string;
+      name?: string | null;
+      isin?: string | null;
+      quantity?: number | string | null;
+      coupon_rate?: number | string | null;
+      current_price?: number | string | null;
+      avg_buy_price?: number | string | null;
+    }>)
+      .filter((bo) => Number(bo.quantity || 0) > 0)
+      .map((bo) => ({
         id: bo.id,
         name: bo.name,
         isin: bo.isin,
@@ -157,9 +251,16 @@ export async function handleGetHoldings(
   if (assetClass === "all" || assetClass === "crypto") {
     const { data: crypto, error } = await db.from("crypto_holdings").select("*").eq("user_id", userId);
     if (error) throw new Error(`Failed to fetch crypto: ${error.message}`);
-    result.crypto = (crypto || [])
-      .filter((c: any) => Number(c.total_quantity || 0) > 0)
-      .map((c: any) => ({
+    result.crypto = ((crypto || []) as Array<{
+      id?: string;
+      asset?: string | null;
+      symbol?: string | null;
+      total_quantity?: number | string | null;
+      current_price_usd?: number | string | null;
+      total_value_usd?: number | string | null;
+    }>)
+      .filter((c) => Number(c.total_quantity || 0) > 0)
+      .map((c) => ({
         id: c.id,
         symbol: c.asset || c.symbol || "CRYPTO",
         asset: c.asset || c.symbol || "CRYPTO",

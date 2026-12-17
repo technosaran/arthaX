@@ -38,8 +38,9 @@ export async function startStdioServer() {
 
     await server.connect(transport);
     process.stderr.write("[arthaX MCP] Server connected and ready for requests.\n");
-  } catch (err: any) {
-    process.stderr.write(`[arthaX MCP] Fatal startup error: ${err.message}\n`);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`[arthaX MCP] Fatal startup error: ${msg}\n`);
     process.exit(1);
   }
 }

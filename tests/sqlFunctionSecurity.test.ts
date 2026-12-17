@@ -15,14 +15,16 @@ vi.mock("@/utils/supabase/admin", () => {
   };
 });
 
-function postgrestMock<T>(data: T, error: any = null): any {
+type RpcReturn = Awaited<ReturnType<typeof supabaseAdmin.rpc>>;
+
+function postgrestMock<T>(data: T, error: { message: string; code?: string } | null = null): RpcReturn {
   return {
     data,
     error,
     count: null,
     status: error ? 400 : 200,
     statusText: error ? "Bad Request" : "OK",
-  };
+  } as unknown as RpcReturn;
 }
 
 describe("SQL Function Security & Authorization Suite", () => {

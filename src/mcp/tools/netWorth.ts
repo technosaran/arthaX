@@ -44,12 +44,34 @@ export async function handleGetNetWorth(
   if (bullionRes.error) throw new Error(`Failed to fetch bullion: ${bullionRes.error.message}`);
   if (cryptoRes.error) throw new Error(`Failed to fetch crypto: ${cryptoRes.error.message}`);
 
-  const activeAccounts = (accountsRes.data || []).filter(
-    (acc: any) => acc.is_active !== false && !acc.archived_at
+  const activeAccounts = ((accountsRes.data || []) as Array<{
+    id?: string;
+    name?: string | null;
+    type?: string | null;
+    classification?: string | null;
+    balance?: number | string | null;
+    is_active?: boolean | null;
+    archived_at?: string | null;
+  }>).filter(
+    (acc) => acc.is_active !== false && !acc.archived_at
   );
 
-  const rawStocks = (stocksRes.data || []) as Array<Record<string, any>>;
-  const rawBullion = (bullionRes.data || []) as Array<Record<string, any>>;
+  const rawStocks = (stocksRes.data || []) as Array<{
+    symbol?: string;
+    exchange?: string | null;
+    current_price?: number | string | null;
+    avg_buy_price?: number | string | null;
+    quantity?: number | string | null;
+  }>;
+  const rawBullion = (bullionRes.data || []) as Array<{
+    metal?: string;
+    purity?: string | null;
+    purity_percentage?: number | null;
+    weight_grams?: number | string | null;
+    quantity?: number | string | null;
+    total_buy_price?: number | string | null;
+    current_rate_per_gram?: number | string | null;
+  }>;
 
   const [stockQuotesRes, bullionRatesRes, fxRateRes] = await Promise.all([
     rawStocks.some((s) => !(Number(s.current_price) > 0))
@@ -70,8 +92,8 @@ export async function handleGetNetWorth(
       {
         symbol: s.symbol,
         exchange: s.exchange,
-        current_price: s.current_price,
-        avg_buy_price: s.avg_buy_price,
+        current_price: s.current_price !== null && s.current_price !== undefined ? Number(s.current_price) : null,
+        avg_buy_price: Number(s.avg_buy_price || 0),
       },
       stockQuotesRes.quotes
     );
@@ -89,10 +111,10 @@ export async function handleGetNetWorth(
         metal: bu.metal,
         purity: bu.purity,
         purity_percentage: bu.purity_percentage,
-        weight_grams: bu.weight_grams,
-        quantity: bu.quantity ?? 1,
-        total_buy_price: bu.total_buy_price,
-        current_rate_per_gram: bu.current_rate_per_gram,
+        weight_grams: Number(bu.weight_grams || 0),
+        quantity: Number(bu.quantity ?? 1),
+        total_buy_price: Number(bu.total_buy_price || 0),
+        current_rate_per_gram: Number(bu.current_rate_per_gram || 0),
       },
       bullionRatesRes.rates
     );
@@ -108,19 +130,30 @@ export async function handleGetNetWorth(
   const calc = executeNetWorthTS({
     accounts: activeAccounts.map((acc) => ({
       id: acc.id,
-      name: acc.name,
-      type: acc.type,
-      classification: acc.classification,
-      balance: acc.balance,
+      name: acc.name || undefined,
+      type: acc.type || undefined,
+      classification: acc.classification || undefined,
+      balance: Number(acc.balance || 0),
     })),
     stocks: enrichedStocks,
-    mutual_funds: (mfRes.data || []).map((mf: any) => ({
+    mutual_funds: ((mfRes.data || []) as Array<{
+      units?: number | string | null;
+      current_nav?: number | string | null;
+      avg_nav?: number | string | null;
+      invested_amount?: number | string | null;
+    }>).map((mf) => ({
       units: Number(mf.units || 0),
       current_nav: Number(mf.current_nav || mf.avg_nav || 0),
       avg_nav: Number(mf.avg_nav || 0),
       invested_amount: Number(mf.invested_amount || 0),
     })),
-    bonds: (bondsRes.data || []).map((b: any) => ({
+    bonds: ((bondsRes.data || []) as Array<{
+      quantity?: number | string | null;
+      current_price?: number | string | null;
+      avg_buy_price?: number | string | null;
+      invested_amount?: number | string | null;
+      face_value?: number | string | null;
+    }>).map((b) => ({
       quantity: Number(b.quantity || 0),
       current_price: Number(b.current_price || b.avg_buy_price || 0),
       avg_buy_price: Number(b.avg_buy_price || 0),
@@ -128,7 +161,11 @@ export async function handleGetNetWorth(
       face_value: Number(b.face_value || 1000),
     })),
     bullion: enrichedBullion,
-    crypto: (cryptoRes.data || []).map((c: any) => ({
+    crypto: ((cryptoRes.data || []) as Array<{
+      total_value_usd?: number | string | null;
+      total_quantity?: number | string | null;
+      current_price_usd?: number | string | null;
+    }>).map((c) => ({
       total_value_usd: Number(c.total_value_usd || 0),
       total_quantity: Number(c.total_quantity || 0),
       current_price_usd: Number(c.current_price_usd || 0),

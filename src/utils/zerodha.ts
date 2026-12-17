@@ -158,7 +158,14 @@ export async function getZerodhaIntegration(userId: string): Promise<{
   }
 }
 
-async function parseKiteJson(res: Response, label: string): Promise<Record<string, any>> {
+interface KiteApiResponse<T = Record<string, unknown>> {
+  status?: string;
+  message?: string;
+  error_type?: string;
+  data?: T;
+}
+
+async function parseKiteJson<T = Record<string, unknown>>(res: Response, label: string): Promise<KiteApiResponse<T>> {
   if (typeof res.text === "function") {
     const text = await res.text().catch(() => "");
     if (!text) {
@@ -168,14 +175,14 @@ async function parseKiteJson(res: Response, label: string): Promise<Record<strin
       return {};
     }
     try {
-      return JSON.parse(text) as Record<string, any>;
+      return JSON.parse(text) as KiteApiResponse<T>;
     } catch {
       throw new Error(`${label} returned invalid non-JSON response (HTTP ${res.status})`);
     }
   }
   if (typeof res.json === "function") {
     try {
-      return (await res.json()) as Record<string, any>;
+      return (await res.json()) as KiteApiResponse<T>;
     } catch {
       throw new Error(`${label} returned invalid non-JSON response (HTTP ${res.status})`);
     }
@@ -183,7 +190,12 @@ async function parseKiteJson(res: Response, label: string): Promise<Record<strin
   throw new Error(`${label} failed with HTTP ${res.status}`);
 }
 
-async function fetchKiteGet(url: string, apiKey: string, accessToken: string, label: string): Promise<Record<string, any>> {
+async function fetchKiteGet<T = Record<string, unknown>>(
+  url: string,
+  apiKey: string,
+  accessToken: string,
+  label: string
+): Promise<KiteApiResponse<T>> {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await fetch(url, {
@@ -203,7 +215,7 @@ async function fetchKiteGet(url: string, apiKey: string, accessToken: string, la
       continue;
     }
 
-    const json = await parseKiteJson(res, label);
+    const json = await parseKiteJson<T>(res, label);
     if (!res.ok || json.status === "error") {
       const err = new Error(json.message || `${label} failed (HTTP ${res.status})`);
       (err as Error & { errorType?: string; status?: number }).errorType = json.error_type;
@@ -249,9 +261,20 @@ export async function exchangeRequestToken(
       signal: AbortSignal.timeout(12_000),
     });
 
-    const json = await parseKiteJson(response, "Zerodha token exchange");
+    const json = await parseKiteJson<{
+      access_token: string;
+      public_token?: string;
+      user_id: string;
+      user_name?: string;
+      user_type?: string;
+      email?: string;
+      broker?: string;
+      exchanges?: string[];
+      products?: string[];
+      order_types?: string[];
+    }>(response, "Zerodha token exchange");
 
-    if (!response.ok || json.status === "error") {
+    if (!response.ok || json.status === "error" || !json.data) {
       return {
         success: false,
         error: json.message || "Failed to exchange request token with Zerodha",
@@ -265,13 +288,13 @@ export async function exchangeRequestToken(
       publicToken: data.public_token,
       profile: {
         client_id: data.user_id,
-        user_name: data.user_name,
-        user_type: data.user_type,
-        email: data.email,
-        broker: data.broker,
-        exchanges: data.exchanges,
-        products: data.products,
-        order_types: data.order_types,
+        user_name: data.user_name || "",
+        user_type: data.user_type || "",
+        email: data.email || "",
+        broker: data.broker || "ZERODHA",
+        exchanges: data.exchanges || [],
+        products: data.products || [],
+        order_types: data.order_types || [],
       },
     };
   } catch (err: unknown) {
@@ -284,11 +307,60 @@ export async function exchangeRequestToken(
   }
 }
 
+export interface KiteStockHolding {
+  tradingsymbol?: string;
+  exchange?: string;
+  isin?: string;
+  quantity?: number;
+  t1_quantity?: number;
+  average_price?: number;
+  last_price?: number;
+  close_price?: number;
+  pnl?: number;
+}
+
+export interface KiteFnoPosition {
+  tradingsymbol?: string;
+  exchange?: string;
+  product?: string;
+  quantity?: number;
+  overnight_quantity?: number;
+  buy_quantity?: number;
+  sell_quantity?: number;
+  buy_price?: number;
+  sell_price?: number;
+  average_price?: number;
+  last_price?: number;
+  close_price?: number;
+  pnl?: number;
+  unrealised?: number;
+  realised?: number;
+  m2m?: number;
+  lot_size?: number;
+  multiplier?: number;
+  expiry?: string;
+  margin?: number;
+  required_margin?: number;
+  spot_price?: number;
+  underlying_price?: number;
+  iv?: number;
+  greeks?: Record<string, unknown>;
+}
+
+export interface KiteMfHolding {
+  tradingsymbol?: string;
+  folio?: string;
+  fund?: string;
+  quantity?: number;
+  average_price?: number;
+  last_price?: number;
+}
+
 /**
  * Fetch Stock Holdings from Kite Connect.
  */
 export async function fetchKiteHoldings(apiKey: string, accessToken: string) {
-  const json = await fetchKiteGet(
+  const json = await fetchKiteGet<KiteStockHolding[]>(
     "https://api.kite.trade/portfolio/holdings",
     apiKey,
     accessToken,
@@ -301,7 +373,7 @@ export async function fetchKiteHoldings(apiKey: string, accessToken: string) {
  * Fetch F&O Positions from Kite Connect.
  */
 export async function fetchKitePositions(apiKey: string, accessToken: string) {
-  const json = await fetchKiteGet(
+  const json = await fetchKiteGet<{ net: KiteFnoPosition[]; day: KiteFnoPosition[] }>(
     "https://api.kite.trade/portfolio/positions",
     apiKey,
     accessToken,
@@ -315,7 +387,7 @@ export async function fetchKitePositions(apiKey: string, accessToken: string) {
  */
 export async function fetchKiteMfHoldings(apiKey: string, accessToken: string) {
   try {
-    const json = await fetchKiteGet(
+    const json = await fetchKiteGet<KiteMfHolding[]>(
       "https://api.kite.trade/mf/holdings",
       apiKey,
       accessToken,
@@ -382,13 +454,13 @@ export function computeZerodhaCashMarginBalance(margins?: ZerodhaMarginsPayload 
  */
 export async function fetchKiteMargins(apiKey: string, accessToken: string): Promise<ZerodhaMarginsPayload | null> {
   try {
-    const json = await fetchKiteGet(
+    const json = await fetchKiteGet<ZerodhaMarginsPayload>(
       "https://api.kite.trade/user/margins",
       apiKey,
       accessToken,
       "Zerodha margins"
     );
-    return (json.data as any) || null;
+    return json.data || null;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn("Zerodha margins notice", "ZerodhaMargins", { error: msg });
@@ -780,10 +852,25 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
       .select("id, isin, demat_account, platform, name, issuer_name, coupon_rate, coupon_frequency, maturity_date, face_value, bond_type, credit_rating")
       .eq("user_id", userId);
 
+    interface ExistingZerodhaBondRow {
+      id: string;
+      isin: string;
+      demat_account?: string | null;
+      platform?: string | null;
+      name?: string | null;
+      issuer_name?: string | null;
+      coupon_rate?: number | null;
+      coupon_frequency?: string | null;
+      maturity_date?: string | null;
+      face_value?: number | null;
+      bond_type?: string | null;
+      credit_rating?: string | null;
+    }
+
     const existingBondMap = new Map(
-      (existingBonds || [])
-        .filter((b: any) => !b.demat_account || b.demat_account === "ZERODHA")
-        .map((b: any) => [b.isin.toUpperCase(), b])
+      ((existingBonds || []) as ExistingZerodhaBondRow[])
+        .filter((b) => !b.demat_account || b.demat_account === "ZERODHA")
+        .map((b) => [b.isin.toUpperCase(), b])
     );
 
     // --- Section 1: Stocks & Bonds Demat Holdings Sync ---
@@ -892,13 +979,18 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             .from("bond_holdings")
             .select("id, isin, source, demat_account")
             .eq("user_id", userId);
-          const deleteBondIds = (oldBonds || [])
-            .filter((b: any) => {
+          const deleteBondIds = ((oldBonds || []) as Array<{
+            id: string;
+            isin?: string | null;
+            source?: string | null;
+            demat_account?: string | null;
+          }>)
+            .filter((b) => {
               const isZerodhaBond =
                 b.source === "zerodha_api" && (!b.demat_account || b.demat_account === "ZERODHA");
               return isZerodhaBond && !activeBondIsins.has(String(b.isin || "").toUpperCase());
             })
-            .map((b: any) => b.id)
+            .map((b) => b.id)
             .filter(Boolean);
           if (deleteBondIds.length > 0) {
             await supabaseAdmin
@@ -924,8 +1016,14 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             .eq("user_id", userId)
             .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Kite%");
 
-          const deleteIds = (oldHoldings || [])
-            .filter((o: any) => {
+          const deleteIds = ((oldHoldings || []) as Array<{
+            id: string;
+            symbol?: string | null;
+            exchange?: string | null;
+            source?: string | null;
+            demat_account?: string | null;
+          }>)
+            .filter((o) => {
               const isZerodhaOwned =
                 o.source === "zerodha_api" ||
                 (!o.source && (!o.demat_account || o.demat_account === "ZERODHA"));
@@ -1041,7 +1139,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           strike_price: parsed.strike_price,
           expiry_date: expiryDate,
           side,
-          product: ["NRML", "MIS", "CNC"].includes(p.product) ? p.product : "NRML",
+          product: p.product && ["NRML", "MIS", "CNC"].includes(p.product) ? p.product : "NRML",
           lot_size: lotSize,
           lots: Math.max(0.01, +(absQty / lotSize).toFixed(2)),
           quantity: absQty,
@@ -1088,9 +1186,9 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             .select("id, strategy_name")
             .eq("user_id", userId);
           if (Array.isArray(selRes?.data)) {
-            oldFnoIds = selRes.data
-              .filter((row: any) => !row.strategy_name || row.strategy_name === "Zerodha Live Sync")
-              .map((row: any) => row.id)
+            oldFnoIds = (selRes.data as Array<{ id: string; strategy_name?: string | null }>)
+              .filter((row) => !row.strategy_name || row.strategy_name === "Zerodha Live Sync")
+              .map((row) => row.id)
               .filter(Boolean);
           }
         } catch {
@@ -1186,8 +1284,13 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             .eq("user_id", userId)
             .or("source.eq.zerodha_api,notes.ilike.%Synced from Zerodha Coin DEMAT%");
 
-          const deleteMfIds = (oldMfs || [])
-            .filter((o: any) => (!o.source || o.source === "zerodha_api") && !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
+          const deleteMfIds = ((oldMfs || []) as Array<{
+            id: string;
+            scheme_code?: string | null;
+            folio_number?: string | null;
+            source?: string | null;
+          }>)
+            .filter((o) => (!o.source || o.source === "zerodha_api") && !activeFunds.has(`${o.scheme_code}:${o.folio_number}`))
             .map((d) => d.id);
           if (deleteMfIds.length > 0) {
             await supabaseAdmin

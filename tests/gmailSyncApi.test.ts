@@ -63,12 +63,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("returns 400 when Gmail integration is not configured or disconnected", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockReturnValue({
+    mockedSupabase.from.mockImplementation((() => ({
       select: vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({
@@ -77,8 +77,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       }),
-    });
-    mockedSupabase.from = mockFrom as any;
+    })) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail/sync", {
       method: "POST",
@@ -94,12 +93,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("triggers syncUserGmailStatements and returns telemetry on successful sync", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockReturnValue({
+    mockedSupabase.from.mockImplementation((() => ({
       select: vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({
@@ -108,8 +107,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       }),
-    });
-    mockedSupabase.from = mockFrom as any;
+    })) as unknown as typeof supabaseAdmin.from);
 
     mockedSync.mockResolvedValueOnce({
       success: true,
@@ -141,12 +139,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("passes lookbackDays and afterDate to syncUserGmailStatements when supplied", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockReturnValue({
+    mockedSupabase.from.mockImplementation((() => ({
       select: vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({
@@ -155,8 +153,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       }),
-    });
-    mockedSupabase.from = mockFrom as any;
+    })) as unknown as typeof supabaseAdmin.from);
 
     mockedSync.mockResolvedValueOnce({
       success: true,
@@ -186,12 +183,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("POST returns partial status with enhanced password guidance hint", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockReturnValue({
+    mockedSupabase.from.mockImplementation((() => ({
       select: vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({
@@ -200,8 +197,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       }),
-    });
-    mockedSupabase.from = mockFrom as any;
+    })) as unknown as typeof supabaseAdmin.from);
 
     const sbiPasswordHint =
       "Password required for SBI statement(s). Hint: YONO uses DDMM@last 4 digits of mobile (e.g. 0101@9876); NetBanking uses DDMM + last 5 digits of mobile, or PAN. Add your details in Settings > Bank Passwords.";
@@ -234,12 +230,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("GET returns current connection telemetry", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "gmail_integrations") {
         return {
           select: vi.fn().mockReturnValue({
@@ -270,8 +266,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       };
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/integrations/gmail/sync", {
       method: "GET",
@@ -287,12 +282,12 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
 
   it("returns 429 with Retry-After header when Gmail API quota cooldown is triggered", async () => {
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as NonNullable<Awaited<ReturnType<typeof getAuthenticatedUser>>["user"]>,
       userId: "user_test_1",
       error: null,
     });
 
-    const mockFrom = vi.fn().mockReturnValue({
+    mockedSupabase.from.mockImplementation((() => ({
       select: vi.fn().mockReturnValue({
         eq: vi.fn().mockReturnValue({
           maybeSingle: vi.fn().mockResolvedValue({
@@ -301,8 +296,7 @@ describe("Gmail Statement Auto-Sync API Suite", () => {
           }),
         }),
       }),
-    });
-    mockedSupabase.from = mockFrom as any;
+    })) as unknown as typeof supabaseAdmin.from);
 
     mockedSync.mockResolvedValueOnce({
       success: false,

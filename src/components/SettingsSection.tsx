@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import dynamic from "next/dynamic";
+import Image from "next/image";
 import {
   Check,
   CheckCircle2,
@@ -136,10 +137,14 @@ interface ZerodhaStatus {
   autoLoginConfigured?: boolean;
   autoLoginUserIdMasked?: string | null;
   apiKeyMasked: string | null;
-  userProfile: any | null;
+  userProfile: {
+    user_name?: string | null;
+    client_id?: string | null;
+    email?: string | null;
+  } | null;
   lastSyncAt: string | null;
   lastSyncStatus: string | null;
-  lastSyncSummary: any | null;
+  lastSyncSummary: Record<string, unknown> | null;
   lastSyncError: string | null;
   loginUrl: string | null;
 }
@@ -155,20 +160,26 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const zerodhaCacheKey = useMemo(() => (userId ? getUserCacheKey(userId, CACHE_KEYS.ZERODHA) : ""), [userId]);
   const telegramCacheKey = useMemo(() => (userId ? getUserCacheKey(userId, CACHE_KEYS.TELEGRAM) : ""), [userId]);
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab || "profile");
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const sectionParam = params.get("section") as SettingsTab;
-    if (["profile", "statements", "integrations", "danger"].includes(sectionParam)) {
-      setActiveTab(sectionParam);
-    }
-  }, []);
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const initialUrlSection = useSyncExternalStore(
+    subscribeNoop,
+    (): SettingsTab | null => {
+      const sectionParam = new URLSearchParams(window.location.search).get("section") as SettingsTab;
+      return ["profile", "statements", "integrations", "danger"].includes(sectionParam) ? sectionParam : null;
+    },
+    (): SettingsTab | null => null
+  );
+  const [manualActiveTab, setActiveTab] = useState<SettingsTab | null>(null);
+  const [prevNavSeq, setPrevNavSeq] = useState(navigationSeq);
+  if (navigationSeq !== prevNavSeq) {
+    setPrevNavSeq(navigationSeq);
+    if (initialTab) setActiveTab(initialTab);
+  }
+  const activeTab: SettingsTab = manualActiveTab ?? initialTab ?? initialUrlSection ?? "profile";
   const [greetingName, setGreetingName] = useState(profile?.name || "");
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [copiedAccountId, setCopiedAccountId] = useState(false);
-  const [avatarError, setAvatarError] = useState(false);
-  const subscribeNoop = useCallback(() => () => {}, []);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const isStandalone = useSyncExternalStore(subscribeNoop, isStandalonePwa, () => false);
   const isIosPwa = useSyncExternalStore(subscribeNoop, isIosSafariBrowser, () => false);
   const hasNativePwaPrompt = useSyncExternalStore(
@@ -326,7 +337,23 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       hasAccountNumber?: boolean;
       accountNumberMasked?: string | null;
     };
-    latestJob: any | null;
+    latestJob: {
+      created_at?: string | null;
+      status?: string | null;
+      completed_at?: string | null;
+      error_message?: string | null;
+      stats?: {
+        statementsCount?: number;
+        casStatementsCount?: number;
+        transactionsExtracted?: number;
+        transactionsImported?: number;
+        duplicatesSkipped?: number;
+        accountsCreated?: string[];
+        failedCount?: number;
+        messagesScanned?: number;
+        skippedNonFinancial?: number;
+      } | null;
+    } | null;
   }>({
     connected: false,
     email: null,
@@ -480,10 +507,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       : null) ||
     null;
 
-  // Reset avatar error when avatar URL updates
-  useEffect(() => {
-    setAvatarError(false);
-  }, [googleAvatarUrl]);
+  const avatarError = Boolean(googleAvatarUrl && failedAvatarUrl === googleAvatarUrl);
 
   const initials = useMemo(() => {
     const source =
@@ -502,18 +526,25 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   }, [greetingName, validProfileName, user]);
 
   // Sync greetingName when profile arrives from AuthContext
+  const lastProfileSyncKeyRef = useRef<string>("");
   useEffect(() => {
-    if (profile?.name && !isDirtyRef.current) {
-      const pName = profile.name.trim();
-      if (pName.toLowerCase() !== "user") {
-        setGreetingName(pName);
-      } else if (user?.user_metadata?.full_name) {
-        setGreetingName(user.user_metadata.full_name);
-      } else if (user?.user_metadata?.name) {
-        setGreetingName(user.user_metadata.name);
+    const nextProfileSyncKey = `${profile?.name || ""}|${user?.user_metadata?.full_name || ""}|${user?.user_metadata?.name || ""}`;
+    if (lastProfileSyncKeyRef.current === nextProfileSyncKey) return;
+    lastProfileSyncKeyRef.current = nextProfileSyncKey;
+    const syncTimer = setTimeout(() => {
+      if (profile?.name && !isDirtyRef.current) {
+        const pName = profile.name.trim();
+        if (pName.toLowerCase() !== "user") {
+          setGreetingName(pName);
+        } else if (user?.user_metadata?.full_name) {
+          setGreetingName(user.user_metadata.full_name);
+        } else if (user?.user_metadata?.name) {
+          setGreetingName(user.user_metadata.name);
+        }
       }
-    }
-  }, [profile?.name, user]);
+    }, 0);
+    return () => clearTimeout(syncTimer);
+  }, [profile?.name, user?.user_metadata?.full_name, user?.user_metadata?.name]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -523,8 +554,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   }, []);
 
   // Reset per-user state whenever authenticated user changes or signs out
-  useEffect(() => {
-    activeUserIdRef.current = userId;
+  const [trackedSettingsUserKey, setTrackedSettingsUserKey] = useState<string>("");
+  const currentSettingsUserKey = `${userId}|${zerodhaCacheKey}|${telegramCacheKey}`;
+  if (currentSettingsUserKey !== trackedSettingsUserKey) {
+    setTrackedSettingsUserKey(currentSettingsUserKey);
     if (!userId) {
       setGreetingName("");
       setCounts({ accounts: 0, income: 0, expenses: 0, budgets: 0, ledger: 0, total: 0 });
@@ -580,28 +613,31 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setPhoneInput("");
       setAccountNumberInput("");
       setConfirmModalState(null);
-      return;
+    } else {
+      const cachedZ = zerodhaCacheKey ? getFromLocalCache<ZerodhaStatus>(zerodhaCacheKey) : null;
+      if (cachedZ) {
+        setZerodhaStatus(cachedZ);
+        setLoadingZerodha(false);
+      }
+      const cachedT = telegramCacheKey ? getFromLocalCache<TelegramData>(telegramCacheKey) : null;
+      if (cachedT) {
+        setTelegramData({ ...cachedT, loading: false });
+        setLoadingTelegram(false);
+      }
     }
+  }
 
-    const cachedZ = zerodhaCacheKey ? getFromLocalCache<ZerodhaStatus>(zerodhaCacheKey) : null;
-    if (cachedZ) {
-      setZerodhaStatus(cachedZ);
-      setLoadingZerodha(false);
-    }
-    const cachedT = telegramCacheKey ? getFromLocalCache<TelegramData>(telegramCacheKey) : null;
-    if (cachedT) {
-      setTelegramData({ ...cachedT, loading: false });
-      setLoadingTelegram(false);
-    }
-  }, [userId, zerodhaCacheKey, telegramCacheKey]);
+  useEffect(() => {
+    activeUserIdRef.current = userId;
+  }, [userId]);
 
   // Fetch telemetry counts from Supabase
   const refreshCounts = useCallback(async () => {
-    if (!user?.id) {
+    if (!userId) {
       if (isMountedRef.current) setLoadingCounts(false);
       return;
     }
-    const fetchUserId = user.id;
+    const fetchUserId = userId;
     try {
       const supabase = createClient();
       const [accRes, incRes, expRes, budRes] = await Promise.all([
@@ -637,7 +673,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     } finally {
       if (isMountedRef.current) setLoadingCounts(false);
     }
-  }, [user?.id]);
+  }, [userId]);
 
   // Fetch Telegram Integration Status with Bearer token authentication
   const fetchTelegramStatus = useCallback(async (showLoading = false) => {
@@ -656,7 +692,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }
 
       const res = await fetch("/api/v1/integrations/telegram/link", { headers });
-      const data = await readJsonSafe<any>(res);
+      const data = await readJsonSafe<{
+        success?: boolean;
+        is_linked?: boolean;
+        telegram_username?: string | null;
+        telegram_chat_id?: string | null;
+        link_token?: string | null;
+        bot_username?: string | null;
+      }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && data?.success) {
         const freshData: TelegramData = {
@@ -695,7 +738,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }
 
       const res = await fetch("/api/v1/integrations/zerodha", { headers });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; data?: ZerodhaStatus }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && json?.success && json.data) {
         setZerodhaStatus(json.data);
@@ -722,7 +765,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers["Authorization"] = `Bearer ${session.access_token}`;
       }
       const res = await fetch("/api/v1/crypto/holdings", { headers });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: {
+          isBinanceConnected?: boolean;
+          lastSyncedAt?: string | null;
+          syncError?: string | null;
+          assetsCount?: number;
+          totalPortfolioUsd?: number;
+        };
+      }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && json?.success && json.data) {
         setBinanceStatus({
@@ -755,7 +807,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }
 
       const res = await fetch("/api/v1/integrations/gmail", { headers });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; data?: typeof gmailStatus }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && json?.success && json.data) {
         setGmailStatus(json.data);
@@ -779,7 +831,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers["Authorization"] = `Bearer ${session.access_token}`;
       }
       const res = await fetch("/api/v1/user/bank-passwords", { headers });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; data?: { bankPasswords?: typeof storedBankPasswords } }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
       if (res.ok && json?.success && Array.isArray(json.data?.bankPasswords)) {
         setStoredBankPasswords(json.data.bankPasswords);
@@ -819,16 +871,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   }, [showToast]);
 
   useEffect(() => {
-    refreshCounts();
+    const initTimer = setTimeout(() => {
+      void refreshCounts();
+    }, 0);
 
-    if (!user?.id) return;
+    if (!user?.id) return () => clearTimeout(initTimer);
     const supabase = createClient();
     const channel = supabase
       .channel(`realtime-settings-${user.id}`)
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "user_settings", filter: `id=eq.${user.id}` },
-        (payload: any) => {
+        (payload: { new?: { name?: string; telegram_chat_id?: string | null; telegram_username?: string | null } }) => {
           if (payload.new?.name && !isDirtyRef.current && payload.new.name !== nameInputRef.current) {
             setGreetingName(payload.new.name);
             updateProfileLocally?.({ name: payload.new.name });
@@ -845,12 +899,16 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       supabase.removeChannel(channel);
     };
   }, [userId, user, refreshCounts, updateProfileLocally, fetchTelegramStatus]);
 
   // Sync profile telegram changes if profile arrives after mount
-  useEffect(() => {
+  const [trackedProfileTgKey, setTrackedProfileTgKey] = useState<string>("");
+  const currentProfileTgKey = `${profile?.telegram_chat_id || ""}|${profile?.telegram_username || ""}`;
+  if (currentProfileTgKey !== trackedProfileTgKey) {
+    setTrackedProfileTgKey(currentProfileTgKey);
     if (profile?.telegram_chat_id && !telegramData.is_linked) {
       setTelegramData((prev) => ({
         ...prev,
@@ -861,7 +919,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }));
       setLoadingTelegram(false);
     }
-  }, [profile, telegramData.is_linked]);
+  }
 
   const telegramLinkedRef = useRef(telegramData.is_linked);
   useEffect(() => {
@@ -870,12 +928,14 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   useEffect(() => {
     if (activeTab === "integrations") {
-      fetchTelegramStatus(false);
-      fetchZerodhaStatus(false);
-      fetchBinanceStatus(false);
-      fetchGmailStatus(false);
-      fetchStoredBankPasswords();
-      fetchAutomationStatus();
+      const initTimer = setTimeout(() => {
+        void fetchTelegramStatus(false);
+        void fetchZerodhaStatus(false);
+        void fetchBinanceStatus(false);
+        void fetchGmailStatus(false);
+        void fetchStoredBankPasswords();
+        void fetchAutomationStatus();
+      }, 0);
 
       const onFocus = () => {
         fetchTelegramStatus(false);
@@ -894,6 +954,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }, 15_000);
 
       return () => {
+        clearTimeout(initTimer);
         window.removeEventListener("focus", onFocus);
         clearInterval(interval);
       };
@@ -903,52 +964,54 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   // Handle Zerodha URL Redirects / Callbacks and section deep links
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const url = new URL(window.location.href);
-    const zerodhaConnected = url.searchParams.get("zerodha_connected");
-    const zerodhaError = url.searchParams.get("zerodha_error");
-    const reqToken = url.searchParams.get("request_token");
-    const section = url.searchParams.get("section");
-    const gmailConnected = url.searchParams.get("connected") === "gmail" || url.searchParams.get("gmail_connected") === "true";
-    const authError = url.searchParams.get("error") || url.searchParams.get("auth_error");
+    const t = setTimeout(() => {
+      const url = new URL(window.location.href);
+      const zerodhaConnected = url.searchParams.get("zerodha_connected");
+      const zerodhaError = url.searchParams.get("zerodha_error");
+      const reqToken = url.searchParams.get("request_token");
+      const section = url.searchParams.get("section");
+      const gmailConnected = url.searchParams.get("connected") === "gmail" || url.searchParams.get("gmail_connected") === "true";
+      const authError = url.searchParams.get("error") || url.searchParams.get("auth_error");
 
-    if (gmailConnected) {
-      showToast("Gmail Connected!", "Google statement discovery is active. Scanning for bank statements...", "success");
-      fetchGmailStatus(true);
-      url.searchParams.delete("connected");
-      url.searchParams.delete("gmail_connected");
-      window.history.replaceState({}, "", url.toString());
-    } else if (authError) {
-      showToast("Authentication Error", decodeURIComponent(authError), "error");
-      url.searchParams.delete("error");
-      url.searchParams.delete("auth_error");
-      window.history.replaceState({}, "", url.toString());
-    }
+      if (gmailConnected) {
+        showToast("Gmail Connected!", "Google statement discovery is active. Scanning for bank statements...", "success");
+        void fetchGmailStatus(true);
+        url.searchParams.delete("connected");
+        url.searchParams.delete("gmail_connected");
+        window.history.replaceState({}, "", url.toString());
+      } else if (authError) {
+        showToast("Authentication Error", decodeURIComponent(authError), "error");
+        url.searchParams.delete("error");
+        url.searchParams.delete("auth_error");
+        window.history.replaceState({}, "", url.toString());
+      }
 
-    if (section && ["profile", "statements", "integrations", "danger"].includes(section)) {
-      setActiveTab(section as SettingsTab);
-      url.searchParams.delete("section");
-      window.history.replaceState({}, "", url.toString());
-    }
+      if (section && ["profile", "statements", "integrations", "danger"].includes(section)) {
+        setActiveTab(section as SettingsTab);
+        url.searchParams.delete("section");
+        window.history.replaceState({}, "", url.toString());
+      }
 
-    if (zerodhaConnected === "true") {
-      showToast("Zerodha Connected!", "Your Zerodha Kite session is active and ready to sync.", "success");
-      fetchZerodhaStatus(false);
-      // Clean up URL without full page reload
-      url.searchParams.delete("zerodha_connected");
-      url.searchParams.delete("section");
-      window.history.replaceState({}, "", url.toString());
-    } else if (zerodhaError) {
-      showToast("Zerodha Connection Error", decodeURIComponent(zerodhaError), "error");
-      url.searchParams.delete("zerodha_error");
-      url.searchParams.delete("section");
-      window.history.replaceState({}, "", url.toString());
-    } else if (reqToken) {
-      setZerodhaRequestToken(reqToken);
-      showToast("Request Token Captured", "Click 'Save Credentials' to complete authentication.", "info");
-      url.searchParams.delete("request_token");
-      url.searchParams.delete("section");
-      window.history.replaceState({}, "", url.toString());
-    }
+      if (zerodhaConnected === "true") {
+        showToast("Zerodha Connected!", "Your Zerodha Kite session is active and ready to sync.", "success");
+        void fetchZerodhaStatus(false);
+        url.searchParams.delete("zerodha_connected");
+        url.searchParams.delete("section");
+        window.history.replaceState({}, "", url.toString());
+      } else if (zerodhaError) {
+        showToast("Zerodha Connection Error", decodeURIComponent(zerodhaError), "error");
+        url.searchParams.delete("zerodha_error");
+        url.searchParams.delete("section");
+        window.history.replaceState({}, "", url.toString());
+      } else if (reqToken) {
+        setZerodhaRequestToken(reqToken);
+        showToast("Request Token Captured", "Click 'Save Credentials' to complete authentication.", "info");
+        url.searchParams.delete("request_token");
+        url.searchParams.delete("section");
+        window.history.replaceState({}, "", url.toString());
+      }
+    }, 0);
+    return () => clearTimeout(t);
   }, [showToast, fetchZerodhaStatus, fetchGmailStatus]);
 
   const handleSaveZerodha = async () => {
@@ -992,8 +1055,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (json.data.loginUrl && !json.data.connected) {
         window.open(json.data.loginUrl, "_blank");
       }
-    } catch (err: any) {
-      showToast("Zerodha Setup Failed", err.message || "Failed to save Zerodha settings.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Zerodha Setup Failed", msg || "Failed to save Zerodha settings.", "error");
     } finally {
       setSavingZerodha(false);
     }
@@ -1014,7 +1078,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers,
       });
 
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: { walletBalance?: number; stocksSynced?: number; fnoSynced?: number; mfSynced?: number };
+        error?: unknown;
+      }>(res);
       if (!res.ok || !json?.success) {
         throw new Error(extractApiErrorMessage(json, "Sync failed"));
       }
@@ -1022,7 +1090,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       const d = json.data;
       showToast(
         "Zerodha Portfolio Synced",
-        `Trading cash margin: ₹${d.walletBalance ?? 0} • Synced ${d.stocksSynced} Stocks, ${d.fnoSynced} F&O Positions, and ${d.mfSynced} Mutual Funds.`,
+        `Trading cash margin: ₹${d?.walletBalance ?? 0} • Synced ${d?.stocksSynced ?? 0} Stocks, ${d?.fnoSynced ?? 0} F&O Positions, and ${d?.mfSynced ?? 0} Mutual Funds.`,
         "success"
       );
       if (userId) {
@@ -1035,8 +1103,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
       await fetchZerodhaStatus();
-    } catch (err: any) {
-      showToast("Zerodha Sync Failed", err.message || "Failed to sync Zerodha portfolio.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Zerodha Sync Failed", msg || "Failed to sync Zerodha portfolio.", "error");
     } finally {
       setSyncingZerodha(false);
     }
@@ -1057,7 +1126,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers,
       });
 
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
       if (!res.ok || !json?.success) {
         throw new Error(extractApiErrorMessage(json, "Auto-login failed"));
       }
@@ -1077,8 +1146,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
       await fetchZerodhaStatus();
-    } catch (err: any) {
-      showToast("Auto-Login Failed", err.message || "Failed to auto-login to Zerodha.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Auto-Login Failed", msg || "Failed to auto-login to Zerodha.", "error");
     } finally {
       setAutoLoggingInZerodha(false);
     }
@@ -1098,7 +1168,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers,
       });
 
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
       if (!res.ok || json?.success === false) {
         throw new Error(extractApiErrorMessage(json, "Failed to disconnect Zerodha credentials."));
       }
@@ -1132,8 +1202,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
-    } catch (err: any) {
-      showToast("Disconnect Failed", err?.message || "Failed to disconnect Zerodha credentials.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Disconnect Failed", msg || "Failed to disconnect Zerodha credentials.", "error");
     }
   };
 
@@ -1170,8 +1241,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setBinanceApiKey("");
       setBinanceApiSecret("");
       await handleSyncBinance();
-    } catch (err: any) {
-      showToast("Connection Error", err?.message || "Error connecting to Binance", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Connection Error", msg || "Error connecting to Binance", "error");
     } finally {
       setSavingBinance(false);
     }
@@ -1198,8 +1270,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
       await fetchBinanceStatus();
-    } catch (err: any) {
-      showToast("Sync Error", err?.message || "Error syncing Binance", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Sync Error", msg || "Error syncing Binance", "error");
     } finally {
       setSyncingBinance(false);
     }
@@ -1208,7 +1281,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const executeDisconnectBinance = async () => {
     try {
       const res = await fetch("/api/v1/crypto/binance/disconnect", { method: "DELETE" });
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
       if (!res.ok || !json?.success) {
         throw new Error(extractApiErrorMessage(json, "Failed to disconnect Binance."));
       }
@@ -1229,8 +1302,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
-    } catch (err: any) {
-      showToast("Disconnect Error", err?.message || "Failed to disconnect Binance.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Disconnect Error", msg || "Failed to disconnect Binance.", "error");
     }
   };
 
@@ -1257,7 +1331,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers["Authorization"] = `Bearer ${session.access_token}`;
       }
 
-      const bodyPayload: Record<string, any> = { lookbackDays: gmailLookbackDays };
+      const bodyPayload: Record<string, unknown> = { lookbackDays: gmailLookbackDays };
       if (overrideOptions?.bankPasswords) {
         bodyPayload.bankPasswords = overrideOptions.bankPasswords;
       }
@@ -1445,8 +1519,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       await fetchGmailStatus(false);
       await fetchStoredBankPasswords();
       await fetchAutomationStatus();
-    } catch (err: any) {
-      showToast("Sync Error", err?.message || "Error syncing Gmail statements", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Sync Error", msg || "Error syncing Gmail statements", "error");
     } finally {
       setSyncingGmail(false);
     }
@@ -1462,8 +1537,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         bankPasswords: passwords,
         storePasswords: storeForFuture,
       });
-    } catch (err: any) {
-      showToast("Decryption Error", err?.message || "Failed to process encrypted statement.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Decryption Error", msg || "Failed to process encrypted statement.", "error");
     } finally {
       setDecryptingModal(false);
     }
@@ -1483,7 +1559,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers,
       });
 
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
       if (!res.ok || !json?.success) {
         throw new Error(extractApiErrorMessage(json, "Failed to disconnect Gmail."));
       }
@@ -1608,8 +1684,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setNewBankPassword("");
       await fetchStoredBankPasswords();
       await fetchGmailStatus(false);
-    } catch (err: any) {
-      showToast("Error", err?.message || "Failed to save bank password.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Error", msg || "Failed to save bank password.", "error");
     } finally {
       setSavingBankPassword(false);
     }
@@ -1632,7 +1709,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         headers,
       });
 
-      const json = await readJsonSafe<any>(res);
+      const json = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
       if (!res.ok || !json?.success) {
         throw new Error(extractApiErrorMessage(json, "Failed to delete bank password."));
       }
@@ -1640,8 +1717,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       showToast("Password Removed", `Removed stored key for ${bank.replace(/_/g, " ")}.`, "success");
       await fetchStoredBankPasswords();
       await fetchGmailStatus(false);
-    } catch (err: any) {
-      showToast("Error", err?.message || "Failed to remove bank password.", "error");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Error", msg || "Failed to remove bank password.", "error");
     }
   };
 
@@ -1656,11 +1734,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   const handleGoogleOAuthConnect = async () => {
     try {
-      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      const oauthUrl = new URL("/api/v1/integrations/gmail/oauth", window.location.origin).toString();
       showToast("Connecting to Google", "Redirecting to Google secure authentication...", "info");
-      window.location.href = `${origin}/api/v1/integrations/gmail/oauth`;
-    } catch (err: any) {
-      showToast("Google Auth Error", err?.message || "Failed to initiate Google authentication.", "error");
+      window.location.assign(oauthUrl);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to initiate Google authentication.";
+      showToast("Google Auth Error", msg, "error");
     }
   };
 
@@ -1775,7 +1854,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         }
 
         const portfolioKey = getUserCacheKey(user.id, CACHE_KEYS.PORTFOLIO);
-        const cachedPortfolio = getFromLocalCache<any>(portfolioKey);
+        const cachedPortfolio = getFromLocalCache<Record<string, unknown>>(portfolioKey);
         if (cachedPortfolio) {
           saveToLocalCache(portfolioKey, { ...cachedPortfolio, name: nameToSave });
         }
@@ -1851,7 +1930,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         body: JSON.stringify({ confirmation: "DELETE" }),
       });
 
-      const result = await readJsonSafe<any>(res);
+      const result = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
 
       if (!res.ok || !result?.success) {
         throw new Error(extractApiErrorMessage(result, "Failed to wipe workspace data"));
@@ -1962,12 +2041,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }
 
       const { accounts, income, expenses, budgets, settings } = await fetchAllData();
+      const serverTransfers = serverBundle?.transfers;
       const totalItems =
         accounts.length +
         income.length +
         expenses.length +
         budgets.length +
-        (Array.isArray((serverBundle as any)?.transfers) ? (serverBundle as any).transfers.length : 0);
+        (Array.isArray(serverTransfers) ? serverTransfers.length : 0);
 
       if (totalItems === 0 && !serverBundle) {
         showToast("No Data", "No records found in database to export.", "info");
@@ -2016,8 +2096,72 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
   };
 
+  interface CsvAccountRow {
+    id: string;
+    name: string;
+    type?: string | null;
+    balance?: number | string | null;
+    last_four?: string | null;
+    created_at?: string | null;
+  }
+
+  interface CsvExpenseRow {
+    id?: string;
+    title?: string | null;
+    amount: number | string;
+    category?: string | null;
+    expense_date: string;
+    account_id?: string | null;
+    notes?: string | null;
+    created_at?: string | null;
+  }
+
+  interface CsvIncomeRow {
+    id?: string;
+    title?: string | null;
+    amount: number | string;
+    category?: string | null;
+    frequency?: string | null;
+    received_date: string;
+    account_id?: string | null;
+    notes?: string | null;
+    created_at?: string | null;
+  }
+
+  interface CsvTransferRow {
+    id?: string;
+    from_account_id?: string | null;
+    to_account_id?: string | null;
+    amount: number | string;
+    transfer_date: string;
+    notes?: string | null;
+    created_at?: string | null;
+  }
+
+  interface CsvBudgetRow {
+    id?: string;
+    category?: string | null;
+    month_year?: string | null;
+    amount?: number | string | null;
+    period?: string | null;
+    alert_threshold?: number | string | null;
+    notes?: string | null;
+  }
+
+  interface CsvLedgerEntry {
+    id?: string;
+    date: string;
+    type: "DEBIT" | "CREDIT" | "TRANSFER";
+    title: string;
+    category: string;
+    account_id?: string | null;
+    amount: number;
+    notes?: string | null;
+    created_at?: string | null;
+  }
+
   // CSV Generators
-  const getExpensesCSV = (expenses: any[], accounts: any[]) => {
+  const getExpensesCSV = (expenses: CsvExpenseRow[], accounts: CsvAccountRow[]) => {
     const headers = ["Expense Title", "Amount (INR)", "Category", "Expense Date", "Paid From Account", "Notes", "Voucher ID"];
     const rows = expenses.map((item) => {
       const acc = accounts.find((a) => a.id === item.account_id);
@@ -2034,7 +2178,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
-  const getIncomeCSV = (income: any[], accounts: any[]) => {
+  const getIncomeCSV = (income: CsvIncomeRow[], accounts: CsvAccountRow[]) => {
     const headers = ["Income Stream", "Amount (INR)", "Category", "Frequency", "Received Date", "Deposited Into Account", "Notes", "Voucher ID"];
     const rows = income.map((item) => {
       const acc = accounts.find((a) => a.id === item.account_id);
@@ -2052,15 +2196,20 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
-  const getLedgerCSV = (income: any[], expenses: any[], accounts: any[], transfers: any[] = []) => {
+  const getLedgerCSV = (
+    income: CsvIncomeRow[],
+    expenses: CsvExpenseRow[],
+    accounts: CsvAccountRow[],
+    transfers: CsvTransferRow[] = []
+  ) => {
     const headers = ["Voucher ID", "Date", "Type", "Title", "Category", "Account Name", "Account Type", "Debit (INR)", "Credit (INR)", "Notes", "Created At"];
-    const entries: any[] = [
+    const entries: CsvLedgerEntry[] = [
       ...expenses.map((e) => ({
         id: e.id,
         date: e.expense_date,
-        type: "DEBIT",
-        title: e.title,
-        category: e.category,
+        type: "DEBIT" as const,
+        title: e.title || "",
+        category: e.category || "",
         account_id: e.account_id,
         amount: Number(e.amount) || 0,
         notes: e.notes,
@@ -2069,9 +2218,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       ...income.map((i) => ({
         id: i.id,
         date: i.received_date,
-        type: "CREDIT",
-        title: i.title,
-        category: i.category,
+        type: "CREDIT" as const,
+        title: i.title || "",
+        category: i.category || "",
         account_id: i.account_id,
         amount: Number(i.amount) || 0,
         notes: i.notes,
@@ -2083,7 +2232,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         return {
           id: tr.id,
           date: tr.transfer_date,
-          type: "TRANSFER",
+          type: "TRANSFER" as const,
           title: `Transfer: ${fromAcc?.name || "Source"} -> ${toAcc?.name || "Destination"}`,
           category: "Transfer",
           account_id: tr.from_account_id,
@@ -2116,7 +2265,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
-  const getBudgetsCSV = (budgets: any[]) => {
+  const getBudgetsCSV = (budgets: CsvBudgetRow[]) => {
     const headers = ["Category", "Month / Year", "Budget Limit (INR)", "Period", "Alert Threshold (%)", "Notes", "Budget ID"];
     const rows = budgets.map((b) => [
       escapeCsvCell(b.category),
@@ -2130,7 +2279,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
-  const getAccountsCSV = (accounts: any[]) => {
+  const getAccountsCSV = (accounts: CsvAccountRow[]) => {
     const headers = ["Account Name", "Account Type", "Current Balance (INR)", "Last 4 Digits / Ref", "Created At", "Account ID"];
     const rows = accounts.map((a) => [
       escapeCsvCell(a.name),
@@ -2616,12 +2765,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               >
                 <div className="flex items-center gap-4">
                   {googleAvatarUrl && !avatarError ? (
-                    <img
+                    <Image
                       src={googleAvatarUrl}
                       alt={greetingName || "User"}
+                      width={56}
+                      height={56}
+                      unoptimized
                       className="w-14 h-14 rounded-2xl object-cover ring-2 ring-emerald-500/30 flex-shrink-0 shadow-sm"
                       referrerPolicy="no-referrer"
-                      onError={() => setAvatarError(true)}
+                      onError={() => setFailedAvatarUrl(googleAvatarUrl)}
                     />
                   ) : (
                     <div

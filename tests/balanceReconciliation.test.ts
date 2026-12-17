@@ -51,21 +51,25 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
     global.fetch = vi.fn();
   });
 
+  type SupabaseFromReturn = ReturnType<typeof supabaseAdmin.from>;
+  type AuthUser = import("@supabase/supabase-js").User;
+  type MockRow = Record<string, unknown>;
+
   function createChainedMock(options?: {
-    singleData?: any;
-    maybeSingleData?: any;
-    queryData?: any[];
-    onUpdate?: (data: any) => void;
-    onUpsert?: (data: any) => void;
-  }) {
-    const chain: any = {
+    singleData?: MockRow | null;
+    maybeSingleData?: MockRow | null;
+    queryData?: MockRow[];
+    onUpdate?: (data: MockRow) => void;
+    onUpsert?: (data: MockRow | MockRow[]) => void;
+  }): SupabaseFromReturn {
+    const chain: Record<string, unknown> = {
       select: vi.fn().mockReturnThis(),
       insert: vi.fn().mockReturnThis(),
-      update: vi.fn().mockImplementation((data: any) => {
+      update: vi.fn().mockImplementation((data: MockRow) => {
         if (options?.onUpdate) options.onUpdate(data);
         return chain;
       }),
-      upsert: vi.fn().mockImplementation((data: any) => {
+      upsert: vi.fn().mockImplementation((data: MockRow | MockRow[]) => {
         if (options?.onUpsert) options.onUpsert(data);
         return chain;
       }),
@@ -79,48 +83,50 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
       maybeSingle: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.maybeSingleData ?? null, error: null })),
       single: vi.fn().mockImplementation(() => Promise.resolve({ data: options?.singleData ?? { id: "test-stmt-id" }, error: null })),
     };
-    return chain;
+    return chain as unknown as SupabaseFromReturn;
   }
 
   it("updates account balance when uploading the latest verified statement", async () => {
     const { getAuthenticatedUser } = await import("@/utils/auth");
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: userId } as any,
+      user: { id: userId } as unknown as AuthUser,
       userId,
       error: null,
     });
 
     // Mock Python backend calculation response
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        result: {
-          bank_name: "SBI",
-          parser_version: "2.1.0",
-          metadata: {
-            statement_period_start: "2026-02-01",
-            statement_period_end: "2026-02-28",
-            opening_balance: 50000,
-            closing_balance: 75000,
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            bank_name: "SBI",
+            parser_version: "2.1.0",
+            metadata: {
+              statement_period_start: "2026-02-01",
+              statement_period_end: "2026-02-28",
+              opening_balance: 50000,
+              closing_balance: 75000,
+            },
+            validation: {
+              is_valid: true,
+              total_credits: 30000,
+              total_debits: 5000,
+              errors: [],
+            },
+            transactions: [],
           },
-          validation: {
-            is_valid: true,
-            total_credits: 30000,
-            total_debits: 5000,
-            errors: [],
-          },
-          transactions: [],
-        },
-      }),
-    } as any);
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
 
     let updatedAccountBalance: number | null = null;
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "accounts") {
         return createChainedMock({
           onUpdate: (data) => {
-            updatedAccountBalance = data.balance;
+            updatedAccountBalance = typeof data.balance === "number" ? data.balance : null;
           },
         });
       }
@@ -153,38 +159,40 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
   it("preserves newer account balance when an older statement is uploaded out-of-order", async () => {
     const { getAuthenticatedUser } = await import("@/utils/auth");
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: userId } as any,
+      user: { id: userId } as unknown as AuthUser,
       userId,
       error: null,
     });
 
     // Mock Python backend calculation response for older statement (January 2026)
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        result: {
-          bank_name: "SBI",
-          parser_version: "2.1.0",
-          metadata: {
-            statement_period_start: "2026-01-01",
-            statement_period_end: "2026-01-31", // Older period
-            opening_balance: 40000,
-            closing_balance: 50000, // Should NOT overwrite Feb balance
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          result: {
+            bank_name: "SBI",
+            parser_version: "2.1.0",
+            metadata: {
+              statement_period_start: "2026-01-01",
+              statement_period_end: "2026-01-31", // Older period
+              opening_balance: 40000,
+              closing_balance: 50000, // Should NOT overwrite Feb balance
+            },
+            validation: {
+              is_valid: true,
+              total_credits: 15000,
+              total_debits: 5000,
+              errors: [],
+            },
+            transactions: [],
           },
-          validation: {
-            is_valid: true,
-            total_credits: 15000,
-            total_debits: 5000,
-            errors: [],
-          },
-          transactions: [],
-        },
-      }),
-    } as any);
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
 
     let accountUpdated = false;
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "accounts") {
         return createChainedMock({
           maybeSingleData: { id: targetAccountId },
@@ -222,46 +230,48 @@ describe("Account Balance Reconciliation & Out-of-Order Import Suite", () => {
   it("blocks silent import and does not update account balance when statement validation fails with discrepancy", async () => {
     const { getAuthenticatedUser } = await import("@/utils/auth");
     vi.mocked(getAuthenticatedUser).mockResolvedValueOnce({
-      user: { id: userId } as any,
+      user: { id: userId } as unknown as AuthUser,
       userId,
       error: null,
     });
 
     // Mock statement with mathematical discrepancy (validation.is_valid = false)
-    vi.mocked(global.fetch).mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        success: false,
-        parsing_success: true,
-        validation_passed: false,
-        reconciliation_status: "DISCREPANCY",
-        import_eligible: false,
-        result: {
-          bank_name: "SBI",
-          parser_version: "2.1.0",
+    vi.mocked(global.fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: false,
+          parsing_success: true,
+          validation_passed: false,
+          reconciliation_status: "DISCREPANCY",
           import_eligible: false,
-          metadata: {
-            statement_period_start: "2026-03-01",
-            statement_period_end: "2026-03-31",
-            opening_balance: 50000,
-            closing_balance: 999999, // Unverified closing balance
+          result: {
+            bank_name: "SBI",
+            parser_version: "2.1.0",
+            import_eligible: false,
+            metadata: {
+              statement_period_start: "2026-03-01",
+              statement_period_end: "2026-03-31",
+              opening_balance: 50000,
+              closing_balance: 999999, // Unverified closing balance
+            },
+            validation: {
+              is_valid: false,
+              reconciliation_tier: "DISCREPANCY",
+              total_credits: 10000,
+              total_debits: 2000,
+              errors: ["Mathematical discrepancy: opening + credits - debits != closing"],
+            },
+            transactions: [],
           },
-          validation: {
-            is_valid: false,
-            reconciliation_tier: "DISCREPANCY",
-            total_credits: 10000,
-            total_debits: 2000,
-            errors: ["Mathematical discrepancy: opening + credits - debits != closing"],
-          },
-          transactions: [],
-        },
-      }),
-    } as any);
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
 
     let accountUpdated = false;
     let canonicalUpserted = false;
 
-    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): any => {
+    vi.mocked(supabaseAdmin.from).mockImplementation((table: string): SupabaseFromReturn => {
       if (table === "accounts") {
         return createChainedMock({
           maybeSingleData: { id: targetAccountId },

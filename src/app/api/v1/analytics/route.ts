@@ -192,14 +192,15 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         (async () => {
           try {
-            let snapQuery: any = supabaseAdmin
+            const baseSnapQuery = supabaseAdmin
               .from("net_worth_snapshots")
               .select("snapshot_date, net_worth, total_assets, total_liabilities")
               .eq("user_id", userId!)
               .order("snapshot_date", { ascending: false });
-            if (typeof snapQuery?.limit === "function") {
-              snapQuery = snapQuery.limit(90);
-            }
+            const snapQuery =
+              typeof (baseSnapQuery as unknown as { limit?: (n: number) => typeof baseSnapQuery }).limit === "function"
+                ? (baseSnapQuery as unknown as { limit: (n: number) => typeof baseSnapQuery }).limit(90)
+                : baseSnapQuery;
             const res = await snapQuery;
             if (Array.isArray(res?.data)) {
               return { ...res, data: [...res.data].reverse() };

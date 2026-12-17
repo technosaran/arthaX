@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import {
   LayoutDashboard,
   PieChart,
@@ -78,18 +78,17 @@ interface MobileBottomNavProps {
 
 export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottomNavProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(false);
-  const closeSheetRef = useRef<HTMLButtonElement>(null);
-  const currentGroup = getMobileNavGroup(activeTab);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const standalone =
+  const subscribeNoop = useCallback(() => () => {}, []);
+  const isStandalone = useSyncExternalStore(
+    subscribeNoop,
+    () =>
       window.matchMedia("(display-mode: standalone)").matches ||
       (window.navigator as { standalone?: boolean }).standalone === true ||
-      document.referrer.includes("android-app://");
-    setIsStandalone(standalone);
-  }, []);
+      document.referrer.includes("android-app://"),
+    () => false
+  );
+  const closeSheetRef = useRef<HTMLButtonElement>(null);
+  const currentGroup = getMobileNavGroup(activeTab);
 
   // Close sheet on Escape key or browser back navigation
   useEffect(() => {

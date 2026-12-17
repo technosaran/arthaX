@@ -146,9 +146,9 @@ export default function StocksSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
-    autoSyncedRef.current = false;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setHoldings([]);
       setTransactions([]);
@@ -156,6 +156,11 @@ export default function StocksSection() {
       setAccounts([]);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
   }, [user]);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");

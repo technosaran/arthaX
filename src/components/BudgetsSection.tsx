@@ -125,14 +125,19 @@ export default function BudgetsSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setBudgets([]);
       setExpenses([]);
       setErrorMsg(null);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
 
@@ -176,40 +181,55 @@ export default function BudgetsSection() {
       return;
     }
     inFlightRef.current.budgets = true;
-    setErrorMsg(null);
+
+    let shouldBypassCache = skipCache;
     try {
-      if (!skipCache) {
-        const cached = getFromLocalCache<BudgetItem[]>(redisBudgetsKey);
-        if (cached && Array.isArray(cached) && cached.length > 0) {
-          setBudgets(cached);
-        }
-      }
-
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("budgets")
-        .select("id, user_id, category, amount, period, month_year, alert_threshold, notes, created_at")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false });
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      setErrorMsg(null);
 
-      if (error) {
-        setErrorMsg("Unable to retrieve budget records.");
-      } else if (data) {
-        const mapped: BudgetItem[] = data.map((b) => ({
-          id: b.id,
-          user_id: b.user_id,
-          category: b.category,
-          amount: Number(b.amount) || 0,
-          period: b.period,
-          month_year: b.month_year,
-          alert_threshold: Number(b.alert_threshold) || 80,
-          notes: b.notes,
-          created_at: b.created_at,
-        }));
-        setBudgets(mapped);
-        saveToCache(redisBudgetsKey, mapped, 3600);
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        if (!shouldBypassCache) {
+          const cached = getFromLocalCache<BudgetItem[]>(redisBudgetsKey);
+          if (cached && Array.isArray(cached) && cached.length > 0) {
+            setBudgets(cached);
+          }
+        }
+
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from("budgets")
+          .select("id, user_id, category, amount, period, month_year, alert_threshold, notes, created_at")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false });
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+        if (error) {
+          setErrorMsg("Unable to retrieve budget records.");
+        } else if (data) {
+          const mapped: BudgetItem[] = data.map((b) => ({
+            id: b.id,
+            user_id: b.user_id,
+            category: b.category,
+            amount: Number(b.amount) || 0,
+            period: b.period,
+            month_year: b.month_year,
+            alert_threshold: Number(b.alert_threshold) || 80,
+            notes: b.notes,
+            created_at: b.created_at,
+          }));
+          setBudgets(mapped);
+          saveToCache(redisBudgetsKey, mapped, 3600);
+        }
+
+        if (pendingRefetchRef.current.budgets && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current.budgets = false;
+          shouldBypassCache = true;
+          keepFetching = true;
+        }
       }
     } catch {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -217,14 +237,9 @@ export default function BudgetsSection() {
       }
     } finally {
       inFlightRef.current.budgets = false;
+      pendingRefetchRef.current.budgets = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current.budgets) {
-          pendingRefetchRef.current.budgets = false;
-          void fetchBudgets(true);
-        }
-      } else {
-        pendingRefetchRef.current.budgets = false;
       }
     }
   }, [user, redisBudgetsKey]);
@@ -239,28 +254,40 @@ export default function BudgetsSection() {
     }
     inFlightRef.current.expenses = true;
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("expenses")
-        .select("id, title, amount, category, expense_date, notes, tags")
-        .eq("user_id", user.id);
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-      if (error) {
-        setErrorMsg("Unable to load monthly expenses for budget utilization.");
-      } else if (data) {
-        setExpenses(
-          data.map((e) => ({
-            id: e.id,
-            title: e.title,
-            amount: Number(e.amount) || 0,
-            category: normalizeCategoryName(e.category),
-            expense_date: e.expense_date,
-            notes: e.notes,
-            tags: e.tags || [],
-          }))
-        );
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from("expenses")
+          .select("id, title, amount, category, expense_date, notes, tags")
+          .eq("user_id", user.id);
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+        if (error) {
+          setErrorMsg("Unable to load monthly expenses for budget utilization.");
+        } else if (data) {
+          setExpenses(
+            data.map((e) => ({
+              id: e.id,
+              title: e.title,
+              amount: Number(e.amount) || 0,
+              category: normalizeCategoryName(e.category),
+              expense_date: e.expense_date,
+              notes: e.notes,
+              tags: e.tags || [],
+            }))
+          );
+        }
+
+        if (pendingRefetchRef.current.expenses && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current.expenses = false;
+          keepFetching = true;
+        }
       }
     } catch {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -268,19 +295,16 @@ export default function BudgetsSection() {
       }
     } finally {
       inFlightRef.current.expenses = false;
-      if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current.expenses) {
-        pendingRefetchRef.current.expenses = false;
-        void fetchExpenses();
-      } else {
-        pendingRefetchRef.current.expenses = false;
-      }
+      pendingRefetchRef.current.expenses = false;
     }
   }, [user]);
 
   useEffect(() => {
     if (!user) return;
-    fetchBudgets();
-    fetchExpenses();
+    const initTimer = setTimeout(() => {
+      void fetchBudgets();
+      void fetchExpenses();
+    }, 0);
 
     let budTimer: ReturnType<typeof setTimeout> | null = null;
     let expTimer: ReturnType<typeof setTimeout> | null = null;
@@ -315,6 +339,7 @@ export default function BudgetsSection() {
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       if (budTimer) clearTimeout(budTimer);
       if (expTimer) clearTimeout(expTimer);
       supabase.removeChannel(channel);

@@ -69,9 +69,11 @@ export default function ClassificationRulesModal({
   }, [showToast]);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) return;
+    const t = setTimeout(() => {
       void fetchRules();
-    }
+    }, 0);
+    return () => clearTimeout(t);
   }, [isOpen, fetchRules]);
 
   const handleAddRule = async (e: React.FormEvent) => {

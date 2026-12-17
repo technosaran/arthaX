@@ -65,14 +65,16 @@ export default function ServiceWorkerRegister() {
     window.addEventListener("arthax:apply-pwa-update", handleApplyUpdate);
     navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
 
+    type PwaWindow = Window & { deferredPrompt?: Event | null };
+
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
-      (window as any).deferredPrompt = e;
+      (window as PwaWindow).deferredPrompt = e;
       window.dispatchEvent(new CustomEvent("arthax:pwa-installable"));
     };
 
     const handleAppInstalled = () => {
-      (window as any).deferredPrompt = null;
+      (window as PwaWindow).deferredPrompt = null;
       window.dispatchEvent(new CustomEvent("arthax:pwa-installed"));
     };
 

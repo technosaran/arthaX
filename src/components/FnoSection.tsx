@@ -161,9 +161,9 @@ export default function FnoSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
-    autoSyncedRef.current = false;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setPositions([]);
       setTrades([]);
@@ -171,6 +171,11 @@ export default function FnoSection() {
       setErrorMsg(null);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
   }, [user]);
 
   // Filter
@@ -215,12 +220,18 @@ export default function FnoSection() {
       return;
     }
     inFlightRef.current = true;
-    setErrorMsg(null);
+    let keepFetching = true;
     try {
-      if (positionsRef.current.length === 0) {
-        setLoading(true);
-      }
-      const accessToken = await getFreshAccessToken();
+      while (keepFetching) {
+        keepFetching = false;
+        try {
+          await Promise.resolve();
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+          setErrorMsg(null);
+          if (positionsRef.current.length === 0) {
+            setLoading(true);
+          }
+          const accessToken = await getFreshAccessToken();
       const headers: Record<string, string> = {};
       if (accessToken) {
         headers["Authorization"] = `Bearer ${accessToken}`;
@@ -241,20 +252,22 @@ export default function FnoSection() {
       setPositions(json?.positions || []);
       setTrades(json?.trades || []);
       setExecutions(json?.executions || []);
-    } catch (err) {
-      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
-      console.error("[F&O] Error loading data:", err);
-      const msg = err instanceof Error ? err.message : "Could not load Futures & Options positions.";
-      setErrorMsg(msg);
-      showToast("F&O Data Failed", msg, "error");
+        } catch (err) {
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+          console.error("[F&O] Error loading data:", err);
+          const msg = err instanceof Error ? err.message : "Could not load Futures & Options positions.";
+          setErrorMsg(msg);
+          showToast("F&O Data Failed", msg, "error");
+        }
+        if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current) {
+          pendingRefetchRef.current = false;
+          keepFetching = true;
+        }
+      }
     } finally {
       inFlightRef.current = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current) {
-          pendingRefetchRef.current = false;
-          void fetchData();
-        }
       } else {
         pendingRefetchRef.current = false;
       }
@@ -263,7 +276,9 @@ export default function FnoSection() {
 
   useEffect(() => {
     if (!user) return;
-    void fetchData();
+    const initTimer = setTimeout(() => {
+      void fetchData();
+    }, 0);
     // Silent background auto-sync from Zerodha only once when session is active
     if (!autoSyncedRef.current) {
       autoSyncedRef.current = true;
@@ -275,6 +290,7 @@ export default function FnoSection() {
         }
       })();
     }
+    return () => clearTimeout(initTimer);
   }, [user, fetchData]);
 
   useEffect(() => {

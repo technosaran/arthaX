@@ -1160,7 +1160,8 @@ function startE2EMockServer(options = {}) {
       const refreshToken = `e2e_rt_${crypto.randomBytes(16).toString("hex")}`;
       state.sessions.set(refreshToken, userRecord);
 
-      const { password: _omit, ...publicUser } = userRecord;
+      const publicUser = { ...userRecord };
+      delete publicUser.password;
       return sendJson(res, 200, {
         access_token: accessToken,
         token_type: "bearer",
@@ -1193,7 +1194,8 @@ function startE2EMockServer(options = {}) {
         );
         const refreshToken = `e2e_rt_${crypto.randomBytes(16).toString("hex")}`;
         state.sessions.set(refreshToken, userRecord);
-        const { password: _omit, ...publicUser } = userRecord;
+        const publicUser = { ...userRecord };
+        delete publicUser.password;
         return sendJson(res, 200, {
           access_token: accessToken,
           token_type: "bearer",
@@ -1215,7 +1217,8 @@ function startE2EMockServer(options = {}) {
           keyPair,
           jwtSecret
         );
-        const { password: _omit, ...publicUser } = userRecord;
+        const publicUser = { ...userRecord };
+        delete publicUser.password;
         return sendJson(res, 200, {
           access_token: accessToken,
           token_type: "bearer",
@@ -1240,7 +1243,8 @@ function startE2EMockServer(options = {}) {
       if (!userRecord) {
         return sendJson(res, 401, { msg: "User not found" });
       }
-      const { password: _omit, ...publicUser } = userRecord;
+      const publicUser = { ...userRecord };
+      delete publicUser.password;
       return sendJson(res, 200, publicUser);
     }
 
@@ -1253,7 +1257,8 @@ function startE2EMockServer(options = {}) {
       if (idMatch && req.method === "GET") {
         const u = Array.from(state.users.values()).find((r) => r.id === idMatch[1]);
         if (!u) return sendJson(res, 404, { msg: "User not found" });
-        const { password: _omit, ...publicUser } = u;
+        const publicUser = { ...u };
+        delete publicUser.password;
         return sendJson(res, 200, publicUser);
       }
       if (idMatch && req.method === "DELETE") {

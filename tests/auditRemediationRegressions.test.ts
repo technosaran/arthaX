@@ -591,7 +591,7 @@ describe("Audit Remediation Verification Suite (Live PGlite + TS)", () => {
       expect(await verifyPersonalMcpTokenAsync(issued)).toBeNull();
 
       const fromSpy = vi.fn();
-      const fakeDb = { from: fromSpy } as any;
+      const fakeDb = { from: fromSpy } as unknown as import("@supabase/supabase-js").SupabaseClient<import("@/types/database.types").Database>;
       const { handleQueryTransactions } = await import("@/mcp/tools/transactions");
       await expect(
         handleQueryTransactions(fakeDb, "11111111-1111-4111-8111-111111111111", {

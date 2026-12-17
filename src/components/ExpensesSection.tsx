@@ -164,8 +164,16 @@ export default function ExpensesSection() {
   const [dismissedCandidateKeys, setDismissedCandidateKeys] = useState<Set<string>>(new Set());
   const [candidateCategoryOverrides, setCandidateCategoryOverrides] = useState<Record<string, string>>({});
   const [applyingCandidateKey, setApplyingCandidateKey] = useState<string | null>(null);
-  const [anomalousIds, setAnomalousIds] = useState<Set<string>>(new Set());
-  const [anomalousReasons, setAnomalousReasons] = useState<Record<string, { reason?: string; type?: string }>>({});
+  const [rawAnomalousIds, setRawAnomalousIds] = useState<Set<string>>(new Set());
+  const [rawAnomalousReasons, setRawAnomalousReasons] = useState<Record<string, { reason?: string; type?: string }>>({});
+  const anomalousIds = useMemo(
+    () => (expenses.length < 4 ? new Set<string>() : rawAnomalousIds),
+    [expenses.length, rawAnomalousIds]
+  );
+  const anomalousReasons = useMemo(
+    () => (expenses.length < 4 ? {} : rawAnomalousReasons),
+    [expenses.length, rawAnomalousReasons]
+  );
   const [isRulesOpen, setIsRulesOpen] = useState(false);
   const [isMerchantsOpen, setIsMerchantsOpen] = useState(false);
   const [recentRefundIncomes, setRecentRefundIncomes] = useState<
@@ -189,14 +197,19 @@ export default function ExpensesSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setExpenses([]);
       setAccounts([]);
-      setAnomalousIds(new Set());
-      setAnomalousReasons({});
+      setRawAnomalousIds(new Set());
+      setRawAnomalousReasons({});
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
   // Earliest data month
@@ -270,7 +283,8 @@ export default function ExpensesSection() {
       if (isNaN(y) || isNaN(m) || isNaN(d)) return { dateStr: dStr, weekday: "", badge: null };
 
       const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      const yesterdayStr = getLocalDateString(new Date(Date.now() - 86400000), "Asia/Kolkata");
+      const [ty, tm, td] = todayStr.split("-").map(Number);
+      const yesterdayStr = new Date(Date.UTC(ty, tm - 1, td - 1)).toISOString().slice(0, 10);
       const currentIstYear = Number(todayStr.slice(0, 4));
 
       let badge: "today" | "yesterday" | null = null;
@@ -297,42 +311,56 @@ export default function ExpensesSection() {
     }
     inFlightRef.current.accounts = true;
 
-    if (!skipCache) {
-      const cached = getFromLocalCache<AccountItem[]>(redisAccountsKey);
-      if (cached && Array.isArray(cached) && cached.length > 0) {
-        setAccounts(cached);
-      }
-    }
-
+    let shouldBypassCache = skipCache;
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("accounts")
-        .select("id, name, type, balance, last_four, classification")
-        .eq("user_id", user.id)
-        .order("name", { ascending: true });
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-      if (error) {
-        setErrorMsg((prev) => prev || "Unable to load linked accounts.");
-      } else if (data) {
-        const mapped: AccountItem[] = data.map((a) => ({
-          id: a.id,
-          name: a.name,
-          type: a.type,
-          classification:
-            a.classification ||
-            (a.type?.toLowerCase().includes("credit") ||
-            a.name?.toLowerCase().includes("credit") ||
-            a.type?.toLowerCase().includes("loan")
-              ? "liability"
-              : "asset"),
-          balance: Number(a.balance) || 0,
-          last_four: a.last_four,
-        }));
-        setAccounts(mapped);
-        saveToCache(redisAccountsKey, mapped, 3600);
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        if (!shouldBypassCache) {
+          const cached = getFromLocalCache<AccountItem[]>(redisAccountsKey);
+          if (cached && Array.isArray(cached) && cached.length > 0) {
+            setAccounts(cached);
+          }
+        }
+
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from("accounts")
+          .select("id, name, type, balance, last_four, classification")
+          .eq("user_id", user.id)
+          .order("name", { ascending: true });
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+        if (error) {
+          setErrorMsg((prev) => prev || "Unable to load linked accounts.");
+        } else if (data) {
+          const mapped: AccountItem[] = data.map((a) => ({
+            id: a.id,
+            name: a.name,
+            type: a.type,
+            classification:
+              a.classification ||
+              (a.type?.toLowerCase().includes("credit") ||
+              a.name?.toLowerCase().includes("credit") ||
+              a.type?.toLowerCase().includes("loan")
+                ? "liability"
+                : "asset"),
+            balance: Number(a.balance) || 0,
+            last_four: a.last_four,
+          }));
+          setAccounts(mapped);
+          saveToCache(redisAccountsKey, mapped, 3600);
+        }
+
+        if (pendingRefetchRef.current.accounts && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current.accounts = false;
+          shouldBypassCache = true;
+          keepFetching = true;
+        }
       }
     } catch {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -340,12 +368,7 @@ export default function ExpensesSection() {
       }
     } finally {
       inFlightRef.current.accounts = false;
-      if (isMountedRef.current && activeUserIdRef.current === reqUserId && pendingRefetchRef.current.accounts) {
-        pendingRefetchRef.current.accounts = false;
-        fetchAccounts(true);
-      } else {
-        pendingRefetchRef.current.accounts = false;
-      }
+      pendingRefetchRef.current.accounts = false;
     }
   }, [user, redisAccountsKey]);
 
@@ -358,43 +381,57 @@ export default function ExpensesSection() {
       return;
     }
     inFlightRef.current.expenses = true;
-    setErrorMsg(null);
 
-    if (!skipCache) {
-      const cached = getFromLocalCache<ExpenseItem[]>(redisExpensesKey);
-      if (cached && Array.isArray(cached) && cached.length > 0) {
-        setExpenses(cached);
-        setLoading(false);
-      }
-    }
-
+    let shouldBypassCache = skipCache;
     try {
-      const supabase = createClient();
-      const { data, error } = await supabase
-        .from("expenses")
-        .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
-        .eq("user_id", user.id)
-        .order("expense_date", { ascending: false });
-
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      setErrorMsg(null);
 
-      if (error) {
-        setErrorMsg("Unable to retrieve expense records. Please try again.");
-      } else if (data) {
-        const mapped: ExpenseItem[] = data.map((item) => ({
-          id: item.id,
-          title: item.title,
-          amount: Number(item.amount) || 0,
-          category: normalizeCategoryName(item.category),
-          account_id: item.account_id,
-          expense_date: item.expense_date,
-          notes: item.notes,
-          tags: item.tags || [],
-          created_at: item.created_at,
-        }));
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
+        if (!shouldBypassCache) {
+          const cached = getFromLocalCache<ExpenseItem[]>(redisExpensesKey);
+          if (cached && Array.isArray(cached) && cached.length > 0) {
+            setExpenses(cached);
+            setLoading(false);
+          }
+        }
 
-        setExpenses(mapped);
-        saveToCache(redisExpensesKey, mapped, 3600);
+        const supabase = createClient();
+        const { data, error } = await supabase
+          .from("expenses")
+          .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
+          .eq("user_id", user.id)
+          .order("expense_date", { ascending: false });
+
+        if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+        if (error) {
+          setErrorMsg("Unable to retrieve expense records. Please try again.");
+        } else if (data) {
+          const mapped: ExpenseItem[] = data.map((item) => ({
+            id: item.id,
+            title: item.title,
+            amount: Number(item.amount) || 0,
+            category: normalizeCategoryName(item.category),
+            account_id: item.account_id,
+            expense_date: item.expense_date,
+            notes: item.notes,
+            tags: item.tags || [],
+            created_at: item.created_at,
+          }));
+
+          setExpenses(mapped);
+          saveToCache(redisExpensesKey, mapped, 3600);
+        }
+
+        if (pendingRefetchRef.current.expenses && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current.expenses = false;
+          shouldBypassCache = true;
+          keepFetching = true;
+        }
       }
     } catch {
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
@@ -402,22 +439,19 @@ export default function ExpensesSection() {
       }
     } finally {
       inFlightRef.current.expenses = false;
+      pendingRefetchRef.current.expenses = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current.expenses) {
-          pendingRefetchRef.current.expenses = false;
-          fetchExpenses(true);
-        }
-      } else {
-        pendingRefetchRef.current.expenses = false;
       }
     }
   }, [user, redisExpensesKey]);
 
   useEffect(() => {
     if (!user) return;
-    fetchExpenses();
-    fetchAccounts();
+    const initTimer = setTimeout(() => {
+      void fetchExpenses();
+      void fetchAccounts();
+    }, 0);
 
     let expTimer: ReturnType<typeof setTimeout> | null = null;
     let accTimer: ReturnType<typeof setTimeout> | null = null;
@@ -462,6 +496,7 @@ export default function ExpensesSection() {
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       if (expTimer) clearTimeout(expTimer);
       if (accTimer) clearTimeout(accTimer);
       supabase.removeChannel(channel);
@@ -1007,8 +1042,6 @@ export default function ExpensesSection() {
   // Flag statistical spending anomalies in visible expenses (Z-score & MAD)
   useEffect(() => {
     if (expenses.length < 4) {
-      setAnomalousIds(new Set());
-      setAnomalousReasons({});
       return;
     }
     const controller = new AbortController();
@@ -1043,8 +1076,8 @@ export default function ExpensesSection() {
             reasons[id] = { reason: x.anomaly_reason, type: x.anomaly_type };
           }
         }
-        setAnomalousIds(ids);
-        setAnomalousReasons(reasons);
+        setRawAnomalousIds(ids);
+        setRawAnomalousReasons(reasons);
       })
       .catch(() => {});
     return () => controller.abort();

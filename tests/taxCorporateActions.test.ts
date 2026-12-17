@@ -26,7 +26,15 @@ import { GET as getTaxAnalytics } from "@/app/api/v1/analytics/tax/route";
 
 function makeTableChain(data: unknown[]) {
   const res = { data, error: null };
-  const chain: any = {
+  interface MockTableChain {
+    select: () => MockTableChain;
+    eq: () => MockTableChain;
+    order: () => MockTableChain;
+    limit: () => MockTableChain;
+    maybeSingle: () => Promise<{ data: unknown; error: null }>;
+    then: (resolve: (v: unknown) => void) => void;
+  }
+  const chain: MockTableChain = {
     select: () => chain,
     eq: () => chain,
     order: () => chain,

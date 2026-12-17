@@ -50,8 +50,14 @@ export default function CommandPalette({
   const { showToast } = useToast();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [searchingRemote, setSearchingRemote] = useState(false);
-  const [liveEntries, setLiveEntries] = useState<PaletteEntry[]>([]);
+  const [searchingRemoteState, setSearchingRemote] = useState(false);
+  const [liveEntriesState, setLiveEntries] = useState<PaletteEntry[]>([]);
+  const trimmedQueryLen = query.trim().length;
+  const searchingRemote = trimmedQueryLen >= 2 ? searchingRemoteState : false;
+  const liveEntries = useMemo(
+    () => (trimmedQueryLen >= 2 ? liveEntriesState : []),
+    [trimmedQueryLen, liveEntriesState]
+  );
   const inputRef = useRef<HTMLInputElement>(null);
 
   const closePalette = useCallback(() => {
@@ -72,8 +78,6 @@ export default function CommandPalette({
     if (!isOpen || !user) return;
     const trimmed = query.trim();
     if (trimmed.length < 2) {
-      setLiveEntries([]);
-      setSearchingRemote(false);
       return;
     }
 

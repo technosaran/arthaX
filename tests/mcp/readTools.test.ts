@@ -11,7 +11,7 @@ describe("MCP Read Tools", () => {
   it("calculates net worth using embedded calculation engine", async () => {
     const mockDb = {
       from: vi.fn((table: string) => {
-        const queryBuilder: any = {
+        const queryBuilder: Record<string, unknown> = {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockImplementation(() => {
             if (table === "accounts") {
@@ -87,7 +87,7 @@ describe("MCP Read Tools", () => {
     const res = await handleGetHoldings(mockDb, "user-test", "stocks");
     expect(res).toBeDefined();
     expect(res.stocks).toHaveLength(1);
-    expect(res.stocks[0].symbol).toBe("TCS");
+    expect(res.stocks?.[0].symbol).toBe("TCS");
   });
 
   it("retrieves budgets with spending calculations", async () => {
@@ -127,7 +127,7 @@ describe("MCP Read Tools", () => {
   it("projects cash flow runway and active recurring commitments via get_cash_flow_forecast", async () => {
     const mockDb = {
       from: vi.fn((table: string) => {
-        const builder: any = {
+        const builder: Record<string, unknown> = {
           select: vi.fn().mockReturnThis(),
           eq: vi.fn().mockReturnThis(),
           gte: vi.fn().mockReturnThis(),

@@ -137,12 +137,17 @@ export default function AccountsSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setAccounts([]);
       setActivityHistory([]);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
   // Account Adjustment & Deposit Modal state
@@ -213,175 +218,183 @@ export default function AccountsSection() {
       return;
     }
     inFlightRef.current = true;
-    setErrorMsg(null);
 
-    // 1. Instant Synchronous Check from Tier 1 & 2 Local Cache
-    if (!skipCache) {
-      const cached = getFromLocalCache<Account[]>(redisKey);
-      if (cached && Array.isArray(cached) && cached.length > 0) {
-        setAccounts(cached);
-        setLoading(false);
-      }
-      const cachedHistory = getFromLocalCache<AccountActivity[]>(redisTransfersKey);
-      if (cachedHistory && Array.isArray(cachedHistory)) {
-        setActivityHistory(cachedHistory);
-      }
-    }
-
+    let shouldBypassCache = skipCache;
     try {
-      const supabase = createClient();
-
-      const headers = await getAuthHeaders();
-
-      // Parallel burst: Fetch accounts (including merged credit-card metadata) & internal transfers
-      const [accountsApiRes, transfersRes] = await Promise.all([
-        fetch("/api/v1/accounts", { headers }),
-        supabase
-          .from("transfers")
-          .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
-          .eq("user_id", user.id)
-          .order("transfer_date", { ascending: false })
-          .limit(100),
-      ]);
-
-      const accountsApiJson = await readJsonSafe(accountsApiRes);
-      if (!accountsApiRes.ok || !accountsApiJson?.success) {
-        if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
-          setErrorMsg("Failed to load accounts.");
-        }
-        return;
-      }
+      await Promise.resolve();
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+      setErrorMsg(null);
 
-      const rawAccs = (Array.isArray(accountsApiJson.data) ? accountsApiJson.data : []) as Array<Record<string, unknown>>;
-      const fetchedAccounts: Account[] = rawAccs.map((acc) => ({
-        id: String(acc.id),
-        name: String(acc.name || ""),
-        type: String(acc.type || "Savings Account"),
-        balance: Number(acc.balance) || 0,
-        last_four: acc.last_four ? String(acc.last_four) : undefined,
-        classification:
-          (acc.classification as "asset" | "liability" | undefined) ||
-          (String(acc.type || "").toLowerCase().includes("credit") ||
-          String(acc.name || "").toLowerCase().includes("credit") ||
-          String(acc.type || "").toLowerCase().includes("loan")
-            ? "liability"
-            : "asset"),
-        credit_limit: acc.credit_limit !== undefined && acc.credit_limit !== null ? Number(acc.credit_limit) : null,
-        billing_cycle_day:
-          acc.billing_cycle_day !== undefined && acc.billing_cycle_day !== null ? Number(acc.billing_cycle_day) : null,
-        payment_due_day:
-          acc.payment_due_day !== undefined && acc.payment_due_day !== null ? Number(acc.payment_due_day) : null,
-        reward_points:
-          acc.reward_points !== undefined && acc.reward_points !== null ? Number(acc.reward_points) : null,
-        created_at: acc.created_at ? String(acc.created_at) : undefined,
-      }));
+      let keepFetching = true;
+      while (keepFetching) {
+        keepFetching = false;
 
-      // Auto-provision permanent Cash in Hand account if missing (let PostgreSQL generate a unique UUID)
-      const hasCash = fetchedAccounts.some(isCashAccount);
-      if (!hasCash) {
-        const { data: newCash, error: cashErr } = await supabase
-          .from("accounts")
-          .insert([
-            {
-              user_id: user.id,
-              name: "Cash in Hand",
-              type: "Liquid Cash",
-              classification: "asset",
-              balance: 0,
-              last_four: "CASH",
-            },
-          ])
-          .select()
-          .single();
+        if (!shouldBypassCache) {
+          const cached = getFromLocalCache<Account[]>(redisKey);
+          if (cached && Array.isArray(cached) && cached.length > 0) {
+            setAccounts(cached);
+            setLoading(false);
+          }
+          const cachedHistory = getFromLocalCache<AccountActivity[]>(redisTransfersKey);
+          if (cachedHistory && Array.isArray(cachedHistory)) {
+            setActivityHistory(cachedHistory);
+          }
+        }
 
+        const supabase = createClient();
+
+        const headers = await getAuthHeaders();
+
+        // Parallel burst: Fetch accounts (including merged credit-card metadata) & internal transfers
+        const [accountsApiRes, transfersRes] = await Promise.all([
+          fetch("/api/v1/accounts", { headers }),
+          supabase
+            .from("transfers")
+            .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
+            .eq("user_id", user.id)
+            .order("transfer_date", { ascending: false })
+            .limit(100),
+        ]);
+
+        const accountsApiJson = await readJsonSafe(accountsApiRes);
+        if (!accountsApiRes.ok || !accountsApiJson?.success) {
+          if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
+            setErrorMsg("Failed to load accounts.");
+          }
+          return;
+        }
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (!cashErr && newCash) {
-          fetchedAccounts.unshift({
-            id: newCash.id,
-            name: newCash.name,
-            type: newCash.type,
-            balance: Number(newCash.balance) || 0,
-            last_four: newCash.last_four || "CASH",
-            classification: "asset",
-            created_at: newCash.created_at,
+        const rawAccs = (Array.isArray(accountsApiJson.data) ? accountsApiJson.data : []) as Array<Record<string, unknown>>;
+        const fetchedAccounts: Account[] = rawAccs.map((acc) => ({
+          id: String(acc.id),
+          name: String(acc.name || ""),
+          type: String(acc.type || "Savings Account"),
+          balance: Number(acc.balance) || 0,
+          last_four: acc.last_four ? String(acc.last_four) : undefined,
+          classification:
+            (acc.classification as "asset" | "liability" | undefined) ||
+            (String(acc.type || "").toLowerCase().includes("credit") ||
+            String(acc.name || "").toLowerCase().includes("credit") ||
+            String(acc.type || "").toLowerCase().includes("loan")
+              ? "liability"
+              : "asset"),
+          credit_limit: acc.credit_limit !== undefined && acc.credit_limit !== null ? Number(acc.credit_limit) : null,
+          billing_cycle_day:
+            acc.billing_cycle_day !== undefined && acc.billing_cycle_day !== null ? Number(acc.billing_cycle_day) : null,
+          payment_due_day:
+            acc.payment_due_day !== undefined && acc.payment_due_day !== null ? Number(acc.payment_due_day) : null,
+          reward_points:
+            acc.reward_points !== undefined && acc.reward_points !== null ? Number(acc.reward_points) : null,
+          created_at: acc.created_at ? String(acc.created_at) : undefined,
+        }));
+
+        // Auto-provision permanent Cash in Hand account if missing (let PostgreSQL generate a unique UUID)
+        const hasCash = fetchedAccounts.some(isCashAccount);
+        if (!hasCash) {
+          const { data: newCash, error: cashErr } = await supabase
+            .from("accounts")
+            .insert([
+              {
+                user_id: user.id,
+                name: "Cash in Hand",
+                type: "Liquid Cash",
+                classification: "asset",
+                balance: 0,
+                last_four: "CASH",
+              },
+            ])
+            .select()
+            .single();
+
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+
+          if (!cashErr && newCash) {
+            fetchedAccounts.unshift({
+              id: newCash.id,
+              name: newCash.name,
+              type: newCash.type,
+              balance: Number(newCash.balance) || 0,
+              last_four: newCash.last_four || "CASH",
+              classification: "asset",
+              created_at: newCash.created_at,
+            });
+          }
+        }
+
+        setAccounts(fetchedAccounts);
+        setLastUpdatedAt(Date.now());
+        saveToCache(redisKey, fetchedAccounts);
+
+        if (transfersRes.error) {
+          setErrorMsg("Accounts loaded, but internal transfer history failed to synchronize.");
+        } else {
+          // Build Account Transfers History (Account Section data only)
+          const accountMap = new Map<string, string>();
+          fetchedAccounts.forEach((a) => accountMap.set(a.id, a.name));
+
+          const unifiedActivity: AccountActivity[] = [];
+
+          if (transfersRes.data) {
+            transfersRes.data.forEach((t) => {
+              const fromName = accountMap.get(t.from_account_id) || "Source Account";
+              const toName = accountMap.get(t.to_account_id) || "Destination Account";
+              unifiedActivity.push({
+                id: t.id,
+                sourceType: "transfer",
+                type: "TRANSFER",
+                title: `Transfer: ${fromName} → ${toName}`,
+                amount: Number(t.amount) || 0,
+                date: t.transfer_date,
+                notes: t.notes,
+                category: "Internal Transfer",
+                fromAccountId: t.from_account_id,
+                fromAccountName: fromName,
+                toAccountId: t.to_account_id,
+                toAccountName: toName,
+                created_at: t.created_at,
+              });
+            });
+          }
+
+          unifiedActivity.sort((a, b) => {
+            const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();
+            if (dateDiff !== 0) return dateDiff;
+            return (
+              new Date(b.created_at || b.date).getTime() -
+              new Date(a.created_at || a.date).getTime()
+            );
           });
+
+          setActivityHistory(unifiedActivity);
+          saveToCache(redisTransfersKey, unifiedActivity);
+        }
+
+        if (pendingRefetchRef.current && isMountedRef.current && activeUserIdRef.current === reqUserId) {
+          pendingRefetchRef.current = false;
+          shouldBypassCache = true;
+          keepFetching = true;
         }
       }
-
-      setAccounts(fetchedAccounts);
-      setLastUpdatedAt(Date.now());
-      saveToCache(redisKey, fetchedAccounts);
-
-      if (transfersRes.error) {
-        setErrorMsg("Accounts loaded, but internal transfer history failed to synchronize.");
-        return;
-      }
-
-      // Build Account Transfers History (Account Section data only)
-      const accountMap = new Map<string, string>();
-      fetchedAccounts.forEach((a) => accountMap.set(a.id, a.name));
-
-      const unifiedActivity: AccountActivity[] = [];
-
-      // Transfers
-      if (transfersRes.data) {
-        transfersRes.data.forEach((t) => {
-          const fromName = accountMap.get(t.from_account_id) || "Source Account";
-          const toName = accountMap.get(t.to_account_id) || "Destination Account";
-          unifiedActivity.push({
-            id: t.id,
-            sourceType: "transfer",
-            type: "TRANSFER",
-            title: `Transfer: ${fromName} → ${toName}`,
-            amount: Number(t.amount) || 0,
-            date: t.transfer_date,
-            notes: t.notes,
-            category: "Internal Transfer",
-            fromAccountId: t.from_account_id,
-            fromAccountName: fromName,
-            toAccountId: t.to_account_id,
-            toAccountName: toName,
-            created_at: t.created_at,
-          });
-        });
-      }
-
-      // Chronological sort: newest first
-      unifiedActivity.sort((a, b) => {
-        const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();
-        if (dateDiff !== 0) return dateDiff;
-        return (
-          new Date(b.created_at || b.date).getTime() -
-          new Date(a.created_at || a.date).getTime()
-        );
-      });
-
-      setActivityHistory(unifiedActivity);
-      saveToCache(redisTransfersKey, unifiedActivity);
     } catch (err) {
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.warn("Accounts fetch warning:", err);
       setErrorMsg("Failed to synchronize accounts.");
     } finally {
       inFlightRef.current = false;
+      pendingRefetchRef.current = false;
       if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
         setLoading(false);
-        if (pendingRefetchRef.current) {
-          pendingRefetchRef.current = false;
-          fetchAccounts(true);
-        }
-      } else {
-        pendingRefetchRef.current = false;
       }
     }
   }, [user, redisKey, redisTransfersKey, getAuthHeaders]);
 
   useEffect(() => {
-    fetchAccounts();
+    const initTimer = setTimeout(() => {
+      void fetchAccounts();
+    }, 0);
 
-    if (!user) return;
+    if (!user) return () => clearTimeout(initTimer);
     const supabase = createClient();
 
     // Cross-device Realtime synchronization
@@ -400,6 +413,7 @@ export default function AccountsSection() {
       .subscribe();
 
     return () => {
+      clearTimeout(initTimer);
       supabase.removeChannel(channel);
     };
   }, [user, fetchAccounts]);

@@ -67,12 +67,20 @@ export async function handleGetBudgets(
     }
   }
 
+  interface BudgetRow {
+    id?: string;
+    category?: string | null;
+    month_year?: string | null;
+    amount?: number | string | null;
+    monthly_limit?: number | string | null;
+  }
+
   // Filter budgets in JS to match target month when month_year is present (preserving single-.eq mock compatibility)
-  const scopedBudgets = (budgetsRes.data || []).filter(
-    (b: any) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
+  const scopedBudgets = ((budgetsRes.data || []) as BudgetRow[]).filter(
+    (b) => !b.month_year || String(b.month_year).slice(0, 7) === currentMonth
   );
 
-  const budgets = scopedBudgets.map((b: any) => {
+  const budgets = scopedBudgets.map((b) => {
     const limit = roundMoney(Number(b.amount ?? b.monthly_limit ?? 0));
     const normBudgetKey = normalizeCategoryName(b.category || "Uncategorized").trim().toLowerCase();
     const spent = Math.max(0, roundMoney(expensesByNormalizedCat[normBudgetKey] || 0));

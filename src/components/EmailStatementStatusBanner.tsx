@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -178,11 +178,10 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   const { showToast } = useToast();
   const userId = user?.id;
 
-  const [state, setState] = useState<AutomationEmailState>(INITIAL_STATE);
   const [syncing, setSyncing] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
-  const [showConnectPrompt, setShowConnectPrompt] = useState(false);
+  const [rawShowConnectPrompt, setShowConnectPrompt] = useState(false);
   const [decryptingModal, setDecryptingModal] = useState(false);
   const [passwordModalState, setPasswordModalState] = useState<{
     isOpen: boolean;
@@ -216,18 +215,29 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   }, []);
 
   // Deduplicated via TanStack Query across all mounted tabs (Accounts, Stocks, MF, Bonds, Gold/Silver)
+  interface AutomationQueryPayload {
+    gmail?: { connected?: boolean; email?: string | null; syncStatus?: string; lastSyncAt?: string | null };
+    pendingAttachments?: {
+      items?: PendingEmailAttachmentItem[];
+      quarantinedInvestments?: QuarantinedInvestmentItem[];
+      passwordHints?: Record<string, string>;
+    };
+  }
   const {
     data: automationData,
     isLoading: loadingStatus,
     refetch: refetchAutomationStatus,
-  } = useQuery<Record<string, any> | null>({
+  } = useQuery<AutomationQueryPayload | null>({
     queryKey: ["automation_status", userId],
     queryFn: async () => {
       const headers = await getAuthHeaders(false);
       const res = await fetch("/api/v1/automation/status", { headers, cache: "no-store" });
       if (!res.ok) return null;
-      const json = await res.json().catch(() => null);
-      return (json?.data?.automation || json?.automation || null) as Record<string, any> | null;
+      const json = (await res.json().catch(() => null)) as {
+        data?: { automation?: AutomationQueryPayload };
+        automation?: AutomationQueryPayload;
+      } | null;
+      return json?.data?.automation || json?.automation || null;
     },
     enabled: Boolean(userId),
     staleTime: 30_000,
@@ -235,8 +245,10 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
     refetchOnWindowFocus: false,
   });
 
-  useEffect(() => {
-    if (!automationData) return;
+  const [dismissedJobIds, setDismissedJobIds] = useState<string[]>([]);
+
+  const state: AutomationEmailState = useMemo(() => {
+    if (!automationData) return INITIAL_STATE;
 
     const allItems: PendingEmailAttachmentItem[] = Array.isArray(automationData.pendingAttachments?.items)
       ? automationData.pendingAttachments.items
@@ -246,7 +258,9 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
     );
 
     const passwordRequiredJobs = scopedItems.filter(isPasswordErrorCode);
-    const otherPendingJobs = scopedItems.filter((item) => !isPasswordErrorCode(item));
+    const otherPendingJobs = scopedItems.filter(
+      (item) => !isPasswordErrorCode(item) && (!item.id || !dismissedJobIds.includes(item.id))
+    );
     const quarantinedInvestments: QuarantinedInvestmentItem[] =
       scope === "investments" && Array.isArray(automationData.pendingAttachments?.quarantinedInvestments)
         ? automationData.pendingAttachments.quarantinedInvestments
@@ -258,7 +272,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
         ? automationData.pendingAttachments.passwordHints
         : {};
 
-    setState({
+    return {
       gmailConnected: Boolean(automationData.gmail?.connected),
       gmailEmail: automationData.gmail?.email || null,
       gmailSyncStatus: String(automationData.gmail?.syncStatus || "DISCONNECTED"),
@@ -267,12 +281,10 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       otherPendingJobs,
       quarantinedInvestments,
       passwordHints: hintsMap,
-    });
+    };
+  }, [automationData, dismissedJobIds, scope]);
 
-    if (automationData.gmail?.connected) {
-      setShowConnectPrompt(false);
-    }
-  }, [automationData, scope]);
+  const showConnectPrompt = rawShowConnectPrompt && !state.gmailConnected;
 
   const fetchStatus = useCallback(async () => {
     if (!userId) return;
@@ -289,9 +301,9 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
   }, [queryClient]);
 
   const handleConnectGoogle = useCallback(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    const oauthUrl = new URL("/api/v1/integrations/gmail/oauth", window.location.origin).toString();
     showToast("Connecting to Google", "Redirecting to Google OAuth for automated email statement parsing...", "info");
-    window.location.href = `${origin}/api/v1/integrations/gmail/oauth`;
+    window.location.assign(oauthUrl);
   }, [showToast]);
 
   const openPasswordPrompt = useCallback(() => {
@@ -518,7 +530,10 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
       // Ignore storage access restrictions
     }
 
-    void syncEmail({ silent: true });
+    const t = setTimeout(() => {
+      void syncEmail({ silent: true });
+    }, 0);
+    return () => clearTimeout(t);
   }, [
     autoSyncIfStale,
     userId,
@@ -608,10 +623,7 @@ export function useEmailStatementSync({ scope, onSynced, autoSyncIfStale = false
           return;
         }
         if (isMountedRef.current) {
-          setState((prev) => ({
-            ...prev,
-            otherPendingJobs: prev.otherPendingJobs.filter((j) => j.id !== jobId),
-          }));
+          setDismissedJobIds((prev) => (prev.includes(jobId) ? prev : [...prev, jobId]));
         }
         await fetchStatus();
       } catch {
@@ -684,6 +696,7 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
     passwordModalProps,
   } = automation;
 
+  const [snoozeScopeKey, setSnoozeScopeKey] = useState<string>(`${userId || ""}:${scope}`);
   const [snoozed, setSnoozed] = useState<Record<BannerCategory, boolean>>({
     password: false,
     quarantined: false,
@@ -691,14 +704,15 @@ export const EmailStatementStatusBanner: React.FC<EmailStatementStatusBannerProp
     expired: false,
   });
 
-  useEffect(() => {
+  if (snoozeScopeKey !== `${userId || ""}:${scope}`) {
+    setSnoozeScopeKey(`${userId || ""}:${scope}`);
     setSnoozed({
       password: isBannerSnoozed(userId, scope, "password"),
       quarantined: isBannerSnoozed(userId, scope, "quarantined"),
       pending_error: isBannerSnoozed(userId, scope, "pending_error"),
       expired: isBannerSnoozed(userId, scope, "expired"),
     });
-  }, [userId, scope]);
+  }
 
   const handleSnooze = useCallback(
     (category: BannerCategory) => {

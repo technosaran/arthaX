@@ -214,7 +214,7 @@ describe("syncCanonicalRowsToLedger", () => {
 
     const mockSupabase = {
       from: vi.fn(() => {
-        const b: Record<string, any> = {
+        const b: Record<string, unknown> = {
           select: vi.fn(() => b),
           eq: vi.fn(() => b),
           gte: vi.fn(() => b),

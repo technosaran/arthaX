@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { useRouter } from "next/navigation";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   Bitcoin,
@@ -52,6 +53,7 @@ interface CryptoSectionProps {
 export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const router = useRouter();
 
   // Navigation view within CryptoSection
   const [activeView, setActiveView] = useState<
@@ -102,14 +104,23 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   });
 
   // Market data
+  interface CryptoMarketTicker {
+    symbol: string;
+    baseAsset?: string;
+    name?: string;
+    lastPrice: number;
+    change24h: number;
+    quoteVolumeUsd?: number;
+  }
+
   const [marketData, setMarketData] = useState<{
     marketSummary: {
       totalListedPairs: number;
       activeQuoteAsset: string;
-      topGainers: any[];
-      topLosers: any[];
-      highVolume: any[];
-      allTickers: any[];
+      topGainers: CryptoMarketTicker[];
+      topLosers: CryptoMarketTicker[];
+      highVolume: CryptoMarketTicker[];
+      allTickers: CryptoMarketTicker[];
     } | null;
   }>({
     marketSummary: null,
@@ -146,26 +157,31 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
   }, [user]);
 
   const navigateToBinanceSettings = useCallback(() => {
-    if (typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("tab", "settings");
-      url.searchParams.set("section", "integrations");
-      window.history.pushState({}, "", url.toString());
-    }
     if (onNavigate) {
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("tab", "settings");
+        url.searchParams.set("section", "integrations");
+        window.history.pushState({}, "", url.toString());
+      }
       onNavigate("settings");
-    } else if (typeof window !== "undefined") {
-      window.location.href = "/?tab=settings&section=integrations";
+    } else {
+      router.push("/?tab=settings&section=integrations");
     }
-  }, [onNavigate]);
+  }, [onNavigate, router]);
 
   const formatUSD = useCallback((val: number) => {
     const safeVal = Number.isFinite(val) ? val : 0;
@@ -189,6 +205,8 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   const fetchHoldings = useCallback(async (isInitial = false) => {
     const reqUserId = activeUserIdRef.current;
     try {
+      await Promise.resolve();
+      if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       if (isInitial) setLoading(true);
       setFetchError(null);
       const url = "/api/v1/crypto/holdings";
@@ -274,12 +292,14 @@ export default function CryptoSection({ onNavigate }: CryptoSectionProps = {}) {
   }, []);
 
   useEffect(() => {
-    if (user) {
+    if (!user) return;
+    const initTimer = setTimeout(() => {
       void fetchHoldings(true);
       void fetchMarket();
       void fetchTrades();
       void fetchLiveFxRate();
-    }
+    }, 0);
+    return () => clearTimeout(initTimer);
   }, [user, fetchHoldings, fetchMarket, fetchTrades, fetchLiveFxRate]);
 
   useEffect(() => {

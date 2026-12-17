@@ -88,7 +88,10 @@ export function EmailAlertsCard() {
   }, [getAuthHeaders]);
 
   useEffect(() => {
-    void loadStatus();
+    const t = setTimeout(() => {
+      void loadStatus();
+    }, 0);
+    return () => clearTimeout(t);
   }, [loadStatus]);
 
   const handleSavePrefs = async (nextPrefs: AlertPreferencesState) => {

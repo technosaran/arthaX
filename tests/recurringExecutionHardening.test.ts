@@ -115,12 +115,12 @@ describe("Recurring Rule Atomic Execution & Schema Mapping Suite", () => {
 
   it("relies on database occurrence uniqueness under concurrent/replayed calls, handles deactivated rules, and releases lock on failure for retry", async () => {
     const dbExecutedKeys = new Set<string>();
-    const ledgerEntries: any[] = [];
+    const ledgerEntries: Array<{ ruleId: string; scheduledDate: unknown; amount: unknown }> = [];
     const activeRules = new Set<string>(["r-concurrent", "r-fail-then-retry"]);
     let failAccountUpdate = true;
 
-    const rpcMock = vi.fn().mockImplementation(async (_fn: string, params: any) => {
-      const ruleId = params.p_recurring_rule_id;
+    const rpcMock = vi.fn().mockImplementation(async (_fn: string, params: Record<string, unknown>) => {
+      const ruleId = String(params.p_recurring_rule_id || "");
       if (!activeRules.has(ruleId)) {
         return { data: { executed: false, already_executed: false, reason: "RULE_NOT_ACTIVE_OR_MISSING" }, error: null };
       }

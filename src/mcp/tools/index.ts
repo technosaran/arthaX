@@ -62,7 +62,7 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
@@ -90,7 +90,7 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
@@ -118,7 +118,7 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
@@ -145,7 +145,7 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return mcpErrorResponse(err, "Tool execution failed.");
       }
     }
@@ -298,7 +298,7 @@ export function registerMcpTools(
             },
           ],
         };
-      } catch (err: any) {
+      } catch (err: unknown) {
         return mcpErrorResponse(err, "Tool execution failed.");
       }
     }

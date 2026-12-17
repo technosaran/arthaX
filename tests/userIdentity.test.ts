@@ -39,8 +39,9 @@ describe("User Identity & Basic Details API Suite", () => {
   });
 
   it("GET /api/v1/user/identity returns masked details when identity exists", async () => {
+    type AuthUser = import("@supabase/supabase-js").User;
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as AuthUser,
       userId: "user_test_1",
       error: null,
     });
@@ -50,7 +51,7 @@ describe("User Identity & Basic Details API Suite", () => {
       "statement-passwords"
     );
 
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnValue({
@@ -69,8 +70,7 @@ describe("User Identity & Basic Details API Suite", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/user/identity", { method: "GET" });
     const res = await getUserIdentity(req);
@@ -87,14 +87,15 @@ describe("User Identity & Basic Details API Suite", () => {
   });
 
   it("POST /api/v1/user/identity encrypts and saves basic details and updates name", async () => {
+    type AuthUser = import("@supabase/supabase-js").User;
     mockedAuth.mockResolvedValueOnce({
-      user: { id: "user_test_1" } as any,
+      user: { id: "user_test_1" } as unknown as AuthUser,
       userId: "user_test_1",
       error: null,
     });
 
     const upsertSpy = vi.fn().mockResolvedValue({ data: null, error: null });
-    const mockFrom = vi.fn().mockImplementation((table: string) => {
+    mockedSupabase.from.mockImplementation(((table: string) => {
       if (table === "statement_password_hints") {
         return {
           select: vi.fn().mockReturnThis(),
@@ -109,8 +110,7 @@ describe("User Identity & Basic Details API Suite", () => {
         };
       }
       return {};
-    });
-    mockedSupabase.from = mockFrom as any;
+    }) as unknown as typeof supabaseAdmin.from);
 
     const req = new NextRequest("http://localhost:3000/api/v1/user/identity", {
       method: "POST",

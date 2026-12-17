@@ -19,7 +19,7 @@ export interface LinePoint {
   fullLabel?: string; // e.g. "July 2026"
   value: number;
   count?: number; // Optional number of transactions
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 export interface InteractiveLineChartProps {

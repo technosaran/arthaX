@@ -166,7 +166,8 @@ export default function MutualFundsSection() {
   }, [holdings]);
 
   // Portfolio quantitative metrics (XIRR / CAGR / HHI)
-  const [quantMetrics, setQuantMetrics] = useState<PortfolioQuantMetrics | null>(null);
+  const [rawQuantMetrics, setQuantMetrics] = useState<PortfolioQuantMetrics | null>(null);
+  const quantMetrics = holdings.length === 0 ? null : rawQuantMetrics;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -175,9 +176,9 @@ export default function MutualFundsSection() {
     };
   }, []);
 
-  useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
-    autoSyncedRef.current = false;
+  const [trackedUserId, setTrackedUserId] = useState<string | null>(user?.id ?? null);
+  if (trackedUserId !== (user?.id ?? null)) {
+    setTrackedUserId(user?.id ?? null);
     if (!user) {
       setHoldings([]);
       setTransactions([]);
@@ -185,6 +186,11 @@ export default function MutualFundsSection() {
       setQuantMetrics(null);
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    activeUserIdRef.current = user?.id ?? null;
+    autoSyncedRef.current = false;
   }, [user]);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [viewTab, setViewTab] = useState<string>("holdings");
@@ -409,9 +415,11 @@ export default function MutualFundsSection() {
     if (!mfModalOpen || editingMf) return;
     const trimmed = amfiQuery.trim();
     if (trimmed.length < 2) {
-      setAmfiResults([]);
-      setShowAmfiDropdown(false);
-      return;
+      const t = setTimeout(() => {
+        setAmfiResults([]);
+        setShowAmfiDropdown(false);
+      }, 0);
+      return () => clearTimeout(t);
     }
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -444,7 +452,6 @@ export default function MutualFundsSection() {
   // Compute quantitative XIRR / CAGR / HHI metrics via calculation engine
   useEffect(() => {
     if (holdings.length === 0) {
-      setQuantMetrics(null);
       return;
     }
     let cancelled = false;

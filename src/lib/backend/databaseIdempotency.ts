@@ -14,7 +14,7 @@ export interface IdempotencyClaimResult {
   isFirstAttempt: boolean;
   cachedResponse?: {
     status: number;
-    body: any;
+    body: unknown;
   };
   message?: string;
 }
@@ -32,14 +32,15 @@ export function computeRequestFingerprint(payload: unknown): string {
     serialized = payload;
   } else {
     // Sort keys recursively for canonical JSON representation
-    const canonicalize = (obj: any): any => {
+    const canonicalize = (obj: unknown): unknown => {
       if (obj === null || typeof obj !== "object") return obj;
       if (obj instanceof Date) return obj.toISOString();
       if (Array.isArray(obj)) return obj.map(canonicalize);
-      return Object.keys(obj)
+      const record = obj as Record<string, unknown>;
+      return Object.keys(record)
         .sort()
-        .reduce((acc: any, key: string) => {
-          acc[key] = canonicalize(obj[key]);
+        .reduce<Record<string, unknown>>((acc, key) => {
+          acc[key] = canonicalize(record[key]);
           return acc;
         }, {});
     };
@@ -99,7 +100,12 @@ export async function claimDatabaseIdempotency(
       return { action: "FALLBACK", isFirstAttempt: true };
     }
 
-    const res = data as any;
+    const res = data as {
+      action?: IdempotencyClaimResult["action"];
+      response_status?: number;
+      response_body?: unknown;
+      message?: string;
+    } | null;
     if (res?.action === "CACHED_RESPONSE") {
       return {
         action: "CACHED_RESPONSE",
@@ -159,7 +165,7 @@ export async function completeDatabaseIdempotency(
       p_user_id: userId,
       p_key: idempotencyKey.trim(),
       p_response_status: responseStatus,
-      p_response_body: responseBody as any,
+      p_response_body: responseBody as Record<string, unknown>,
     });
 
     if (error) {

@@ -130,7 +130,10 @@ export const McpIntegrationCard: React.FC<McpIntegrationCardProps> = ({ userId }
   }, [userId, showToast]);
 
   useEffect(() => {
-    void fetchPersonalToken(false);
+    const t = setTimeout(() => {
+      void fetchPersonalToken(false);
+    }, 0);
+    return () => clearTimeout(t);
   }, [fetchPersonalToken]);
 
   const hostUrl =
