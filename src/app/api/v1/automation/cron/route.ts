@@ -1,10 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import { checkAndSetIdempotency } from "@/utils/rateLimit";
-import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
-import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
@@ -12,6 +9,12 @@ import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
 import { processOutboxBatch } from "@/utils/outboxWorker";
 import { runScheduledEmailAlertsBatch } from "@/lib/backend/emailAlerts";
+import {
+  buildSkippedCronResponse,
+  claimCronExecution,
+  finishCronExecution,
+  verifyCronRequestAuth,
+} from "@/utils/cronExecution";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -22,31 +25,24 @@ const CRON_TIME_BUDGET_MS = 240_000;
 
 async function handleAutomationCron(req: NextRequest) {
   const cronStartTime = Date.now();
-  const cronSecret = process.env.CRON_SECRET;
-  const authHeader = req.headers.get("authorization") || "";
-  const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
-
-  if (!isTest) {
-    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
-      logger.error("CRON_SECRET missing or placeholder in environment", "AutomationCron");
-      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
-    }
-    const expected = `Bearer ${cronSecret}`;
-    if (!constantTimeCompare(authHeader.trim(), expected.trim())) {
-      logger.warn("Unauthorized automation cron trigger attempt", "AutomationCron");
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const authError = verifyCronRequestAuth(req, "AutomationCron");
+  if (authError) {
+    return authError;
   }
 
-  const lockKey = "universal_automation_cron_lock";
-  const lockAcquired = await checkAndSetIdempotency(lockKey, 300, { failClosed: true });
-  if (!lockAcquired) {
-    return NextResponse.json(
-      { status: "skipped", reason: "Automation cron already active in distributed lock window" },
-      { status: 200 }
-    );
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const claim = await claimCronExecution({
+    jobName: "daily-automation",
+    req,
+    leaseSeconds: 300,
+    legacyInFlightLockKey: "universal_automation_cron_lock",
+    legacyInFlightTtlSeconds: 300,
+  });
+  if (!claim.claimed) {
+    return buildSkippedCronResponse(claim);
   }
 
+  let finalized = false;
   try {
     logger.info(
       `[Automation Cron] Initiating universal automation cycle at ${new Date().toISOString()}`,
@@ -81,7 +77,7 @@ async function handleAutomationCron(req: NextRequest) {
       logger.info(`[Automation Cron] Closed ${staleJobs.length} timed-out automation job(s)`, "AutomationCron");
     }
 
-    // 1b. Bounded maintenance pruning of expired idempotency keys & archived operational rows
+    // 1b. Bounded maintenance pruning of expired idempotency keys, cron locks & archived operational rows
     if (!isTest && typeof supabaseAdmin.rpc === "function") {
       try {
         await supabaseAdmin.rpc("fn_prune_operational_tables", {
@@ -92,6 +88,16 @@ async function handleAutomationCron(req: NextRequest) {
       } catch (pruneErr) {
         logger.warn("Non-blocking operational table pruning skipped", "AutomationCron", {
           error: pruneErr instanceof Error ? pruneErr.message : String(pruneErr),
+        });
+      }
+      try {
+        await supabaseAdmin.rpc("fn_prune_cron_execution_locks", {
+          p_retention_days: 30,
+          p_batch_limit: 1000,
+        });
+      } catch (cronPruneErr) {
+        logger.warn("Non-blocking cron execution lock pruning skipped", "AutomationCron", {
+          error: cronPruneErr instanceof Error ? cronPruneErr.message : String(cronPruneErr),
         });
       }
     }
@@ -187,6 +193,11 @@ async function handleAutomationCron(req: NextRequest) {
 
     if (intErr) {
       logger.error("Failed to fetch Gmail integrations during automation cron", "AutomationCron", intErr);
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: intErr.message || "Failed to load Gmail integrations",
+      });
+      finalized = true;
       return NextResponse.json(
         {
           status: "error",
@@ -294,6 +305,17 @@ async function handleAutomationCron(req: NextRequest) {
       "AutomationCron"
     );
 
+    await finishCronExecution(claim, {
+      status: overallStatus === "failed" ? "FAILED" : "COMPLETED",
+      summary: {
+        status: overallStatus,
+        processedUsers: results.length,
+        enqueuedOutboxUsers: enqueuedTailCount,
+      },
+      ...(overallStatus === "failed" ? { errorMessage: "All automation sub-jobs failed" } : {}),
+    });
+    finalized = true;
+
     return NextResponse.json({
       status: overallStatus,
       timestamp: new Date().toISOString(),
@@ -305,21 +327,30 @@ async function handleAutomationCron(req: NextRequest) {
       ...(taxRules !== null ? { taxRules } : {}),
       ...(outboxSummary !== null ? { outbox: outboxSummary } : {}),
       ...(emailAlertsSummary !== null ? { emailAlerts: emailAlertsSummary } : {}),
+      execution: {
+        jobName: claim.jobName,
+        slot: claim.slot,
+        dedupKey: claim.dedupKey,
+        attemptCount: claim.attemptCount ?? 1,
+      },
     });
   } catch (err: unknown) {
     logger.error("Unexpected error in automation cron runner", "AutomationCron", err);
+    await finishCronExecution(claim, {
+      status: "FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    finalized = true;
     return NextResponse.json(
       { status: "error", error: "Automation cron error" },
       { status: 500 }
     );
   } finally {
-    try {
-      const mod = rateLimitModule as { releaseIdempotency?: (k: string) => Promise<void> };
-      if (typeof mod.releaseIdempotency === "function") {
-        await mod.releaseIdempotency(lockKey);
-      }
-    } catch {
-      // Safe no-op when test suites mock only checkAndSetIdempotency on @/utils/rateLimit
+    if (!finalized) {
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: "Automation cron exited without finalizing execution state",
+      });
     }
   }
 }

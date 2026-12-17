@@ -1,41 +1,103 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { processOutboxBatch } from "@/utils/outboxWorker";
+import {
+  buildSkippedCronResponse,
+  claimCronExecution,
+  finishCronExecution,
+  pingRenderKeepaliveIfDue,
+  verifyCronRequestAuth,
+} from "@/utils/cronExecution";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
 async function handleOutboxCron(req: NextRequest) {
-  const authHeader = req.headers.get("authorization") || "";
-  const cronSecret = process.env.CRON_SECRET;
-  const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
-
-  if (!isTest) {
-    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
-      logger.error("CRON_SECRET environment variable is missing or placeholder on server", "OutboxWorker");
-      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
-    }
-    const expectedHeader = `Bearer ${cronSecret}`;
-    if (!constantTimeCompare(authHeader.trim(), expectedHeader.trim())) {
-      logger.warn("Unauthorized outbox worker attempt", "OutboxWorker");
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const authError = verifyCronRequestAuth(req, "OutboxWorker");
+  if (authError) {
+    return authError;
   }
 
+  const claim = await claimCronExecution({
+    jobName: "outbox-worker",
+    req,
+    leaseSeconds: 300,
+  });
+  if (!claim.claimed) {
+    return buildSkippedCronResponse(claim);
+  }
+
+  let finalized = false;
   try {
     const { searchParams } = req.nextUrl;
     const rawBatch = Number(searchParams.get("batchSize"));
     const rawMaxPerUser = Number(searchParams.get("maxPerUser"));
-    const summary = await processOutboxBatch({
-      ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: Math.min(50, Math.floor(rawBatch)) } : {}),
-      ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: Math.min(10, Math.floor(rawMaxPerUser)) } : {}),
+    const keepaliveParam = searchParams.get("keepalive")?.trim().toLowerCase();
+    const keepaliveEnabled = keepaliveParam === "0" || keepaliveParam === "false" ? false : true;
+    const forceKeepalive = keepaliveParam === "1" || keepaliveParam === "true";
+
+    const [summary, keepalive] = await Promise.all([
+      processOutboxBatch({
+        ...(Number.isFinite(rawBatch) && rawBatch > 0 ? { batchSize: Math.min(50, Math.floor(rawBatch)) } : {}),
+        ...(Number.isFinite(rawMaxPerUser) && rawMaxPerUser > 0 ? { maxPerUser: Math.min(10, Math.floor(rawMaxPerUser)) } : {}),
+      }),
+      pingRenderKeepaliveIfDue({
+        enabled: keepaliveEnabled,
+        activeHoursOnly: !forceKeepalive,
+        force: forceKeepalive,
+        timeoutMs: 25_000,
+      }).catch((err: unknown) => ({
+        attempted: true,
+        skipped: false,
+        healthy: false,
+        status: "unreachable" as const,
+        error: err instanceof Error ? err.message : String(err),
+      })),
+    ]);
+
+    if (keepalive.attempted && !keepalive.healthy) {
+      logger.warn("Consolidated Render keepalive ping failed during outbox tick", "OutboxWorker", {
+        status: keepalive.status,
+        error: keepalive.error,
+      });
+    }
+
+    const batchFailed = summary.status === "failed";
+    await finishCronExecution(claim, {
+      status: batchFailed ? "FAILED" : "COMPLETED",
+      summary: {
+        status: summary.status,
+        claimed: summary.claimed,
+        completed: summary.completed,
+        failed: summary.failed,
+        keepaliveStatus: keepalive.status,
+      },
+      ...(batchFailed ? { errorMessage: summary.errors[0] || "Outbox batch failed" } : {}),
     });
-    const statusCode = summary.status === "failed" ? 500 : 200;
-    return NextResponse.json(summary, { status: statusCode });
+    finalized = true;
+
+    const statusCode = batchFailed ? 500 : 200;
+    return NextResponse.json(
+      {
+        ...summary,
+        keepalive,
+        execution: {
+          jobName: claim.jobName,
+          slot: claim.slot,
+          dedupKey: claim.dedupKey,
+          attemptCount: claim.attemptCount ?? 1,
+        },
+      },
+      { status: statusCode }
+    );
   } catch (err: unknown) {
     logger.error("Outbox worker unhandled exception", "OutboxWorker", err);
+    await finishCronExecution(claim, {
+      status: "FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    finalized = true;
     return NextResponse.json(
       {
         success: false,
@@ -44,6 +106,13 @@ async function handleOutboxCron(req: NextRequest) {
       },
       { status: 500 }
     );
+  } finally {
+    if (!finalized) {
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: "Outbox worker exited without finalizing execution state",
+      });
+    }
   }
 }
 
