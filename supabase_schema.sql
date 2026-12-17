@@ -1,3 +1,9 @@
+-- NOTE: supabase/migrations/ is the schema source of truth. This file is a legacy
+-- consolidated snapshot kept at the repo root because tests read it directly
+-- (tests/cryptoSchema.test.ts, tests/securityAuditSuite.test.ts). Do not apply it
+-- to production or staging as-is, and do not hand-edit schema here without a
+-- matching migration. See docs/SERVICES.md.
+--
 -- Consolidated Supabase Schema for arthaX Multi-Tenant Architecture
 -- Run in Supabase SQL Editor: https://supabase.com/dashboard/project/<your-project-id>/sql
 

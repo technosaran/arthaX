@@ -1,10 +1,10 @@
-# arthaX — Sovereign Wealth & Portfolio Intelligence Platform
+# arthaX - Sovereign Wealth & Portfolio Intelligence Platform
 
 **arthaX** is an enterprise-grade, high-performance personal wealth intelligence and family capital management platform. Built with Next.js 16 (Turbopack), React 19, Supabase RLS, Upstash Redis, and Python FastAPI microservices, arthaX delivers real-time portfolio tracking across multi-asset classes in India and worldwide.
 
 ---
 
-## 🌟 Key Capabilities & Architecture
+## Key Capabilities & Architecture
 
 - **Multi-Asset Portfolio Intelligence**:
   - **Equities (Stocks)**: Real-time price quotes, sector distribution, profit & loss, automated Zerodha Kite sync.
@@ -28,7 +28,7 @@
 
 ---
 
-## 🚀 Tech Stack
+## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
@@ -41,7 +41,7 @@
 
 ---
 
-## 🛠️ Getting Started
+## Getting Started
 
 ### 1. Prerequisites
 - Node.js >= 20.x
@@ -76,7 +76,7 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ---
 
-## 🧪 Testing & Verification
+## Testing & Verification
 
 Run the comprehensive test suite:
 ```bash
@@ -95,5 +95,5 @@ npm run build
 
 ---
 
-## 📄 License
+## License
 Private & Proprietary. All rights reserved.
