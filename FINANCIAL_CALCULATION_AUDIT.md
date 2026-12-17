@@ -41,6 +41,8 @@
 
 - Existing XIRR solver (`calculation_engine/modules/portfolio_engine.py`) handles irregular dates, sign changes, and multi-root bracketing with residual verification (`test_portfolio_engine.py` & `test_financial_invariants.py`, including Hypothesis property-based tests).
 - No solver replacement was needed; tests confirm convergence and deterministic behavior across regular, irregular, and extreme cash-flow cases.
+- **Modified Dietz (`calculate_modified_dietz`)**: Updated so cash flows lacking both valid ISO dates and explicit `[0, 1]` weights return `REVIEW_REQUIRED` / `INVALID_CASH_FLOW_DATE` instead of silently assuming weight `0.5`, and out-of-period dates (`cf_dt < start_date` or `cf_dt > end_date`) return `OUT_OF_PERIOD_CASH_FLOW` instead of silently clamping weights. Inclusive boundary dates (`start_date` -> weight `1.0`, `end_date` -> weight `0.0`) remain exact.
+- **Mobile Money Parity (`mobile/src/engine/money.ts`)**: Aligned `parseDecimalToPaiseBigInt`, `divMoney`, `mulMoney`, `percentMoney`, and `validateMonetaryAmount` with Web/Python strict rejection (`InvalidMoneyError`) for `null`, `undefined`, `NaN`, `Infinity`, empty/malformed strings, unsupported types, and zero divisors, separating optional defaults via explicit `optionalMoney(...)`.
 
 ---
 
@@ -77,6 +79,6 @@
 
 ## 7. Financial Test Results Observed
 
-- `npm run test:py`: **390 passed, 0 failed** (includes `test_precision.py`, `test_financial_invariants.py`, `test_portfolio_engine.py`, `test_investment_cost_basis_integrity.py`, `test_reconciliation_engine.py`, `test_tax_engine.py`, `test_fno_engine.py`, `test_golden_parity.py`, `test_forensic_audit_regressions.py`).
-- `npm test`: **133 files passed, 987 tests passed, 0 failed** (includes `goldenFinancialParity.test.ts`, `financialPrecisionStrict.test.ts`, `mobileAfceCore.test.ts`, `fnoQuantEngine.test.ts`, `taxCorporateActions.test.ts`, `forensicAuditRegressions20261217.test.ts`).
+- `npm run test:py`: **394 passed, 0 failed** (`3 warnings`, `18.26s`, includes `test_precision.py`, `test_financial_invariants.py`, `test_portfolio_engine.py`, `test_investment_cost_basis_integrity.py`, `test_reconciliation_engine.py`, `test_tax_engine.py`, `test_fno_engine.py`, `test_golden_parity.py`, `test_forensic_audit_regressions.py`, `test_post_remediation_gaps.py`).
+- `npm test`: **133 files passed, 988 tests passed, 0 failed** (`45.25s`, includes `goldenFinancialParity.test.ts`, `financialPrecisionStrict.test.ts`, `mobileAfceCore.test.ts`, `fnoQuantEngine.test.ts`, `taxCorporateActions.test.ts`, `forensicAuditRegressions20261217.test.ts`).
 - `node mobile/scripts/verifyAfceEngine.js`: **4/4 checks passed**.

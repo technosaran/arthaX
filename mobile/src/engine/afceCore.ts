@@ -4,7 +4,7 @@
  * with strict integer-paise decimal precision.
  */
 
-import { addMoney, subMoney, mulMoney, sumMoney, roundMoney } from './money';
+import { addMoney, subMoney, mulMoney, sumMoney, roundMoney, optionalMoney } from './money';
 import {
   Account,
   CanonicalTransaction,
@@ -165,7 +165,7 @@ export function calculateNetWorth(
   const mfValuation = sumMoney(mutualFunds.map((m) => m.currentValue));
   const cryptoValuation = sumMoney(crypto.map((c) => c.currentValue));
   const bondsValuation = sumMoney(bonds.map((b) => b.currentValue));
-  const bullionValuation = roundMoney(bullionTotal);
+  const bullionValuation = optionalMoney(bullionTotal);
 
   const investmentsTotal = sumMoney([
     stocksValuation,
@@ -177,8 +177,8 @@ export function calculateNetWorth(
 
   const totalAssets = addMoney(liquidCash, investmentsTotal);
   const netWorth = subMoney(totalAssets, totalLiabilities);
-  const burnRate = roundMoney(cashflowMetrics?.genuineExpense ?? 0);
-  const savingsRate = roundMoney(cashflowMetrics?.savingsRate ?? 0);
+  const burnRate = optionalMoney(cashflowMetrics?.genuineExpense);
+  const savingsRate = optionalMoney(cashflowMetrics?.savingsRate);
   const dailyBurn = burnRate > 0 ? burnRate / 30 : 0;
 
   return {
@@ -762,17 +762,17 @@ export function calculateTaxHarvesting(
   const ltcgExemptionLimit = 125000;
   const evalDate = options?.referenceDate || new Date().toISOString().slice(0, 10);
 
-  let equityLtcgNet = roundMoney(realized?.equityLtcgRealized ?? realized?.ltcgRealized ?? 0);
+  let equityLtcgNet = optionalMoney(realized?.equityLtcgRealized ?? realized?.ltcgRealized);
   let equityLtcgPreFa24Net = 0;
-  let equityStcgNet = roundMoney(realized?.equityStcgRealized ?? realized?.stcgRealized ?? 0);
+  let equityStcgNet = optionalMoney(realized?.equityStcgRealized ?? realized?.stcgRealized);
   let equityStcgPreFa24Net = 0;
-  let nonEquityLtcg12_5Net = roundMoney(realized?.nonEquityLtcgRealized ?? 0);
+  let nonEquityLtcg12_5Net = optionalMoney(realized?.nonEquityLtcgRealized);
   let nonEquityLtcgIndexedNet = 0;
-  let nonEquityNet = roundMoney(realized?.nonEquityRealizedGain ?? 0);
-  let cryptoVdaGain = roundMoney(Math.max(0, roundMoney(realized?.cryptoVdaGain ?? 0)));
+  let nonEquityNet = optionalMoney(realized?.nonEquityRealizedGain);
+  let cryptoVdaGain = roundMoney(Math.max(0, optionalMoney(realized?.cryptoVdaGain)));
   let realizedStcl = 0;
   let realizedLtcl = 0;
-  let realizedLegallyUsableLoss = roundMoney(Math.max(0, roundMoney(realized?.realizedCapitalLossUsable ?? 0)));
+  let realizedLegallyUsableLoss = roundMoney(Math.max(0, optionalMoney(realized?.realizedCapitalLossUsable)));
   const reviewRequiredRealizedTrades: Array<{ assetClass: string; gain: number; reason: string }> = [];
 
   if (Array.isArray(realized?.realizedTrades) && realized.realizedTrades.length > 0) {

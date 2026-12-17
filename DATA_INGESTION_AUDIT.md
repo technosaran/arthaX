@@ -13,10 +13,13 @@
    - Removed a false `bal == amt` `dir_conf=1.0` shortcut that falsely marked ambiguous row-0 directions as high confidence.
 2. **Base Adapter Reconciliation Gate (`calculation_engine/bank_ingestion/base_adapter.py`)**:
    - Prevented `UNVERIFIED` row-0 guesses with confidence `< 0.95` from upgrading a statement to `RUNNING_BALANCE_CHAIN` / `VALIDATED`. Statements lacking verified opening/closing balances or chain continuity stay flagged for manual review (`REVIEW_REQUIRED` / `DISCREPANCY`).
-3. **Generic PDF & Indian Bank Adapters (`generic_pdf_adapter.py`, `indian_bank_adapter.py`)**:
+3. **Generic PDF, CSV Decoding & Indian Bank Adapters (`generic_pdf_adapter.py`, `generic_csv_adapter.py`, `indian_bank_adapter.py`)**:
+   - Replaced silent `errors="replace"` CSV decoding in `GenericCsvBankAdapter` with strict `utf-8-sig` -> BOM-guarded `utf-16` -> `cp1252` fallback (`_decode_csv_bytes`) and NUL-byte rejection (`CSV_ENCODING_ERROR`), always preserving exact original bytes (`original_bytes_b64`) in `raw_metadata` across both successes and failures (`_build_empty_failure`), while flagging `U+FFFD` / control-character narrations (`corrupted_narration`, `requires_review=True`) across running-balance confirmation.
    - Tracked `has_leading_date` properly and accepted 2-token wrapped lines (`len(tokens) < 2`) cleanly; added `SALARY`, `DIVIDEND`, `INTEREST`, and `REFUND` credit direction cues in `_finalize_generic_tx`.
    - Preserved `amt_dir_marker` when `len(numeric_tokens) == 1` in Indian Bank PDFs so trailing balance `CR` labels never overwrite a transaction amount's own `DR`/`CR` marker.
-4. **Atomic Bank Ingestion & Re-Ingestion (`supabase/migrations/20261217000004_forensic_audit_remediations.sql`)**:
+4. **Explicit Reported Zero vs Missing Totals (`models.py`, `statement_validator.py`, `base_adapter.py`)**:
+   - Changed `StatementMetadata.total_credits`/`total_debits` defaults from `Decimal("0.00")` to `None` alongside synced `reported_total_credits`/`reported_total_debits`, removed falsy `or Decimal("0.00")` coercion in `finalize_statement_parse`, and enforced transaction-sum checks in `validate_statement_math` whenever reported totals are not `None` (including explicit `Decimal("0.00")`).
+5. **Atomic Bank Ingestion & Re-Ingestion (`supabase/migrations/20261217000004_forensic_audit_remediations.sql`)**:
    - Updated both `fn_ingest_bank_statement_atomic` and `fn_ingest_bank_statement_atomic_pre_period_guard` so `REFUND` credit entries never insert phantom entries into `public.income`, and previously `DISCREPANCY` / `REVIEW_REQUIRED` statements can be atomically re-ingested when re-parsed with an upgraded parser or a `RECONCILED` payload.
 
 ### Source Provenance Preserved

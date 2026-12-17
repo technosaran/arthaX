@@ -94,3 +94,24 @@ Chronological and grouped log of all code changes, database migrations, regressi
   - `npm run lint` -> **`0 errors`, `489 warnings` (`44s`)**
   - `Push-Location mobile; npx tsc --noEmit; node scripts/verifyAfceEngine.js` -> **`0 TS errors`, `4/4` AFCE checks passed**
   - `npm run build` -> **Succeeded, compiled in `12.6s`, `74/74` static pages generated (`1532ms`)**
+
+---
+
+## 6. Post-Remediation Final Gap Fix Pass (After `5d9fe95`)
+
+| File | Summary of Changes |
+|---|---|
+| `calculation_engine/modules/portfolio_engine.py` | Removed silent `0.5` weight fallback in `calculate_modified_dietz`; rejected missing/blank/invalid dates (`REVIEW_REQUIRED` / `INVALID_CASH_FLOW_DATE`), rejected out-of-period cash-flow dates (`OUT_OF_PERIOD_CASH_FLOW`) instead of clamping, validated explicit `[0, 1]` weights and period bounds cleanly. |
+| `mobile/src/engine/money.ts` | Replaced silent `0` coercions in `parseDecimalToPaiseBigInt`, `parseFactorRatio`, `fromCents`, `divMoney`, and `percentMoney` with `InvalidMoneyError` on `null`, `undefined`, `NaN`, `Infinity`, empty strings, malformed literals, division by zero, and unsupported types; aligned `validateMonetaryAmount` & strict exports with Web/Python; added explicit `optionalMoney` helper. |
+| `mobile/src/engine/afceCore.ts` & `mobile/src/api/financialServiceCore.ts` | Switched explicitly optional fields (`bullionTotal`, optional `cashflowMetrics`, optional `realized` gain fields, nullable `rawAcc.balance ?? rawAcc.current_balance`) to `optionalMoney(...)` while keeping mandatory financial fields strict. |
+| `calculation_engine/bank_ingestion/generic_csv_adapter.py` & `base_adapter.py` | Removed `errors="replace"` in `GenericCsvBankAdapter`; implemented strict `utf-8-sig` -> BOM-guarded `utf-16` -> `cp1252` decoding with NUL rejection (`CSV_ENCODING_ERROR`), preserved `original_bytes_b64` in `raw_metadata` across success and failure paths (including `_build_empty_failure`), and flagged `U+FFFD`/control-char narrations (`corrupted_narration` + `requires_review`) across running-balance confirmation. |
+| `calculation_engine/bank_ingestion/models.py`, `statement_validator.py` & `base_adapter.py` | Changed `StatementMetadata.total_credits`/`total_debits` defaults from `Decimal("0.00")` to `None` alongside synced `reported_total_credits`/`reported_total_debits`; removed `or Decimal("0.00")` coercion in `finalize_statement_parse`; validated explicit `Decimal("0.00")` reported totals against extracted transaction sums in `validate_statement_math`. |
+| `calculation_engine/testing/unit_tests/test_post_remediation_gaps.py` & `tests/goldenFinancialParity.test.ts` | Added regression tests for Modified Dietz missing/invalid/out-of-period/boundary/explicit-weight behavior, CSV UTF-8 BOM/cp1252/malformed-byte/corrupted-narration cases, explicit `0.00` vs `None` reported statement totals, and extended Web/Mobile strict money parity vectors. |
+
+- **Post-Gap-Fix Verification Results**:
+  - `npm run test:py` -> **`394 passed, 0 failed` (`3 warnings` in `18.26s`)**
+  - `npm test` -> **`133 passed` files, `988 passed` tests, `0 failed` (`45.25s`)**
+  - `Push-Location mobile; npx tsc --noEmit; node scripts/verifyAfceEngine.js` -> **`0 TS errors`, `4/4` AFCE checks passed**
+  - `npm run typecheck` -> **`0 errors`**
+  - `npm run lint` -> **`0 errors`, `489 warnings`**
+  - `npm run build` -> **Succeeded, compiled cleanly in `11.2s`, `74/74` static pages generated (`850ms`)**

@@ -640,7 +640,8 @@ def resolve_transaction_directions_and_balances(
     bal_tol = Decimal("0.05")
 
     for i, curr in enumerate(transactions):
-        is_ambig = bool(curr.raw_metadata.get("direction_ambiguous") or curr.requires_review)
+        has_corrupted_narration = bool(curr.raw_metadata.get("corrupted_narration"))
+        is_ambig = bool(curr.raw_metadata.get("direction_ambiguous") or (curr.requires_review and not has_corrupted_narration))
         is_inferred = bool(curr.direction_confidence < 0.95 and not is_ambig)
         prev_bal = explicit_opening_balance if i == 0 else transactions[i - 1].balance_after_transaction
 
@@ -655,14 +656,14 @@ def resolve_transaction_directions_and_balances(
                     curr.direction = "DEBIT"
                     curr.direction_confidence = 0.99
                     curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
-                    curr.requires_review = False
+                    curr.requires_review = has_corrupted_narration
                     curr.raw_metadata.pop("direction_ambiguous", None)
                     is_ambig = False
                 elif is_inferred and curr.direction != "DEBIT":
                     curr.direction = "DEBIT"
                     curr.direction_confidence = 0.99
                     curr.direction_reason = "RUNNING_BALANCE_OVERRIDDEN_NARRATION"
-                    curr.requires_review = False
+                    curr.requires_review = has_corrupted_narration
                 elif not is_inferred and curr.direction != "DEBIT":
                     chain_breaks.append(
                         f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
@@ -677,14 +678,14 @@ def resolve_transaction_directions_and_balances(
                     curr.direction = "CREDIT"
                     curr.direction_confidence = 0.99
                     curr.direction_reason = "RUNNING_BALANCE_CONFIRMED"
-                    curr.requires_review = False
+                    curr.requires_review = has_corrupted_narration
                     curr.raw_metadata.pop("direction_ambiguous", None)
                     is_ambig = False
                 elif is_inferred and curr.direction != "CREDIT":
                     curr.direction = "CREDIT"
                     curr.direction_confidence = 0.99
                     curr.direction_reason = "RUNNING_BALANCE_OVERRIDDEN_NARRATION"
-                    curr.requires_review = False
+                    curr.requires_review = has_corrupted_narration
                 elif not is_inferred and curr.direction != "CREDIT":
                     chain_breaks.append(
                         f"Row {curr.raw_row_index or i + 1} ({curr.transaction_date}): "
@@ -719,7 +720,7 @@ def resolve_transaction_directions_and_balances(
             cue = _infer_secondary_narration_direction(curr.original_narration) if curr.direction_reason != "CONTRADICTORY_RUNNING_BALANCE" else None
             if cue is not None:
                 curr.direction, curr.direction_confidence, curr.direction_reason = cue
-                curr.requires_review = False
+                curr.requires_review = has_corrupted_narration
                 curr.raw_metadata.pop("direction_ambiguous", None)
             else:
                 curr.requires_review = True
@@ -1009,8 +1010,10 @@ class BaseBankAdapter(ABC):
             statement_period_end=p_end,
             opening_balance=op_bal,
             closing_balance=cl_bal,
-            total_credits=reported_total_credits or Decimal("0.00"),
-            total_debits=reported_total_debits or Decimal("0.00"),
+            total_credits=reported_total_credits,
+            total_debits=reported_total_debits,
+            reported_total_credits=reported_total_credits,
+            reported_total_debits=reported_total_debits,
             ifsc_code=ifsc_code,
         )
 
@@ -1092,6 +1095,7 @@ class BaseBankAdapter(ABC):
         file_hash: str,
         error_msg: str,
         error_code: Optional[str] = None,
+        raw_metadata: Optional[Dict[str, Any]] = None,
     ) -> StatementParseResult:
         """Standard helper to build a consistent empty failure result."""
         empty_meta = StatementMetadata(
@@ -1115,6 +1119,7 @@ class BaseBankAdapter(ABC):
             file_hash=file_hash,
             file_name=filename,
             errors=err_list,
+            raw_metadata=dict(raw_metadata or {}),
         )
 
 

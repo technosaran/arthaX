@@ -4,12 +4,13 @@ Parses standard CSV bank statements with dynamic column matching.
 Works with HDFC, ICICI, Axis, Kotak, and custom export formats.
 """
 
+import base64
 import csv
 import io
 import re
 from datetime import date
 from decimal import Decimal
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any, Tuple
 
 from .base_adapter import (
     BaseBankAdapter,
@@ -27,6 +28,53 @@ from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
 
 MAX_CSV_ROWS = 50_000
 _sanitize_csv_cell = sanitize_csv_cell
+_CORRUPTED_CHAR_RE = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _decode_csv_bytes(content: bytes) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
+    """
+    Strictly decodes CSV byte payloads without silent lossy substitution.
+    Order:
+      1. utf-16 (only when UTF-16 LE/BE BOM is present)
+      2. utf-8-sig (handles UTF-8 with or without UTF-8 BOM)
+      3. cp1252 (explicit Windows-1252 fallback; undefined bytes 0x81/0x8D/0x8F/0x90/0x9D raise cleanly)
+    Always preserves original bytes metadata for auditability and error reporting.
+    """
+    raw_b64 = base64.b64encode(content).decode("ascii")
+    candidates: List[str] = ["utf-8-sig", "cp1252"]
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        candidates = ["utf-16", "utf-8-sig", "cp1252"]
+
+    decode_errors: List[str] = []
+    for enc in candidates:
+        try:
+            decoded = content.decode(enc, errors="strict")
+            if "\x00" in decoded:
+                decode_errors.append(f"{enc}: decoded text contains NUL byte(s)")
+                continue
+            label = "utf-8-bom" if (enc == "utf-8-sig" and content.startswith(b"\xef\xbb\xbf")) else enc
+            meta: Dict[str, Any] = {
+                "source_encoding": label,
+                "encoding_fallback_used": enc not in ("utf-8-sig", "utf-16"),
+                "original_bytes_b64": raw_b64,
+                "byte_length": len(content),
+                "attempted_encodings": candidates,
+            }
+            return decoded, label, meta
+        except UnicodeDecodeError as ude:
+            decode_errors.append(
+                f"{enc}: {ude.reason} at byte offset {ude.start}-{ude.end}"
+            )
+
+    fail_meta: Dict[str, Any] = {
+        "source_encoding": None,
+        "encoding_fallback_used": False,
+        "original_bytes_b64": raw_b64,
+        "byte_length": len(content),
+        "attempted_encodings": candidates,
+        "decode_errors": decode_errors,
+    }
+    return None, None, fail_meta
 
 
 def _detect_csv_delimiter(sample_lines: List[str]) -> str:
@@ -57,7 +105,16 @@ class GenericCsvBankAdapter(BaseBankAdapter):
         passwords: Optional[List[str]] = None,
     ) -> StatementParseResult:
         file_hash = compute_file_hash(content)
-        text = content.decode("utf-8-sig", errors="replace")
+        text, source_encoding, decode_meta = _decode_csv_bytes(content)
+        if text is None:
+            decode_errors = decode_meta.get("decode_errors") or []
+            return self._build_empty_failure(
+                filename,
+                file_hash,
+                f"CSV character decoding failed for '{filename}': {'; '.join(decode_errors)}",
+                error_code="CSV_ENCODING_ERROR",
+                raw_metadata={**decode_meta, "file_hash": file_hash},
+            )
         lines = text.splitlines()
         delimiter = _detect_csv_delimiter(lines)
 
@@ -113,7 +170,12 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             col_map["date"] = col_map["value_date"]
 
         if header_idx == -1 or "date" not in col_map:
-            return self._build_empty_failure(filename, file_hash, "Could not identify tabular statement headers in CSV.")
+            return self._build_empty_failure(
+                filename,
+                file_hash,
+                "Could not identify tabular statement headers in CSV.",
+                raw_metadata={**decode_meta, "file_hash": file_hash},
+            )
 
         parts = re.split(r"\r\n|\n|\r", text, maxsplit=header_idx + 1)
         data_text = parts[header_idx + 1] if len(parts) > header_idx + 1 else ""
@@ -121,6 +183,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
         transactions: List[ParsedTransactionItem] = []
         raw_row_idx = 0
         parsing_errors: List[str] = []
+        corrupted_narration_rows: List[int] = []
 
         for row in reader:
             if not row or not any(row):
@@ -132,6 +195,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                     file_hash,
                     f"CSV statement exceeds maximum allowed limit of {MAX_CSV_ROWS} rows.",
                     error_code="ROW_LIMIT_EXCEEDED",
+                    raw_metadata={**decode_meta, "file_hash": file_hash},
                 )
 
             date_idx = col_map["date"]
@@ -148,7 +212,14 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             if "value_date" in col_map and col_map["value_date"] < len(row):
                 val_d = parse_date(row[col_map["value_date"]].strip()) or parsed_d
 
-            narration = _sanitize_csv_cell(row[col_map["narration"]]) if "narration" in col_map and col_map["narration"] < len(row) else ""
+            raw_narration_cell = row[col_map["narration"]] if "narration" in col_map and col_map["narration"] < len(row) else ""
+            has_corrupted_narration = bool(_CORRUPTED_CHAR_RE.search(raw_narration_cell))
+            if has_corrupted_narration:
+                corrupted_narration_rows.append(raw_row_idx)
+                parsing_errors.append(
+                    f"Row {raw_row_idx}: Corrupted character sequence detected in narration; manual review required."
+                )
+            narration = _sanitize_csv_cell(raw_narration_cell) if raw_narration_cell else ""
             ref_no = _sanitize_csv_cell(row[col_map["reference"]]) if "reference" in col_map and col_map["reference"] < len(row) else None
             if not ref_no and narration:
                 ref_no = extract_transaction_reference(narration)
@@ -232,20 +303,34 @@ class GenericCsvBankAdapter(BaseBankAdapter):
                     raw_row_index=raw_row_idx,
                     direction_confidence=dir_conf,
                     direction_reason=dir_reason,
-                    requires_review=dir_ambig,
+                    requires_review=dir_ambig or has_corrupted_narration,
                     raw_metadata={
                         "raw_row": sanitized_raw_row,
                         "raw_row_index": raw_row_idx,
+                        "source_encoding": source_encoding,
                         **({"direction_ambiguous": True} if dir_ambig else {}),
+                        **({"corrupted_narration": True} if has_corrupted_narration else {}),
                     },
                 )
             )
+
+        csv_raw_metadata: Dict[str, Any] = {
+            **decode_meta,
+            "file_hash": file_hash,
+        }
+        if corrupted_narration_rows:
+            csv_raw_metadata["corrupted_narration_rows"] = corrupted_narration_rows
 
         if not transactions:
             err_msg = "No valid transactions extracted from CSV."
             if parsing_errors:
                 err_msg += f" Encountered {len(parsing_errors)} malformed amount error(s)."
-            return self._build_empty_failure(filename, file_hash, err_msg)
+            return self._build_empty_failure(
+                filename,
+                file_hash,
+                err_msg,
+                raw_metadata=csv_raw_metadata,
+            )
 
         return self.finalize_statement_parse(
             filename=filename,
@@ -257,6 +342,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             explicit_opening_balance=explicit_open,
             explicit_closing_balance=None,
             parsing_errors=parsing_errors,
+            raw_metadata=csv_raw_metadata,
         )
 
     def _build_empty_failure(
@@ -265,6 +351,7 @@ class GenericCsvBankAdapter(BaseBankAdapter):
         file_hash: str,
         error_msg: str,
         error_code: Optional[str] = None,
+        raw_metadata: Optional[Dict[str, Any]] = None,
     ) -> StatementParseResult:
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
@@ -287,4 +374,5 @@ class GenericCsvBankAdapter(BaseBankAdapter):
             file_hash=file_hash,
             file_name=filename,
             errors=err_list,
+            raw_metadata=dict(raw_metadata or {}),
         )

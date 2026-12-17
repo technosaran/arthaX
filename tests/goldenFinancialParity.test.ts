@@ -167,4 +167,59 @@ describe("Golden Financial Parity Suite (Web Precision <-> Mobile AFCE <-> Pytho
     expect(tax.taxBreakdown?.healthAndEducationCess).toBe(2100);
     expect(tax.estimatedTaxPayable).toBe(54600);
   });
+
+  it("enforces strict Web & Mobile monetary rejection for malformed, empty, non-finite, and unsupported values while preserving explicit optional-zero", () => {
+    const invalidInputs: unknown[] = [null, undefined, "", "   ", "abc123", "12.34.56", "--50", "¥100", "₹", NaN, Infinity, -Infinity, {}, [], true];
+
+    for (const bad of invalidInputs) {
+      expect(() => webMoney.validateMonetaryAmount(bad)).toThrow(webMoney.InvalidMoneyError);
+      expect(() => mobileMoney.validateMonetaryAmount(bad)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.toCents(bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.roundMoney(bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.addMoney(100, bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.subMoney(100, bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.mulMoney(100, bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.divMoney(100, bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+      expect(() => mobileMoney.percentMoney(100, bad as mobileMoney.MoneyInput)).toThrow(mobileMoney.InvalidMoneyError);
+    }
+
+    // Division by zero & raw scientific literals match Web strict behavior
+    expect(() => webMoney.divMoneyStrict(100, 0)).toThrow(webMoney.InvalidMoneyError);
+    expect(() => mobileMoney.divMoney(100, 0)).toThrow(mobileMoney.InvalidMoneyError);
+    expect(() => mobileMoney.divMoney(100, "0")).toThrow(mobileMoney.InvalidMoneyError);
+    expect(() => webMoney.validateMonetaryAmount("100e10")).toThrow(webMoney.InvalidMoneyError);
+    expect(() => mobileMoney.validateMonetaryAmount("100e10")).toThrow(mobileMoney.InvalidMoneyError);
+    expect(() => mobileMoney.fromCents(NaN)).toThrow(mobileMoney.InvalidMoneyError);
+
+    // Explicit optional-zero helper accepts null/undefined ONLY, still rejecting malformed values
+    expect(mobileMoney.optionalMoney(null)).toBe(0);
+    expect(mobileMoney.optionalMoney(undefined)).toBe(0);
+    expect(mobileMoney.optionalMoney(undefined, 250.5)).toBe(250.5);
+    expect(() => mobileMoney.optionalMoney("bad")).toThrow(mobileMoney.InvalidMoneyError);
+    expect(() => mobileMoney.optionalMoney(NaN)).toThrow(mobileMoney.InvalidMoneyError);
+    expect(() => mobileMoney.optionalMoney("")).toThrow(mobileMoney.InvalidMoneyError);
+
+    // AFCE NetWorth rejects malformed mandatory balance rather than coercing to zero
+    expect(() =>
+      calculateNetWorth(
+        [
+          {
+            id: "a-bad",
+            user_id: "u1",
+            name: "Corrupt",
+            type: "SAVINGS",
+            institution: "HDFC",
+            current_balance: Number.NaN,
+            currency: "INR",
+            is_active: true,
+            updated_at: "2026-12-17T00:00:00Z",
+          },
+        ],
+        [],
+        [],
+        [],
+        []
+      )
+    ).toThrow(mobileMoney.InvalidMoneyError);
+  });
 });

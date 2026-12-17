@@ -149,3 +149,35 @@ Every finding below was reproduced or directly observed in code prior to remedia
   - `AccountsSection.tsx` rendered Credit Card cycle inputs inside the internal Transfer Notes modal; `ExpensesSection.tsx` saved `category` instead of `primaryCategory` on split auto-rules; `DashboardSection.tsx` retained prior user state across user switches and didn't exclude refund/transfer income rows in clean monthly sums; `LedgerSection.tsx` included transfer shadow rows in sums and used float running balance; `SettingsSection.tsx` omitted `TRANSFER` rows in `getLedgerCSV` and missed cache invalidation on Binance sync; `MutualFundsSection` allowed negative chart bars and `GoldSilverSection` used float preview math.
   - `mobile/src/context/FinancialContext.tsx` lacked request-sequence gating against out-of-order responses and didn't scope `cashFlow` to current IST month; `InvestmentsScreen.tsx` mislabeled total `% Return` as `% XIRR`.
 - **Implemented Status:** Fixed and verified by `npm run typecheck`, `npm run lint`, `npm run build`, and `mobile` `tsc --noEmit`.
+
+---
+
+## Post-Remediation Final Gap Fixes (After `5d9fe95`)
+
+### BUG-16 (High): Modified Dietz Silent `0.5` Fallback & Out-of-Period Date Clamping
+- **Severity:** High
+- **File & Function:** `calculation_engine/modules/portfolio_engine.py` (`calculate_modified_dietz`)
+- **Root Cause:** Cash flows lacking valid dates and explicit weights defaulted to `Decimal("0.5")`, out-of-period dates were silently clamped into `[0, 1]`, and unparseable/out-of-range weights weren't flagged explicitly.
+- **Implemented Status:** Fixed; returns `REVIEW_REQUIRED` / `INVALID_CASH_FLOW_DATE` / `OUT_OF_PERIOD_CASH_FLOW` / `INVALID_PERIOD` with clear error reasons.
+- **Regression Test:** `test_modified_dietz_rejects_missing_and_invalid_dates_without_fallback`, `test_modified_dietz_rejects_out_of_period_dates_and_handles_boundaries_and_explicit_weights` (`test_post_remediation_gaps.py`).
+
+### BUG-17 (High): Mobile `money.ts` Silently Coerced Malformed, Empty, Non-Finite & Unsupported Inputs to Zero
+- **Severity:** High
+- **File & Function:** `mobile/src/engine/money.ts` (`parseDecimalToPaiseBigInt`, `parseFactorRatio`, `fromCents`, `divMoney`, `percentMoney`, `validateMonetaryAmount`, `optionalMoney`), `mobile/src/engine/afceCore.ts`, `mobile/src/api/financialServiceCore.ts`
+- **Root Cause:** Invalid monetary inputs (`null`, `undefined`, `NaN`, `Infinity`, `""`, `"abc"`, `{}`, `divisor=0`) silently returned `BigInt(0)` / `0` instead of throwing like Web (`src/utils/money.ts`) and Python (`core/precision.py`).
+- **Implemented Status:** Fixed; strict rejection enabled by default and `optionalMoney(...)` isolated strictly to explicitly optional call sites.
+- **Regression Test:** `tests/goldenFinancialParity.test.ts`.
+
+### BUG-18 (High): Generic CSV Lossy `errors="replace"` Decoding Without Raw Bytes Preservation
+- **Severity:** High
+- **File & Function:** `calculation_engine/bank_ingestion/generic_csv_adapter.py` (`_decode_csv_bytes`, `GenericCsvBankAdapter.parse`), `calculation_engine/bank_ingestion/base_adapter.py` (`resolve_transaction_directions_and_balances`, `_build_empty_failure`)
+- **Root Cause:** `content.decode("utf-8-sig", errors="replace")` silently destroyed unmapped byte sequences into `U+FFFD` without preserving original bytes or failing decoding, and `resolve_transaction_directions_and_balances` cleared `requires_review` even on corrupted narrations.
+- **Implemented Status:** Fixed.
+- **Regression Test:** `test_generic_csv_utf8_bom_and_cp1252_and_malformed_bytes_and_corrupted_narration` (`test_post_remediation_gaps.py`).
+
+### BUG-19 (High): Statement Metadata Conflated Missing Reported Totals With Explicit Zero Totals (`0.00`)
+- **Severity:** High
+- **File & Function:** `calculation_engine/bank_ingestion/models.py` (`StatementMetadata`, `ValidationResult`), `calculation_engine/bank_ingestion/statement_validator.py` (`validate_statement_math`), `calculation_engine/bank_ingestion/base_adapter.py` (`finalize_statement_parse`)
+- **Root Cause:** `StatementMetadata.total_credits`/`total_debits` defaulted to `Decimal("0.00")`, `base_adapter.py` coerced `reported_total_credits or Decimal("0.00")`, and `validate_statement_math` only checked `> Decimal("0.00")`, skipping validation when an adapter or statement explicitly reported `0.00`.
+- **Implemented Status:** Fixed.
+- **Regression Test:** `test_statement_reported_totals_distinguishes_missing_from_explicit_zero` (`test_post_remediation_gaps.py`).

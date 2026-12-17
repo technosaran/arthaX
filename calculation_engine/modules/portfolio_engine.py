@@ -428,24 +428,49 @@ def calculate_modified_dietz(
         R_MD = (V1 - V0 - sum(CF_i)) / (V0 + sum(W_i * CF_i))
     where W_i = (D - d_i) / D is the proportion of the period the cash flow was invested.
     Positive cash flow = inflow/contribution; negative = outflow/withdrawal.
+
+    Requires every cash flow to carry either a valid explicit weight in [0, 1] or
+    an ISO date within [start_date, end_date]. Rejects missing/invalid/out-of-period
+    dates rather than silently clamping or assuming a 0.5 weight.
     """
-    v0 = to_decimal(start_value)
-    v1 = to_decimal(end_value)
+    def _error_result(
+        status: str,
+        reason: str,
+        *,
+        net_gain_val: Decimal = Decimal("0.00"),
+        avg_cap_val: Decimal = Decimal("0.00"),
+        net_cf_val: Decimal = Decimal("0.00"),
+        period_days_val: Optional[int] = 0,
+    ) -> Dict[str, Any]:
+        return {
+            "rate": None,
+            "return_percent": None,
+            "net_gain": str(quantize_currency(net_gain_val)),
+            "average_capital": str(quantize_currency(avg_cap_val)),
+            "net_cash_flow": str(quantize_currency(net_cf_val)),
+            "period_days": period_days_val,
+            "status": status,
+            "error": reason,
+        }
+
+    try:
+        v0 = to_decimal(start_value, strict=True, allow_none=False)
+        v1 = to_decimal(end_value, strict=True, allow_none=False)
+    except (InvalidFinancialDataError, OutOfRangeFinancialValueError, ArithmeticError) as exc:
+        return _error_result("REVIEW_REQUIRED", f"Invalid start/end valuation: {exc}")
+
     s_dt = parse_iso_date(start_date)
     e_dt = parse_iso_date(end_date)
+
+    if (start_date is not None and s_dt is None) or (end_date is not None and e_dt is None):
+        return _error_result("INVALID_PERIOD", "Invalid start_date or end_date format.")
+    if (s_dt is None) != (e_dt is None):
+        return _error_result("INVALID_PERIOD", "Both start_date and end_date must be provided together.")
 
     total_days: Optional[int] = None
     if s_dt and e_dt:
         if e_dt <= s_dt:
-            return {
-                "rate": None,
-                "return_percent": None,
-                "net_gain": str(quantize_currency(Decimal("0.00"))),
-                "average_capital": str(quantize_currency(Decimal("0.00"))),
-                "net_cash_flow": str(quantize_currency(Decimal("0.00"))),
-                "period_days": 0,
-                "status": "INVALID_PERIOD",
-            }
+            return _error_result("INVALID_PERIOD", "end_date must be strictly after start_date.")
         total_days = (e_dt - s_dt).days
 
     outflow_types = {"SELL", "REDEEM", "SWP", "WITHDRAWAL", "OUTFLOW", "SWITCH_OUT"}
@@ -454,12 +479,19 @@ def calculate_modified_dietz(
     total_cf = Decimal("0")
     weighted_cf = Decimal("0")
 
-    for item in cash_flows or []:
+    for idx, item in enumerate(cash_flows or []):
         weight: Optional[Decimal] = None
         cf_amt = Decimal("0")
 
         if isinstance(item, dict):
-            raw_amt = to_decimal(item.get("amount") if item.get("amount") is not None else item.get("cash_flow", 0))
+            raw_val = item["amount"] if item.get("amount") is not None else item.get("cash_flow")
+            if raw_val is None:
+                return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} is missing amount.", period_days_val=total_days)
+            try:
+                raw_amt = to_decimal(raw_val, strict=True, allow_none=False)
+            except (InvalidFinancialDataError, OutOfRangeFinancialValueError, ArithmeticError) as exc:
+                return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} has invalid amount: {exc}", period_days_val=total_days)
+
             cf_type = str(item.get("type") or item.get("tx_type") or "").strip().upper()
             if cf_type in outflow_types and raw_amt > Decimal("0"):
                 cf_amt = -raw_amt
@@ -468,28 +500,68 @@ def calculate_modified_dietz(
             else:
                 cf_amt = raw_amt
 
-            if item.get("weight") is not None:
-                w = to_decimal(item["weight"])
-                weight = max(Decimal("0"), min(Decimal("1"), w))
+            if "weight" in item and item.get("weight") is not None:
+                try:
+                    w = to_decimal(item["weight"], strict=True, allow_none=False)
+                except (InvalidFinancialDataError, OutOfRangeFinancialValueError, ArithmeticError) as exc:
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} has invalid weight: {exc}", period_days_val=total_days)
+                if w < Decimal("0") or w > Decimal("1"):
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} explicit weight {w} must be within [0, 1].", period_days_val=total_days)
+                weight = w
             else:
-                cf_dt = parse_iso_date(item.get("date") or item.get("transaction_date") or item.get("tx_date"))
-                if cf_dt and total_days and e_dt:
-                    w = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
-                    weight = max(Decimal("0"), min(Decimal("1"), w))
-        elif isinstance(item, (tuple, list)) and len(item) >= 2:
-            dt_or_w, raw_amt = item[0], item[1]
-            cf_amt = to_decimal(raw_amt)
-            if isinstance(dt_or_w, (int, float, Decimal)):
-                w = to_decimal(dt_or_w)
-                weight = max(Decimal("0"), min(Decimal("1"), w))
-            else:
-                cf_dt = parse_iso_date(dt_or_w)
-                if cf_dt and total_days and e_dt:
-                    w = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
-                    weight = max(Decimal("0"), min(Decimal("1"), w))
+                raw_dt = item.get("date")
+                if raw_dt is None or (isinstance(raw_dt, str) and not raw_dt.strip()):
+                    raw_dt = item.get("transaction_date")
+                if raw_dt is None or (isinstance(raw_dt, str) and not raw_dt.strip()):
+                    raw_dt = item.get("tx_date")
 
-        if weight is None:
-            weight = Decimal("0.5")
+                if raw_dt is None or (isinstance(raw_dt, str) and not raw_dt.strip()):
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} is missing both date and explicit weight.", period_days_val=total_days)
+
+                cf_dt = parse_iso_date(raw_dt)
+                if cf_dt is None:
+                    return _error_result("INVALID_CASH_FLOW_DATE", f"Cash flow #{idx} has invalid date {raw_dt!r}.", period_days_val=total_days)
+                if not (s_dt and e_dt and total_days):
+                    return _error_result("INVALID_PERIOD", "Valid start_date and end_date are required for dated cash flows.", period_days_val=total_days)
+                if cf_dt < s_dt or cf_dt > e_dt:
+                    return _error_result(
+                        "OUT_OF_PERIOD_CASH_FLOW",
+                        f"Cash flow #{idx} date {cf_dt.isoformat()} is outside period {s_dt.isoformat()}..{e_dt.isoformat()}.",
+                        period_days_val=total_days,
+                    )
+                weight = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
+        elif isinstance(item, (tuple, list)) and len(item) >= 2:
+            dt_or_w, raw_amt_val = item[0], item[1]
+            try:
+                cf_amt = to_decimal(raw_amt_val, strict=True, allow_none=False)
+            except (InvalidFinancialDataError, OutOfRangeFinancialValueError, ArithmeticError) as exc:
+                return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} has invalid amount: {exc}", period_days_val=total_days)
+
+            if isinstance(dt_or_w, (int, float, Decimal)) and not isinstance(dt_or_w, bool):
+                try:
+                    w = to_decimal(dt_or_w, strict=True, allow_none=False)
+                except (InvalidFinancialDataError, OutOfRangeFinancialValueError, ArithmeticError) as exc:
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} has invalid weight: {exc}", period_days_val=total_days)
+                if w < Decimal("0") or w > Decimal("1"):
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} explicit weight {w} must be within [0, 1].", period_days_val=total_days)
+                weight = w
+            else:
+                if dt_or_w is None or (isinstance(dt_or_w, str) and not dt_or_w.strip()):
+                    return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} is missing both date and explicit weight.", period_days_val=total_days)
+                cf_dt = parse_iso_date(dt_or_w)
+                if cf_dt is None:
+                    return _error_result("INVALID_CASH_FLOW_DATE", f"Cash flow #{idx} has invalid date {dt_or_w!r}.", period_days_val=total_days)
+                if not (s_dt and e_dt and total_days):
+                    return _error_result("INVALID_PERIOD", "Valid start_date and end_date are required for dated cash flows.", period_days_val=total_days)
+                if cf_dt < s_dt or cf_dt > e_dt:
+                    return _error_result(
+                        "OUT_OF_PERIOD_CASH_FLOW",
+                        f"Cash flow #{idx} date {cf_dt.isoformat()} is outside period {s_dt.isoformat()}..{e_dt.isoformat()}.",
+                        period_days_val=total_days,
+                    )
+                weight = Decimal(str((e_dt - cf_dt).days)) / Decimal(str(total_days))
+        else:
+            return _error_result("REVIEW_REQUIRED", f"Cash flow #{idx} has unsupported entry format.", period_days_val=total_days)
 
         total_cf += cf_amt
         weighted_cf += weight * cf_amt
@@ -498,15 +570,14 @@ def calculate_modified_dietz(
     avg_capital = v0 + weighted_cf
 
     if avg_capital <= Decimal("0"):
-        return {
-            "rate": None,
-            "return_percent": None,
-            "net_gain": str(quantize_currency(net_gain)),
-            "average_capital": str(quantize_currency(avg_capital)),
-            "net_cash_flow": str(quantize_currency(total_cf)),
-            "period_days": total_days,
-            "status": "INVALID_DENOMINATOR",
-        }
+        return _error_result(
+            "INVALID_DENOMINATOR",
+            "Average invested capital must be strictly positive.",
+            net_gain_val=net_gain,
+            avg_cap_val=avg_capital,
+            net_cf_val=total_cf,
+            period_days_val=total_days,
+        )
 
     md_rate = net_gain / avg_capital
     return {

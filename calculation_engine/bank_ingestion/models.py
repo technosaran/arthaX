@@ -33,11 +33,26 @@ class StatementMetadata(BaseModel):
     statement_period_end: date
     opening_balance: Decimal = Field(..., decimal_places=2)
     closing_balance: Decimal = Field(..., decimal_places=2)
-    total_credits: Decimal = Field(default=Decimal("0.00"), decimal_places=2)
-    total_debits: Decimal = Field(default=Decimal("0.00"), decimal_places=2)
+    total_credits: Optional[Decimal] = Field(default=None, decimal_places=2)
+    total_debits: Optional[Decimal] = Field(default=None, decimal_places=2)
+    reported_total_credits: Optional[Decimal] = Field(default=None, decimal_places=2)
+    reported_total_debits: Optional[Decimal] = Field(default=None, decimal_places=2)
     currency: str = "INR"
     ifsc_code: Optional[str] = None
     branch_name: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _sync_reported_totals(self) -> "StatementMetadata":
+        if self.reported_total_credits is None and self.total_credits is not None:
+            self.reported_total_credits = self.total_credits
+        elif self.total_credits is None and self.reported_total_credits is not None:
+            self.total_credits = self.reported_total_credits
+
+        if self.reported_total_debits is None and self.total_debits is not None:
+            self.reported_total_debits = self.total_debits
+        elif self.total_debits is None and self.reported_total_debits is not None:
+            self.total_debits = self.reported_total_debits
+        return self
 
 
 class ValidationResult(BaseModel):
@@ -45,6 +60,8 @@ class ValidationResult(BaseModel):
     opening_balance: Decimal
     total_credits: Decimal
     total_debits: Decimal
+    reported_total_credits: Optional[Decimal] = None
+    reported_total_debits: Optional[Decimal] = None
     calculated_closing_balance: Decimal
     reported_closing_balance: Decimal
     discrepancy_amount: Decimal

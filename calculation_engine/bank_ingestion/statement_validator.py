@@ -52,21 +52,32 @@ def validate_statement_math(
                     f"({metadata.statement_period_start} to {metadata.statement_period_end})."
                 )
 
-    if metadata.total_credits < Decimal("0.00"):
-        errors.append("Reported total credits cannot be negative.")
-    if metadata.total_debits < Decimal("0.00"):
-        errors.append("Reported total debits cannot be negative.")
+    reported_credits = (
+        metadata.reported_total_credits
+        if metadata.reported_total_credits is not None
+        else metadata.total_credits
+    )
+    reported_debits = (
+        metadata.reported_total_debits
+        if metadata.reported_total_debits is not None
+        else metadata.total_debits
+    )
 
-    if metadata.total_credits > Decimal("0.00"):
-        if abs(metadata.total_credits - total_credits) > TOLERANCE:
+    if reported_credits is not None:
+        if reported_credits < Decimal("0.00"):
+            errors.append("Reported total credits cannot be negative.")
+        elif abs(reported_credits - total_credits) > TOLERANCE:
             errors.append(
-                f"Reported total credits ({metadata.total_credits}) differs from "
+                f"Reported total credits ({reported_credits}) differs from "
                 f"sum of transactions ({total_credits})."
             )
-    if metadata.total_debits > Decimal("0.00"):
-        if abs(metadata.total_debits - total_debits) > TOLERANCE:
+
+    if reported_debits is not None:
+        if reported_debits < Decimal("0.00"):
+            errors.append("Reported total debits cannot be negative.")
+        elif abs(reported_debits - total_debits) > TOLERANCE:
             errors.append(
-                f"Reported total debits ({metadata.total_debits}) differs from "
+                f"Reported total debits ({reported_debits}) differs from "
                 f"sum of transactions ({total_debits})."
             )
 
@@ -86,6 +97,8 @@ def validate_statement_math(
         opening_balance=metadata.opening_balance,
         total_credits=total_credits,
         total_debits=total_debits,
+        reported_total_credits=reported_credits,
+        reported_total_debits=reported_debits,
         calculated_closing_balance=calculated_closing,
         reported_closing_balance=metadata.closing_balance,
         discrepancy_amount=discrepancy,

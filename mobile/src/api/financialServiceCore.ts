@@ -14,7 +14,7 @@ import {
   NetWorthSnapshotPoint,
   BudgetCategoryItem,
 } from '../types';
-import { addMoney, subMoney } from '../engine/money';
+import { addMoney, subMoney, optionalMoney } from '../engine/money';
 
 export interface SupabaseQueryResult {
   data: Array<Record<string, unknown>> | null;
@@ -646,7 +646,9 @@ export function createFinancialService(supabase: SupabaseClientLike) {
       for (const acc of accounts) {
         const rawAcc = acc as Record<string, unknown>;
         if (rawAcc.is_active === false || rawAcc.archived_at) continue;
-        const bal = Number(rawAcc.balance ?? rawAcc.current_balance) || 0;
+        const bal = optionalMoney(
+          (rawAcc.balance ?? rawAcc.current_balance) as number | string | null | undefined
+        );
         const typeStr = String(rawAcc.type || '');
         const isLiab = rawAcc.classification === 'liability' || /credit|loan/i.test(typeStr);
         if (isLiab) {
