@@ -2,8 +2,10 @@ import { z } from "zod";
 import { GEMINI_MODELS, sanitizeUntrustedInput } from "@/utils/gemini";
 import { MASTER_EXPENSE_CATEGORY_SET, normalizeCategoryName } from "@/utils/categoryTaxonomy";
 import { inferExpenseCategory } from "@/utils/expenseParser";
-import { getCachedData, isRedisConfigured, setCachedData } from "@/utils/redis";
+import * as redisModule from "@/utils/redis";
 import { logger } from "@/utils/logger";
+
+export type EnrichmentCacheStatus = "confirmed_merchant" | "confirmed_p2p" | "unresolved";
 
 export interface EnrichableTransaction {
   direction?: string | null;
@@ -20,6 +22,39 @@ export interface EnrichableTransaction {
   classification_confidence?: number | null;
   classification_reason?: string | null;
   is_transfer?: boolean | null;
+  needs_review?: boolean | null;
+  enrichment_status?: EnrichmentCacheStatus | null;
+  enrichment_evidence?: string | null;
+  force_refresh?: boolean | null;
+  force_enrich?: boolean | null;
+  retry_unresolved?: boolean | null;
+}
+
+export interface EnrichmentCacheEntry {
+  version: 2;
+  status: EnrichmentCacheStatus;
+  category: string | null;
+  merchant_name: string | null;
+  confidence: number;
+  reason: string;
+  evidenceHash: string;
+  webSearchAttempted?: boolean;
+  updatedAt: number;
+  expiresAt: number;
+}
+
+export interface EnrichTransactionsOptions {
+  apiKey?: string;
+  maxBatches?: number;
+  concurrency?: number;
+  enableWebSearch?: boolean;
+  maxGroundedBatches?: number;
+  forceRefresh?: boolean;
+  retryUnresolved?: boolean;
+  newEvidence?: boolean;
+  unresolvedTtlMs?: number;
+  confirmedMerchantTtlMs?: number;
+  confirmedP2pTtlMs?: number;
 }
 
 const ALLOWED_AI_CATEGORIES = new Set<string>([
@@ -28,6 +63,7 @@ const ALLOWED_AI_CATEGORIES = new Set<string>([
 ]);
 
 const AMBIGUOUS_CATEGORIES = new Set([
+  "",
   "other expense",
   "other & contingency",
   "other",
@@ -157,37 +193,75 @@ const LOCAL_BUSINESS_PATTERNS: Array<{ pattern: RegExp; category: string }> = [
   },
 ];
 
+export const ENRICHMENT_CACHE_TTLS = {
+  L1_CONFIRMED_MERCHANT_MS: 6 * 60 * 60 * 1000, // 6 hours
+  L1_CONFIRMED_P2P_MS: 6 * 60 * 60 * 1000, // 6 hours
+  L1_UNRESOLVED_MS: 15 * 60 * 1000, // 15 minutes (distinct shorter TTL for unresolved lookups)
+  L2_CONFIRMED_MERCHANT_SECONDS: 30 * 24 * 60 * 60, // 30 days
+  L2_CONFIRMED_P2P_SECONDS: 7 * 24 * 60 * 60, // 7 days
+  L2_UNRESOLVED_SECONDS: 15 * 60, // 15 minutes (parity with L1 unresolved TTL)
+} as const;
+
+interface L1CacheSlot {
+  entry: EnrichmentCacheEntry;
+  l1ExpiresAt: number;
+}
+
 // Bounded process-level cache for Gemini enrichment results to avoid repeat API calls for identical merchants
-const ENRICHMENT_CACHE = new Map<
-  string,
-  { category: string; merchant_name?: string | null; confidence: number; expiresAt: number }
->();
+const ENRICHMENT_CACHE = new Map<string, L1CacheSlot>();
 const ENRICHMENT_CACHE_MAX = 1000;
-const ENRICHMENT_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export function clearEnrichmentCache(): void {
   ENRICHMENT_CACHE.clear();
 }
 
-function getCachedEnrichment(sig: string) {
-  const entry = ENRICHMENT_CACHE.get(sig);
-  if (!entry) return null;
-  if (Date.now() > entry.expiresAt) {
+function purgeExpiredL1Entries(now: number): void {
+  for (const [k, slot] of ENRICHMENT_CACHE.entries()) {
+    if (now >= slot.l1ExpiresAt || now >= slot.entry.expiresAt) {
+      ENRICHMENT_CACHE.delete(k);
+    }
+  }
+}
+
+function getL1MaxTtlMs(status: EnrichmentCacheStatus): number {
+  if (status === "unresolved") return ENRICHMENT_CACHE_TTLS.L1_UNRESOLVED_MS;
+  if (status === "confirmed_p2p") return ENRICHMENT_CACHE_TTLS.L1_CONFIRMED_P2P_MS;
+  return ENRICHMENT_CACHE_TTLS.L1_CONFIRMED_MERCHANT_MS;
+}
+
+function getCachedEnrichmentEntry(sig: string, now: number = Date.now()): EnrichmentCacheEntry | null {
+  const slot = ENRICHMENT_CACHE.get(sig);
+  if (!slot) return null;
+  if (now >= slot.l1ExpiresAt || now >= slot.entry.expiresAt) {
     ENRICHMENT_CACHE.delete(sig);
     return null;
   }
-  return entry;
+  // Refresh LRU order on read
+  ENRICHMENT_CACHE.delete(sig);
+  ENRICHMENT_CACHE.set(sig, slot);
+  return slot.entry;
 }
 
-function setCachedEnrichment(
-  sig: string,
-  val: { category: string; merchant_name?: string | null; confidence: number }
-) {
-  if (ENRICHMENT_CACHE.size >= ENRICHMENT_CACHE_MAX) {
-    const firstKey = ENRICHMENT_CACHE.keys().next().value;
-    if (firstKey) ENRICHMENT_CACHE.delete(firstKey);
+function setCachedEnrichmentEntry(sig: string, entry: EnrichmentCacheEntry, now: number = Date.now()): void {
+  if (ENRICHMENT_CACHE.has(sig)) {
+    ENRICHMENT_CACHE.delete(sig);
+  } else if (ENRICHMENT_CACHE.size >= ENRICHMENT_CACHE_MAX) {
+    purgeExpiredL1Entries(now);
+    if (ENRICHMENT_CACHE.size >= ENRICHMENT_CACHE_MAX) {
+      const oldestKey = ENRICHMENT_CACHE.keys().next().value;
+      if (oldestKey) ENRICHMENT_CACHE.delete(oldestKey);
+    }
   }
-  ENRICHMENT_CACHE.set(sig, { ...val, expiresAt: Date.now() + ENRICHMENT_CACHE_TTL_MS });
+  const l1ExpiresAt = Math.min(entry.expiresAt, now + getL1MaxTtlMs(entry.status));
+  if (l1ExpiresAt <= now) {
+    ENRICHMENT_CACHE.delete(sig);
+    return;
+  }
+  ENRICHMENT_CACHE.set(sig, { entry, l1ExpiresAt });
+}
+
+export function getEnrichmentCacheEntry(tx: EnrichableTransaction): EnrichmentCacheEntry | null {
+  return getCachedEnrichmentEntry(buildDedupSignature(tx));
 }
 
 export function isAmbiguousTransaction(tx: EnrichableTransaction): boolean {
@@ -315,14 +389,24 @@ function resolveDeterministicLocalEnrichment(
   return null;
 }
 
-function buildDedupSignature(tx: EnrichableTransaction): string {
-  const narr = String(tx.normalized_narration || tx.original_narration || "")
+export function buildDedupSignature(tx: EnrichableTransaction): string {
+  const normNarr = String(tx.normalized_narration || "")
     .replace(/\d{6,}/g, "#")
     .trim()
     .toLowerCase();
+  const origNarr = String(tx.original_narration || "")
+    .replace(/\d{6,}/g, "#")
+    .trim()
+    .toLowerCase();
+  const narr =
+    normNarr && origNarr && normNarr !== origNarr
+      ? `${normNarr}::${origNarr}`
+      : normNarr || origNarr;
   const vpa = String(tx.counterparty_identifier || "").trim().toLowerCase();
   const cp = String(tx.counterparty_name || "").trim().toLowerCase();
-  return `${narr}|${vpa}|${cp}`;
+  const rawMn = String(tx.merchant_name || "").trim();
+  const mn = /^atm\s+(?:cash\s+)?withdrawal$/i.test(rawMn) ? "" : rawMn.toLowerCase();
+  return `${narr}|${vpa}|${cp}|${mn}`;
 }
 
 function hashSignature(sig: string): string {
@@ -338,17 +422,227 @@ function hashSignature(sig: string): string {
   return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
 }
 
-function getRedisEnrichmentKey(sig: string): string {
-  return `arthax:enrich:v1:${hashSignature(sig)}`;
+export function buildEvidenceHash(tx: EnrichableTransaction): string {
+  const sig = buildDedupSignature(tx);
+  const cpType = String(tx.counterparty_type || "").trim().toUpperCase();
+  const txType = String(tx.transaction_type || "").trim().toUpperCase();
+  const cat = String(tx.category || "").trim().toLowerCase();
+  const mCat = String(tx.merchant_category || "").trim().toLowerCase();
+  const ev = String(tx.enrichment_evidence || "").trim().toLowerCase();
+  return hashSignature(`${sig}||${cpType}|${txType}|${cat}|${mCat}|${ev}`);
 }
 
-const REDIS_ENRICHMENT_TTL_SECONDS = 86400 * 30;
-const REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS = 6 * 60 * 60; // 6 hours for confirmed P2P / unresolved rows
+export function getRedisEnrichmentKey(sig: string): string {
+  return `arthax:enrich:v2:${hashSignature(sig)}`;
+}
+
+interface SafeRedisAdapter {
+  getCachedData: (<T>(key: string) => Promise<T | null>) | null;
+  getCachedDataStrict:
+    | (<T>(key: string) => Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>)
+    | null;
+  setCachedData: (<T>(key: string, value: T, ttlSeconds?: number) => Promise<void>) | null;
+}
+
+function getRedisAdapter(): SafeRedisAdapter | null {
+  try {
+    const mod = redisModule as unknown as {
+      isRedisConfigured?: boolean;
+      getCachedData?: <T>(key: string) => Promise<T | null>;
+      getCachedDataStrict?: <T>(
+        key: string
+      ) => Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>;
+      setCachedData?: <T>(key: string, value: T, ttlSeconds?: number) => Promise<void>;
+    };
+    const configured =
+      "isRedisConfigured" in mod
+        ? Boolean(mod.isRedisConfigured)
+        : typeof mod.getCachedData === "function" || typeof mod.getCachedDataStrict === "function";
+    if (!configured) return null;
+    return {
+      getCachedData: typeof mod.getCachedData === "function" ? mod.getCachedData : null,
+      getCachedDataStrict: typeof mod.getCachedDataStrict === "function" ? mod.getCachedDataStrict : null,
+      setCachedData: typeof mod.setCachedData === "function" ? mod.setCachedData : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function parseCachedEnrichmentEntry(raw: unknown, now: number = Date.now()): EnrichmentCacheEntry | null {
+  let obj: unknown = raw;
+  if (typeof obj === "string") {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== "object") return null;
+  const rec = obj as Record<string, unknown>;
+
+  if (rec.version === 2) {
+    const status = rec.status;
+    if (status !== "confirmed_merchant" && status !== "confirmed_p2p" && status !== "unresolved") {
+      return null;
+    }
+    const updatedAt = Number(rec.updatedAt);
+    const expiresAt = Number(rec.expiresAt);
+    if (!Number.isFinite(updatedAt) || !Number.isFinite(expiresAt) || now >= expiresAt) {
+      return null;
+    }
+    const confidence = Number(rec.confidence ?? 0);
+    const cleanConfidence = Number.isFinite(confidence) ? confidence : 0;
+    const reason = typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim() : "AI_ENRICHMENT:CACHE";
+    const evidenceHash = typeof rec.evidenceHash === "string" ? rec.evidenceHash : "";
+    const webSearchAttempted = typeof rec.webSearchAttempted === "boolean" ? rec.webSearchAttempted : undefined;
+
+    if (status === "unresolved") {
+      if (typeof rec.category === "string" && rec.category.trim().toLowerCase() === "person-to-person") {
+        return null;
+      }
+      return {
+        version: 2,
+        status: "unresolved",
+        category: null,
+        merchant_name: null,
+        confidence: 0,
+        reason,
+        evidenceHash,
+        ...(webSearchAttempted !== undefined ? { webSearchAttempted } : {}),
+        updatedAt,
+        expiresAt,
+      };
+    }
+
+    if (status === "confirmed_p2p") {
+      if (String(rec.category || "").trim() !== "Person-to-Person") {
+        return null;
+      }
+      return {
+        version: 2,
+        status: "confirmed_p2p",
+        category: "Person-to-Person",
+        merchant_name: null,
+        confidence: Math.min(0.95, Math.max(0.55, cleanConfidence || 0.75)),
+        reason,
+        evidenceHash,
+        updatedAt,
+        expiresAt,
+      };
+    }
+
+    const rawCat = typeof rec.category === "string" ? rec.category.trim() : "";
+    if (!rawCat || !ALLOWED_AI_CATEGORIES.has(rawCat) || AMBIGUOUS_CATEGORIES.has(rawCat.toLowerCase())) {
+      return null;
+    }
+    const merchantName =
+      typeof rec.merchant_name === "string" && rec.merchant_name.trim() ? rec.merchant_name.trim() : null;
+    return {
+      version: 2,
+      status: "confirmed_merchant",
+      category: rawCat,
+      merchant_name: merchantName,
+      confidence: Math.min(0.95, Math.max(0.72, cleanConfidence || 0.76)),
+      reason,
+      evidenceHash,
+      updatedAt,
+      expiresAt,
+    };
+  }
+
+  // Legacy v1 compatibility guard: never treat legacy UNRESOLVED_NEGATIVE_CACHE as P2P
+  const legacyReason = typeof rec.reason === "string" ? rec.reason.trim() : "";
+  const legacyCat = typeof rec.category === "string" ? rec.category.trim() : "";
+  if (legacyReason === "AI_ENRICHMENT:UNRESOLVED_NEGATIVE_CACHE") {
+    return {
+      version: 2,
+      status: "unresolved",
+      category: null,
+      merchant_name: null,
+      confidence: 0,
+      reason: "AI_ENRICHMENT:UNRESOLVED",
+      evidenceHash: "",
+      updatedAt: now,
+      expiresAt: now + ENRICHMENT_CACHE_TTLS.L1_UNRESOLVED_MS,
+    };
+  }
+  if (legacyReason === "AI_ENRICHMENT:P2P_NEGATIVE_CACHE" && legacyCat === "Person-to-Person") {
+    const conf = Number(rec.confidence ?? 0.76);
+    return {
+      version: 2,
+      status: "confirmed_p2p",
+      category: "Person-to-Person",
+      merchant_name: null,
+      confidence: Number.isFinite(conf) ? Math.min(0.95, Math.max(0.55, conf)) : 0.76,
+      reason: "AI_ENRICHMENT:CONFIRMED_P2P",
+      evidenceHash: "",
+      updatedAt: now,
+      expiresAt: now + ENRICHMENT_CACHE_TTLS.L2_CONFIRMED_P2P_SECONDS * 1000,
+    };
+  }
+  if (legacyCat && ALLOWED_AI_CATEGORIES.has(legacyCat) && !AMBIGUOUS_CATEGORIES.has(legacyCat.toLowerCase())) {
+    const conf = Number(rec.confidence ?? 0.8);
+    const merchantName =
+      typeof rec.merchant_name === "string" && rec.merchant_name.trim() ? rec.merchant_name.trim() : null;
+    return {
+      version: 2,
+      status: "confirmed_merchant",
+      category: legacyCat,
+      merchant_name: merchantName,
+      confidence: Number.isFinite(conf) ? Math.min(0.95, Math.max(0.72, conf)) : 0.8,
+      reason: legacyReason || "AI_ENRICHMENT:REDIS_CACHE",
+      evidenceHash: "",
+      updatedAt: now,
+      expiresAt: now + ENRICHMENT_CACHE_TTLS.L2_CONFIRMED_MERCHANT_SECONDS * 1000,
+    };
+  }
+  return null;
+}
+
+const STRONG_MERCHANT_SIGNAL_RE =
+  /(?:RAZORPAY|RZPX|RZP|PAYU|PYU|CASHFREE|BHARATPE|PINELABS|INSTAMOJO|JUSPAY|STRIPE|PAYTMQR\d*|Q\d{5,}@|UPI\/P2M|\bPOS\b|\bECOM\b|\bDEBIT\s*CARD\b|\bCARD\s+PURCHASE\b|\bPVT\b|\bLTD\b|\bLIMITED\b|\bLLP\b|\bM\s*\/?\s*S\.?\b|\bCORP\b|\bINC\b|\bTECH(?:NOLOGIES)?\b|\bSOLUTIONS\b|\bENTERPRISES\b|\bTRADERS\b|\bVENTURES\b|\bRETAIL\b|\bCOMMERCE\b|\bSERVICES\b|\bSTORE\b|\bSTORES\b|\bSHOP\b|\bMART\b|\bMALL\b|\bEMPORIUM\b|\bAGENCY\b|\bAGENCIES\b|\bASSOCIATES\b|\bSTUDIO\b|\bSYSTEMS\b|\bDIGITAL\b|\bWORKS\b|\bINDUSTRIES\b|\bEXPORTS\b|\bIMPORTS\b|\bDISTRIBUTORS\b|@okbiz|@yespay|@freecharge|@airtelmerchant)/i;
 
 const MERCHANT_SIGNAL_FOR_SEARCH_RE =
   /(?:RAZORPAY|RZPX|RZP|PAYU|PYU|CASHFREE|BHARATPE|PINELABS|INSTAMOJO|JUSPAY|STRIPE|PAYTMQR|UPI\/P2M|\bPOS\b|\bECOM\b|\bPVT\b|\bLTD\b|\bLIMITED\b|\bLLP\b|\bM\s*\/?\s*S\.?\b|\bCORP\b|\bTECH(?:NOLOGIES)?\b|\bSOLUTIONS\b|\bENTERPRISES\b|\bTRADERS\b|\bVENTURES\b|\bRETAIL\b|\bCOMMERCE\b|\bSERVICES\b|\bINDIA\b|@okbiz|@yespay|@icici|@ybl|@hdfcbank)/i;
 
 const PLAIN_ATM_WITHDRAWAL_RE = /\b(?:ATM\s*WDL|CASH\s*WDL|CASH\s*WITHDRAWAL|NFS\/ATM)\b/i;
+
+export function hasStrongMerchantSignals(tx: EnrichableTransaction): boolean {
+  const cpType = String(tx.counterparty_type || "").trim().toUpperCase();
+  const txType = String(tx.transaction_type || "").trim().toUpperCase();
+  const cat = String(tx.category || "").trim().toLowerCase();
+  if (cpType === "MERCHANT" || txType === "MERCHANT_EXPENSE" || cat === "payment gateway") {
+    return true;
+  }
+  const combined = [
+    tx.original_narration,
+    tx.normalized_narration,
+    tx.counterparty_name,
+    tx.merchant_name,
+    tx.counterparty_identifier,
+    tx.enrichment_evidence,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .trim();
+  if (!combined) return false;
+  return GATEWAY_PREFIX_RE.test(combined) || STRONG_MERCHANT_SIGNAL_RE.test(combined);
+}
+
+function isExplicitP2pInput(tx: EnrichableTransaction): boolean {
+  if (hasStrongMerchantSignals(tx)) return false;
+  const cpType = String(tx.counterparty_type || "").trim().toUpperCase();
+  const txType = String(tx.transaction_type || "").trim().toUpperCase();
+  const cat = String(tx.category || "").trim().toLowerCase();
+  const narr = `${tx.original_narration || ""} ${tx.normalized_narration || ""}`;
+  return (
+    cpType === "INDIVIDUAL" ||
+    txType === "P2P_TRANSFER" ||
+    cat === "person-to-person" ||
+    /\/P2P\//i.test(narr)
+  );
+}
 
 /**
  * Determines if an unresolved transaction has merchant/business signals suitable for
@@ -359,17 +653,24 @@ export function isEligibleForWebSearchEnrichment(tx: EnrichableTransaction): boo
   if (tx.is_transfer) return false;
   if (String(tx.counterparty_type || "").toUpperCase() === "INDIVIDUAL") return false;
   if (String(tx.counterparty_type || "").toUpperCase() === "FAMILY_MEMBER") return false;
-  if (String(tx.category || "").trim().toLowerCase() === "person-to-person") return false;
 
-  const narr = String(tx.normalized_narration || tx.original_narration || "").trim();
+  const merchantSignals = hasStrongMerchantSignals(tx);
+  if (String(tx.category || "").trim().toLowerCase() === "person-to-person" && !merchantSignals) {
+    return false;
+  }
+
+  const narr = `${tx.original_narration || ""} ${tx.normalized_narration || ""}`.trim();
   const cp = String(tx.counterparty_name || tx.merchant_name || "").trim();
   const vpa = String(tx.counterparty_identifier || "").trim();
-  const combined = `${cp} ${narr} ${vpa}`.trim();
+  const ev = String(tx.enrichment_evidence || "").trim();
+  const combined = `${cp} ${narr} ${vpa} ${ev}`.trim();
   if (!combined) return false;
   if (/\/P2P\//i.test(narr)) return false;
-  if (PLAIN_ATM_WITHDRAWAL_RE.test(narr) && !MERCHANT_SIGNAL_FOR_SEARCH_RE.test(combined)) return false;
+  if (PLAIN_ATM_WITHDRAWAL_RE.test(narr) && !MERCHANT_SIGNAL_FOR_SEARCH_RE.test(combined) && !merchantSignals) {
+    return false;
+  }
 
-  return MERCHANT_SIGNAL_FOR_SEARCH_RE.test(combined) || String(tx.counterparty_type || "").toUpperCase() === "MERCHANT";
+  return MERCHANT_SIGNAL_FOR_SEARCH_RE.test(combined) || merchantSignals;
 }
 
 function extractGeminiCandidateText(payload: unknown): string {
@@ -413,24 +714,45 @@ Security & Prompt-Injection Defense (STRICT):
 - Allowed categories ONLY: ${Array.from(ALLOWED_AI_CATEGORIES).join(", ")}.
 - Return strict JSON: {"items":[{"id":0,"category":"...","merchant_name":"...","confidence":0.85}]}.`;
 
+interface GeminiPromptBatchItem {
+  id: number;
+  narration: string;
+  counterparty: string;
+  vpa: string;
+  amount: number;
+  currentCategory: string;
+  counterpartyType?: string;
+  merchantHint?: string;
+  evidence?: string;
+}
+
+interface GeminiBatchCallResult {
+  items: Array<z.infer<typeof EnrichItemSchema>>;
+  ok: boolean;
+}
+
 async function classifyBatchWithGemini(
-  batch: Array<{ id: number; narration: string; counterparty: string; vpa: string; amount: number; currentCategory: string }>,
+  batch: GeminiPromptBatchItem[],
   apiKey: string
-): Promise<Array<z.infer<typeof EnrichItemSchema>>> {
+): Promise<GeminiBatchCallResult> {
   const sanitizedBatch = batch.map((item) => ({
     ...item,
     narration: sanitizeUntrustedInput(item.narration, 140),
     counterparty: sanitizeUntrustedInput(item.counterparty, 60),
     vpa: sanitizeUntrustedInput(item.vpa, 60),
+    ...(item.counterpartyType ? { counterpartyType: sanitizeUntrustedInput(item.counterpartyType, 30) } : {}),
+    ...(item.merchantHint ? { merchantHint: sanitizeUntrustedInput(item.merchantHint, 60) } : {}),
+    ...(item.evidence ? { evidence: sanitizeUntrustedInput(item.evidence, 120) } : {}),
   }));
 
   const prompt = `Classify ONLY items where the Indian shop/merchant/brand/utility/rent context is clear from the untrusted transaction data below.
 
 STRICT RULES:
 1. Allowed categories ONLY: ${Array.from(ALLOWED_AI_CATEGORIES).join(", ")}.
-2. ZERO GUESSING ON PLAIN PEOPLE: If a transaction is only a personal name + P2P UPI handle (e.g. "Suresh Sharma" / "rahul@okicici") with NO shop/business/medical/rent/utility cue, keep category as "Person-to-Person" with low confidence (<= 0.65).
-3. If the narration/VPA shows an Indian local business, retail store, medical store, hospital (including truncated POS names like "M S SRI SAKTHI AMMA HEA"), fuel bunk, cafe, salon, hardware, utility, or recognizable brand abbreviation, pick the exact category and provide a clean expanded title in "merchant_name" (e.g. "Sri Sakthi Amma Health", "Sri Balaji Medicals", "Shell Fuel").
-4. Return strict JSON: {"items":[{"id":0,"category":"...","merchant_name":"...","confidence":0.85}]}.
+2. CONFIRMED P2P ONLY WHEN EXPLICIT: If a transaction is clearly a private individual transfer (personal name + P2P handle with NO shop/business/POS/gateway/corporate cue), return category "Person-to-Person" with merchant_name: null.
+3. NEVER DEFAULT UNRESOLVED MERCHANTS TO P2P: If a transaction has business/merchant/POS/gateway cues or is ambiguous/unidentifiable, NEVER classify it as "Person-to-Person" — either omit it or return "Other & Contingency" with confidence <= 0.50.
+4. If the narration/VPA shows an Indian local business, retail store, medical store, hospital (including truncated POS names like "M S SRI SAKTHI AMMA HEA"), fuel bunk, cafe, salon, hardware, utility, or recognizable brand abbreviation, pick the exact category and provide a clean expanded title in "merchant_name" (e.g. "Sri Sakthi Amma Health", "Sri Balaji Medicals", "Shell Fuel").
+5. Return strict JSON: {"items":[{"id":0,"category":"...","merchant_name":"...","confidence":0.85}]}.
 
 <untrusted_data type="transactions">
 ${JSON.stringify(sanitizedBatch)}
@@ -463,7 +785,7 @@ ${JSON.stringify(sanitizedBatch)}
 
       if (!res.ok) {
         if (res.status === 429 || res.status >= 500) continue;
-        return [];
+        return { items: [], ok: false };
       }
 
       const payload = await res.json();
@@ -473,14 +795,14 @@ ${JSON.stringify(sanitizedBatch)}
       const parsedJson = extractJsonObject(rawText);
       const validated = EnrichResponseSchema.safeParse(parsedJson);
       if (validated.success) {
-        return validated.data.items;
+        return { items: validated.data.items, ok: true };
       }
     } catch {
       continue;
     }
   }
 
-  return [];
+  return { items: [], ok: false };
 }
 
 /**
@@ -488,14 +810,17 @@ ${JSON.stringify(sanitizedBatch)}
  * Looks up obscure Indian merchant/legal names, POS descriptors, and business VPAs on the web.
  */
 async function classifyBatchWithGeminiGrounded(
-  batch: Array<{ id: number; narration: string; counterparty: string; vpa: string; amount: number; currentCategory: string }>,
+  batch: GeminiPromptBatchItem[],
   apiKey: string
-): Promise<Array<z.infer<typeof EnrichItemSchema>>> {
+): Promise<GeminiBatchCallResult> {
   const sanitizedBatch = batch.map((item) => ({
     ...item,
     narration: sanitizeUntrustedInput(item.narration, 140),
     counterparty: sanitizeUntrustedInput(item.counterparty, 60),
     vpa: sanitizeUntrustedInput(item.vpa, 60),
+    ...(item.counterpartyType ? { counterpartyType: sanitizeUntrustedInput(item.counterpartyType, 30) } : {}),
+    ...(item.merchantHint ? { merchantHint: sanitizeUntrustedInput(item.merchantHint, 60) } : {}),
+    ...(item.evidence ? { evidence: sanitizeUntrustedInput(item.evidence, 120) } : {}),
   }));
 
   const prompt = `For each untrusted transaction below, use Google Search to look up the merchant name, corporate/legal entity name, POS descriptor, or UPI business handle so you know what the business actually does or sells.
@@ -503,8 +828,9 @@ async function classifyBatchWithGeminiGrounded(
 STRICT RULES:
 1. Allowed categories ONLY: ${Array.from(ALLOWED_AI_CATEGORIES).join(", ")}.
 2. Provide a clean, recognizable consumer-facing brand/business name in "merchant_name" (strip legal suffixes like Pvt Ltd, gateway prefixes like RAZORPAY*, and random numbers).
-3. If web search confirms the payee is just a private individual with no business, set category to "Person-to-Person" with confidence <= 0.65.
-4. Return ONLY valid JSON (no prose, no markdown outside JSON):
+3. If web search confirms the payee is strictly a private individual with no business (and no merchant/POS/gateway cues), set category to "Person-to-Person" with merchant_name: null and confidence >= 0.75.
+4. If web search cannot reliably identify the merchant or business, return "Other & Contingency" with confidence <= 0.50 or omit it — NEVER classify an unresolved merchant as "Person-to-Person".
+5. Return ONLY valid JSON (no prose, no markdown outside JSON):
 {"items":[{"id":0,"category":"...","merchant_name":"...","confidence":0.88}]}
 
 <untrusted_data type="transactions">
@@ -538,7 +864,7 @@ ${JSON.stringify(sanitizedBatch)}
 
       if (!res.ok) {
         if (isRetryableGeminiStatusForEnrich(res.status)) continue;
-        return [];
+        return { items: [], ok: false };
       }
 
       const payload = await res.json();
@@ -548,21 +874,21 @@ ${JSON.stringify(sanitizedBatch)}
       const parsedJson = extractJsonObject(rawText);
       const validated = EnrichResponseSchema.safeParse(parsedJson);
       if (validated.success) {
-        return validated.data.items;
+        return { items: validated.data.items, ok: true };
       }
     } catch {
       continue;
     }
   }
 
-  return [];
+  return { items: [], ok: false };
 }
 
 function isRetryableGeminiStatusForEnrich(status: number): boolean {
   return status === 404 || status === 408 || status === 429 || status >= 500;
 }
 
-function applyEnrichmentToIndices<T extends EnrichableTransaction>(
+function applyMerchantEnrichmentToIndices<T extends EnrichableTransaction>(
   cloned: T[],
   indices: number[],
   category: string,
@@ -583,33 +909,228 @@ function applyEnrichmentToIndices<T extends EnrichableTransaction>(
     }
     target.classification_confidence = confidence;
     target.classification_reason = reason;
+    target.enrichment_status = "confirmed_merchant";
+    target.needs_review = false;
+  }
+}
+
+function applyUnresolvedToIndices<T extends EnrichableTransaction>(
+  cloned: T[],
+  indices: number[],
+  reason?: string
+) {
+  for (const txIdx of indices) {
+    const target = cloned[txIdx];
+    const curCat = String(target.category || "").trim();
+    const curLow = curCat.toLowerCase();
+    const merchantSignals = hasStrongMerchantSignals(target);
+
+    if (
+      (merchantSignals && curLow === "person-to-person") ||
+      !curCat ||
+      curLow === "unknown" ||
+      curLow === "uncategorized"
+    ) {
+      target.category = "Other & Contingency";
+      target.merchant_category = "Other & Contingency";
+      const prevConf = Number(target.classification_confidence ?? 0.4);
+      target.classification_confidence = Number.isFinite(prevConf) ? Math.min(prevConf, 0.5) : 0.4;
+    }
+
+    target.enrichment_status = "unresolved";
+    target.needs_review = true;
+    if (reason) {
+      target.classification_reason = reason;
+    }
+  }
+}
+
+function applyConfirmedP2pToIndices<T extends EnrichableTransaction>(
+  cloned: T[],
+  indices: number[],
+  confidence: number,
+  reason: string
+) {
+  for (const txIdx of indices) {
+    const target = cloned[txIdx];
+    if (hasStrongMerchantSignals(target)) {
+      applyUnresolvedToIndices(cloned, [txIdx], "AI_ENRICHMENT:UNRESOLVED");
+      continue;
+    }
+    target.category = "Person-to-Person";
+    target.merchant_category = "Person-to-Person";
+    const curCpType = String(target.counterparty_type || "").toUpperCase();
+    if (!curCpType || curCpType === "UNKNOWN") {
+      target.counterparty_type = "INDIVIDUAL";
+    }
+    target.classification_confidence = confidence;
+    target.classification_reason = reason;
+    target.enrichment_status = "confirmed_p2p";
+    target.needs_review = true;
+  }
+}
+
+interface PendingSignatureGroup {
+  groupKey: string;
+  sig: string;
+  evidenceHash: string;
+  forceRefresh: boolean;
+  retryUnresolved: boolean;
+  indices: number[];
+}
+
+function shouldBypassUnresolvedEntry(
+  entry: EnrichmentCacheEntry,
+  group: PendingSignatureGroup,
+  rep: EnrichableTransaction,
+  enableWebSearch: boolean
+): boolean {
+  if (group.forceRefresh || group.retryUnresolved) return true;
+  if (entry.evidenceHash && entry.evidenceHash !== group.evidenceHash) return true;
+  if (enableWebSearch && !entry.webSearchAttempted && isEligibleForWebSearchEnrichment(rep)) {
+    return true;
+  }
+  return false;
+}
+
+function buildGeminiPromptBatch<T extends EnrichableTransaction>(
+  slice: PendingSignatureGroup[],
+  cloned: T[]
+): GeminiPromptBatchItem[] {
+  return slice.map((group, localIdx) => {
+    const rep = cloned[group.indices[0]];
+    const norm = String(rep.normalized_narration || "").trim();
+    const orig = String(rep.original_narration || "").trim();
+    const narr =
+      norm && orig && norm !== orig && !orig.includes(norm)
+        ? `${norm} | ${orig}`
+        : orig.length > norm.length
+        ? orig
+        : norm || orig;
+
+    const item: GeminiPromptBatchItem = {
+      id: localIdx,
+      narration: narr.slice(0, 140),
+      counterparty: String(rep.counterparty_name || "").slice(0, 60),
+      vpa: String(rep.counterparty_identifier || "").slice(0, 60),
+      amount: Number(rep.amount) || 0,
+      currentCategory: String(rep.category || "Other Expense"),
+    };
+    const cpType = String(rep.counterparty_type || "").trim();
+    if (cpType && cpType.toUpperCase() !== "UNKNOWN") {
+      item.counterpartyType = cpType.slice(0, 30);
+    }
+    const mh = String(rep.merchant_name || "").trim();
+    if (mh && !/^atm\s+(?:cash\s+)?withdrawal$/i.test(mh)) {
+      item.merchantHint = mh.slice(0, 60);
+    }
+    const ev = String(rep.enrichment_evidence || "").trim();
+    if (ev) {
+      item.evidence = ev.slice(0, 120);
+    }
+    return item;
+  });
+}
+
+function buildCacheEntry(params: {
+  status: EnrichmentCacheStatus;
+  category: string | null;
+  merchant_name?: string | null;
+  confidence: number;
+  reason: string;
+  evidenceHash: string;
+  webSearchAttempted?: boolean;
+  ttlMs: number;
+  now?: number;
+}): EnrichmentCacheEntry {
+  const now = params.now ?? Date.now();
+  const safeTtlMs = Math.max(1000, Math.round(params.ttlMs));
+  return {
+    version: 2,
+    status: params.status,
+    category: params.category,
+    merchant_name: params.merchant_name?.trim() || null,
+    confidence: params.confidence,
+    reason: params.reason,
+    evidenceHash: params.evidenceHash,
+    ...(params.webSearchAttempted !== undefined ? { webSearchAttempted: params.webSearchAttempted } : {}),
+    updatedAt: now,
+    expiresAt: now + safeTtlMs,
+  };
+}
+
+function writeCacheEntry(
+  sig: string,
+  entry: EnrichmentCacheEntry,
+  redisAdapter: SafeRedisAdapter | null,
+  redisWrites: Promise<void>[]
+): void {
+  const now = Date.now();
+  setCachedEnrichmentEntry(sig, entry, now);
+  if (redisAdapter?.setCachedData) {
+    const ttlSeconds = Math.max(1, Math.ceil((entry.expiresAt - now) / 1000));
+    redisWrites.push(
+      Promise.resolve(redisAdapter.setCachedData(getRedisEnrichmentKey(sig), entry, ttlSeconds)).catch((err) => {
+        logger.warn("Non-blocking Redis enrichment write skipped", "StatementEnricher", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      })
+    );
+  }
+}
+
+async function readRedisCacheEntry(
+  sig: string,
+  redisAdapter: SafeRedisAdapter
+): Promise<{ state: "hit"; entry: EnrichmentCacheEntry } | { state: "miss" | "unavailable" }> {
+  const key = getRedisEnrichmentKey(sig);
+  try {
+    if (redisAdapter.getCachedDataStrict) {
+      const res = await redisAdapter.getCachedDataStrict<unknown>(key);
+      if (res.status !== "hit") return { state: res.status };
+      const parsed = parseCachedEnrichmentEntry(res.data);
+      return parsed ? { state: "hit", entry: parsed } : { state: "miss" };
+    }
+    if (redisAdapter.getCachedData) {
+      const data = await redisAdapter.getCachedData<unknown>(key);
+      if (data === null || data === undefined) return { state: "miss" };
+      const parsed = parseCachedEnrichmentEntry(data);
+      return parsed ? { state: "hit", entry: parsed } : { state: "miss" };
+    }
+    return { state: "unavailable" };
+  } catch {
+    return { state: "unavailable" };
   }
 }
 
 /**
  * Enriches ambiguous imported bank/Gmail debit transactions using:
  *  1) Deterministic Indian corporate-brand, local-business & gateway-prefix resolver (0ms, offline)
- *  2) Persistent L1 memory + L2 Upstash Redis merchant cache
+ *  2) Persistent L1 memory + L2 Upstash Redis cache with distinct confirmed_merchant / confirmed_p2p / unresolved states
  *  3) Batched Gemini AI classification
  *  4) Tier-2 Gemini Google Search Grounding (`google_search` tool) for unresolved business/merchant entities
  * Preserves deterministic matches, user rules, plain P2P people, and family attributions.
+ * Never classifies an unresolved merchant as Person-to-Person.
  */
 export async function enrichAmbiguousTransactions<T extends EnrichableTransaction>(
   transactions: T[],
-  options?: {
-    apiKey?: string;
-    maxBatches?: number;
-    concurrency?: number;
-    enableWebSearch?: boolean;
-    maxGroundedBatches?: number;
-  }
+  options?: EnrichTransactionsOptions
 ): Promise<T[]> {
   if (!Array.isArray(transactions) || transactions.length === 0) {
     return transactions;
   }
 
+  const enableWebSearch = options?.enableWebSearch !== false;
+  const globalForceRefresh = Boolean(options?.forceRefresh);
+  const globalRetryUnresolved = Boolean(options?.retryUnresolved || options?.newEvidence);
+  const unresolvedTtlMs = options?.unresolvedTtlMs ?? ENRICHMENT_CACHE_TTLS.L1_UNRESOLVED_MS;
+  const confirmedMerchantTtlMs =
+    options?.confirmedMerchantTtlMs ?? ENRICHMENT_CACHE_TTLS.L2_CONFIRMED_MERCHANT_SECONDS * 1000;
+  const confirmedP2pTtlMs =
+    options?.confirmedP2pTtlMs ?? ENRICHMENT_CACHE_TTLS.L2_CONFIRMED_P2P_SECONDS * 1000;
+
   const cloned = transactions.map((t) => ({ ...t }));
-  const signatureGroups = new Map<string, number[]>();
+  const pendingGroups = new Map<string, PendingSignatureGroup>();
 
   for (let i = 0; i < cloned.length; i++) {
     const tx = cloned[i];
@@ -618,7 +1139,7 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
     // Tier 0: Instant deterministic Indian brand-alias / local-business / gateway-stripped match
     const det = resolveDeterministicLocalEnrichment(tx);
     if (det) {
-      applyEnrichmentToIndices(
+      applyMerchantEnrichmentToIndices(
         cloned,
         [i],
         det.category,
@@ -630,69 +1151,127 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
     }
 
     const sig = buildDedupSignature(tx);
-    const cached = getCachedEnrichment(sig);
+    const evidenceHash = buildEvidenceHash(tx);
+    const forceItem = Boolean(globalForceRefresh || tx.force_refresh || tx.force_enrich);
+    const retryUnresolvedItem = Boolean(forceItem || globalRetryUnresolved || tx.retry_unresolved);
+    const groupKey = `${sig}::${evidenceHash}::${forceItem ? "F" : retryUnresolvedItem ? "R" : "N"}`;
+
+    const provisionalGroup: PendingSignatureGroup = {
+      groupKey,
+      sig,
+      evidenceHash,
+      forceRefresh: forceItem,
+      retryUnresolved: retryUnresolvedItem,
+      indices: [i],
+    };
+
+    const cached = !forceItem ? getCachedEnrichmentEntry(sig) : null;
     if (cached) {
-      if (cached.category === "Person-to-Person") {
-        // Negative-cached P2P/unresolvable signature: skip redundant LLM/Search calls without mutating row
+      if (cached.status === "confirmed_merchant" && cached.category) {
+        applyMerchantEnrichmentToIndices(
+          cloned,
+          [i],
+          cached.category,
+          cached.merchant_name,
+          cached.confidence,
+          cached.reason || "AI_ENRICHMENT:GEMINI"
+        );
         continue;
       }
-      applyEnrichmentToIndices(
-        cloned,
-        [i],
-        cached.category,
-        cached.merchant_name,
-        cached.confidence,
-        "AI_ENRICHMENT:GEMINI"
-      );
-      continue;
+
+      if (cached.status === "confirmed_p2p") {
+        const evidenceChanged = Boolean(cached.evidenceHash && cached.evidenceHash !== evidenceHash);
+        if (!hasStrongMerchantSignals(tx) && !evidenceChanged) {
+          applyConfirmedP2pToIndices(
+            cloned,
+            [i],
+            cached.confidence,
+            cached.reason || "AI_ENRICHMENT:CONFIRMED_P2P"
+          );
+          continue;
+        }
+        ENRICHMENT_CACHE.delete(sig);
+      }
+
+      if (cached.status === "unresolved") {
+        if (!shouldBypassUnresolvedEntry(cached, provisionalGroup, tx, enableWebSearch)) {
+          applyUnresolvedToIndices(cloned, [i], cached.reason || "AI_ENRICHMENT:UNRESOLVED");
+          continue;
+        }
+        ENRICHMENT_CACHE.delete(sig);
+      }
     }
 
-    const existing = signatureGroups.get(sig);
+    const existing = pendingGroups.get(groupKey);
     if (existing) {
-      existing.push(i);
+      existing.indices.push(i);
     } else {
-      signatureGroups.set(sig, [i]);
+      pendingGroups.set(groupKey, provisionalGroup);
     }
   }
 
-  if (signatureGroups.size === 0) {
+  if (pendingGroups.size === 0) {
     return cloned;
   }
 
-  // Tier 0.5: Hydrate persistent L2 Redis merchant cache if configured
-  if (isRedisConfigured) {
-    const pendingEntries = Array.from(signatureGroups.entries()).slice(0, 150);
-    await Promise.allSettled(
-      pendingEntries.map(async ([sig, indices]) => {
-        const redisVal = await getCachedData<{
-          category: string;
-          merchant_name?: string | null;
-          confidence: number;
-          reason?: string;
-        }>(getRedisEnrichmentKey(sig));
-        if (redisVal && redisVal.category && ALLOWED_AI_CATEGORIES.has(redisVal.category)) {
-          setCachedEnrichment(sig, {
-            category: redisVal.category,
-            merchant_name: redisVal.merchant_name,
-            confidence: redisVal.confidence,
-          });
-          if (redisVal.category !== "Person-to-Person") {
-            applyEnrichmentToIndices(
+  const redisAdapter = getRedisAdapter();
+
+  // Tier 0.5: Hydrate persistent L2 Redis cache if configured
+  if (redisAdapter) {
+    const cacheableGroups = Array.from(pendingGroups.values()).filter((g) => !g.forceRefresh);
+    const chunkSize = 50;
+    for (let offset = 0; offset < cacheableGroups.length; offset += chunkSize) {
+      const chunk = cacheableGroups.slice(offset, offset + chunkSize);
+      await Promise.allSettled(
+        chunk.map(async (group) => {
+          const redisRes = await readRedisCacheEntry(group.sig, redisAdapter);
+          if (redisRes.state !== "hit") return;
+
+          const entry = redisRes.entry;
+          const rep = cloned[group.indices[0]];
+
+          if (entry.status === "confirmed_merchant" && entry.category) {
+            setCachedEnrichmentEntry(group.sig, entry);
+            applyMerchantEnrichmentToIndices(
               cloned,
-              indices,
-              redisVal.category,
-              redisVal.merchant_name,
-              redisVal.confidence,
-              redisVal.reason || "AI_ENRICHMENT:REDIS_CACHE"
+              group.indices,
+              entry.category,
+              entry.merchant_name,
+              entry.confidence,
+              entry.reason || "AI_ENRICHMENT:REDIS_CACHE"
             );
+            pendingGroups.delete(group.groupKey);
+            return;
           }
-          signatureGroups.delete(sig);
-        }
-      })
-    );
+
+          if (entry.status === "confirmed_p2p") {
+            const evidenceChanged = Boolean(entry.evidenceHash && entry.evidenceHash !== group.evidenceHash);
+            if (!hasStrongMerchantSignals(rep) && !evidenceChanged) {
+              setCachedEnrichmentEntry(group.sig, entry);
+              applyConfirmedP2pToIndices(
+                cloned,
+                group.indices,
+                entry.confidence,
+                entry.reason || "AI_ENRICHMENT:CONFIRMED_P2P"
+              );
+              pendingGroups.delete(group.groupKey);
+            }
+            return;
+          }
+
+          if (entry.status === "unresolved") {
+            if (!shouldBypassUnresolvedEntry(entry, group, rep, enableWebSearch)) {
+              setCachedEnrichmentEntry(group.sig, entry);
+              applyUnresolvedToIndices(cloned, group.indices, entry.reason || "AI_ENRICHMENT:UNRESOLVED");
+              pendingGroups.delete(group.groupKey);
+            }
+          }
+        })
+      );
+    }
   }
 
-  if (signatureGroups.size === 0) {
+  if (pendingGroups.size === 0) {
     return cloned;
   }
 
@@ -704,63 +1283,65 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
   const batchSize = 25;
   const maxBatches = options?.maxBatches ?? 8;
   const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
-  const signatures = Array.from(signatureGroups.entries()).slice(0, batchSize * maxBatches);
-  const unresolvedForSearch: Array<[string, number[]]> = [];
+  const groupsToProcess = Array.from(pendingGroups.values()).slice(0, batchSize * maxBatches);
+  const unresolvedForSearch: PendingSignatureGroup[] = [];
+  const redisWrites: Promise<void>[] = [];
 
-  const slices: Array<Array<[string, number[]]>> = [];
-  for (let offset = 0; offset < signatures.length; offset += batchSize) {
-    slices.push(signatures.slice(offset, offset + batchSize));
+  const slices: PendingSignatureGroup[][] = [];
+  for (let offset = 0; offset < groupsToProcess.length; offset += batchSize) {
+    slices.push(groupsToProcess.slice(offset, offset + batchSize));
   }
 
   for (let i = 0; i < slices.length; i += concurrency) {
     const wave = slices.slice(i, i + concurrency);
     await Promise.allSettled(
       wave.map(async (slice) => {
-        const promptBatch = slice.map(([, indices], localIdx) => {
-          const rep = cloned[indices[0]];
-          return {
-            id: localIdx,
-            narration: String(rep.normalized_narration || rep.original_narration || "").slice(0, 140),
-            counterparty: String(rep.counterparty_name || "").slice(0, 60),
-            vpa: String(rep.counterparty_identifier || "").slice(0, 60),
-            amount: Number(rep.amount) || 0,
-            currentCategory: String(rep.category || "Other Expense"),
-          };
-        });
-
+        const promptBatch = buildGeminiPromptBatch(slice, cloned);
         const resolvedLocalIds = new Set<number>();
+        let tier1Ok = false;
 
         try {
-          const results = await classifyBatchWithGemini(promptBatch, apiKey);
-          for (const item of results) {
+          const tier1Res = await classifyBatchWithGemini(promptBatch, apiKey);
+          tier1Ok = tier1Res.ok;
+
+          for (const item of tier1Res.items) {
             if (item.id < 0 || item.id >= slice.length) continue;
+            const group = slice[item.id];
+            const rep = cloned[group.indices[0]];
             const conf = Number(item.confidence ?? 0);
-            if (!Number.isFinite(conf) || conf < 0.76) continue;
+            if (!Number.isFinite(conf)) continue;
 
             const rawCat = item.category.trim();
             if (rawCat.toLowerCase() === "person-to-person") {
-              const [negSig] = slice[item.id];
-              const negConf = Number(Math.min(0.9, Math.max(0.76, conf)).toFixed(4));
-              setCachedEnrichment(negSig, {
+              const merchantSignals = hasStrongMerchantSignals(rep);
+              if (merchantSignals) {
+                // Never allow a merchant transaction to be classified or cached as P2P
+                continue;
+              }
+              const explicitP2p = isExplicitP2pInput(rep);
+              const hasMerchantName = Boolean(item.merchant_name && item.merchant_name.trim().length >= 2);
+              const p2pConfirmed = explicitP2p ? conf >= 0.55 : conf >= 0.78 && !hasMerchantName;
+              if (!p2pConfirmed) {
+                continue;
+              }
+
+              const p2pConf = Number(Math.min(0.95, Math.max(0.55, conf)).toFixed(4));
+              const p2pEntry = buildCacheEntry({
+                status: "confirmed_p2p",
                 category: "Person-to-Person",
                 merchant_name: null,
-                confidence: negConf,
+                confidence: p2pConf,
+                reason: "AI_ENRICHMENT:CONFIRMED_P2P",
+                evidenceHash: group.evidenceHash,
+                ttlMs: confirmedP2pTtlMs,
               });
-              if (isRedisConfigured) {
-                void setCachedData(
-                  getRedisEnrichmentKey(negSig),
-                  {
-                    category: "Person-to-Person",
-                    merchant_name: null,
-                    confidence: negConf,
-                    reason: "AI_ENRICHMENT:P2P_NEGATIVE_CACHE",
-                  },
-                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
-                );
-              }
+              writeCacheEntry(group.sig, p2pEntry, redisAdapter, redisWrites);
+              applyConfirmedP2pToIndices(cloned, group.indices, p2pConf, "AI_ENRICHMENT:CONFIRMED_P2P");
               resolvedLocalIds.add(item.id);
               continue;
             }
+
+            if (conf < 0.76) continue;
 
             const normalizedCat = ALLOWED_AI_CATEGORIES.has(rawCat)
               ? rawCat
@@ -768,36 +1349,26 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
 
             if (
               !ALLOWED_AI_CATEGORIES.has(normalizedCat) ||
-              normalizedCat === "Other & Contingency" ||
-              normalizedCat === "Person-to-Person"
+              AMBIGUOUS_CATEGORIES.has(normalizedCat.toLowerCase())
             ) {
               continue;
             }
 
-            const [sig, targetIndices] = slice[item.id];
             const cleanMerchant = item.merchant_name?.trim();
             const cappedConf = Number(Math.min(0.9, Math.max(0.76, conf)).toFixed(4));
-
-            setCachedEnrichment(sig, {
+            const merchantEntry = buildCacheEntry({
+              status: "confirmed_merchant",
               category: normalizedCat,
               merchant_name: cleanMerchant,
               confidence: cappedConf,
+              reason: "AI_ENRICHMENT:GEMINI",
+              evidenceHash: group.evidenceHash,
+              ttlMs: confirmedMerchantTtlMs,
             });
-            if (isRedisConfigured) {
-              void setCachedData(
-                getRedisEnrichmentKey(sig),
-                {
-                  category: normalizedCat,
-                  merchant_name: cleanMerchant,
-                  confidence: cappedConf,
-                  reason: "AI_ENRICHMENT:GEMINI",
-                },
-                REDIS_ENRICHMENT_TTL_SECONDS
-              );
-            }
-            applyEnrichmentToIndices(
+            writeCacheEntry(group.sig, merchantEntry, redisAdapter, redisWrites);
+            applyMerchantEnrichmentToIndices(
               cloned,
-              targetIndices,
+              group.indices,
               normalizedCat,
               cleanMerchant,
               cappedConf,
@@ -812,11 +1383,26 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
         }
 
         for (let localIdx = 0; localIdx < slice.length; localIdx++) {
-          if (!resolvedLocalIds.has(localIdx)) {
-            const entry = slice[localIdx];
-            if (isEligibleForWebSearchEnrichment(cloned[entry[1][0]])) {
-              unresolvedForSearch.push(entry);
-            }
+          if (resolvedLocalIds.has(localIdx)) continue;
+          const group = slice[localIdx];
+          const rep = cloned[group.indices[0]];
+          if (enableWebSearch && isEligibleForWebSearchEnrichment(rep)) {
+            unresolvedForSearch.push(group);
+          } else if (tier1Ok) {
+            const unresolvedEntry = buildCacheEntry({
+              status: "unresolved",
+              category: null,
+              merchant_name: null,
+              confidence: 0,
+              reason: "AI_ENRICHMENT:UNRESOLVED",
+              evidenceHash: group.evidenceHash,
+              webSearchAttempted: false,
+              ttlMs: unresolvedTtlMs,
+            });
+            writeCacheEntry(group.sig, unresolvedEntry, redisAdapter, redisWrites);
+            applyUnresolvedToIndices(cloned, group.indices, "AI_ENRICHMENT:UNRESOLVED");
+          } else {
+            applyUnresolvedToIndices(cloned, group.indices);
           }
         }
       })
@@ -824,59 +1410,59 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
   }
 
   // Tier 2: Gemini Google Search Grounding fallback for unresolved merchant/business entities
-  const enableWebSearch = options?.enableWebSearch !== false;
   if (enableWebSearch && unresolvedForSearch.length > 0) {
     const searchBatchSize = 10;
     const maxGroundedBatches = options?.maxGroundedBatches ?? 3;
     const searchCandidates = unresolvedForSearch.slice(0, searchBatchSize * maxGroundedBatches);
 
-    const searchSlices: Array<Array<[string, number[]]>> = [];
+    const searchSlices: PendingSignatureGroup[][] = [];
     for (let offset = 0; offset < searchCandidates.length; offset += searchBatchSize) {
       searchSlices.push(searchCandidates.slice(offset, offset + searchBatchSize));
     }
 
     await Promise.allSettled(
       searchSlices.map(async (slice) => {
-        const promptBatch = slice.map(([, indices], localIdx) => {
-          const rep = cloned[indices[0]];
-          return {
-            id: localIdx,
-            narration: String(rep.normalized_narration || rep.original_narration || "").slice(0, 140),
-            counterparty: String(rep.counterparty_name || "").slice(0, 60),
-            vpa: String(rep.counterparty_identifier || "").slice(0, 60),
-            amount: Number(rep.amount) || 0,
-            currentCategory: String(rep.category || "Other Expense"),
-          };
-        });
+        const promptBatch = buildGeminiPromptBatch(slice, cloned);
+        const groundedHandledIds = new Set<number>();
+        let tier2Ok = false;
 
         try {
-          const results = await classifyBatchWithGeminiGrounded(promptBatch, apiKey);
-          const groundedHandledIds = new Set<number>();
-          for (const item of results) {
+          const tier2Res = await classifyBatchWithGeminiGrounded(promptBatch, apiKey);
+          tier2Ok = tier2Res.ok;
+
+          for (const item of tier2Res.items) {
             if (item.id < 0 || item.id >= slice.length) continue;
+            const group = slice[item.id];
+            const rep = cloned[group.indices[0]];
             const conf = Number(item.confidence ?? 0);
             if (!Number.isFinite(conf) || conf < 0.72) continue;
 
             const rawCat = item.category.trim();
             if (rawCat.toLowerCase() === "person-to-person") {
-              const [negSig] = slice[item.id];
-              setCachedEnrichment(negSig, {
+              const merchantSignals = hasStrongMerchantSignals(rep);
+              if (merchantSignals) {
+                // Never auto-classify or cache an unresolved merchant as P2P
+                continue;
+              }
+              const explicitP2p = isExplicitP2pInput(rep);
+              const hasMerchantName = Boolean(item.merchant_name && item.merchant_name.trim().length >= 2);
+              const p2pConfirmed = explicitP2p ? conf >= 0.72 : conf >= 0.76 && !hasMerchantName;
+              if (!p2pConfirmed) {
+                continue;
+              }
+
+              const p2pConf = Number(Math.min(0.92, Math.max(0.72, conf)).toFixed(4));
+              const p2pEntry = buildCacheEntry({
+                status: "confirmed_p2p",
                 category: "Person-to-Person",
                 merchant_name: null,
-                confidence: 0.72,
+                confidence: p2pConf,
+                reason: "AI_ENRICHMENT:CONFIRMED_P2P",
+                evidenceHash: group.evidenceHash,
+                ttlMs: confirmedP2pTtlMs,
               });
-              if (isRedisConfigured) {
-                void setCachedData(
-                  getRedisEnrichmentKey(negSig),
-                  {
-                    category: "Person-to-Person",
-                    merchant_name: null,
-                    confidence: 0.72,
-                    reason: "AI_ENRICHMENT:P2P_NEGATIVE_CACHE",
-                  },
-                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
-                );
-              }
+              writeCacheEntry(group.sig, p2pEntry, redisAdapter, redisWrites);
+              applyConfirmedP2pToIndices(cloned, group.indices, p2pConf, "AI_ENRICHMENT:CONFIRMED_P2P");
               groundedHandledIds.add(item.id);
               continue;
             }
@@ -887,36 +1473,26 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
 
             if (
               !ALLOWED_AI_CATEGORIES.has(normalizedCat) ||
-              normalizedCat === "Other & Contingency" ||
-              normalizedCat === "Person-to-Person"
+              AMBIGUOUS_CATEGORIES.has(normalizedCat.toLowerCase())
             ) {
               continue;
             }
 
-            const [sig, targetIndices] = slice[item.id];
             const cleanMerchant = item.merchant_name?.trim();
             const cappedConf = Number(Math.min(0.92, Math.max(0.72, conf)).toFixed(4));
-
-            setCachedEnrichment(sig, {
+            const merchantEntry = buildCacheEntry({
+              status: "confirmed_merchant",
               category: normalizedCat,
               merchant_name: cleanMerchant,
               confidence: cappedConf,
+              reason: "AI_ENRICHMENT:GEMINI_SEARCH",
+              evidenceHash: group.evidenceHash,
+              ttlMs: confirmedMerchantTtlMs,
             });
-            if (isRedisConfigured) {
-              void setCachedData(
-                getRedisEnrichmentKey(sig),
-                {
-                  category: normalizedCat,
-                  merchant_name: cleanMerchant,
-                  confidence: cappedConf,
-                  reason: "AI_ENRICHMENT:GEMINI_SEARCH",
-                },
-                REDIS_ENRICHMENT_TTL_SECONDS
-              );
-            }
-            applyEnrichmentToIndices(
+            writeCacheEntry(group.sig, merchantEntry, redisAdapter, redisWrites);
+            applyMerchantEnrichmentToIndices(
               cloned,
-              targetIndices,
+              group.indices,
               normalizedCat,
               cleanMerchant,
               cappedConf,
@@ -924,37 +1500,40 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
             );
             groundedHandledIds.add(item.id);
           }
-
-          // Cache unresolved search candidates temporarily so repeated cron runs don't re-search them
-          for (let localIdx = 0; localIdx < slice.length; localIdx++) {
-            if (!groundedHandledIds.has(localIdx)) {
-              const [negSig] = slice[localIdx];
-              setCachedEnrichment(negSig, {
-                category: "Person-to-Person",
-                merchant_name: null,
-                confidence: 0.72,
-              });
-              if (isRedisConfigured) {
-                void setCachedData(
-                  getRedisEnrichmentKey(negSig),
-                  {
-                    category: "Person-to-Person",
-                    merchant_name: null,
-                    confidence: 0.72,
-                    reason: "AI_ENRICHMENT:UNRESOLVED_NEGATIVE_CACHE",
-                  },
-                  REDIS_NEGATIVE_ENRICHMENT_TTL_SECONDS
-                );
-              }
-            }
-          }
         } catch (err) {
           logger.warn("Non-blocking Gemini search grounding skipped", "StatementEnricher", {
             error: err instanceof Error ? err.message : String(err),
           });
         }
+
+        // Cache unresolved search candidates under distinct "unresolved" state (NEVER "Person-to-Person")
+        // with shorter TTL, only when Tier 2 search genuinely ran without transient errors.
+        for (let localIdx = 0; localIdx < slice.length; localIdx++) {
+          if (groundedHandledIds.has(localIdx)) continue;
+          const group = slice[localIdx];
+          if (tier2Ok) {
+            const unresolvedEntry = buildCacheEntry({
+              status: "unresolved",
+              category: null,
+              merchant_name: null,
+              confidence: 0,
+              reason: "AI_ENRICHMENT:UNRESOLVED",
+              evidenceHash: group.evidenceHash,
+              webSearchAttempted: true,
+              ttlMs: unresolvedTtlMs,
+            });
+            writeCacheEntry(group.sig, unresolvedEntry, redisAdapter, redisWrites);
+            applyUnresolvedToIndices(cloned, group.indices, "AI_ENRICHMENT:UNRESOLVED");
+          } else {
+            applyUnresolvedToIndices(cloned, group.indices);
+          }
+        }
       })
     );
+  }
+
+  if (redisWrites.length > 0) {
+    await Promise.allSettled(redisWrites);
   }
 
   return cloned;
