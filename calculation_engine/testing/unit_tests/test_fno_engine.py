@@ -18,6 +18,8 @@ from calculation_engine.modules.fno_engine import (
     calculate_icai_fno_turnover,
     calculate_option_greeks,
     calculate_zerodha_charges,
+    evaluate_fno_portfolio,
+    reconcile_position_executions,
     solve_implied_volatility,
 )
 
@@ -229,3 +231,148 @@ def test_icai_fno_turnover_and_sec_44ab():
     assert audit_req["advisory_warning"] is True
     assert audit_req["tax_audit_required"] is True
     assert audit_req["audit_status"] == "AUDIT_REQUIRED"
+
+
+def test_incomplete_market_data_fails_closed_for_greeks_and_stress_matrix():
+    incomplete = analyze_strategy(
+        legs=[
+            {"instrument_type": "CE", "side": "BUY", "strike": 24000, "quantity": 50, "entry_price": 200},
+            {"instrument_type": "CE", "side": "SELL", "strike": 24200, "quantity": 50, "entry_price": 110},
+        ],
+        spot=24000,
+    )
+    assert incomplete["portfolio_greeks"]["available"] is False
+    assert incomplete["portfolio_greeks"]["status"] == "INCOMPLETE_MARKET_DATA"
+    assert incomplete["portfolio_greeks"]["net_delta"] is None
+    assert incomplete["portfolio_greeks"]["net_theta_per_day"] is None
+    assert "expiry" in incomplete["portfolio_greeks"]["missing_reasons"]
+    assert "iv_or_option_price" in incomplete["portfolio_greeks"]["missing_reasons"]
+    assert incomplete["stress_matrix"]["available"] is False
+    assert incomplete["stress_matrix"]["rows"][0]["scenarios"][0]["pnl"] is None
+
+
+def test_option_chain_iv_and_broker_vs_theoretical_greeks_separation():
+    bsm = calculate_option_greeks(24000, 24000, 30 / 365.0, 0.065, 0.22, "CE")
+    res = analyze_strategy(
+        legs=[
+            {
+                "symbol": "NIFTY",
+                "instrument_type": "CE",
+                "side": "BUY",
+                "strike": 24000,
+                "quantity": 50,
+                "entry_price": 250,
+                "expiry_days": 30,
+            }
+        ],
+        spot=24000,
+        option_chain=[
+            {
+                "symbol": "NIFTY",
+                "instrument_type": "CE",
+                "strike": 24000,
+                "ltp": bsm["theoretical_price"],
+                "broker_greeks": {
+                    "delta": 0.55,
+                    "gamma": 0.001,
+                    "theta_per_day": -13.0,
+                    "vega_per_1pct": 9.0,
+                    "rho": 4.0,
+                    "source": "ZERODHA_KITE",
+                },
+            }
+        ],
+    )
+    assert res["portfolio_greeks"]["available"] is True
+    assert res["portfolio_greeks"]["methodology"] == "BSM_THEORETICAL"
+    assert abs(res["portfolio_greeks"]["net_delta"] - bsm["delta"] * 50) < 0.1
+
+    assert res["broker_greeks"]["available"] is True
+    assert res["broker_greeks"]["methodology"] == "BROKER_REPORTED"
+    assert res["broker_greeks"]["sources"] == ["ZERODHA_KITE"]
+    assert res["broker_greeks"]["net_delta"] == 27.5
+    assert res["broker_greeks"]["net_delta"] != res["portfolio_greeks"]["net_delta"]
+
+
+def test_portfolio_valuation_no_1_1l_margin_and_execution_reconciliation():
+    # Short CE without broker_margin must NEVER fabricate ₹1,10,000/lot
+    unverified_portfolio = evaluate_fno_portfolio(
+        positions=[
+            {
+                "id": "pos-short-1",
+                "symbol": "NIFTY",
+                "instrument_type": "CE",
+                "strike_price": 24500,
+                "expiry_date": "2027-01-28",
+                "side": "SELL",
+                "lot_size": 25,
+                "lots": 2,
+                "quantity": 50,
+                "avg_price": 120,
+                "ltp": 90,
+                "status": "OPEN",
+            }
+        ],
+        valuation_date="2026-12-17",
+    )
+    assert unverified_portfolio["summary"]["margin_status"] == "UNAVAILABLE"
+    assert unverified_portfolio["summary"]["total_capital_deployed"] is None
+    assert unverified_portfolio["summary"]["unverified_margin_positions_count"] == 1
+    assert unverified_portfolio["positions"][0]["margin_source"] == "UNAVAILABLE"
+    assert unverified_portfolio["positions"][0]["capital_deployed"] is None
+    assert unverified_portfolio["positions"][0]["theoretical_greeks"]["status"] == "INCOMPLETE_MARKET_DATA"
+    assert unverified_portfolio["positions"][0]["theoretical_greeks"]["delta"] is None
+
+    # Partial exits, multiple entries, and execution_id deduplication
+    recon = reconcile_position_executions(
+        position_id="pos-multi-1",
+        position_side="BUY",
+        instrument_type="CE",
+        executions=[
+            {
+                "execution_id": "exec-1",
+                "action": "ENTRY",
+                "side": "BUY",
+                "quantity": 50,
+                "price": 100,
+                "brokerage": 20,
+                "executed_at": "2026-12-10T09:30:00Z",
+            },
+            {
+                "execution_id": "exec-1",  # duplicate execution_id must be skipped
+                "action": "ENTRY",
+                "side": "BUY",
+                "quantity": 50,
+                "price": 100,
+                "brokerage": 20,
+                "executed_at": "2026-12-10T09:30:00Z",
+            },
+            {
+                "execution_id": "exec-2",
+                "action": "ADD",
+                "side": "BUY",
+                "quantity": 25,
+                "price": 130,
+                "brokerage": 20,
+                "executed_at": "2026-12-11T10:00:00Z",
+            },
+            {
+                "execution_id": "exec-3",
+                "action": "PARTIAL_EXIT",
+                "side": "SELL",
+                "quantity": 50,
+                "price": 160,
+                "brokerage": 20,
+                "executed_at": "2026-12-12T14:00:00Z",
+            },
+        ],
+    )
+    assert recon["duplicate_execution_count"] == 1
+    assert recon["duplicate_execution_ids"] == ["exec-1"]
+    assert recon["open_quantity"] == 25.0
+    assert recon["closed_quantity"] == 50.0
+    assert recon["status"] == "OPEN"
+    # Gross realized on FIFO first lot (50 @ 100 -> 160) = 3000.00; net = 3000 - 20 (entry) - 20 (exit) = 2960.00
+    assert recon["gross_realized_pnl"] == "3000.00"
+    assert recon["net_realized_pnl"] == "2960.00"
+

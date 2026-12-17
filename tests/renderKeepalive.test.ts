@@ -90,16 +90,25 @@ describe("Render Python Keep-Alive Cron Route (/api/v1/jobs/keepalive)", () => {
     });
   });
 
-  it("configures render-keepalive cron schedule every 15m during 06:00-23:59 IST in vercel.json (~558h/mo within Render 750h cap)", () => {
+  it("consolidates Render keepalive into outbox-worker in vercel.json within 4,000 monthly execution cap and preserves gmail-periodic-sync", async () => {
+    const { evaluateVercelScheduleBudget } = await import("@/utils/cronExecution");
     const vercelConfig = JSON.parse(
       fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8")
     ) as {
-      schedules?: Record<string, { schedule: string; path: string; requestMethod: string }>;
+      schedules?: Record<string, { schedule: string; timezone?: string; path: string; requestMethod: string }>;
     };
-    expect(vercelConfig.schedules?.["render-keepalive"]).toEqual({
-      schedule: "*/15 6-23 * * *",
+
+    expect(vercelConfig.schedules?.["render-keepalive"]).toBeUndefined();
+    expect(vercelConfig.schedules?.["outbox-worker"]).toEqual({
+      schedule: "5,20,35,50 6-23 * * *",
       timezone: "Asia/Kolkata",
-      path: "/api/v1/jobs/keepalive",
+      path: "/api/v1/jobs/outbox",
+      requestMethod: "GET",
+    });
+    expect(vercelConfig.schedules?.["outbox-worker-overnight"]).toEqual({
+      schedule: "30 0-5 * * *",
+      timezone: "Asia/Kolkata",
+      path: "/api/v1/jobs/outbox?keepalive=0",
       requestMethod: "GET",
     });
     expect(vercelConfig.schedules?.["gmail-periodic-sync"]).toEqual({
@@ -108,5 +117,21 @@ describe("Render Python Keep-Alive Cron Route (/api/v1/jobs/keepalive)", () => {
       path: "/api/v1/integrations/gmail/cron",
       requestMethod: "GET",
     });
+    expect(vercelConfig.schedules?.["daily-automation"]).toEqual({
+      schedule: "30 9 * * *",
+      timezone: "Asia/Kolkata",
+      path: "/api/v1/automation/cron",
+      requestMethod: "GET",
+    });
+    expect(vercelConfig.schedules?.["zerodha-post-market-sync"]).toEqual({
+      schedule: "45 15 * * 1-5",
+      timezone: "Asia/Kolkata",
+      path: "/api/v1/integrations/zerodha/cron",
+      requestMethod: "GET",
+    });
+
+    const report = evaluateVercelScheduleBudget(vercelConfig.schedules, { year: 2026, month: 12 });
+    expect(report.withinLimit).toBe(true);
+    expect(report.totalWorstCase31Day).toBeLessThanOrEqual(4000);
   });
 });

@@ -1,13 +1,37 @@
+import crypto from "crypto";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
-import { calculateZerodhaCharges } from "@/utils/fnoCalculations";
-import { mulMoney, subMoney, roundMoney } from "@/utils/money";
+import {
+  calculateNextExitExecutionMetrics,
+  calculateZerodhaCharges,
+  evaluateFnoPortfolio,
+  type FnoExecutionRecordInput,
+  type FnoPortfolioPositionInput,
+  type OptionChainQuote,
+} from "@/utils/fnoCalculations";
+import { addMoney, roundMoney } from "@/utils/money";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
+
+const BrokerGreeksSchema = z
+  .object({
+    delta: z.number().finite().optional().nullable(),
+    gamma: z.number().finite().optional().nullable(),
+    theta: z.number().finite().optional().nullable(),
+    theta_per_day: z.number().finite().optional().nullable(),
+    vega: z.number().finite().optional().nullable(),
+    vega_per_1pct: z.number().finite().optional().nullable(),
+    rho: z.number().finite().optional().nullable(),
+    iv: z.number().finite().nonnegative().optional().nullable(),
+    source: z.string().max(60).optional().nullable(),
+    is_position_scaled: z.boolean().optional(),
+  })
+  .optional()
+  .nullable();
 
 // Validation schemas for F&O positions
 const AddFnoPositionSchema = z.object({
@@ -20,6 +44,14 @@ const AddFnoPositionSchema = z.object({
   lot_size: z.number().int().positive().default(25),
   lots: z.number().positive().default(1),
   avg_price: z.number().nonnegative("Entry price must be non-negative"),
+  ltp: z.number().nonnegative().optional().nullable(),
+  broker_margin: z.number().nonnegative().optional().nullable(),
+  user_margin: z.number().nonnegative().optional().nullable(),
+  margin_source: z.enum(["BROKER_REPORTED", "USER_SUPPLIED", "PREMIUM_PAID", "UNAVAILABLE"]).optional(),
+  underlying_spot: z.number().positive().optional().nullable(),
+  implied_volatility: z.number().nonnegative().max(10).optional().nullable(),
+  broker_greeks: BrokerGreeksSchema,
+  execution_id: z.string().min(1).max(128).optional().nullable(),
   target_price: z.number().positive().optional().nullable(),
   stop_loss: z.number().positive().optional().nullable(),
   strategy_name: z.string().max(100).default("Naked Position"),
@@ -33,20 +65,71 @@ const UpdateFnoPositionSchema = z.object({
   stop_loss: z.number().positive().optional().nullable(),
   strategy_name: z.string().max(100).optional(),
   notes: z.string().max(500).optional().nullable(),
+  ltp: z.number().nonnegative().optional().nullable(),
+  broker_margin: z.number().nonnegative().optional().nullable(),
+  user_margin: z.number().nonnegative().optional().nullable(),
+  margin_source: z.enum(["BROKER_REPORTED", "USER_SUPPLIED", "PREMIUM_PAID", "UNAVAILABLE"]).optional(),
+  underlying_spot: z.number().positive().optional().nullable(),
+  implied_volatility: z.number().nonnegative().max(10).optional().nullable(),
+  broker_greeks: BrokerGreeksSchema,
 });
 
 const SquareOffPositionSchema = z.object({
   id: z.string().uuid("Invalid position ID"),
   exit_price: z.number().nonnegative("Exit price must be non-negative"),
+  quantity: z.number().positive("Exit quantity must be positive").optional().nullable(),
+  lots: z.number().positive("Exit lots must be positive").optional().nullable(),
+  execution_id: z.string().min(1).max(128).optional().nullable(),
+  cost_method: z.enum(["FIFO", "WEIGHTED_AVERAGE"]).default("FIFO"),
+  executed_at: z.string().max(64).optional().nullable(),
   notes: z.string().max(500).optional().nullable(),
 });
 
-// GET: Fetch all open & closed F&O positions + trade history
+const RecordExecutionSchema = z.object({
+  action: z.literal("RECORD_EXECUTION"),
+  position_id: z.string().uuid("Invalid position ID"),
+  execution_id: z.string().min(1, "execution_id is required").max(128),
+  exec_action: z.enum(["ENTRY", "ADD", "PARTIAL_EXIT", "EXIT", "ROLLOVER"]),
+  side: z.enum(["BUY", "SELL"]).optional(),
+  quantity: z.number().positive("Quantity must be positive").optional(),
+  lots: z.number().positive("Lots must be positive").optional(),
+  price: z.number().nonnegative("Execution price must be non-negative"),
+  cost_method: z.enum(["FIFO", "WEIGHTED_AVERAGE"]).default("FIFO"),
+  executed_at: z.string().max(64).optional().nullable(),
+  notes: z.string().max(500).optional().nullable(),
+});
+
+function isMissingRelationOrColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === "42P01" || err.code === "42703" || err.code === "PGRST205" || err.code === "PGRST204") {
+    return true;
+  }
+  const msg = (err.message || "").toLowerCase();
+  return msg.includes("does not exist") || msg.includes("could not find the table") || msg.includes("column");
+}
+
+function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || "").toLowerCase();
+  return err.code === "PGRST202" || err.code === "42883" || msg.includes("does not exist");
+}
+
+function parseOptionChainParam(raw: string | null): OptionChainQuote[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OptionChainQuote[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+// GET: Fetch all open & closed F&O positions, execution ledger, and portfolio valuation
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60 },
   handler: async ({ userId, req }) => {
-    const [positionsRes, tradesRes] = await Promise.all([
+    const [positionsRes, tradesRes, executionsRes] = await Promise.all([
       supabaseAdmin
         .from("fno_positions")
         .select("*")
@@ -57,7 +140,13 @@ export const GET = createApiRoute({
         .select("*")
         .eq("user_id", userId!)
         .order("trade_date", { ascending: false })
-        .limit(100),
+        .limit(200),
+      supabaseAdmin
+        .from("fno_executions")
+        .select("*")
+        .eq("user_id", userId!)
+        .order("executed_at", { ascending: true })
+        .limit(500),
     ]);
 
     if (positionsRes.error || tradesRes.error) {
@@ -68,10 +157,37 @@ export const GET = createApiRoute({
       return apiError("Failed to fetch F&O positions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
+    if (executionsRes.error && !isMissingRelationOrColumnError(executionsRes.error)) {
+      logger.error("Error fetching F&O executions", "FnoAPI", {
+        execError: executionsRes.error.message,
+      });
+      return apiError("Failed to fetch F&O executions.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
+
+    const positions = (positionsRes.data || []) as FnoPortfolioPositionInput[];
+    const trades = (tradesRes.data || []) as FnoExecutionRecordInput[];
+    const executions = (!executionsRes.error && Array.isArray(executionsRes.data)
+      ? executionsRes.data
+      : []) as FnoExecutionRecordInput[];
+
+    const url = new URL(req.url);
+    const optionChain = parseOptionChainParam(url.searchParams.get("option_chain"));
+    const costMethod = url.searchParams.get("cost_method") === "WEIGHTED_AVERAGE" ? "WEIGHTED_AVERAGE" : "FIFO";
+
+    const valuation = evaluateFnoPortfolio({
+      positions,
+      executions,
+      trades,
+      optionChain,
+      costMethod,
+    });
+
     return apiSuccess(
       {
-        positions: positionsRes.data || [],
-        trades: tradesRes.data || [],
+        positions,
+        trades,
+        executions,
+        valuation,
       },
       undefined,
       200,
@@ -127,39 +243,76 @@ export const POST = createApiRoute({
       data.avg_price
     );
 
-    // 2. Insert position into fno_positions
-    const { data: newPosition, error: posError } = await supabaseAdmin
+    const suppliedMargin = data.broker_margin ?? data.user_margin ?? null;
+    const isLongOption = data.instrument_type !== "FUT" && data.side === "BUY";
+    const resolvedMarginSource =
+      data.margin_source ??
+      (data.broker_margin != null
+        ? "BROKER_REPORTED"
+        : data.user_margin != null
+          ? "USER_SUPPLIED"
+          : isLongOption
+            ? "PREMIUM_PAID"
+            : "UNAVAILABLE");
+    const executionId = data.execution_id?.trim() || `entry_${crypto.randomUUID()}`;
+
+    // 2. Insert position into fno_positions (resilient if optional additive columns are absent in older schemas)
+    const baseInsert: Record<string, unknown> = {
+      user_id: userId!,
+      symbol: cleanSymbol,
+      instrument_type: data.instrument_type,
+      strike_price: data.instrument_type === "FUT" ? null : data.strike_price,
+      expiry_date: data.expiry_date,
+      side: data.side,
+      product: data.product,
+      lot_size: data.lot_size,
+      lots: data.lots,
+      quantity: totalQuantity,
+      avg_price: data.avg_price,
+      ltp: data.ltp ?? null,
+      status: "OPEN",
+      target_price: data.target_price || null,
+      stop_loss: data.stop_loss || null,
+      strategy_name: data.strategy_name || "Naked Position",
+      account_id: data.account_id || null,
+      notes: data.notes || null,
+    };
+
+    const extendedInsert: Record<string, unknown> = {
+      ...baseInsert,
+      original_quantity: totalQuantity,
+      closed_quantity: 0,
+      realized_pnl: 0,
+      broker_margin: suppliedMargin,
+      margin_source: resolvedMarginSource,
+      underlying_spot: data.underlying_spot ?? null,
+      implied_volatility: data.implied_volatility ?? null,
+      broker_greeks: data.broker_greeks ?? null,
+    };
+
+    let posRes = await supabaseAdmin
       .from("fno_positions")
-      .insert({
-        user_id: userId!,
-        symbol: cleanSymbol,
-        instrument_type: data.instrument_type,
-        strike_price: data.instrument_type === "FUT" ? null : data.strike_price,
-        expiry_date: data.expiry_date,
-        side: data.side,
-        product: data.product,
-        lot_size: data.lot_size,
-        lots: data.lots,
-        quantity: totalQuantity,
-        avg_price: data.avg_price,
-        ltp: data.avg_price,
-        status: "OPEN",
-        target_price: data.target_price || null,
-        stop_loss: data.stop_loss || null,
-        strategy_name: data.strategy_name || "Naked Position",
-        account_id: data.account_id || null,
-        notes: data.notes || null,
-      })
+      .insert(extendedInsert)
       .select()
       .single();
 
-    if (posError) {
+    if (posRes.error && isMissingRelationOrColumnError(posRes.error)) {
+      posRes = await supabaseAdmin
+        .from("fno_positions")
+        .insert(baseInsert)
+        .select()
+        .single();
+    }
+
+    const { data: newPosition, error: posError } = posRes;
+
+    if (posError || !newPosition) {
       console.error("[F&O API] Insert error:", posError);
       return apiError(safeServerErrorMessage(posError, "Failed to create F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
-    // 3. Log initial entry in fno_trades (roll back position if trade insert fails)
-    const { error: tradeErr } = await supabaseAdmin.from("fno_trades").insert({
+    // 3. Log initial entry in fno_trades and fno_executions (roll back position if trade insert fails)
+    const baseTradeRow: Record<string, unknown> = {
       user_id: userId!,
       position_id: newPosition.id,
       symbol: cleanSymbol,
@@ -175,11 +328,54 @@ export const POST = createApiRoute({
       gst: entryCharges.gst,
       stt: entryCharges.stt,
       pnl: 0,
-      notes: data.notes || `Initial ${data.side} entry via Zerodha Kite`,
+      notes: data.notes || `Initial ${data.side} entry`,
+    };
+
+    let tradeRes = await supabaseAdmin.from("fno_trades").insert({
+      ...baseTradeRow,
+      execution_id: executionId,
+      sebi_charges: entryCharges.sebiCharges,
+      stamp_duty: entryCharges.stampDuty,
+      gross_pnl: 0,
+      allocated_entry_charges: 0,
     });
-    if (tradeErr) {
+    if (tradeRes.error && isMissingRelationOrColumnError(tradeRes.error)) {
+      tradeRes = await supabaseAdmin.from("fno_trades").insert(baseTradeRow);
+    }
+    if (tradeRes.error) {
       await supabaseAdmin.from("fno_positions").delete().eq("id", newPosition.id).eq("user_id", userId!);
-      return apiError(safeServerErrorMessage(tradeErr, "Failed to log F&O entry trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+      return apiError(safeServerErrorMessage(tradeRes.error, "Failed to log F&O entry trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+    }
+
+    // Best-effort insert into canonical fno_executions (succeeds cleanly when migration is applied)
+    const execInsertRes = await supabaseAdmin.from("fno_executions").insert({
+      user_id: userId!,
+      position_id: newPosition.id,
+      execution_id: executionId,
+      symbol: cleanSymbol,
+      instrument_type: data.instrument_type,
+      strike_price: data.instrument_type === "FUT" ? null : data.strike_price,
+      expiry_date: data.expiry_date,
+      side: data.side,
+      action: "ENTRY",
+      quantity: totalQuantity,
+      price: data.avg_price,
+      brokerage: entryCharges.brokerage,
+      exchange_charges: entryCharges.exchangeCharges,
+      sebi_charges: entryCharges.sebiCharges,
+      stamp_duty: entryCharges.stampDuty,
+      gst: entryCharges.gst,
+      stt: entryCharges.stt,
+      total_charges: entryCharges.totalCharges,
+      allocated_entry_charges: 0,
+      gross_pnl: 0,
+      net_pnl: 0,
+      source: "MANUAL",
+      notes: data.notes || `Initial ${data.side} entry`,
+    });
+    if (execInsertRes.error && !isMissingRelationOrColumnError(execInsertRes.error)) {
+      await supabaseAdmin.from("fno_positions").delete().eq("id", newPosition.id).eq("user_id", userId!);
+      return apiError(safeServerErrorMessage(execInsertRes.error, "Failed to log F&O entry execution."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 
     await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS"]);
@@ -187,6 +383,7 @@ export const POST = createApiRoute({
     return apiSuccess(
       {
         position: newPosition,
+        executionId,
         charges: entryCharges,
         message: `F&O contract ${cleanSymbol} ${data.instrument_type} logged successfully`,
       },
@@ -213,8 +410,8 @@ export const PUT = createApiRoute({
       return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
     }
 
-    // Check if this is a Square-Off action
-    if (body.action === "SQUARE_OFF") {
+    // Check if this is a Square-Off / Partial Exit / Execution Recording action
+    if (body.action === "SQUARE_OFF" || body.action === "PARTIAL_EXIT") {
       const parsedSquareOff = SquareOffPositionSchema.safeParse(body);
       if (!parsedSquareOff.success) {
         return apiError(
@@ -226,7 +423,8 @@ export const PUT = createApiRoute({
         );
       }
 
-      const { id, exit_price, notes } = parsedSquareOff.data;
+      const { id, exit_price, quantity: reqQty, lots: reqLots, execution_id, cost_method, executed_at, notes } =
+        parsedSquareOff.data;
 
       // Fetch existing position
       const { data: pos, error: fetchErr } = await supabaseAdmin
@@ -244,71 +442,194 @@ export const PUT = createApiRoute({
         return apiError("Position is already squared off and closed", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const exitSide = pos.side === "BUY" ? "SELL" : "BUY";
-      const rawPnL =
-        pos.side === "BUY"
-          ? mulMoney(subMoney(exit_price, Number(pos.avg_price)), Number(pos.quantity))
-          : mulMoney(subMoney(Number(pos.avg_price), exit_price), Number(pos.quantity));
+      const openQty = Number(pos.quantity);
+      const lotSize = Number(pos.lot_size) > 0 ? Number(pos.lot_size) : 1;
+      const exitQty =
+        reqQty != null
+          ? +Number(reqQty).toFixed(4)
+          : reqLots != null
+            ? +(Number(reqLots) * lotSize).toFixed(4)
+            : openQty;
 
-      const entryCharges = calculateZerodhaCharges(
-        pos.instrument_type,
-        pos.side,
-        Number(pos.quantity),
-        Number(pos.avg_price)
-      );
-      const exitCharges = calculateZerodhaCharges(
-        pos.instrument_type,
-        exitSide,
-        Number(pos.quantity),
-        exit_price
-      );
+      if (!Number.isFinite(exitQty) || exitQty <= 0) {
+        return apiError("Exit quantity must be strictly positive", "BAD_REQUEST", 400, undefined, req);
+      }
+      if (exitQty > openQty + 1e-6) {
+        return apiError(
+          `Exit quantity (${exitQty}) exceeds open quantity (${openQty})`,
+          "BAD_REQUEST",
+          400,
+          undefined,
+          req
+        );
+      }
 
-      const netPnL = roundMoney(subMoney(subMoney(rawPnL, entryCharges.totalCharges), exitCharges.totalCharges));
+      // Load prior executions/trades for exact reconciled FIFO/Weighted Average partial exit P&L & deduplication
+      const [priorExecRes, priorTradesRes] = await Promise.all([
+        supabaseAdmin
+          .from("fno_executions")
+          .select("*")
+          .eq("user_id", userId!)
+          .eq("position_id", id)
+          .order("executed_at", { ascending: true }),
+        supabaseAdmin
+          .from("fno_trades")
+          .select("*")
+          .eq("user_id", userId!)
+          .eq("position_id", id)
+          .order("trade_date", { ascending: true }),
+      ]);
 
-      // Atomic row-locked square-off via RPC (prevents concurrent double EXIT trade insertion)
+      const existingExecs: FnoExecutionRecordInput[] =
+        !priorExecRes.error && Array.isArray(priorExecRes.data) && priorExecRes.data.length > 0
+          ? (priorExecRes.data as FnoExecutionRecordInput[])
+          : Array.isArray(priorTradesRes.data)
+            ? (priorTradesRes.data as FnoExecutionRecordInput[])
+            : [];
+
+      const effectiveExecId =
+        execution_id?.trim() || `exit_${id}_${crypto.randomUUID()}`;
+
+      const exitCalc = calculateNextExitExecutionMetrics({
+        position: {
+          id: pos.id,
+          instrument_type: pos.instrument_type,
+          side: pos.side,
+          quantity: openQty,
+          original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
+          closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
+          avg_price: Number(pos.avg_price),
+        },
+        existingExecutions: existingExecs,
+        exitQuantity: exitQty,
+        exitPrice: exit_price,
+        executionId: effectiveExecId,
+        costMethod: cost_method,
+      });
+
+      if (exitCalc.isDuplicateExecutionId) {
+        return apiSuccess(
+          {
+            position: pos,
+            deduplicated: true,
+            executionId: effectiveExecId,
+            realizedPnL: 0,
+            message: `Execution ${effectiveExecId} was already recorded (idempotent deduplication).`,
+          },
+          undefined,
+          200,
+          req
+        );
+      }
+
+      if (exitCalc.exceedsOpenQuantity) {
+        return apiError("Exit quantity exceeds open position quantity", "BAD_REQUEST", 400, undefined, req);
+      }
+
+      const exitSide = exitCalc.exitSide;
+      const exitCharges = exitCalc.exitCharges;
+      const netPnL = exitCalc.netPnl;
+      const execAction = exitCalc.isFullClose ? "EXIT" : "PARTIAL_EXIT";
+      const execTimestamp = executed_at || new Date().toISOString();
+
+      // Prefer fn_record_fno_execution_atomic (supports partial exits + execution_id dedup + full close)
       let updatedPos: Record<string, unknown> | null = null;
       let usedAtomicRpc = false;
+      let deduplicated = false;
 
       if (typeof supabaseAdmin.rpc === "function") {
-        const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_square_off_fno_position_atomic", {
+        const { data: rpcExecRes, error: rpcExecErr } = await supabaseAdmin.rpc("fn_record_fno_execution_atomic", {
           p_position_id: id,
           p_user_id: userId!,
-          p_exit_price: exit_price,
-          p_exit_side: exitSide,
+          p_execution_id: effectiveExecId,
+          p_action: execAction,
+          p_side: exitSide,
+          p_quantity: exitQty,
+          p_price: exit_price,
           p_brokerage: exitCharges.brokerage,
           p_exchange_charges: exitCharges.exchangeCharges,
+          p_sebi_charges: exitCharges.sebiCharges,
+          p_stamp_duty: exitCharges.stampDuty,
           p_gst: exitCharges.gst,
           p_stt: exitCharges.stt,
+          p_allocated_entry_charges: exitCalc.allocatedEntryCharges,
+          p_gross_pnl: exitCalc.grossPnl,
           p_net_pnl: netPnL,
+          p_new_avg_price: null,
+          p_source: "API",
+          p_executed_at: execTimestamp,
           p_notes: notes || null,
         });
-        const rpcErrCode = (rpcErr as { code?: string; message?: string } | null)?.code;
-        const rpcErrMsg = ((rpcErr as { message?: string } | null)?.message || "").toLowerCase();
-        const isMissing = rpcErrCode === "PGRST202" || rpcErrCode === "42883" || rpcErrMsg.includes("does not exist");
-        if (!rpcErr && rpcRes) {
+
+        if (!rpcExecErr && rpcExecRes) {
           usedAtomicRpc = true;
-          if (!rpcRes.success) {
-            const status = rpcRes.code === "NOT_FOUND" ? 404 : 400;
-            return apiError(rpcRes.error || "Position cannot be squared off", rpcRes.code || "BAD_REQUEST", status, undefined, req);
+          if (!rpcExecRes.success) {
+            const status = rpcExecRes.code === "NOT_FOUND" ? 404 : 400;
+            return apiError(rpcExecRes.error || "Position cannot be squared off", rpcExecRes.code || "BAD_REQUEST", status, undefined, req);
           }
-          updatedPos = rpcRes.position as Record<string, unknown>;
-        } else if (rpcErr && !isMissing) {
-          logger.error("F&O square-off RPC failed", "FnoAPI", rpcErr, { userId });
-          return apiError(safeServerErrorMessage(rpcErr, "Failed to square off F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          deduplicated = Boolean(rpcExecRes.deduplicated);
+          updatedPos = rpcExecRes.position as Record<string, unknown>;
+        } else if (rpcExecErr && !isMissingRpcError(rpcExecErr)) {
+          logger.error("F&O execution RPC failed", "FnoAPI", rpcExecErr, { userId });
+          return apiError(safeServerErrorMessage(rpcExecErr, "Failed to record F&O exit execution."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        } else if (exitCalc.isFullClose) {
+          // Legacy fallback RPC for full close only when new migration isn't deployed yet
+          const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("fn_square_off_fno_position_atomic", {
+            p_position_id: id,
+            p_user_id: userId!,
+            p_exit_price: exit_price,
+            p_exit_side: exitSide,
+            p_brokerage: exitCharges.brokerage,
+            p_exchange_charges: exitCharges.exchangeCharges,
+            p_gst: exitCharges.gst,
+            p_stt: exitCharges.stt,
+            p_net_pnl: netPnL,
+            p_notes: notes || null,
+          });
+          if (!rpcErr && rpcRes) {
+            usedAtomicRpc = true;
+            if (!rpcRes.success) {
+              const status = rpcRes.code === "NOT_FOUND" ? 404 : 400;
+              return apiError(rpcRes.error || "Position cannot be squared off", rpcRes.code || "BAD_REQUEST", status, undefined, req);
+            }
+            updatedPos = rpcRes.position as Record<string, unknown>;
+          } else if (rpcErr && !isMissingRpcError(rpcErr)) {
+            logger.error("F&O square-off RPC failed", "FnoAPI", rpcErr, { userId });
+            return apiError(safeServerErrorMessage(rpcErr, "Failed to square off F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          }
         }
       }
 
       if (!usedAtomicRpc) {
-        // Optimistic lock fallback: only update if status is still OPEN
-        const { data: fallbackUpdated, error: updateErr } = await supabaseAdmin
+        const remainingQty = exitCalc.remainingQuantity;
+        const remainingLots = Math.max(0.01, +(remainingQty / lotSize).toFixed(2));
+        const nextRealizedPnl = addMoney(Number(pos.realized_pnl || 0), netPnL);
+        const nextClosedQty = +(Number(pos.closed_quantity || 0) + exitQty).toFixed(4);
+
+        const posUpdatePayload: Record<string, unknown> = exitCalc.isFullClose
+          ? {
+              status: "CLOSED",
+              exit_price,
+              exit_date: execTimestamp,
+              ltp: exit_price,
+              notes: notes || pos.notes,
+              updated_at: new Date().toISOString(),
+            }
+          : {
+              status: "OPEN",
+              quantity: remainingQty,
+              lots: remainingLots,
+              ltp: exit_price,
+              notes: notes || pos.notes,
+              updated_at: new Date().toISOString(),
+            };
+
+        let updateRes = await supabaseAdmin
           .from("fno_positions")
           .update({
-            status: "CLOSED",
-            exit_price,
-            exit_date: new Date().toISOString(),
-            ltp: exit_price,
-            notes: notes || pos.notes,
-            updated_at: new Date().toISOString(),
+            ...posUpdatePayload,
+            closed_quantity: nextClosedQty,
+            realized_pnl: nextRealizedPnl,
           })
           .eq("id", id)
           .eq("user_id", userId!)
@@ -316,16 +637,27 @@ export const PUT = createApiRoute({
           .select()
           .maybeSingle();
 
-        if (updateErr) {
-          logger.error("Failed updating F&O position", "FnoAPI", updateErr, { userId });
-          return apiError(safeServerErrorMessage(updateErr, "Failed to update F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        if (updateRes.error && isMissingRelationOrColumnError(updateRes.error)) {
+          updateRes = await supabaseAdmin
+            .from("fno_positions")
+            .update(posUpdatePayload)
+            .eq("id", id)
+            .eq("user_id", userId!)
+            .eq("status", "OPEN")
+            .select()
+            .maybeSingle();
         }
-        if (!fallbackUpdated) {
+
+        if (updateRes.error) {
+          logger.error("Failed updating F&O position", "FnoAPI", updateRes.error, { userId });
+          return apiError(safeServerErrorMessage(updateRes.error, "Failed to update F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+        if (!updateRes.data) {
           return apiError("Position is already squared off and closed", "BAD_REQUEST", 400, undefined, req);
         }
-        updatedPos = fallbackUpdated;
+        updatedPos = updateRes.data;
 
-        const { error: exitTradeErr } = await supabaseAdmin.from("fno_trades").insert({
+        const baseExitTrade: Record<string, unknown> = {
           user_id: userId!,
           position_id: pos.id,
           symbol: pos.symbol,
@@ -333,22 +665,36 @@ export const PUT = createApiRoute({
           strike_price: pos.strike_price,
           expiry_date: pos.expiry_date,
           side: exitSide,
-          action: "EXIT",
-          quantity: pos.quantity,
+          action: execAction,
+          quantity: exitQty,
           price: exit_price,
           brokerage: exitCharges.brokerage,
           exchange_charges: exitCharges.exchangeCharges,
           gst: exitCharges.gst,
           stt: exitCharges.stt,
           pnl: netPnL,
-          notes: notes || `Square-off exit on Zerodha Kite at ₹${exit_price}`,
+          notes: notes || `${execAction} at ₹${exit_price}`,
+        };
+
+        let exitTradeRes = await supabaseAdmin.from("fno_trades").insert({
+          ...baseExitTrade,
+          execution_id: effectiveExecId,
+          sebi_charges: exitCharges.sebiCharges,
+          stamp_duty: exitCharges.stampDuty,
+          gross_pnl: exitCalc.grossPnl,
+          allocated_entry_charges: exitCalc.allocatedEntryCharges,
         });
-        if (exitTradeErr) {
-          logger.error("Failed logging F&O exit trade, rolling back position status", "FnoAPI", exitTradeErr, { userId });
+        if (exitTradeRes.error && isMissingRelationOrColumnError(exitTradeRes.error)) {
+          exitTradeRes = await supabaseAdmin.from("fno_trades").insert(baseExitTrade);
+        }
+        if (exitTradeRes.error) {
+          logger.error("Failed logging F&O exit trade, rolling back position status", "FnoAPI", exitTradeRes.error, { userId });
           await supabaseAdmin
             .from("fno_positions")
             .update({
               status: "OPEN",
+              quantity: pos.quantity,
+              lots: pos.lots,
               exit_price: pos.exit_price ?? null,
               exit_date: pos.exit_date ?? null,
               ltp: pos.ltp ?? null,
@@ -357,7 +703,39 @@ export const PUT = createApiRoute({
             })
             .eq("id", id)
             .eq("user_id", userId!);
-          return apiError(safeServerErrorMessage(exitTradeErr, "Failed to log F&O exit trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+          return apiError(safeServerErrorMessage(exitTradeRes.error, "Failed to log F&O exit trade."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+
+        const execFallbackRes = await supabaseAdmin.from("fno_executions").insert({
+          user_id: userId!,
+          position_id: pos.id,
+          execution_id: effectiveExecId,
+          symbol: pos.symbol,
+          instrument_type: pos.instrument_type,
+          strike_price: pos.strike_price,
+          expiry_date: pos.expiry_date,
+          side: exitSide,
+          action: execAction,
+          quantity: exitQty,
+          price: exit_price,
+          brokerage: exitCharges.brokerage,
+          exchange_charges: exitCharges.exchangeCharges,
+          sebi_charges: exitCharges.sebiCharges,
+          stamp_duty: exitCharges.stampDuty,
+          gst: exitCharges.gst,
+          stt: exitCharges.stt,
+          total_charges: exitCharges.totalCharges,
+          allocated_entry_charges: exitCalc.allocatedEntryCharges,
+          gross_pnl: exitCalc.grossPnl,
+          net_pnl: netPnL,
+          source: "API",
+          executed_at: execTimestamp,
+          notes: notes || `${execAction} at ₹${exit_price}`,
+        });
+        if (execFallbackRes.error && !isMissingRelationOrColumnError(execFallbackRes.error)) {
+          logger.warn("Non-fatal fno_executions mirror insert error", "FnoAPI", {
+            error: execFallbackRes.error.message,
+          });
         }
       }
 
@@ -366,14 +744,184 @@ export const PUT = createApiRoute({
       return apiSuccess(
         {
           position: updatedPos,
+          executionId: effectiveExecId,
+          deduplicated,
+          action: execAction,
+          quantity: exitQty,
+          remainingQuantity: exitCalc.remainingQuantity,
+          grossPnL: exitCalc.grossPnl,
+          allocatedEntryCharges: exitCalc.allocatedEntryCharges,
           realizedPnL: netPnL,
           charges: exitCharges,
-          message: `Position squared off successfully. Realized Net P&L: ₹${netPnL >= 0 ? "+" : ""}${netPnL}`,
+          message: exitCalc.isFullClose
+            ? `Position squared off successfully. Realized Net P&L: ₹${netPnL >= 0 ? "+" : ""}${netPnL}`
+            : `Partial exit (${exitQty} qty) recorded. Remaining: ${exitCalc.remainingQuantity}. Realized Net P&L: ₹${netPnL >= 0 ? "+" : ""}${netPnL}`,
         },
         undefined,
         200,
         req
       );
+    }
+
+    // Support explicit multi-execution ADD / ENTRY / EXIT recording with idempotent execution_id
+    if (body.action === "RECORD_EXECUTION") {
+      const parsedExec = RecordExecutionSchema.safeParse(body);
+      if (!parsedExec.success) {
+        return apiError(
+          parsedExec.error.issues[0]?.message || "Validation failed",
+          "BAD_REQUEST",
+          400,
+          parsedExec.error.format(),
+          req
+        );
+      }
+
+      const {
+        position_id,
+        execution_id,
+        exec_action,
+        side: explicitSide,
+        quantity: reqQty,
+        lots: reqLots,
+        price,
+        cost_method,
+        executed_at,
+        notes,
+      } = parsedExec.data;
+
+      const { data: pos, error: fetchErr } = await supabaseAdmin
+        .from("fno_positions")
+        .select("*")
+        .eq("id", position_id)
+        .eq("user_id", userId!)
+        .single();
+
+      if (fetchErr || !pos) {
+        return apiError("Position not found or unauthorized", "NOT_FOUND", 404, undefined, req);
+      }
+
+      const lotSize = Number(pos.lot_size) > 0 ? Number(pos.lot_size) : 1;
+      const execQty =
+        reqQty != null
+          ? +Number(reqQty).toFixed(4)
+          : reqLots != null
+            ? +(Number(reqLots) * lotSize).toFixed(4)
+            : Number(pos.quantity);
+      if (!Number.isFinite(execQty) || execQty <= 0) {
+        return apiError("Execution quantity must be positive", "BAD_REQUEST", 400, undefined, req);
+      }
+
+      const isExit = exec_action === "EXIT" || exec_action === "PARTIAL_EXIT";
+      const execSide = explicitSide || (isExit ? (pos.side === "BUY" ? "SELL" : "BUY") : pos.side);
+      const execTimestamp = executed_at || new Date().toISOString();
+
+      let grossPnl = 0;
+      let netPnl = 0;
+      let allocatedEntryCharges = 0;
+      let charges = calculateZerodhaCharges(pos.instrument_type, execSide, execQty, price);
+      let newAvgPrice: number | null = null;
+
+      if (isExit) {
+        const { data: priorExecData } = await supabaseAdmin
+          .from("fno_executions")
+          .select("*")
+          .eq("user_id", userId!)
+          .eq("position_id", position_id)
+          .order("executed_at", { ascending: true });
+
+        const exitCalc = calculateNextExitExecutionMetrics({
+          position: {
+            id: pos.id,
+            instrument_type: pos.instrument_type,
+            side: pos.side,
+            quantity: Number(pos.quantity),
+            original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
+            closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
+            avg_price: Number(pos.avg_price),
+          },
+          existingExecutions: Array.isArray(priorExecData) ? (priorExecData as FnoExecutionRecordInput[]) : [],
+          exitQuantity: execQty,
+          exitPrice: price,
+          executionId: execution_id,
+          costMethod: cost_method,
+        });
+
+        if (exitCalc.isDuplicateExecutionId) {
+          return apiSuccess(
+            {
+              position: pos,
+              deduplicated: true,
+              executionId: execution_id,
+              realizedPnL: 0,
+            },
+            undefined,
+            200,
+            req
+          );
+        }
+        if (exitCalc.exceedsOpenQuantity) {
+          return apiError("Exit quantity exceeds open position quantity", "BAD_REQUEST", 400, undefined, req);
+        }
+        charges = exitCalc.exitCharges;
+        allocatedEntryCharges = exitCalc.allocatedEntryCharges;
+        grossPnl = exitCalc.grossPnl;
+        netPnl = exitCalc.netPnl;
+      } else if (exec_action === "ADD") {
+        const existingQty = Number(pos.quantity);
+        const totalQty = existingQty + execQty;
+        newAvgPrice = roundMoney((Number(pos.avg_price) * existingQty + price * execQty) / totalQty);
+      }
+
+      if (typeof supabaseAdmin.rpc === "function") {
+        const { data: rpcExecRes, error: rpcExecErr } = await supabaseAdmin.rpc("fn_record_fno_execution_atomic", {
+          p_position_id: position_id,
+          p_user_id: userId!,
+          p_execution_id: execution_id,
+          p_action: exec_action,
+          p_side: execSide,
+          p_quantity: execQty,
+          p_price: price,
+          p_brokerage: charges.brokerage,
+          p_exchange_charges: charges.exchangeCharges,
+          p_sebi_charges: charges.sebiCharges,
+          p_stamp_duty: charges.stampDuty,
+          p_gst: charges.gst,
+          p_stt: charges.stt,
+          p_allocated_entry_charges: allocatedEntryCharges,
+          p_gross_pnl: grossPnl,
+          p_net_pnl: netPnl,
+          p_new_avg_price: newAvgPrice,
+          p_source: "API",
+          p_executed_at: execTimestamp,
+          p_notes: notes || null,
+        });
+
+        if (!rpcExecErr && rpcExecRes) {
+          if (!rpcExecRes.success) {
+            const status = rpcExecRes.code === "NOT_FOUND" ? 404 : 400;
+            return apiError(rpcExecRes.error || "Failed to record execution", rpcExecRes.code || "BAD_REQUEST", status, undefined, req);
+          }
+          await invalidateUserCaches(userId!, ["PORTFOLIO", "ANALYTICS"]);
+          return apiSuccess(
+            {
+              position: rpcExecRes.position,
+              execution: rpcExecRes.execution,
+              deduplicated: Boolean(rpcExecRes.deduplicated),
+              realizedPnL: netPnl,
+              charges,
+            },
+            undefined,
+            200,
+            req
+          );
+        }
+        if (rpcExecErr && !isMissingRpcError(rpcExecErr)) {
+          logger.error("F&O record execution RPC failed", "FnoAPI", rpcExecErr, { userId });
+          return apiError(safeServerErrorMessage(rpcExecErr, "Failed to record execution."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
+        }
+      }
+
+      return apiError("Atomic execution RPC unavailable; run latest F&O migration.", "SERVICE_UNAVAILABLE", 503, undefined, req);
     }
 
     // Otherwise, normal update of target/stop_loss/strategy
@@ -382,14 +930,28 @@ export const PUT = createApiRoute({
       return apiError("Invalid update payload", "BAD_REQUEST", 400, parsedUpdate.error.format(), req);
     }
 
-    const { id, ...updateFields } = parsedUpdate.data;
+    const { id, ...rawUpdateFields } = parsedUpdate.data;
+    const updatePayload: Record<string, unknown> = {
+      ...rawUpdateFields,
+      updated_at: new Date().toISOString(),
+    };
+    if (rawUpdateFields.broker_margin !== undefined) {
+      updatePayload.margin_source =
+        rawUpdateFields.margin_source ??
+        (rawUpdateFields.broker_margin !== null ? "BROKER_REPORTED" : "UNAVAILABLE");
+    } else if (rawUpdateFields.user_margin !== undefined) {
+      updatePayload.broker_margin = rawUpdateFields.user_margin;
+      updatePayload.margin_source =
+        rawUpdateFields.margin_source ??
+        (rawUpdateFields.user_margin !== null ? "USER_SUPPLIED" : "UNAVAILABLE");
+      delete updatePayload.user_margin;
+    } else if (updatePayload.user_margin !== undefined) {
+      delete updatePayload.user_margin;
+    }
 
     const { data: updated, error: err } = await supabaseAdmin
       .from("fno_positions")
-      .update({
-        ...updateFields,
-        updated_at: new Date().toISOString(),
-      })
+      .update(updatePayload)
       .eq("id", id)
       .eq("user_id", userId!)
       .select()

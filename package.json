@@ -11,6 +11,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --maxWorkers=2",
+    "test:e2e": "playwright test",
     "test:py": "node scripts/runPython.mjs -m pytest",
     "db:types": "supabase gen types typescript --linked > src/types/database.types.ts",
     "zerodha:sync": "npx tsx --env-file=.env.local scripts/zerodhaAutoSync.ts",
@@ -35,6 +36,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/turbopack": "4.3.5",
     "@types/node": "^26",
     "@types/react": "^19.3.3",

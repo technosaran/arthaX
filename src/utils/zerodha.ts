@@ -949,8 +949,36 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
     if (positionsRes.status === "fulfilled") {
       const netPositions = positionsRes.value?.net || [];
       const nowIso = new Date().toISOString();
+      const equityMarginUsed =
+        marginsRes.status === "fulfilled" && marginsRes.value
+          ? (() => {
+              const eqSeg = marginsRes.value.equity as
+                | { utilised?: { debits?: number; exposure?: number; span?: number; option_premium?: number } }
+                | undefined;
+              const u = eqSeg?.utilised;
+              if (!u) return null;
+              const spanExp =
+                (typeof u.span === "number" && Number.isFinite(u.span) ? Math.max(0, u.span) : 0) +
+                (typeof u.exposure === "number" && Number.isFinite(u.exposure) ? Math.max(0, u.exposure) : 0);
+              if (spanExp > 0) return roundMoney(spanExp);
+              if (typeof u.debits === "number" && Number.isFinite(u.debits) && u.debits > 0) {
+                return roundMoney(u.debits);
+              }
+              return null;
+            })()
+          : null;
+
+      // Count open non-long-option margin-bearing Kite positions so we only assign segment margin directly if unambiguous (1 position)
+      const marginBearingCount = netPositions.filter((p: { quantity?: number; tradingsymbol?: string }) => {
+        const q = Number(p.quantity || 0);
+        if (q === 0) return false;
+        const parsedTmp = parseFnoSymbol(p.tradingsymbol || "");
+        return parsedTmp.instrument_type === "FUT" || q < 0;
+      }).length;
 
       const fnoRowsToInsert: Array<Record<string, unknown>> = [];
+      const fnoBaseRowsToInsert: Array<Record<string, unknown>> = [];
+
       for (const p of netPositions) {
         const qty = p.quantity || 0;
         if (qty === 0 && !p.m2m) continue;
@@ -967,24 +995,78 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
             : qty >= 0
               ? p.buy_price || 0
               : p.sell_price || 0;
-        fnoRowsToInsert.push({
+        const side = qty >= 0 ? "BUY" : "SELL";
+        const absQty = Math.abs(qty) || Math.abs(Number(p.buy_quantity || p.sell_quantity || 0)) || lotSize;
+        const isClosed = qty === 0;
+        const isLongOption = parsed.instrument_type !== "FUT" && side === "BUY";
+
+        // Broker-reported position margin (if Kite provides margin/required_margin on position, or segment SPAN+exposure when single margin-bearing position)
+        const rawPosMargin =
+          typeof p.margin === "number" && Number.isFinite(p.margin) && p.margin >= 0
+            ? roundMoney(p.margin)
+            : typeof p.required_margin === "number" && Number.isFinite(p.required_margin) && p.required_margin >= 0
+              ? roundMoney(p.required_margin)
+              : !isClosed && !isLongOption && marginBearingCount === 1 && equityMarginUsed !== null
+                ? equityMarginUsed
+                : null;
+
+        const marginSource =
+          rawPosMargin !== null
+            ? "BROKER_REPORTED"
+            : isLongOption
+              ? "PREMIUM_PAID"
+              : "UNAVAILABLE";
+
+        const underlyingSpot =
+          typeof p.spot_price === "number" && Number.isFinite(p.spot_price) && p.spot_price > 0
+            ? p.spot_price
+            : typeof p.underlying_price === "number" && Number.isFinite(p.underlying_price) && p.underlying_price > 0
+              ? p.underlying_price
+              : null;
+
+        const impliedVol =
+          typeof p.iv === "number" && Number.isFinite(p.iv) && p.iv >= 0
+            ? p.iv > 1 ? p.iv / 100 : p.iv
+            : null;
+
+        const brokerGreeks =
+          p.greeks && typeof p.greeks === "object"
+            ? { ...p.greeks, source: "ZERODHA_KITE" }
+            : null;
+
+        const baseRow: Record<string, unknown> = {
           user_id: userId,
           symbol: parsed.symbol,
           instrument_type: parsed.instrument_type,
           strike_price: parsed.strike_price,
           expiry_date: expiryDate,
-          side: qty >= 0 ? "BUY" : "SELL",
+          side,
           product: ["NRML", "MIS", "CNC"].includes(p.product) ? p.product : "NRML",
           lot_size: lotSize,
-          lots: Math.max(1, Math.round(Math.abs(qty) / lotSize)),
-          quantity: Math.abs(qty) || 1,
+          lots: Math.max(0.01, +(absQty / lotSize).toFixed(2)),
+          quantity: absQty,
           avg_price: avgPrice,
-          ltp: p.last_price || null,
-          status: qty === 0 ? "CLOSED" : "OPEN",
+          ltp: typeof p.last_price === "number" && Number.isFinite(p.last_price) ? p.last_price : null,
+          status: isClosed ? "CLOSED" : "OPEN",
           strategy_name: "Zerodha Live Sync",
           account_id: zerodhaAccountId,
           notes: `Zerodha Contract: ${p.tradingsymbol} | MTM: ₹${p.m2m || 0}`,
           updated_at: nowIso,
+        };
+
+        fnoBaseRowsToInsert.push(baseRow);
+        fnoRowsToInsert.push({
+          ...baseRow,
+          broker_margin: rawPosMargin,
+          margin_source: marginSource,
+          underlying_spot: underlyingSpot,
+          implied_volatility: impliedVol,
+          broker_greeks: brokerGreeks,
+          realized_pnl: isClosed ? roundMoney(Number(p.realised ?? p.m2m ?? 0)) : roundMoney(Number(p.realised ?? 0)),
+          original_quantity: absQty,
+          closed_quantity: isClosed ? absQty : 0,
+          broker_contract_symbol: p.tradingsymbol || null,
+          external_position_key: `${p.exchange || "NFO"}:${p.tradingsymbol || parsed.symbol}:${p.product || "NRML"}`,
         });
       }
 
@@ -1003,7 +1085,7 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
         try {
           const selRes = await supabaseAdmin
             .from("fno_positions")
-            .select("id")
+            .select("id, strategy_name")
             .eq("user_id", userId);
           if (Array.isArray(selRes?.data)) {
             oldFnoIds = selRes.data
@@ -1015,9 +1097,18 @@ export async function syncAllZerodhaSections(userId: string): Promise<{
           oldFnoIds = [];
         }
 
-        const { error: fnoInsertErr } = await supabaseAdmin.from("fno_positions").insert(fnoRowsToInsert);
-        if (fnoInsertErr) {
-          syncErrors.push(`fno_positions insert: ${fnoInsertErr.message}`);
+        let fnoInsertRes = await supabaseAdmin.from("fno_positions").insert(fnoRowsToInsert);
+        if (
+          fnoInsertRes.error &&
+          (fnoInsertRes.error.code === "42703" ||
+            fnoInsertRes.error.code === "PGRST204" ||
+            String(fnoInsertRes.error.message || "").toLowerCase().includes("column"))
+        ) {
+          fnoInsertRes = await supabaseAdmin.from("fno_positions").insert(fnoBaseRowsToInsert);
+        }
+
+        if (fnoInsertRes.error) {
+          syncErrors.push(`fno_positions insert: ${fnoInsertRes.error.message}`);
         } else {
           fnoSynced = fnoRowsToInsert.length;
           if (oldFnoIds.length > 0) {

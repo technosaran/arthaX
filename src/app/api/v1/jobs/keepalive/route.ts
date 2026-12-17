@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
-import { checkPythonServiceReadiness } from "@/utils/pythonService";
+import {
+  buildSkippedCronResponse,
+  claimCronExecution,
+  finishCronExecution,
+  pingRenderKeepaliveIfDue,
+  verifyCronRequestAuth,
+} from "@/utils/cronExecution";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -10,56 +15,80 @@ export const dynamic = "force-dynamic";
 const KEEPALIVE_TIMEOUT_MS = 45_000;
 
 async function handleKeepAlive(req: NextRequest) {
-  const authHeader = req.headers.get("authorization") || "";
-  const cronSecret = process.env.CRON_SECRET;
-  const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
-
-  if (!isTest) {
-    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
-      logger.error("CRON_SECRET environment variable is missing or placeholder on server", "RenderKeepAlive");
-      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
-    }
-    const expectedHeader = `Bearer ${cronSecret}`;
-    if (!constantTimeCompare(authHeader.trim(), expectedHeader.trim())) {
-      logger.warn("Unauthorized keepalive attempt", "RenderKeepAlive");
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const authError = verifyCronRequestAuth(req, "RenderKeepAlive");
+  if (authError) {
+    return authError;
   }
 
-  const externalUrl = (process.env.PYTHON_BACKEND_URL || process.env.PYTHON_SERVICE_URL || "")
-    .trim()
-    .replace(/\/+$/, "");
-
-  if (!externalUrl) {
-    return NextResponse.json({
-      success: true,
-      skipped: true,
-      reason: "External Python backend (PYTHON_BACKEND_URL or PYTHON_SERVICE_URL) is not configured",
-    });
+  const claim = await claimCronExecution({
+    jobName: "render-keepalive",
+    req,
+    leaseSeconds: 60,
+  });
+  if (!claim.claimed) {
+    return buildSkippedCronResponse(claim);
   }
 
+  let finalized = false;
   try {
-    const readiness = await checkPythonServiceReadiness(externalUrl, {
+    const outcome = await pingRenderKeepaliveIfDue({
+      enabled: true,
+      activeHoursOnly: false,
+      force: true,
       timeoutMs: KEEPALIVE_TIMEOUT_MS,
-      healthPath: "/api/py/health",
+      enforceDedup: false,
     });
+
+    if (outcome.status === "unconfigured") {
+      await finishCronExecution(claim, {
+        status: "SKIPPED",
+        summary: { status: "unconfigured" },
+      });
+      finalized = true;
+      return NextResponse.json({
+        success: true,
+        skipped: true,
+        reason: outcome.reason,
+      });
+    }
+
+    await finishCronExecution(claim, {
+      status: outcome.healthy ? "COMPLETED" : "FAILED",
+      summary: {
+        status: outcome.status,
+        latencyMs: outcome.latencyMs ?? 0,
+      },
+      ...(!outcome.healthy ? { errorMessage: outcome.error || "Keepalive ping failed" } : {}),
+    });
+    finalized = true;
 
     return NextResponse.json(
       {
-        success: readiness.healthy,
+        success: outcome.healthy,
         skipped: false,
-        status: readiness.status,
-        reachable: readiness.reachable,
-        ready: readiness.ready,
-        latencyMs: readiness.latencyMs,
-        runtime: typeof readiness.payload?.runtime === "string" ? readiness.payload.runtime : null,
-        ocrAvailable: typeof readiness.payload?.ocr_available === "boolean" ? readiness.payload.ocr_available : null,
-        ...(readiness.error ? { error: readiness.error } : {}),
+        status: outcome.status,
+        reachable: Boolean(outcome.reachable),
+        ready: Boolean(outcome.ready),
+        latencyMs: outcome.latencyMs ?? 0,
+        runtime: outcome.runtime ?? null,
+        ocrAvailable: outcome.ocrAvailable ?? null,
+        ...(outcome.error ? { error: outcome.error } : {}),
+        execution: {
+          jobName: claim.jobName,
+          slot: claim.slot,
+          dedupKey: claim.dedupKey,
+          attemptCount: claim.attemptCount ?? 1,
+        },
       },
-      { status: readiness.healthy ? 200 : 503 }
+      { status: outcome.healthy ? 200 : 503 }
     );
   } catch (err: unknown) {
     logger.error("Keepalive check threw unexpected error", "RenderKeepAlive", err);
+    await finishCronExecution(claim, {
+      status: "FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    finalized = true;
     return NextResponse.json(
       {
         success: false,
@@ -69,6 +98,13 @@ async function handleKeepAlive(req: NextRequest) {
       },
       { status: 503 }
     );
+  } finally {
+    if (!finalized) {
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: "Keepalive check exited without finalizing execution state",
+      });
+    }
   }
 }
 

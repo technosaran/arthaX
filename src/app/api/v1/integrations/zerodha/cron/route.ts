@@ -1,39 +1,85 @@
 import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
-import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import {
+  buildSkippedCronResponse,
+  claimCronExecution,
+  finishCronExecution,
+  verifyCronRequestAuth,
+} from "@/utils/cronExecution";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 async function handleZerodhaCron(req: NextRequest) {
   // 1. Authenticate Job Invoker (Strict CRON_SECRET constant-time validation)
-  const authHeader = req.headers.get("authorization") || "";
-  const cronSecret = process.env.CRON_SECRET;
-  const isTest = process.env.NODE_ENV === "test" || process.env.VITEST;
-
-  if (!isTest) {
-    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
-      logger.error("CRON_SECRET environment variable is missing or placeholder on server", "ZerodhaCron");
-      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
-    }
-    const expectedHeader = `Bearer ${cronSecret}`;
-    if (!constantTimeCompare(authHeader.trim(), expectedHeader.trim())) {
-      logger.warn("Unauthorized Zerodha cron attempt", "ZerodhaCron");
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const authError = verifyCronRequestAuth(req, "ZerodhaCron");
+  if (authError) {
+    return authError;
   }
 
+  // 2. Claim idempotent schedule slot with overlap protection
+  const claim = await claimCronExecution({
+    jobName: "zerodha-post-market-sync",
+    req,
+    leaseSeconds: 120,
+  });
+  if (!claim.claimed) {
+    return buildSkippedCronResponse(claim);
+  }
+
+  let finalized = false;
   try {
-    const summary = await runZerodhaCronSync();
-    return NextResponse.json(summary, { status: 200 });
+    const summary = await runZerodhaCronSync({ skipLock: claim.enforcedFullIdempotency });
+    const execStatus =
+      summary.status === "failed"
+        ? "FAILED"
+        : summary.status === "skipped"
+          ? "SKIPPED"
+          : "COMPLETED";
+
+    await finishCronExecution(claim, {
+      status: execStatus,
+      summary: {
+        status: summary.status,
+        success: summary.success,
+        resultsCount: summary.results.length,
+      },
+      ...(execStatus === "FAILED" ? { errorMessage: summary.message || "Zerodha cron sync failed" } : {}),
+    });
+    finalized = true;
+
+    return NextResponse.json(
+      {
+        ...summary,
+        execution: {
+          jobName: claim.jobName,
+          slot: claim.slot,
+          dedupKey: claim.dedupKey,
+          attemptCount: claim.attemptCount ?? 1,
+        },
+      },
+      { status: 200 }
+    );
   } catch (err: unknown) {
     logger.error("Zerodha cron sync execution failed", "ZerodhaCron", err);
+    await finishCronExecution(claim, {
+      status: "FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    finalized = true;
     return NextResponse.json(
       { error: safeServerErrorMessage(err, "Zerodha cron sync failed") },
       { status: 500 }
     );
+  } finally {
+    if (!finalized) {
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: "Zerodha cron exited without finalizing execution state",
+      });
+    }
   }
 }
 

@@ -29,9 +29,15 @@ import {
   calculateIcaiFnoTurnover,
   calculateOptionGreeks,
   calculateZerodhaCharges,
+  evaluateFnoPortfolio,
+  reconcilePositionExecutions,
   solveImpliedVolatility,
+  type FnoCostBasisMethod,
+  type FnoExecutionRecordInput,
+  type FnoPortfolioPositionInput,
   type IcaiTradeInput,
   type InstrumentType,
+  type OptionChainQuote,
   type OptionType,
   type StrategyLegInput,
   type TradeSide,
@@ -2327,6 +2333,20 @@ export interface FnoQuantInputs {
   dividend_yield?: number;
   default_iv?: number;
   default_expiry_days?: number;
+  option_chain?: OptionChainQuote[];
+  valuation_date?: string;
+  positions?: FnoPortfolioPositionInput[];
+  executions?: FnoExecutionRecordInput[];
+  cost_method?: FnoCostBasisMethod;
+  reconcile?: {
+    position_id?: string | null;
+    position_side?: TradeSide;
+    instrument_type?: InstrumentType;
+    executions: FnoExecutionRecordInput[];
+    cost_method?: FnoCostBasisMethod;
+    auto_compute_charges?: boolean;
+  };
+  include_icai_audit?: boolean;
   trades?: IcaiTradeInput[];
   charges?: {
     instrument_type: InstrumentType;
@@ -2355,6 +2375,8 @@ export interface FnoQuantData {
     reason: string;
   };
   strategy_analysis?: Record<string, unknown>;
+  portfolio_valuation?: Record<string, unknown>;
+  execution_reconciliation?: Record<string, unknown>;
   icai_turnover_audit?: Record<string, unknown>;
   zerodha_charges?: Record<string, string>;
 }
@@ -2425,6 +2447,8 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
       dividendYield: inputs.dividend_yield,
       defaultIv: inputs.default_iv,
       defaultExpiryDays: inputs.default_expiry_days,
+      optionChain: inputs.option_chain,
+      valuationDate: inputs.valuation_date,
     });
     data.strategy_analysis = {
       strategy_name: sa.strategyName,
@@ -2443,13 +2467,38 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
         net_payoff: pt.netPayoff,
       })),
       portfolio_greeks: {
+        available: sa.portfolioGreeks.available,
+        status: sa.portfolioGreeks.status,
+        methodology: sa.portfolioGreeks.methodology,
+        missing_reasons: sa.portfolioGreeks.missingReasons,
+        missing_legs: sa.portfolioGreeks.missingLegs.map((ml) => ({
+          index: ml.index,
+          ...(ml.symbol ? { symbol: ml.symbol } : {}),
+          missing_fields: ml.missingFields,
+        })),
         net_delta: sa.portfolioGreeks.netDelta,
         net_gamma: sa.portfolioGreeks.netGamma,
         net_theta_per_day: sa.portfolioGreeks.netThetaPerDay,
         net_vega_per_1pct: sa.portfolioGreeks.netVegaPer1Pct,
         net_rho: sa.portfolioGreeks.netRho,
       },
+      broker_greeks: {
+        available: sa.brokerGreeks.available,
+        status: sa.brokerGreeks.status,
+        methodology: sa.brokerGreeks.methodology,
+        covered_legs_count: sa.brokerGreeks.coveredLegsCount,
+        missing_legs_count: sa.brokerGreeks.missingLegsCount,
+        sources: sa.brokerGreeks.sources,
+        net_delta: sa.brokerGreeks.netDelta,
+        net_gamma: sa.brokerGreeks.netGamma,
+        net_theta_per_day: sa.brokerGreeks.netThetaPerDay,
+        net_vega_per_1pct: sa.brokerGreeks.netVegaPer1Pct,
+        net_rho: sa.brokerGreeks.netRho,
+      },
       stress_matrix: {
+        available: sa.stressMatrix.available,
+        status: sa.stressMatrix.status,
+        missing_reasons: sa.stressMatrix.missingReasons,
         spot_shocks_pct: sa.stressMatrix.spotShocksPct,
         iv_shocks_pct: sa.stressMatrix.ivShocksPct,
         rows: sa.stressMatrix.rows.map((r) => ({
@@ -2461,13 +2510,165 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
             shocked_spot: sc.shockedSpot,
             pnl: sc.pnl,
             net_pnl: sc.netPnl,
+            available: sc.available,
           })),
         })),
       },
     };
   }
 
-  if (inputs.trades) {
+  if (inputs.positions) {
+    const pv = evaluateFnoPortfolio({
+      positions: inputs.positions,
+      executions: inputs.executions,
+      trades: inputs.executions ? undefined : (inputs.trades as unknown as FnoExecutionRecordInput[] | undefined),
+      optionChain: inputs.option_chain,
+      valuationDate: inputs.valuation_date,
+      riskFreeRate: inputs.risk_free_rate,
+      dividendYield: inputs.dividend_yield,
+      costMethod: inputs.cost_method,
+    });
+    data.portfolio_valuation = {
+      positions: pv.positions.map((p) => ({
+        position_id: p.positionId,
+        symbol: p.symbol,
+        instrument_type: p.instrumentType,
+        side: p.side,
+        status: p.status,
+        open_quantity: p.openQuantity,
+        closed_quantity: p.closedQuantity,
+        avg_entry_price: p.avgEntryPrice,
+        live_ltp: p.liveLtp,
+        mtm_status: p.mtmStatus,
+        unrealized_pnl: p.unrealizedPnl !== null ? p.unrealizedPnl.toFixed(2) : null,
+        realized_pnl: p.realizedPnl.toFixed(2),
+        realized_pnl_source: p.realizedPnlSource,
+        capital_deployed: p.capitalDeployed !== null ? p.capitalDeployed.toFixed(2) : null,
+        margin_source: p.marginSource,
+        margin_verified: p.marginVerified,
+        pnl_percent: p.pnlPercent,
+        theoretical_greeks: {
+          status: p.theoreticalGreeks.status,
+          methodology: p.theoreticalGreeks.methodology,
+          missing_fields: p.theoreticalGreeks.missingFields,
+          spot_used: p.theoreticalGreeks.spotUsed,
+          iv_used: p.theoreticalGreeks.ivUsed,
+          iv_source: p.theoreticalGreeks.ivSource,
+          time_to_expiry_years: p.theoreticalGreeks.timeToExpiryYears,
+          theoretical_price: p.theoreticalGreeks.theoreticalPrice,
+          delta: p.theoreticalGreeks.delta,
+          unit_delta: p.theoreticalGreeks.unitDelta,
+          gamma: p.theoreticalGreeks.gamma,
+          theta_per_day: p.theoreticalGreeks.thetaPerDay,
+          vega_per_1pct: p.theoreticalGreeks.vegaPer1Pct,
+          rho: p.theoreticalGreeks.rho,
+          moneyness: p.theoreticalGreeks.moneyness,
+        },
+        broker_greeks: {
+          status: p.brokerGreeks.status,
+          source: p.brokerGreeks.source,
+          delta: p.brokerGreeks.delta,
+          gamma: p.brokerGreeks.gamma,
+          theta_per_day: p.brokerGreeks.thetaPerDay,
+          vega_per_1pct: p.brokerGreeks.vegaPer1Pct,
+          rho: p.brokerGreeks.rho,
+          iv: p.brokerGreeks.iv,
+        },
+      })),
+      summary: {
+        open_count: pv.summary.openCount,
+        closed_count: pv.summary.closedCount,
+        total_open_lots: pv.summary.totalOpenLots,
+        total_unrealized_pnl:
+          pv.summary.totalUnrealizedPnL !== null ? pv.summary.totalUnrealizedPnL.toFixed(2) : null,
+        known_unrealized_pnl: pv.summary.knownUnrealizedPnL.toFixed(2),
+        priced_open_positions_count: pv.summary.pricedOpenPositionsCount,
+        unpriced_open_positions_count: pv.summary.unpricedOpenPositionsCount,
+        unrealized_pnl_status: pv.summary.unrealizedPnlStatus,
+        total_realized_pnl: pv.summary.totalRealizedPnL.toFixed(2),
+        net_total_pnl: pv.summary.netTotalPnL !== null ? pv.summary.netTotalPnL.toFixed(2) : null,
+        total_capital_deployed:
+          pv.summary.totalCapitalDeployed !== null ? pv.summary.totalCapitalDeployed.toFixed(2) : null,
+        verified_capital_deployed: pv.summary.verifiedCapitalDeployed.toFixed(2),
+        unverified_margin_positions_count: pv.summary.unverifiedMarginPositionsCount,
+        margin_status: pv.summary.marginStatus,
+        long_option_premium_deployed: pv.summary.longOptionPremiumDeployed.toFixed(2),
+        broker_margin_total:
+          pv.summary.brokerMarginTotal !== null ? pv.summary.brokerMarginTotal.toFixed(2) : null,
+        user_supplied_margin_total:
+          pv.summary.userSuppliedMarginTotal !== null ? pv.summary.userSuppliedMarginTotal.toFixed(2) : null,
+        theoretical_bsm_greeks: {
+          available: pv.summary.theoreticalBsmGreeks.available,
+          status: pv.summary.theoreticalBsmGreeks.status,
+          methodology: pv.summary.theoreticalBsmGreeks.methodology,
+          missing_reasons: pv.summary.theoreticalBsmGreeks.missingReasons,
+          missing_legs: pv.summary.theoreticalBsmGreeks.missingLegs.map((ml) => ({
+            index: ml.index,
+            ...(ml.symbol ? { symbol: ml.symbol } : {}),
+            missing_fields: ml.missingFields,
+          })),
+          net_delta: pv.summary.theoreticalBsmGreeks.netDelta,
+          net_gamma: pv.summary.theoreticalBsmGreeks.netGamma,
+          net_theta_per_day: pv.summary.theoreticalBsmGreeks.netThetaPerDay,
+          net_vega_per_1pct: pv.summary.theoreticalBsmGreeks.netVegaPer1Pct,
+          net_rho: pv.summary.theoreticalBsmGreeks.netRho,
+        },
+        broker_reported_greeks: {
+          available: pv.summary.brokerReportedGreeks.available,
+          status: pv.summary.brokerReportedGreeks.status,
+          methodology: pv.summary.brokerReportedGreeks.methodology,
+          covered_legs_count: pv.summary.brokerReportedGreeks.coveredLegsCount,
+          missing_legs_count: pv.summary.brokerReportedGreeks.missingLegsCount,
+          sources: pv.summary.brokerReportedGreeks.sources,
+          net_delta: pv.summary.brokerReportedGreeks.netDelta,
+          net_gamma: pv.summary.brokerReportedGreeks.netGamma,
+          net_theta_per_day: pv.summary.brokerReportedGreeks.netThetaPerDay,
+          net_vega_per_1pct: pv.summary.brokerReportedGreeks.netVegaPer1Pct,
+          net_rho: pv.summary.brokerReportedGreeks.netRho,
+        },
+        win_rate: pv.summary.winRate,
+        winning_trades: pv.summary.winningTrades,
+        losing_trades: pv.summary.losingTrades,
+      },
+      reconciliation: {
+        cost_method: pv.reconciliation.costMethod,
+        duplicate_executions_skipped: pv.reconciliation.duplicateExecutionsSkipped,
+        duplicate_execution_ids: pv.reconciliation.duplicateExecutionIds,
+        over_exit_position_ids: pv.reconciliation.overExitPositionIds,
+        unlinked_executions_realized_pnl: pv.reconciliation.unlinkedExecutionsRealizedPnl.toFixed(2),
+      },
+    };
+  } else if (inputs.reconcile) {
+    const rec = inputs.reconcile;
+    const recon = reconcilePositionExecutions({
+      executions: rec.executions,
+      positionId: rec.position_id,
+      positionSide: rec.position_side,
+      instrumentType: rec.instrument_type,
+      costMethod: rec.cost_method,
+      autoComputeCharges: rec.auto_compute_charges,
+    });
+    data.execution_reconciliation = {
+      position_id: recon.positionId,
+      cost_method: recon.costMethod,
+      open_quantity: recon.openQuantity,
+      closed_quantity: recon.closedQuantity,
+      avg_entry_price: recon.avgEntryPrice,
+      remaining_unallocated_entry_charges: recon.remainingUnallocatedEntryCharges.toFixed(2),
+      gross_realized_pnl: recon.grossRealizedPnl.toFixed(2),
+      net_realized_pnl: recon.netRealizedPnl.toFixed(2),
+      total_charges: recon.totalCharges.toFixed(2),
+      status: recon.status,
+      execution_count: recon.executionCount,
+      duplicate_execution_count: recon.duplicateExecutionCount,
+      duplicate_execution_ids: recon.duplicateExecutionIds,
+      over_exit_detected: recon.overExitDetected,
+      over_exit_quantity: recon.overExitQuantity,
+      reconciliation_status: recon.reconciliationStatus,
+    };
+  }
+
+  if (inputs.trades && (!inputs.positions || inputs.include_icai_audit !== false)) {
     const ia = calculateIcaiFnoTurnover(inputs.trades);
     data.icai_turnover_audit = {
       total_turnover: ia.totalTurnover.toFixed(2),
@@ -2512,7 +2713,7 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
 
   if (Object.keys(data).length === 0) {
     throw new Error(
-      "No recognized F&O calculation section provided (expected one of: option, iv_solve, legs, trades, charges)"
+      "No recognized F&O calculation section provided (expected one of: option, iv_solve, legs, positions, reconcile, trades, charges)"
     );
   }
 

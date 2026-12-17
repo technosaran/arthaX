@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import * as rateLimitModule from "@/utils/rateLimit";
 import { syncUserGmailStatements } from "@/utils/gmail";
-import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import {
+  buildSkippedCronResponse,
+  claimCronExecution,
+  finishCronExecution,
+  verifyCronRequestAuth,
+} from "@/utils/cronExecution";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -16,31 +20,23 @@ const GMAIL_INLINE_MAX_USERS = 6;
 
 async function handleGmailCron(req: NextRequest) {
   const startTime = Date.now();
-  const cronSecret = process.env.CRON_SECRET;
-  const authHeader = req.headers.get("authorization") || "";
-  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-
-  if (!isTest) {
-    if (!cronSecret || (isProductionOrPreviewEnv() && isPlaceholderSecret(cronSecret))) {
-      logger.error("CRON_SECRET missing or placeholder from environment", "GmailCron");
-      return NextResponse.json({ error: "Server configuration error" }, { status: 500 });
-    }
-    const expected = `Bearer ${cronSecret}`;
-    if (!constantTimeCompare(authHeader.trim(), expected.trim())) {
-      logger.warn("Unauthorized Gmail cron trigger attempt", "GmailCron");
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const authError = verifyCronRequestAuth(req, "GmailCron");
+  if (authError) {
+    return authError;
   }
 
-  const lockKey = "gmail_periodic_cron_lock";
-  const lockAcquired = await rateLimitModule.checkAndSetIdempotency(lockKey, 180, { failClosed: true });
-  if (!lockAcquired) {
-    return NextResponse.json(
-      { status: "skipped", reason: "Gmail periodic cron already active in lock window" },
-      { status: 200 }
-    );
+  const claim = await claimCronExecution({
+    jobName: "gmail-periodic-sync",
+    req,
+    leaseSeconds: 180,
+    legacyInFlightLockKey: "gmail_periodic_cron_lock",
+    legacyInFlightTtlSeconds: 180,
+  });
+  if (!claim.claimed) {
+    return buildSkippedCronResponse(claim);
   }
 
+  let finalized = false;
   try {
     let query = supabaseAdmin
       .from("gmail_integrations")
@@ -68,6 +64,11 @@ async function handleGmailCron(req: NextRequest) {
     const { data: integrations, error: intErr } = await query;
     if (intErr) {
       logger.error("Failed to fetch Gmail integrations during Gmail cron", "GmailCron", intErr);
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: intErr.message || "Failed to load Gmail integrations",
+      });
+      finalized = true;
       return NextResponse.json(
         { status: "error", error: safeServerErrorMessage(intErr, "Failed to load Gmail integrations") },
         { status: 500 }
@@ -88,12 +89,23 @@ async function handleGmailCron(req: NextRequest) {
 
     const skippedFreshCount = (integrations || []).length - eligible.length;
     if (eligible.length === 0) {
+      await finishCronExecution(claim, {
+        status: "COMPLETED",
+        summary: { status: "skipped", processedUsers: 0, skippedFreshCount },
+      });
+      finalized = true;
       return NextResponse.json({
         status: "skipped",
         reason: "All connected Gmail accounts synced within the last 45 minutes",
         processedUsers: 0,
         skippedFreshCount,
         timestamp: new Date().toISOString(),
+        execution: {
+          jobName: claim.jobName,
+          slot: claim.slot,
+          dedupKey: claim.dedupKey,
+          attemptCount: claim.attemptCount ?? 1,
+        },
       });
     }
 
@@ -165,6 +177,18 @@ async function handleGmailCron(req: NextRequest) {
     const anyFailed = results.some((r) => !r.success);
     const status = allFailed ? "failed" : anyFailed ? "partial" : "completed";
 
+    await finishCronExecution(claim, {
+      status: allFailed ? "FAILED" : "COMPLETED",
+      summary: {
+        status,
+        processedUsers: results.length,
+        skippedFreshCount,
+        enqueuedOverflowUsers: overflow.length,
+      },
+      ...(allFailed ? { errorMessage: "All Gmail periodic sync attempts failed" } : {}),
+    });
+    finalized = true;
+
     return NextResponse.json({
       status,
       processedUsers: results.length,
@@ -172,18 +196,27 @@ async function handleGmailCron(req: NextRequest) {
       enqueuedOverflowUsers: overflow.length,
       results,
       timestamp: new Date().toISOString(),
+      execution: {
+        jobName: claim.jobName,
+        slot: claim.slot,
+        dedupKey: claim.dedupKey,
+        attemptCount: claim.attemptCount ?? 1,
+      },
     });
   } catch (err) {
     logger.error("Unexpected error in Gmail periodic cron", "GmailCron", err);
+    await finishCronExecution(claim, {
+      status: "FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+    });
+    finalized = true;
     return NextResponse.json({ status: "error", error: "Gmail cron error" }, { status: 500 });
   } finally {
-    try {
-      const mod = rateLimitModule as { releaseIdempotency?: (k: string) => Promise<void> };
-      if (typeof mod.releaseIdempotency === "function") {
-        await mod.releaseIdempotency(lockKey);
-      }
-    } catch {
-      // No-op when mocked without releaseIdempotency
+    if (!finalized) {
+      await finishCronExecution(claim, {
+        status: "FAILED",
+        errorMessage: "Gmail periodic cron exited without finalizing execution state",
+      });
     }
   }
 }
