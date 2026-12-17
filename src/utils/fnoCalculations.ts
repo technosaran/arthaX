@@ -661,9 +661,15 @@ function computeExpiryDaysFromDate(
 ): number | null {
   const expMs = parseUtcDateOnlyMs(expiryDate);
   if (expMs === null) return null;
+  const istTodayStr = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
   const valMs =
     parseUtcDateOnlyMs(valuationDate) ??
-    Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+    Date.parse(`${istTodayStr}T00:00:00.000Z`);
   // Add 15:30 IST settlement window approximation (or exact calendar days >= 0)
   return Math.max(0, (expMs - valMs) / 86_400_000);
 }
@@ -1098,7 +1104,7 @@ export function analyzeFnoStrategy(
     rightTailSlope < -1e-9 ? "UNLIMITED" : roundMoney(Math.abs(Math.min(0, finiteMin)));
 
   const riskRewardRatio =
-    typeof maxProfit === "number" && typeof maxLoss === "number" && maxLoss > 0
+    typeof maxProfit === "number" && typeof maxLoss === "number" && maxProfit >= 0 && maxLoss > 0
       ? roundTo(maxProfit / maxLoss, 4)
       : null;
 
@@ -1317,7 +1323,15 @@ export function calculateIcaiFnoTurnover(trades: IcaiTradeInput[]): IcaiTurnover
 
   for (let i = 0; i < trades.length; i++) {
     const t = trades[i];
-    const side: TradeSide = t.side ?? "BUY";
+    const instRaw = String(t.instrument_type ?? "").trim().toUpperCase();
+    if (instRaw !== "CE" && instRaw !== "PE" && instRaw !== "FUT") {
+      throw new Error(`Invalid instrument_type '${t.instrument_type}'; expected 'CE', 'PE', or 'FUT'`);
+    }
+    const sideRaw = String(t.side ?? "BUY").trim().toUpperCase();
+    if (sideRaw !== "BUY" && sideRaw !== "SELL") {
+      throw new Error(`Invalid side '${t.side}'; expected 'BUY' or 'SELL'`);
+    }
+    const side: TradeSide = sideRaw as TradeSide;
     const qty = t.quantity ?? 0;
     const entryP = t.entry_price ?? 0;
     const exitP = t.exit_price ?? 0;
@@ -1355,6 +1369,11 @@ export function calculateIcaiFnoTurnover(trades: IcaiTradeInput[]): IcaiTurnover
       if (t.sell_turnover !== undefined && Number.isFinite(t.sell_turnover)) {
         sellTurnover = roundMoney(t.sell_turnover);
       } else if (side === "SELL") {
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(entryP) || entryP <= 0) {
+          throw new Error(
+            `trades[${i}] short option leg requires positive quantity and entry_price or explicit sell_turnover`
+          );
+        }
         sellTurnover = mulMoney(qty, entryP);
       }
       legTurnover = addMoney(absPnl, sellTurnover);
@@ -2231,7 +2250,7 @@ export function evaluateFnoPortfolio(params: {
     if (hasAnyExitExec) {
       posRealizedPnl = recon.netRealizedPnl;
       realizedSource = "EXECUTION_LEDGER";
-    } else if (pos.realized_pnl !== null && pos.realized_pnl !== undefined && Number(pos.realized_pnl) !== 0) {
+    } else if (pos.realized_pnl !== null && pos.realized_pnl !== undefined && Number.isFinite(Number(pos.realized_pnl))) {
       posRealizedPnl = roundMoney(Number(pos.realized_pnl));
       realizedSource = "POSITION_REPORTED";
     } else if (isClosed && pos.exit_price !== null && pos.exit_price !== undefined) {

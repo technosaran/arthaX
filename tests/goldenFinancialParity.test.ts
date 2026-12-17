@@ -56,7 +56,7 @@ describe("Golden Financial Parity Suite (Web Precision <-> Mobile AFCE <-> Pytho
           name: "ICICI Credit Card",
           type: "CREDIT_CARD",
           institution: "ICICI",
-          current_balance: -45000,
+          current_balance: 45000,
           currency: "INR",
           is_active: true,
           updated_at: "2026-11-29T00:00:00Z",

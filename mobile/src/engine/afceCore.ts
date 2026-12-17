@@ -151,7 +151,11 @@ export function calculateNetWorth(
     const isInvestment = classLower === 'investment' || typeUpper === 'INVESTMENT' || /demat|broker/i.test(typeUpper);
 
     if (isLiability) {
-      totalLiabilities = addMoney(totalLiabilities, Math.abs(bal));
+      if (bal < 0) {
+        liquidCash = addMoney(liquidCash, Math.abs(bal));
+      } else {
+        totalLiabilities = addMoney(totalLiabilities, bal);
+      }
     } else if (!isInvestment) {
       liquidCash = addMoney(liquidCash, bal);
     }
@@ -254,8 +258,16 @@ export function calculateBudgetPacing(spentAmount: number, budgetLimit: number):
   const utilizationPercentage = limit > 0 ? Number(((spent / limit) * 100).toFixed(1)) : 0;
 
   const now = new Date();
-  const currentDay = now.getDate();
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const istParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(now);
+  const istYear = Number(istParts.find((p) => p.type === 'year')?.value ?? now.getFullYear());
+  const istMonth = Number(istParts.find((p) => p.type === 'month')?.value ?? now.getMonth() + 1);
+  const currentDay = Number(istParts.find((p) => p.type === 'day')?.value ?? now.getDate());
+  const daysInMonth = new Date(istYear, istMonth, 0).getDate();
   const expectedPacingPercentage = Number(((currentDay / daysInMonth) * 100).toFixed(1));
 
   let status: BudgetPacingResult['status'] = 'ON_TRACK';

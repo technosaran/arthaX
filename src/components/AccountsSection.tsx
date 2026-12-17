@@ -1754,52 +1754,12 @@ export default function AccountsSection() {
             />
           </div>
 
-          {(type === "Credit Card" || classification === "liability") && (
-            <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--app-muted)]">
-                Credit Card Billing Cycle &amp; Utilization (Optional)
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <Input
-                  label="Credit Limit (₹ INR)"
-                  type="number"
-                  min="0"
-                  step="100"
-                  placeholder="e.g. 250000"
-                  value={creditLimitInput}
-                  onChange={(e) => setCreditLimitInput(e.target.value)}
-                />
-                <Input
-                  label="Reward Points"
-                  type="number"
-                  min="0"
-                  placeholder="e.g. 4250"
-                  value={rewardPointsInput}
-                  onChange={(e) => setRewardPointsInput(e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <Input
-                  label="Statement Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 15"
-                  value={billingCycleDayInput}
-                  onChange={(e) => setBillingCycleDayInput(e.target.value)}
-                />
-                <Input
-                  label="Due Day (1-31)"
-                  type="number"
-                  min="1"
-                  max="31"
-                  placeholder="e.g. 5"
-                  value={paymentDueDayInput}
-                  onChange={(e) => setPaymentDueDayInput(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
+          <Input
+            label="Transfer Notes (Optional)"
+            placeholder="e.g. Monthly rent transfer, Credit card bill..."
+            value={transferNotes}
+            onChange={(e) => setTransferNotes(e.target.value)}
+          />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button

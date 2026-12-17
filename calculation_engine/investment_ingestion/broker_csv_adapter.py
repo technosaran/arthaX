@@ -5,6 +5,7 @@ Supports Zerodha Console (holdings.csv, tradebook.csv), Groww exports, and Gener
 
 import csv
 import io
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
@@ -63,7 +64,8 @@ def _infer_asset_from_isin_or_label(isin: Optional[str], label: str, explicit_as
 def _parse_iso_or_cas_date(raw: Optional[str]) -> Optional[date]:
     if not raw:
         return None
-    s = str(raw).strip().split("T")[0].split(" ")[0]
+    s = str(raw).strip().split("T")[0]
+    s = re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s*[AP]M)?$", "", s, flags=re.IGNORECASE).strip()
     return parse_cas_date(s)
 
 
@@ -283,20 +285,32 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
 
         elif is_groww_mf or is_groww_stocks or "groww" in fn_lower:
             source_type = StatementSource.GROWW_CSV
-            has_date_col = "execution date" in hdrs or "date" in hdrs
+            has_date_col = "execution date" in hdrs or "execution_date" in hdrs or "date" in hdrs
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
-                name = _sanitize_cell(row.get(hdrs.get("scheme name") or hdrs.get("stock name") or hdrs.get("symbol") or ""))
+                name = _sanitize_cell(
+                    row.get(
+                        hdrs.get("scheme name")
+                        or hdrs.get("scheme_name")
+                        or hdrs.get("stock name")
+                        or hdrs.get("stock_name")
+                        or hdrs.get("symbol")
+                        or hdrs.get("name")
+                        or ""
+                    )
+                )
                 if not name:
                     rejected_rows.append({"row": idx, "field": "name", "reason": "MISSING_INSTRUMENT_NAME"})
                     continue
                 isin = _check_csv_isin(raw_isin, idx, name)
                 if raw_isin and isin is None:
                     continue
-                folio = _sanitize_cell(row.get(hdrs.get("folio number") or "")) or None
-                raw_date_str = _sanitize_cell(row.get(hdrs.get("execution date") or hdrs.get("date") or ""))
+                folio = _sanitize_cell(row.get(hdrs.get("folio number") or hdrs.get("folio_number") or "")) or None
+                raw_date_str = _sanitize_cell(
+                    row.get(hdrs.get("execution date") or hdrs.get("execution_date") or hdrs.get("date") or "")
+                )
                 tx_dt = _parse_iso_or_cas_date(raw_date_str)
                 if has_date_col and not tx_dt:
                     rejected_rows.append({"row": idx, "label": name, "field": "execution_date", "raw_value": raw_date_str, "reason": "INVALID_OR_MISSING_EXECUTION_DATE"})
@@ -318,11 +332,18 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                 amount = amount_parsed if amount_parsed > 0 else (units * nav_or_price).quantize(Decimal("0.01"))
                 asset_class = AssetClass.MUTUAL_FUND if is_groww_mf else _infer_asset_from_isin_or_label(isin, name)
 
-                order_type_raw = _sanitize_cell(row.get(hdrs.get("order type") or hdrs.get("type") or "")).upper()
+                order_type_raw = _sanitize_cell(
+                    row.get(hdrs.get("order type") or hdrs.get("order_type") or hdrs.get("type") or "")
+                ).upper()
+                norm_order_type = re.sub(r"[-_\s]+", " ", order_type_raw).strip()
                 if tx_dt:
-                    if "SIP" in order_type_raw:
+                    if "SWITCH OUT" in norm_order_type or "STP OUT" in norm_order_type:
+                        tx_type = "SWITCH_OUT"
+                    elif "SWITCH IN" in norm_order_type or "STP IN" in norm_order_type:
+                        tx_type = "SWITCH_IN"
+                    elif "SIP" in norm_order_type and "REVERSAL" not in norm_order_type and "SWP" not in norm_order_type:
                         tx_type = "SIP"
-                    elif "SELL" in order_type_raw or "REDEEM" in order_type_raw:
+                    elif any(k in norm_order_type for k in ("SELL", "REDEEM", "REDEMPTION", "SWP", "REVERSAL")):
                         tx_type = "SELL"
                     else:
                         tx_type = "BUY"
@@ -409,16 +430,17 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                 if qty is None or price is None or amount_parsed is None or charges is None:
                     continue
                 amount = amount_parsed if amount_parsed > 0 else (qty * price).quantize(Decimal("0.01"))
-                if raw_tx_type in ("REDEMPTION", "REDEEM", "SWP", "SALE"):
+                norm_tx_type = re.sub(r"[-_\s]+", " ", raw_tx_type).strip()
+                if norm_tx_type in ("REDEMPTION", "REDEEM", "SWP", "SALE"):
                     tx_type = "SELL"
-                elif raw_tx_type in ("PURCHASE", "ALLOTMENT"):
+                elif norm_tx_type in ("PURCHASE", "ALLOTMENT"):
                     tx_type = "BUY"
-                elif raw_tx_type in ("SWITCH IN", "SWITCH-IN"):
+                elif norm_tx_type in ("SWITCH IN", "STP IN"):
                     tx_type = "SWITCH_IN"
-                elif raw_tx_type in ("SWITCH OUT", "SWITCH-OUT"):
+                elif norm_tx_type in ("SWITCH OUT", "STP OUT"):
                     tx_type = "SWITCH_OUT"
                 else:
-                    tx_type = raw_tx_type
+                    tx_type = norm_tx_type.replace(" ", "_")
 
                 if tx_dt and tx_type:
                     transactions.append(

@@ -365,6 +365,9 @@ function resolveDeterministicLocalEnrichment(
   }
 
   // Never override plain P2P people unless explicit business keyword exists
+  if (isExplicitP2pInput(tx) && !hasStrongMerchantSignals(tx)) {
+    return null;
+  }
   const cleanCp = cp.replace(GATEWAY_PREFIX_RE, "").trim();
   const titleCandidate = cp && !/^(?:TO|BY)\s+TRANSFER|^(?:WDL|DEP)\s+TFR|\b(?:POS|ATM)\b/i.test(cp) ? cp : (narr || cp);
   const inferred = inferExpenseCategory(`${cleanCp} ${narr.replace(GATEWAY_PREFIX_RE, " ")}`);

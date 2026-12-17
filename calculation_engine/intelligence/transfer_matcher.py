@@ -194,8 +194,13 @@ def evaluate_transfer_evidence(
     c_ref = extract_transfer_reference(c_narr, cr.get("transaction_reference"))
 
     # 1. Exact Reference Match or Shared 10-16 digit RRN/UTR (highest confidence)
-    if d_ref and c_ref and d_ref == c_ref:
-        return True, Decimal("0.9900"), f"Exact reference identifier match ({d_ref})"
+    if d_ref and c_ref:
+        norm_d_ref = re.sub(r"[^A-Z0-9]", "", d_ref.upper())
+        norm_c_ref = re.sub(r"[^A-Z0-9]", "", c_ref.upper())
+        if norm_d_ref == norm_c_ref:
+            return True, Decimal("0.9900"), f"Exact reference identifier match ({d_ref})"
+        if len(norm_d_ref) >= 6 and len(norm_c_ref) >= 6:
+            return False, Decimal("0.0000"), f"Mismatched transfer references ({d_ref} != {c_ref})"
 
     shared_rrns = _extract_numeric_rrn_tokens(d_narr) & _extract_numeric_rrn_tokens(c_narr)
     if shared_rrns:

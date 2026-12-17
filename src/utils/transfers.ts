@@ -214,8 +214,19 @@ export function evaluateTransferEvidence(
   const cRef = extractTransferReference(cNarr, credit.transaction_reference);
 
   // 1. Exact Reference Match or Shared 10-16 digit RRN/UTR (highest confidence)
-  if (dRef && cRef && dRef === cRef) {
-    return { isMatch: true, confidence: 0.99, reason: `Exact reference identifier match (${dRef})` };
+  if (dRef && cRef) {
+    const normDRef = dRef.replace(/[^A-Z0-9]/gi, "").toUpperCase();
+    const normCRef = cRef.replace(/[^A-Z0-9]/gi, "").toUpperCase();
+    if (normDRef === normCRef) {
+      return { isMatch: true, confidence: 0.99, reason: `Exact reference identifier match (${dRef})` };
+    }
+    if (normDRef.length >= 6 && normCRef.length >= 6) {
+      return {
+        isMatch: false,
+        confidence: 0.0,
+        reason: `Mismatched transfer references (${dRef} != ${cRef})`,
+      };
+    }
   }
 
   const dRrns = extractNumericRrnTokens(dNarr);

@@ -1251,13 +1251,17 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       if (existing?.id) {
-        await supabaseAdmin
+        const { error: budgetUpdErr } = await supabaseAdmin
           .from("budgets")
           .update({ amount: amt })
           .eq("id", existing.id)
           .eq("user_id", userId);
+        if (budgetUpdErr) {
+          logger.error("Failed to update budget from Telegram webhook", "TelegramWebhook", budgetUpdErr, { userId, resolvedCat });
+          return NextResponse.json({ success: false, error: "Failed to save budget." }, { status: 500 });
+        }
       } else {
-        await supabaseAdmin.from("budgets").insert({
+        const { error: budgetInsErr } = await supabaseAdmin.from("budgets").insert({
           user_id: userId,
           category: resolvedCat,
           amount: amt,
@@ -1265,6 +1269,10 @@ export async function POST(req: NextRequest) {
           period: "monthly",
           alert_threshold: 80,
         });
+        if (budgetInsErr) {
+          logger.error("Failed to insert budget from Telegram webhook", "TelegramWebhook", budgetInsErr, { userId, resolvedCat });
+          return NextResponse.json({ success: false, error: "Failed to save budget." }, { status: 500 });
+        }
       }
 
       await invalidateCachedData([getUserCacheKey(userId, CACHE_KEYS.BUDGETS)]);

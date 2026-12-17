@@ -17,7 +17,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date, today_ist
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 from ..core.base_calculator import BaseCalculator
 from .tax_engine import classify_holding_tax_horizon
 
@@ -604,7 +604,7 @@ class PortfolioEngine(BaseCalculator):
         holdings: List[Dict[str, Any]] = inputs.get("holdings", [])
         transactions: List[Dict[str, Any]] = inputs.get("transactions", [])
         current_valuation_in = inputs.get("current_valuation")
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
         eval_today: date = parse_iso_date(inputs.get("valuation_date")) or today_ist()
 
         total_invested = Decimal("0.00")
@@ -719,6 +719,7 @@ class PortfolioEngine(BaseCalculator):
         charge_types = ("CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE")
 
         zero_amt_sell_incomplete = False
+        negative_qty_incomplete = False
         dated_tx_rows: List[Tuple[date, int, int, str, Dict[str, Any], Decimal, Decimal, Decimal]] = []
         for idx, tx in enumerate(transactions):
             t_type = str(tx.get("type") or tx.get("tx_type") or "").upper()
@@ -749,8 +750,14 @@ class PortfolioEngine(BaseCalculator):
                         earliest_buy_date = d_val
                 continue
 
+            if (t_type in buy_types or t_type in sell_types) and qty < Decimal("0"):
+                negative_qty_incomplete = True
+                continue
+
             total_charges += charges
             if not d_val:
+                if t_type in income_types and amt > Decimal("0"):
+                    dividends_interest += amt
                 continue
 
             tx_keys = {
@@ -766,9 +773,14 @@ class PortfolioEngine(BaseCalculator):
                 if v is not None and str(v).strip()
             }
 
-            if t_type in ("BONUS", "SPLIT"):
+            if t_type == "SPLIT":
                 dated_tx_rows.append((d_val, 0, idx, t_type, tx, max(Decimal("0"), amt), qty, charges))
-                if t_type == "BONUS" and tx_keys:
+                if charges > Decimal("0"):
+                    cash_flows.append((d_val, -charges))
+                continue
+            if t_type == "BONUS":
+                dated_tx_rows.append((d_val, 1, idx, t_type, tx, max(Decimal("0"), amt), qty, charges))
+                if tx_keys:
                     backed_holding_keys.update(tx_keys)
                 if charges > Decimal("0"):
                     cash_flows.append((d_val, -charges))
@@ -785,7 +797,7 @@ class PortfolioEngine(BaseCalculator):
             if t_type in buy_types:
                 cash_flows.append((d_val, -(amt + charges)))
                 total_contributions += amt
-                dated_tx_rows.append((d_val, 0, idx, t_type, tx, amt, qty, charges))
+                dated_tx_rows.append((d_val, 2, idx, t_type, tx, amt, qty, charges))
                 if tx_keys:
                     backed_holding_keys.update(tx_keys)
                 else:
@@ -798,7 +810,7 @@ class PortfolioEngine(BaseCalculator):
                 if net_inflow != Decimal("0"):
                     cash_flows.append((d_val, net_inflow))
                 total_withdrawals += amt
-                dated_tx_rows.append((d_val, 1, idx, t_type, tx, amt, qty, charges))
+                dated_tx_rows.append((d_val, 3, idx, t_type, tx, amt, qty, charges))
             elif t_type in withdrawal_types:
                 net_inflow = amt - charges
                 if net_inflow != Decimal("0"):
@@ -814,7 +826,8 @@ class PortfolioEngine(BaseCalculator):
         fifo_lots: Dict[str, List[List[Decimal]]] = defaultdict(list)
         alias_to_bucket: Dict[str, str] = {}
         realized_pnl = Decimal("0.00")
-        realized_pnl_incomplete = zero_amt_sell_incomplete
+        matched_fifo_charges = Decimal("0.00")
+        realized_pnl_incomplete = zero_amt_sell_incomplete or negative_qty_incomplete
         sell_exceeded_lots = False
         dated_tx_rows.sort(key=lambda r: (r[0], r[1], r[2]))
 
@@ -849,7 +862,7 @@ class PortfolioEngine(BaseCalculator):
         for _, _, _, t_type, tx, amt, qty, charges in dated_tx_rows:
             instr_key = _resolve_fifo_bucket(tx)
             if t_type == "BONUS" and qty > Decimal("0"):
-                fifo_lots[instr_key].append([qty, Decimal("0")])
+                fifo_lots[instr_key].append([qty, Decimal("0"), Decimal("0")])
                 continue
             if t_type == "SPLIT":
                 ratio = to_decimal(tx.get("split_ratio") or tx.get("ratio") or 0)
@@ -862,11 +875,13 @@ class PortfolioEngine(BaseCalculator):
                     for lot in lots:
                         lot[0] = lot[0] * ratio
                         lot[1] = lot[1] / ratio
+                        lot[2] = lot[2] / ratio
                 continue
             if t_type in buy_types:
                 if qty > Decimal("0"):
                     unit_cost = (amt + charges) / qty
-                    fifo_lots[instr_key].append([qty, unit_cost])
+                    buy_charge_per_unit = charges / qty
+                    fifo_lots[instr_key].append([qty, unit_cost, buy_charge_per_unit])
             elif t_type in sell_types:
                 if qty <= Decimal("0"):
                     realized_pnl_incomplete = True
@@ -879,6 +894,7 @@ class PortfolioEngine(BaseCalculator):
                     lot = lots[0]
                     take = min(remaining, lot[0])
                     realized_pnl += (proceeds_per_unit - lot[1] - charges_per_unit) * take
+                    matched_fifo_charges += (lot[2] + charges_per_unit) * take
                     lot[0] -= take
                     remaining -= take
                     if lot[0] <= Decimal("0.000001"):
@@ -932,7 +948,8 @@ class PortfolioEngine(BaseCalculator):
         unrealized_pnl = final_portfolio_value - total_invested
         if sell_exceeded_lots:
             reconciliation_mode = "INCOMPLETE_COST_BASIS"
-            total_pnl = unrealized_pnl + realized_pnl + dividends_interest - total_charges
+            unmatched_and_standalone_charges = max(Decimal("0.00"), total_charges - quantize_currency(matched_fifo_charges))
+            total_pnl = unrealized_pnl + realized_pnl + dividends_interest - unmatched_and_standalone_charges
         else:
             if total_contributions > Decimal("0") and unbacked_open_invested == Decimal("0"):
                 reconciliation_mode = "COMPLETE_CASHFLOW_HISTORY"

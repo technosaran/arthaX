@@ -282,12 +282,12 @@ export default function LedgerSection() {
           .order("name", { ascending: true }),
         supabase
           .from("income")
-          .select("id, title, amount, category, frequency, account_id, received_date, notes, created_at")
+          .select("id, title, amount, category, frequency, account_id, received_date, notes, transaction_type, transfer_id, created_at")
           .eq("user_id", user.id)
           .order("received_date", { ascending: false }),
         supabase
           .from("expenses")
-          .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
+          .select("id, title, amount, category, account_id, expense_date, notes, tags, transaction_type, transfer_id, created_at")
           .eq("user_id", user.id)
           .order("expense_date", { ascending: false }),
         supabase
@@ -324,29 +324,43 @@ export default function LedgerSection() {
           return a.name.localeCompare(b.name);
         });
 
-        const mappedIncome: RawIncomeItem[] = (incomeRes.data || []).map((item) => ({
-          id: item.id,
-          title: item.title,
-          amount: Number(item.amount) || 0,
-          category: item.category,
-          frequency: item.frequency || "Monthly",
-          account_id: item.account_id,
-          received_date: item.received_date,
-          notes: item.notes,
-          created_at: item.created_at,
-        }));
+        const mappedIncome: RawIncomeItem[] = (incomeRes.data || [])
+          .filter((item) => {
+            const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+            if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+            if ((item as { transfer_id?: string | null }).transfer_id) return false;
+            return true;
+          })
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            amount: Number(item.amount) || 0,
+            category: item.category,
+            frequency: item.frequency || "Monthly",
+            account_id: item.account_id,
+            received_date: item.received_date,
+            notes: item.notes,
+            created_at: item.created_at,
+          }));
 
-        const mappedExpenses: RawExpenseItem[] = (expensesRes.data || []).map((item) => ({
-          id: item.id,
-          title: item.title,
-          amount: Number(item.amount) || 0,
-          category: item.category,
-          account_id: item.account_id,
-          expense_date: item.expense_date,
-          notes: item.notes,
-          tags: Array.isArray(item.tags) ? item.tags : [],
-          created_at: item.created_at,
-        }));
+        const mappedExpenses: RawExpenseItem[] = (expensesRes.data || [])
+          .filter((item) => {
+            const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+            if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
+            if ((item as { transfer_id?: string | null }).transfer_id) return false;
+            return true;
+          })
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            amount: Number(item.amount) || 0,
+            category: item.category,
+            account_id: item.account_id,
+            expense_date: item.expense_date,
+            notes: item.notes,
+            tags: Array.isArray(item.tags) ? item.tags : [],
+            created_at: item.created_at,
+          }));
 
         const mappedTransfers: RawTransferItem[] = (transfersRes?.data || []).map((t) => ({
           id: t.id,
@@ -506,21 +520,24 @@ export default function LedgerSection() {
       return createdA - createdB;
     });
 
-    const totalCredits = combined
-      .filter((e) => e.type === "CREDIT" && Boolean(e.account_id))
-      .reduce((sum, e) => sum + e.amount, 0);
-    const totalDebits = combined
-      .filter((e) => e.type === "DEBIT" && Boolean(e.account_id))
-      .reduce((sum, e) => sum + e.amount, 0);
+    let totalCredits = 0;
+    let totalDebits = 0;
+    combined.forEach((e) => {
+      if (e.type === "CREDIT" && e.account_id) {
+        totalCredits = addMoney(totalCredits, e.amount);
+      } else if (e.type === "DEBIT" && e.account_id) {
+        totalDebits = addMoney(totalDebits, e.amount);
+      }
+    });
 
-    const baselinePortfolio = totalPortfolioBalance - (totalCredits - totalDebits);
+    const baselinePortfolio = subMoney(totalPortfolioBalance, subMoney(totalCredits, totalDebits));
 
     let running = baselinePortfolio;
     combined.forEach((entry) => {
       if (entry.type === "CREDIT" && entry.account_id) {
-        running += entry.amount;
+        running = addMoney(running, entry.amount);
       } else if (entry.type === "DEBIT" && entry.account_id) {
-        running -= entry.amount;
+        running = subMoney(running, entry.amount);
       }
       entry.runningBalance = running;
     });

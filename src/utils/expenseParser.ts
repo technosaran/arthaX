@@ -449,7 +449,7 @@ const COMPILED_CATEGORY_RULES: Array<{ category: string; regex: RegExp }> = RAW_
   ({ category, keywords }) => {
     const parts = keywords.map((kw) => {
       const escaped = escapeRegExp(kw);
-      if (SHORT_BOUNDARY_WORDS.has(kw) || (!kw.includes(" ") && kw.length <= 4)) {
+      if (SHORT_BOUNDARY_WORDS.has(kw) || (!kw.includes(" ") && /^[a-z0-9]/i.test(kw) && /[a-z0-9]$/i.test(kw))) {
         return `\\b${escaped}\\b`;
       }
       return escaped;

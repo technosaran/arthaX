@@ -4,7 +4,7 @@ import { logger } from "@/utils/logger";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { upsertStatementPasswordHint } from "@/lib/backend/passwordHints";
 import { reconcileInternalTransfers } from "@/utils/transfers";
-import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport } from "@/utils/canonicalLedgerSync";
+import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport, hasConflictingMerchantSignals } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
@@ -400,11 +400,17 @@ async function loadProcessedGmailSkips(
         : null;
       const expectedParserVer = getExpectedStatementParserVersion(row?.bank_name);
 
-      if (msgId && attId) {
-        priorJobStates.set(`${msgId}:${attId}`, {
+      if (msgId && (attId || fnLower)) {
+        const stateObj = {
           retryCount,
           parserVersion: recordedParserVer,
-        });
+        };
+        if (attId) {
+          priorJobStates.set(`${msgId}:${attId}`, stateObj);
+        }
+        if (fnLower) {
+          priorJobStates.set(`${msgId}::fn:${fnLower}`, stateObj);
+        }
       }
 
       const isTerminalSettled =
@@ -1270,6 +1276,17 @@ async function executeSyncUserGmailStatements(
       }
     };
 
+    for (const panMismatchItem of pySkippedPanMismatch) {
+      await upsertCasAttachmentJob({
+        item: panMismatchItem,
+        fallbackFileName: "CAS.pdf",
+        status: "FAILED",
+        errorCode: "SKIPPED_PAN_MISMATCH",
+        errorMessage: `CAS PAN (${panMismatchItem?.pan_masked || "unknown"}) does not match your saved profile PAN.`,
+        extraMeta: { pan_masked: panMismatchItem?.pan_masked || null },
+      });
+    }
+
     for (const failedCas of casFailedStatements) {
       const errMsgs = Array.isArray(failedCas?.errors) ? failedCas.errors.map(String) : [];
       await upsertCasAttachmentJob({
@@ -1457,13 +1474,17 @@ async function executeSyncUserGmailStatements(
       attachmentId: string,
       bankName: string,
       stmtParserVersion?: unknown,
-      baseMeta?: Record<string, unknown>
+      baseMeta?: Record<string, unknown>,
+      fileNameHint?: string
     ) => {
       const parserVer =
         typeof stmtParserVersion === "string" && stmtParserVersion.trim()
           ? stmtParserVersion.trim()
           : getExpectedStatementParserVersion(bankName);
-      const prev = priorJobStates.get(`${messageId}:${attachmentId}`);
+      const normalizedFn = String(fileNameHint || "").trim().toLowerCase();
+      const prev =
+        (normalizedFn ? priorJobStates.get(`${messageId}::fn:${normalizedFn}`) : undefined) ||
+        priorJobStates.get(`${messageId}:${attachmentId}`);
       const nextRetryCount =
         prev && prev.parserVersion === parserVer
           ? Math.min(MAX_ATTACHMENT_PARSE_RETRIES + 1, prev.retryCount + 1)
@@ -1503,7 +1524,8 @@ async function executeSyncUserGmailStatements(
           attachmentId,
           bankName,
           stmt.parser_version,
-          stmt.email_metadata || {}
+          stmt.email_metadata || {},
+          fileName
         );
         const { error: failJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
@@ -1571,7 +1593,8 @@ async function executeSyncUserGmailStatements(
             ...(stmt.email_metadata || {}),
             reconciliation_status: blockCode,
             import_eligible: false,
-          }
+          },
+          fileName
         );
         const { error: blockJobErr } = await supabaseAdmin.from("statement_attachment_jobs").upsert(
           {
@@ -1816,6 +1839,7 @@ async function executeSyncUserGmailStatements(
           classification_confidence: t.classification_confidence || 0.85,
           classification_reason: t.classification_reason,
           is_transfer: t.is_transfer || false,
+          needs_review: Boolean(t.requires_review || (t.classification_confidence ?? 0.85) < 0.78),
           tags: t.tags,
           raw_data: t.raw_metadata || {},
         };
@@ -1845,7 +1869,12 @@ async function executeSyncUserGmailStatements(
           p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
           p_reconciliation_error: validation.errors?.length ? validation.errors.join("; ") : null,
           p_parser_version: stmt.parser_version || "2.0.0",
-          p_raw_metadata: stmt.email_metadata || {},
+          p_raw_metadata: {
+            ...(stmt.email_metadata || {}),
+            ...(stmt.raw_metadata && typeof stmt.raw_metadata === "object" ? stmt.raw_metadata : {}),
+            validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
+            validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
+          },
           p_transactions: rpcTxPayload,
           p_note_prefix: "Bank statement import",
           p_default_expense_category: "Other & Contingency",
@@ -2500,6 +2529,14 @@ async function executeSyncUserGmailStatements(
               : {}
           ) as Record<string, unknown>;
 
+          const alertMerchantText = [
+            tx.merchant_name,
+            tx.counterparty_name,
+            tx.normalized_narration,
+            tx.original_narration,
+          ]
+            .filter((v) => typeof v === "string" && v.trim())
+            .join(" ");
           const txDateMs = Date.parse(`${txDate}T00:00:00Z`);
           const isDup =
             dir === "DEBIT"
@@ -2508,6 +2545,7 @@ async function executeSyncUserGmailStatements(
                   if (rowPaise <= 0 || rowPaise !== txPaise) return false;
                   const rowNotes = String(row.notes || "").toLowerCase();
                   if (ref.length >= 8 && rowNotes.includes(ref)) return true;
+                  if (hasConflictingMerchantSignals(rowNotes, alertMerchantText)) return false;
                   const acctOk = !row.account_id || !targetAccountId || row.account_id === targetAccountId;
                   if (!acctOk) return false;
                   if (row.expense_date === txDate) return true;
@@ -2527,6 +2565,7 @@ async function executeSyncUserGmailStatements(
                   if (rowPaise <= 0 || rowPaise !== txPaise) return false;
                   const rowNotes = String(row.notes || "").toLowerCase();
                   if (ref.length >= 8 && rowNotes.includes(ref)) return true;
+                  if (hasConflictingMerchantSignals(rowNotes, alertMerchantText)) return false;
                   const acctOk = !row.account_id || !targetAccountId || row.account_id === targetAccountId;
                   if (!acctOk) return false;
                   if (row.received_date === txDate) return true;

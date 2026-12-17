@@ -41,14 +41,22 @@ def get_currency_precision(currency_code: Optional[str]) -> Decimal:
     return CURRENCY_PRECISION_MAP.get(currency_code.strip().upper(), CURRENCY_PLACES)
 
 
-def to_decimal(val: Any, default: Union[str, Decimal] = "0.00", strict: bool = True) -> Decimal:
+def to_decimal(
+    val: Any,
+    default: Union[str, Decimal] = "0.00",
+    strict: bool = True,
+    allow_none: bool = True,
+) -> Decimal:
     """
     Safely converts numeric, string, or Decimal input into a Python Decimal.
     Guarantees no binary floating-point string representations.
-    Missing values use the supplied default. Invalid supplied values raise by default;
-    strict=False is an explicit opt-in for non-financial display/fallback use.
+    Missing (None) values use the supplied default unless allow_none=False.
+    Invalid supplied values raise by default; strict=False is an explicit opt-in
+    for non-financial display/fallback use.
     """
     if val is None:
+        if not allow_none and strict:
+            raise InvalidFinancialDataError("Monetary input cannot be None")
         return Decimal(str(default))
 
     if isinstance(val, Decimal):
@@ -99,8 +107,8 @@ def to_decimal(val: Any, default: Union[str, Decimal] = "0.00", strict: bool = T
 
 
 def parse_monetary_decimal(val: Any) -> Decimal:
-    """Strictly parses monetary inputs, rejecting NaN, Infinity, and invalid data."""
-    return to_decimal(val, strict=True)
+    """Strictly parses monetary inputs, rejecting None, NaN, Infinity, and invalid data."""
+    return to_decimal(val, strict=True, allow_none=False)
 
 
 def quantize_currency(

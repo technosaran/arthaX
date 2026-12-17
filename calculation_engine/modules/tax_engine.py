@@ -783,7 +783,6 @@ class TaxEngine(BaseCalculator):
             price = to_decimal(b.get("price") or b.get("avg_buy_price", 0))
             is_zero_cost_allotment = bool(
                 price == Decimal("0")
-                and ("price" in b or "avg_buy_price" in b)
                 and (
                     b.get("is_bonus")
                     or str(b.get("transaction_subtype") or b.get("lot_type") or b.get("type") or "").strip().upper() in ("BONUS", "GIFT", "ESOP_GRANT")
@@ -1008,8 +1007,20 @@ class TaxEngine(BaseCalculator):
         split_events: List[Dict[str, Any]] = []
         if not realized_trades and not (buy_lots or sell_orders) and inputs.get("transactions"):
             txs = inputs.get("transactions", [])
-            buy_lots = [t for t in txs if str(t.get("type", "")).upper() in ("BUY", "SIP", "PURCHASE", "SWITCH_IN", "BONUS")]
-            sell_orders = [t for t in txs if str(t.get("type", "")).upper() in ("SELL", "REDEEM", "SWP", "MATURITY_REDEMPTION", "SWITCH_OUT")]
+            buy_lots = [
+                t for t in txs
+                if str(t.get("type", "")).upper() in (
+                    "BUY", "SIP", "PURCHASE", "SWITCH_IN", "BONUS",
+                    "RIGHTS", "MERGER_IN", "ALLOTMENT", "DRIP", "DIVIDEND_REINVEST",
+                )
+            ]
+            sell_orders = [
+                t for t in txs
+                if str(t.get("type", "")).upper() in (
+                    "SELL", "REDEEM", "REDEMPTION", "SALE", "SWP",
+                    "MATURITY_REDEMPTION", "SWITCH_OUT", "MERGER_OUT",
+                )
+            ]
             split_events = [t for t in txs if str(t.get("type", "")).upper() == "SPLIT"]
 
         if not realized_trades and sell_orders:
@@ -1561,11 +1572,17 @@ class TaxEngine(BaseCalculator):
         # Surcharge + Marginal Relief analysis (with 15% cap on Sec 111A & Sec 112A)
         is_new_regime_flag = str(inputs.get("tax_regime") or "new").strip().lower() != "old"
         normal_inc_for_surcharge = to_decimal(inputs.get("normal_taxable_income", 0))
-        if normal_inc_for_surcharge <= Decimal("0.00") and regime_comparison is not None:
+        normal_tax_after_rebate = Decimal("0.00")
+        explicit_base_tax: Optional[Decimal] = None
+        if regime_comparison is not None:
             key = "newRegime" if is_new_regime_flag else "oldRegime"
-            normal_inc_for_surcharge = to_decimal(regime_comparison[key]["taxableIncome"])
+            if normal_inc_for_surcharge <= Decimal("0.00"):
+                normal_inc_for_surcharge = to_decimal(regime_comparison[key]["taxableIncome"])
+            normal_tax_after_rebate = to_decimal(regime_comparison[key]["taxAfterRebate"])
+            explicit_base_tax = normal_tax_after_rebate + equity_stcg_tax + equity_ltcg_tax
         surcharge_analysis = self.calculate_surcharge_with_marginal_relief(
             taxable_income=normal_inc_for_surcharge + max(Decimal("0.00"), adjusted_equity_stcg) + taxable_equity_ltcg,
+            base_tax=explicit_base_tax,
             normal_income=normal_inc_for_surcharge,
             equity_stcg_income=max(Decimal("0.00"), adjusted_equity_stcg),
             equity_ltcg_taxable=taxable_equity_ltcg,
@@ -1577,11 +1594,29 @@ class TaxEngine(BaseCalculator):
         )
 
         # Advance Tax Quarterly Schedule (Sec 234C)
+        # Note: crypto_tax already applies effective_rate (30% + 4% cess = 31.2%), so do NOT double-add cess on crypto_tax.
+        # Non-equity LTCG, debt, bullion, bonds, and F&O base taxes are before 4% cess; include their 4% cess here.
         explicit_net_tax = inputs.get("net_tax_payable")
         if explicit_net_tax is not None:
             adv_tax_base = to_decimal(explicit_net_tax)
         else:
-            adv_tax_base = total_estimated_tax + to_decimal(surcharge_analysis["surcharge"]) + to_decimal(surcharge_analysis["cess"])
+            other_cg_and_fno_tax = (
+                non_equity_ltcg_tax
+                + debt_tax
+                + bullion_ltcg_tax
+                + bullion_stcg_tax
+                + bonds_ltcg_tax
+                + bonds_stcg_tax
+                + fno_tax
+            )
+            other_cg_and_fno_cess = quantize_currency(other_cg_and_fno_tax * Decimal("0.04"))
+            adv_tax_base = (
+                total_estimated_tax
+                + normal_tax_after_rebate
+                + to_decimal(surcharge_analysis["surcharge"])
+                + to_decimal(surcharge_analysis["cess"])
+                + other_cg_and_fno_cess
+            )
 
         advance_tax_schedule = self.calculate_advance_tax_schedule(
             net_tax_payable=adv_tax_base,

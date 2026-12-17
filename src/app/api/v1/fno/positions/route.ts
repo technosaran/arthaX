@@ -915,6 +915,19 @@ export const PUT = createApiRoute({
             req
           );
         }
+        if (rpcExecErr && rpcExecErr.code === "23505") {
+          return apiSuccess(
+            {
+              position: pos,
+              deduplicated: true,
+              executionId: execution_id,
+              realizedPnL: 0,
+            },
+            undefined,
+            200,
+            req
+          );
+        }
         if (rpcExecErr && !isMissingRpcError(rpcExecErr)) {
           logger.error("F&O record execution RPC failed", "FnoAPI", rpcExecErr, { userId });
           return apiError(safeServerErrorMessage(rpcExecErr, "Failed to record execution."), "INTERNAL_SERVER_ERROR", 500, undefined, req);

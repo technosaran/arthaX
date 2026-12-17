@@ -311,7 +311,11 @@ export const InvestmentsScreen = () => {
                   <View style={{ alignItems: 'flex-end' }}>
                     <CurrencyText amount={mf.currentValue} style={{ fontSize: 16, fontWeight: '800' }} />
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                      <Badge label={`${mf.xirr}% XIRR`} size="sm" variant="credit" />
+                      <Badge
+                        label={`${mf.xirr >= 0 ? '+' : ''}${mf.xirr}% Return`}
+                        size="sm"
+                        variant={mf.xirr >= 0 ? 'credit' : 'debit'}
+                      />
                     </View>
                   </View>
                 </View>

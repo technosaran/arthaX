@@ -16,7 +16,7 @@ from ..core.precision import (
     DEFAULT_CURRENCY,
 )
 from ..core.base_calculator import BaseCalculator
-from ..core.validators import parse_iso_date, today_ist
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 
 
 CATEGORY_ALIASES: Dict[str, str] = {
@@ -70,7 +70,7 @@ class BudgetEngine(BaseCalculator):
         raw_budgets: List[Dict[str, Any]] = inputs.get("budgets", [])
         raw_expenses: List[Dict[str, Any]] = inputs.get("expenses", [])
         target_month: Optional[str] = inputs.get("target_month")
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
         rollover_enabled: bool = inputs.get("rollover_enabled", False)
 
         # 1. Aggregate expenses by category for target month
@@ -191,16 +191,18 @@ class BudgetEngine(BaseCalculator):
         for cat_key, spent_amt in category_spending.items():
             if cat_key not in processed_categories:
                 unbudgeted_total_spent += spent_amt
+                is_over = spent_amt > Decimal("0.00")
+                overspent_amt = spent_amt if is_over else Decimal("0.00")
                 unbudgeted_cards.append({
                     "category": category_display.get(cat_key, cat_key),
                     "budget_amount": "0.00",
                     "spent_amount": str(quantize_currency(spent_amt)),
                     "remaining_amount": str(quantize_currency(-spent_amt)),
-                    "utilization_percent": 100.0,
+                    "utilization_percent": 100.0 if is_over else 0.0,
                     "alert_threshold": 80,
-                    "is_over_budget": True,
+                    "is_over_budget": is_over,
                     "is_warning": False,
-                    "overspent_amount": str(quantize_currency(spent_amt)),
+                    "overspent_amount": str(quantize_currency(overspent_amt)),
                     "expense_count": category_expense_counts.get(cat_key, 0),
                     "is_unbudgeted": True,
                 })

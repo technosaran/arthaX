@@ -224,11 +224,6 @@ export async function GET(
     return apiUnauthorized(authError || "Unauthorized", req);
   }
 
-  const csrfError = verifyMutationCsrfOrigin(req, userId);
-  if (csrfError) {
-    return csrfError;
-  }
-
   const rl = await rateLimit(`calc_get:${userId}`, 90, 60);
   if (!rl.success) {
     return apiRateLimited("Rate limit exceeded. Please try again shortly.", req);

@@ -435,6 +435,7 @@ class IndianBankAdapter(BaseBankAdapter):
 
         numeric_tokens: List[Decimal] = []
         trail_dir: Optional[str] = None
+        amt_dir_marker: Optional[str] = None
         saw_dash_slot = False
         amt_token_idx: Optional[int] = None
 
@@ -443,8 +444,11 @@ class IndianBankAdapter(BaseBankAdapter):
             up_tok = raw_tok.upper()
 
             if up_tok in ("CR", "CR.", "(CR)", "(CR.)", "DR", "DR.", "(DR)", "(DR.)"):
+                marker_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
                 if not numeric_tokens:
-                    trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
+                    trail_dir = marker_dir
+                elif len(numeric_tokens) == 1:
+                    amt_dir_marker = marker_dir
                 continue
             if up_tok in ("INR", "RS", "RS.", "₹"):
                 continue
@@ -457,7 +461,8 @@ class IndianBankAdapter(BaseBankAdapter):
                 if not numeric_tokens and ("DR" in up_tok or "CR" in up_tok):
                     trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
                 elif len(numeric_tokens) == 1 and ("DR" in up_tok or "CR" in up_tok):
-                    trail_dir = "CREDIT" if "CR" in up_tok else "DEBIT"
+                    amt_dir_marker = "CREDIT" if "CR" in up_tok else "DEBIT"
+                    trail_dir = amt_dir_marker
                 numeric_tokens.append(val)
                 amt_token_idx = i
                 if len(numeric_tokens) >= 3:
@@ -504,6 +509,9 @@ class IndianBankAdapter(BaseBankAdapter):
             elif "CR" in amt_tok:
                 direction = "CREDIT"
                 dir_reason = "EXPLICIT_CR_TOKEN"
+            elif amt_dir_marker and not saw_dash_slot:
+                direction = amt_dir_marker
+                dir_reason = f"EXPLICIT_{'CR' if amt_dir_marker == 'CREDIT' else 'DR'}_TOKEN"
             elif prev_is_dir and len(numeric_tokens) == 1:
                 direction = prev_is_dir
                 dir_reason = "TRAILING_CR_DR_MARKER"

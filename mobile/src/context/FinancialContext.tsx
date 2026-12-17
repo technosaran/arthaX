@@ -209,7 +209,10 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   };
 
+  const activeReqSeqRef = React.useRef(0);
+
   const loadData = useCallback(async () => {
+    const reqSeq = ++activeReqSeqRef.current;
     try {
       const demo = Boolean(isDemoUser && !user);
       const accs = await fetchAccounts(demo);
@@ -243,6 +246,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ]);
 
       const budgetRes = await fetchBudgetsWithSpend(demo, txs);
+      if (reqSeq !== activeReqSeqRef.current) return;
 
       setAccounts(accs);
       setTransactions(txs);
@@ -267,8 +271,29 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [isDemoUser, user]);
 
   useEffect(() => {
+    if (!user && !isDemoUser) {
+      activeReqSeqRef.current += 1;
+      setAccounts([]);
+      setTransactions([]);
+      setStocks([]);
+      setMutualFunds([]);
+      setBullion([]);
+      setBullionTotalValue(0);
+      setBullionTotalInvested(0);
+      setCryptoAssets([]);
+      setBonds([]);
+      setFnoPositions([]);
+      setGoals([]);
+      setFamilyMembersCount(0);
+      setBudgets([]);
+      setTotalBudgetLimit(0);
+      setNetWorthHistory([]);
+      setStatementBounds(null);
+      setIsLoading(false);
+      return;
+    }
     loadData();
-  }, [loadData]);
+  }, [loadData, user, isDemoUser]);
 
   const refreshData = async () => {
     setIsRefreshing(true);
@@ -352,9 +377,17 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return list;
   }, [demoMode, stocks, mutualFunds, bullionTotalInvested, bullionTotalValue, bonds]);
 
-  // AFCE Dynamic Math Engines
+  // AFCE Dynamic Math Engines (scoped strictly to current IST calendar month for cashflow)
   const cashFlow = useMemo(() => {
-    return calculateGenuineCashFlow(transactions);
+    const istMonthPrefix = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+    }).format(new Date());
+    const currentMonthTxs = transactions.filter((tx) =>
+      String(tx.transaction_date || '').startsWith(istMonthPrefix)
+    );
+    return calculateGenuineCashFlow(currentMonthTxs);
   }, [transactions]);
 
   const netWorth = useMemo(() => {

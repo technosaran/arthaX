@@ -265,6 +265,36 @@ export async function syncCanonicalRowsToLedger({
  * that duplicate an imported bank statement DEBIT row (matched strictly by exact amount +
  * UTR/RRN reference or exact amount + date + account + family_member:<id> tag).
  */
+export function hasConflictingMerchantSignals(existingText: string, candidateText: string): boolean {
+  const STOP_TOKENS = new Set([
+    "gmail", "alert", "import", "statement", "upi", "neft", "imps", "rtgs", "pos",
+    "atm", "ref", "debited", "credited", "paid", "transfer", "bank", "card",
+    "account", "payment", "the", "for", "and", "from", "with", "inr", "rs",
+    "transaction", "purchase", "expense", "income", "via", "sent", "received",
+    "p2p", "p2m", "p2a", "okicici", "okaxis", "oksbi", "okhdfcbank", "ybl", "ibl",
+  ]);
+  const extractTokens = (raw: string): string[] =>
+    (raw || "")
+      .toLowerCase()
+      .replace(/\[ref[^\]]*\]/gi, " ")
+      .replace(/[^a-z]+/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !STOP_TOKENS.has(t));
+
+  const left = extractTokens(existingText);
+  const right = extractTokens(candidateText);
+  if (left.length === 0 || right.length === 0) return false;
+
+  for (const a of left) {
+    for (const b of right) {
+      if (a === b || (a.length >= 4 && b.includes(a)) || (b.length >= 4 && a.includes(b))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 async function deduplicateUnlinkedDirectionAlerts(params: {
   supabaseAdmin: SupabaseClient;
   userId: string;
@@ -278,6 +308,10 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
     transaction_reference?: string | null;
     matched_family_member_id?: string | null;
     is_transfer?: boolean | null;
+    merchant_name?: string | null;
+    counterparty_name?: string | null;
+    normalized_narration?: string | null;
+    original_narration?: string | null;
   }>;
   gmailAlertOnly: boolean;
 }): Promise<number> {
@@ -292,7 +326,7 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
 
   const query = supabaseAdmin
     .from(table)
-    .select(`id, amount, ${dateColumn}, account_id, notes, tags`)
+    .select(`id, amount, ${dateColumn}, account_id, title, notes, tags`)
     .eq("user_id", userId)
     .gte(dateColumn, minDate.toISOString().slice(0, 10))
     .lte(dateColumn, maxDate.toISOString().slice(0, 10));
@@ -328,6 +362,20 @@ async function deduplicateUnlinkedDirectionAlerts(params: {
 
       const ref = (tx.transaction_reference || "").trim().toLowerCase();
       const refMatch = ref.length >= 8 && rowNotes.includes(ref);
+
+      const merchantText = [
+        tx.merchant_name,
+        tx.counterparty_name,
+        tx.normalized_narration,
+        tx.original_narration,
+      ]
+        .filter((v) => typeof v === "string" && v.trim())
+        .join(" ");
+      const conflictMerchant = hasConflictingMerchantSignals(
+        `${String(row.title || "")} ${String(row.notes || "")}`,
+        merchantText
+      );
+      if (!refMatch && conflictMerchant) continue;
 
       const sameDate = rowDateStr === tx.transaction_date;
       const txDateMs = tx.transaction_date ? Date.parse(`${tx.transaction_date}T00:00:00Z`) : NaN;
@@ -374,6 +422,10 @@ export async function deduplicateUnlinkedExpensesAfterStatementImport(params: {
     direction?: string | null;
     transaction_reference?: string | null;
     matched_family_member_id?: string | null;
+    merchant_name?: string | null;
+    counterparty_name?: string | null;
+    normalized_narration?: string | null;
+    original_narration?: string | null;
     is_transfer?: boolean | null;
   }>;
 }): Promise<number> {

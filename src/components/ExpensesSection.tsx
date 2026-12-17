@@ -684,7 +684,7 @@ export default function ExpensesSection() {
                 body: JSON.stringify({
                   match_field: ruleField,
                   match_pattern: rulePattern.trim(),
-                  assigned_category: category,
+                  assigned_category: primaryCategory,
                   assigned_type: "EXPENSE",
                 }),
               });
@@ -697,7 +697,7 @@ export default function ExpensesSection() {
           showToast(
             ruleSaved ? "Expense Updated & Rule Saved" : ruleFailed ? "Expense Updated (Rule Not Saved)" : "Expense Updated",
             ruleSaved
-              ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${category}.`
+              ? `${title.trim()} updated and future "${rulePattern.trim()}" transactions will auto-categorize as ${primaryCategory}.`
               : ruleFailed
               ? `${title.trim()} was updated, but saving the auto-categorization rule failed.`
               : `${title.trim()} (${formatINR(parsedAmount)}) updated and balances reconciled.`,

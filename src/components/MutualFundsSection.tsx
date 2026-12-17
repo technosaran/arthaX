@@ -764,7 +764,7 @@ export default function MutualFundsSection() {
     const catMap: Record<string, number> = {};
     holdings.forEach((h) => {
       const nav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
-      const val = (Number(h.units) || 0) * nav;
+      const val = Math.max(0, (Number(h.units) || 0) * nav);
       const cat = h.category || "Equity";
       catMap[cat] = (catMap[cat] || 0) + val;
     });
@@ -785,7 +785,7 @@ export default function MutualFundsSection() {
     const amcMap: Record<string, number> = {};
     holdings.forEach((h) => {
       const nav = quotes[h.scheme_code]?.currentNav || h.current_nav || h.avg_nav;
-      const val = (Number(h.units) || 0) * nav;
+      const val = Math.max(0, (Number(h.units) || 0) * nav);
       const amc = h.fund_house || "Other";
       amcMap[amc] = (amcMap[amc] || 0) + val;
     });

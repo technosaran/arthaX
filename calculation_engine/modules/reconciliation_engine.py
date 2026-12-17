@@ -16,7 +16,7 @@ from ..core.precision import (
     quantize_units,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, validate_currency_code
 from ..core.base_calculator import BaseCalculator
 
 
@@ -40,7 +40,7 @@ class ReconciliationEngine(BaseCalculator):
         transfers: List[Dict[str, Any]] = inputs.get("transfers", [])
         holdings: List[Dict[str, Any]] = inputs.get("holdings", [])
         reported_net_worth_in = inputs.get("reported_net_worth")
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
 
         discrepancies = []
         warnings = []
@@ -111,7 +111,9 @@ class ReconciliationEngine(BaseCalculator):
             if amt <= Decimal("0.00"):
                 invalid_amount_entries += 1
             if not _is_transfer_row(exp):
-                non_transfer_expense_sum += amt
+                refund_amt = max(Decimal("0.00"), to_decimal(exp.get("refund_amount", 0)))
+                net_exp_amt = max(Decimal("0.00"), amt - refund_amt)
+                non_transfer_expense_sum += net_exp_amt
 
         for inc in income:
             amt = to_decimal(inc.get("amount", 0))
@@ -233,7 +235,9 @@ class ReconciliationEngine(BaseCalculator):
                 continue
             a_id = exp.get("account_id")
             if a_id:
-                account_flows[str(a_id)]["expenses"] += to_decimal(exp.get("amount", 0))
+                amt = to_decimal(exp.get("amount", 0))
+                refund_amt = max(Decimal("0.00"), to_decimal(exp.get("refund_amount", 0)))
+                account_flows[str(a_id)]["expenses"] += max(Decimal("0.00"), amt - refund_amt)
 
         for tr in transfers:
             from_id = tr.get("from_account_id")
@@ -327,7 +331,11 @@ class ReconciliationEngine(BaseCalculator):
             )
 
             if is_liab:
-                total_liabilities += abs(bal)
+                # Overpaid credit card / loan (< 0) acts as a positive cash credit asset
+                if bal < Decimal("0.00"):
+                    total_assets += abs(bal)
+                else:
+                    total_liabilities += bal
             else:
                 total_assets += bal
 
@@ -349,9 +357,9 @@ class ReconciliationEngine(BaseCalculator):
                     "check_name": "REPORTED_VS_CALCULATED_NET_WORTH_MISMATCH",
                     "severity": "CRITICAL",
                     "details": f"Dashboard reported net worth ({reported_nw}) differs from backend calculated net worth ({calculated_net_worth})",
-                    "expected": str(quantize_currency(calculated_net_worth)),
-                    "actual": str(quantize_currency(reported_nw)),
-                    "difference": str(quantize_currency(delta_nw)),
+                    "expected": str(quantize_currency(calculated_net_worth, currency=preferred_currency)),
+                    "actual": str(quantize_currency(reported_nw, currency=preferred_currency)),
+                    "difference": str(quantize_currency(delta_nw, currency=preferred_currency)),
                 })
 
         # ---------------------------------------------------------------------
@@ -632,9 +640,9 @@ class ReconciliationEngine(BaseCalculator):
             "warnings_count": len(warnings),
             "discrepancies": discrepancies,
             "warnings": warnings,
-            "calculated_assets": str(quantize_currency(total_assets + total_holdings_val)),
-            "calculated_liabilities": str(quantize_currency(total_liabilities)),
-            "calculated_net_worth": str(quantize_currency(calculated_net_worth)),
+            "calculated_assets": str(quantize_currency(total_assets + total_holdings_val, currency=preferred_currency)),
+            "calculated_liabilities": str(quantize_currency(total_liabilities, currency=preferred_currency)),
+            "calculated_net_worth": str(quantize_currency(calculated_net_worth, currency=preferred_currency)),
             "account_reconciliation": account_reconciliation_details,
             "forensic_benford_analysis": forensic_benford_analysis,
             "statement_continuity_summary": statement_continuity_summary,

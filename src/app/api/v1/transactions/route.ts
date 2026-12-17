@@ -238,6 +238,24 @@ export const POST = createApiRoute({
         logger.error("Failed to record expense RPC", "TransactionsAPI", { error: rpcErr.message });
         return apiError("Failed to record expense.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
       }
+      const createdExpenseId = (result as { expense_id?: string } | null)?.expense_id;
+      const hasSemanticColumns =
+        data.exclude_from_cashflow !== undefined ||
+        data.refund_amount !== undefined ||
+        data.refund_income_id !== undefined ||
+        data.splits !== undefined;
+      if (createdExpenseId && hasSemanticColumns) {
+        await supabaseAdmin
+          .from("expenses")
+          .update({
+            excluded_from_cashflow: Boolean(data.exclude_from_cashflow),
+            refund_amount: data.refund_amount ?? 0,
+            refund_income_id: data.refund_income_id ?? null,
+            splits: data.splits ?? null,
+          })
+          .eq("id", createdExpenseId)
+          .eq("user_id", userId!);
+      }
       rpcResponse = result;
     } else {
       const { data: result, error: rpcErr } = await supabaseAdmin.rpc("fn_record_income_atomic", {
@@ -384,6 +402,31 @@ export const PATCH = createApiRoute({
       });
       result = res.data;
       rpcErr = res.error;
+      const hasSemanticColumns =
+        body.exclude_from_cashflow !== undefined ||
+        body.refund_amount !== undefined ||
+        body.refund_income_id !== undefined ||
+        body.splits !== undefined;
+      if (!rpcErr && hasSemanticColumns) {
+        const semanticPatch: Record<string, unknown> = {};
+        if (body.exclude_from_cashflow !== undefined) {
+          semanticPatch.excluded_from_cashflow = Boolean(body.exclude_from_cashflow);
+        }
+        if (body.refund_amount !== undefined) {
+          semanticPatch.refund_amount = body.refund_amount ?? 0;
+        }
+        if (body.refund_income_id !== undefined) {
+          semanticPatch.refund_income_id = body.refund_income_id ?? null;
+        }
+        if (body.splits !== undefined) {
+          semanticPatch.splits = body.splits ?? null;
+        }
+        await supabaseAdmin
+          .from("expenses")
+          .update(semanticPatch)
+          .eq("id", body.id)
+          .eq("user_id", userId!);
+      }
     } else {
       const res = await supabaseAdmin.rpc("fn_update_income_atomic", {
         p_income_id: body.id,
@@ -399,6 +442,31 @@ export const PATCH = createApiRoute({
       });
       result = res.data;
       rpcErr = res.error;
+      const hasSemanticColumns =
+        body.exclude_from_cashflow !== undefined ||
+        body.refund_amount !== undefined ||
+        body.refund_income_id !== undefined ||
+        body.splits !== undefined;
+      if (!rpcErr && hasSemanticColumns) {
+        const semanticPatch: Record<string, unknown> = {};
+        if (body.exclude_from_cashflow !== undefined) {
+          semanticPatch.excluded_from_cashflow = Boolean(body.exclude_from_cashflow);
+        }
+        if (body.refund_amount !== undefined) {
+          semanticPatch.refund_amount = body.refund_amount ?? 0;
+        }
+        if (body.refund_income_id !== undefined) {
+          semanticPatch.refund_income_id = body.refund_income_id ?? null;
+        }
+        if (body.splits !== undefined) {
+          semanticPatch.splits = body.splits ?? null;
+        }
+        await supabaseAdmin
+          .from("expenses")
+          .update(semanticPatch)
+          .eq("id", body.id)
+          .eq("user_id", userId!);
+      }
     }
 
     if (rpcErr) {

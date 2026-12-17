@@ -284,40 +284,43 @@ export async function POST(req: NextRequest) {
           duplicate: true,
         });
       }
-
-      const escapedMsgId = messageId.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-      const [expDup, incDup, trfDup] = await Promise.all([
-        supabaseAdmin
-          .from("expenses")
-          .select("id")
-          .ilike("notes", `%${escapedMsgId}%`)
-          .eq("user_id", userId)
-          .limit(1)
-          .maybeSingle(),
-        supabaseAdmin
-          .from("income")
-          .select("id")
-          .ilike("notes", `%${escapedMsgId}%`)
-          .eq("user_id", userId)
-          .limit(1)
-          .maybeSingle(),
-        supabaseAdmin
-          .from("transfers")
-          .select("id")
-          .ilike("notes", `%${escapedMsgId}%`)
-          .eq("user_id", userId)
-          .limit(1)
-          .maybeSingle(),
-      ]);
-
-      if (expDup?.data || incDup?.data || trfDup?.data) {
-        return NextResponse.json({
-          status: "already_processed",
-          duplicate: true,
-          ...(expDup?.data?.id ? { expense_id: expDup.data.id } : {}),
-        });
-      }
     }
+
+    try {
+      if (messageId && claimedKey) {
+        const escapedMsgId = messageId.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+        const [expDup, incDup, trfDup] = await Promise.all([
+          supabaseAdmin
+            .from("expenses")
+            .select("id")
+            .ilike("notes", `%${escapedMsgId}%`)
+            .eq("user_id", userId)
+            .limit(1)
+            .maybeSingle(),
+          supabaseAdmin
+            .from("income")
+            .select("id")
+            .ilike("notes", `%${escapedMsgId}%`)
+            .eq("user_id", userId)
+            .limit(1)
+            .maybeSingle(),
+          supabaseAdmin
+            .from("transfers")
+            .select("id")
+            .ilike("notes", `%${escapedMsgId}%`)
+            .eq("user_id", userId)
+            .limit(1)
+            .maybeSingle(),
+        ]);
+
+        if (expDup?.data || incDup?.data || trfDup?.data) {
+          return NextResponse.json({
+            status: "already_processed",
+            duplicate: true,
+            ...(expDup?.data?.id ? { expense_id: expDup.data.id } : {}),
+          });
+        }
+      }
 
     // -------------------------------------------------------------
     // 4. Fetch Accounts for this User
@@ -359,6 +362,7 @@ export async function POST(req: NextRequest) {
 
     if (intent.type === "transfer") {
       if (!Number.isFinite(intent.data.amount) || intent.data.amount <= 0) {
+        if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
         return NextResponse.json({ success: false, message: "Invalid transfer amount" }, { status: 400 });
       }
       const fromAcc = matchAccount(intent.data.fromAccountQuery, userAccounts);
@@ -370,6 +374,7 @@ export async function POST(req: NextRequest) {
         if (senderPhone && senderPhone !== "test_user") {
           await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: helpMsg });
         }
+        if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
         return NextResponse.json({ success: false, message: "Could not identify transfer accounts" });
       }
 
@@ -415,6 +420,7 @@ export async function POST(req: NextRequest) {
 
     if (intent.type === "income") {
       if (!Number.isFinite(intent.data.amount) || intent.data.amount <= 0) {
+        if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
         return NextResponse.json({ success: false, message: "Invalid income amount" }, { status: 400 });
       }
       const targetAccount = matchAccount(intent.data.accountQuery, userAccounts);
@@ -481,6 +487,7 @@ export async function POST(req: NextRequest) {
         await sendWhatsAppTextMessage({ phoneNumberId, to: senderPhone, message: helpMsg });
       }
 
+      if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
       return NextResponse.json({
         success: false,
         message: "No valid amount parsed",
@@ -578,6 +585,10 @@ export async function POST(req: NextRequest) {
         reply_preview: replyMsg,
       },
     });
+    } catch (innerErr) {
+      if (claimedKey) await releaseIdempotency(claimedKey).catch(() => {});
+      throw innerErr;
+    }
     }; // end handleSingleMessage
 
     if (inboundQueue.length === 0) {

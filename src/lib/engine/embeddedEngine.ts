@@ -1679,6 +1679,7 @@ export function executePortfolioMetricsTS(inputs: {
     qty: number;
     charges: number;
     splitRatio: number;
+    buyChargePerUnit: number;
   }> = [];
 
   let dividendsInterest = 0;
@@ -1687,6 +1688,7 @@ export function executePortfolioMetricsTS(inputs: {
   let totalContributions = 0;
   let anonymousBuyTotal = 0;
   let zeroAmtSellIncomplete = false;
+  let negativeQtyIncomplete = false;
   const backedHoldingKeys = new Set<string>();
 
   transactions.forEach((tx, idx) => {
@@ -1714,8 +1716,18 @@ export function executePortfolioMetricsTS(inputs: {
       return;
     }
 
+    if ((BUY_TYPES.has(tType) || SELL_TYPES.has(tType)) && Number.isFinite(qty) && qty < 0) {
+      negativeQtyIncomplete = true;
+      return;
+    }
+
     totalCharges = addMoney(totalCharges, charges);
-    if (!Number.isFinite(ms)) return;
+    if (!Number.isFinite(ms)) {
+      if (INCOME_TYPES.has(tType) && amt > 0) {
+        dividendsInterest = addMoney(dividendsInterest, amt);
+      }
+      return;
+    }
 
     const txKeys = new Set<string>();
     for (const v of [tx.isin, tx.symbol_or_scheme, tx.symbol, tx.scheme_name, tx.scheme_code, tx.name]) {
@@ -1729,7 +1741,7 @@ export function executePortfolioMetricsTS(inputs: {
       .map((v) => String(v).trim().toUpperCase());
     const instrKey = aliasKeys[0] || "DEFAULT";
 
-    if (tType === "BONUS" || tType === "SPLIT") {
+    if (tType === "SPLIT") {
       fifoEvents.push({
         ms,
         order: 0,
@@ -1741,10 +1753,28 @@ export function executePortfolioMetricsTS(inputs: {
         qty,
         charges,
         splitRatio: Number(tx.split_ratio ?? tx.ratio ?? 0),
+        buyChargePerUnit: 0,
       });
-      if (tType === "BONUS") {
-        txKeys.forEach((k) => backedHoldingKeys.add(k));
+      if (charges > 0) {
+        datedFlows.push({ ms, amount: -charges });
       }
+      return;
+    }
+    if (tType === "BONUS") {
+      fifoEvents.push({
+        ms,
+        order: 1,
+        idx,
+        tType,
+        instrKey,
+        aliasKeys,
+        amt: Math.max(0, amt),
+        qty,
+        charges,
+        splitRatio: 0,
+        buyChargePerUnit: 0,
+      });
+      txKeys.forEach((k) => backedHoldingKeys.add(k));
       if (charges > 0) {
         datedFlows.push({ ms, amount: -charges });
       }
@@ -1765,7 +1795,7 @@ export function executePortfolioMetricsTS(inputs: {
     if (BUY_TYPES.has(tType)) {
       datedFlows.push({ ms, amount: -addMoney(amt, charges) });
       totalContributions = addMoney(totalContributions, amt);
-      fifoEvents.push({ ms, order: 0, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0 });
+      fifoEvents.push({ ms, order: 2, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0, buyChargePerUnit: qty > 0 ? charges / qty : 0 });
       if (txKeys.size > 0) {
         txKeys.forEach((k) => backedHoldingKeys.add(k));
       } else {
@@ -1780,7 +1810,7 @@ export function executePortfolioMetricsTS(inputs: {
         datedFlows.push({ ms, amount: netInflow });
       }
       totalWithdrawals = addMoney(totalWithdrawals, amt);
-      fifoEvents.push({ ms, order: 1, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0 });
+      fifoEvents.push({ ms, order: 3, idx, tType, instrKey, aliasKeys, amt, qty, charges, splitRatio: 0, buyChargePerUnit: 0 });
     } else if (WITHDRAWAL_TYPES.has(tType)) {
       const netInflow = subMoney(amt, charges);
       if (netInflow !== 0) {
@@ -1796,10 +1826,11 @@ export function executePortfolioMetricsTS(inputs: {
     }
   });
 
-  const fifoLots = new Map<string, Array<{ units: number; unitCost: number }>>();
+  const fifoLots = new Map<string, Array<{ units: number; unitCost: number; buyChargePerUnit: number }>>();
   const aliasToBucket = new Map<string, string>();
   let realizedPnl = 0;
-  let realizedPnlIncomplete = zeroAmtSellIncomplete;
+  let matchedFifoCharges = 0;
+  let realizedPnlIncomplete = zeroAmtSellIncomplete || negativeQtyIncomplete;
   let sellExceededLots = false;
   fifoEvents.sort((a, b) => a.ms - b.ms || a.order - b.order || a.idx - b.idx);
   for (const ev of fifoEvents) {
@@ -1831,7 +1862,7 @@ export function executePortfolioMetricsTS(inputs: {
     if (!fifoLots.has(bucketKey)) fifoLots.set(bucketKey, lots);
 
     if (ev.tType === "BONUS" && ev.qty > 0) {
-      lots.push({ units: ev.qty, unitCost: 0 });
+      lots.push({ units: ev.qty, unitCost: 0, buyChargePerUnit: 0 });
       continue;
     }
     if (ev.tType === "SPLIT") {
@@ -1844,13 +1875,14 @@ export function executePortfolioMetricsTS(inputs: {
         for (const lot of lots) {
           lot.units *= ratio;
           lot.unitCost /= ratio;
+          lot.buyChargePerUnit /= ratio;
         }
       }
       continue;
     }
     if (BUY_TYPES.has(ev.tType)) {
       if (ev.qty > 0) {
-        lots.push({ units: ev.qty, unitCost: (ev.amt + ev.charges) / ev.qty });
+        lots.push({ units: ev.qty, unitCost: (ev.amt + ev.charges) / ev.qty, buyChargePerUnit: ev.buyChargePerUnit });
       }
     } else if (SELL_TYPES.has(ev.tType)) {
       if (ev.qty <= 0) {
@@ -1864,6 +1896,7 @@ export function executePortfolioMetricsTS(inputs: {
         const lot = lots[0];
         const take = Math.min(remaining, lot.units);
         realizedPnl += (proceedsPerUnit - lot.unitCost - chargesPerUnit) * take;
+        matchedFifoCharges += (lot.buyChargePerUnit + chargesPerUnit) * take;
         lot.units -= take;
         remaining -= take;
         if (lot.units <= 1e-6) lots.shift();
@@ -2006,7 +2039,8 @@ export function executePortfolioMetricsTS(inputs: {
   let totalPnl: number;
   if (sellExceededLots) {
     reconciliationMode = "INCOMPLETE_COST_BASIS";
-    totalPnl = subMoney(addMoney(addMoney(unrealizedPnl, realizedPnl), dividendsInterest), totalCharges);
+    const unmatchedAndStandaloneCharges = Math.max(0, subMoney(totalCharges, roundMoney(matchedFifoCharges)));
+    totalPnl = subMoney(addMoney(addMoney(unrealizedPnl, realizedPnl), dividendsInterest), unmatchedAndStandaloneCharges);
   } else {
     if (totalContributions > 0 && unbackedOpenInvested === 0) {
       reconciliationMode = "COMPLETE_CASHFLOW_HISTORY";

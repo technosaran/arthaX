@@ -1028,6 +1028,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (userId) {
         await invalidateAllFinancialCache(userId);
       }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
@@ -1066,6 +1069,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       );
       if (userId) {
         await invalidateAllFinancialCache(userId);
+      }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -1119,6 +1125,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       saveToLocalCache(zerodhaCacheKey, resetStatus, 86400);
       if (userId) {
         await invalidateAllFinancialCache(userId);
+      }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -1182,6 +1191,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         `Updated ${json.data.assetsCount} spot assets ($${Number(json.data.totalPortfolioUsd || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
         "success"
       );
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
@@ -1210,6 +1222,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       });
       if (userId) {
         await invalidateAllFinancialCache(userId);
+      }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -1419,6 +1434,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (user?.id) {
         await invalidateAllFinancialCache(user.id);
       }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
+      }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
       }
@@ -1483,6 +1501,9 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setLastSyncResult(null);
       if (userId) {
         await invalidateAllFinancialCache(userId);
+      }
+      if (user?.id) {
+        await invalidateAllFinancialCache(user.id);
       }
       if (typeof window !== "undefined") {
         window.dispatchEvent(new CustomEvent("arthax:financial_data_updated"));
@@ -1896,11 +1917,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       throw new Error("Please sign in to export workspace data.");
     }
     const supabase = createClient();
-    const [accRes, incRes, expRes, budRes, setRes] = await Promise.all([
+    const [accRes, incRes, expRes, budRes, trfRes, setRes] = await Promise.all([
       supabase.from("accounts").select("*").eq("user_id", user.id).order("name"),
       supabase.from("income").select("*").eq("user_id", user.id).order("received_date", { ascending: false }),
       supabase.from("expenses").select("*").eq("user_id", user.id).order("expense_date", { ascending: false }),
       supabase.from("budgets").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
+      supabase.from("transfers").select("*").eq("user_id", user.id).order("transfer_date", { ascending: false }),
       supabase.from("user_settings").select("*").eq("id", user.id).maybeSingle(),
     ]);
 
@@ -1908,6 +1930,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     if (incRes.error) throw incRes.error;
     if (expRes.error) throw expRes.error;
     if (budRes.error) throw budRes.error;
+    if (trfRes.error) throw trfRes.error;
     if (setRes.error) throw setRes.error;
 
     return {
@@ -1915,6 +1938,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       income: incRes.data || [],
       expenses: expRes.data || [],
       budgets: budRes.data || [],
+      transfers: trfRes.data || [],
       settings: setRes.data || null,
     };
   };
@@ -2028,7 +2052,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
   };
 
-  const getLedgerCSV = (income: any[], expenses: any[], accounts: any[]) => {
+  const getLedgerCSV = (income: any[], expenses: any[], accounts: any[], transfers: any[] = []) => {
     const headers = ["Voucher ID", "Date", "Type", "Title", "Category", "Account Name", "Account Type", "Debit (INR)", "Credit (INR)", "Notes", "Created At"];
     const entries: any[] = [
       ...expenses.map((e) => ({
@@ -2053,6 +2077,21 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         notes: i.notes,
         created_at: i.created_at,
       })),
+      ...transfers.map((tr) => {
+        const fromAcc = accounts.find((a) => a.id === tr.from_account_id);
+        const toAcc = accounts.find((a) => a.id === tr.to_account_id);
+        return {
+          id: tr.id,
+          date: tr.transfer_date,
+          type: "TRANSFER",
+          title: `Transfer: ${fromAcc?.name || "Source"} -> ${toAcc?.name || "Destination"}`,
+          category: "Transfer",
+          account_id: tr.from_account_id,
+          amount: Number(tr.amount) || 0,
+          notes: tr.notes,
+          created_at: tr.created_at,
+        };
+      }),
     ];
     entries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
@@ -2146,13 +2185,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleExportLedgerCSV = async () => {
     try {
       setExportingTarget("ledger");
-      const { income, expenses, accounts } = await fetchAllData();
-      const totalTx = income.length + expenses.length;
+      const { income, expenses, accounts, transfers } = await fetchAllData();
+      const totalTx = income.length + expenses.length + transfers.length;
       if (totalTx === 0) {
         showToast("No Data", "There are no transactions in ledger to export.", "info");
         return;
       }
-      const csvData = getLedgerCSV(income, expenses, accounts);
+      const csvData = getLedgerCSV(income, expenses, accounts, transfers);
       const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       triggerFileDownload(csvData, `arthaX_Consolidated_Ledger_${dateStr}.csv`);
       showToast("Export Ready", `${totalTx} transactions exported to CSV.`, "success");
@@ -2205,12 +2244,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleExportAllCSVs = async () => {
     try {
       setExportingTarget("all_csv");
-      const { accounts, income, expenses, budgets } = await fetchAllData();
+      const { accounts, income, expenses, budgets, transfers } = await fetchAllData();
       const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
       const tasks: Array<() => void> = [];
 
-      if (income.length > 0 || expenses.length > 0) {
-        tasks.push(() => triggerFileDownload(getLedgerCSV(income, expenses, accounts), `arthaX_Consolidated_Ledger_${dateStr}.csv`));
+      if (income.length > 0 || expenses.length > 0 || transfers.length > 0) {
+        tasks.push(() => triggerFileDownload(getLedgerCSV(income, expenses, accounts, transfers), `arthaX_Consolidated_Ledger_${dateStr}.csv`));
       }
       if (expenses.length > 0) {
         tasks.push(() => triggerFileDownload(getExpensesCSV(expenses, accounts), `arthaX_expenses_${dateStr}.csv`));

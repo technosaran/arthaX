@@ -182,7 +182,8 @@ export const POST = createApiRoute({
       const parsedResult = await pyRes.json();
       const sourceUpper = String(parsedResult?.source_type || "UNKNOWN").toUpperCase();
       const isCasSource = OFFICIAL_CAS_SOURCES.has(sourceUpper);
-      if (isCasSource) {
+      const hasExtractedPan = Boolean(parsedResult?.pan_masked && String(parsedResult.pan_masked).trim());
+      if (isCasSource || hasExtractedPan) {
         const panOutcome = evaluatePanMatch(savedPan, parsedResult?.pan_masked);
         if (panOutcome === "MISMATCH") {
           return NextResponse.json(
@@ -190,7 +191,7 @@ export const POST = createApiRoute({
               success: false,
               code: "PAN_MISMATCH",
               error:
-                "CAS PAN does not match your saved profile PAN. Statement rejected to prevent cross-account mixup.",
+                "Statement PAN does not match your saved profile PAN. Statement rejected to prevent cross-account mixup.",
               panMasked: parsedResult?.pan_masked || null,
             },
             { status: 422 }
@@ -198,7 +199,7 @@ export const POST = createApiRoute({
         }
         parsedResult.pan_verification_status = panOutcome;
         parsedResult.identity_verification_status = panOutcome;
-        if (panOutcome === "UNVERIFIED") {
+        if (isCasSource && panOutcome === "UNVERIFIED") {
           parsedResult.require_approval_for_unverified = true;
         }
       } else {

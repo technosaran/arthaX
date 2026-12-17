@@ -205,7 +205,7 @@ export async function checkAndAutoUpdateTaxRules(options?: {
   force?: boolean;
   assessmentYear?: string;
 }): Promise<AutoTaxUpdateRecord> {
-  const ay = options?.assessmentYear || getCurrentIndianAssessmentYear();
+  const ay = resolveTaxYearPreset(options?.assessmentYear || getCurrentIndianAssessmentYear()).assessmentYear;
   const { financialYear } = getFiscalYearDateRange(ay);
   const baselinePreset = resolveTaxYearPreset(ay);
 

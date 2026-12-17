@@ -6,10 +6,40 @@ Ensures strictly validated, sanitized, and typed inputs.
 from datetime import datetime, date, timezone, timedelta
 from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from .exceptions import InvalidFinancialDataError
 from .precision import (
     DEFAULT_CURRENCY,
     SUPPORTED_CURRENCIES,
 )
+
+ISO_4217_CURRENCIES = SUPPORTED_CURRENCIES | {
+    "AUD",
+    "CAD",
+    "CHF",
+    "CNY",
+    "HKD",
+    "NZD",
+    "SEK",
+    "NOK",
+    "DKK",
+    "ZAR",
+    "BRL",
+    "MXN",
+    "IDR",
+    "MYR",
+    "PHP",
+    "THB",
+    "VND",
+    "SAR",
+    "QAR",
+    "TRY",
+    "PLN",
+    "CZK",
+    "HUF",
+    "ILS",
+    "RUB",
+    "TWD",
+}
 
 try:
     IST_TIMEZONE = ZoneInfo("Asia/Kolkata")
@@ -27,12 +57,16 @@ def today_ist() -> date:
     return now_ist().date()
 
 
-def validate_currency_code(code: Optional[str]) -> str:
-    """Validates and normalizes 3-letter ISO currency code."""
-    if not code:
+def validate_currency_code(code: Optional[str], strict: bool = True) -> str:
+    """Validates and normalizes 3-letter ISO 4217 currency code. Never silently converts unknown currencies to INR."""
+    if code is None or (isinstance(code, str) and code.strip() == ""):
         return DEFAULT_CURRENCY
+    if not isinstance(code, str):
+        raise InvalidFinancialDataError(f"Currency code must be a 3-letter ISO 4217 string, got {type(code).__name__}")
     clean = code.strip().upper()
-    if clean not in SUPPORTED_CURRENCIES:
+    if len(clean) != 3 or not clean.isalpha() or clean not in ISO_4217_CURRENCIES:
+        if strict:
+            raise InvalidFinancialDataError(f"Unsupported or invalid ISO 4217 currency code: '{code}'")
         return DEFAULT_CURRENCY
     return clean
 

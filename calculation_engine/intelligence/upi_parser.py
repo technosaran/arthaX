@@ -385,7 +385,12 @@ def parse_upi_narration(narration: str) -> Optional[Dict[str, Any]]:
 
     # Branch 1: Slash-delimited format (NPCI / SBI / ICICI / Axis / Kotak)
     if "/" in clean_narr:
-        raw_parts = [p.strip() for p in clean_narr.split("/") if p.strip()]
+        slash_safe_narr = re.sub(r"\bM\s*/\s*S\b", "MESSRS_SLASH_TOKEN", clean_narr, flags=re.IGNORECASE)
+        raw_parts = [
+            re.sub(r"\bMESSRS_SLASH_TOKEN\b", "M/S", p).strip()
+            for p in slash_safe_narr.split("/")
+            if p.strip()
+        ]
         upi_idx = next((idx for idx, part in enumerate(raw_parts) if "UPI" in part.upper()), 0)
         parts = raw_parts[upi_idx:]
 

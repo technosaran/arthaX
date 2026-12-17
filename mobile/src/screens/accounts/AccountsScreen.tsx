@@ -21,7 +21,7 @@ import { Button } from '../../components/Button';
 import { BottomSheetModal } from '../../components/BottomSheetModal';
 import { BankLogo, getKnownBankMark } from '../../components/BankLogo';
 import { AppleWalletAccountCard } from '../../components/AppleWalletAccountCard';
-import { sumMoney } from '../../engine/money';
+import { addMoney, sumMoney } from '../../engine/money';
 import { COMPACT_HIT_SLOP, getScrollBottomPadding, NUMERIC_KEYBOARD } from '../../theme/platform';
 
 export const AccountsScreen = () => {
@@ -47,16 +47,23 @@ export const AccountsScreen = () => {
     return a.type === filterType;
   });
 
-  const totalBankBalance = sumMoney(
-    accounts
-      .filter((a) => (a.type === 'SAVINGS' || a.type === 'CURRENT' || a.type === 'WALLET') && a.classification !== 'liability')
-      .map((a) => a.current_balance)
+  const totalBankBalance = addMoney(
+    sumMoney(
+      accounts
+        .filter((a) => (a.type === 'SAVINGS' || a.type === 'CURRENT' || a.type === 'WALLET') && a.classification !== 'liability')
+        .map((a) => a.current_balance)
+    ),
+    sumMoney(
+      accounts
+        .filter((a) => (a.type === 'CREDIT_CARD' || a.type === 'LOAN' || a.classification === 'liability') && a.current_balance < 0)
+        .map((a) => Math.abs(a.current_balance))
+    )
   );
 
   const totalCreditDebt = sumMoney(
     accounts
-      .filter((a) => a.type === 'CREDIT_CARD' || a.type === 'LOAN' || a.classification === 'liability')
-      .map((a) => Math.abs(a.current_balance))
+      .filter((a) => (a.type === 'CREDIT_CARD' || a.type === 'LOAN' || a.classification === 'liability') && a.current_balance > 0)
+      .map((a) => a.current_balance)
   );
 
   const handleCreateAccount = async () => {

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from ..core.base_calculator import BaseCalculator
 from ..core.exceptions import InvalidFinancialDataError, OutOfRangeFinancialValueError
 from ..core.precision import quantize_currency, to_decimal
+from ..core.validators import today_ist
 
 SQRT_2PI = math.sqrt(2.0 * math.pi)
 SQRT_2 = math.sqrt(2.0)
@@ -483,7 +484,7 @@ def _compute_expiry_days_from_date(
     exp_d = _parse_iso_date_only(expiry_date)
     if exp_d is None:
         return None
-    val_d = _parse_iso_date_only(valuation_date) or datetime.now(timezone.utc).date()
+    val_d = _parse_iso_date_only(valuation_date) or today_ist()
     return float(max(0, (exp_d - val_d).days))
 
 
@@ -855,7 +856,7 @@ def analyze_strategy(
     max_loss: Union[float, str] = "UNLIMITED" if right_tail_slope < -1e-9 else round(abs(min(0.0, finite_min)), 2)
 
     risk_reward_ratio: Optional[float] = None
-    if isinstance(max_profit, float) and isinstance(max_loss, float) and max_loss > 0.0:
+    if isinstance(max_profit, float) and isinstance(max_loss, float) and max_profit >= 0.0 and max_loss > 0.0:
         risk_reward_ratio = round(max_profit / max_loss, 4)
 
     # Portfolio aggregated BSM Theoretical Greeks (fail-closed on missing expiry or IV/option price)
@@ -1089,6 +1090,10 @@ def calculate_icai_fno_turnover(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
             if t.get("sell_turnover") is not None:
                 sell_turnover = quantize_currency(to_decimal(t["sell_turnover"]))
             elif side == "SELL":
+                if qty <= Decimal("0") or entry_p <= Decimal("0"):
+                    raise OutOfRangeFinancialValueError(
+                        f"trades[{idx}] short option leg requires positive quantity and entry_price or explicit sell_turnover"
+                    )
                 sell_turnover = quantize_currency(qty * entry_p)
             leg_turnover = abs_pnl + sell_turnover
             options_turnover += leg_turnover
@@ -1550,7 +1555,7 @@ def evaluate_fno_portfolio(
         if has_exit_exec:
             pos_realized = to_decimal(recon["net_realized_pnl"])
             realized_source = "EXECUTION_LEDGER"
-        elif pos.get("realized_pnl") is not None and to_decimal(pos["realized_pnl"]) != Decimal("0"):
+        elif pos.get("realized_pnl") is not None:
             pos_realized = quantize_currency(to_decimal(pos["realized_pnl"]))
             realized_source = "POSITION_REPORTED"
         elif is_closed and pos.get("exit_price") is not None:

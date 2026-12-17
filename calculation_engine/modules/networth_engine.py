@@ -17,6 +17,7 @@ from ..core.precision import (
 )
 from ..core.base_calculator import BaseCalculator
 from ..core.fx_policy import resolve_usd_inr_fx
+from ..core.validators import validate_currency_code
 
 
 class NetWorthEngine(BaseCalculator):
@@ -54,7 +55,7 @@ class NetWorthEngine(BaseCalculator):
         fx_age_hours = fx.age_hours
         fx_warning = fx.warning
 
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
 
         # 1. Accounts: Liquid Assets vs Liabilities
         liquid_cash = Decimal("0.00")
@@ -121,12 +122,13 @@ class NetWorthEngine(BaseCalculator):
         unpriced_stocks_count = 0
         for s in stocks:
             qty = to_decimal(s.get("quantity", 0))
+            if qty <= Decimal("0"):
+                continue
             cur_price = to_decimal(s.get("current_price", 0))
             avg_price = to_decimal(s.get("avg_buy_price", 0))
             if cur_price <= Decimal("0"):
                 cur_price = avg_price
-                if qty > Decimal("0"):
-                    unpriced_stocks_count += 1
+                unpriced_stocks_count += 1
 
             val = qty * cur_price
             inv = qty * avg_price
@@ -139,12 +141,13 @@ class NetWorthEngine(BaseCalculator):
         unpriced_mf_count = 0
         for m in mutual_funds:
             units = to_decimal(m.get("units", 0))
+            if units <= Decimal("0"):
+                continue
             cur_nav = to_decimal(m.get("current_nav", 0))
             avg_nav = to_decimal(m.get("avg_nav", 0))
             if cur_nav <= Decimal("0"):
                 cur_nav = avg_nav
-                if units > Decimal("0"):
-                    unpriced_mf_count += 1
+                unpriced_mf_count += 1
 
             val = units * cur_nav
             inv = to_decimal(m.get("invested_amount", 0))
@@ -160,13 +163,14 @@ class NetWorthEngine(BaseCalculator):
         unpriced_bonds_count = 0
         for b in bonds:
             qty = to_decimal(b.get("quantity", 1))
+            if qty <= Decimal("0"):
+                continue
             cur_price = to_decimal(b.get("current_price", 0))
             face = to_decimal(b.get("face_value", 1000))
             buy_price = to_decimal(b.get("avg_buy_price", face))
             if cur_price <= Decimal("0"):
                 cur_price = buy_price
-                if qty > Decimal("0"):
-                    unpriced_bonds_count += 1
+                unpriced_bonds_count += 1
 
             val = qty * cur_price
             inv = to_decimal(b.get("invested_amount", 0))
@@ -208,13 +212,19 @@ class NetWorthEngine(BaseCalculator):
         crypto_usd_valuation = Decimal("0.00")
         unpriced_crypto_count = 0
         for c in crypto:
+            raw_qty = c.get("total_quantity")
+            qty = to_decimal(raw_qty) if raw_qty is not None else Decimal("0")
+            if raw_qty is not None and qty <= Decimal("0"):
+                continue
             val_usd = to_decimal(c.get("total_value_usd", 0))
-            if val_usd <= Decimal("0"):
-                qty = to_decimal(c.get("total_quantity", 0))
+            if val_usd <= Decimal("0") and qty > Decimal("0"):
                 p_usd = to_decimal(c.get("current_price_usd", 0))
-                if p_usd <= Decimal("0") and qty > Decimal("0"):
+                if p_usd <= Decimal("0"):
+                    p_usd = to_decimal(c.get("avg_buy_price_usd", 0))
                     unpriced_crypto_count += 1
                 val_usd = qty * p_usd
+            elif val_usd < Decimal("0"):
+                continue
             crypto_usd_valuation += val_usd
 
         crypto_inr_valuation = (
@@ -239,17 +249,17 @@ class NetWorthEngine(BaseCalculator):
 
         # 9. Asset Allocation Breakdown
         asset_breakdown = {
-            "liquid_cash": str(quantize_currency(liquid_cash)),
-            "bank_savings": str(quantize_currency(bank_savings)),
-            "fixed_deposits": str(quantize_currency(fixed_deposits)),
-            "stocks": str(quantize_currency(stocks_valuation)),
-            "mutual_funds": str(quantize_currency(mf_valuation)),
-            "bonds": str(quantize_currency(bonds_valuation)),
-            "gold": str(quantize_currency(gold_valuation)),
-            "silver": str(quantize_currency(silver_valuation)),
-            "crypto_inr": str(quantize_currency(crypto_inr_valuation)),
-            "crypto_usd": str(quantize_currency(crypto_usd_valuation)),
-            "other_assets": str(quantize_currency(other_assets)),
+            "liquid_cash": str(quantize_currency(liquid_cash, currency=preferred_currency)),
+            "bank_savings": str(quantize_currency(bank_savings, currency=preferred_currency)),
+            "fixed_deposits": str(quantize_currency(fixed_deposits, currency=preferred_currency)),
+            "stocks": str(quantize_currency(stocks_valuation, currency=preferred_currency)),
+            "mutual_funds": str(quantize_currency(mf_valuation, currency=preferred_currency)),
+            "bonds": str(quantize_currency(bonds_valuation, currency=preferred_currency)),
+            "gold": str(quantize_currency(gold_valuation, currency=preferred_currency)),
+            "silver": str(quantize_currency(silver_valuation, currency=preferred_currency)),
+            "crypto_inr": str(quantize_currency(crypto_inr_valuation, currency=preferred_currency)),
+            "crypto_usd": str(quantize_currency(crypto_usd_valuation, currency="USD")),
+            "other_assets": str(quantize_currency(other_assets, currency=preferred_currency)),
         }
 
         allocation_percentages = {}
@@ -264,10 +274,10 @@ class NetWorthEngine(BaseCalculator):
             }
 
         liabilities_breakdown = {
-            "credit_cards": str(quantize_currency(credit_card_debt)),
-            "loans": str(quantize_currency(loan_liabilities)),
-            "other_liabilities": str(quantize_currency(other_liabilities)),
-            "total_liabilities": str(quantize_currency(total_liabilities)),
+            "credit_cards": str(quantize_currency(credit_card_debt, currency=preferred_currency)),
+            "loans": str(quantize_currency(loan_liabilities, currency=preferred_currency)),
+            "other_liabilities": str(quantize_currency(other_liabilities, currency=preferred_currency)),
+            "total_liabilities": str(quantize_currency(total_liabilities, currency=preferred_currency)),
         }
 
         # Liquidity ratio: Liquid Cash + Bank Savings / Total Assets
@@ -332,9 +342,9 @@ class NetWorthEngine(BaseCalculator):
 
         wealth_milestone = {
             "current_wealth_tier": current_tier,
-            "next_milestone_target": str(quantize_currency(next_milestone_target)),
+            "next_milestone_target": str(quantize_currency(next_milestone_target, currency=preferred_currency)),
             "next_milestone_label": next_milestone_label,
-            "distance_to_next_milestone": str(quantize_currency(distance_to_milestone)),
+            "distance_to_next_milestone": str(quantize_currency(distance_to_milestone, currency=preferred_currency)),
             "progress_to_next_milestone_percent": float(safe_percentage(net_worth, next_milestone_target)) if next_milestone_target > Decimal("0") else 100.0,
         }
 
@@ -385,18 +395,18 @@ class NetWorthEngine(BaseCalculator):
 
         return {
             "currency": preferred_currency,
-            "net_worth": str(quantize_currency(net_worth)),
-            "total_assets": str(quantize_currency(total_assets)),
-            "total_liabilities": str(quantize_currency(total_liabilities)),
-            "total_liquid_accounts": str(quantize_currency(total_account_assets)),
-            "total_investments": str(quantize_currency(total_investments_valuation)),
+            "net_worth": str(quantize_currency(net_worth, currency=preferred_currency)),
+            "total_assets": str(quantize_currency(total_assets, currency=preferred_currency)),
+            "total_liabilities": str(quantize_currency(total_liabilities, currency=preferred_currency)),
+            "total_liquid_accounts": str(quantize_currency(total_account_assets, currency=preferred_currency)),
+            "total_investments": str(quantize_currency(total_investments_valuation, currency=preferred_currency)),
             "assets_breakdown": asset_breakdown,
             "liabilities_breakdown": liabilities_breakdown,
             "allocation_percentages": allocation_percentages,
             "liquidity_percentage": float(liquidity_percentage),
             "debt_to_asset_ratio_percent": float(debt_to_asset_ratio),
             "solvency_metrics": {
-                "net_cash_cushion": str(quantize_currency(net_cash_cushion)),
+                "net_cash_cushion": str(quantize_currency(net_cash_cushion, currency=preferred_currency)),
                 "leverage_multiplier": float(round(leverage_multiplier, 2)),
                 "debt_to_net_worth_percent": float(debt_to_equity_pct),
                 "is_credit_card_debt_free": credit_card_debt == Decimal("0.00"),

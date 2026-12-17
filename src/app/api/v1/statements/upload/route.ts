@@ -310,7 +310,12 @@ export const POST = createApiRoute({
                   ? validation.errors.join("; ")
                   : "Statement validation failed; manual review required before import.",
               p_parser_version: parseResult.parser_version,
-              p_raw_metadata: {},
+              p_raw_metadata: {
+                parser_raw_metadata: parseResult.raw_metadata || {},
+                validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
+                validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
+                reconciliation_tier: reconciliationTier,
+              },
               p_transactions: [],
             }
           );
@@ -493,6 +498,7 @@ export const POST = createApiRoute({
         classification_confidence?: number;
         classification_reason?: string;
         is_transfer?: boolean;
+        requires_review?: boolean;
         tags?: string[];
         raw_metadata?: Record<string, unknown>;
       }
@@ -557,6 +563,7 @@ export const POST = createApiRoute({
             classification_confidence: t.classification_confidence || 0.5000,
             classification_reason: t.classification_reason,
             is_transfer: t.is_transfer || false,
+            needs_review: Boolean(t.requires_review || (t.classification_confidence ?? 0.5) < 0.78),
             raw_data: t.raw_metadata || {},
             dedup_hash: dedupHash,
           });
@@ -632,6 +639,7 @@ export const POST = createApiRoute({
           classification_confidence: t.classification_confidence || 0.5000,
           classification_reason: t.classification_reason,
           is_transfer: t.is_transfer || false,
+          needs_review: Boolean(t.requires_review || (t.classification_confidence ?? 0.5) < 0.78),
           tags: t.tags,
           raw_data: t.raw_metadata || {},
         };
@@ -655,7 +663,12 @@ export const POST = createApiRoute({
           p_reconciliation_status: validation.is_valid ? "RECONCILED" : "DISCREPANCY",
           p_reconciliation_error: validation.errors?.length > 0 ? validation.errors.join("; ") : null,
           p_parser_version: parseResult.parser_version,
-          p_raw_metadata: {},
+          p_raw_metadata: {
+            parser_raw_metadata: parseResult.raw_metadata || {},
+            validation_errors: Array.isArray(validation?.errors) ? validation.errors : [],
+            validation_warnings: Array.isArray(validation?.warnings) ? validation.warnings : [],
+            reconciliation_tier: reconciliationTier,
+          },
           p_transactions: rpcPayloadRows,
           p_note_prefix: "Statement import",
           p_default_expense_category: "Other & Contingency",

@@ -59,10 +59,10 @@ def _classify_mf_tx(desc: str, amount: Decimal, units: Decimal) -> str:
         return "SWITCH_IN"
     if "switch-out" in d or "switch out" in d or "stp out" in d or "lateral shift out" in d:
         return "SWITCH_OUT"
+    if "redemption" in d or "redeem" in d or "swp" in d or "withdrawal" in d or "reversal" in d or units < 0 or amount < 0:
+        return "SELL"
     if "systematic" in d or re.search(r"\bsip\b", d):
         return "SIP"
-    if "redemption" in d or "redeem" in d or "swp" in d or units < 0 or amount < 0:
-        return "SELL"
     return "BUY"
 
 

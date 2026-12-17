@@ -20,7 +20,7 @@ from ..core.precision import (
     safe_percentage,
     to_decimal,
 )
-from ..core.validators import parse_iso_date
+from ..core.validators import parse_iso_date, validate_currency_code
 
 LOT_EPSILON = Decimal("1e-7")
 UNMATCHED_EPSILON = Decimal("1e-6")
@@ -490,6 +490,79 @@ def _process_sell_tx(
     else:
         proceeds = None
 
+    if sell_pnl_raw is not None:
+        sell_pnl = to_decimal(sell_pnl_raw, 0)
+        if buy_price > Decimal("0") and sell_qty > Decimal("0"):
+            cost = sell_qty * buy_price
+            st["realized_pnl"] += sell_pnl
+            st["realized_cost_basis"] += cost
+            return sell_pnl, cost
+        if proceeds is not None and (sell_qty <= Decimal("0") or not lots):
+            implied_cost = proceeds - charges - sell_pnl
+            if implied_cost >= Decimal("0"):
+                st["realized_pnl"] += sell_pnl
+                st["realized_cost_basis"] += implied_cost
+                return sell_pnl, implied_cost
+            st["review_required"] = True
+            st["realized_pnl_incomplete"] = True
+            _append_unique(st["review_reasons"], "NEGATIVE_IMPLIED_COST_BASIS")
+            return Decimal("0.00"), Decimal("0.00")
+        if (
+            sell_qty <= Decimal("0")
+            and open_holding_qty <= Decimal("0")
+            and lots
+            and all(lot["cost_known"] for lot in lots)
+        ):
+            consumed_cost = sum((lot["remaining_cost"] for lot in lots), Decimal("0.00"))
+            lots.clear()
+            st["realized_pnl"] += sell_pnl
+            st["realized_cost_basis"] += consumed_cost
+            return sell_pnl, consumed_cost
+
+    if buy_price > Decimal("0") and sell_qty > Decimal("0") and sell_pnl_raw is None:
+        if sell_price <= Decimal("0") and proceeds is None:
+            st["review_required"] = True
+            st["realized_pnl_incomplete"] = True
+            _append_unique(st["review_reasons"], "MISSING_SELL_PROCEEDS")
+            return Decimal("0.00"), Decimal("0.00")
+        eff_sell_price = sell_price if sell_price > Decimal("0") else (proceeds / sell_qty)  # type: ignore[operator]
+        cost = sell_qty * buy_price
+        sell_pnl = (sell_qty * (eff_sell_price - buy_price)) - charges
+        st["realized_pnl"] += sell_pnl
+        st["realized_cost_basis"] += cost
+        return sell_pnl, cost
+
+    if sell_pnl_raw is None and sell_qty <= Decimal("0"):
+        st["review_required"] = True
+        st["realized_pnl_incomplete"] = True
+        _append_unique(st["review_reasons"], "MISSING_SELL_QUANTITY")
+        return Decimal("0.00"), Decimal("0.00")
+
+    if sell_pnl_raw is None and (proceeds is None or proceeds <= Decimal("0")):
+        st["review_required"] = True
+        st["realized_pnl_incomplete"] = True
+        _append_unique(st["review_reasons"], "MISSING_SELL_PROCEEDS")
+        if not lots:
+            unmatched_sell_lots.append({
+                "symbol": (
+                    tx_only_meta[b_key]["symbol"]
+                    if b_key in tx_only_meta
+                    else _pick_display_symbol(tx, fallback="__UNSPECIFIED__" if b_key == "__DEFAULT__" else b_key)
+                ),
+                "holding_id": str(tx.get("holding_id") or ""),
+                "asset_class": str(tx.get("asset_class") or "equity").strip().lower(),
+                "sell_date": parsed_dt.isoformat() if parsed_dt is not None else None,
+                "sold_quantity": str(quantize_units(sell_qty)),
+                "matched_quantity": "0.0000",
+                "unmatched_quantity": str(quantize_units(sell_qty)),
+                "sell_price": "0.00",
+                "unmatched_proceeds": "0.00",
+                "status": "REVIEW_REQUIRED",
+                "reason": "MISSING_FIFO_PURCHASE_LOTS",
+            })
+            st["unmatched_sell_qty"] += sell_qty
+        return Decimal("0.00"), Decimal("0.00")
+
     fifo_matched_qty, fifo_matched_cost, fifo_uncosted_qty, unmatched_qty = _consume_fifo_lots(lots, sell_qty)
 
     def _record_unmatched(unmatched_u: Decimal, unmatched_p: Decimal, reason_code: str) -> None:
@@ -524,11 +597,6 @@ def _process_sell_tx(
 
     if sell_pnl_raw is not None:
         sell_pnl = to_decimal(sell_pnl_raw, 0)
-        if buy_price > Decimal("0") and sell_qty > Decimal("0"):
-            cost = sell_qty * buy_price
-            st["realized_pnl"] += sell_pnl
-            st["realized_cost_basis"] += cost
-            return sell_pnl, cost
         if fifo_matched_qty > Decimal("0") and (sell_qty <= Decimal("0") or unmatched_qty == Decimal("0")):
             st["realized_pnl"] += sell_pnl
             st["realized_cost_basis"] += fifo_matched_cost
@@ -543,54 +611,12 @@ def _process_sell_tx(
             st["realized_pnl_incomplete"] = True
             _append_unique(st["review_reasons"], "NEGATIVE_IMPLIED_COST_BASIS")
             return Decimal("0.00"), Decimal("0.00")
-        if (
-            sell_qty <= Decimal("0")
-            and open_holding_qty <= Decimal("0")
-            and lots
-            and all(lot["cost_known"] for lot in lots)
-        ):
-            consumed_cost = sum((lot["remaining_cost"] for lot in lots), Decimal("0.00"))
-            lots.clear()
-            st["realized_pnl"] += sell_pnl
-            st["realized_cost_basis"] += consumed_cost
-            return sell_pnl, consumed_cost
 
         st["review_required"] = True
         st["realized_pnl_incomplete"] = True
         _append_unique(st["review_reasons"], "MISSING_COST_BASIS_FOR_REALIZED_PNL")
         if unmatched_qty > Decimal("0"):
             _record_unmatched(unmatched_qty, Decimal("0.00"), "MISSING_FIFO_PURCHASE_LOTS")
-        return Decimal("0.00"), Decimal("0.00")
-
-    if buy_price > Decimal("0") and sell_qty > Decimal("0"):
-        if sell_price <= Decimal("0") and proceeds is None:
-            st["review_required"] = True
-            st["realized_pnl_incomplete"] = True
-            _append_unique(st["review_reasons"], "MISSING_SELL_PROCEEDS")
-            return Decimal("0.00"), Decimal("0.00")
-        eff_sell_price = sell_price if sell_price > Decimal("0") else (proceeds / sell_qty)  # type: ignore[operator]
-        cost = sell_qty * buy_price
-        sell_pnl = (sell_qty * (eff_sell_price - buy_price)) - charges
-        st["realized_pnl"] += sell_pnl
-        st["realized_cost_basis"] += cost
-        return sell_pnl, cost
-
-    if sell_qty <= Decimal("0"):
-        st["review_required"] = True
-        st["realized_pnl_incomplete"] = True
-        _append_unique(st["review_reasons"], "MISSING_SELL_QUANTITY")
-        return Decimal("0.00"), Decimal("0.00")
-
-    if proceeds is None or proceeds <= Decimal("0"):
-        st["review_required"] = True
-        st["realized_pnl_incomplete"] = True
-        _append_unique(st["review_reasons"], "MISSING_SELL_PROCEEDS")
-        if unmatched_qty > Decimal("0"):
-            _record_unmatched(
-                unmatched_qty,
-                Decimal("0.00"),
-                "MISSING_BUY_COST_BASIS" if fifo_uncosted_qty > Decimal("0") else "MISSING_FIFO_PURCHASE_LOTS",
-            )
         return Decimal("0.00"), Decimal("0.00")
 
     if fifo_matched_qty > Decimal("0") and unmatched_qty == Decimal("0"):
@@ -719,7 +745,7 @@ class InvestmentEngine(BaseCalculator):
         """
         holdings: List[Dict[str, Any]] = inputs.get("holdings", [])
         transactions: List[Dict[str, Any]] = inputs.get("transactions", [])
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
 
         holding_buckets, tx_buckets, tx_only_meta = _build_bucket_resolver(holdings, transactions)
         bucket_stats: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket_stats)
@@ -773,12 +799,20 @@ class InvestmentEngine(BaseCalculator):
         total_realized_pnl = Decimal("0.00")
         realized_cost_basis = Decimal("0.00")
         total_standalone_charges = Decimal("0.00")
+        latest_tx_price: Dict[str, Decimal] = {}
 
         for _, parsed_dt, _, _, tx, b_key in prepared_txs:
             tx_type = str(tx.get("type") or tx.get("tx_type") or "").strip().upper()
             amt = to_decimal(tx.get("amount") if tx.get("amount") is not None else tx.get("total_amount", 0))
             charges = _resolve_tx_charges(tx)
             st = bucket_stats[b_key]
+
+            raw_px = to_decimal(tx.get("price") or tx.get("price_or_nav") or tx.get("nav") or 0)
+            raw_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+            if raw_px > Decimal("0"):
+                latest_tx_price[b_key] = raw_px
+            elif amt > Decimal("0") and raw_qty > Decimal("0") and (tx_type in BUY_TYPES or tx_type in SELL_TYPES):
+                latest_tx_price[b_key] = amt / raw_qty
 
             if charges < Decimal("0"):
                 st["review_required"] = True
@@ -910,18 +944,40 @@ class InvestmentEngine(BaseCalculator):
             if b_key in seen_buckets:
                 continue
             seen_buckets.add(b_key)
+            lots_for_bucket = fifo_lots.get(b_key, [])
+            rem_qty = sum((lot["qty"] for lot in lots_for_bucket), Decimal("0"))
+            rem_cost = sum((lot["remaining_cost"] for lot in lots_for_bucket if lot["cost_known"]), Decimal("0.00"))
+            if rem_qty > Decimal("0"):
+                qty_t = rem_qty
+                inv_t = rem_cost
+                avg_t = (inv_t / qty_t) if qty_t > Decimal("0") else Decimal("0.00")
+                cur_t = latest_tx_price.get(b_key, avg_t)
+                val_t = qty_t * cur_t
+                total_invested += inv_t
+                total_current_value += val_t
+                ac_key = meta["asset_class"]
+                asset_class_stats[ac_key]["invested"] += inv_t
+                asset_class_stats[ac_key]["current_value"] += val_t
+                asset_class_stats[ac_key]["unrealized_pnl"] += (val_t - inv_t)
+                asset_class_stats[ac_key]["count"] += 1
+            else:
+                qty_t = Decimal("0")
+                inv_t = Decimal("0.00")
+                avg_t = Decimal("0.00")
+                cur_t = Decimal("0.00")
+                val_t = Decimal("0.00")
             holding_details.append(
                 _build_holding_record(
                     h_id=meta["symbol"],
                     symbol=meta["symbol"],
                     asset_class=meta["asset_class"],
-                    qty=Decimal("0"),
-                    avg_p=Decimal("0.00"),
-                    cur_p=Decimal("0.00"),
-                    inv=Decimal("0.00"),
-                    val=Decimal("0.00"),
+                    qty=qty_t,
+                    avg_p=avg_t,
+                    cur_p=cur_t,
+                    inv=inv_t,
+                    val=val_t,
                     st=bucket_stats[b_key],
-                    lots=fifo_lots.get(b_key, []),
+                    lots=lots_for_bucket,
                     preferred_currency=preferred_currency,
                     explicit_bonus=False,
                 )

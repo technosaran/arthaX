@@ -537,6 +537,20 @@ class SbiBankAdapter(BaseBankAdapter):
                 from .base_adapter import extract_pdf_table_transactions
                 table_txs = extract_pdf_table_transactions(doc, parse_date, parse_amount, InvalidAmountError)
                 if table_txs:
+                    tbl_open = None
+                    m_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+                    if m_op:
+                        try:
+                            tbl_open = parse_amount(m_op.group(1))
+                        except InvalidAmountError:
+                            pass
+                    tbl_close = None
+                    m_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+                    if m_cl:
+                        try:
+                            tbl_close = parse_amount(m_cl.group(1))
+                        except InvalidAmountError:
+                            pass
                     return self.finalize_statement_parse(
                         filename=filename,
                         file_hash=file_hash,
@@ -544,8 +558,8 @@ class SbiBankAdapter(BaseBankAdapter):
                         account_number_masked=f"******{account_number[-4:]}" if account_number else None,
                         account_type=detect_account_type_from_text(full_text),
                         transactions=table_txs,
-                        explicit_opening_balance=None,
-                        explicit_closing_balance=None,
+                        explicit_opening_balance=tbl_open,
+                        explicit_closing_balance=tbl_close,
                         ifsc_code=ifsc,
                     )
                 # Fall back to vertical cell layout (standard in SBI YONO e-statements)
@@ -783,7 +797,22 @@ class SbiBankAdapter(BaseBankAdapter):
                     while i < len(lines):
                         if date_re.match(lines[i]):
                             break
-                        if "Statement Summary" in lines[i] or "Page no." in lines[i] or "Please do not share" in lines[i]:
+                        line_low = lines[i].lower()
+                        if any(
+                            stop in line_low
+                            for stop in (
+                                "statement summary",
+                                "page no",
+                                "please do not share",
+                                "opening balance",
+                                "closing balance",
+                                "total debit",
+                                "total credit",
+                                "computer generated",
+                                "system generated",
+                                "legends",
+                            )
+                        ):
                             break
                         item_lines.append(lines[i])
                         i += 1
@@ -861,12 +890,12 @@ class SbiBankAdapter(BaseBankAdapter):
                                     dir_conf = 0.96
                                     dir_reason = "NARRATION_CREDIT_CUE"
                                 elif idx_a == bal_idx - 1:
-                                    # When balance == amount on single-amount vertical rows without '-' placeholder,
-                                    # treat as implicit Credit unless running balance math overrides it.
+                                    # Single-amount vertical row without column/narration cue is always ambiguous
+                                    # (even when bal == amt, e.g. opening bal = 2*amt - amt).
                                     direction = "CREDIT"
-                                    dir_ambig = bal != amt
-                                    dir_conf = 1.0 if bal == amt else 0.0
-                                    dir_reason = "EXPLICIT_CREDIT_COLUMN" if bal == amt else "AMBIGUOUS_SINGLE_AMOUNT_COLUMN"
+                                    dir_ambig = True
+                                    dir_conf = 0.0
+                                    dir_reason = "AMBIGUOUS_SINGLE_AMOUNT_COLUMN"
                                 else:
                                     dir_ambig = True
                                     dir_conf = 0.0
@@ -922,6 +951,21 @@ class SbiBankAdapter(BaseBankAdapter):
                 )
             return self._build_empty_failure(filename, file_hash, "No valid transactions parsed from SBI PDF.")
 
+        v_open = None
+        m_v_op = re.search(r"(?i)(?:opening\s*balance|brought\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+        if m_v_op:
+            try:
+                v_open = parse_amount(m_v_op.group(1))
+            except InvalidAmountError:
+                pass
+        v_close = None
+        m_v_cl = re.search(r"(?i)(?:closing\s*balance|carried\s*forward)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.\d{2})", full_text)
+        if m_v_cl:
+            try:
+                v_close = parse_amount(m_v_cl.group(1))
+            except InvalidAmountError:
+                pass
+
         return self.finalize_statement_parse(
             filename=filename,
             file_hash=file_hash,
@@ -929,8 +973,8 @@ class SbiBankAdapter(BaseBankAdapter):
             account_number_masked=f"******{account_number[-4:]}" if account_number else None,
             account_type=detect_account_type_from_text(full_text),
             transactions=transactions,
-            explicit_opening_balance=None,
-            explicit_closing_balance=None,
+            explicit_opening_balance=v_open,
+            explicit_closing_balance=v_close,
             ifsc_code=ifsc,
         )
 

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { formatINRWhole, roundMoney } from "@/utils/money";
+import { addMoney, formatINRWhole, mulMoney, roundMoney } from "@/utils/money";
 import { formatDisplayTime, getLocalDateString } from "@/utils/monthUtils";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
@@ -1557,11 +1557,13 @@ export default function GoldSilverSection() {
               <span className="text-[var(--app-muted)]">Total Purchase Cost Preview:</span>
               <span className="font-bold font-mono text-[var(--app-fg)]">
                 {formatCurrencyINR(
-                  (parseFloat(formWeightGrams) || 0) *
-                    (parseFloat(formQuantity) || 1) *
-                    (parseFloat(formBuyPricePerGram) || 0) +
-                    (parseFloat(formMakingCharges) || 0) +
-                    (parseFloat(formTaxGst) || 0)
+                  addMoney(
+                    mulMoney(
+                      mulMoney(parseFloat(formWeightGrams) || 0, parseFloat(formQuantity) || 1),
+                      parseFloat(formBuyPricePerGram) || 0
+                    ),
+                    addMoney(parseFloat(formMakingCharges) || 0, parseFloat(formTaxGst) || 0)
+                  )
                 )}
               </span>
             </div>
@@ -1643,7 +1645,7 @@ export default function GoldSilverSection() {
                 <span className="text-[var(--app-muted)]">Realized:</span>
                 <span className="font-bold font-mono text-emerald-400">
                   {formatCurrencyINR(
-                    (parseFloat(sellWeight) || 0) * (parseFloat(sellPricePerGram) || 0)
+                    mulMoney(parseFloat(sellWeight) || 0, parseFloat(sellPricePerGram) || 0)
                   )}
                 </span>
               </div>

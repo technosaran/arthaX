@@ -1,3 +1,7 @@
+import { summarizeAccountBalances } from "@/utils/money";
+import { getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
+import { isFamilyTransfer } from "@/utils/expenseFilter";
+
 async function initPdf() {
   const [{ jsPDF }, autoTableModule] = await Promise.all([
     import("jspdf"),
@@ -465,9 +469,18 @@ export async function exportBudgetsPDF(budgets: any[], expenses: any[]) {
   );
 
   const tableData = budgets.map((b) => {
+    const budgetMonth = b.month_year ? String(b.month_year).slice(0, 7) : "";
     const spentInCategory = expenses
-      .filter((e) => (e.category || "").toLowerCase() === (b.category || "").toLowerCase())
-      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      .filter((e) => {
+        if ((e.category || "").toLowerCase() !== (b.category || "").toLowerCase()) return false;
+        if (budgetMonth && String(e.expense_date || "").slice(0, 7) !== budgetMonth) return false;
+        if (isFamilyTransfer(e) || e.transfer_id) return false;
+        const txType = String(e.transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
+        if (parseExpenseSemantics(e).excludeFromCashflow) return false;
+        return true;
+      })
+      .reduce((s, e) => s + Math.max(0, getSignedNetExpenseAmount(e)), 0);
 
     const budgetLimit = Number(b.amount) || 0;
     const remaining = budgetLimit - spentInCategory;
@@ -520,16 +533,17 @@ export async function exportAccountsPDF(accounts: any[]) {
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
 
-  const totalBalance = accounts.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
+  const activeAccounts = accounts.filter((a) => a.is_active !== false && !a.archived_at);
+  const totalBalance = summarizeAccountBalances(activeAccounts).netAccountBalance;
 
   addHeader(
     doc,
     "Bank & Liquid Accounts Inventory",
     "Connected Banking Institutions, Wallets & Cash Reserves",
-    accounts.length
+    activeAccounts.length
   );
 
-  const tableData = accounts.map((acc) => {
+  const tableData = activeAccounts.map((acc) => {
     const isValidFour = acc.last_four && acc.last_four.toUpperCase() !== "CASH" && /^\d+$/.test(acc.last_four.trim());
     return [
       acc.name,
@@ -588,9 +602,23 @@ export async function exportMasterPortfolioPDF(
   const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const dateFileStr = new Date().toISOString().split("T")[0];
 
-  const totalNetWorth = accounts.reduce((sum, a) => sum + (Number(a.balance) || 0), 0);
-  const totalIncome = income.reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
-  const totalExpenses = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const activeAccounts = accounts.filter((a) => a.is_active !== false && !a.archived_at);
+  const totalNetWorth = summarizeAccountBalances(activeAccounts).netAccountBalance;
+  const totalIncome = income
+    .filter((i) => {
+      if (i.transfer_id) return false;
+      const txType = String(i.transaction_type || "").toLowerCase();
+      return txType !== "transfer" && txType !== "transfer_in" && txType !== "transfer_out" && txType !== "refund";
+    })
+    .reduce((sum, i) => sum + (Number(i.amount) || 0), 0);
+  const totalExpenses = expenses
+    .filter((e) => {
+      if (isFamilyTransfer(e) || e.transfer_id) return false;
+      const txType = String(e.transaction_type || "").toLowerCase();
+      if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
+      return !parseExpenseSemantics(e).excludeFromCashflow;
+    })
+    .reduce((sum, e) => sum + Math.max(0, getSignedNetExpenseAmount(e)), 0);
   const netCashflow = totalIncome - totalExpenses;
 
   addHeader(

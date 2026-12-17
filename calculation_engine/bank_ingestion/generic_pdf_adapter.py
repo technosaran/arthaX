@@ -173,6 +173,7 @@ class GenericPdfBankAdapter(BaseBankAdapter):
                             current_tx = {
                                 "date": d,
                                 "raw_idx": idx,
+                                "has_leading_date": not bool(trailing),
                                 "lines": [trailing] if trailing else [line_str],
                             }
                             continue
@@ -237,7 +238,7 @@ class GenericPdfBankAdapter(BaseBankAdapter):
     def _finalize_generic_tx(self, tx_dict: Dict[str, Any]) -> Optional[ParsedTransactionItem]:
         combined = " ".join(tx_dict["lines"]).strip()
         tokens = combined.split()
-        if len(tokens) < 3:
+        if len(tokens) < 2:
             return None
 
         amt_candidates, inline_dir = self.extract_trailing_pdf_amounts_and_dir(tokens)
@@ -247,7 +248,8 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
         amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
-        clean_narration = " ".join(self._strip_trailing_amount_tokens(tokens[1:])).strip() or " ".join(tokens[1:]).strip()
+        body_input = tokens[1:] if tx_dict.get("has_leading_date") else tokens
+        clean_narration = " ".join(self._strip_trailing_amount_tokens(body_input)).strip() or " ".join(body_input).strip()
         body_upper = clean_narration.upper()
         dir_ambiguous = False
         dir_confidence = 1.0
@@ -261,7 +263,7 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         elif re.search(r"\bDR\b", body_upper):
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif "DEPOSIT" in body_upper or "CREDITED" in body_upper:
+        elif any(k in body_upper for k in ("DEPOSIT", "CREDITED", "SALARY", "DIVIDEND", "INTEREST", "REFUND")):
             direction = "CREDIT"
             dir_confidence = 0.85
             dir_reason = "NARRATION_CREDIT_CUE"

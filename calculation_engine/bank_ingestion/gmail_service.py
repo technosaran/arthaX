@@ -1506,7 +1506,9 @@ class GmailStatementIngestor:
                                     "file_name": fn,
                                     "file_hash": file_hash,
                                     "message_id": msg_id,
+                                    "attachment_id": att_id or "inline",
                                     "pan_masked": cas_res.pan_masked,
+                                    "email_metadata": email_meta,
                                 })
                                 continue
                             if pan_outcome == "UNVERIFIED":

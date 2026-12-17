@@ -271,12 +271,20 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, []);
 
   useEffect(() => {
-    activeUserIdRef.current = user?.id ?? null;
-    if (!user) {
+    const nextUserId = user?.id ?? null;
+    const prevUserId = activeUserIdRef.current;
+    activeUserIdRef.current = nextUserId;
+    if (!user || prevUserId !== nextUserId) {
+      fetchSeqRef.current += 1;
       setAccounts([]);
       setExpenses([]);
       setIncomes([]);
       setTransfers([]);
+      setNetWorthHistory([]);
+      setBudgetStatus([]);
+      setAnalyticsCashFlow(null);
+      setRunwaySummary(null);
+      setAnomalyCount(0);
       setLivePortfolioAssets(null);
       setInvestmentsBreakdown({ stocks: 0, mutualFunds: 0, bonds: 0, bullion: 0, cryptoInr: 0, total: 0 });
       setTotalCryptoUsd(0);
@@ -511,8 +519,16 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         if (parseExpenseSemantics(e).excludeFromCashflow) return false;
         return true;
       });
+      const cleanMonthlyIncomes = ((incomeRes.data as IncomeItem[]) || []).filter((inc) => {
+        const txType = String((inc as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
+          return false;
+        }
+        if ((inc as { transfer_id?: string | null }).transfer_id) return false;
+        return true;
+      });
       if (expensesRes.data) setExpenses(cleanMonthlyExpenses);
-      if (incomeRes.data) setIncomes(incomeRes.data as IncomeItem[]);
+      if (incomeRes.data) setIncomes(cleanMonthlyIncomes);
       if (transfersRes.data) setTransfers(transfersRes.data as TransferItem[]);
 
       if (!goalsRes.error && Array.isArray(goalsRes.data)) {
@@ -554,7 +570,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         cleanMonthlyExpenses.map((e) => Math.max(0, getSignedNetExpenseAmount(e)))
       );
       const monthlyIncomeEst = sumMoney(
-        ((incomeRes.data as IncomeItem[]) || []).map((i) => Number(i.amount) || 0)
+        cleanMonthlyIncomes.map((i) => Number(i.amount) || 0)
       );
 
       if (cleanMonthlyExpenses.length < 4) {
@@ -841,9 +857,15 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return Math.max(0, Math.min(100, Math.round(rate)));
   }, [netSavings, totalMonthIncome]);
 
-  // Days elapsed in current month for daily burn rate calculation
+  // Days elapsed in current IST month for daily burn rate calculation
   const dayOfMonth = useMemo(() => {
-    return Math.max(1, new Date().getDate());
+    const istDay = Number(
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+      }).format(new Date())
+    );
+    return Math.max(1, Number.isFinite(istDay) && istDay > 0 ? istDay : new Date().getDate());
   }, []);
 
   const dailyBurnRate = useMemo(() => {

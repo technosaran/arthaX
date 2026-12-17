@@ -16,7 +16,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
-from ..core.validators import parse_iso_date, today_ist
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 from ..core.base_calculator import BaseCalculator
 
 
@@ -73,7 +73,7 @@ class ExpenseEngine(BaseCalculator):
         raw_txs: List[Dict[str, Any]] = inputs.get("transactions", [])
         target_month: Optional[str] = inputs.get("target_month")
         target_year: Optional[int] = inputs.get("target_year")
-        preferred_currency: str = inputs.get("currency", DEFAULT_CURRENCY)
+        preferred_currency: str = validate_currency_code(inputs.get("currency", DEFAULT_CURRENCY))
 
         # 1. Deduplicate transactions by unique ID or signature
         seen_keys = set()

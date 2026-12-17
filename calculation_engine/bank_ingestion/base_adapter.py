@@ -978,11 +978,16 @@ class BaseBankAdapter(ABC):
             op_bal = explicit_opening_balance
             opening_balance_source = "EXPLICIT"
         elif is_chain_complete and first_bal is not None:
-            if transactions[0].direction == "CREDIT":
-                op_bal = first_bal - transactions[0].amount
+            if transactions[0].direction_confidence < 0.95:
+                # Row 0's running balance only verifies Row 1, not Row 0 itself; unverified Row 0 guesses cannot prove opening balance.
+                op_bal = Decimal("0.00")
+                opening_balance_source = "UNVERIFIED"
             else:
-                op_bal = first_bal + transactions[0].amount
-            opening_balance_source = "RUNNING_BALANCE_CHAIN"
+                if transactions[0].direction == "CREDIT":
+                    op_bal = first_bal - transactions[0].amount
+                else:
+                    op_bal = first_bal + transactions[0].amount
+                opening_balance_source = "RUNNING_BALANCE_CHAIN"
         else:
             op_bal = Decimal("0.00")
             opening_balance_source = "UNVERIFIED"

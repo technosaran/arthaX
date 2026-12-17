@@ -82,6 +82,11 @@ _BUSINESS_GUARD_RE = re.compile(
 )
 
 _HEURISTIC_RULES: List[Tuple[str, str, re.Pattern[str]]] = [
+    ("Travel", "TRAVEL", re.compile(r"\b(HOTEL\s*STAY)\b")),
+    ("Alcohol & Nightlife", "MERCHANT_EXPENSE", re.compile(r"\b(BAR\s*AND\s*RESTAURANT)\b")),
+    ("Office & Coworking", "MERCHANT_EXPENSE", re.compile(r"\b(OFFICE\s*RENT)\b")),
+    ("Pet Care & Vet", "MERCHANT_EXPENSE", re.compile(r"\b(PET\s*CARE|PET\s*SHOP|PET\s*FOOD)\b")),
+    ("Education", "MERCHANT_EXPENSE", re.compile(r"\b(BOOK\s*STORE)\b")),
     ("Food & Dining", "FOOD_DINING", re.compile(r"\b(RESTAURANT|CAFE|COFFEE|BAKERY|BAKERS|BAKES|BIRYANI|PIZZA|HOTEL|DINING|CANTEEN|DHABA|SWEETS|MITHAI|FOOD|TIFFIN|SNACKS|JUICE|COOL\s*BAR|TEA\s*STALL|CHAI|MESS|DARSHINI|UDUPI|SHAWARMA|MOMOS|FAST\s*FOOD|ICE\s*CREAM)\b")),
     ("Groceries", "FOOD_DINING", re.compile(r"\b(GROCERY|GROCERIES|SUPERMARKET|SUPER\s*MARKET|SUPER\s*STORE|SUPMKT|MINI\s*MART|HYPERMARKET|BAZAAR|KIRANA|PROVISION|PROVISIONS|GENERAL\s*STORE|DEPARTMENTAL|VEGETABLE|VEGETABLES|FRUITS|DAIRY|MILK|PANEER|CURD|CHICKEN|MUTTON|MEAT|FISH|POULTRY|BROILERS|RATION|WATER\s*CAN)\b")),
     ("Transportation", "TRAVEL", re.compile(r"\b(PETROL|DIESEL|FUEL|FILLING\s*STATION|PUMP|BUNK|PETROLEUM|CNG|EV\s*CHARGING|CAB|TAXI|METRO|PARKING|TOLL|AUTO\s*RICKSHAW|FASTAG|TNSTC|SETC|KSRTC|BMTC)\b")),
@@ -726,24 +731,25 @@ class TransactionClassifier:
                 tags=["statement_import", "verified", "family", *member_tag],
             )
 
-        # 12. Domain Keyword Heuristics (Pre-compiled Indian banking patterns)
-        for cat, t_type, compiled_re in _HEURISTIC_RULES:
-            if compiled_re.search(upper):
-                resolved_merchant_name = cp_name or (merchant_entity["name"] if merchant_entity else None)
-                if not resolved_merchant_name:
-                    resolved_merchant_name = clean_upi_counterparty(narration) or None
-                return ClassificationResult(
-                    category=cat,
-                    transaction_type=t_type,
-                    confidence=Decimal("0.8500"),
-                    reason=f"HEURISTIC:{t_type}",
-                    merchant_name=resolved_merchant_name,
-                    merchant_category=cat,
-                    counterparty_name=cp_name or resolved_merchant_name,
-                    counterparty_identifier=vpa,
-                    channel=channel_resolved,
-                    normalized_narration=narration,
-                )
+        # 12. Domain Keyword Heuristics (Pre-compiled Indian banking patterns, debit outflow only)
+        if direction == "DEBIT":
+            for cat, t_type, compiled_re in _HEURISTIC_RULES:
+                if compiled_re.search(upper):
+                    resolved_merchant_name = cp_name or (merchant_entity["name"] if merchant_entity else None)
+                    if not resolved_merchant_name:
+                        resolved_merchant_name = clean_upi_counterparty(narration) or None
+                    return ClassificationResult(
+                        category=cat,
+                        transaction_type=t_type,
+                        confidence=Decimal("0.8500"),
+                        reason=f"HEURISTIC:{t_type}",
+                        merchant_name=resolved_merchant_name,
+                        merchant_category=cat,
+                        counterparty_name=cp_name or resolved_merchant_name,
+                        counterparty_identifier=vpa,
+                        channel=channel_resolved,
+                        normalized_narration=narration,
+                    )
 
         # 12b. Payment Gateway only fallback (kept low-confidence so AI enrichment can inspect counterparty)
         if merchant_entity:

@@ -14,6 +14,7 @@ import {
   NetWorthSnapshotPoint,
   BudgetCategoryItem,
 } from '../types';
+import { addMoney, subMoney } from '../engine/money';
 
 export interface SupabaseQueryResult {
   data: Array<Record<string, unknown>> | null;
@@ -649,20 +650,25 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         const typeStr = String(rawAcc.type || '');
         const isLiab = rawAcc.classification === 'liability' || /credit|loan/i.test(typeStr);
         if (isLiab) {
-          liabilities += Math.abs(bal);
+          if (bal < 0) {
+            liquid = addMoney(liquid, Math.abs(bal));
+            assets = addMoney(assets, Math.abs(bal));
+          } else {
+            liabilities = addMoney(liabilities, bal);
+          }
         } else if (typeStr === 'INVESTMENT' || /invest|demat|broker/i.test(typeStr)) {
-          investments += Math.max(0, bal);
-          assets += Math.max(0, bal);
+          investments = addMoney(investments, bal);
+          assets = addMoney(assets, bal);
         } else {
-          liquid += Math.max(0, bal);
-          assets += Math.max(0, bal);
+          liquid = addMoney(liquid, bal);
+          assets = addMoney(assets, bal);
         }
       }
 
       return {
         totalAssets: assets,
         totalLiabilities: liabilities,
-        netWorth: assets - liabilities,
+        netWorth: subMoney(assets, liabilities),
         liquidCash: liquid,
         investmentsTotal: investments,
         creditOutstanding: liabilities,
@@ -1165,7 +1171,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
         const ltp = Number(p.status === 'CLOSED' ? (p.exit_price ?? avg) : (p.ltp ?? avg));
         const side = String(p.side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
         const pnl = side === 'BUY' ? (ltp - avg) * qty : (avg - ltp) * qty;
-        const basis = side === 'BUY' ? avg * qty : (Number(p.lots) || 1) * 110000;
+        const basis = side === 'BUY' ? avg * qty : 0;
         return {
           id: String(p.id),
           symbol: String(p.symbol),
