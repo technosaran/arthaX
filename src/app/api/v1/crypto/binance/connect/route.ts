@@ -102,6 +102,7 @@ export async function POST(req: NextRequest) {
         message: "Binance successfully connected and verified.",
       },
       undefined,
+      200,
       req
     );
   } catch (err) {

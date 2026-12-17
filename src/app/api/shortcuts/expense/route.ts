@@ -95,12 +95,32 @@ export async function POST(req: NextRequest) {
 
     if (/^bearer\s+/i.test(authHeader)) {
       const token = authHeader.replace(/^bearer\s+/i, "").trim();
+      if (!token) {
+        return NextResponse.json(
+          {
+            success: false,
+            speech: "Unauthorized request. Please update your ArthaX Shortcut authentication.",
+            display: "Unauthorized (401)",
+          },
+          { status: 401 }
+        );
+      }
       const {
         data: { user },
         error: authErr,
       } = await supabaseAdmin.auth.getUser(token);
       if (user && !authErr) {
         userId = user.id;
+      } else {
+        // Explicit Bearer authentication must fail closed instead of falling back to x-api-key.
+        return NextResponse.json(
+          {
+            success: false,
+            speech: "Unauthorized request. Invalid or expired authentication token.",
+            display: "Unauthorized (401)",
+          },
+          { status: 401 }
+        );
       }
     }
 

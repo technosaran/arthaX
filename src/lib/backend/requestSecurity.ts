@@ -38,6 +38,14 @@ export function verifyMutationCsrfOrigin(req: NextRequest, userId: string | null
   const refererHeader = req.headers.get("referer")?.trim();
   const rawSource = originHeader || refererHeader;
   if (!rawSource) {
+    // Reject sibling-subdomain mutations when browser explicitly flags same-site without Origin/Referer.
+    if (secFetchSite === "same-site") {
+      logger.warn(`Same-site mutation without verified Origin blocked on ${req.nextUrl.pathname}`, "SecurityGuard", {
+        requestId: extractRequestId(req),
+        userId,
+      });
+      return apiForbidden("Cross-origin request rejected.", req);
+    }
     return null;
   }
 

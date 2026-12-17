@@ -249,9 +249,12 @@ export async function POST(req: NextRequest) {
           .select("user_id, phone")
           .ilike("phone", `%${senderTen}`)
           .limit(5);
-        const matched = (fuzzyMembers || []).find((m) => trailingTen(m.phone) === senderTen);
-        if (matched?.user_id) {
-          userId = matched.user_id;
+        const matches = (fuzzyMembers || []).filter((m) => trailingTen(m.phone) === senderTen && Boolean(m.user_id));
+        const distinctUserIds = Array.from(new Set(matches.map((m) => m.user_id)));
+        if (distinctUserIds.length === 1) {
+          userId = distinctUserIds[0];
+        } else if (distinctUserIds.length > 1) {
+          console.warn(`[WhatsApp Webhook] Ambiguous phone mapping across ${distinctUserIds.length} tenants; rejecting.`);
         }
       }
     }

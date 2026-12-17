@@ -10,13 +10,9 @@ import { logger } from "@/utils/logger";
  * Protects against hostile webhook redirection and man-in-the-middle attacks.
  */
 function verifyAdminAuth(req: NextRequest): boolean {
-  if (process.env.NODE_ENV === "test" || process.env.VITEST) {
-    return true;
-  }
-
   const adminKey = process.env.ADMIN_API_KEY?.trim();
   if (!adminKey || (isProductionOrPreviewEnv() && isPlaceholderSecret(adminKey))) {
-    // If no admin secret is configured or it's a placeholder, fail-closed to prevent exposure
+    // Fail-closed whenever ADMIN_API_KEY is missing or a placeholder secret
     return false;
   }
 
@@ -88,7 +84,13 @@ export async function POST(req: NextRequest) {
       webhookUrl = parsedCustom.toString();
     }
 
-    const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+    const configuredSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+    if (isProductionOrPreviewEnv() && (!configuredSecret || isPlaceholderSecret(configuredSecret))) {
+      return NextResponse.json(
+        { error: "Server configuration error: TELEGRAM_WEBHOOK_SECRET missing or placeholder." },
+        { status: 500 }
+      );
+    }
     if (body.secret_token && configuredSecret && body.secret_token !== configuredSecret) {
       return NextResponse.json(
         { error: "Forbidden: cannot override configured TELEGRAM_WEBHOOK_SECRET via request body." },

@@ -126,13 +126,66 @@ def reset_jwks_client_cache() -> None:
         _JWKS_CLIENTS.clear()
 
 
+_PLACEHOLDER_SECRET_EXACT = frozenset({
+    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "00112233445566778899aabbccddeeff",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "test-master-encryption-key-32-chars-long!",
+    "dev-testing-oauth-state-secret-32-chars-long!",
+    "changeme",
+    "change-me",
+    "change_me",
+    "placeholder",
+    "secret",
+    "default",
+    "default-secret",
+    "test-secret",
+    "dummy",
+    "example",
+})
+
+
+def is_placeholder_secret(value: Optional[str]) -> bool:
+    if not value or not isinstance(value, str):
+        return True
+    normalized = value.strip().lower()
+    if not normalized:
+        return True
+    if normalized in _PLACEHOLDER_SECRET_EXACT:
+        return True
+    if normalized.startswith((
+        "replace_with_",
+        "replace-with-",
+        "your-",
+        "your_",
+        "placeholder",
+        "example-",
+        "example_",
+        "dummy-",
+        "dummy_",
+    )) or any(marker in normalized for marker in ("changeme", "change-me", "change_me")):
+        return True
+    if len(set(normalized)) == 1:
+        return True
+    return False
+
+
+def _is_usable_prod_secret(value: Optional[str], is_prod: bool) -> bool:
+    clean = (value or "").strip()
+    if not clean:
+        return False
+    if is_prod and is_placeholder_secret(clean):
+        return False
+    return True
+
+
 def _get_delegation_signing_key(delegation_secret: Optional[str] = None) -> Optional[bytes]:
     secret = (
         delegation_secret
         or os.getenv("SERVICE_DELEGATION_SECRET")
         or ""
     ).strip()
-    if not secret:
+    if not _is_usable_prod_secret(secret, is_production_env() and delegation_secret is None):
         return None
     return hmac.new(secret.encode("utf-8"), b"arthax-service-delegation-v1", hashlib.sha256).digest()
 
@@ -323,7 +376,7 @@ def verify_auth_dependency(
     # 1. Administrator API Key (strictly via X-Admin-Key -> admin + global scopes)
     admin_key = (os.getenv("ADMIN_API_KEY") or "").strip()
     if x_admin_key:
-        if admin_key and hmac.compare_digest(x_admin_key.strip(), admin_key):
+        if _is_usable_prod_secret(admin_key, is_prod) and hmac.compare_digest(x_admin_key.strip(), admin_key):
             return {
                 "user_id": "admin_service",
                 "auth_method": "admin_api_key",
@@ -336,7 +389,7 @@ def verify_auth_dependency(
     #    CRON_SECRET and ADMIN_API_KEY are never accepted here.
     internal_key = (os.getenv("INTERNAL_SERVICE_KEY") or "").strip()
     if x_internal_service_key:
-        if internal_key and hmac.compare_digest(x_internal_service_key.strip(), internal_key):
+        if _is_usable_prod_secret(internal_key, is_prod) and hmac.compare_digest(x_internal_service_key.strip(), internal_key):
             delegated_uid: Optional[str] = None
             if x_service_delegation_token:
                 try:
@@ -355,7 +408,7 @@ def verify_auth_dependency(
     # 3. Cron Secret (isolated strictly to cron execution scope)
     cron_secret = (os.getenv("CRON_SECRET") or "").strip()
     if x_cron_secret:
-        if cron_secret and hmac.compare_digest(x_cron_secret.strip(), cron_secret):
+        if _is_usable_prod_secret(cron_secret, is_prod) and hmac.compare_digest(x_cron_secret.strip(), cron_secret):
             return {
                 "user_id": "cron_service",
                 "auth_method": "cron_service",

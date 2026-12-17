@@ -295,9 +295,7 @@ def resolve_user_id(
     auth: Optional[dict] = None,
 ) -> Optional[str]:
     if auth is None:
-        if x_user_id and payload_user_id and x_user_id != payload_user_id:
-            raise HTTPException(status_code=403, detail="Forbidden: Cannot override authenticated user ID")
-        return x_user_id or payload_user_id
+        raise HTTPException(status_code=401, detail="Unauthorized: Authentication context is required")
     return resolve_authorized_user_id(auth, payload_user_id=payload_user_id, x_user_id=x_user_id)
 
 
@@ -608,17 +606,10 @@ def get_history(
         or (auth_method == "development_bypass" and not is_production_env())
     )
 
-    if not is_admin_caller and x_user_id and user_id and x_user_id != user_id:
-        raise HTTPException(status_code=403, detail="Forbidden: Cannot query another user's calculation history.")
-
     if is_admin_caller:
+        if x_user_id and user_id and x_user_id != user_id:
+            raise HTTPException(status_code=403, detail="Forbidden: Conflicting user IDs supplied")
         effective_user_id = user_id if user_id is not None else x_user_id
-    elif auth_method == "internal_service":
-        effective_user_id = resolve_authorized_user_id(
-            auth,
-            payload_user_id=user_id,
-            x_user_id=x_user_id,
-        )
     else:
         effective_user_id = resolve_authorized_user_id(auth, payload_user_id=user_id, x_user_id=x_user_id)
 
