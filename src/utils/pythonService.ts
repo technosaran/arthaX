@@ -206,6 +206,33 @@ export function getPythonServiceUrl(originFallback?: string): string {
 }
 
 /**
+ * Returns a trusted Vercel-hosted `/api/py` origin to fall back to when an
+ * external `PYTHON_BACKEND_URL` (e.g. Render free tier) is asleep, OOMing, or
+ * unreachable. Returns null in local dev or when already targeting Vercel.
+ */
+export function getVercelPythonFallbackUrl(currentBaseUrl?: string): string | null {
+  if (!isProductionRuntime()) return null;
+
+  const normalizedCurrent = (currentBaseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (normalizedCurrent.includes("127.0.0.1") || normalizedCurrent.includes("localhost")) {
+    return null;
+  }
+
+  const candidates = [
+    process.env.NEXT_PUBLIC_APP_URL || "",
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "",
+    "https://arthax.vercel.app",
+  ];
+  for (const candidate of candidates) {
+    const vetted = candidate ? isTrustedOriginFallback(candidate) : null;
+    if (vetted && vetted.toLowerCase() !== normalizedCurrent) {
+      return vetted;
+    }
+  }
+  return null;
+}
+
+/**
  * Returns Vercel Deployment Protection automation bypass headers for internal
  * server-to-server calls to the Python serverless function when configured.
  */

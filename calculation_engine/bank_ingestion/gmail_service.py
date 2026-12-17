@@ -1161,16 +1161,22 @@ class GmailStatementIngestor:
         )
         cas_messages: List[Dict[str, Any]] = []
         if include_cas and not custom_query:
-            cas_messages = self.search_all_messages(
-                max_total_messages=max_messages,
-                query=self.build_cas_query(cas_after_date or after_date),
-            )
+            if deadline is not None and time.monotonic() >= deadline:
+                time_budget_exceeded = True
+            else:
+                cas_messages = self.search_all_messages(
+                    max_total_messages=max_messages,
+                    query=self.build_cas_query(cas_after_date or after_date),
+                )
         alert_messages: List[Dict[str, Any]] = []
         if include_alerts and not custom_query:
-            alert_messages = self.search_all_messages(
-                max_total_messages=max_messages,
-                query=self.build_alert_query(after_date),
-            )
+            if deadline is not None and time.monotonic() >= deadline:
+                time_budget_exceeded = True
+            else:
+                alert_messages = self.search_all_messages(
+                    max_total_messages=max_messages,
+                    query=self.build_alert_query(after_date),
+                )
 
         skip_msg_set = {str(x) for x in (skip_message_ids or []) if x}
         skip_att_set = {str(x) for x in (skip_attachment_keys or []) if x}
@@ -1241,35 +1247,8 @@ class GmailStatementIngestor:
         retry_after_seconds: Optional[int] = None
         rate_limit_error: Optional[str] = None
 
-        # Fetch full MIME details with bounded concurrency (max 2 workers + request pacing)
-        msg_ids = [m["id"] for m, _, _ in combined_messages if m.get("id")]
-        fetched_details: Dict[str, Tuple[Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]] = {}
-
-        def _fetch_one(mid: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str], Optional[GmailRateLimitError]]:
-            try:
-                return mid, self.fetch_message_detail(mid), None, None
-            except GmailRateLimitError as rl_exc:
-                return mid, None, str(rl_exc), rl_exc
-            except Exception as exc:
-                return mid, None, str(exc), None
-
-        if len(msg_ids) > 1:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=min(2, len(msg_ids))) as pool:
-                for mid, detail, err_str, rl_exc in pool.map(_fetch_one, msg_ids):
-                    fetched_details[mid] = (detail, err_str, rl_exc)
-                    if rl_exc is not None and not rate_limited:
-                        rate_limited = True
-                        retry_after_seconds = rl_exc.retry_after_seconds
-                        rate_limit_error = str(rl_exc)
-        elif len(msg_ids) == 1:
-            mid, detail, err_str, rl_exc = _fetch_one(msg_ids[0])
-            fetched_details[mid] = (detail, err_str, rl_exc)
-            if rl_exc is not None:
-                rate_limited = True
-                retry_after_seconds = rl_exc.retry_after_seconds
-                rate_limit_error = str(rl_exc)
-
+        # Fetch full MIME details lazily per message inside the loop so we never hold
+        # dozens of large inline MIME payloads in RAM at once and can honor time_budget_seconds.
         processed_messages_in_loop = 0
         for msg_summary, from_cas_query, from_alert_query in combined_messages:
             if deadline is not None and processed_messages_in_loop > 0 and time.monotonic() >= deadline:
@@ -1284,7 +1263,17 @@ class GmailStatementIngestor:
             if not msg_id:
                 continue
 
-            msg_detail, fetch_err, rl_exc = fetched_details.pop(msg_id, (None, "Missing detail", None))
+            msg_detail: Optional[Dict[str, Any]] = None
+            fetch_err: Optional[str] = None
+            rl_exc: Optional[GmailRateLimitError] = None
+            try:
+                msg_detail = self.fetch_message_detail(msg_id)
+            except GmailRateLimitError as rl_err:
+                rl_exc = rl_err
+                fetch_err = str(rl_err)
+            except Exception as exc:
+                fetch_err = str(exc)
+
             if rl_exc is not None:
                 # Stop hammering Gmail API once quota is exhausted
                 rate_limited = True

@@ -8,7 +8,14 @@ import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImp
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
-import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import {
+  checkPythonServiceReadiness,
+  ensurePythonServiceOnline,
+  getCalculationEngineUnreachableMessage,
+  getPythonProtectionBypassHeaders,
+  getPythonServiceUrl,
+  getVercelPythonFallbackUrl,
+} from "@/utils/pythonService";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
@@ -246,6 +253,7 @@ export interface GmailSyncResult {
   }>;
   rateLimited?: boolean;
   retryAfterSeconds?: number;
+  timeBudgetExceeded?: boolean;
   serviceUnavailable?: boolean;
   details?: Record<string, unknown>;
 }
@@ -877,6 +885,7 @@ async function executeSyncUserGmailStatements(
     const { familyMembers, userRules, labeledExamples } = classificationCtx;
     const classificationContext = { familyMembers, userRules, labeledExamples };
 
+    const requestedTimeBudget = options?.timeBudgetSeconds ?? 50;
     const pyPayload = {
       user_id: userId,
       access_token: accessToken,
@@ -893,14 +902,46 @@ async function executeSyncUserGmailStatements(
       include_alerts: !options?.customQuery,
       cas_after_date: casAfterDateStr,
       saved_pan: savedPan,
-      time_budget_seconds: options?.timeBudgetSeconds ?? 50,
+      time_budget_seconds: requestedTimeBudget,
       ...(skipMessageIds.length > 0 ? { skip_message_ids: skipMessageIds } : {}),
       ...(skipAttachmentKeys.length > 0 ? { skip_attachment_keys: skipAttachmentKeys } : {}),
     };
 
+    const isTestRuntime = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+    const vercelFallbackUrl =
+      !options?.baseUrl && typeof getVercelPythonFallbackUrl === "function"
+        ? getVercelPythonFallbackUrl(pythonServiceUrl)
+        : null;
+    let activePythonUrl = pythonServiceUrl;
+    let activeBudgetSeconds = requestedTimeBudget;
+    let activeTimeoutMs = 75_000;
+
+    if (!isTestRuntime && vercelFallbackUrl) {
+      const readiness = await checkPythonServiceReadiness(pythonServiceUrl, {
+        timeoutMs: 25_000,
+        skipCircuitBreaker: true,
+      });
+      if (!readiness.healthy) {
+        logger.warn("Primary Python engine not ready for Gmail sync; failing over to Vercel Python serverless endpoint", "GmailService", {
+          primaryUrl: pythonServiceUrl,
+          fallbackUrl: vercelFallbackUrl,
+          status: readiness.status,
+          error: readiness.error,
+        });
+        activePythonUrl = vercelFallbackUrl;
+        activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
+        activeTimeoutMs = 52_000;
+      }
+    }
+
     let pyData: any = null;
-    const callPythonGmailSync = async (tokenToUse: string) =>
-      fetch(`${pythonServiceUrl}/api/py/statements/gmail/sync`, {
+    const callPythonGmailSync = async (
+      tokenToUse: string,
+      targetBaseUrl = activePythonUrl,
+      budgetSecs = activeBudgetSeconds,
+      timeoutMs = activeTimeoutMs
+    ) =>
+      fetch(`${targetBaseUrl}/api/py/statements/gmail/sync`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -910,17 +951,42 @@ async function executeSyncUserGmailStatements(
           ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
           ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
         },
-        body: JSON.stringify({ ...pyPayload, access_token: tokenToUse }),
-        signal: AbortSignal.timeout(70_000),
+        body: JSON.stringify({ ...pyPayload, access_token: tokenToUse, time_budget_seconds: budgetSecs }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
     try {
-      let pyRes = await callPythonGmailSync(accessToken);
+      let pyRes: Response;
+      try {
+        pyRes = await callPythonGmailSync(accessToken);
+      } catch (primaryFetchErr) {
+        if (!isTestRuntime && vercelFallbackUrl && activePythonUrl !== vercelFallbackUrl) {
+          logger.warn("Primary Python Gmail sync request failed; retrying via Vercel Python serverless endpoint", "GmailService", {
+            primaryUrl: activePythonUrl,
+            fallbackUrl: vercelFallbackUrl,
+            error: String(primaryFetchErr),
+          });
+          activePythonUrl = vercelFallbackUrl;
+          activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
+          activeTimeoutMs = 52_000;
+          pyRes = await callPythonGmailSync(accessToken);
+        } else {
+          throw primaryFetchErr;
+        }
+      }
 
       if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
-        const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-        if (!isTest) {
+        if (!isTestRuntime) {
           await new Promise((r) => setTimeout(r, PYTHON_GATEWAY_RETRY_DELAY_MS));
+        }
+        if (!isTestRuntime && vercelFallbackUrl && activePythonUrl !== vercelFallbackUrl) {
+          logger.warn(`Primary Python Gmail sync returned HTTP ${pyRes.status}; failing over to Vercel Python serverless endpoint`, "GmailService", {
+            primaryUrl: activePythonUrl,
+            fallbackUrl: vercelFallbackUrl,
+          });
+          activePythonUrl = vercelFallbackUrl;
+          activeBudgetSeconds = Math.min(requestedTimeBudget, 38);
+          activeTimeoutMs = 52_000;
         }
         pyRes = await callPythonGmailSync(accessToken);
       }
@@ -1089,7 +1155,9 @@ async function executeSyncUserGmailStatements(
       }
 
       if (!pyData && process.env.NODE_ENV !== "test" && !process.env.VITEST) {
-        const unreachableMsg = getCalculationEngineUnreachableMessage(pythonServiceUrl);
+        const unreachableMsg = isTimeoutAbort
+          ? "Gmail statement scan timed out while processing a large mailbox window. Try a shorter range (e.g., Last 30 days) or click Sync again—completed statements are saved automatically."
+          : getCalculationEngineUnreachableMessage(activePythonUrl);
         await markJobFailed(unreachableMsg);
         return {
           success: false,
@@ -2943,6 +3011,7 @@ async function executeSyncUserGmailStatements(
       accountsCreated,
       failedCount: actionableFailedStatements.length,
       status: effectiveFinalStatus,
+      ...(pyBudgetExhausted ? { timeBudgetExceeded: true } : {}),
       ...(isRateLimited ? { rateLimited: true, retryAfterSeconds: pyRetryAfterSeconds } : {}),
       error: failureSummary || undefined,
       passwordRequired: passwordBanks.length > 0,

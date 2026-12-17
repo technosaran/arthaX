@@ -1360,11 +1360,19 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       });
 
       if (totalStatementsFound === 0) {
-        showToast(
-          "No New Statements Found",
-          `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV statements.`,
-          "info"
-        );
+        if (syncStatus === "PARTIAL" || syncData.timeBudgetExceeded) {
+          showToast(
+            "Mailbox Scan Partially Completed",
+            `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s) before reaching the time limit. Click Sync again to continue scanning.`,
+            "warning"
+          );
+        } else {
+          showToast(
+            "No New Statements Found",
+            `Scanned ${scannedCount} message(s) in the last ${gmailLookbackDays} day(s), found 0 PDF/CSV statements.`,
+            "info"
+          );
+        }
       } else if (hasPartialFailures && importedCount === 0 && invTxImported === 0 && casFound === 0 && accountsCreatedList.length === 0) {
         showToast(
           "Statement Parsing Failed",

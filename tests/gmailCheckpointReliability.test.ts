@@ -1217,6 +1217,7 @@ describe("Gmail Synchronization Checkpoint & Retry Reliability Suite", () => {
     const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body || "{}"));
     expect(sentBody.time_budget_seconds).toBe(50);
     expect(res.status).toBe("PARTIAL");
+    expect(res.timeBudgetExceeded).toBe(true);
     expect(integrationUpdates.some((u) => u.last_sync_at === priorSyncAt)).toBe(true);
   });
 });

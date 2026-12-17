@@ -9,6 +9,7 @@ import {
   isPythonServiceHealthy,
   ensurePythonServiceOnline,
   getCalculationEngineUnreachableMessage,
+  getVercelPythonFallbackUrl,
   resetPythonServiceHealthStatsForTests,
   resolvePythonExecutable,
 } from "@/utils/pythonService";
@@ -370,6 +371,29 @@ describe("Python Service Manager Suite", () => {
       expect(customEnv.PYTHON_SERVICE_PORT).toBe("8123");
       expect(customEnv.PYTHON_SERVICE_HOST).toBe("127.0.0.1");
       expect(customEnv.PYTHON_SERVICE_RELOAD).toBe("1");
+    });
+
+    it("resolves trusted Vercel Python fallback only for external production backends", () => {
+      const env = process.env as Record<string, string | undefined>;
+      const prevNodeEnv = env.NODE_ENV;
+      const prevVercel = env.VERCEL;
+      const prevAppUrl = env.NEXT_PUBLIC_APP_URL;
+
+      try {
+        env.NODE_ENV = "production";
+        env.VERCEL = "1";
+        env.NEXT_PUBLIC_APP_URL = "https://arthax.vercel.app";
+
+        expect(getVercelPythonFallbackUrl("https://arthax-python-engine.onrender.com")).toBe("https://arthax.vercel.app");
+        expect(getVercelPythonFallbackUrl("https://arthax.vercel.app")).toBeNull();
+        expect(getVercelPythonFallbackUrl("http://127.0.0.1:8000")).toBeNull();
+      } finally {
+        env.NODE_ENV = prevNodeEnv;
+        if (prevVercel === undefined) delete env.VERCEL;
+        else env.VERCEL = prevVercel;
+        if (prevAppUrl === undefined) delete env.NEXT_PUBLIC_APP_URL;
+        else env.NEXT_PUBLIC_APP_URL = prevAppUrl;
+      }
     });
   });
 });

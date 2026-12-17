@@ -272,3 +272,37 @@ def test_sync_statements_honors_time_budget_and_returns_partial():
     assert res["time_budget_exceeded"] is True
     assert res["status"] == "PARTIAL"
     assert res["success"] is True
+
+
+def test_sync_statements_fetches_details_lazily_without_preloading_skipped_messages():
+    ingestor = GmailStatementIngestor(access_token="test_token", min_request_interval_sec=0)
+    fetched_ids = []
+
+    def mock_detail(mid):
+        fetched_ids.append(mid)
+        return {
+            "payload": {
+                "headers": [
+                    {"name": "From", "value": "alerts@hdfcbank.net"},
+                    {"name": "Subject", "value": "Statement"},
+                ],
+                "parts": [],
+            }
+        }
+
+    clock_ticks = iter([0.0, 10.0, 10.0])
+
+    with (
+        patch.object(ingestor, "search_all_messages", return_value=[{"id": "msg_1"}, {"id": "msg_2"}, {"id": "msg_3"}]),
+        patch.object(ingestor, "fetch_message_detail", side_effect=mock_detail),
+        patch("calculation_engine.bank_ingestion.gmail_service.time.monotonic", side_effect=lambda: next(clock_ticks, 10.0)),
+    ):
+        res = ingestor.sync_statements(
+            include_cas=False,
+            include_alerts=False,
+            time_budget_seconds=5.0,
+        )
+
+    assert fetched_ids == ["msg_1"]
+    assert res["time_budget_exceeded"] is True
+    assert res["status"] == "PARTIAL"
