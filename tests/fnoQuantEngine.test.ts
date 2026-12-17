@@ -151,4 +151,69 @@ describe("F&O Quantitative Engine (TypeScript Parity)", () => {
     expect(res.grossPnl).toBe(5);
     expect(res.futuresTurnover).toBe(5);
   });
+
+  it("fails closed with INCOMPLETE_MARKET_DATA and null Greeks/stress matrix when option legs omit IV and expiry", () => {
+    const incomplete = analyzeFnoStrategy(
+      [
+        { instrument_type: "CE", side: "BUY", strike: 24000, quantity: 50, entry_price: 200 },
+        { instrument_type: "CE", side: "SELL", strike: 24200, quantity: 50, entry_price: 110 },
+      ],
+      24000
+    );
+    expect(incomplete.portfolioGreeks.available).toBe(false);
+    expect(incomplete.portfolioGreeks.status).toBe("INCOMPLETE_MARKET_DATA");
+    expect(incomplete.portfolioGreeks.netDelta).toBeNull();
+    expect(incomplete.portfolioGreeks.netThetaPerDay).toBeNull();
+    expect(incomplete.portfolioGreeks.missingReasons).toContain("expiry");
+    expect(incomplete.portfolioGreeks.missingReasons).toContain("iv_or_option_price");
+    expect(incomplete.stressMatrix.available).toBe(false);
+    expect(incomplete.stressMatrix.rows[0].scenarios[0].pnl).toBeNull();
+  });
+
+  it("solves IV from option chain quotes and keeps theoretical BSM Greeks separate from broker Greeks", () => {
+    const tDays = 30;
+    const expectedBsm = calculateOptionGreeks(24000, 24000, tDays / 365, 0.065, 0.22, "CE");
+    const res = analyzeFnoStrategy(
+      [
+        {
+          symbol: "NIFTY",
+          instrument_type: "CE",
+          side: "BUY",
+          strike: 24000,
+          quantity: 50,
+          entry_price: 250,
+          expiry_days: tDays,
+        },
+      ],
+      24000,
+      {
+        optionChain: [
+          {
+            symbol: "NIFTY",
+            instrument_type: "CE",
+            strike: 24000,
+            ltp: expectedBsm.theoreticalPrice,
+            broker_greeks: {
+              delta: 0.52,
+              gamma: 0.001,
+              theta_per_day: -14.5,
+              vega_per_1pct: 9.2,
+              rho: 4.1,
+              source: "ZERODHA_KITE",
+            },
+          },
+        ],
+      }
+    );
+
+    expect(res.portfolioGreeks.available).toBe(true);
+    expect(res.portfolioGreeks.methodology).toBe("BSM_THEORETICAL");
+    expect(res.portfolioGreeks.netDelta).toBeCloseTo(expectedBsm.delta * 50, 2);
+
+    expect(res.brokerGreeks.available).toBe(true);
+    expect(res.brokerGreeks.methodology).toBe("BROKER_REPORTED");
+    expect(res.brokerGreeks.sources).toEqual(["ZERODHA_KITE"]);
+    expect(res.brokerGreeks.netDelta).toBe(26);
+    expect(res.brokerGreeks.netDelta).not.toBe(res.portfolioGreeks.netDelta);
+  });
 });

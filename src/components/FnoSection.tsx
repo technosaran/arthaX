@@ -2,6 +2,13 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { formatINRFlex as formatINR } from "@/utils/money";
+import {
+  evaluateFnoPortfolio,
+  type BrokerGreeksInput,
+  type EvaluateFnoPortfolioResult,
+  type FnoExecutionRecordInput,
+  type FnoPortfolioPositionInput,
+} from "@/utils/fnoCalculations";
 import { autoSyncZerodhaIfConnected } from "@/utils/zerodhaSyncClient";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
@@ -56,6 +63,15 @@ export interface FnoPosition {
   strategy_name: string;
   account_id: string | null;
   notes: string | null;
+  broker_margin?: number | null;
+  user_margin?: number | null;
+  margin_source?: "BROKER_REPORTED" | "USER_SUPPLIED" | "PREMIUM_PAID" | "UNAVAILABLE" | string | null;
+  underlying_spot?: number | null;
+  implied_volatility?: number | null;
+  broker_greeks?: BrokerGreeksInput | null;
+  realized_pnl?: number | null;
+  closed_quantity?: number | null;
+  original_quantity?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -64,22 +80,54 @@ export interface FnoTrade {
   id: string;
   user_id: string;
   position_id: string;
+  execution_id?: string | null;
   symbol: string;
   instrument_type: "CE" | "PE" | "FUT";
   strike_price: number | null;
   expiry_date: string;
   side: "BUY" | "SELL";
-  action: "ENTRY" | "EXIT" | "PARTIAL_EXIT" | "ROLLOVER";
+  action: "ENTRY" | "ADD" | "EXIT" | "PARTIAL_EXIT" | "ROLLOVER";
   quantity: number;
   price: number;
   brokerage: number;
   exchange_charges: number;
+  sebi_charges?: number;
+  stamp_duty?: number;
   gst: number;
   stt: number;
   pnl: number;
+  gross_pnl?: number | null;
+  allocated_entry_charges?: number | null;
   trade_date: string;
   notes: string | null;
   created_at: string;
+}
+
+export interface FnoExecutionRecord {
+  id: string;
+  user_id: string;
+  position_id: string;
+  execution_id: string;
+  symbol: string;
+  instrument_type: "CE" | "PE" | "FUT";
+  strike_price: number | null;
+  expiry_date: string;
+  side: "BUY" | "SELL";
+  action: "ENTRY" | "ADD" | "PARTIAL_EXIT" | "EXIT" | "ROLLOVER";
+  quantity: number;
+  price: number;
+  brokerage: number;
+  exchange_charges: number;
+  sebi_charges: number;
+  stamp_duty: number;
+  gst: number;
+  stt: number;
+  total_charges: number;
+  allocated_entry_charges: number;
+  gross_pnl: number;
+  net_pnl: number;
+  executed_at: string;
+  notes: string | null;
 }
 
 export default function FnoSection() {
@@ -89,6 +137,7 @@ export default function FnoSection() {
   // Primary State
   const [positions, setPositions] = useState<FnoPosition[]>([]);
   const [trades, setTrades] = useState<FnoTrade[]>([]);
+  const [executions, setExecutions] = useState<FnoExecutionRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showAllTrades, setShowAllTrades] = useState(false);
@@ -118,6 +167,7 @@ export default function FnoSection() {
     if (!user) {
       setPositions([]);
       setTrades([]);
+      setExecutions([]);
       setErrorMsg(null);
       setLoading(false);
     }
@@ -141,11 +191,15 @@ export default function FnoSection() {
   const [fnoAvgPrice, setFnoAvgPrice] = useState("");
   const [fnoTargetPrice, setFnoTargetPrice] = useState("");
   const [fnoStopLoss, setFnoStopLoss] = useState("");
+  const [fnoMargin, setFnoMargin] = useState("");
+  const [fnoUnderlyingSpot, setFnoUnderlyingSpot] = useState("");
+  const [fnoImpliedVolPct, setFnoImpliedVolPct] = useState("");
   const [fnoStrategyName, setFnoStrategyName] = useState("Directional Hedge");
   const [fnoNotes, setFnoNotes] = useState("");
 
   const [squareOffTarget, setSquareOffTarget] = useState<FnoPosition | null>(null);
   const [squareOffExitPrice, setSquareOffExitPrice] = useState("");
+  const [squareOffExitQty, setSquareOffExitQty] = useState("");
   const [squareOffNotes, setSquareOffNotes] = useState("");
   const [squaringOff, setSquaringOff] = useState(false);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
@@ -179,9 +233,14 @@ export default function FnoSection() {
         const errJson = await readJsonSafe(posRes);
         throw new Error(extractApiErrorMessage(errJson, `HTTP ${posRes.status}`));
       }
-      const json = await readJsonSafe<{ positions?: FnoPosition[]; trades?: FnoTrade[] }>(posRes);
+      const json = await readJsonSafe<{
+        positions?: FnoPosition[];
+        trades?: FnoTrade[];
+        executions?: FnoExecutionRecord[];
+      }>(posRes);
       setPositions(json?.positions || []);
       setTrades(json?.trades || []);
+      setExecutions(json?.executions || []);
     } catch (err) {
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error("[F&O] Error loading data:", err);
@@ -274,6 +333,9 @@ export default function FnoSection() {
     setFnoAvgPrice(String(p.avg_price));
     setFnoTargetPrice(p.target_price ? String(p.target_price) : "");
     setFnoStopLoss(p.stop_loss ? String(p.stop_loss) : "");
+    setFnoMargin(p.broker_margin != null ? String(p.broker_margin) : p.user_margin != null ? String(p.user_margin) : "");
+    setFnoUnderlyingSpot(p.underlying_spot != null ? String(p.underlying_spot) : "");
+    setFnoImpliedVolPct(p.implied_volatility != null ? String(+(p.implied_volatility * 100).toFixed(2)) : "");
     setFnoStrategyName(p.strategy_name || "");
     setFnoNotes(p.notes || "");
     setIsPosModalOpen(true);
@@ -282,6 +344,7 @@ export default function FnoSection() {
   const openSquareOffModal = (p: FnoPosition) => {
     setSquareOffTarget(p);
     setSquareOffExitPrice(String(p.ltp ?? p.avg_price ?? 0));
+    setSquareOffExitQty(String(p.quantity));
     setSquareOffNotes("");
   };
 
@@ -303,12 +366,34 @@ export default function FnoSection() {
       return;
     }
 
+    const parsedMargin = fnoMargin.trim() ? Number(fnoMargin) : null;
+    const parsedSpot = fnoUnderlyingSpot.trim() ? Number(fnoUnderlyingSpot) : null;
+    const parsedIvPct = fnoImpliedVolPct.trim() ? Number(fnoImpliedVolPct) : null;
+
+    if (parsedMargin !== null && (!Number.isFinite(parsedMargin) || parsedMargin < 0)) {
+      showToast("Invalid Margin", "Margin must be a non-negative number.", "warning");
+      return;
+    }
+    if (parsedSpot !== null && (!Number.isFinite(parsedSpot) || parsedSpot <= 0)) {
+      showToast("Invalid Underlying Spot", "Underlying spot price must be positive.", "warning");
+      return;
+    }
+    if (parsedIvPct !== null && (!Number.isFinite(parsedIvPct) || parsedIvPct < 0 || parsedIvPct > 1000)) {
+      showToast("Invalid Implied Volatility", "IV% must be between 0 and 1000.", "warning");
+      return;
+    }
+
     let payload: Record<string, unknown>;
     if (editingPos) {
       payload = {
         id: editingPos.id,
         target_price: parsedTarget,
         stop_loss: parsedStop,
+        ...(fnoMargin.trim() ? { user_margin: parsedMargin } : { broker_margin: null }),
+        ...(fnoUnderlyingSpot.trim() ? { underlying_spot: parsedSpot } : { underlying_spot: null }),
+        ...(fnoImpliedVolPct.trim() && parsedIvPct !== null
+          ? { implied_volatility: +(parsedIvPct / 100).toFixed(6) }
+          : { implied_volatility: null }),
         strategy_name: fnoStrategyName.trim() || "Naked Position",
         notes: fnoNotes.trim() || null,
       };
@@ -345,6 +430,9 @@ export default function FnoSection() {
         avg_price: parsedAvg,
         target_price: parsedTarget,
         stop_loss: parsedStop,
+        ...(parsedMargin !== null ? { user_margin: parsedMargin, margin_source: "USER_SUPPLIED" } : {}),
+        ...(parsedSpot !== null ? { underlying_spot: parsedSpot } : {}),
+        ...(parsedIvPct !== null ? { implied_volatility: +(parsedIvPct / 100).toFixed(6) } : {}),
         strategy_name: fnoStrategyName.trim() || "Naked Position",
         notes: fnoNotes.trim() || null,
       };
@@ -389,6 +477,16 @@ export default function FnoSection() {
       showToast("Invalid Exit Price", "Exit price must be non-negative.", "warning");
       return;
     }
+    const parsedQty = squareOffExitQty.trim() ? Number(squareOffExitQty) : Number(squareOffTarget.quantity);
+    if (!Number.isFinite(parsedQty) || parsedQty <= 0 || parsedQty > Number(squareOffTarget.quantity) + 1e-6) {
+      showToast(
+        "Invalid Exit Quantity",
+        `Quantity must be between 0 and ${squareOffTarget.quantity}.`,
+        "warning"
+      );
+      return;
+    }
+    const isPartial = parsedQty < Number(squareOffTarget.quantity) - 1e-6;
 
     setSquaringOff(true);
     try {
@@ -400,9 +498,10 @@ export default function FnoSection() {
         method: "PUT",
         headers,
         body: JSON.stringify({
-          action: "SQUARE_OFF",
+          action: isPartial ? "PARTIAL_EXIT" : "SQUARE_OFF",
           id: squareOffTarget.id,
           exit_price: exitPrice,
+          quantity: parsedQty,
           notes: squareOffNotes.trim() || null,
         }),
       });
@@ -453,100 +552,19 @@ export default function FnoSection() {
     }
   };
 
-  // Aggregated Portfolio Stats
-  const portfolioMetrics = useMemo(() => {
-    let totalUnrealizedPnL = 0;
-    let totalRealizedPnL = 0;
-    let totalCapitalDeployed = 0;
-    let totalOpenLots = 0;
-    let netDelta = 0;
-    let netTheta = 0;
-    let netVega = 0;
-    let winningTrades = 0;
-    let losingTrades = 0;
+  // Aggregated Portfolio Stats via authoritative BSM + execution-reconciled evaluator (zero hardcoded Greeks or ₹1.1L/lot margin)
+  const portfolioEvaluation = useMemo<EvaluateFnoPortfolioResult>(() => {
+    return evaluateFnoPortfolio({
+      positions: positions as unknown as FnoPortfolioPositionInput[],
+      executions: executions as unknown as FnoExecutionRecordInput[],
+      trades: trades as unknown as FnoExecutionRecordInput[],
+    });
+  }, [positions, executions, trades]);
 
-    // Open positions calculations
-    const openPositions = positions.filter((p) => p.status === "OPEN");
-    const closedPositions = positions.filter((p) => p.status === "CLOSED");
-
-    for (const pos of openPositions) {
-      const qty = Number(pos.quantity) || 0;
-      const avg = Number(pos.avg_price) || 0;
-      const ltp = Number(pos.ltp ?? pos.avg_price) || 0;
-      const lots = Number(pos.lots) || 0;
-
-      // Unrealized P&L
-      const pnl = pos.side === "BUY" ? (ltp - avg) * qty : (avg - ltp) * qty;
-      totalUnrealizedPnL += pnl;
-
-      // Capital deployed
-      if (pos.side === "BUY") {
-        totalCapitalDeployed += avg * qty;
-      } else {
-        // Option/Futures sell margin approx ₹1.1L/lot
-        totalCapitalDeployed += lots * 110000;
-      }
-
-      totalOpenLots += lots;
-
-      // Approximate Greeks based on instrument (using exact contract quantity)
-      const sign = pos.side === "BUY" ? 1 : -1;
-      if (pos.instrument_type === "CE") {
-        netDelta += sign * 0.5 * qty;
-        netTheta += sign * -12 * qty; // Theta decay burns buyers, pays sellers
-        netVega += sign * 8 * lots;
-      } else if (pos.instrument_type === "PE") {
-        netDelta += sign * -0.5 * qty;
-        netTheta += sign * -12 * qty;
-        netVega += sign * 8 * lots;
-      } else {
-        // Futures Delta = 1.0
-        netDelta += sign * 1.0 * qty;
-      }
-    }
-
-    // Closed positions Realized P&L (prefer net P&L from EXIT executions if logged, fallback to gross position P&L)
-    const exitTrades = trades.filter((t) => t.action === "EXIT");
-    const exitPnlSum = exitTrades.reduce((sum, t) => sum + (Number(t.pnl) || 0), 0);
-    if (exitTrades.length > 0 && exitTrades.length >= closedPositions.length) {
-      totalRealizedPnL = exitPnlSum;
-      for (const t of exitTrades) {
-        const pnl = Number(t.pnl) || 0;
-        if (pnl > 0) winningTrades++;
-        else if (pnl < 0) losingTrades++;
-      }
-    } else {
-      for (const pos of closedPositions) {
-        const qty = Number(pos.quantity) || 0;
-        const avg = Number(pos.avg_price) || 0;
-        const exit = Number(pos.exit_price ?? avg) || 0;
-        const pnl = pos.side === "BUY" ? (exit - avg) * qty : (avg - exit) * qty;
-        totalRealizedPnL += pnl;
-
-        if (pnl > 0) winningTrades++;
-        else if (pnl < 0) losingTrades++;
-      }
-    }
-
-    const totalTradesCount = winningTrades + losingTrades;
-    const winRate = totalTradesCount > 0 ? (winningTrades / totalTradesCount) * 100 : 0;
-
-    return {
-      openCount: openPositions.length,
-      closedCount: closedPositions.length,
-      totalOpenLots,
-      totalUnrealizedPnL,
-      totalRealizedPnL,
-      netTotalPnL: totalUnrealizedPnL + totalRealizedPnL,
-      totalCapitalDeployed,
-      netDelta: +netDelta.toFixed(1),
-      netTheta: +netTheta.toFixed(0),
-      netVega: +netVega.toFixed(0),
-      winRate: +winRate.toFixed(1),
-      winningTrades,
-      losingTrades,
-    };
-  }, [positions, trades]);
+  const portfolioMetrics = portfolioEvaluation.summary;
+  const evaluatedByPosId = useMemo(() => {
+    return new Map(portfolioEvaluation.positions.map((ep) => [ep.positionId, ep]));
+  }, [portfolioEvaluation.positions]);
 
   // Filtered Positions
   const displayedPositions = useMemo(() => {
@@ -616,6 +634,10 @@ export default function FnoSection() {
           value={
             loading ? (
               <Skeleton className="h-8 w-32 rounded-lg" />
+            ) : portfolioMetrics.totalUnrealizedPnL === null ? (
+              <span className="text-amber-400 text-base font-semibold">
+                Quote Unavailable
+              </span>
             ) : (
               <span
                 className={
@@ -627,17 +649,29 @@ export default function FnoSection() {
               </span>
             )
           }
-          subtitle={`${portfolioMetrics.openCount} open position${
-            portfolioMetrics.openCount === 1 ? "" : "s"
-          } (${portfolioMetrics.totalOpenLots} lots)`}
+          subtitle={
+            portfolioMetrics.unpricedOpenPositionsCount > 0
+              ? `${portfolioMetrics.unpricedOpenPositionsCount} open missing live LTP (${portfolioMetrics.pricedOpenPositionsCount} priced: ${formatINR(portfolioMetrics.knownUnrealizedPnL)})`
+              : `${portfolioMetrics.openCount} open position${
+                  portfolioMetrics.openCount === 1 ? "" : "s"
+                } (${portfolioMetrics.totalOpenLots} lots)`
+          }
           icon={
-            portfolioMetrics.totalUnrealizedPnL >= 0 ? (
+            portfolioMetrics.totalUnrealizedPnL === null ? (
+              <AlertCircle className="text-amber-400" size={18} />
+            ) : portfolioMetrics.totalUnrealizedPnL >= 0 ? (
               <TrendingUp className="text-emerald-400" size={18} />
             ) : (
               <TrendingDown className="text-rose-400" size={18} />
             )
           }
-          iconColor={portfolioMetrics.totalUnrealizedPnL >= 0 ? "emerald" : "rose"}
+          iconColor={
+            portfolioMetrics.totalUnrealizedPnL === null
+              ? "amber"
+              : portfolioMetrics.totalUnrealizedPnL >= 0
+              ? "emerald"
+              : "rose"
+          }
         />
 
         {/* Realized P&L */}
@@ -668,39 +702,71 @@ export default function FnoSection() {
           value={
             loading ? (
               <Skeleton className="h-8 w-32 rounded-lg" />
+            ) : portfolioMetrics.marginStatus === "UNAVAILABLE" ? (
+              <span className="text-amber-400 text-base font-semibold">Margin Unverified</span>
+            ) : portfolioMetrics.marginStatus === "PARTIAL" ? (
+              <span className="text-amber-400" title="Includes verified premium/broker margin only">
+                {formatINR(portfolioMetrics.verifiedCapitalDeployed)}*
+              </span>
             ) : (
-              formatINR(portfolioMetrics.totalCapitalDeployed)
+              formatINR(portfolioMetrics.totalCapitalDeployed ?? 0)
             )
           }
-          subtitle="Margin & Options Premium in play"
+          subtitle={
+            portfolioMetrics.unverifiedMarginPositionsCount > 0
+              ? `${portfolioMetrics.unverifiedMarginPositionsCount} position(s) missing broker/user margin`
+              : "Verified broker margin & long option premium"
+          }
           icon={<Layers className="text-amber-400" size={18} />}
           iconColor="amber"
         />
 
-        {/* Portfolio Greeks */}
+        {/* Portfolio Greeks (Theoretical BSM vs Broker Reported) */}
         <StatCard
-          label="Portfolio Greeks"
+          label={
+            portfolioMetrics.brokerReportedGreeks.available
+              ? "Portfolio Greeks (Broker)"
+              : "Portfolio Greeks (BSM)"
+          }
           value={
             loading ? (
               <Skeleton className="h-8 w-32 rounded-lg" />
-            ) : (
-              <div className="flex items-baseline gap-2 font-mono text-base font-bold">
-                <span title="Net Delta (Directional Bias)">
-                  Δ {portfolioMetrics.netDelta > 0 ? "+" : ""}
-                  {portfolioMetrics.netDelta}
-                </span>
-                <span className="text-xs text-[var(--app-muted)]">|</span>
-                <span
-                  title="Net Theta (Daily Time Decay in ₹)"
-                  className={portfolioMetrics.netTheta >= 0 ? "text-emerald-400" : "text-amber-400"}
-                >
-                  Θ {portfolioMetrics.netTheta >= 0 ? "+" : ""}
-                  {portfolioMetrics.netTheta}/d
-                </span>
-              </div>
-            )
+            ) : (() => {
+              const activeGreeks = portfolioMetrics.brokerReportedGreeks.available
+                ? portfolioMetrics.brokerReportedGreeks
+                : portfolioMetrics.theoreticalBsmGreeks;
+              if (!activeGreeks.available || activeGreeks.netDelta === null || activeGreeks.netThetaPerDay === null) {
+                return (
+                  <span className="text-amber-400 text-base font-semibold">
+                    Market Data Incomplete
+                  </span>
+                );
+              }
+              return (
+                <div className="flex items-baseline gap-2 font-mono text-base font-bold">
+                  <span title="Net Delta (Directional Bias)">
+                    Δ {activeGreeks.netDelta > 0 ? "+" : ""}
+                    {activeGreeks.netDelta}
+                  </span>
+                  <span className="text-xs text-[var(--app-muted)]">|</span>
+                  <span
+                    title="Net Theta (Daily Time Decay in ₹)"
+                    className={activeGreeks.netThetaPerDay >= 0 ? "text-emerald-400" : "text-amber-400"}
+                  >
+                    Θ {activeGreeks.netThetaPerDay >= 0 ? "+" : ""}
+                    {activeGreeks.netThetaPerDay}/d
+                  </span>
+                </div>
+              );
+            })()
           }
-          subtitle="Delta Directional & Theta Decay"
+          subtitle={
+            portfolioMetrics.brokerReportedGreeks.available
+              ? "Broker-reported Greeks (authoritative)"
+              : portfolioMetrics.theoreticalBsmGreeks.available
+              ? "Theoretical BSM (requires spot, expiry & IV)"
+              : `Unavailable: missing ${portfolioMetrics.theoreticalBsmGreeks.missingReasons.join(", ") || "market inputs"}`
+          }
           icon={<Gauge className="text-amber-400" size={18} />}
           iconColor="amber"
         />
@@ -773,16 +839,35 @@ export default function FnoSection() {
                   </thead>
                   <tbody className="divide-y divide-[var(--app-border)]">
                     {displayedPositions.map((p) => {
+                      const evaluated = evaluatedByPosId.get(p.id);
                       const qty = Number(p.quantity);
-                      const avg = Number(p.avg_price);
+                      const avg = evaluated ? evaluated.avgEntryPrice : Number(p.avg_price);
                       const currentPrice =
-                        p.status === "CLOSED" ? Number(p.exit_price ?? avg) : Number(p.ltp ?? avg);
+                        p.status === "CLOSED"
+                          ? p.exit_price != null
+                            ? Number(p.exit_price)
+                            : null
+                          : evaluated?.liveLtp ?? (p.ltp != null ? Number(p.ltp) : null);
 
                       const pnl =
-                        p.side === "BUY" ? (currentPrice - avg) * qty : (avg - currentPrice) * qty;
-                      const invested = p.side === "BUY" ? avg * qty : p.lots * 110000;
-                      const pnlPercent = invested > 0 ? (pnl / invested) * 100 : 0;
-                      const isProfit = pnl >= 0;
+                        p.status === "CLOSED"
+                          ? evaluated
+                            ? evaluated.realizedPnl
+                            : currentPrice != null
+                              ? p.side === "BUY"
+                                ? (currentPrice - avg) * qty
+                                : (avg - currentPrice) * qty
+                              : null
+                          : evaluated
+                            ? evaluated.unrealizedPnl
+                            : currentPrice != null
+                              ? p.side === "BUY"
+                                ? (currentPrice - avg) * qty
+                                : (avg - currentPrice) * qty
+                              : null;
+
+                      const pnlPercent = evaluated?.pnlPercent ?? null;
+                      const isProfit = (pnl ?? 0) >= 0;
 
                       return (
                         <tr
@@ -860,7 +945,11 @@ export default function FnoSection() {
 
                           {/* LTP / Exit */}
                           <td className="py-3 px-3 text-right font-mono font-bold text-[var(--app-fg)]">
-                            {formatINR(currentPrice)}
+                            {currentPrice !== null ? (
+                              formatINR(currentPrice)
+                            ) : (
+                              <span className="text-amber-400 text-[11px] font-medium">Unavailable</span>
+                            )}
                             {p.status === "CLOSED" && (
                               <div className="text-[10px] text-[var(--app-muted)] font-normal">
                                 Closed
@@ -870,22 +959,31 @@ export default function FnoSection() {
 
                           {/* P&L */}
                           <td className="py-3 px-4 text-right font-mono">
-                            <div
-                              className={`font-bold text-sm ${
-                                isProfit ? "text-emerald-400" : "text-rose-400"
-                              }`}
-                            >
-                              {isProfit ? "+" : ""}
-                              {formatINR(pnl)}
-                            </div>
-                            <div
-                              className={`text-[10px] ${
-                                isProfit ? "text-emerald-400/80" : "text-rose-400/80"
-                              }`}
-                            >
-                              {isProfit ? "+" : ""}
-                              {pnlPercent.toFixed(2)}%
-                            </div>
+                            {pnl !== null ? (
+                              <>
+                                <div
+                                  className={`font-bold text-sm ${
+                                    isProfit ? "text-emerald-400" : "text-rose-400"
+                                  }`}
+                                >
+                                  {isProfit ? "+" : ""}
+                                  {formatINR(pnl)}
+                                </div>
+                                <div
+                                  className={`text-[10px] ${
+                                    isProfit ? "text-emerald-400/80" : "text-rose-400/80"
+                                  }`}
+                                >
+                                  {pnlPercent !== null ? (
+                                    `${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(2)}%`
+                                  ) : (
+                                    <span className="text-amber-400/80">Margin unverified</span>
+                                  )}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-amber-400 text-[11px]">LTP Unavailable</span>
+                            )}
                           </td>
 
                           {/* Actions: Square Off, Edit, Kite, Delete */}
@@ -946,16 +1044,22 @@ export default function FnoSection() {
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono font-medium">
                   <div>
                     <span className="text-[var(--app-muted)]">Unrealized MTM: </span>
-                    <strong
-                      className={
-                        portfolioMetrics.totalUnrealizedPnL >= 0
-                          ? "text-emerald-400"
-                          : "text-rose-400"
-                      }
-                    >
-                      {portfolioMetrics.totalUnrealizedPnL >= 0 ? "+" : ""}
-                      {formatINR(portfolioMetrics.totalUnrealizedPnL)}
-                    </strong>
+                    {portfolioMetrics.totalUnrealizedPnL === null ? (
+                      <strong className="text-amber-400">
+                        Partial ({formatINR(portfolioMetrics.knownUnrealizedPnL)})
+                      </strong>
+                    ) : (
+                      <strong
+                        className={
+                          portfolioMetrics.totalUnrealizedPnL >= 0
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }
+                      >
+                        {portfolioMetrics.totalUnrealizedPnL >= 0 ? "+" : ""}
+                        {formatINR(portfolioMetrics.totalUnrealizedPnL)}
+                      </strong>
+                    )}
                   </div>
                   <div>
                     <span className="text-[var(--app-muted)]">Realized: </span>
@@ -1200,6 +1304,36 @@ export default function FnoSection() {
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="Margin Deployed (INR, optional)"
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="Broker / user margin"
+              value={fnoMargin}
+              onChange={(e) => setFnoMargin(e.target.value)}
+            />
+            <Input
+              label="Underlying Spot (optional)"
+              type="number"
+              step="0.05"
+              min="0"
+              placeholder="e.g. 24000"
+              value={fnoUnderlyingSpot}
+              onChange={(e) => setFnoUnderlyingSpot(e.target.value)}
+            />
+            <Input
+              label="Implied Volatility % (optional)"
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder="e.g. 15.5"
+              value={fnoImpliedVolPct}
+              onChange={(e) => setFnoImpliedVolPct(e.target.value)}
+            />
+          </div>
+
           <Input
             label="Trade Thesis / Notes"
             placeholder="IV crush setup, weekly expiry hedge..."
@@ -1227,15 +1361,27 @@ export default function FnoSection() {
         size="md"
       >
         <form onSubmit={handleSquareOffSubmit} className="space-y-3">
-          <Input
-            label="Exit Price (INR) *"
-            type="number"
-            step="0.05"
-            min="0"
-            value={squareOffExitPrice}
-            onChange={(e) => setSquareOffExitPrice(e.target.value)}
-            required
-          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Exit Price (INR) *"
+              type="number"
+              step="0.05"
+              min="0"
+              value={squareOffExitPrice}
+              onChange={(e) => setSquareOffExitPrice(e.target.value)}
+              required
+            />
+            <Input
+              label={`Exit Quantity (Max ${squareOffTarget?.quantity ?? ""}) *`}
+              type="number"
+              step="any"
+              min="0.01"
+              max={squareOffTarget?.quantity ?? undefined}
+              value={squareOffExitQty}
+              onChange={(e) => setSquareOffExitQty(e.target.value)}
+              required
+            />
+          </div>
           <Input
             label="Closing Notes"
             placeholder="Booked target, trailed stop-loss..."
