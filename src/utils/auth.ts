@@ -56,13 +56,36 @@ type ClaimsClient = {
 };
 
 function claimsToUser(claims: Record<string, unknown> | undefined | null): User | null {
-  if (!claims || typeof claims.sub !== "string" || !claims.sub) {
+  if (!claims || typeof claims.sub !== "string") {
     return null;
   }
+  const sub = claims.sub.trim();
+  if (!sub || sub === "default_user" || sub === "anonymous") {
+    return null;
+  }
+  // Fail closed when symmetric/JWKS claims carry a non-user role (e.g. anon/service_role) or anonymous flag.
+  const role = typeof claims.role === "string" ? claims.role.trim().toLowerCase() : "";
+  if (role !== "authenticated" || claims.is_anonymous === true) {
+    return null;
+  }
+  if (claims.aud !== undefined) {
+    const validAud =
+      typeof claims.aud === "string"
+        ? claims.aud === "authenticated"
+        : Array.isArray(claims.aud) && claims.aud.includes("authenticated");
+    if (!validAud) {
+      return null;
+    }
+  }
+  if (typeof claims.nbf === "number" && Number.isFinite(claims.nbf)) {
+    if (Math.floor(Date.now() / 1000) < claims.nbf) {
+      return null;
+    }
+  }
   return {
-    id: claims.sub,
-    aud: typeof claims.aud === "string" ? claims.aud : "authenticated",
-    role: typeof claims.role === "string" ? claims.role : "authenticated",
+    id: sub,
+    aud: "authenticated",
+    role: "authenticated",
     email: typeof claims.email === "string" ? claims.email : undefined,
     phone: typeof claims.phone === "string" ? claims.phone : undefined,
     app_metadata:

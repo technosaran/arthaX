@@ -24,7 +24,7 @@ import uuid
 from fastapi import Depends, HTTPException, Request, Response
 import anyio
 
-from .auth import verify_auth_dependency
+from .auth import is_production_env, verify_auth_dependency
 
 _LOG = logging.getLogger("arthax.rate_limit")
 
@@ -81,6 +81,8 @@ def _env_int(name: str, default: int, minimum: int = 1) -> int:
 
 
 def is_rate_limiting_enabled() -> bool:
+    if is_production_env():
+        return True
     if os.getenv("ARTHAX_RATE_LIMIT_DISABLED") == "1":
         return False
     if os.getenv("ARTHAX_RATE_LIMIT_ENABLED") == "0":

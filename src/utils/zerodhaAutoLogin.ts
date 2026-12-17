@@ -129,12 +129,10 @@ export function getAutoLoginCredentials(
     .filter(Boolean);
 
   // Ensure server environment broker credentials are strictly restricted to authorized account owners
-  if (
-    currentUserId &&
-    currentUserId !== "default_user"
-  ) {
-    if (authorizedUserIds.length === 0 || !authorizedUserIds.includes(currentUserId)) {
-      logger.warn(`[Zerodha Security] Unauthorized user ${currentUserId} attempted to use owner Zerodha credentials.`);
+  if (currentUserId !== undefined) {
+    const cleanUid = currentUserId.trim();
+    if (!cleanUid || cleanUid === "default_user" || authorizedUserIds.length === 0 || !authorizedUserIds.includes(cleanUid)) {
+      logger.warn(`[Zerodha Security] Unauthorized user ${currentUserId || "<empty>"} attempted to use owner Zerodha credentials.`);
       return null;
     }
   }

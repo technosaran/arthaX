@@ -14,11 +14,27 @@ export async function GET(request: Request) {
   const safeNext = /^\/(?![/\\])[^\r\n]*$/.test(rawNext) ? rawNext : "/";
 
   // Strictly resolve trusted public origin to prevent Host Header Poisoning
-  const baseOrigin = getTrustedOrigin(request);
+  let baseOrigin: string;
+  try {
+    baseOrigin = getTrustedOrigin(request);
+  } catch {
+    return NextResponse.json({ error: "Untrusted host or origin" }, { status: 400 });
+  }
+
+  // Re-verify safeNext against baseOrigin so encoded/backslash open redirects are impossible
+  const originSafeNext = (() => {
+    try {
+      const resolved = new URL(safeNext, baseOrigin);
+      if (resolved.origin !== baseOrigin || safeNext.includes("\\")) return "/";
+      return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    } catch {
+      return "/";
+    }
+  })();
 
   if (authError) {
     console.error("[Auth Callback] OAuth provider error received:", authError, authErrorDescription);
-    const target = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
+    const target = originSafeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
     const sep = target.includes("?") ? "&" : "?";
     return NextResponse.redirect(
       `${baseOrigin}${target}${sep}error=${encodeURIComponent(authErrorDescription || authError)}`
@@ -64,7 +80,7 @@ export async function GET(request: Request) {
 
     const { data: authData, error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error && authData?.session) {
-      const redirectResponse = NextResponse.redirect(`${baseOrigin}${safeNext}`);
+      const redirectResponse = NextResponse.redirect(`${baseOrigin}${originSafeNext}`);
       pendingCookies.forEach(({ name, value, options }) => {
         redirectResponse.cookies.set(name, value, options);
       });
@@ -74,7 +90,7 @@ export async function GET(request: Request) {
     const exchangeErrMsg = error?.message || "No session returned";
     console.error("[Auth Callback] Error exchanging code for session:", exchangeErrMsg);
     if (process.env.NODE_ENV === "development") {
-      const fallbackTarget = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
+      const fallbackTarget = originSafeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
       const fallbackSep = fallbackTarget.includes("?") ? "&" : "?";
       return NextResponse.redirect(
         `${baseOrigin}${fallbackTarget}${fallbackSep}error=${encodeURIComponent(exchangeErrMsg)}`
@@ -82,7 +98,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const fallbackTarget = safeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
+  const fallbackTarget = originSafeNext.includes("tab=settings") ? "/?tab=settings" : "/login";
   const fallbackSep = fallbackTarget.includes("?") ? "&" : "?";
   return NextResponse.redirect(`${baseOrigin}${fallbackTarget}${fallbackSep}error=auth_callback_failed`);
 }
