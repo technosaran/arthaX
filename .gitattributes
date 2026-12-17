@@ -1,0 +1,2 @@
+# Preserve LF line endings for Unix shell scripts executed on Linux CI runners
+*.sh text eol=lf
