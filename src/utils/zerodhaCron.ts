@@ -41,13 +41,16 @@ export async function runZerodhaCronSync(options?: {
   skipLock?: boolean;
 }): Promise<ZerodhaCronSummary> {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const zerodhaInnerLockKey = "zerodha_cron_lock";
+  let acquiredInnerLock = false;
+  let releaseInnerLockOnExit = true;
 
   if (!isTest && !options?.skipLock) {
     let lockStatus: "claimed" | "duplicate" | "unavailable";
     if (typeof rateLimitMod.checkAndSetIdempotencyStrict === "function") {
-      lockStatus = await rateLimitMod.checkAndSetIdempotencyStrict("zerodha_cron_lock", 300, { failClosed: true });
+      lockStatus = await rateLimitMod.checkAndSetIdempotencyStrict(zerodhaInnerLockKey, 300, { failClosed: true });
     } else {
-      const lockAcquired = await rateLimitMod.checkAndSetIdempotency("zerodha_cron_lock", 300, { failClosed: true });
+      const lockAcquired = await rateLimitMod.checkAndSetIdempotency(zerodhaInnerLockKey, 300, { failClosed: true });
       lockStatus = lockAcquired ? "claimed" : "duplicate";
     }
     if (lockStatus === "unavailable") {
@@ -76,12 +79,14 @@ export async function runZerodhaCronSync(options?: {
         results: [],
       };
     }
+    acquiredInnerLock = true;
   }
 
-  logger.info(
-    `[Zerodha Cron] Initiating automated scheduled sync at ${new Date().toISOString()}`,
-    "ZerodhaCron"
-  );
+  try {
+    logger.info(
+      `[Zerodha Cron] Initiating automated scheduled sync at ${new Date().toISOString()}`,
+      "ZerodhaCron"
+    );
 
   const rawTargetUserId =
     process.env.ZERODHA_AUTHORIZED_USER_ID || process.env.DEFAULT_SYNC_USER_ID;
@@ -275,10 +280,25 @@ export async function runZerodhaCronSync(options?: {
           ? "completed"
           : "failed";
 
+  // Keep the 300s cooldown lock after successful/partial runs; release only on total failure or unhandled error.
+  releaseInnerLockOnExit = status === "failed";
+
   return {
     status,
     success: anySuccess,
     results,
     timestamp: new Date().toISOString(),
   };
+  } finally {
+    if (acquiredInnerLock && releaseInnerLockOnExit) {
+      try {
+        const mod = rateLimitMod as { releaseIdempotency?: (k: string) => Promise<void> };
+        if (typeof mod.releaseIdempotency === "function") {
+          await mod.releaseIdempotency(zerodhaInnerLockKey);
+        }
+      } catch {
+        // Safe no-op under partial test mocks
+      }
+    }
+  }
 }

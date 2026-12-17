@@ -26,21 +26,21 @@
       "requestMethod": "GET"
     },
     "outbox-worker": {
-      "schedule": "*/15 * * * *",
+      "schedule": "5,20,35,50 6-23 * * *",
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/jobs/outbox",
+      "requestMethod": "GET"
+    },
+    "outbox-worker-overnight": {
+      "schedule": "30 0-5 * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/v1/jobs/outbox?keepalive=0",
       "requestMethod": "GET"
     },
     "gmail-periodic-sync": {
       "schedule": "0 6-23 * * *",
       "timezone": "Asia/Kolkata",
       "path": "/api/v1/integrations/gmail/cron",
-      "requestMethod": "GET"
-    },
-    "render-keepalive": {
-      "schedule": "*/15 6-23 * * *",
-      "timezone": "Asia/Kolkata",
-      "path": "/api/v1/jobs/keepalive",
       "requestMethod": "GET"
     }
   }
