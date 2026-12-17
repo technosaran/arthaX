@@ -509,7 +509,7 @@ export default function LoginClient() {
             )}
 
             {/* Authentication Form */}
-            <form onSubmit={handleAuthSubmit} className="space-y-3" noValidate>
+            <form method="post" onSubmit={handleAuthSubmit} className="space-y-3" noValidate>
               {/* Full Name Field (Sign Up Only) */}
               {mode === "signup" && (
                 <Input

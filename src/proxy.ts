@@ -45,6 +45,7 @@ function forwardNonceRequestHeaders(
 export async function proxy(request: NextRequest) {
   const nonce = generateCspNonce();
   const isDev = process.env.NODE_ENV === "development";
+  const allowLocalConnect = isDev || process.env.E2E_TEST_MODE === "1";
 
   // Content Security Policy (CSP): per-request cryptographic nonce for scripts, never unsafe-eval in production
   const cspDirectives = [
@@ -53,7 +54,7 @@ export async function proxy(request: NextRequest) {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https://*.supabase.co https://*.githubusercontent.com https://raw.githubusercontent.com https://*.googleusercontent.com https://lh3.googleusercontent.com https://*.google.com https://img.logo.dev https://unavatar.io https://t3.gstatic.com https://*.gravatar.com https://secure.gravatar.com https://cdn.jsdelivr.net https://assets.coincap.io",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.upstash.io https://api.kite.trade https://*.googleapis.com https://accounts.google.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io",
+    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.upstash.io https://api.kite.trade https://*.googleapis.com https://accounts.google.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io${allowLocalConnect ? " http://127.0.0.1:* http://localhost:*" : ""}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
     "frame-ancestors 'none'",

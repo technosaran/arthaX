@@ -9,12 +9,12 @@ const DEFAULT_USER_ID = "11111111-1111-4111-8111-111111111111";
 const DEFAULT_CASH_ACCOUNT_ID = "00000000-0000-0000-0000-000000000001";
 const DEFAULT_JWT_SECRET = "arthax-e2e-test-jwt-secret-key-2026-deterministic";
 
-function generateEd25519KeyPair() {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+function generateEs256KeyPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const publicJwk = publicKey.export({ format: "jwk" });
-  publicJwk.kid = "arthax-e2e-ed25519-k1";
+  publicJwk.kid = "arthax-e2e-es256-k1";
   publicJwk.use = "sig";
-  publicJwk.alg = "EdDSA";
+  publicJwk.alg = "ES256";
   return { publicJwk, privateKey };
 }
 
@@ -34,9 +34,13 @@ function createJwt(payload, keyPair, jwtSecret) {
   };
 
   if (keyPair && keyPair.privateKey) {
-    const headerB64 = b64urlJson({ alg: "EdDSA", typ: "JWT", kid: keyPair.publicJwk.kid });
+    const headerB64 = b64urlJson({ alg: "ES256", typ: "JWT", kid: keyPair.publicJwk.kid });
     const payloadB64 = b64urlJson(fullPayload);
-    const sig = crypto.sign(null, Buffer.from(`${headerB64}.${payloadB64}`, "utf8"), keyPair.privateKey);
+    const sig = crypto.sign(
+      "sha256",
+      Buffer.from(`${headerB64}.${payloadB64}`, "utf8"),
+      { key: keyPair.privateKey, dsaEncoding: "ieee-p1363" }
+    );
     return `${headerB64}.${payloadB64}.${sig.toString("base64url")}`;
   }
 
@@ -1020,9 +1024,10 @@ function runRedisCommand(state, cmdArgs) {
   }
 
   if (cmd === "EVAL") {
-    // Rate limit script: KEYS[1], ARGV[1] (windowSeconds)
-    const rlKey = String(cmdArgs[2] || "");
-    const windowSec = Number(cmdArgs[3] || 60);
+    // Upstash REST EVAL payload: ["EVAL", script, numkeys, ...keys, ...args]
+    const numKeys = Math.max(1, Number(cmdArgs[2]) || 1);
+    const rlKey = String(cmdArgs[3] || "");
+    const windowSec = Number(cmdArgs[3 + numKeys] || 60);
     const now = Date.now();
     const existing = state.redisStore.get(rlKey);
     let count = 1;
@@ -1069,7 +1074,7 @@ function sendJson(res, status, data, extraHeaders = {}) {
 function startE2EMockServer(options = {}) {
   const port = options.port || DEFAULT_E2E_PORT;
   const jwtSecret = options.jwtSecret || DEFAULT_JWT_SECRET;
-  const keyPair = generateEd25519KeyPair();
+  const keyPair = generateEs256KeyPair();
   const state = createInitialDbState();
   seedPrimaryUser(state);
 

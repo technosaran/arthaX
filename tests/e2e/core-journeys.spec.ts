@@ -1,0 +1,188 @@
+import { test, expect, type Page } from "@playwright/test";
+
+const MOCK_BASE = `http://127.0.0.1:${process.env.E2E_MOCK_PORT || 4199}`;
+const PRIMARY_EMAIL = "e2e.primary@arthax.test";
+const PRIMARY_PASSWORD = "E2ePassword!2026";
+
+async function signInUser(page: Page, email: string, password: string) {
+  await page.goto("/login", { waitUntil: "networkidle" });
+  const emailInput = page.locator('input[name="email"]');
+  const passwordInput = page.locator('input[name="password"]');
+  await emailInput.fill(email);
+  await passwordInput.fill(password);
+  await expect(emailInput).toHaveValue(email);
+  await expect(passwordInput).toHaveValue(password);
+  await page.locator('button[type="submit"]').click();
+  await page.waitForURL((url) => url.pathname === "/", { timeout: 25_000 });
+}
+
+test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () => {
+  test.beforeEach(async ({ request }) => {
+    const resetRes = await request.post(`${MOCK_BASE}/__e2e/reset`);
+    expect(resetRes.ok()).toBeTruthy();
+  });
+
+  test("enforces unauthenticated protections on /settings and /api/v1/accounts, and renders /login, /privacy, /terms cleanly", async ({
+    page,
+    request,
+  }) => {
+    const consoleErrors: string[] = [];
+    page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+    const apiRes = await request.get("/api/v1/accounts");
+    expect(apiRes.status()).toBe(401);
+
+    await page.goto("/settings", { waitUntil: "networkidle" });
+    await expect(page).toHaveURL(/\/login/);
+
+    for (const pubPath of ["/privacy", "/terms", "/login", "/"]) {
+      const res = await page.goto(pubPath, { waitUntil: "networkidle" });
+      expect(res?.status()).toBe(200);
+    }
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test("logs in primary user, verifies dashboard financial data consistency, navigates core modules, creates an expense, and checks mobile viewport", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    const server5xx: string[] = [];
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("response", (res) => {
+      if (res.status() >= 500) {
+        server5xx.push(`${res.status()} ${res.url()}`);
+      }
+    });
+
+    await signInUser(page, PRIMARY_EMAIL, PRIMARY_PASSWORD);
+
+    // Wait for dashboard data load (Net Worth & seeded primary cashflow visible)
+    await expect(page.getByText(/HDFC Bank|Net Worth|Monthly Salary/i).first()).toBeVisible({
+      timeout: 20_000,
+    });
+
+    // Verify seeded data consistency via API within authenticated browser session
+    const dashData = await page.evaluate(async () => {
+      const [accRes, txRes] = await Promise.all([
+        fetch("/api/v1/accounts"),
+        fetch("/api/v1/transactions"),
+      ]);
+      return {
+        accStatus: accRes.status,
+        txStatus: txRes.status,
+        accounts: await accRes.json(),
+        tx: await txRes.json(),
+      };
+    });
+    expect(dashData.accStatus).toBe(200);
+    expect(dashData.txStatus).toBe(200);
+    expect(JSON.stringify(dashData.accounts)).toContain("HDFC Bank");
+
+    const hdfcAccountId =
+      (dashData.accounts?.data || dashData.accounts?.accounts || []).find(
+        (a: { name?: string }) => a.name === "HDFC Bank"
+      )?.id || null;
+
+    // Create an expense through authenticated API & confirm persistence across reload
+    const createRes = await page.evaluate(
+      async ({ todayIso, accountId }) => {
+        const res = await fetch("/api/v1/transactions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            type: "expense",
+            title: "Playwright Coffee",
+            amount: 250,
+            category: "Food & Dining",
+            account_id: accountId,
+            date: todayIso,
+          }),
+        });
+        return { status: res.status, body: await res.json() };
+      },
+      { todayIso: new Date().toISOString().slice(0, 10), accountId: hdfcAccountId }
+    );
+    expect(createRes.status).toBe(201);
+
+    // Walk across core tabs ensuring zero crashes or 5xx responses
+    const tabs = [
+      "accounts",
+      "ledger",
+      "expenses",
+      "budgets",
+      "goals",
+      "stocks",
+      "mutual-funds",
+      "fno",
+      "income",
+      "family",
+      "tax",
+      "settings",
+    ];
+    for (const tab of tabs) {
+      await page.goto(`/?tab=${tab}`);
+      await expect(page.locator("body")).toBeVisible();
+      await page.waitForTimeout(250);
+    }
+
+    // Confirm newly created expense appears on reload in Ledger
+    await page.goto("/?tab=ledger");
+    await expect(page.getByText("Playwright Coffee").first()).toBeVisible({ timeout: 15_000 });
+
+    // Responsive mobile viewport layout check (no severe horizontal overflow)
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/?tab=dashboard");
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => {
+      return document.documentElement.scrollWidth - window.innerWidth;
+    });
+    expect(overflow).toBeLessThanOrEqual(4);
+
+    expect(pageErrors).toEqual([]);
+    expect(server5xx).toEqual([]);
+  });
+
+  test("enforces strict tenant isolation between two signed-in users (User A vs User B)", async ({
+    browser,
+    request,
+  }) => {
+    const userBEmail = `userb.${Date.now()}@arthax.test`;
+    const userBPassword = "SecondUserPass!2026";
+
+    // Create distinct User B via mock Supabase signup endpoint
+    const signupRes = await request.post(`${MOCK_BASE}/auth/v1/signup`, {
+      data: {
+        email: userBEmail,
+        password: userBPassword,
+        data: { full_name: "ArthaX Isolated User B" },
+      },
+    });
+    expect(signupRes.ok()).toBeTruthy();
+
+    const ctxB = await browser.newContext();
+    const pageB = await ctxB.newPage();
+
+    await signInUser(pageB, userBEmail, userBPassword);
+
+    // User B must NOT see Primary User A's accounts, holdings, or expenses
+    const apiB = await pageB.evaluate(async () => {
+      const [accRes, txRes, stkRes] = await Promise.all([
+        fetch("/api/v1/accounts"),
+        fetch("/api/v1/transactions"),
+        fetch("/api/v1/stocks/holdings"),
+      ]);
+      return {
+        accounts: await accRes.text(),
+        tx: await txRes.text(),
+        stocks: await stkRes.text(),
+      };
+    });
+
+    expect(apiB.accounts).not.toContain("ICICI Sapphiro Credit Card");
+    expect(apiB.tx).not.toContain("DMart Monthly Groceries");
+    expect(apiB.stocks).not.toContain("INFY");
+
+    await ctxB.close();
+  });
+});

@@ -63,13 +63,48 @@ function rulesDifferMaterially(base: TaxRuleSet, merged: TaxRuleSet): boolean {
   return JSON.stringify(base) !== JSON.stringify(merged);
 }
 
+function isSafeExternalHttpsUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host === "::1" ||
+      host.startsWith("fc") ||
+      host.startsWith("fd") ||
+      host.startsWith("fe80")
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 async function fetchFromFeedUrl(
   feedUrl: string,
   assessmentYear: string
 ): Promise<{ override: TaxRuleOverride; citations: string[] } | null> {
+  const safeUrl = isSafeExternalHttpsUrl(feedUrl);
+  if (!safeUrl) {
+    logger.warn("Blocked unsafe TAX_RULES_FEED_URL (requires public HTTPS endpoint)", "TaxAutoUpdater");
+    return null;
+  }
   try {
-    const res = await fetch(feedUrl, {
+    const res = await fetch(safeUrl, {
       headers: { Accept: "application/json" },
+      redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) return null;
