@@ -165,13 +165,20 @@ export const POST = createApiRoute({
         const errorCode = String(detail.error_code || (pyRes.status === 422 ? "PARSE_FAILED" : "PYTHON_ENGINE_ERROR"));
         const errMessages = Array.isArray(detail.errors) ? (detail.errors as string[]) : [];
         const rawMsg = errMessages[0] || String(detail.message || "Failed to parse investment statement.");
-        const isPasswordCode = errorCode === "PASSWORD_REQUIRED" || errorCode === "PASSWORD_INCORRECT";
+        const safeDiagnosticCodes = new Set([
+          "PASSWORD_REQUIRED",
+          "PASSWORD_INCORRECT",
+          "SCANNED_PDF_OCR_UNAVAILABLE",
+          "EMPTY_DOCUMENT_TEXT",
+          "CSV_ENCODING_ERROR",
+        ]);
+        const isSafeDiagnostic = safeDiagnosticCodes.has(errorCode);
 
         return NextResponse.json(
           {
             success: false,
             code: errorCode,
-            error: isPasswordCode ? rawMsg : safeServerErrorMessage(rawMsg, "Failed to parse investment statement."),
+            error: isSafeDiagnostic ? rawMsg : safeServerErrorMessage(rawMsg, "Failed to parse investment statement."),
             detectedSource: detail.detected_source || sourceHint || null,
             ...(process.env.NODE_ENV !== "production" ? { errors: errMessages } : {}),
           },

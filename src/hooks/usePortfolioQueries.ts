@@ -67,7 +67,14 @@ export interface TaxAnalysisData {
     source: "feed" | "gemini_search" | "builtin";
     checkedAt: string;
     updated: boolean;
+    approvalStatus?: "BUILTIN" | "PENDING_APPROVAL";
+    requiresApproval?: boolean;
+    autoActivated?: boolean;
+    rulesVersion?: string;
+    statuteReference?: string;
     citations?: string[];
+    authoritativeCitations?: string[];
+    proposedOverride?: TaxRuleOverride | null;
   };
   advice: string[];
 }
@@ -82,9 +89,14 @@ export interface TaxRulesConfigResponse {
     source: "feed" | "gemini_search" | "builtin";
     checkedAt: string;
     updated: boolean;
+    approvalStatus?: "BUILTIN" | "PENDING_APPROVAL";
+    requiresApproval?: boolean;
+    autoActivated?: boolean;
     rulesVersion: string;
     statuteReference: string;
     citations?: string[];
+    authoritativeCitations?: string[];
+    proposedOverride?: TaxRuleOverride | null;
   } | null;
   dbPersistenceAvailable: boolean;
 }

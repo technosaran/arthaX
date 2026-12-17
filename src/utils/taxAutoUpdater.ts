@@ -17,10 +17,16 @@ export interface AutoTaxUpdateRecord {
   source: "feed" | "gemini_search" | "builtin";
   checkedAt: string;
   updated: boolean;
+  approvalStatus: "BUILTIN" | "PENDING_APPROVAL";
+  requiresApproval: boolean;
+  autoActivated: false;
   rulesVersion: string;
   statuteReference: string;
   citations: string[];
-  override: TaxRuleOverride | null;
+  authoritativeCitations: string[];
+  proposedOverride: TaxRuleOverride | null;
+  /** Always null: auto-discovered rules require explicit user/admin approval before affecting calculations. */
+  override: null;
 }
 
 const AUTO_CHECK_TTL_SECONDS = 24 * 60 * 60; // Check at most once per day automatically
@@ -92,10 +98,28 @@ function isSafeExternalHttpsUrl(rawUrl: string): string | null {
   }
 }
 
+function isAuthoritativeGovTaxUrl(rawUrl: string): boolean {
+  const safeUrl = isSafeExternalHttpsUrl(rawUrl);
+  if (!safeUrl) return false;
+  try {
+    const host = new URL(safeUrl).hostname.toLowerCase().replace(/\.$/, "");
+    return (
+      host === "gov.in" ||
+      host.endsWith(".gov.in") ||
+      host === "nic.in" ||
+      host.endsWith(".nic.in") ||
+      host === "rbi.org.in" ||
+      host.endsWith(".rbi.org.in")
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function fetchFromFeedUrl(
   feedUrl: string,
   assessmentYear: string
-): Promise<{ override: TaxRuleOverride; citations: string[] } | null> {
+): Promise<{ override: TaxRuleOverride; citations: string[]; authoritativeCitations: string[] } | null> {
   const safeUrl = isSafeExternalHttpsUrl(feedUrl);
   if (!safeUrl) {
     logger.warn("Blocked unsafe TAX_RULES_FEED_URL (requires public HTTPS endpoint)", "TaxAutoUpdater");
@@ -117,7 +141,28 @@ async function fetchFromFeedUrl(
       json?.current ??
       json;
     const valid = validateSafeOverride(candidate);
-    return valid ? { override: valid, citations: [feedUrl] } : null;
+    if (!valid) return null;
+
+    const rawFeedCitations = Array.isArray((json as { citations?: unknown }).citations)
+      ? ((json as { citations: unknown[] }).citations as unknown[])
+      : Array.isArray((candidate as { citations?: unknown })?.citations)
+        ? (((candidate as { citations: unknown[] }).citations) as unknown[])
+        : [];
+    const citations = [
+      safeUrl,
+      ...rawFeedCitations.filter((u): u is string => typeof u === "string" && isSafeExternalHttpsUrl(u) !== null),
+    ].slice(0, 6);
+    const authoritativeCitations = citations.filter(isAuthoritativeGovTaxUrl);
+
+    if (authoritativeCitations.length === 0) {
+      logger.warn(
+        "Rejected TAX_RULES_FEED_URL candidate lacking authoritative Government of India citations (*.gov.in / *.nic.in / rbi.org.in)",
+        "TaxAutoUpdater"
+      );
+      return null;
+    }
+
+    return { override: valid, citations, authoritativeCitations };
   } catch {
     return null;
   }
@@ -126,7 +171,7 @@ async function fetchFromFeedUrl(
 async function fetchFromGeminiGroundedSearch(
   assessmentYear: string,
   financialYear: string
-): Promise<{ override: TaxRuleOverride; citations: string[] } | null> {
+): Promise<{ override: TaxRuleOverride; citations: string[]; authoritativeCitations: string[] } | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
 
@@ -196,11 +241,20 @@ All rates must be decimals (e.g. 0.125 for 12.5%, 0.20 for 20%) and amounts in I
     const citations: string[] = Array.isArray(chunks)
       ? chunks
           .map((c: { web?: { uri?: string } }) => c?.web?.uri)
-          .filter((u: unknown): u is string => typeof u === "string" && /^https?:\/\//.test(u))
+          .filter((u: unknown): u is string => typeof u === "string" && isSafeExternalHttpsUrl(u) !== null)
           .slice(0, 5)
       : [];
+    const authoritativeCitations = citations.filter(isAuthoritativeGovTaxUrl);
 
-    return { override: valid, citations };
+    if (authoritativeCitations.length === 0) {
+      logger.warn(
+        "Rejected grounded tax rule proposal without authoritative *.gov.in / *.nic.in citations",
+        "TaxAutoUpdater"
+      );
+      return null;
+    }
+
+    return { override: valid, citations, authoritativeCitations };
   } catch (err) {
     logger.warn("Grounded tax rule auto-check failed, keeping statutory rules", "TaxAutoUpdater", {
       error: err instanceof Error ? err.message : String(err),
@@ -255,8 +309,12 @@ export async function checkAndAutoUpdateTaxRules(options?: {
       if (rechecked) return rechecked;
     }
 
-    let candidate: { override: TaxRuleOverride; citations: string[]; source: "feed" | "gemini_search" } | null =
-      null;
+    let candidate: {
+      override: TaxRuleOverride;
+      citations: string[];
+      authoritativeCitations: string[];
+      source: "feed" | "gemini_search";
+    } | null = null;
 
     if (process.env.TAX_RULES_FEED_URL) {
       const feedRes = await fetchFromFeedUrl(process.env.TAX_RULES_FEED_URL, ay);
@@ -280,10 +338,15 @@ export async function checkAndAutoUpdateTaxRules(options?: {
         source: candidate.source,
         checkedAt: nowIso,
         updated,
+        approvalStatus: updated ? "PENDING_APPROVAL" : "BUILTIN",
+        requiresApproval: updated,
+        autoActivated: false,
         rulesVersion: mergedPreset.rulesVersion,
         statuteReference: mergedPreset.statuteReference,
         citations: candidate.citations,
-        override: updated ? candidate.override : null,
+        authoritativeCitations: candidate.authoritativeCitations,
+        proposedOverride: updated ? candidate.override : null,
+        override: null,
       };
     } else {
       record = {
@@ -292,9 +355,14 @@ export async function checkAndAutoUpdateTaxRules(options?: {
         source: "builtin",
         checkedAt: nowIso,
         updated: false,
+        approvalStatus: "BUILTIN",
+        requiresApproval: false,
+        autoActivated: false,
         rulesVersion: baselinePreset.rulesVersion,
         statuteReference: baselinePreset.statuteReference,
         citations: [],
+        authoritativeCitations: [],
+        proposedOverride: null,
         override: null,
       };
     }
@@ -306,9 +374,10 @@ export async function checkAndAutoUpdateTaxRules(options?: {
     await setCachedData(getAutoCacheKey(ay), record, AUTO_CHECK_TTL_SECONDS);
 
     if (record.updated) {
-      logger.info(`Auto-updated Indian tax rules for AY ${ay}`, "TaxAutoUpdater", {
+      logger.info(`Staged pending Indian tax rule proposal for AY ${ay} (awaiting explicit approval)`, "TaxAutoUpdater", {
         source: record.source,
         rulesVersion: record.rulesVersion,
+        authoritativeCitations: record.authoritativeCitations,
       });
     }
 

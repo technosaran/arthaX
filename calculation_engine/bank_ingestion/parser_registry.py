@@ -5,6 +5,7 @@ Supports SBI, HDFC, ICICI, Axis, Kotak, Indian Bank, and universal PDF & CSV fal
 """
 
 from typing import List, Optional
+import shutil
 from .base_adapter import BaseBankAdapter
 from .sbi_adapter import SbiBankAdapter
 from .hdfc_adapter import HdfcBankAdapter
@@ -105,7 +106,12 @@ class StatementParserRegistry:
                 return GenericCsvBankAdapter()
             return GenericPdfBankAdapter()
 
-        def _build_failure(error_msg: str, error_code: Optional[str] = None, hint_override: Optional[str] = None) -> StatementParseResult:
+        def _build_failure(
+            error_msg: str,
+            error_code: Optional[str] = None,
+            hint_override: Optional[str] = None,
+            extra_raw: Optional[dict] = None,
+        ) -> StatementParseResult:
             active_hint = hint_override or bank_hint
             adapter = _get_failure_adapter(active_hint)
             res = adapter._build_empty_failure(
@@ -118,6 +124,8 @@ class StatementParserRegistry:
                 res.bank_name = active_hint
                 if res.metadata:
                     res.metadata.bank_name = active_hint
+            if extra_raw:
+                res.raw_metadata.update(extra_raw)
             return _enrich_result(res)
 
         if password_hints and passwords:
@@ -126,6 +134,7 @@ class StatementParserRegistry:
         effective_passwords = passwords
         tried_adapters = set()
         pdf_inspected = False
+        pdf_minimal_embedded_text = False
         detected_pdf_bank: Optional[str] = None
 
         def _enrich_result(res: StatementParseResult) -> StatementParseResult:
@@ -162,6 +171,8 @@ class StatementParserRegistry:
                     text_sample = ""
                     for i in range(min(2, doc.page_count)):
                         text_sample += doc[i].get_text() + "\n"
+                    if doc.page_count > 0 and len(text_sample.strip()) < 30:
+                        pdf_minimal_embedded_text = True
                 finally:
                     doc.close()
 
@@ -309,7 +320,34 @@ class StatementParserRegistry:
             return _enrich_result(best_candidate)
 
         if diagnostic_failure is not None:
+            ocr_available = shutil.which("tesseract") is not None
+            if (
+                not ocr_available
+                and "SCANNED_PDF_OCR_FAILED" in (diagnostic_failure.errors or [])
+                and "SCANNED_PDF_OCR_UNAVAILABLE" not in (diagnostic_failure.errors or [])
+            ):
+                diagnostic_failure.errors = ["SCANNED_PDF_OCR_UNAVAILABLE", *diagnostic_failure.errors]
+                if diagnostic_failure.validation:
+                    diagnostic_failure.validation.errors = list(diagnostic_failure.errors)
+                diagnostic_failure.raw_metadata["ocr_available"] = False
+                diagnostic_failure.raw_metadata["scanned_pdf_detected"] = True
             return _enrich_result(diagnostic_failure)
+
+        if is_pdf and pdf_minimal_embedded_text:
+            ocr_available = shutil.which("tesseract") is not None
+            if not ocr_available:
+                return _build_failure(
+                    f"Statement '{filename}' appears to be a scanned/image-only PDF with no extractable text, "
+                    "and server-side OCR (Tesseract) is unavailable in this environment (AI Vision fallback also did not yield verified transactions). "
+                    "Please upload a digital/text PDF or CSV exported from your bank portal.",
+                    error_code="SCANNED_PDF_OCR_UNAVAILABLE",
+                    extra_raw={"ocr_available": False, "scanned_pdf_detected": True},
+                )
+            return _build_failure(
+                f"Statement '{filename}' appears to be a scanned/image-only PDF and OCR extraction could not verify transactions.",
+                error_code="SCANNED_PDF_UNREADABLE",
+                extra_raw={"ocr_available": True, "scanned_pdf_detected": True},
+            )
 
         # Standard failure response for unsupported or unparseable format
         err_msg = f"Unsupported or unparseable bank statement format for '{filename}'."

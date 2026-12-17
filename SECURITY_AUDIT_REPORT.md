@@ -1,6 +1,6 @@
 # ArthaX Security Audit Report
 
-**Audited Codebase Commit:** `847d07e494d53c23115fb9f3d878abe4b93e5adf` + branch `audit/production-readiness-20261217`  
+**Audited Codebase Commit:** `ca7ab65` + branch `fix/remaining-priorities-20261217`  
 
 ---
 
@@ -37,20 +37,20 @@
 - **Test Required to Prove Resolution:** Unit test in Vitest verifying private/HTTP URLs are blocked and return `null`.
 - **Status:** confirmed (fixed on branch `audit/production-readiness-20261217`).
 
-### Finding SEC-03: Static HTML/SVG Response Rule in `next.config.ts` Retains `'unsafe-inline'` Script CSP
+### Finding SEC-03: Static HTML/SVG Response Rule in `next.config.ts` Retained `'unsafe-inline'` Script CSP
 - **Severity:** P2
-- **Exact File & Line Reference:** `next.config.ts:41-54`
-- **Reproduction Steps:** Inspect `headers()` rule matching `/:path*\.(html|svg|webmanifest)` -> `script-src 'self' 'unsafe-inline'` (note `/:path*\.svg` overrides `.svg` strictly to `default-src 'none'; sandbox` at lines 56-62, and SSR routes use nonce CSP in `src/proxy.ts`).
-- **Actual Impact:** Static `.html` assets served from `public/` (such as `public/offline.html`) allow inline scripts rather than strict CSP.
-- **Recommended Fix:** Remove `'unsafe-inline'` from `script-src` on `/:path*\.(html|svg|webmanifest)` once verified that `public/offline.html` uses no inline scripts (only external stylesheet or inline `<style>`).
-- **Test Required to Prove Resolution:** Check `public/offline.html` contains zero `<script>` tags and verify static header test in `tests/securityHardening202612.test.ts`.
-- **Status:** confirmed.
+- **Exact File & Line Reference:** `next.config.ts:41-54`, `public/offline.html`, `public/offline.js`
+- **Reproduction Steps:** Inspect `headers()` rule matching `/:path*\.(html|svg|webmanifest)` prior to `fix/remaining-priorities-20261217` -> `script-src 'self' 'unsafe-inline'` and inline `<script>` / `onclick` in `public/offline.html`.
+- **Actual Impact:** Static `.html` assets served from `public/` previously allowed inline scripts rather than strict CSP.
+- **Recommended Fix:** Move offline retry handler JS from `public/offline.html` into external `public/offline.js` (`addEventListener`) and tighten `next.config.ts` `Content-Security-Policy` to `script-src 'self'`.
+- **Test Required to Prove Resolution:** Assertions in `tests/securityHardening202612.test.ts` verifying strict `script-src 'self'` (no `'unsafe-inline'`) and zero inline `<script>`/`onclick` attributes in `public/offline.html` (**Implemented & Passing**).
+- **Status:** confirmed (fixed on branch `fix/remaining-priorities-20261217`).
 
-### Finding SEC-04: `Mock` vs Live Two-User API Isolation & `next/image` vs Icon CDN Redirect Validation
-- **Severity:** P2 / Operational Verification Note
-- **Exact File & Line Reference:** `src/app/api/v1/crypto/icon/route.ts:57-62`, `tests/multiTenantRlsComprehensive.test.ts`, `tests/e2e/core-journeys.spec.ts`
-- **Reproduction Steps:** `crypto/icon` fetches allowlisted CoinCap/jsDelivr/TrustWallet/Unavatar URLs with `redirect: "follow"` and validates `image/*` content type + `<= 512KB` size. Two-user cross-tenant API & DB tests ran cleanly in PGlite and E2E mock-backend, while live hosted Supabase RLS runtime against two live accounts was not executed non-destructively.
-- **Actual Impact:** If an allowlisted upstream CDN ever open-redirected arbitrarily, `redirect: "follow"` could follow it; and hosted production Supabase runtime behavior relies on verified migration equality (`20261217000004`) rather than live 2-user writes.
-- **Recommended Fix:** Prefer `redirect: "error"` or bounded same-allowlist redirect check in `resolveCryptoIcon`, and execute read/write two-user smoke tests against a dedicated staging Supabase environment.
-- **Test Required to Prove Resolution:** Integration test verifying non-allowlisted redirects are rejected in `crypto/icon`; staging multi-tenant smoke test.
-- **Status:** confirmed / unverified live (staging test recommended).
+### Finding SEC-04: Staging Two-User API Isolation (`unverified`) & Icon CDN Redirect Validation
+- **Severity:** P1 (Staging Verification) / P2 (Redirect Guard)
+- **Exact File & Line Reference:** `src/app/api/v1/crypto/icon/route.ts:57-62`, `scripts/verifyStagingIsolation.ts`, `tests/multiTenantRlsComprehensive.test.ts`, `tests/e2e/core-journeys.spec.ts`
+- **Reproduction Steps:** `crypto/icon` previously fetched allowlisted CoinCap/jsDelivr/TrustWallet/Unavatar URLs with `redirect: "follow"`, updated to `redirect: "error"`. Two-user cross-tenant API & DB tests ran cleanly in PGlite (`multiTenantRlsComprehensive.test.ts`) and Playwright mock-backend, while live hosted Supabase RLS runtime against two live accounts remains `unverified` until staging credentials are provided.
+- **Actual Impact:** Non-same-origin upstream HTTP redirects from icon CDNs are now rejected fail-closed (`redirect: "error"`); hosted production Supabase runtime relies on verified migration equality until `scripts/verifyStagingIsolation.ts` is executed against a dedicated staging project.
+- **Recommended Fix:** Reject redirects via `redirect: "error"` in `src/app/api/v1/crypto/icon/route.ts` and run `npx tsx scripts/verifyStagingIsolation.ts` against a dedicated non-production staging Supabase project.
+- **Test Required to Prove Resolution:** `tests/securityHardening202612.test.ts` confirming `redirect: "error"` on `crypto/icon` (**Implemented & Passing**); live staging run of `scripts/verifyStagingIsolation.ts` (**Unverified pending staging credentials**).
+- **Status:** fixed (`redirect: "error"` on `fix/remaining-priorities-20261217`) / unverified live (staging test script added).

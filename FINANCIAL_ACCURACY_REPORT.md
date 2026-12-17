@@ -1,6 +1,6 @@
 # ArthaX Financial Accuracy Report
 
-**Audited Codebase Commit:** `847d07e494d53c23115fb9f3d878abe4b93e5adf` + branch `audit/production-readiness-20261217`  
+**Audited Codebase Commit:** `ca7ab65` + branch `fix/remaining-priorities-20261217`  
 
 ---
 
@@ -19,14 +19,14 @@
 
 ## 2. Finding Log (Financial Accuracy & Ingestion Consistency)
 
-### Finding FIN-01: Statement Reported Totals Omitted `Decimal("0.00")` Validation & Bank PDF Adapters Do Not Extract Summary Footers Yet
+### Finding FIN-01: PDF Adapters Extracted Zero Summary Totals (`reported_total_credits`/`debits` Left `None`)
 - **Severity:** P2
-- **Exact File & Line Reference:** `calculation_engine/bank_ingestion/models.py:36-39`, `statement_validator.py:60-79`, `base_adapter.py:1012-1015`, `sbi_adapter.py`, `hdfc_adapter.py`, `icici_adapter.py`, `axis_adapter.py`, `kotak_adapter.py`
-- **Reproduction Steps:** Parse an SBI/HDFC PDF where the printed footer contains `Total Credits: 0.00`; while `StatementMetadata` & `validate_statement_math` now validate `Decimal("0.00")` whenever supplied (resolved in `847d07e`), the PDF adapters themselves currently pass `reported_total_credits=None` unless explicitly supplied.
-- **Actual Impact:** Relying strictly on `Opening + Extracted Credits - Extracted Debits == Closing` still detects net discrepancies, whereas two canceling missed/misclassified rows (e.g., an undetected equal credit and debit) would only be caught if PDF footer totals were parsed.
-- **Recommended Fix:** Add summary-footer total extraction (`Total Debits`, `Total Credits`) in the PDF adapters and pass them to `finalize_statement_parse(reported_total_credits=..., reported_total_debits=...)`.
-- **Test Required to Prove Resolution:** Regression fixtures per bank PDF testing symmetric missing debit+credit cancellation caught by footer totals.
-- **Status:** confirmed (models/validator fixed in `847d07e`; adapter footer regex extraction remains roadmap P2).
+- **Exact File & Line Reference:** `calculation_engine/bank_ingestion/base_adapter.py` (`extract_pdf_reported_summary_totals`), `sbi_adapter.py`, `hdfc_adapter.py`, `icici_adapter.py`, `axis_adapter.py`, `kotak_adapter.py`, `indian_bank_adapter.py`, `generic_pdf_adapter.py`
+- **Reproduction Steps:** Parse a PDF where an equal credit and debit were omitted (leaving `Opening + Cr - Dr == Closing` valid while footer `Total Credits` / `Total Debits` disagree).
+- **Actual Impact:** Previously PDF adapters passed `None` for reported totals; now all 7 PDF bank paths invoke `extract_pdf_reported_summary_totals(full_text)` and pass explicit `Decimal` totals (including explicit `Decimal("0.00")`) into `finalize_statement_parse`.
+- **Recommended Fix:** Extract explicit summary lines (`Total Credits`/`Total Deposits`, `Total Debits`/`Total Withdrawals`, and tabular summary blocks) strictly as `Decimal` (`None` only when omitted) and reconcile against parsed rows.
+- **Test Required to Prove Resolution:** `test_extract_pdf_reported_summary_totals_and_symmetric_missing_row_detection` in `test_remaining_priorities_202612.py` (**Implemented & Passing**).
+- **Status:** confirmed (fixed on branch `fix/remaining-priorities-20261217`).
 
 ### Finding FIN-02: Dual Implementation Maintenance Risk Between Python Engines and TypeScript Embedded Engine
 - **Severity:** P2
@@ -50,6 +50,6 @@
 
 ## 3. Financial Suite Execution Evidence
 
-- `npm run test:py`: **`394 passed, 0 failed`** (`3` deprecation warnings, `36.92s`) — includes Hypothesis property-based invariants (`test_financial_invariants.py`), golden statements (`test_golden_statements.py`), cost basis (`test_investment_cost_basis_integrity.py`), F&O (`test_fno_engine.py`), tax (`test_tax_engine.py`), and post-remediation gap tests (`test_post_remediation_gaps.py`).
-- `npm test`: **`134 passed` files, `989 passed` tests, `0 failed`** (`45.71s`) — includes `goldenFinancialParity.test.ts`, `financialPrecisionStrict.test.ts`, `mobileAfceCore.test.ts`, `fnoQuantEngine.test.ts`, `taxCorporateActions.test.ts`, `transfersReconciliation.test.ts`.
+- `npm run test:py`: **`400 passed, 0 failed`** (`3` deprecation warnings, `26.25s`) — includes Hypothesis property-based invariants (`test_financial_invariants.py`), golden statements (`test_golden_statements.py`), cost basis (`test_investment_cost_basis_integrity.py`), F&O (`test_fno_engine.py`), tax (`test_tax_engine.py`), post-remediation gap tests (`test_post_remediation_gaps.py`), and `test_remaining_priorities_202612.py`.
+- `npm test`: **`134 passed` files, `989 passed` tests, `0 failed`** (`58.86s`) — includes `goldenFinancialParity.test.ts`, `financialPrecisionStrict.test.ts`, `mobileAfceCore.test.ts`, `fnoQuantEngine.test.ts`, `taxCorporateActions.test.ts`, `taxRulesAndApi.test.ts`, `transfersReconciliation.test.ts`.
 - `mobile/scripts/verifyAfceEngine.js`: **`4/4` mathematical checks passed**.

@@ -116,7 +116,20 @@ export interface TaxAnalysisPayload {
   costBasisStatus?: "COMPLETE" | "INCOMPLETE_COST_BASIS";
   totalHarvestableLoss: number;
   totalPotentialTaxSavings: number;
-  autoUpdateStatus?: Pick<AutoTaxUpdateRecord, "source" | "checkedAt" | "updated" | "citations">;
+  autoUpdateStatus?: Pick<
+    AutoTaxUpdateRecord,
+    | "source"
+    | "checkedAt"
+    | "updated"
+    | "approvalStatus"
+    | "requiresApproval"
+    | "autoActivated"
+    | "rulesVersion"
+    | "statuteReference"
+    | "citations"
+    | "authoritativeCitations"
+    | "proposedOverride"
+  >;
   regimeComparison?: Record<string, unknown>;
   advice: string[];
 }
@@ -569,11 +582,9 @@ async function computeTaxAnalysis(
     void checkAndAutoUpdateTaxRules({ assessmentYear }).catch(() => {});
   }
 
-  const override = explicitOverride !== undefined
-    ? explicitOverride
-    : savedOverride && autoRecord?.override
-      ? { ...autoRecord.override, ...savedOverride }
-      : savedOverride ?? autoRecord?.override ?? null;
+  // Unapproved AI/feed proposals must never silently alter live tax calculations.
+  // Only explicit per-request overrides or user/admin-approved persisted overrides apply.
+  const override = explicitOverride !== undefined ? explicitOverride : savedOverride ?? null;
   const preset = resolveTaxYearPreset(assessmentYear, override);
   const rules = preset.rules;
   const { financialYear, start: fyStart, end: fyEnd } = getFiscalYearDateRange(preset.assessmentYear);
@@ -1346,7 +1357,14 @@ async function computeTaxAnalysis(
             source: autoRecord.source,
             checkedAt: autoRecord.checkedAt,
             updated: autoRecord.updated,
+            approvalStatus: autoRecord.approvalStatus ?? (autoRecord.updated ? "PENDING_APPROVAL" : "BUILTIN"),
+            requiresApproval: autoRecord.requiresApproval ?? Boolean(autoRecord.updated),
+            autoActivated: false as const,
+            rulesVersion: autoRecord.rulesVersion,
+            statuteReference: autoRecord.statuteReference,
             citations: autoRecord.citations,
+            authoritativeCitations: autoRecord.authoritativeCitations ?? [],
+            proposedOverride: autoRecord.proposedOverride ?? null,
           },
         }
       : {}),

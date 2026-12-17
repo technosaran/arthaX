@@ -591,7 +591,21 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       const headerRules = await nextCfg.headers!();
       const staticRule = headerRules.find((r) => r.source.includes("html|svg|webmanifest"));
       expect(staticRule?.headers).toContainEqual({ key: "X-Frame-Options", value: "DENY" });
-      expect(staticRule?.headers.some((h) => h.key === "Content-Security-Policy")).toBe(true);
+      const cspHeader = staticRule?.headers.find((h) => h.key === "Content-Security-Policy");
+      expect(cspHeader?.value).toContain("script-src 'self'");
+      expect(cspHeader?.value).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+
+      const offlineHtml = fs.readFileSync(path.resolve(process.cwd(), "public/offline.html"), "utf8");
+      expect(offlineHtml).toContain('src="/offline.js"');
+      expect(offlineHtml).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+      expect(offlineHtml).not.toMatch(/\bonclick=/i);
+
+      const cryptoIconSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/app/api/v1/crypto/icon/route.ts"),
+        "utf8"
+      );
+      expect(cryptoIconSrc).toContain('redirect: "error"');
+      expect(cryptoIconSrc).not.toContain('redirect: "follow"');
 
       const loginSrc = fs.readFileSync(
         path.resolve(process.cwd(), "src/app/login/LoginClient.tsx"),

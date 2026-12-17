@@ -661,6 +661,7 @@ def parse_bank_statement(
                 "validation_passed": False,
                 "reconciliation_status": parse_result.reconciliation_status or "FAILED",
                 "import_eligible": False,
+                "ocr_available": (parse_result.raw_metadata or {}).get("ocr_available"),
             },
         )
 

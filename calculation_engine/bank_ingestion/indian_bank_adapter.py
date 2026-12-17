@@ -17,6 +17,7 @@ from .base_adapter import (
     detect_account_type_from_text,
     is_demat_or_broker_document,
     is_non_financial_document,
+    extract_pdf_reported_summary_totals,
     extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
@@ -115,7 +116,9 @@ class IndianBankAdapter(BaseBankAdapter):
             return self._parse_pdf(content, filename, file_hash, passwords)
 
     def _parse_csv(self, content: bytes, filename: str, file_hash: str) -> StatementParseResult:
-        text = content.decode("utf-8-sig", errors="replace")
+        text, decode_meta, decode_err = self._decode_text_bytes(content, filename, file_hash)
+        if decode_err is not None or text is None:
+            return decode_err
         lines = text.splitlines()
 
         account_masked = _extract_account_masked(text)
@@ -270,6 +273,7 @@ class IndianBankAdapter(BaseBankAdapter):
             explicit_closing_balance=None,
             ifsc_code=ifsc_code,
             parsing_errors=parsing_errors,
+            raw_metadata=decode_meta,
         )
 
     def _parse_pdf(
@@ -412,6 +416,8 @@ class IndianBankAdapter(BaseBankAdapter):
                 except InvalidAmountError:
                     pass
 
+            rep_credits, rep_debits = extract_pdf_reported_summary_totals(full_text)
+
             # Sort chronologically, infer ambiguous rows from running balance, and detect breaks
             return self.finalize_statement_parse(
                 filename=filename,
@@ -422,6 +428,8 @@ class IndianBankAdapter(BaseBankAdapter):
                 transactions=transactions,
                 explicit_opening_balance=explicit_open,
                 explicit_closing_balance=explicit_close,
+                reported_total_credits=rep_credits,
+                reported_total_debits=rep_debits,
                 ifsc_code=ifsc,
             )
         finally:

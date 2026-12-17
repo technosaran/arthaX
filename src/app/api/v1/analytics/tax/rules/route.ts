@@ -123,8 +123,12 @@ export const GET = createApiRoute({
     ]);
     if (errorResponse) return errorResponse;
 
-    const currentOverride = overrides[currentAy] ?? autoUpdateStatus?.override ?? null;
+    const currentOverride = overrides[currentAy] ?? null;
     const currentPreset = getCurrentTaxYearPreset(currentOverride);
+    const pendingProposal =
+      autoUpdateStatus?.updated && autoUpdateStatus.proposedOverride
+        ? autoUpdateStatus
+        : null;
 
     return apiSuccess(
       {
@@ -132,6 +136,7 @@ export const GET = createApiRoute({
         currentPreset,
         overrides,
         autoUpdateStatus,
+        pendingProposal,
         dbPersistenceAvailable,
       },
       undefined,
@@ -176,26 +181,22 @@ export const POST = createApiRoute({
   handler: async ({ req, userId }) => {
     const currentAy = getCurrentIndianAssessmentYear();
     const record = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: currentAy });
-    let savedInDatabase = false;
-    let updatedOverrides: TaxRuleOverridesMap | undefined;
+    const { overrides, errorResponse } = await readUserTaxOverrides(userId!, req);
+    if (errorResponse) return errorResponse;
 
-    if (record.updated && record.override) {
-      const { overrides, errorResponse } = await readUserTaxOverrides(userId!, req);
-      if (errorResponse) return errorResponse;
-
-      updatedOverrides = { ...overrides, [currentAy]: record.override };
-      const persistRes = await persistUserTaxOverrides(userId!, updatedOverrides, req);
-      if (persistRes.errorResponse) return persistRes.errorResponse;
-      savedInDatabase = persistRes.savedInDatabase;
-      await invalidateUserCaches(userId!, ["TAX"]);
-    }
+    const currentOverride = overrides[currentAy] ?? null;
+    const pendingApproval = Boolean(record.updated && record.proposedOverride);
 
     return apiSuccess(
       {
         record,
-        currentPreset: resolveTaxYearPreset(currentAy, record.override),
-        overrides: updatedOverrides,
-        savedInDatabase,
+        pendingApproval,
+        proposedPreset: record.proposedOverride
+          ? resolveTaxYearPreset(currentAy, record.proposedOverride)
+          : null,
+        currentPreset: resolveTaxYearPreset(currentAy, currentOverride),
+        overrides,
+        savedInDatabase: false,
       },
       undefined,
       200,

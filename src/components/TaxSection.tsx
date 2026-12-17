@@ -115,6 +115,15 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   const [showJsonImport, setShowJsonImport] = useState(false);
   const [isSavingRules, setIsSavingRules] = useState(false);
   const [isCheckingAutoUpdate, setIsCheckingAutoUpdate] = useState(false);
+  const [pendingProposal, setPendingProposal] = useState<{
+    assessmentYear: string;
+    rulesVersion: string;
+    statuteReference: string;
+    source: string;
+    citations: string[];
+    override: TaxRuleOverride;
+  } | null>(null);
+  const [dismissedProposalVersion, setDismissedProposalVersion] = useState<string | null>(null);
 
   // Regime Comparison Calculator Inputs
   const [grossIncome, setGrossIncome] = useState(1500000);
@@ -171,6 +180,28 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   );
   const activeRules = taxData?.rulesUsed ?? activePreset.rules;
   const autoStatus = taxData?.autoUpdateStatus ?? taxRulesConfig?.autoUpdateStatus ?? null;
+  const activeProposal = useMemo(() => {
+    const candidate =
+      pendingProposal ??
+      (autoStatus?.updated && autoStatus?.proposedOverride
+        ? {
+            assessmentYear,
+            rulesVersion: autoStatus.rulesVersion || "Proposed Statutory Update",
+            statuteReference: autoStatus.statuteReference || "Official Tax Update",
+            source: autoStatus.source,
+            citations: autoStatus.authoritativeCitations?.length
+              ? autoStatus.authoritativeCitations
+              : autoStatus.citations || [],
+            override: autoStatus.proposedOverride,
+          }
+        : null);
+    if (!candidate) return null;
+    if (dismissedProposalVersion === candidate.rulesVersion) return null;
+    if (activeOverride && JSON.stringify(activeOverride) === JSON.stringify(candidate.override)) {
+      return null;
+    }
+    return candidate;
+  }, [activeOverride, assessmentYear, autoStatus, dismissedProposalVersion, pendingProposal]);
   const editorRulesVersion = draftEdit?.version ?? activePreset.rulesVersion;
   const editorRulesDraft = draftEdit?.rules ?? activePreset.rules;
 
@@ -271,30 +302,26 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     try {
       const res = await fetch("/api/v1/analytics/tax/rules", { method: "POST" });
       const json = await readJsonSafe<any>(res);
-      if (!res.ok) throw new Error(extractApiErrorMessage(json, "Auto-update check failed"));
+      if (!res.ok) throw new Error(extractApiErrorMessage(json, "Official rule check failed"));
       const rec = json?.data?.record;
-      const updatedMap = json?.data?.overrides as TaxRuleOverridesMap | undefined;
 
-      if (rec?.updated && rec?.override) {
-        const nextMap: TaxRuleOverridesMap = updatedMap || { ...mergedOverrides, [assessmentYear]: rec.override };
-        setResetYears((prev) => {
-          const next = new Set(prev);
-          next.delete(assessmentYear);
-          return next;
+      if (rec?.updated && rec?.proposedOverride) {
+        setDismissedProposalVersion(null);
+        setPendingProposal({
+          assessmentYear,
+          rulesVersion: rec.rulesVersion || "Proposed Statutory Update",
+          statuteReference: rec.statuteReference || "Official Tax Update",
+          source: rec.source,
+          citations: rec.authoritativeCitations?.length ? rec.authoritativeCitations : rec.citations || [],
+          override: rec.proposedOverride as TaxRuleOverride,
         });
-        setCustomOverrides(nextMap);
-        if (localOverridesStorageKey && typeof window !== "undefined") {
-          try {
-            window.localStorage.setItem(localOverridesStorageKey, JSON.stringify(nextMap));
-          } catch {}
-        }
-        setDraftEdit(null);
         showToast(
-          "New Tax System Auto-Applied",
-          `Updated to ${rec.rulesVersion} automatically.`,
-          "success"
+          "Tax Rule Update Requires Approval",
+          `Found verified proposal (${rec.rulesVersion}). Review citations and click Approve & Activate to apply.`,
+          "warning"
         );
       } else {
+        setPendingProposal(null);
         showToast(
           "Tax Rules Up to Date",
           `Verified ${activePreset.rulesVersion} is current for ${activePreset.label}.`,
@@ -304,11 +331,33 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       void queryClient.invalidateQueries({ queryKey: ["tax_rules_config"] });
       void refetch();
     } catch {
-      showToast("Auto-Check Unavailable", "Using latest verified built-in statutory rules.", "info");
+      showToast("Update Check Unavailable", "Using latest verified built-in statutory rules.", "info");
     } finally {
       setIsCheckingAutoUpdate(false);
     }
-  }, [activePreset.label, activePreset.rulesVersion, assessmentYear, localOverridesStorageKey, mergedOverrides, queryClient, refetch, showToast]);
+  }, [activePreset.label, activePreset.rulesVersion, assessmentYear, queryClient, refetch, showToast]);
+
+  const handleApproveProposal = useCallback(async () => {
+    if (!activeProposal) return;
+    const nextMap: TaxRuleOverridesMap = {
+      ...mergedOverrides,
+      [activeProposal.assessmentYear]: activeProposal.override,
+    };
+    setResetYears((prev) => {
+      const next = new Set(prev);
+      next.delete(activeProposal.assessmentYear);
+      return next;
+    });
+    const ok = await persistOverrides(
+      nextMap,
+      "Proposed Tax Rules Approved",
+      `Activated ${activeProposal.rulesVersion} for AY ${activeProposal.assessmentYear}.`
+    );
+    if (ok) {
+      setPendingProposal(null);
+      setDraftEdit(null);
+    }
+  }, [activeProposal, mergedOverrides, persistOverrides]);
 
   // Debounce regime comparison inputs so typing sliders/fields doesn't spam the API
   const [debouncedRegimeInputs, setDebouncedRegimeInputs] = useState({
@@ -1344,11 +1393,11 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
             <div className="space-y-1 max-w-2xl">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={17} className="text-emerald-400" />
-                <h2 className="text-sm sm:text-base font-bold">Automatic Current Tax System Sync</h2>
-                <Badge variant="emerald" size="xs">Self-Updating</Badge>
+                <h2 className="text-sm sm:text-base font-bold">Official Indian Tax System Sync</h2>
+                <Badge variant="amber" size="xs">Approval Required</Badge>
               </div>
               <p className="text-xs text-[var(--app-muted)] leading-relaxed">
-                ArthaX tracks only the active Indian tax year ({activePreset.label}), rolls over automatically every April 1, and checks daily via background automation &amp; grounded official Budget verification so new Finance Acts update rates and slabs automatically.
+                ArthaX tracks only the active Indian tax year ({activePreset.label}), rolls over every April 1, and checks official <code className="font-mono">*.gov.in</code> Budget sources. Any discovered change is staged for your explicit review and approval before modifying calculations.
               </p>
               {autoStatus?.checkedAt && (
                 <p className="text-[11px] text-[var(--app-muted)] font-mono">
@@ -1389,7 +1438,7 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 onClick={() => void handleAutoCheckUpdates()}
                 disabled={isCheckingAutoUpdate}
               >
-                {isCheckingAutoUpdate ? "Checking Budgets..." : "Check & Auto-Update Now"}
+                {isCheckingAutoUpdate ? "Checking Official Sources..." : "Check Official Tax Updates"}
               </Button>
               <Button
                 variant="outline"
@@ -1401,6 +1450,45 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               </Button>
             </div>
           </Card>
+
+          {activeProposal && (
+            <Card className="p-4 sm:p-5 border-amber-500/40 bg-amber-500/5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle size={16} className="text-amber-400" />
+                    <h3 className="text-xs sm:text-sm font-bold text-amber-200">
+                      Pending Tax Rule Update Awaiting Your Approval
+                    </h3>
+                    <Badge variant="amber" size="xs">Not Active</Badge>
+                  </div>
+                  <p className="text-[11px] text-[var(--app-muted)]">
+                    Proposed: <span className="font-semibold text-[var(--app-fg)]">{activeProposal.rulesVersion}</span> ({activeProposal.statuteReference}) via <span className="font-mono">{activeProposal.source}</span>. Live tax calculations remain unchanged until you approve.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => void handleApproveProposal()}
+                    disabled={isSavingRules}
+                  >
+                    {isSavingRules ? "Activating..." : "Approve & Activate Rules"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setDismissedProposalVersion(activeProposal.rulesVersion);
+                      setPendingProposal(null);
+                    }}
+                  >
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+            </Card>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             <Card className="p-5 sm:p-6 space-y-3 text-xs">

@@ -57,7 +57,7 @@ async function resolveCryptoIcon(cleanSymbol: string): Promise<CachedIconEntry> 
       const res = await fetch(url, {
         method: "GET",
         signal: controller.signal,
-        redirect: "follow",
+        redirect: "error",
         headers: { Accept: "image/svg+xml,image/png,image/webp,image/*;q=0.8" },
       });
       const ct = (res.headers.get("content-type") || "").toLowerCase();

@@ -101,7 +101,13 @@ def extract_email_body(payload: Dict[str, Any]) -> str:
             data_str += "=" * (4 - pad)
         try:
             raw_bytes = base64.urlsafe_b64decode(data_str.encode("utf-8"))
-            return raw_bytes.decode("utf-8", errors="replace")
+            for enc in ("utf-8", "cp1252", "latin-1"):
+                try:
+                    return raw_bytes.decode(enc, errors="strict")
+                except UnicodeDecodeError:
+                    continue
+            logger.warning("Failed to strictly decode MIME body bytes with UTF-8/cp1252/latin-1")
+            return ""
         except Exception as e:
             logger.warning(f"Failed to decode message body data: {e}")
             return ""

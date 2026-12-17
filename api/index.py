@@ -54,8 +54,10 @@ from calculation_engine.api.rate_limit import (  # noqa: E402
     rate_limit_dependency,
     rate_limit_ip_dependency,
 )
+from calculation_engine.api.sentry_init import init_python_sentry  # noqa: E402
 
 IS_PROD = is_production_env()
+SENTRY_ENABLED = init_python_sentry(is_production=IS_PROD)
 
 app = FastAPI(
     title="ArthaX Financial Analytics Engine",

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
@@ -37,6 +37,11 @@ export default function LoginClient() {
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
   const { theme, setTheme } = useTheme();
+  const hydrated = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   const [mode, setMode] = useState<"signin" | "signup" | "forgot">("signin");
 
@@ -509,7 +514,13 @@ export default function LoginClient() {
             )}
 
             {/* Authentication Form */}
-            <form method="post" onSubmit={handleAuthSubmit} className="space-y-3" noValidate>
+            <form
+              method="post"
+              data-hydrated={hydrated ? "true" : "false"}
+              onSubmit={handleAuthSubmit}
+              className="space-y-3"
+              noValidate
+            >
               {/* Full Name Field (Sign Up Only) */}
               {mode === "signup" && (
                 <Input

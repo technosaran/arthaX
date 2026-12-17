@@ -16,6 +16,7 @@ from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
     is_demat_or_broker_document,
+    extract_pdf_reported_summary_totals,
     extract_pdf_text_with_ocr_fallback,
     extract_pdf_visual_lines,
     extract_pdf_table_transactions,
@@ -222,6 +223,8 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             raw_meta["ocr_applied"] = True
             raw_meta["ocr_confidence"] = ocr_confidence
 
+        rep_credits, rep_debits = extract_pdf_reported_summary_totals(full_text)
+
         return self.finalize_statement_parse(
             filename=filename,
             file_hash=file_hash,
@@ -231,6 +234,8 @@ class GenericPdfBankAdapter(BaseBankAdapter):
             transactions=transactions,
             explicit_opening_balance=explicit_op_bal,
             explicit_closing_balance=cl_bal,
+            reported_total_credits=rep_credits,
+            reported_total_debits=rep_debits,
             ifsc_code=ifsc_code,
             raw_metadata=raw_meta,
         )

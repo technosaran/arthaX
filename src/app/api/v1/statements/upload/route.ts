@@ -234,6 +234,21 @@ export const POST = createApiRoute({
           } else if (errList.includes("CORRUPTED_PDF")) {
             errorMessage = "Corrupted or malformed PDF statement.";
             errorCode = "CORRUPTED_PDF";
+          } else if (errList.includes("SCANNED_PDF_OCR_UNAVAILABLE")) {
+            errorMessage =
+              "Scanned image-only PDF cannot be parsed because server-side OCR is unavailable in this environment. Upload a digital PDF or CSV exported from your bank portal.";
+            errorCode = "SCANNED_PDF_OCR_UNAVAILABLE";
+          } else if (errList.includes("SCANNED_PDF_UNREADABLE")) {
+            errorMessage =
+              "Scanned PDF could not be read reliably by OCR. Please upload a clearer scan, digital PDF, or CSV statement.";
+            errorCode = "SCANNED_PDF_UNREADABLE";
+          } else if (errList.includes("CSV_ENCODING_ERROR")) {
+            errorMessage =
+              "Statement CSV could not be decoded cleanly as UTF-8 or Windows-1252. Re-export the file from your bank as UTF-8 CSV.";
+            errorCode = "CSV_ENCODING_ERROR";
+          } else if (errList.includes("NON_FINANCIAL_DOCUMENT")) {
+            errorMessage = "Uploaded document does not appear to be an account statement.";
+            errorCode = "NON_FINANCIAL_DOCUMENT";
           } else if (typeof detailObj.message === "string") {
             errorMessage = detailObj.message;
             if (errList.length > 0) {

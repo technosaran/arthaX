@@ -7,17 +7,84 @@ and non-financial document classification.
 import re
 from abc import ABC, abstractmethod
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Optional, List, Dict, Any, Tuple
 
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .statement_validator import validate_statement_math
+from ..core.text_encoding import decode_csv_bytes
 from ..investment_ingestion.base_adapter import sanitize_csv_text_cell
 
 _CSV_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _MALFORMED_DATE_CANDIDATE_RE = re.compile(
     r"^(?:\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}|\d{1,2}[-/\s][A-Za-z]{3,9}[-/\s]\d{2,4})$"
 )
+
+
+_PDF_TOTAL_CREDITS_RE = re.compile(
+    r"(?im)(?:^|\b)(?:total\s+(?!count\b|no\b|nos\b|txns?\b|transactions?\b)"
+    r"(?:credits?|deposits?|credit\s+amount|cr\.?\s*(?:amt|amount|total)?)|credits?\s+total)"
+    r"(?:\s*\([^)]*\))?\s*(?:[:=\-]|\s{2,})\s*(?:rs\.?|inr|₹)?\s*([0-9,]+\.\d{2})\b"
+)
+_PDF_TOTAL_DEBITS_RE = re.compile(
+    r"(?im)(?:^|\b)(?:total\s+(?!count\b|no\b|nos\b|txns?\b|transactions?\b)"
+    r"(?:debits?|withdrawals?|debit\s+amount|dr\.?\s*(?:amt|amount|total)?)|debits?\s+total)"
+    r"(?:\s*\([^)]*\))?\s*(?:[:=\-]|\s{2,})\s*(?:rs\.?|inr|₹)?\s*([0-9,]+\.\d{2})\b"
+)
+_PDF_MONEY_TOKEN_RE = re.compile(r"(?:rs\.?|inr|₹)?\s*([0-9,]+\.\d{2})\b", re.IGNORECASE)
+
+
+def _parse_summary_decimal(raw: str) -> Optional[Decimal]:
+    try:
+        val = Decimal(raw.replace(",", "").strip())
+        return val if val >= Decimal("0.00") else None
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def extract_pdf_reported_summary_totals(full_text: str) -> Tuple[Optional[Decimal], Optional[Decimal]]:
+    """
+    Extracts explicitly printed statement summary totals (Total Credits / Deposits and
+    Total Debits / Withdrawals) from PDF text when present.
+    Returns (None, None) if not printed; distinguishes explicit 0.00 from missing totals.
+    """
+    if not full_text:
+        return None, None
+
+    reported_credits: Optional[Decimal] = None
+    reported_debits: Optional[Decimal] = None
+
+    cr_matches = list(_PDF_TOTAL_CREDITS_RE.finditer(full_text))
+    if cr_matches:
+        reported_credits = _parse_summary_decimal(cr_matches[-1].group(1))
+
+    dr_matches = list(_PDF_TOTAL_DEBITS_RE.finditer(full_text))
+    if dr_matches:
+        reported_debits = _parse_summary_decimal(dr_matches[-1].group(1))
+
+    if reported_credits is None or reported_debits is None:
+        lines = [ln.strip() for ln in full_text.splitlines() if ln.strip()]
+        for idx, line in enumerate(lines[:-1]):
+            low = line.lower()
+            if "opening" in low and "closing" in low and "debit" in low and "credit" in low:
+                # Tabular HDFC/SBI style summary row:
+                # Opening Balance   Dr Count   Cr Count   Debits   Credits   Closing Bal
+                next_line = lines[idx + 1]
+                nums = [_parse_summary_decimal(m.group(1)) for m in _PDF_MONEY_TOKEN_RE.finditer(next_line)]
+                nums = [n for n in nums if n is not None]
+                if len(nums) >= 4:
+                    debit_pos = low.find("debit")
+                    credit_pos = low.find("credit")
+                    if reported_debits is None and reported_credits is None:
+                        if debit_pos < credit_pos:
+                            reported_debits = nums[-3]
+                            reported_credits = nums[-2]
+                        else:
+                            reported_credits = nums[-3]
+                            reported_debits = nums[-2]
+                    break
+
+    return reported_credits, reported_debits
 
 
 def sanitize_csv_cell(val: Optional[str]) -> str:
@@ -1088,6 +1155,27 @@ class BaseBankAdapter(ABC):
             errors=list(validation.errors),
             raw_metadata=merged_raw,
         )
+
+    def _decode_text_bytes(
+        self,
+        content: bytes,
+        filename: str,
+        file_hash: str,
+    ) -> Tuple[Optional[str], Dict[str, Any], Optional[StatementParseResult]]:
+        """Decodes statement bytes strictly via shared UTF-8 / UTF-16 / cp1252 pipeline."""
+        text, _encoding_label, decode_meta = decode_csv_bytes(content)
+        if text is None:
+            decode_errors = decode_meta.get("decode_errors") or []
+            failure = self._build_empty_failure(
+                filename,
+                file_hash,
+                f"CSV file '{filename}' could not be cleanly decoded using UTF-8 or Windows-1252 "
+                f"({'; '.join(decode_errors[:2]) or 'invalid byte sequence'}).",
+                error_code="CSV_ENCODING_ERROR",
+            )
+            failure.raw_metadata.update(decode_meta)
+            return None, decode_meta, failure
+        return text, decode_meta, None
 
     def _build_empty_failure(
         self,

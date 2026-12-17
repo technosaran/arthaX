@@ -5,7 +5,8 @@ const PRIMARY_EMAIL = "e2e.primary@arthax.test";
 const PRIMARY_PASSWORD = "E2ePassword!2026";
 
 async function signInUser(page: Page, email: string, password: string) {
-  await page.goto("/login", { waitUntil: "networkidle" });
+  await page.goto("/login", { waitUntil: "domcontentloaded" });
+  await page.locator('form[data-hydrated="true"]').waitFor({ state: "attached", timeout: 25_000 });
   const emailInput = page.locator('input[name="email"]');
   const passwordInput = page.locator('input[name="password"]');
   await emailInput.fill(email);
@@ -32,11 +33,11 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
     const apiRes = await request.get("/api/v1/accounts");
     expect(apiRes.status()).toBe(401);
 
-    await page.goto("/settings", { waitUntil: "networkidle" });
+    await page.goto("/settings", { waitUntil: "load" });
     await expect(page).toHaveURL(/\/login/);
 
     for (const pubPath of ["/privacy", "/terms", "/login", "/"]) {
-      const res = await page.goto(pubPath, { waitUntil: "networkidle" });
+      const res = await page.goto(pubPath, { waitUntil: "load" });
       expect(res?.status()).toBe(200);
     }
 
@@ -46,6 +47,7 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
   test("logs in primary user, verifies dashboard financial data consistency, navigates core modules, creates an expense, and checks mobile viewport", async ({
     page,
   }) => {
+    test.setTimeout(120_000);
     const pageErrors: string[] = [];
     const server5xx: string[] = [];
     page.on("pageerror", (err) => pageErrors.push(err.message));

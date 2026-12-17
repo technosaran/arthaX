@@ -1,21 +1,19 @@
 # ArthaX Production Readiness Report
 
 **Audit Date:** 2026-12-17  
-**Audited Baseline Commit:** `847d07e494d53c23115fb9f3d878abe4b93e5adf` (`main`)  
-**Audit Branch:** `audit/production-readiness-20261217` (no direct pushes to `main`; no production mutations performed)  
+**Audited Baseline Commit:** `ca7ab65` (`main`)  
+**Audit / Remediation Branch:** `fix/remaining-priorities-20261217` (no direct pushes to `main`; no production mutations performed)  
 **Production URL:** `https://arthax.vercel.app`  
 
 ---
 
-## 1. Executive Verdict: Conditionally Ready (Pending Live Authenticated E2E & OCR/PDF Total Completeness)
+## 1. Executive Verdict: Conditionally Ready (Codebase Controls Complete; Live Staging Verification Pending Staging Credentials)
 
-ArthaX demonstrates strong deterministic financial precision, strict database Row-Level Security (verified in full PGlite replay across all 45+ migrations), automated nightly AES-256-GCM database backups with ephemeral PostgreSQL 17 restore drills, zero high-confidence secrets in git history, zero production dependency vulnerabilities (`npm audit --omit=dev`), and green Python (`394 passed`), Vitest (`134 files / 989 tests passed`), Playwright E2E against deterministic local mock backend (`3 passed`), mobile TypeScript/AFCE checks, lint (`0 errors`), and Next.js build (`74/74` pages).
+ArthaX demonstrates strong deterministic financial precision, strict database Row-Level Security (verified in full PGlite replay across all 45+ migrations), automated nightly AES-256-GCM database backups with ephemeral PostgreSQL 17 restore drills, zero high-confidence secrets in git history, zero production dependency vulnerabilities (`npm audit --omit=dev`), Playwright E2E gated in `.github/workflows/ci.yml`, approval-based & gov-cited tax rule updates, unified strict CSV decoding across all bank/investment adapters, PDF summary footer reconciliation (`total_credits` / `total_debits`), privacy-scrubbed Python Sentry (`sentry-sdk==3.1.0`), explicit `SCANNED_PDF_OCR_UNAVAILABLE` feedback, strict `'self'` static HTML CSP, and `redirect: "error"` icon fetching. Verified runs: Python (`400 passed, 0 failed`), Vitest (`134 files / 989 tests passed`), Playwright E2E (`3 passed` in `1.7m` against local mock backend), mobile TypeScript (`0 errors`) & AFCE (`4/4` passed), ESLint (`0 errors`), web `tsc --noEmit` (`0 errors`), and Next.js build (`74/74` pages).
 
-However, under strict enterprise production-readiness criteria, **ArthaX cannot yet be declared unconditionally production-ready solely from CI and local/mocked runs** because:
-1. Authenticated end-to-end tests against live Supabase Auth + live Vercel + live Gmail/Zerodha OAuth sessions were not executed cleanly against production accounts (`unverified` live third-party OAuth roundtrips).
-2. `PY_HEALTH` in production reports `"ocr_available": false` (Vercel serverless Python lacks Tesseract binary), leaving scanned/image-only PDF statements dependent on Gemini Vision fallback or unextracted unless self-hosted OCR is available (`confirmed`).
-3. Bank-specific adapters beyond `GenericCsvBankAdapter` retain legacy `errors="replace"` decode calls on fallback/aux paths and do not extract summary `total_credits`/`total_debits` footers from PDFs automatically (`confirmed`).
-4. Python FastAPI (`api/index.py`, `requirements.txt`) lacks `sentry-sdk` telemetry even though Next.js (`src/instrumentation*.ts`) integrates `@sentry/nextjs` (`confirmed`).
+However, under strict enterprise production-readiness criteria, **ArthaX remains conditionally ready pending live staging execution**:
+1. Hosted staging two-user JWT isolation (`scripts/verifyStagingIsolation.ts`) and authenticated end-to-end tests against live Supabase Auth + live Zerodha/Gmail OAuth sessions remain `unverified` until dedicated staging credentials are supplied.
+2. `PY_HEALTH` in serverless production reports `"ocr_available": false` (Vercel Python lacks Tesseract binary), so scanned/image-only PDFs now return `SCANNED_PDF_OCR_UNAVAILABLE` diagnostics when Gemini Vision fallback cannot verify transactions; running native OCR requires deploying an isolated container worker (`Dockerfile`) with Tesseract installed (`confirmed`).
 
 ---
 
@@ -65,36 +63,45 @@ Measured locally via `calculation_engine` Python process (`tracemalloc` + `time.
 
 ### Finding PR-03: Production Python Runtime Lacks Tesseract OCR (`ocr_available: false`)
 - **Severity:** P2
-- **Exact File & Line Reference:** `vercel.json:10-13`, `calculation_engine/bank_ingestion/base_adapter.py:1121-1148` (`extract_pdf_text_with_ocr_fallback`), live `/api/py/health`
+- **Exact File & Line Reference:** `vercel.json:10-13`, `calculation_engine/bank_ingestion/parser_registry.py`, `calculation_engine/investment_ingestion/parser_registry.py`, `src/app/api/v1/statements/upload/route.ts`, `src/app/api/v1/investments/statements/upload/route.ts`
 - **Reproduction Steps:** `GET https://arthax.vercel.app/api/py/health` returns `"ocr_available": false`.
 - **Actual Impact:** Image-only/scanned PDFs on serverless Vercel cannot run PyMuPDF Tesseract OCR and rely solely on Gemini Vision fallback (`gemini_pdf_fallback.py`) when `GEMINI_API_KEY` is configured.
-- **Recommended Fix:** Clearly surface scanned-PDF OCR limitation in UI upload notices or route scanned image PDFs to an async worker container (`Dockerfile`) with Tesseract installed if scanned bank PDFs are a target tier.
-- **Test Required to Prove Resolution:** Integration test verifying explicit user-facing `REVIEW_REQUIRED`/error feedback when scanned PDF arrives with `ocr_available=false` and Gemini unavailable.
-- **Status:** confirmed.
+- **Recommended Fix:** Surface `SCANNED_PDF_OCR_UNAVAILABLE` explicitly across Python parsers and Next.js upload APIs (with guidance to export digital PDFs/CSVs or deploy a Tesseract worker container).
+- **Test Required to Prove Resolution:** `test_scanned_pdf_surfaces_explicit_ocr_unavailable_feedback` in `test_remaining_priorities_202612.py` verifying both bank & investment registries return `SCANNED_PDF_OCR_UNAVAILABLE` (`Implemented & Passing`; containerized Tesseract worker remains optional P3 product decision).
+- **Status:** confirmed (user-facing `SCANNED_PDF_OCR_UNAVAILABLE` diagnostics fixed on `fix/remaining-priorities-20261217`; serverless Vercel lacks native Tesseract binary).
 
-### Finding PR-04: Python FastAPI Microservice Lacks Sentry SDK Error Reporting
+### Finding PR-04: Python FastAPI Microservice Lacked Sentry SDK Error Reporting
 - **Severity:** P2
-- **Exact File & Line Reference:** `requirements.txt:1-9`, `api/index.py:1-60`, `python_service/main.py:1-60` (contrast `src/instrumentation.ts:1-14`)
-- **Reproduction Steps:** Inspect `requirements.txt` and `api/index.py` -> `sentry-sdk` is absent; unhandled Python exceptions rely only on Vercel stdout logs.
-- **Actual Impact:** Calculation or statement-parser crashes in `/api/py/*` do not trigger unified Sentry error aggregation/alerts alongside Next.js errors.
-- **Recommended Fix:** Add `sentry-sdk[fastapi]` conditionally initialized when `SENTRY_DSN` is present (and strip PII via `send_default_pii=False`).
-- **Test Required to Prove Resolution:** Unit test asserting FastAPI exception handler captures scrubbed error event when DSN configured without attaching narration/PAN/credentials.
-- **Status:** confirmed.
+- **Exact File & Line Reference:** `requirements.txt:10` (`sentry-sdk==3.1.0`), `calculation_engine/api/sentry_init.py`, `api/index.py:59-60`
+- **Reproduction Steps:** Inspect `requirements.txt` and `api/index.py` prior to `fix/remaining-priorities-20261217`.
+- **Actual Impact:** Calculation or statement-parser crashes in `/api/py/*` did not report to Sentry alongside Next.js errors.
+- **Recommended Fix:** Add `sentry-sdk==3.1.0` initialized on `SENTRY_DSN`/`PYTHON_SENTRY_DSN` with `max_request_body_size="never"` and recursive `scrub_sentry_event` redacting PAN, JWTs, Bearer tokens, narrations, raw bytes, and balances.
+- **Test Required to Prove Resolution:** `test_sentry_scrubber_redacts_pan_jwt_narrations_and_statement_bytes` and `test_init_python_sentry_configures_privacy_guards` in `test_remaining_priorities_202612.py` (**Implemented & Passing**).
+- **Status:** confirmed (fixed on branch `fix/remaining-priorities-20261217`).
 
-### Finding PR-05: Bank-Specific Adapters Retain Legacy `errors="replace"` & Lack PDF Summary Total Extraction
+### Finding PR-05: Bank-Specific Adapters Retained Legacy `errors="replace"` & Lacked PDF Summary Total Extraction
 - **Severity:** P2
-- **Exact File & Line Reference:** `calculation_engine/bank_ingestion/axis_adapter.py:74`, `hdfc_adapter.py:73`, `icici_adapter.py:73`, `kotak_adapter.py:74`, `indian_bank_adapter.py:118`, `sbi_adapter.py:278`, `gmail_service.py:104`, `calculation_engine/investment_ingestion/parser_registry.py:144`
-- **Reproduction Steps:** Pass invalid UTF-8 CSV/text bytes to bank-specific `.decode("utf-8-sig", errors="replace")` lines outside `GenericCsvBankAdapter`.
-- **Actual Impact:** Non-UTF-8 characters in CSV variants routed directly to bank-specific adapters could silently substitute `U+FFFD`, and PDF footer `Total Credits`/`Total Debits` remain `None` unless supplied.
-- **Recommended Fix:** Route all CSV byte decoding through `_decode_csv_bytes` from `generic_csv_adapter.py` and add PDF summary total extraction in SBI/HDFC/ICICI/Axis/Kotak adapters.
-- **Test Required to Prove Resolution:** Unit regression suite per bank adapter with cp1252 and malformed byte inputs.
-- **Status:** confirmed.
+- **Exact File & Line Reference:** `calculation_engine/core/text_encoding.py`, `calculation_engine/bank_ingestion/{base,axis,hdfc,icici,kotak,indian_bank,sbi,generic_pdf}_adapter.py`, `gmail_service.py`, `calculation_engine/investment_ingestion/parser_registry.py`
+- **Reproduction Steps:** Pass invalid UTF-8 CSV/text bytes to bank-specific decoders or omit matching debit/credit transactions from a PDF with summary footer totals.
+- **Actual Impact:** Non-UTF-8 characters could substitute `U+FFFD`, and canceling missed rows escaped running-balance checks without PDF footer totals.
+- **Recommended Fix:** Route all CSV/text decoding through shared strict `decode_csv_bytes` (`utf-16`/`utf-8-sig`/`cp1252`, raising `CSV_ENCODING_ERROR` and preserving `original_bytes_b64`) and extract PDF `Total Credits`/`Total Debits` via `extract_pdf_reported_summary_totals` across all PDF adapters.
+- **Test Required to Prove Resolution:** `test_dedicated_bank_adapters_reject_corrupted_bytes_and_preserve_raw_metadata`, `test_investment_registry_and_gmail_decode_strictly`, and `test_extract_pdf_reported_summary_totals_and_symmetric_missing_row_detection` (**Implemented & Passing**).
+- **Status:** confirmed (fixed on branch `fix/remaining-priorities-20261217`).
 
-### Finding PR-06: Live Authenticated Third-Party E2E Flows Remain Unverified Against Production
+### Finding PR-06: Live Staging Two-User Isolation & Live Authenticated Third-Party E2E Flows Remain Unverified Against Hosted Environments
 - **Severity:** P1 (Operational Gate)
-- **Exact File & Line Reference:** `src/app/api/v1/integrations/gmail/**`, `src/app/api/v1/integrations/zerodha/**`, `src/app/api/webhooks/{telegram,whatsapp}/route.ts`
-- **Reproduction Steps:** Audit executed offline/branch-isolated against `mock-backend.cjs` and `PGlite` due to strict rule prohibiting production mutations.
-- **Actual Impact:** Live OAuth token refresh edge cases, Render cold-start latency under live traffic, and live Meta/Telegram webhook deliveries are verified only via unit/mock tests and historical CI smoke checks.
-- **Recommended Fix:** Establish a dedicated staging Supabase project + staging Vercel preview environment with seeded non-PII test users to run `playwright test` live prior to major releases.
-- **Test Required to Prove Resolution:** Scheduled post-deploy staging E2E run covering real Supabase Auth, Zerodha sandbox, and upload workflows.
-- **Status:** unverified (by non-destructive constraint).
+- **Exact File & Line Reference:** `scripts/verifyStagingIsolation.ts`, `src/app/api/v1/integrations/{gmail,zerodha}/**`, `src/app/api/webhooks/{telegram,whatsapp}/route.ts`
+- **Reproduction Steps:** Audit executed cleanly against PGlite (`multiTenantRlsComprehensive.test.ts`), Chromium `mock-backend.cjs`, and added `scripts/verifyStagingIsolation.ts` (exits cleanly refusing execution when dedicated `STAGING_SUPABASE_*` credentials are unset or pointed at production URLs).
+- **Actual Impact:** Hosted PostgreSQL JWT/RLS behavior across two real Supabase users and live OAuth roundtrips remain unverified against hosted staging until staging credentials are provisioned in CI/local secrets.
+- **Recommended Fix:** Provision a dedicated staging Supabase project with two non-PII accounts and run `npx tsx scripts/verifyStagingIsolation.ts` plus staged Playwright smoke tests.
+- **Test Required to Prove Resolution:** Live execution of `npx tsx scripts/verifyStagingIsolation.ts` passing with `PASS` against dedicated staging project.
+- **Status:** unverified (by non-destructive production rule; non-destructive staging runner implemented).
+
+### Finding PR-07: Tax-Rule Auto-Updater Silently Auto-Applied Feed & Gemini Overrides Without Verification / Approval
+- **Severity:** P1
+- **Exact File & Line Reference:** `src/utils/taxAutoUpdater.ts`, `src/app/api/v1/analytics/tax/route.ts`, `src/app/api/v1/analytics/tax/rules/route.ts`, `src/components/TaxSection.tsx`, `src/hooks/usePortfolioQueries.ts`
+- **Reproduction Steps:** Prior to `fix/remaining-priorities-20261217`, cached feed or Gemini-grounded overrides in Redis (`autoRecord.override`) were merged automatically inside `computeTaxAnalysis` and persisted via `POST /api/v1/analytics/tax/rules`.
+- **Actual Impact:** AI-generated or third-party feed tax-rate changes could alter statutory tax liability calculations without official government verification or explicit user/admin approval.
+- **Recommended Fix:** Require at least one HTTPS `*.gov.in` / `*.nic.in` / `rbi.org.in` citation, stage updates strictly as `approvalStatus: "PENDING_APPROVAL"` (`proposedOverride`, `override: null`, `autoActivated: false`), never auto-apply unapproved proposals in `tax/route.ts` or `POST /tax/rules`, and require explicit review & approval (`PUT /api/v1/analytics/tax/rules`) in UI.
+- **Test Required to Prove Resolution:** `tests/taxRulesAndApi.test.ts` verifying unapproved AI/feed proposals never affect live calculations, non-gov citations are rejected, and only explicitly approved overrides take effect (**Implemented & Passing: 9/9**).
+- **Status:** confirmed (fixed on branch `fix/remaining-priorities-20261217`).

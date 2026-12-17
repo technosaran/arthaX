@@ -16,6 +16,7 @@ from typing import Optional, List, Dict, Any
 from .base_adapter import (
     BaseBankAdapter,
     detect_account_type_from_text,
+    extract_pdf_reported_summary_totals,
     extract_pdf_table_transactions,
     extract_transaction_reference,
     is_demat_or_broker_document,
@@ -70,7 +71,9 @@ class HdfcBankAdapter(BaseBankAdapter):
             return self._parse_pdf(content, filename, file_hash, passwords)
 
     def _parse_csv(self, content: bytes, filename: str, file_hash: str) -> StatementParseResult:
-        text = content.decode("utf-8-sig", errors="replace")
+        text, decode_meta, decode_err = self._decode_text_bytes(content, filename, file_hash)
+        if decode_err is not None or text is None:
+            return decode_err
         lines = text.splitlines()
 
         account_number = None
@@ -230,6 +233,7 @@ class HdfcBankAdapter(BaseBankAdapter):
             explicit_closing_balance=None,
             ifsc_code=ifsc_code or "HDFC0000001",
             parsing_errors=parsing_errors,
+            raw_metadata=decode_meta,
         )
 
     def _parse_pdf(
@@ -334,6 +338,8 @@ class HdfcBankAdapter(BaseBankAdapter):
                 except InvalidAmountError:
                     pass
 
+            rep_credits, rep_debits = extract_pdf_reported_summary_totals(full_text)
+
             return self.finalize_statement_parse(
                 filename=filename,
                 file_hash=file_hash,
@@ -343,6 +349,8 @@ class HdfcBankAdapter(BaseBankAdapter):
                 transactions=transactions,
                 explicit_opening_balance=op_bal,
                 explicit_closing_balance=cl_bal,
+                reported_total_credits=rep_credits,
+                reported_total_debits=rep_debits,
                 ifsc_code=ifsc_code or "HDFC0000001",
             )
         finally:

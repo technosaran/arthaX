@@ -218,6 +218,39 @@ jobs:
           print("Secret scan passed: 0 high-confidence secret patterns found.")
           EOF
 
+  playwright-e2e:
+    name: Playwright End-to-End Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
+        run: npm run test:e2e
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: test-results/
+          retention-days: 7
+
   production-build-gate:
     name: Next.js Production Build Gate
     runs-on: ubuntu-latest
@@ -229,6 +262,7 @@ jobs:
       - mobile-checks
       - database-migration-replay
       - security-and-supply-chain
+      - playwright-e2e
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

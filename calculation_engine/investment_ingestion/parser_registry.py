@@ -3,8 +3,10 @@ Financial Calculation Engine - Investment Statement Parser Registry & Orchestrat
 Handles decryption, format detection, and routing across CAS PDF and Broker CSV adapters.
 """
 
+import shutil
 from typing import List, Optional
 
+from ..core.text_encoding import decode_csv_bytes
 from ..bank_ingestion.pdf_decryptor import (
     compute_file_hash,
     open_pdf_document,
@@ -124,6 +126,13 @@ class InvestmentParserRegistry:
                 release_pdf_memory()
 
             if not text.strip():
+                ocr_available = shutil.which("tesseract") is not None
+                err_code = "SCANNED_PDF_OCR_UNAVAILABLE" if not ocr_available else "EMPTY_DOCUMENT_TEXT"
+                err_msg = (
+                    "PDF appears to be a scanned/image-only document with no embedded text and server-side OCR is unavailable. Please export a digital PDF/CSV."
+                    if not ocr_available
+                    else "PDF contains no extractable text (scanned/image-only PDFs are not supported)."
+                )
                 return InvestmentStatementParseResult(
                     parsing_success=False,
                     status=IngestionStatus.FAILED,
@@ -134,14 +143,30 @@ class InvestmentParserRegistry:
                     source_type=StatementSource.UNKNOWN,
                     file_name=filename,
                     file_hash=file_hash,
-                    error_code="EMPTY_DOCUMENT_TEXT",
-                    errors=["PDF contains no extractable text (scanned/image-only PDFs are not supported)."],
+                    error_code=err_code,
+                    errors=[err_msg],
                 )
         else:
-            try:
-                text = content.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                text = content.decode("latin-1", errors="replace")
+            decoded_text, _enc_label, decode_meta = decode_csv_bytes(content)
+            if decoded_text is None:
+                decode_errors = decode_meta.get("decode_errors") or []
+                return InvestmentStatementParseResult(
+                    parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
+                    source_type=StatementSource.UNKNOWN,
+                    file_name=filename,
+                    file_hash=file_hash,
+                    error_code="CSV_ENCODING_ERROR",
+                    errors=[
+                        f"File '{filename}' could not be cleanly decoded using UTF-8 or Windows-1252 "
+                        f"({'; '.join(decode_errors[:2]) or 'invalid byte sequence'})."
+                    ],
+                )
+            text = decoded_text
 
         for adapter in self.adapters:
             try:

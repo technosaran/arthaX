@@ -114,13 +114,33 @@ describe("Self-Updating Tax Rules Engine (Feed & Gemini Grounded Search)", () =>
     global.fetch = originalFetch;
   });
 
-  it("auto-updates rules from TAX_RULES_FEED_URL when validated by schema", async () => {
+  it("stages validated TAX_RULES_FEED_URL updates only with authoritative gov citations and never auto-activates", async () => {
     process.env.TAX_RULES_FEED_URL = "https://rules.example.com/india-tax.json";
     delete process.env.GEMINI_API_KEY;
 
-    global.fetch = vi.fn().mockResolvedValue({
+    // 1. Feed without authoritative *.gov.in citations must be rejected
+    global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
       json: async () => ({
+        current: {
+          rulesVersion: "Unverified Third-Party Feed",
+          statuteReference: "Blog Post",
+          equity: { ltcgExemptionLimit: 250000, ltcgRate: 0.1 },
+        },
+      }),
+    });
+
+    const rejected = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: "2027-2028" });
+    expect(rejected.source).toBe("builtin");
+    expect(rejected.updated).toBe(false);
+    expect(rejected.override).toBeNull();
+    expect(rejected.proposedOverride).toBeNull();
+
+    // 2. Feed carrying authoritative incometax.gov.in citation is staged as PENDING_APPROVAL (not auto-applied)
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        citations: ["https://www.incometax.gov.in/iec/foportal/budget-2027"],
         current: {
           rulesVersion: "Union Budget 2027 Live Feed",
           statuteReference: "Finance Act, 2027",
@@ -132,16 +152,20 @@ describe("Self-Updating Tax Rules Engine (Feed & Gemini Grounded Search)", () =>
     const record = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: "2027-2028" });
     expect(record.source).toBe("feed");
     expect(record.updated).toBe(true);
-    expect(record.rulesVersion).toBe("Union Budget 2027 Live Feed");
-    expect(record.override?.equity?.ltcgExemptionLimit).toBe(200000);
+    expect(record.approvalStatus).toBe("PENDING_APPROVAL");
+    expect(record.requiresApproval).toBe(true);
+    expect(record.autoActivated).toBe(false);
+    expect(record.authoritativeCitations).toEqual(["https://www.incometax.gov.in/iec/foportal/budget-2027"]);
+    expect(record.override).toBeNull();
+    expect(record.proposedOverride?.equity?.ltcgExemptionLimit).toBe(200000);
     expect(setCachedData).toHaveBeenCalled();
   });
 
-  it("auto-updates via Gemini Google Search grounding and rejects invalid slab shapes", async () => {
+  it("stages Gemini Google Search proposals only with *.gov.in verification and rejects non-gov or invalid slab shapes", async () => {
     delete process.env.TAX_RULES_FEED_URL;
     process.env.GEMINI_API_KEY = "test-gemini-key";
 
-    // Valid grounded JSON update
+    // Valid grounded JSON update with incometax.gov.in citation -> staged pending approval, never auto-activated
     global.fetch = vi.fn().mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -179,8 +203,43 @@ describe("Self-Updating Tax Rules Engine (Feed & Gemini Grounded Search)", () =>
     const rec = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: "2027-2028" });
     expect(rec.source).toBe("gemini_search");
     expect(rec.updated).toBe(true);
+    expect(rec.approvalStatus).toBe("PENDING_APPROVAL");
+    expect(rec.requiresApproval).toBe(true);
+    expect(rec.autoActivated).toBe(false);
     expect(rec.citations).toEqual(["https://www.incometax.gov.in/"]);
-    expect(rec.override?.newRegime?.standardDeduction).toBe(100000);
+    expect(rec.authoritativeCitations).toEqual(["https://www.incometax.gov.in/"]);
+    expect(rec.override).toBeNull();
+    expect(rec.proposedOverride?.newRegime?.standardDeduction).toBe(100000);
+
+    // Valid schema JSON but grounded ONLY by non-government site must be rejected
+    global.fetch = vi.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    rulesVersion: "Unverified Blog Rate Change",
+                    newRegime: { standardDeduction: 250000 },
+                  }),
+                },
+              ],
+            },
+            groundingMetadata: {
+              groundingChunks: [{ web: { uri: "https://untrusted-tax-blog.example/rates" } }],
+            },
+          },
+        ],
+      }),
+    });
+
+    const recNonGov = await checkAndAutoUpdateTaxRules({ force: true, assessmentYear: "2027-2028" });
+    expect(recNonGov.source).toBe("builtin");
+    expect(recNonGov.updated).toBe(false);
+    expect(recNonGov.proposedOverride).toBeNull();
+    expect(recNonGov.override).toBeNull();
 
     // Invalid unsorted slabs should be rejected and fall back to built-in statutory rules
     global.fetch = vi.fn().mockResolvedValueOnce({
@@ -287,7 +346,7 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     expect(json.data.realized.fnoIncome).toBe(25000);
   });
 
-  it("applies cached auto-updated tax rules automatically on GET /api/v1/analytics/tax", async () => {
+  it("never applies unapproved pending auto-update proposals until explicitly approved in user settings", async () => {
     const currentAy = getCurrentIndianAssessmentYear();
     const { financialYear, start } = getFiscalYearDateRange(currentAy);
     const activeSellDate = `${start.slice(0, 4)}-07-01`;
@@ -298,13 +357,18 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
       source: "feed",
       checkedAt: new Date().toISOString(),
       updated: true,
-      rulesVersion: "Budget Auto-Updated Feed",
-      statuteReference: "Finance Act",
-      citations: [],
-      override: {
-        rulesVersion: "Budget Auto-Updated Feed",
+      approvalStatus: "PENDING_APPROVAL",
+      requiresApproval: true,
+      autoActivated: false,
+      rulesVersion: "Budget Proposal Unapproved",
+      statuteReference: "Finance Bill Draft",
+      citations: ["https://www.incometax.gov.in/"],
+      authoritativeCitations: ["https://www.incometax.gov.in/"],
+      proposedOverride: {
+        rulesVersion: "Budget Proposal Unapproved",
         equity: { ltcgExemptionLimit: 200000, ltcgRate: 0.1 },
       },
+      override: null,
     });
 
     mockPortfolioTables({
@@ -314,14 +378,38 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
       ],
     });
 
-    const res = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax"));
-    const json = await res.json();
+    const resUnapproved = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax"));
+    const jsonUnapproved = await resUnapproved.json();
 
-    expect(res.status).toBe(200);
-    expect(json.data.taxRulesVersion).toBe("Budget Auto-Updated Feed");
-    expect(json.data.realized.equityLtcgGain).toBe(300000);
-    expect(json.data.realized.equityLtcgTaxable).toBe(100000);
-    expect(json.data.realized.equityLtcgTax).toBe(10000);
+    // Statutory 1.25L exemption @ 12.5% applies, NOT the unapproved 2.0L @ 10% proposal!
+    expect(resUnapproved.status).toBe(200);
+    expect(jsonUnapproved.data.taxRulesVersion).not.toBe("Budget Proposal Unapproved");
+    expect(jsonUnapproved.data.realized.equityLtcgGain).toBe(300000);
+    expect(jsonUnapproved.data.realized.equityLtcgTaxable).toBe(175000);
+    expect(jsonUnapproved.data.realized.equityLtcgTax).toBe(21875);
+    expect(jsonUnapproved.data.autoUpdateStatus?.requiresApproval).toBe(true);
+    expect(jsonUnapproved.data.autoUpdateStatus?.autoActivated).toBe(false);
+
+    // Once user explicitly approves and saves override via PUT, calculations reflect the approved rule
+    mockPortfolioTables({
+      savedOverrides: {
+        [currentAy]: {
+          rulesVersion: "Budget Approved Override",
+          equity: { ltcgExemptionLimit: 200000, ltcgRate: 0.1 },
+        },
+      },
+      stockTransactions: [
+        { symbol: "RELIANCE", type: "BUY", quantity: 10, price: 1000, transaction_date: "2022-01-10" },
+        { symbol: "RELIANCE", type: "SELL", quantity: 10, price: 31000, transaction_date: activeSellDate },
+      ],
+    });
+
+    const resApproved = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax"));
+    const jsonApproved = await resApproved.json();
+    expect(resApproved.status).toBe(200);
+    expect(jsonApproved.data.taxRulesVersion).toBe("Budget Approved Override");
+    expect(jsonApproved.data.realized.equityLtcgTaxable).toBe(100000);
+    expect(jsonApproved.data.realized.equityLtcgTax).toBe(10000);
   });
 
   it("supports POST /api/v1/analytics/tax, GET/PUT/POST /api/v1/analytics/tax/rules cleanly", async () => {
