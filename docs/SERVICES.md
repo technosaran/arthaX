@@ -38,6 +38,21 @@ Decided from code usage in Batch 1 (tracked-file counts, word matches).
 Batch 1 is docs-only: no live env var is renamed in Vercel, Render, or
 GitHub, and no code fallback is removed yet.
 
+Batch 2 status (verified by grep over `src/`, no code change needed):
+every `src/` reader already resolves the canonical name first with the
+deprecated alias as fallback — `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+NEXT_PUBLIC_SUPABASE_ANON_KEY` (7 readers), `PYTHON_BACKEND_URL ||
+PYTHON_SERVICE_URL` (`src/utils/pythonService.ts`,
+`src/utils/cronExecution.ts`), and `MCP_API_KEY || ARTHAX_MCP_KEY`
+(`src/mcp/httpServer.ts`; `src/lib/backend/mcpRouteAuth.ts` accepts either,
+canonical listed first). `MCP_TOKEN_SECRET` remains distinct and untouched.
+Fallbacks stay until the canonical names are confirmed set in Vercel,
+Render, GitHub, and local env; only then remove the alias reads.
+The `src/utils/crypto.ts` -> `src/utils/encryption.ts` rename was NOT done
+in Batch 2: the file is AES-256-GCM encryption, but importers include
+`scripts/zerodhaAutoSync.ts` (outside `src/`/`tests/`) and files under
+active parallel edit, so it waits for a clean tree.
+
 | Canonical name | Deprecated alias / related names | Evidence and decision |
 | :--- | :--- | :--- |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | `NEXT_PUBLIC_SUPABASE_ANON_KEY` (deprecated alias, fallback only) | Publishable is Supabase's current naming for the public key. Code already prefers it: every `src/` reader resolves `PUBLISHABLE \|\| ANON` (`src/utils/supabase/client.ts`, `middleware.ts`, `admin.ts`, `src/utils/auth.ts`, `src/mcp/config.ts`, auth callback, MCP route). Tracked files: ANON 16 (incl. docs, tests, `ci.yml`), PUBLISHABLE 10. Canonical = PUBLISHABLE despite the higher legacy count, because precedence and vendor naming already point that way. Batch 2 plan: confirm PUBLISHABLE is set in Vercel, CI, and local env first; keep the ANON fallback for one release; then remove ANON reads and update docs/tests/CI. Mobile `EXPO_PUBLIC_SUPABASE_ANON_KEY` is a separate Expo-scoped name and stays until a mobile-specific change adds a publishable variant. |
