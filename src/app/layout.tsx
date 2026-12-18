@@ -9,6 +9,7 @@ import { QueryProvider } from "@/context/QueryProvider";
 import { siteConfig, generateStructuredData } from "@/config/seo";
 import ServiceWorkerRegister from "@/components/pwa/ServiceWorkerRegister";
 import PwaInstallPrompt from "@/components/pwa/PwaInstallPrompt";
+import { Analytics } from "@vercel/analytics/next";
 
 // FinTech Typography Stack (Zerodha Kite & Institutional FinTech Standard)
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -180,6 +181,7 @@ export default async function RootLayout({
             </ThemeProvider>
           </AuthProvider>
         </QueryProvider>
+        <Analytics />
       </body>
     </html>
   );
