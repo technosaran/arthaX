@@ -184,6 +184,10 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(adminRes.status).toBe(200);
         const adminJson = await adminRes.json();
         expect(adminJson.accessLevel).toBe("admin");
+        expect(adminJson.dependencyPolicy).toEqual({
+          critical: ["database", "calculationEngine"],
+          optional: ["redis", "telegram", "geminiAi"],
+        });
         expect(adminJson.services).toHaveProperty("redis");
         expect(adminJson.services).toHaveProperty("telegram");
         expect(adminJson.services).toHaveProperty("geminiAi");
@@ -196,6 +200,142 @@ describe("Developer Observability & Admin Security Suite", () => {
           expect.objectContaining({ durable: false, scope: "redis_unconfigured" })
         );
       } finally {
+        global.fetch = originalFetch;
+      }
+    });
+
+    it("fails closed (503) on critical database/Python failures, degrades on optional Redis outage, and succeeds when optional services are disabled", async () => {
+      process.env.ADMIN_API_KEY = "admin-health-secret-111";
+      process.env.CRON_SECRET = "cron-health-secret-222";
+      delete process.env.TELEGRAM_BOT_TOKEN;
+      delete process.env.GEMINI_API_KEY;
+
+      const originalFetch = global.fetch;
+      const supabaseAdminMod = await import("@/utils/supabase/admin");
+      const redisMock = await import("@/utils/redis");
+      const mutableRedis = redisMock as unknown as {
+        isRedisConfigured: boolean;
+        redis: { ping?: () => Promise<string>; hgetall?: () => Promise<Record<string, unknown>> } | null;
+      };
+
+      const healthyFetch = () =>
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: "healthy",
+            ready: true,
+            engine_provenance: "python_fastapi_afce",
+          }),
+        } as unknown as Response);
+
+      try {
+        // 1. Optional integrations disabled + DB & Python healthy -> 200 ok
+        mutableRedis.isRedisConfigured = false;
+        mutableRedis.redis = null;
+        global.fetch = healthyFetch();
+        const optDisabledRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { "X-Admin-Key": "admin-health-secret-111" },
+          }),
+        );
+        expect(optDisabledRes.status).toBe(200);
+        const optDisabledJson = await optDisabledRes.json();
+        expect(optDisabledJson.success).toBe(true);
+        expect(optDisabledJson.status).toBe("ok");
+        expect(optDisabledJson.services.redis.status).toBe("disabled");
+        expect(optDisabledJson.services.telegram.status).toBe("disabled");
+        expect(optDisabledJson.services.geminiAi.status).toBe("disabled");
+
+        // 2. Redis failure while critical services are healthy -> 200 degraded (partial outage)
+        mutableRedis.isRedisConfigured = true;
+        mutableRedis.redis = {
+          ping: async () => {
+            throw new Error("redis://secret:pwd@internal-host:6379 ECONNREFUSED");
+          },
+          hgetall: async () => ({}),
+        };
+        global.fetch = healthyFetch();
+        const redisOutageRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { "X-Admin-Key": "admin-health-secret-111" },
+          }),
+        );
+        expect(redisOutageRes.status).toBe(200);
+        const redisOutageJson = await redisOutageRes.json();
+        expect(redisOutageJson.success).toBe(true);
+        expect(redisOutageJson.status).toBe("degraded");
+        expect(redisOutageJson.services.redis.status).toBe("unhealthy");
+        expect(redisOutageJson.services.redis.error).toBe("Redis ping failed");
+        expect(JSON.stringify(redisOutageJson)).not.toContain("internal-host");
+        expect(JSON.stringify(redisOutageJson)).not.toContain("secret:pwd");
+
+        // Cron caller on partial Redis outage still sees degraded without admin integration leakage
+        global.fetch = healthyFetch();
+        const cronPartialRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { Authorization: "Bearer cron-health-secret-222" },
+          }),
+        );
+        expect(cronPartialRes.status).toBe(200);
+        const cronPartialJson = await cronPartialRes.json();
+        expect(cronPartialJson.status).toBe("degraded");
+        expect(cronPartialJson.services.redis).toBeUndefined();
+
+        // 3. Python critical dependency failure -> 503 degraded, success=false
+        mutableRedis.isRedisConfigured = false;
+        mutableRedis.redis = null;
+        global.fetch = vi.fn().mockRejectedValue(new Error("http://py.internal:8000 connect failed"));
+        const pyFailRes = await healthGet(
+          new Request("http://localhost:3000/api/health", {
+            headers: { Authorization: "Bearer cron-health-secret-222" },
+          }),
+        );
+        expect(pyFailRes.status).toBe(503);
+        const pyFailJson = await pyFailRes.json();
+        expect(pyFailJson.success).toBe(false);
+        expect(pyFailJson.status).toBe("degraded");
+        expect(pyFailJson.services.calculationEngine.status).toBe("unreachable");
+        expect(JSON.stringify(pyFailJson)).not.toContain("py.internal");
+
+        // 4. Database critical dependency failure -> 503 unhealthy, success=false
+        global.fetch = healthyFetch();
+        const origFrom = supabaseAdminMod.supabaseAdmin.from.bind(supabaseAdminMod.supabaseAdmin);
+        const dbSpy = vi.spyOn(supabaseAdminMod.supabaseAdmin, "from").mockImplementation(((table: string) => {
+          if (table === "user_settings") {
+            return {
+              select: () => ({
+                limit: async () => ({
+                  data: null,
+                  error: { message: "postgres://admin:topsecret@db.internal:5432 failed" },
+                }),
+              }),
+            } as unknown as ReturnType<typeof supabaseAdminMod.supabaseAdmin.from>;
+          }
+          return origFrom(table as never);
+        }) as unknown as typeof supabaseAdminMod.supabaseAdmin.from);
+
+        try {
+          const dbFailRes = await healthGet(
+            new Request("http://localhost:3000/api/health", {
+              headers: { "X-Admin-Key": "admin-health-secret-111" },
+            }),
+          );
+          expect(dbFailRes.status).toBe(503);
+          const dbFailJson = await dbFailRes.json();
+          expect(dbFailJson.success).toBe(false);
+          expect(dbFailJson.status).toBe("unhealthy");
+          expect(dbFailJson.services.database.status).toBe("unhealthy");
+          expect(dbFailJson.services.database.error).toBe("Database check failed");
+          expect(JSON.stringify(dbFailJson)).not.toContain("topsecret");
+          expect(JSON.stringify(dbFailJson)).not.toContain("db.internal");
+        } finally {
+          dbSpy.mockRestore();
+          vi.restoreAllMocks();
+        }
+      } finally {
+        mutableRedis.isRedisConfigured = false;
+        mutableRedis.redis = null;
         global.fetch = originalFetch;
       }
     });
@@ -304,6 +444,162 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(durable.calculations.pythonOk).toBe(1);
         expect(durable.calculations.failed503).toBe(1);
         expect(durable.marketData.stale).toBe(1);
+      } finally {
+        mutableMock.isRedisConfigured = false;
+        mutableMock.redis = null;
+      }
+    });
+
+    it("executes atomic Lua eval with 30-day TTL, pipeline fallback, strict sequential order, concurrent increments, timeouts, and dropped/failed counters without breaking callers", async () => {
+      const { resetOperationalTelemetryForTests, getOperationalTelemetrySnapshot } = await import("@/utils/telemetry");
+      const redisMock = await import("@/utils/redis");
+      const mutableMock = redisMock as unknown as {
+        isRedisConfigured: boolean;
+        redis: Record<string, unknown> | null;
+      };
+
+      const {
+        DURABLE_TELEMETRY_KEY,
+        DURABLE_TTL_SECONDS,
+        emitDurableParserTelemetry,
+        emitDurableCalculationTelemetry,
+        emitDurableWorkerBatchTelemetry,
+        flushDurableTelemetry,
+      } = await import("@/lib/backend/durableTelemetry");
+
+      // 1. Redis unconfigured -> increments attempted & dropped, never throws
+      resetOperationalTelemetryForTests();
+      mutableMock.isRedisConfigured = false;
+      mutableMock.redis = null;
+      await expect(emitDurableParserTelemetry("reconciled")).resolves.toBeUndefined();
+      let snap = getOperationalTelemetrySnapshot();
+      expect(snap.durableDelivery.attempted).toBe(1);
+      expect(snap.durableDelivery.succeeded).toBe(0);
+      expect(snap.durableDelivery.dropped).toBe(1);
+      expect(snap.durableDelivery.lastFailureReason).toBe("redis_unconfigured");
+
+      try {
+        // 2. Atomic Lua eval path -> verifies keys, 30d TTL, concurrent increments, and zero PII in ARGV
+        resetOperationalTelemetryForTests();
+        const evalCalls: Array<{ script: string; keys: string[]; args: (string | number)[] }> = [];
+        mutableMock.isRedisConfigured = true;
+        mutableMock.redis = {
+          eval: async (script: string, keys: string[], args: (string | number)[]) => {
+            evalCalls.push({ script, keys, args });
+            return 1;
+          },
+          hgetall: async () => ({}),
+        };
+
+        await Promise.all([
+          emitDurableParserTelemetry("reconciled"),
+          emitDurableParserTelemetry("quarantined"),
+          emitDurableCalculationTelemetry("python_ok"),
+          emitDurableWorkerBatchTelemetry({ claimed: 3, completed: 3, failed: 0, recovered: 0 }),
+        ]);
+        await flushDurableTelemetry();
+
+        expect(evalCalls).toHaveLength(4);
+        for (const call of evalCalls) {
+          expect(call.keys).toEqual([DURABLE_TELEMETRY_KEY]);
+          expect(call.args[0]).toBe(DURABLE_TTL_SECONDS);
+          expect(call.script).toContain("EXPIRE");
+          const serializedArgs = JSON.stringify(call.args);
+          expect(serializedArgs).not.toMatch(/user_id|amount|balance|account/i);
+        }
+        snap = getOperationalTelemetrySnapshot();
+        expect(snap.durableDelivery.attempted).toBe(4);
+        expect(snap.durableDelivery.succeeded).toBe(4);
+        expect(snap.durableDelivery.failed).toBe(0);
+        expect(snap.durableDelivery.dropped).toBe(0);
+
+        // 3. Pipeline fallback -> guarantees HINCRBY before HSET before EXPIRE(30d) inside one exec()
+        resetOperationalTelemetryForTests();
+        const pipelineOps: string[] = [];
+        mutableMock.redis = {
+          pipeline: () => ({
+            hincrby: (_k: string, field: string, inc: number) => {
+              pipelineOps.push(`hincrby:${field}:${inc}`);
+            },
+            hset: (_k: string, kv: Record<string, unknown>) => {
+              pipelineOps.push(`hset:${Object.keys(kv).join(",")}`);
+            },
+            expire: (_k: string, ttl: number) => {
+              pipelineOps.push(`expire:${ttl}`);
+            },
+            exec: async () => {
+              pipelineOps.push("exec");
+              return [];
+            },
+          }),
+        };
+
+        await emitDurableCalculationTelemetry("ts_fallback");
+        expect(pipelineOps).toEqual([
+          "hincrby:calc_total:1",
+          "hincrby:calc_ts_fallback:1",
+          "hset:last_updated_at",
+          `expire:${DURABLE_TTL_SECONDS}`,
+          "exec",
+        ]);
+        expect(getOperationalTelemetrySnapshot().durableDelivery.succeeded).toBe(1);
+
+        // 4. Sequential fallback -> strictly creates key via HINCRBY before HSET and EXPIRE
+        resetOperationalTelemetryForTests();
+        const seqOps: string[] = [];
+        let keyExists = false;
+        mutableMock.redis = {
+          hincrby: async (_k: string, field: string) => {
+            keyExists = true;
+            seqOps.push(`hincrby:${field}`);
+            return 1;
+          },
+          hset: async () => {
+            expect(keyExists).toBe(true);
+            seqOps.push("hset");
+            return 1;
+          },
+          expire: async (_k: string, ttl: number) => {
+            expect(keyExists).toBe(true);
+            seqOps.push(`expire:${ttl}`);
+            return 1;
+          },
+        };
+        await emitDurableParserTelemetry("reconciled");
+        expect(seqOps[0]).toMatch(/^hincrby:/);
+        expect(seqOps[seqOps.length - 2]).toBe("hset");
+        expect(seqOps[seqOps.length - 1]).toBe(`expire:${DURABLE_TTL_SECONDS}`);
+
+        // 5. Failed Redis write -> increments failed + dropped without throwing
+        resetOperationalTelemetryForTests();
+        mutableMock.redis = {
+          eval: async () => {
+            throw new Error("UPSTASH_READONLY");
+          },
+        };
+        await expect(emitDurableParserTelemetry("failed")).resolves.toBeUndefined();
+        snap = getOperationalTelemetrySnapshot();
+        expect(snap.durableDelivery.failed).toBe(1);
+        expect(snap.durableDelivery.dropped).toBe(1);
+        expect(snap.durableDelivery.lastFailureReason).toBe("redis_write_error");
+
+        // 6. Bounded timeout -> settles cleanly after 1000ms limit without hanging callers
+        vi.useFakeTimers();
+        try {
+          resetOperationalTelemetryForTests();
+          mutableMock.redis = {
+            eval: () => new Promise(() => {}), // never settles
+          };
+          const writePromise = emitDurableCalculationTelemetry("failed_503");
+          await vi.advanceTimersByTimeAsync(1050);
+          await expect(writePromise).resolves.toBeUndefined();
+          snap = getOperationalTelemetrySnapshot();
+          expect(snap.durableDelivery.failed).toBe(1);
+          expect(snap.durableDelivery.dropped).toBe(1);
+          expect(snap.durableDelivery.lastFailureReason).toBe("redis_timeout");
+        } finally {
+          vi.useRealTimers();
+        }
       } finally {
         mutableMock.isRedisConfigured = false;
         mutableMock.redis = null;

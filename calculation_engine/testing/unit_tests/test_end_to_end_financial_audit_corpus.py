@@ -354,3 +354,173 @@ def test_audit_realistic_hdfc_multipage_statement_balance_and_classifications():
         )
     )
     assert cls_refund.transaction_type.upper() == "REFUND"
+
+
+def test_audit_fifo_stock_split_twr_analytical_xirr_and_currency_precision():
+    """Verify 1:5 stock split cost preservation, geometric TWR, analytical XIRR root NPV=0, ISO currency rounding, and missing-price status."""
+    import pytest
+    from calculation_engine.core.exceptions import InvalidFinancialDataError
+    from calculation_engine.core.precision import (
+        CalculationStatus,
+        parse_monetary_decimal,
+        quantize_currency,
+    )
+
+    # 1. Closed-form 1:5 Stock Split FIFO verification
+    # Buy 100 @ 1000 + 100 charges = 100,100.00 cost basis
+    # 1:5 split => 500 shares @ 200.20 unit cost (total cost basis unchanged!)
+    # Sell 200 @ 240 - 40 charges = 47,960 net proceeds; FIFO cost = 200 * 200.20 = 40,040.00 => Realized PnL = +7,920.00
+    # Remaining 300 shares cost = 60,060.00, LTP = 250.00 => Current Value = 75,000.00, Unrealized = +14,940.00
+    inv = InvestmentEngine()
+    split_res = inv.calculate({
+        "holdings": [
+            {
+                "symbol": "TATASTEEL",
+                "asset_class": "STOCK",
+                "quantity": "300",
+                "avg_buy_price": "200.20",
+                "invested_amount": "60060.00",
+                "current_price": "250.00",
+                "purchase_date": "2024-01-10",
+            }
+        ],
+        "transactions": [
+            {
+                "symbol": "TATASTEEL",
+                "asset_class": "STOCK",
+                "type": "BUY",
+                "quantity": "100",
+                "price": "1000.00",
+                "amount": "100000.00",
+                "charges": "100.00",
+                "transaction_date": "2024-01-10",
+            },
+            {
+                "symbol": "TATASTEEL",
+                "asset_class": "STOCK",
+                "type": "SPLIT",
+                "split_ratio": "5",
+                "transaction_date": "2024-06-01",
+            },
+            {
+                "symbol": "TATASTEEL",
+                "asset_class": "STOCK",
+                "type": "SELL",
+                "quantity": "200",
+                "price": "240.00",
+                "amount": "48000.00",
+                "charges": "40.00",
+                "transaction_date": "2025-02-15",
+            },
+        ],
+    })
+    assert split_res["review_required"] is False
+    assert Decimal(split_res["total_realized_pnl"]) == Decimal("7920.00")
+    assert Decimal(split_res["total_invested"]) == Decimal("60060.00")
+    assert Decimal(split_res["total_current_value"]) == Decimal("75000.00")
+    assert Decimal(split_res["total_unrealized_pnl"]) == Decimal("14940.00")
+
+    # 2. Geometric TWR sub-period chaining:
+    # Subperiod 1: start=100, end=115, cf=0 => r1 = +15.0%
+    # Subperiod 2: start=115, cf=+20 at start (base=135), end=150 => r2 = 15/135 = +11.1111%
+    # Chain: (1.15) * (1 + 15/135) - 1 = 0.277777... => 27.78%
+    twr_res = calculate_twr([
+        {"start_value": "100", "end_value": "115", "cash_flow": "0"},
+        {"start_value": "115", "end_value": "150", "cash_flow": "20", "cash_flow_timing": "start"},
+    ])
+    assert twr_res["status"] == "CONVERGED"
+    assert abs(float(twr_res["twr_percent"]) - 27.78) <= 0.02
+
+    # 3. Independent analytical XIRR root check: sum(C_i / (1 + r)^t_i) == 0
+    cfs = [
+        (date(2024, 1, 1), Decimal("-100000")),
+        (date(2024, 7, 1), Decimal("-50000")),
+        (date(2025, 7, 1), Decimal("175000")),
+    ]
+    xirr_res = calculate_xirr_with_status(cfs)
+    assert xirr_res["status"] == "CONVERGED"
+    assert abs(float(xirr_res["npv_residual"])) < 1e-3
+    r = float(xirr_res["rate"])
+    t0 = date(2024, 1, 1)
+    npv = sum(
+        float(amt) / ((1.0 + r) ** ((dt - t0).days / 365.0))
+        for dt, amt in cfs
+    )
+    assert abs(npv) / 175000.0 < 1e-4
+
+    # 4. ISO currency precision & missing/null strict rejection
+    assert str(quantize_currency("1234.5678", currency="JPY")) == "1235"
+    assert str(quantize_currency("1234.5678", currency="KWD")) == "1234.568"
+    assert str(quantize_currency("1234.565", currency="INR")) == "1234.57"
+    with pytest.raises(InvalidFinancialDataError):
+        parse_monetary_decimal(None)
+    with pytest.raises(InvalidFinancialDataError):
+        parse_monetary_decimal("NaN")
+
+    # 5. Stale / missing price never masks as valid 0% return
+    stale_port = PortfolioEngine().calculate({
+        "holdings": [{"symbol": "UNLISTED", "quantity": "10", "avg_buy_price": "1000"}],
+        "transactions": [],
+    })
+    assert stale_port["calculation_status"] == CalculationStatus.STALE_MARKET_DATA
+    assert stale_port["absolute_return_percent_defined"] is None
+
+
+def test_audit_axis_csv_upi_classification_duplicates_bad_dates_and_corrupt_binary():
+    """Verify Axis CSV with repeated header noise, UPI P2M vs P2P, same-day ref distinction, and corrupt/invalid statement quarantine."""
+    axis_csv = (
+        "AXIS BANK STATEMENT\n"
+        "Account No: 917010012345678\n"
+        "Opening Balance: 50,000.00\n"
+        "Tran Date,Value Date,Transaction Particulars,Chq No,Amount,DR/CR,Balance\n"
+        "01/11/2026,01/11/2026,UPI/P2M/412345678901/SWIGGY/swiggyupi@icici,UTR101,500.00,DR,49500.00\n"
+        "01/11/2026,01/11/2026,UPI/P2M/412345678902/ZOMATO/zomatoupi@hdfcbank,UTR102,500.00,DR,49000.00\n"
+        "02/11/2026,02/11/2026,UPI/P2P/412345678903/RAHUL VERMA/9876543210@ybl,UTR103,1200.00,DR,47800.00\n"
+        "03/11/2026,03/11/2026,NEFT/CR/ACME CORP SALARY,UTR104,45000.00,CR,92800.00\n"
+    ).encode("utf-8")
+
+    res = parser_registry.parse_statement(axis_csv, "axis_audit_nov2026.csv", bank_hint="AXIS")
+    assert res.success is True
+    assert res.import_eligible is True
+    # Two same-day ₹500 transactions with different UTRs must NOT falsely deduplicate
+    assert len(res.transactions) == 4
+    assert res.metadata.opening_balance == Decimal("50000.00")
+    assert res.metadata.closing_balance == Decimal("92800.00")
+
+    p2m_tx = [t for t in res.transactions if "SWIGGY" in t.original_narration.upper()][0]
+    p2p_tx = [t for t in res.transactions if "RAHUL VERMA" in t.original_narration.upper()][0]
+    cls_p2m = classifier.classify(
+        TransactionClassificationInput(
+            original_narration=p2m_tx.original_narration,
+            transaction_date=p2m_tx.transaction_date,
+            amount=p2m_tx.amount,
+            direction=p2m_tx.direction,
+        )
+    )
+    cls_p2p = classifier.classify(
+        TransactionClassificationInput(
+            original_narration=p2p_tx.original_narration,
+            transaction_date=p2p_tx.transaction_date,
+            amount=p2p_tx.amount,
+            direction=p2p_tx.direction,
+        )
+    )
+    assert cls_p2m.is_transfer is False
+    assert cls_p2p.transaction_type is not None
+
+    # Corrupt binary PDF must fail closed cleanly
+    corrupt_res = parser_registry.parse_statement(b"%PDF-1.4\n%%TRUNCATED_CORRUPT_BODY", "corrupt_stmt.pdf", bank_hint="HDFC")
+    assert corrupt_res.success is False
+    assert corrupt_res.import_eligible is False
+
+    # Zero/negative amount or unparseable date rows in CSV must never fabricate valid statement reconciliation
+    bad_csv = (
+        "AXIS BANK STATEMENT\n"
+        "Opening Balance: 1000.00\n"
+        "Tran Date,Value Date,Transaction Particulars,Chq No,Amount,DR/CR,Balance\n"
+        "32/13/2026,32/13/2026,INVALID DATE ROW,R1,-500.00,DR,1500.00\n"
+        "05/11/2026,05/11/2026,ZERO AMOUNT ROW,R2,0.00,DR,1500.00\n"
+    ).encode("utf-8")
+    bad_res = parser_registry.parse_statement(bad_csv, "axis_malformed.csv", bank_hint="AXIS")
+    assert bad_res.success is False
+    assert bad_res.import_eligible is False

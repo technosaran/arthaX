@@ -375,6 +375,47 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
         db.query(`UPDATE public.canonical_transactions SET amount = 999.00 WHERE id = $1::uuid`, [canId])
       ).rejects.toThrow(/immutable source fields/i);
       await db.query(`UPDATE public.canonical_transactions SET category = 'Dining', user_overridden = true WHERE id = $1::uuid`, [canId]);
+
+      // Zero RPC / function overloads in public schema (eliminates weaker overload shadow paths)
+      const overloadRows = await db.query<{ proname: string; overload_count: number }>(
+        `SELECT p.proname, count(*)::int AS overload_count
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+         GROUP BY p.proname
+         HAVING count(*) > 1`
+      );
+      expect(overloadRows.rows).toEqual([]);
+
+      // Destructive RPC strict scrutiny: fn_wipe_user_data under authenticated caller vs cross-tenant & anon
+      const u2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      const cashA = await db.query<{ id: string }>(
+        `INSERT INTO public.accounts (user_id, name, type, last_four, balance)
+         VALUES ($1, 'Cash in Hand', 'Liquid Cash', 'CASH', 2500.00) RETURNING id`,
+        [u1]
+      );
+      const exp2 = await db.query<{ id: string }>(
+        `INSERT INTO public.expenses (user_id, account_id, title, amount, category, expense_date)
+         VALUES ($1, $2::uuid, 'Audit Wipe Expense', 300.00, 'Utilities', '2026-12-18') RETURNING id`,
+        [u1, cashA.rows[0].id]
+      );
+      // Cross-tenant authenticated user u2 cannot wipe u1
+      await db.query(`SELECT set_config('request.jwt.claim.role', 'authenticated', false)`);
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [u2]);
+      await expect(db.query(`SELECT public.fn_wipe_user_data($1)`, [u1])).rejects.toThrow(/Unauthorized master wipe request/i);
+
+      // Authenticated owner u1 self-wipes cleanly and preserves DELETION_REVERSAL audit trail in transaction_revisions
+      await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [u1]);
+      const wipeRes = await db.query<{ res: { success: boolean } }>(`SELECT public.fn_wipe_user_data($1) AS res`, [u1]);
+      expect(wipeRes.rows[0].res.success).toBe(true);
+
+      const postExp2 = await db.query(`SELECT id FROM public.expenses WHERE id = $1::uuid`, [exp2.rows[0].id]);
+      expect(postExp2.rows).toHaveLength(0);
+      const revDelRows = await db.query<{ event_type: string }>(
+        `SELECT event_type FROM public.transaction_revisions WHERE entity_type = 'expense' AND entity_id = $1::uuid ORDER BY revision_number ASC`,
+        [exp2.rows[0].id]
+      );
+      expect(revDelRows.rows.map((r) => r.event_type)).toEqual(["ORIGINAL_RECORDED", "DELETION_REVERSAL"]);
     } finally {
       await db.close();
     }

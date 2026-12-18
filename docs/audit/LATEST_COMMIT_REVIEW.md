@@ -1,10 +1,10 @@
 # ArthaX — Production & Repository Verification Review
 
 **Audit Date:** 2026-12-18  
-**Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> `f26eefa` -> current remediation release (`main`)  
+**Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> `f26eefa` -> `60d71aef` -> current remediation release (`main`)  
 **Production URL:** [arthax.vercel.app](https://arthax.vercel.app) (`GET /api/health` and `GET /api/py/health` verified `200 OK`; `Production Smoke Check` run `50228143109` / `50275735836` **PASSED**)  
-**Database Migration Count:** `72` local migrations (`20261111000000`–`20261218000005`); all `72` applied on Staging (`vpqsjvnfiilxxqpnfbqb`), `70` currently applied on Production (`fvpfzbuoizzjwgekuhot`, including `20261218000003` via run `50276722170`, with `20261218000004` & `20261218000005` queued for CI deploy).  
-**Verdict:** **`PRODUCTION & STAGING HARDENED; ADVISORY-LOCKED REVISIONS, DURABLE REDIS TELEMETRY, 17/17 NEGATIVE + 16/16 POSITIVE STAGING RPC MATRIX, FNO_TRADES ADD CONSTRAINT FIX & END-TO-END FINANCIAL/PARSER CORPUS VERIFIED`**
+**Database Migration Count:** `72` local migrations (`20261111000000`–`20261218000005`); **both Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) verified live at `72/72` (`max(version) = 20261218000005`)** with `0` function overloads in `public`.  
+**Verdict:** **`PRODUCTION & STAGING HARDENED; DURABLE ATOMIC REDIS TELEMETRY, CRITICAL FAIL-CLOSED /API/HEALTH POLICY, UNPRICED STALE_MARKET_DATA RETURN PROPAGATION, 17-RPC + DESTRUCTIVE PGLITE WIPE MATRIX, 43-INDEX REVIEW & END-TO-END FINANCIAL/PARSER CORPUS VERIFIED`**
 
 ---
 
@@ -37,14 +37,18 @@
    - **Durable Cross-Instance Telemetry (`src/lib/backend/durableTelemetry.ts`):** Added Upstash Redis hash `arthax:ops_telemetry:v1` aggregation alongside per-isolate metrics behind admin-only `/api/health`.
    - **Hardened 17-RPC Authorization & Positive Matrix (`scripts/verifyAll17SecurityDefinerRpcs.ts`):** Seeded real User A & User B fixtures on live Staging; verified `17/17` strict `42501`/`22023` negative rejections + unchanged User B balances, and `16/16` positive operational RPCs (`fn_wipe_user_data` excluded cleanly); inspected live Production `pg_proc` (`17/17` `SET search_path = public, pg_temp`, `anon_exec = false`, `checks_auth_uid = true`).
    - **End-to-End Closed-Form Financial & Parser Audit (`base_adapter.py`, `test_end_to_end_financial_audit_corpus.py`):** Fixed visual PDF dual-numeric `0.00` placeholder amount extraction (`amt_candidates[2]`) and verified closed-form FIFO+Bonus, Net Worth overdrafts, BSM Put-Call parity, Finance Act 2026 STT vs contract-note override, Sec 87A crossover, and multi-page HDFC PDF reconciliation (`36/36` tests).
-6. **Full Post-Edit Gate Results:**
-   - `npm run lint`: `0` errors, `0` warnings
-   - `npm run typecheck`: `0` errors
-   - `npm run build`: `0` errors (`74/74` pages)
-   - `npm test`: `135` files, `999` tests passed
-   - `npm run test:py`: `427` passed (`3` third-party deprecation warnings)
-   - `npm run test:e2e`: `4` passed (`3.0m`)
-   - Mobile `tsc --noEmit` & `verifyAfceEngine.js`: `0` errors, `4/4` checks passed
-   - `npm audit --omit=dev`: `0` vulnerabilities
+6. **Reliability, Health-Check Policy, Stale-Valuation Status, 43-Index & Full-Corpus Remediation (`60d71aef` -> `main`):**
+   - **Durable Redis Telemetry Hardening (`durableTelemetry.ts`, `telemetry.ts`, `outbox/route.ts`, `cron/route.ts`):** Eliminated unsafe fire-and-forget writes and `HINCRBY`/`HSET`/`EXPIRE` ordering races using atomic Lua `EVAL` -> `pipeline()`/`multi()` -> strictly sequential writes with guaranteed `30`-day TTL (`2592000s`), Next.js `after()` lifecycle retention for App Router handlers, bounded `1000ms` timeouts, `flushDurableTelemetry()`, explicit `durableDelivery` (`attempted`, `succeeded`, `failed`, `dropped`, `lastFailureReason`) tracking, and comprehensive tests (`developerObservability.test.ts`).
+   - **Fail-Closed `/api/health` Critical Dependency Policy (`src/app/api/health/route.ts`):** Explicitly distinguished critical dependencies (`database`, `calculationEngine`) from optional dependencies (`redis`, `telegram`, `geminiAi`). Public `/api/health` remains zero-fan-out `200 ok`; authenticated callers receive HTTP `503` (`success: false`, `unhealthy`/`degraded`) if DB or Python readiness fails, and HTTP `200` (`status: "degraded"`) if optional `redis` fails while critical services are healthy, without credential/URL leakage.
+   - **Unpriced Holding Status Propagation (`portfolio_engine.py`, `embeddedEngine.ts`):** Fixed latent gap where unpriced holdings (`unpriced_holdings_count > 0`) fell back to cost price and returned `absolute_return_status = "VALID"` / `0.0`: both Python and TypeScript now emit `absolute_return_status = "STALE_MARKET_DATA"` and `absolute_return_percent_defined = null` (`portfolioMetricsParity.test.ts`).
+   - **Destructive `fn_wipe_user_data` & Overload Verification (`migrationReplay202612.test.ts`):** Verified `0` `public` function overloads live in Production and in PGlite 72-migration replay, plus authenticated owner self-wipe leaving `transaction_revisions` `DELETION_REVERSAL` intact while denying cross-tenant callers (`42501`).
+   - **43 Production Zero-Scan Index Audit (`docs/audit/DATABASE_INDEX_REVIEW.md`):** Audited all `43` non-unique zero-scan Production indexes (`1.41 MB` total, including `7` FK-backing indexes): classified `Retain 39`, `Investigate 4`, `0` drops.
+   - **Independent Split/XIRR/TWR & Multi-Bank Parser Audit (`test_end_to_end_financial_audit_corpus.py`):** Added closed-form `1:5` stock split FIFO, geometric TWR, analytical XIRR NPV root residual check, ISO currency precision (`JPY`/`KWD`/`INR`), Axis CSV UPI P2M/P2P + same-day ref preservation, and corrupt PDF / malformed negative-zero CSV quarantine tests.
+7. **Full Post-Edit Gate Results (by Execution Scope):**
+   - **Local Static & Dependency Gates:** `npm run typecheck` (`0` errors), `npm run lint` (`0` errors, `0` warnings), Mobile `tsc --noEmit` (`0` errors) + `verifyAfceEngine.js` (`4/4`), `npm audit --omit=dev` (`0` vulnerabilities), tracked secret scan (`SECRET_SCAN_CLEAN`).
+   - **Local Unit, Parity & PGlite Replay Suites:** `npm test` (`135` files, `1,001` tests passed), `npm run test:py` (`429` passed, including `8` AST/Hypothesis invariants + `test_end_to_end_financial_audit_corpus.py`).
+   - **Local Next.js Build & Mock-Backend E2E:** `npm run build` (`74/74` pages, `0` errors); `npm run test:e2e` (`4` passed in Chromium against `tests/e2e/mock-backend.cjs`, `2.1m`).
+   - **Live Staging (`vpqsjvnfiilxxqpnfbqb`):** `72/72` migrations applied (`20261218000005`), `verifyStagingIsolation.ts` **PASS**, `verifyAll17SecurityDefinerRpcs.ts` **PASS** (`17/17` negative `42501`/`22023`, `16/16` self-scoped positive + 6-way concurrent update race `1..8`).
+   - **Live Production DB & HTTP Smoke (`fvpfzbuoizzjwgekuhot` / `arthax.vercel.app`):** `72/72` migrations (`20261218000005`), `0` function overloads, `17/17` `SECURITY DEFINER` RPCs verified `anon_exec=false` + `checks_auth_uid=true` + `search_path=public, pg_temp`; live HTTP smoke verified on push.
 
-For detailed issue tracking, see [MASTER_AUDIT_REPORT.md](./MASTER_AUDIT_REPORT.md), [CONFIRMED_ISSUES.md](./CONFIRMED_ISSUES.md), and [REMEDIATION_LOG.md](./REMEDIATION_LOG.md).
+For detailed issue tracking, see [MASTER_AUDIT_REPORT.md](./MASTER_AUDIT_REPORT.md), [CONFIRMED_ISSUES.md](./CONFIRMED_ISSUES.md), [DATABASE_INDEX_REVIEW.md](./DATABASE_INDEX_REVIEW.md), and [REMEDIATION_LOG.md](./REMEDIATION_LOG.md).

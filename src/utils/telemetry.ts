@@ -95,7 +95,37 @@ const state = {
     byProvider: {} as Record<string, { total: number; live: number; cached: number; stale: number; unavailable: number }>,
     lastFetchedAt: null as string | null,
   },
+  durableDelivery: {
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    dropped: 0,
+    lastFailureReason: null as string | null,
+    lastFailureAt: null as string | null,
+  },
 };
+
+export function recordDurableDeliveryAttempt(): void {
+  state.durableDelivery.attempted += 1;
+}
+
+export function recordDurableDeliverySuccess(): void {
+  state.durableDelivery.succeeded += 1;
+}
+
+export function recordDurableDeliveryFailure(reason: 'redis_write_error' | 'redis_timeout' | 'redis_partial_error'): void {
+  state.durableDelivery.failed += 1;
+  state.durableDelivery.lastFailureReason = reason;
+  state.durableDelivery.lastFailureAt = new Date().toISOString();
+}
+
+export function recordDurableDeliveryDropped(
+  reason: 'redis_unconfigured' | 'redis_timeout' | 'invalid_increments' | 'redis_write_error'
+): void {
+  state.durableDelivery.dropped += 1;
+  state.durableDelivery.lastFailureReason = reason;
+  state.durableDelivery.lastFailureAt = new Date().toISOString();
+}
 
 export function recordWorkerBatchTelemetry(input: {
   workerId: string;
@@ -230,6 +260,14 @@ export interface OperationalTelemetrySnapshot {
     lastFetchedAt: string | null;
     byProvider: Record<string, { total: number; live: number; cached: number; stale: number; unavailable: number }>;
   };
+  durableDelivery: {
+    attempted: number;
+    succeeded: number;
+    failed: number;
+    dropped: number;
+    lastFailureReason: string | null;
+    lastFailureAt: string | null;
+  };
 }
 
 export function getOperationalTelemetrySnapshot(): OperationalTelemetrySnapshot {
@@ -300,6 +338,7 @@ export function getOperationalTelemetrySnapshot(): OperationalTelemetrySnapshot 
         Object.entries(state.marketData.byProvider).map(([k, v]) => [k, { ...v }]),
       ),
     },
+    durableDelivery: { ...state.durableDelivery },
   };
 }
 
@@ -339,5 +378,13 @@ export function resetOperationalTelemetryForTests(): void {
     providerLatency: emptyLatencyStats(),
     byProvider: {},
     lastFetchedAt: null,
+  };
+  state.durableDelivery = {
+    attempted: 0,
+    succeeded: 0,
+    failed: 0,
+    dropped: 0,
+    lastFailureReason: null,
+    lastFailureAt: null,
   };
 }

@@ -284,8 +284,10 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
           headers: { Authorization: "Bearer test-cron-secret-123456" },
         })
       );
-      expect(cronUnreachableRes.status).toBe(200);
+      expect(cronUnreachableRes.status).toBe(503);
       const cronUnreachableJson = await cronUnreachableRes.json();
+      expect(cronUnreachableJson.success).toBe(false);
+      expect(cronUnreachableJson.status).toBe("degraded");
       expect(cronUnreachableJson.services.calculationEngine).toEqual({
         status: "unreachable",
         configured: true,
@@ -307,7 +309,10 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
           headers: { Authorization: "Bearer test-cron-secret-123456" },
         })
       );
+      expect(cronDegradedRes.status).toBe(503);
       const cronDegradedJson = await cronDegradedRes.json();
+      expect(cronDegradedJson.success).toBe(false);
+      expect(cronDegradedJson.status).toBe("degraded");
       expect(cronDegradedJson.services.calculationEngine).toEqual({
         status: "degraded",
         configured: true,
@@ -351,7 +356,10 @@ describe("Cross-Domain Calculation Bridge & Health Reliability", () => {
           headers: { "X-Admin-Key": "test-admin-key-123456" },
         })
       );
+      expect(adminUnconfRes.status).toBe(503);
       const adminUnconfJson = await adminUnconfRes.json();
+      expect(adminUnconfJson.success).toBe(false);
+      expect(adminUnconfJson.status).toBe("degraded");
       expect(adminUnconfJson.accessLevel).toBe("admin");
       expect(adminUnconfJson.services.calculationEngine).toMatchObject({
         status: "unconfigured",

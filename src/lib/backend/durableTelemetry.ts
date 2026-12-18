@@ -1,29 +1,76 @@
 /**
  * Durable Cross-Instance Operational Telemetry backed by Upstash Redis.
  *
- * Bridges ephemeral per-isolate counters in `@/utils/telemetry` with global
- * persisted counters across Vercel serverless functions and background workers.
- * Never stores PII, amounts, narrations, or user IDs. Bounded by 1000ms timeout
- * so telemetry persistence failures never block financial requests.
+ * Design guarantees:
+ * 1. Atomic Ordering & Sliding 30-Day TTL:
+ *    - Uses Redis Lua (`eval`) when supported, or Redis `multi()`/`pipeline()`,
+ *      or strictly sequential `HINCRBY -> HSET -> EXPIRE` so the hash is always
+ *      created before TTL assignment and EXPIRE is applied on every write.
+ * 2. Serverless Lifecycle Safety:
+ *    - Registers every durable write with Next.js `after()` when executing inside
+ *      an App Router request scope so Vercel keeps the invocation alive after
+ *      sending the HTTP response without blocking user latency.
+ *    - Tracks all in-flight promises (`flushDurableTelemetry`) so cron/worker
+ *      handlers and tests can await bounded completion cleanly.
+ * 3. Bounded & Non-Breaking:
+ *    - Bounded by a 1000ms timeout and swallows Redis transport errors so
+ *      telemetry failures never fail financial transactions.
+ *    - Emits explicit `durableDelivery` counters (`attempted`, `succeeded`,
+ *      `failed`, `dropped`) into `@/utils/telemetry`.
+ *    - Privacy-safe: stores aggregate operational integers only (never user IDs,
+ *      amounts, narrations, or account details).
  */
 
+import { after } from "next/server";
 import * as redisModule from "@/utils/redis";
-import type {
-  CalculationOutcomeStatus,
-  MarketDataFreshness,
-  ParserOutcomeStatus,
+import {
+  recordDurableDeliveryAttempt,
+  recordDurableDeliveryDropped,
+  recordDurableDeliveryFailure,
+  recordDurableDeliverySuccess,
+  type CalculationOutcomeStatus,
+  type MarketDataFreshness,
+  type ParserOutcomeStatus,
 } from "@/utils/telemetry";
 
-const DURABLE_TELEMETRY_KEY = "arthax:ops_telemetry:v1";
-const DURABLE_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days sliding window
+export const DURABLE_TELEMETRY_KEY = "arthax:ops_telemetry:v1";
+export const DURABLE_TTL_SECONDS = 60 * 60 * 24 * 30; // 30-day rolling window
 const REDIS_OP_TIMEOUT_MS = 1000;
 
+const ATOMIC_INCREMENT_LUA = `
+local key = KEYS[1]
+local ttl = tonumber(ARGV[1])
+local ts = ARGV[2]
+for i = 3, #ARGV, 2 do
+  local field = ARGV[i]
+  local inc = tonumber(ARGV[i + 1])
+  if field and inc and inc > 0 then
+    redis.call('HINCRBY', key, field, inc)
+  end
+end
+redis.call('HSET', key, 'last_updated_at', ts)
+redis.call('EXPIRE', key, ttl)
+return 1
+`.trim();
+
+interface RedisBatchChain {
+  hincrby: (key: string, field: string, increment: number) => unknown;
+  hset: (key: string, kv: Record<string, string | number>) => unknown;
+  expire: (key: string, seconds: number) => unknown;
+  exec: () => Promise<unknown>;
+}
+
 interface RedisHashClient {
+  eval?: (script: string, keys: string[], args: (string | number)[]) => Promise<unknown>;
+  multi?: () => RedisBatchChain;
+  pipeline?: () => RedisBatchChain;
   hincrby?: (key: string, field: string, increment: number) => Promise<number>;
   hset?: (key: string, kv: Record<string, string | number>) => Promise<number>;
   expire?: (key: string, seconds: number) => Promise<number>;
   hgetall?: (key: string) => Promise<Record<string, unknown> | null>;
 }
+
+const inFlightWrites = new Set<Promise<void>>();
 
 function getRedisHashClient(): RedisHashClient | null {
   try {
@@ -38,43 +85,128 @@ function getRedisHashClient(): RedisHashClient | null {
   }
 }
 
-async function withBoundedTimeout<T>(promise: Promise<T>, fallback: T): Promise<T> {
+async function runBoundedRedisOp<T>(
+  promise: Promise<T>,
+  timeoutMs: number = REDIS_OP_TIMEOUT_MS,
+): Promise<{ status: "ok"; value: T } | { status: "timeout" } | { status: "error" }> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    promise.catch(() => {});
-    return await Promise.race([
-      promise,
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(fallback), REDIS_OP_TIMEOUT_MS);
-      }),
-    ]);
+    const wrapped = promise.then(
+      (value) => ({ status: "ok" as const, value }),
+      () => ({ status: "error" as const }),
+    );
+    const timeoutPromise = new Promise<{ status: "timeout" }>((resolve) => {
+      timer = setTimeout(() => resolve({ status: "timeout" }), timeoutMs);
+    });
+    return await Promise.race([wrapped, timeoutPromise]);
   } catch {
-    return fallback;
+    return { status: "error" };
   } finally {
     if (timer) clearTimeout(timer);
   }
 }
 
-async function incrementDurableFields(increments: Record<string, number>): Promise<void> {
-  const client = getRedisHashClient();
-  if (!client || typeof client.hincrby !== "function") return;
+async function executeAtomicIncrement(
+  client: RedisHashClient,
+  sanitizedPairs: Array<[string, number]>,
+): Promise<void> {
+  const nowIso = new Date().toISOString();
 
-  const ops: Promise<unknown>[] = [];
-  for (const [field, delta] of Object.entries(increments)) {
-    if (Number.isFinite(delta) && delta > 0) {
-      ops.push(client.hincrby(DURABLE_TELEMETRY_KEY, field, Math.round(delta)));
+  if (typeof client.eval === "function") {
+    const args: (string | number)[] = [DURABLE_TTL_SECONDS, nowIso];
+    for (const [field, delta] of sanitizedPairs) {
+      args.push(field, delta);
     }
+    await client.eval(ATOMIC_INCREMENT_LUA, [DURABLE_TELEMETRY_KEY], args);
+    return;
   }
-  if (ops.length === 0) return;
 
+  const chainFactory =
+    typeof client.multi === "function"
+      ? client.multi.bind(client)
+      : typeof client.pipeline === "function"
+        ? client.pipeline.bind(client)
+        : null;
+
+  if (chainFactory) {
+    const chain = chainFactory();
+    for (const [field, delta] of sanitizedPairs) {
+      chain.hincrby(DURABLE_TELEMETRY_KEY, field, delta);
+    }
+    chain.hset(DURABLE_TELEMETRY_KEY, { last_updated_at: nowIso });
+    chain.expire(DURABLE_TELEMETRY_KEY, DURABLE_TTL_SECONDS);
+    await chain.exec();
+    return;
+  }
+
+  if (typeof client.hincrby !== "function") {
+    throw new Error("redis_missing_hincrby");
+  }
+
+  // Fallback for minimal clients without Lua or pipelines: strictly create/increment
+  // fields first, update timestamp, then guarantee EXPIRE is applied on existing key.
+  await Promise.all(
+    sanitizedPairs.map(([field, delta]) => client.hincrby!(DURABLE_TELEMETRY_KEY, field, delta)),
+  );
   if (typeof client.hset === "function") {
-    ops.push(client.hset(DURABLE_TELEMETRY_KEY, { last_updated_at: new Date().toISOString() }));
+    await client.hset(DURABLE_TELEMETRY_KEY, { last_updated_at: nowIso });
   }
   if (typeof client.expire === "function") {
-    ops.push(client.expire(DURABLE_TELEMETRY_KEY, DURABLE_TTL_SECONDS));
+    await client.expire(DURABLE_TELEMETRY_KEY, DURABLE_TTL_SECONDS);
+  }
+}
+
+function scheduleDurableWrite(increments: Record<string, number>): Promise<void> {
+  recordDurableDeliveryAttempt();
+
+  const sanitizedPairs: Array<[string, number]> = [];
+  for (const [field, rawDelta] of Object.entries(increments)) {
+    const delta = Math.round(rawDelta);
+    if (Number.isFinite(delta) && delta > 0) {
+      sanitizedPairs.push([field, delta]);
+    }
+  }
+  if (sanitizedPairs.length === 0) {
+    recordDurableDeliveryDropped("invalid_increments");
+    return Promise.resolve();
   }
 
-  await withBoundedTimeout(Promise.allSettled(ops), undefined);
+  const client = getRedisHashClient();
+  if (!client) {
+    recordDurableDeliveryDropped("redis_unconfigured");
+    return Promise.resolve();
+  }
+
+  const task = (async () => {
+    const res = await runBoundedRedisOp(executeAtomicIncrement(client, sanitizedPairs));
+    if (res.status === "ok") {
+      recordDurableDeliverySuccess();
+    } else if (res.status === "timeout") {
+      recordDurableDeliveryFailure("redis_timeout");
+      recordDurableDeliveryDropped("redis_timeout");
+    } else {
+      recordDurableDeliveryFailure("redis_write_error");
+      recordDurableDeliveryDropped("redis_write_error");
+    }
+  })().finally(() => {
+    inFlightWrites.delete(task);
+  });
+
+  inFlightWrites.add(task);
+
+  try {
+    after(() => task);
+  } catch {
+    // Expected outside a Next.js App Router request lifecycle (e.g. Vitest or CLI scripts);
+    // `inFlightWrites` retains the handle so callers/tests can await or flush cleanly.
+  }
+
+  return task;
+}
+
+export async function flushDurableTelemetry(timeoutMs: number = 1500): Promise<void> {
+  if (inFlightWrites.size === 0) return;
+  await runBoundedRedisOp(Promise.allSettled(Array.from(inFlightWrites)), timeoutMs);
 }
 
 export function emitDurableWorkerBatchTelemetry(summary: {
@@ -82,8 +214,8 @@ export function emitDurableWorkerBatchTelemetry(summary: {
   completed: number;
   failed: number;
   recovered: number;
-}): void {
-  void incrementDurableFields({
+}): Promise<void> {
+  return scheduleDurableWrite({
     worker_batches_total: 1,
     worker_claimed_total: Math.max(0, summary.claimed),
     worker_completed_total: Math.max(0, summary.completed),
@@ -92,22 +224,22 @@ export function emitDurableWorkerBatchTelemetry(summary: {
   });
 }
 
-export function emitDurableParserTelemetry(outcome: ParserOutcomeStatus): void {
-  void incrementDurableFields({
+export function emitDurableParserTelemetry(outcome: ParserOutcomeStatus): Promise<void> {
+  return scheduleDurableWrite({
     parser_total: 1,
     [`parser_${outcome}`]: 1,
   });
 }
 
-export function emitDurableCalculationTelemetry(outcome: CalculationOutcomeStatus): void {
-  void incrementDurableFields({
+export function emitDurableCalculationTelemetry(outcome: CalculationOutcomeStatus): Promise<void> {
+  return scheduleDurableWrite({
     calc_total: 1,
     [`calc_${outcome}`]: 1,
   });
 }
 
-export function emitDurableMarketDataTelemetry(freshness: MarketDataFreshness): void {
-  void incrementDurableFields({
+export function emitDurableMarketDataTelemetry(freshness: MarketDataFreshness): Promise<void> {
+  return scheduleDurableWrite({
     market_total: 1,
     [`market_${freshness}`]: 1,
   });
@@ -167,10 +299,11 @@ export async function getDurableOperationalTelemetrySnapshot(): Promise<DurableT
     return empty("redis_unconfigured");
   }
 
-  const raw = await withBoundedTimeout(client.hgetall(DURABLE_TELEMETRY_KEY), null);
-  if (!raw || typeof raw !== "object") {
+  const res = await runBoundedRedisOp(client.hgetall(DURABLE_TELEMETRY_KEY));
+  if (res.status !== "ok" || !res.value || typeof res.value !== "object") {
     return empty("redis_unavailable");
   }
+  const raw = res.value;
 
   return {
     durable: true,

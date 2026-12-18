@@ -267,6 +267,16 @@ print(json.dumps(out))
         expectedAbsStatus: "INCOMPLETE_COST_BASIS",
       },
       {
+        name: "unpriced_holding_missing_market_quote",
+        payload: {
+          holdings: [{ symbol: "UNLISTED", quantity: 10, avg_buy_price: 1000 }],
+          transactions: [],
+        },
+        expectedCalcStatus: "STALE_MARKET_DATA",
+        expectedAbsDefined: null,
+        expectedAbsStatus: "STALE_MARKET_DATA",
+      },
+      {
         name: "partial_fifo_realized_and_dividends",
         payload: {
           valuation_date: "2026-06-01",

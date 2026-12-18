@@ -58,6 +58,9 @@ function resolveHealthAccessLevel(req: Request): HealthAccessLevel {
   return "public";
 }
 
+const CRITICAL_SERVICES = ["database", "calculationEngine"] as const;
+const OPTIONAL_SERVICES = ["redis", "telegram", "geminiAi"] as const;
+
 export async function GET(req: Request) {
   const startTime = Date.now();
   const requestId = extractRequestId(req);
@@ -133,7 +136,7 @@ export async function GET(req: Request) {
       }
     })(),
     (async () => {
-      if (!canViewAdminIntegrations) return null;
+      if (!canViewAdminIntegrations && !(isRedisConfigured && redis)) return null;
       if (isRedisConfigured && redis) {
         try {
           const redisStart = Date.now();
@@ -217,18 +220,33 @@ export async function GET(req: Request) {
       : {}),
   };
 
-  const isAllHealthy = checks.database.status === "healthy";
+  const isDbHealthy = checks.database.status === "healthy";
+  const isCalcHealthy =
+    checks.calculationEngine.status === "healthy" && checks.calculationEngine.ready === true;
+  const hasCriticalFailure = !isDbHealthy || !isCalcHealthy;
+  const hasOptionalOutage = redisResult?.status === "unhealthy";
+  const overallSuccess = !hasCriticalFailure;
+  const overallStatus = !isDbHealthy
+    ? "unhealthy"
+    : hasCriticalFailure || hasOptionalOutage
+      ? "degraded"
+      : "ok";
+  const httpStatus = hasCriticalFailure ? 503 : 200;
   const totalDuration = Date.now() - startTime;
 
   return NextResponse.json(
     {
-      success: isAllHealthy,
-      status: isAllHealthy ? "ok" : "degraded",
+      success: overallSuccess,
+      status: overallStatus,
       timestamp: new Date().toISOString(),
       ...(canViewAdminIntegrations
         ? {
             accessLevel,
             durationMs: totalDuration,
+            dependencyPolicy: {
+              critical: [...CRITICAL_SERVICES],
+              optional: [...OPTIONAL_SERVICES],
+            },
             workerQueue: outboxQueueResult,
             telemetry: getOperationalTelemetrySnapshot(),
             durableTelemetry: durableTelemetryResult,
@@ -239,7 +257,7 @@ export async function GET(req: Request) {
       requestId,
     },
     {
-      status: isAllHealthy ? 200 : 503,
+      status: httpStatus,
       headers: {
         "X-Request-Id": requestId,
         "Cache-Control": "no-store, max-age=0",

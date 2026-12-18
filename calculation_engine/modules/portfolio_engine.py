@@ -1055,7 +1055,11 @@ class PortfolioEngine(BaseCalculator):
         absolute_return_status = (
             CalculationStatus.INCOMPLETE_COST_BASIS
             if sell_exceeded_lots
-            else abs_ret_diag["status"]
+            else (
+                CalculationStatus.STALE_MARKET_DATA
+                if unpriced_holdings_count > 0
+                else abs_ret_diag["status"]
+            )
         )
         absolute_return_percent_defined = (
             float(abs_ret_diag["value"])

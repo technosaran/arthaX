@@ -2083,9 +2083,11 @@ export function executePortfolioMetricsTS(inputs: {
   const absReturnComputed = absReturnDenom > 0 ? percentMoney(totalPnl, absReturnDenom, { clamp: false }) : 0;
   const absReturnStatus = sellExceededLots
     ? "INCOMPLETE_COST_BASIS"
-    : absReturnDenom > 0
-      ? "VALID"
-      : "ZERO_DENOMINATOR";
+    : unpricedCount > 0
+      ? "STALE_MARKET_DATA"
+      : absReturnDenom > 0
+        ? "VALID"
+        : "ZERO_DENOMINATOR";
   const absReturnDefined = absReturnStatus === "VALID" ? absReturnComputed : null;
   const portfolioCalcStatus = sellExceededLots
     ? "INCOMPLETE_COST_BASIS"
