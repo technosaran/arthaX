@@ -1,11 +1,11 @@
 # ArthaX — Master Engineering Audit Report
 
 **Audit Date:** 2026-12-18  
-**Verified Commits:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0` -> `1c20c49` -> `c61bb70` (`main`)  
+**Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> current remediation release (`main`)  
 **Production URL:** `https://arthax.vercel.app`  
 **Connected Databases Audited & Verified:**  
-- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, `68` migrations now applied including `20261218000001`)  
-- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, `68` migrations now applied including `20261218000001`)  
+- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, `68` migrations applied; `20261218000002` idempotent FK index parity queued for CI push)  
+- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, `69` migrations applied including `20261218000001` & `20261218000002`)  
 
 ---
 
@@ -37,6 +37,12 @@ This end-to-end engineering audit and remediation pass inspected the live `artha
 
 6. **Staging Isolation Verifier Fix (P1 — Fixed & Verified Live):**
    - `scripts/verifyStagingIsolation.ts` previously probed non-existent `bank_accounts` and filtered `user_settings` by non-existent `user_id`. Updated it to probe 10 real tables (`accounts`, `expenses`, `income`, `budgets`, `transfers`, `bullion_holdings`, `bullion_transactions`, `stock_holdings`, `mutual_fund_holdings`, `user_settings` via `id`), `anon` table access, `anon` execution of legacy balance RPCs, and cross-user `fn_record_expense_atomic` rejection. Verified passing against live Staging.
+
+7. **Follow-Up Hardening Pass (`ISS-011`–`ISS-014`, 2026-12-18):**
+   - Implemented date-effective Finance Act 2026 F&O STT schedules (`0.05%` FUT / `0.15%` OPT from `2026-04-01`) + contract-note priority across Python, TS, and `/api/v1/fno/positions`.
+   - Verified `12/12` Production encrypted credential fields on `enc_v1_primary` (`legacyKeySafeToRetire: true`) via `scripts/verifyEncryptionKeyLineage.ts` + key-rotation tests.
+   - Reconciled all 7 missing Staging FK indexes (`20261218000002`, `PROD_ONLY: []`, `0` Staging performance advisors).
+   - Fixed Sec 87A combined Total Income check across `tax_engine.py` & `embeddedEngine.ts`, header-weighted bank detection (`generic_pdf_adapter.py`), SBI PDF footer handling (`sbi_adapter.py`), and executed `10 / 100 / 1,000` local + bounded live health concurrency benchmarks (`scripts/runConcurrencyBenchmark.ts`).
 
 ---
 

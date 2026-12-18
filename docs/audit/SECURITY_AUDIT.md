@@ -49,7 +49,9 @@
 - **Auth & Delegation:** `getAuthenticatedUser()` enforces Bearer-over-cookie precedence (`tests/authPrecedence.test.ts`). Python service enforces HMAC-signed `X-Service-Delegation-Token` + `X-Internal-Service-Key` and disables `development_bypass` in production (`auth_enabled: true` verified live on `/api/py/health`).
 - **Rate Limiting & CSRF:** Sensitive financial write routes enforce `verifyMutationCsrfOrigin`, `validateMutationContentType`, and fail-closed Redis/in-memory rate limiting (`failClosed: true`).
 - **Dependency Audit (`npm audit --omit=dev`):** **0 vulnerabilities** (`found 0 vulnerabilities`, exit code `0`).
-- **Encryption at Rest:** AES-256-GCM versioned envelopes (`enc:v1:...` for credentials; `ARTHAXBK` v2 AEAD envelopes for DB backups).
+- **Encryption at Rest & Key-Lineage Audit (`src/utils/crypto.ts`, `scripts/verifyEncryptionKeyLineage.ts`):**
+  - Uses AES-256-GCM versioned envelopes (`enc:v1:...` for credentials with HKDF domain separation across `binance-credentials`, `gmail-tokens`, `statement-passwords`, and `broker-credentials`; `ARTHAXBK` v2 AEAD envelopes for DB backups).
+  - Read-only live Production lineage audit (`npx tsx --env-file=.env.local scripts/verifyEncryptionKeyLineage.ts`): **12 / 12** encrypted credential fields across `binance_integrations.api_secret` (1), `gmail_integrations.access_token_encrypted` (1), `gmail_integrations.refresh_token_encrypted` (1), `statement_password_hints.encrypted_secret` (3), `zerodha_integrations.api_secret` (3), and `zerodha_integrations.access_token` (3) classify as `enc_v1_primary` (`totalNeedsRotation: 0`, `totalUnreadable: 0`, `legacyKeySafeToRetire: true`), with safe zero-plaintext `reEncryptToPrimaryMasterKey()` rotation and regression coverage in `tests/securityRemediation.test.ts`.
 - **Platform Auth Setting (`auth_leaked_password_protection`):** Remains disabled at Supabase Auth level (Supabase Pro-plan feature; not enabled automatically per cost/authorization rules).
 
 ---

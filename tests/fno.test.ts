@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   calculateZerodhaCharges,
+  resolveContractOrEstimatedFnoCharges,
+  resolveFnoSttSchedule,
   calculatePCR,
   interpretPCR,
 } from "@/utils/fnoCalculations";
@@ -19,20 +21,42 @@ describe("Zerodha Kite F&O Derivatives & Portfolio Logic", () => {
     expect(largeOrder.brokerage).toBe(20);
   });
 
-  it("calculates STT correctly for Options sell side and Futures sell side", () => {
-    // Options BUY has 0 STT
+  it("applies date-effective statutory STT rates and prioritizes broker contract-note actuals", () => {
+    // Options BUY has 0 STT across all schedules
     const optionBuy = calculateZerodhaCharges("CE", "BUY", 50, 200);
     expect(optionBuy.stt).toBe(0);
 
-    // Options SELL has 0.125% STT on turnover
-    // Turnover = 50 * 200 = 10,000. STT = 10,000 * 0.00125 = 12.50
-    const optionSell = calculateZerodhaCharges("CE", "SELL", 50, 200);
-    expect(optionSell.stt).toBe(12.5);
+    // Current default (Apr 1, 2026+ Finance Act 2026): OPT sell 0.15% = ₹15.00, FUT sell 0.05% = ₹300.00
+    const optionSellDefault = calculateZerodhaCharges("CE", "SELL", 50, 200);
+    expect(optionSellDefault.stt).toBe(15);
+    expect(optionSellDefault.sttScheduleVersion).toBe("FINANCE_ACT_2026");
 
-    // Futures SELL has 0.02% STT
-    // Turnover = 25 * 24000 = 6,00,000. STT = 6,00,000 * 0.0002 = 120
-    const futSell = calculateZerodhaCharges("FUT", "SELL", 25, 24000);
-    expect(futSell.stt).toBe(120);
+    const futSellDefault = calculateZerodhaCharges("FUT", "SELL", 25, 24000);
+    expect(futSellDefault.stt).toBe(300);
+    expect(futSellDefault.sttScheduleVersion).toBe("FINANCE_ACT_2026");
+
+    // Oct 1, 2024 – Mar 31, 2026 (Finance (No. 2) Act, 2024): OPT sell 0.10% = ₹10.00, FUT sell 0.02% = ₹120.00
+    expect(calculateZerodhaCharges("CE", "SELL", 50, 200, { tradeDate: "2025-06-15" }).stt).toBe(10);
+    expect(calculateZerodhaCharges("FUT", "SELL", 25, 24000, { tradeDate: "2025-06-15" }).stt).toBe(120);
+    expect(resolveFnoSttSchedule("2025-06-15").version).toBe("FINANCE_ACT_2_2024");
+
+    // Pre-Oct 1, 2024: OPT sell 0.0625% = ₹6.25, FUT sell 0.0125% = ₹75.00
+    expect(calculateZerodhaCharges("CE", "SELL", 50, 200, { tradeDate: "2024-06-01" }).stt).toBe(6.25);
+    expect(calculateZerodhaCharges("FUT", "SELL", 25, 24000, { tradeDate: "2024-06-01" }).stt).toBe(75);
+    expect(calculateZerodhaCharges("CE", "SELL", 50, 200, { tradeDate: "2024-06-01", isExercise: true }).stt).toBe(12.5);
+
+    // Broker contract-note actuals override theoretical estimation cleanly
+    const actual = resolveContractOrEstimatedFnoCharges({
+      instrumentType: "FUT",
+      side: "SELL",
+      quantity: 25,
+      price: 24000,
+      tradeDate: "2026-12-18",
+      contractCharges: { brokerage: 20, stt: 295, exchange_charges: 11.4, sebi_charges: 0.6, stamp_duty: 0, gst: 5.76 },
+    });
+    expect(actual.chargeSource).toBe("BROKER_CONTRACT_NOTE");
+    expect(actual.stt).toBe(295);
+    expect(actual.totalCharges).toBe(332.76);
   });
 
   it("calculates Realized P&L for Long (BUY) Call Option square-off", () => {

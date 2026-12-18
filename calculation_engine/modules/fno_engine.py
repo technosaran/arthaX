@@ -69,14 +69,71 @@ def _to_float_finite(val: Any, name: str) -> float:
     return f
 
 
+def _normalize_fno_trade_date_iso(trade_date: Optional[Any] = None) -> str:
+    """Normalizes trade_date/executed_at to YYYY-MM-DD in Asia/Kolkata (defaults to today IST)."""
+    if trade_date is not None:
+        raw = str(trade_date).strip()
+        if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-":
+            return raw[:10]
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d")
+    except Exception:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def resolve_fno_stt_schedule(
+    trade_date: Optional[Any] = None,
+    is_exercise: bool = False,
+) -> Dict[str, Any]:
+    """
+    Date-effective Indian statutory Securities Transaction Tax (STT) rates for NSE/BSE F&O:
+      - Pre-Oct 1, 2024: FUT sell 0.0125%, OPT sell 0.0625%, OPT exercise 0.125%
+      - Oct 1, 2024 – Mar 31, 2026 (Finance (No. 2) Act, 2024): FUT sell 0.02%, OPT sell 0.10%, OPT exercise 0.125%
+      - Effective Apr 1, 2026+ (Finance Act, 2026): FUT sell 0.05%, OPT sell 0.15%, OPT exercise 0.15%
+    """
+    eff_date = _normalize_fno_trade_date_iso(trade_date)
+    if eff_date >= "2026-04-01":
+        return {
+            "version": "FINANCE_ACT_2026",
+            "effective_date": "2026-04-01",
+            "trade_date": eff_date,
+            "fut_sell_stt_rate": Decimal("0.0005"),
+            "opt_sell_stt_rate": Decimal("0.0015"),
+            "opt_exercise_stt_rate": Decimal("0.0015"),
+            "is_exercise": bool(is_exercise),
+        }
+    if eff_date >= "2024-10-01":
+        return {
+            "version": "FINANCE_ACT_2_2024",
+            "effective_date": "2024-10-01",
+            "trade_date": eff_date,
+            "fut_sell_stt_rate": Decimal("0.0002"),
+            "opt_sell_stt_rate": Decimal("0.0010"),
+            "opt_exercise_stt_rate": Decimal("0.00125"),
+            "is_exercise": bool(is_exercise),
+        }
+    return {
+        "version": "PRE_OCT_2024",
+        "effective_date": "2013-06-01",
+        "trade_date": eff_date,
+        "fut_sell_stt_rate": Decimal("0.000125"),
+        "opt_sell_stt_rate": Decimal("0.000625"),
+        "opt_exercise_stt_rate": Decimal("0.00125"),
+        "is_exercise": bool(is_exercise),
+    }
+
+
 def calculate_zerodha_charges(
     instrument_type: str,
     side: str,
     quantity: Union[Decimal, float, int, str],
     price: Union[Decimal, float, int, str],
+    trade_date: Optional[Any] = None,
+    is_exercise: bool = False,
 ) -> Dict[str, Decimal]:
     """
-    Zerodha Kite standard brokerage and statutory charges for NSE/BSE F&O.
+    Zerodha Kite standard brokerage and date-effective statutory charges for NSE/BSE F&O.
     Matches src/utils/fnoCalculations.ts calculateZerodhaCharges to exact paise.
     """
     inst = _validate_instrument_type(instrument_type)
@@ -97,12 +154,18 @@ def calculate_zerodha_charges(
             "turnover": zero,
         }
 
+    sched = resolve_fno_stt_schedule(trade_date=trade_date, is_exercise=is_exercise)
     turnover = quantize_currency(qty * prc)
     brokerage = min(Decimal("20.00"), quantize_currency(turnover * Decimal("0.0003")))
 
     stt = Decimal("0.00")
-    if trade_side == "SELL":
-        stt_rate = Decimal("0.0002") if inst == "FUT" else Decimal("0.00125")
+    if trade_side == "SELL" or (inst != "FUT" and is_exercise):
+        if inst == "FUT":
+            stt_rate = sched["fut_sell_stt_rate"]
+        elif is_exercise:
+            stt_rate = sched["opt_exercise_stt_rate"]
+        else:
+            stt_rate = sched["opt_sell_stt_rate"]
         stt = quantize_currency(turnover * stt_rate)
 
     exch_rate = Decimal("0.000019") if inst == "FUT" else Decimal("0.000495")
@@ -129,6 +192,64 @@ def calculate_zerodha_charges(
         "gst": gst,
         "total_charges": total_charges,
         "turnover": turnover,
+    }
+
+
+def resolve_contract_or_estimated_fno_charges(
+    instrument_type: str,
+    side: str,
+    quantity: Union[Decimal, float, int, str],
+    price: Union[Decimal, float, int, str],
+    contract_charges: Optional[Dict[str, Any]] = None,
+    trade_date: Optional[Any] = None,
+    is_exercise: bool = False,
+) -> Dict[str, Any]:
+    """
+    Prioritizes actual broker contract-note charges when provided; otherwise computes
+    date-effective statutory fallback charges and returns full provenance metadata.
+    """
+    est = calculate_zerodha_charges(
+        instrument_type, side, quantity, price, trade_date=trade_date, is_exercise=is_exercise
+    )
+    sched = resolve_fno_stt_schedule(trade_date=trade_date, is_exercise=is_exercise)
+    if isinstance(contract_charges, dict):
+        part_keys = ("brokerage", "stt", "exchange_charges", "sebi_charges", "stamp_duty", "gst")
+        has_parts = any(contract_charges.get(k) is not None for k in part_keys)
+        explicit_total = (
+            contract_charges.get("total_charges")
+            if contract_charges.get("total_charges") is not None
+            else contract_charges.get("charges")
+        )
+        if has_parts or explicit_total is not None:
+            brokerage = quantize_currency(to_decimal(contract_charges.get("brokerage") or 0)) if has_parts else Decimal("0.00")
+            stt = quantize_currency(to_decimal(contract_charges.get("stt") or 0)) if has_parts else Decimal("0.00")
+            exch = quantize_currency(to_decimal(contract_charges.get("exchange_charges") or 0)) if has_parts else Decimal("0.00")
+            sebi = quantize_currency(to_decimal(contract_charges.get("sebi_charges") or 0)) if has_parts else Decimal("0.00")
+            stamp = quantize_currency(to_decimal(contract_charges.get("stamp_duty") or 0)) if has_parts else Decimal("0.00")
+            gst = quantize_currency(to_decimal(contract_charges.get("gst") or 0)) if has_parts else Decimal("0.00")
+            total = (
+                quantize_currency(to_decimal(explicit_total))
+                if explicit_total is not None
+                else quantize_currency(brokerage + stt + exch + sebi + stamp + gst)
+            )
+            return {
+                "brokerage": brokerage,
+                "stt": stt,
+                "exchange_charges": exch,
+                "sebi_charges": sebi,
+                "stamp_duty": stamp,
+                "gst": gst,
+                "total_charges": total,
+                "turnover": est["turnover"],
+                "charge_source": "BROKER_CONTRACT_NOTE",
+                "stt_schedule_version": None,
+                "stt_effective_date": None,
+            }
+    return {
+        **est,
+        "charge_source": "ESTIMATED_STATUTORY_FALLBACK",
+        "stt_schedule_version": sched["version"],
+        "stt_effective_date": sched["effective_date"],
     }
 
 
@@ -782,9 +903,16 @@ def analyze_strategy(
             leg_cf = quantize_currency(to_decimal(qty) * to_decimal(entry_price))
             net_entry_cashflow += leg_cf if side == "SELL" else -leg_cf
 
-        charges = calculate_zerodha_charges(inst, side, qty, entry_price)
+        charges = resolve_contract_or_estimated_fno_charges(
+            inst,
+            side,
+            qty,
+            entry_price,
+            contract_charges=raw if isinstance(raw, dict) else None,
+            trade_date=raw.get("trade_date") or raw.get("executed_at") if isinstance(raw, dict) else None,
+        )
         total_charges += charges["total_charges"]
-        leg_charges.append({k: float(v) for k, v in charges.items()})
+        leg_charges.append({k: (float(v) if isinstance(v, (Decimal, int, float)) else v) for k, v in charges.items()})
 
     net_entry_cashflow = quantize_currency(net_entry_cashflow)
     total_charges = quantize_currency(total_charges)
@@ -1075,8 +1203,10 @@ def calculate_icai_fno_turnover(trades: List[Dict[str, Any]]) -> Dict[str, Any]:
             trade_charges = quantize_currency(to_decimal(t["total_charges"]))
         elif qty > Decimal("0") and (entry_p > Decimal("0") or exit_p > Decimal("0")):
             exit_side = "SELL" if side == "BUY" else "BUY"
-            c_in = calculate_zerodha_charges(inst, side, qty, entry_p)["total_charges"]
-            c_out = calculate_zerodha_charges(inst, exit_side, qty, exit_p)["total_charges"]
+            in_dt = t.get("entry_date") or t.get("trade_date")
+            out_dt = t.get("exit_date") or t.get("trade_date")
+            c_in = calculate_zerodha_charges(inst, side, qty, entry_p, trade_date=in_dt)["total_charges"]
+            c_out = calculate_zerodha_charges(inst, exit_side, qty, exit_p, trade_date=out_dt)["total_charges"]
             trade_charges = quantize_currency(c_in + c_out)
         else:
             trade_charges = Decimal("0.00")
@@ -1184,7 +1314,8 @@ def _resolve_exec_charges(
         side = _validate_side(exec_row.get("side") or "BUY")
         qty = to_decimal(exec_row.get("quantity") or 0)
         prc = to_decimal(exec_row.get("price") or 0)
-        return calculate_zerodha_charges(inst, side, qty, prc)["total_charges"]
+        exec_dt = exec_row.get("executed_at") or exec_row.get("trade_date") or exec_row.get("created_at")
+        return calculate_zerodha_charges(inst, side, qty, prc, trade_date=exec_dt)["total_charges"]
     return Decimal("0.00")
 
 
@@ -1526,10 +1657,11 @@ def evaluate_fno_portfolio(
         seed_lot = None
         if not has_entry_exec and has_exit_exec and seeded_qty > 0:
             avg_p = float(pos.get("avg_price") or 0)
+            pos_dt = pos.get("entry_date") or pos.get("created_at")
             seed_lot = {
                 "quantity": seeded_qty,
                 "avg_price": avg_p,
-                "entry_charges": str(calculate_zerodha_charges(inst, side, seeded_qty, avg_p)["total_charges"]),
+                "entry_charges": str(calculate_zerodha_charges(inst, side, seeded_qty, avg_p, trade_date=pos_dt)["total_charges"]),
             }
 
         recon = reconcile_position_executions(
@@ -2075,10 +2207,19 @@ class FnoQuantEngine(BaseCalculator):
 
         if "charges" in inputs and inputs["charges"] is not None:
             ch = inputs["charges"]
-            raw_ch = calculate_zerodha_charges(
-                ch["instrument_type"], ch["side"], ch["quantity"], ch["price"]
+            resolved_ch = resolve_contract_or_estimated_fno_charges(
+                ch["instrument_type"],
+                ch["side"],
+                ch["quantity"],
+                ch["price"],
+                contract_charges=ch,
+                trade_date=ch.get("trade_date") or ch.get("executed_at"),
+                is_exercise=bool(ch.get("is_exercise", False)),
             )
-            result["zerodha_charges"] = {k: str(v) for k, v in raw_ch.items()}
+            result["zerodha_charges"] = {
+                k: (str(v) if isinstance(v, Decimal) else v)
+                for k, v in resolved_ch.items()
+            }
 
         if not result:
             raise InvalidFinancialDataError(

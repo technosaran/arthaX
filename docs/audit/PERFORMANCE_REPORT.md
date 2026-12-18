@@ -15,6 +15,7 @@
   - Out of `183` total `public` indexes in Production, `111` show active scans and `72` show `idx_scan = 0`, breaking down into `21` primary keys (`pkey`), `10` unique integrity constraints (`uq_*` / `idx_unique_*`), and `41` non-unique secondary indexes (`8192 bytes`–`184 kB` each).
   - Review of all `41` non-unique secondary indexes confirmed all are intentional FK/cascade indexes (`*_statement_id`, `idx_fno_trades_position_id`, `idx_transfers_*`), background worker/cron/lock indexes (`idempotency_keys`, `job_outbox`, `recurring_rules`, `automation_jobs`), Telegram lookup indexes, or user-partitioned asset/audit indexes on low-volume tables. All `41` are intentionally retained rather than blindly dropped.
 - **Hot-Path Indexing (Verified Active):** Composite indexes for `expenses(user_id, expense_date DESC, id DESC)`, `income(user_id, received_date DESC, id DESC)`, `automation_jobs(user_id, job_type, created_at DESC)`, `statement_attachment_jobs(user_id, updated_at DESC)`, `budgets(user_id, month_year)`, and partial index `canonical_transactions(user_id, updated_at DESC) WHERE user_overridden = true`.
+- **Staging FK Index Parity Reconciliation (`20261218000002_reconcile_staging_fk_indexes.sql`):** Live `pg_indexes` parity diff identified 7 indexes present on Production (`fvpfzbuoizzjwgekuhot`) and missing on Staging (`vpqsjvnfiilxxqpnfbqb`): `idx_bank_statements_account_id`, `idx_bond_transactions_statement_id`, `idx_bond_transactions_user_date`, `idx_canonical_transactions_account_id`, `idx_expenses_account_id`, `idx_income_account_id`, and `idx_statement_password_hints_account_id`. Applied `20261218000002` cleanly to Staging: live index diff now reports `PROD_ONLY: []`, and `supabase db advisors --project-ref vpqsjvnfiilxxqpnfbqb --type performance` reports `No issues found`.
 
 ---
 
@@ -40,6 +41,24 @@ Measured locally via Python 3.12 (`time.perf_counter` + `tracemalloc` active; no
 
 ---
 
-## 4. Scalability Limitations (Honest Assessment)
+## 4. Controlled 10 / 100 / 1,000 Concurrency & Database Atomicity Benchmark (`scripts/runConcurrencyBenchmark.ts`, 2026-12-18)
 
-- **10 / 100 / 1,000 Concurrent User Load Testing:** Full hosted multi-user concurrency load tests against production Vercel + Supabase Free/Pro tiers were **not** executed in this session (avoiding load-induced disruption or quota exhaustion on live endpoints). Scalability claims beyond single-process benchmarks and PGlite tests require dedicated load testing against Staging (`arthaX-staging`) with explicit throughput targets.
+Executed `npx tsx scripts/runConcurrencyBenchmark.ts` across three `10 / 100 / 1,000` local concurrency tiers (isolating Python ASGI from live `.env.local` Supabase/Redis sinks) plus bounded read-only HTTP health bursts against live Production (`https://arthax.vercel.app`):
+
+| Tier / Target | Concurrency | Succeeded / Failed | Wall (ms) | Throughput | p50 (ms) | p95 (ms) | p99 (ms) | Invariant / Outcome |
+|---|---|---|---|---|---|---|---|---|
+| `ts_embedded_engines` (`Portfolio`+`NetWorth`+`Tax`+`F&O`) | 10 | 10 / 0 | 8.58 | 1,164.9/s | 0.35 | 4.80 | 4.80 | **PASS** |
+| `ts_embedded_engines` | 100 | 100 / 0 | 15.01 | 6,662.7/s | 0.11 | 0.16 | 0.25 | **PASS** |
+| `ts_embedded_engines` | 1,000 | 1,000 / 0 | 74.41 | 13,439.2/s | 0.06 | 0.11 | 0.21 | **PASS** |
+| `postgres_pglite_atomic_rpc` (`fn_enqueue_outbox_jobs` 50% dedup + `fn_update_expense_atomic`) | 10 | 10 / 0 | 19.24 | 519.7/s | 15.40 | 17.98 | 17.98 | `outboxRows=5`, `balance+expense=1000000.00` (**PASS**) |
+| `postgres_pglite_atomic_rpc` | 100 | 100 / 0 | 70.42 | 1,420.0/s | 53.17 | 67.66 | 69.05 | `outboxRows=50`, `balance+expense=1000000.00` (**PASS**) |
+| `postgres_pglite_atomic_rpc` | 1,000 | 1,000 / 0 | 613.67 | 1,629.5/s | 431.99 | 594.34 | 608.40 | `outboxRows=500`, `balance+expense=1000000.00` (**PASS**) |
+| `python_fastapi_asgi` (`/api/py/health` + `/calculations/portfolio` + `/calculations/fno`) | 10 | 10 / 0 | 173.98 | 57.5/s | 132.31 | 172.72 | 172.72 | All HTTP 200 OK (**PASS**) |
+| `python_fastapi_asgi` | 100 | 100 / 0 | 400.67 | 249.6/s | 316.38 | 394.92 | 397.84 | All HTTP 200 OK (**PASS**) |
+| `python_fastapi_asgi` | 1,000 | 1,000 / 0 | 4,357.88 | 229.5/s | 3,707.42 | 4,086.11 | 4,130.18 | All HTTP 200 OK (**PASS**) |
+| `hosted_next_health_readonly` (`arthax.vercel.app/api/health`) | 10 | 10 / 0 | 473.19 | 21.1/s | 368.70 | 444.68 | 444.68 | Bounded read-only live HTTP 200 OK |
+| `hosted_next_health_readonly` | 50 | 50 / 0 | 755.24 | 66.2/s | 310.64 | 678.20 | 751.49 | Bounded read-only live HTTP 200 OK (repeated burst triggers Upstash 429 rate-limit as designed) |
+| `hosted_py_health_readonly` (`arthax.vercel.app/api/py/health`) | 10 | 10 / 0 | 239.64 | 41.7/s | 150.16 | 239.61 | 239.61 | Bounded read-only live HTTP 200 OK |
+
+### Honest Scope Distinction
+- `10 / 100 / 1,000` atomic SQL and calculation concurrency measurements were executed locally against WASM PostgreSQL (`PGlite`), Node/V8 (`embeddedEngine.ts`), and FastAPI ASGI (`api.index:app`); `100`/`1,000`-user sustained authenticated multi-tenant soak tests against hosted Supabase Free/Pro connection pools were deliberately omitted to avoid rate-limiting or disrupting live Production workloads.

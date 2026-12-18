@@ -522,7 +522,30 @@ class SbiBankAdapter(BaseBankAdapter):
                         continue
 
                 if current_tx:
-                    current_tx["narration_parts"].append(s_line)
+                    upper_s = s_line.upper()
+                    if any(
+                        k in upper_s
+                        for k in (
+                            "STATEMENT SUMMARY",
+                            "STATEMENT PERIOD",
+                            "OPENING BALANCE",
+                            "CLOSING BALANCE",
+                            "BROUGHT FORWARD",
+                            "CARRIED FORWARD",
+                            "END OF STATEMENT",
+                            "STATE BANK OF INDIA",
+                            "TXN DATE",
+                            "VALUE DATE",
+                            "PAGE ",
+                            "TOTAL ",
+                        )
+                    ):
+                        tx_item = self._finalize_pdf_tx(current_tx)
+                        if tx_item:
+                            transactions.append(tx_item)
+                        current_tx = None
+                    else:
+                        current_tx["narration_parts"].append(s_line)
 
             if current_tx:
                 tx_item = self._finalize_pdf_tx(current_tx)

@@ -29,43 +29,98 @@ from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
 
 
 def detect_bank_name_from_text(text: str) -> str:
+    """
+    Score statement text using header-first weighting and bank-brand phrases so
+    counterparty IFSC/bank names inside NEFT/IMPS/UPI narrations (e.g. 'NEFT CR-HDFC0000123'
+    on a Kotak statement) do not hijack the true issuing bank.
+    """
+    if not text:
+        return "BANK"
+
+    lines = [ln.strip().upper() for ln in text.splitlines() if ln.strip()]
+    header_block = "\n".join(lines[:15])
     upper = text.upper()
-    if "STATE BANK OF INDIA" in upper or "SBIN" in upper:
-        return "SBI"
-    if "HDFC" in upper:
-        return "HDFC"
-    if "ICICI" in upper:
-        return "ICICI"
-    if "AXIS" in upper or "UTIB" in upper:
-        return "AXIS"
-    if "KOTAK" in upper or "KKBK" in upper:
-        return "KOTAK"
-    if (
-        "INDIAN BANK" in upper
-        or "INDIANBANK" in upper
-        or "INDBANK" in upper
-        or "ALLAHABAD BANK" in upper
-        or "INDOASIS" in upper
-        or "IDIB" in upper
-    ):
-        return "INDIAN_BANK"
-    if "PUNJAB NATIONAL BANK" in upper or "PNB" in upper:
-        return "PNB"
-    if "BANK OF BARODA" in upper or "BARB" in upper:
-        return "BANK_OF_BARODA"
-    if "CANARA BANK" in upper or "CNRB" in upper:
-        return "CANARA_BANK"
-    if "UNION BANK" in upper or "UBIN" in upper:
-        return "UNION_BANK"
-    if "STANDARD CHARTERED" in upper or "SCBL" in upper:
-        return "STANDARD_CHARTERED"
-    if "INDUSIND" in upper or "INDB" in upper:
-        return "INDUSIND"
-    if "IDFC" in upper:
-        return "IDFC_FIRST"
-    if "FEDERAL BANK" in upper:
-        return "FEDERAL_BANK"
-    return "BANK"
+
+    bank_signals = {
+        "SBI": {
+            "strong": ("STATE BANK OF INDIA", "ONLINESBI", "SBI YONO", "SBIN0"),
+            "medium": ("SBIN", "STATE BANK"),
+        },
+        "HDFC": {
+            "strong": ("HDFC BANK", "HDFCBANK.COM", "HDFC0"),
+            "medium": ("HDFC",),
+        },
+        "ICICI": {
+            "strong": ("ICICI BANK", "ICICIBANK.COM", "ICIC0"),
+            "medium": ("ICICI",),
+        },
+        "AXIS": {
+            "strong": ("AXIS BANK", "AXISBANK.COM", "UTIB0"),
+            "medium": ("UTIB", "AXIS"),
+        },
+        "KOTAK": {
+            "strong": ("KOTAK MAHINDRA BANK", "KOTAK.COM", "KKBK0"),
+            "medium": ("KOTAK", "KKBK"),
+        },
+        "INDIAN_BANK": {
+            "strong": ("INDIAN BANK", "INDIANBANK", "ALLAHABAD BANK", "INDOASIS", "IDIB0"),
+            "medium": ("INDBANK", "IDIB"),
+        },
+        "PNB": {
+            "strong": ("PUNJAB NATIONAL BANK", "PNBINDIA", "PUNB0"),
+            "medium": ("PNB",),
+        },
+        "BANK_OF_BARODA": {
+            "strong": ("BANK OF BARODA", "BOBWORLD", "BARB0"),
+            "medium": ("BARB",),
+        },
+        "CANARA_BANK": {
+            "strong": ("CANARA BANK", "CNRB0"),
+            "medium": ("CNRB",),
+        },
+        "UNION_BANK": {
+            "strong": ("UNION BANK", "UBIN0"),
+            "medium": ("UBIN",),
+        },
+        "STANDARD_CHARTERED": {
+            "strong": ("STANDARD CHARTERED", "SCBL0"),
+            "medium": ("SCBL",),
+        },
+        "INDUSIND": {
+            "strong": ("INDUSIND BANK", "INDB0"),
+            "medium": ("INDUSIND", "INDB"),
+        },
+        "IDFC_FIRST": {
+            "strong": ("IDFC FIRST", "IDFCBANK", "IDFB0"),
+            "medium": ("IDFC",),
+        },
+        "FEDERAL_BANK": {
+            "strong": ("FEDERAL BANK", "FDRL0"),
+            "medium": ("FDRL",),
+        },
+    }
+
+    best_bank = "BANK"
+    best_score = 0
+    for bank, pats in bank_signals.items():
+        score = 0
+        for p in pats["strong"]:
+            if p in header_block:
+                score += 120
+            elif p in upper:
+                # Counterparty IFSC strings (e.g. HDFC0000123 inside NEFT/IMPS/UPI body) get low weight
+                is_ifsc_prefix = p.endswith("0") and len(p) == 5
+                score += 15 if is_ifsc_prefix else 50
+        for p in pats["medium"]:
+            if p in header_block:
+                score += 40
+            elif p in upper:
+                score += 10
+        if score > best_score:
+            best_score = score
+            best_bank = bank
+
+    return best_bank if best_score > 0 else "BANK"
 
 
 class GenericPdfBankAdapter(BaseBankAdapter):

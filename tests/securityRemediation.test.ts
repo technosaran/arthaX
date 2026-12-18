@@ -216,6 +216,27 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
 
       // Explicit ENCRYPTION_LEGACY_KEY ciphertext succeeds
       expect(cryptoMod.decryptSensitiveData(encryptedWithOldKey, "broker-credentials")).toBe("secret-api-token");
+
+      // Inspect lineage and rotate legacy ciphertext cleanly to active primary ENCRYPTION_MASTER_KEY
+      expect(cryptoMod.inspectEncryptionLineage(encryptedWithOldKey, "broker-credentials")).toEqual({
+        format: "enc_v1",
+        keySource: "enc_v1_legacy",
+        needsRotation: true,
+      });
+
+      const rotated = cryptoMod.reEncryptToPrimaryMasterKey(encryptedWithOldKey, "broker-credentials");
+      expect(rotated.rotated).toBe(true);
+      expect(rotated.previousSource).toBe("enc_v1_legacy");
+      expect(rotated.value).not.toBe(encryptedWithOldKey);
+
+      // Once ENCRYPTION_LEGACY_KEY is removed, rotated envelope still decrypts with ONLY primary ENCRYPTION_MASTER_KEY
+      vi.stubEnv("ENCRYPTION_LEGACY_KEY", "");
+      expect(cryptoMod.inspectEncryptionLineage(rotated.value, "broker-credentials")).toEqual({
+        format: "enc_v1",
+        keySource: "enc_v1_primary",
+        needsRotation: false,
+      });
+      expect(cryptoMod.decryptSensitiveData(rotated.value, "broker-credentials")).toBe("secret-api-token");
     });
   });
 

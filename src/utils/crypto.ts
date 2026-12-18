@@ -345,6 +345,132 @@ export function rotateEncryptionKey(
   return encryptSensitiveData(plaintext, context);
 }
 
+export type EncryptionKeyLineageSource =
+  | "empty"
+  | "plaintext"
+  | "enc_v1_primary"
+  | "enc_v1_previous"
+  | "enc_v1_legacy"
+  | "enc_v1_dev_fallback"
+  | "enc_v1_unreadable";
+
+export interface EncryptionLineageResult {
+  format: "empty" | "plaintext" | "enc_v1";
+  keySource: EncryptionKeyLineageSource;
+  needsRotation: boolean;
+}
+
+/**
+ * Inspects which key slot decrypts an encrypted envelope WITHOUT returning or logging plaintext.
+ * Helps audit ENCRYPTION_LEGACY_KEY / ENCRYPTION_MASTER_KEY_PREVIOUS before retirement.
+ */
+export function inspectEncryptionLineage(
+  ciphertext: string | null | undefined,
+  context: string = "broker-credentials"
+): EncryptionLineageResult {
+  if (ciphertext === null || ciphertext === undefined || ciphertext === "") {
+    return { format: "empty", keySource: "empty", needsRotation: false };
+  }
+  if (!ciphertext.startsWith("enc:v1:")) {
+    return { format: "plaintext", keySource: "plaintext", needsRotation: true };
+  }
+
+  const parts = ciphertext.split(":");
+  if (parts.length !== 5 || parts[0] !== "enc" || parts[1] !== "v1") {
+    return { format: "enc_v1", keySource: "enc_v1_unreadable", needsRotation: false };
+  }
+  const iv = Buffer.from(parts[2], "hex");
+  const authTag = Buffer.from(parts[3], "hex");
+  const encryptedHex = parts[4];
+  if (iv.length !== IV_LENGTH || authTag.length !== AUTH_TAG_LENGTH) {
+    return { format: "enc_v1", keySource: "enc_v1_unreadable", needsRotation: false };
+  }
+
+  const tryDecryptWithKey = (keyBuf: Buffer): boolean => {
+    try {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", keyBuf, iv, { authTagLength: AUTH_TAG_LENGTH });
+      decipher.setAuthTag(authTag);
+      decipher.update(encryptedHex, "hex", "utf8");
+      decipher.final("utf8");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    const primaryKey = getDerivedKey("arthax-credential-salt", context);
+    if (tryDecryptWithKey(primaryKey)) {
+      return { format: "enc_v1", keySource: "enc_v1_primary", needsRotation: false };
+    }
+  } catch {
+    // Master key missing or invalid; continue checking configured secondary keys safely
+  }
+
+  const isProd = isProductionOrPreviewEnv();
+  const prevSecret = process.env.ENCRYPTION_MASTER_KEY_PREVIOUS;
+  if (prevSecret && prevSecret.trim() && (!isProd || !isPlaceholderSecret(prevSecret))) {
+    const prevKey = getDerivedKey("arthax-credential-salt", context, prevSecret.trim());
+    if (tryDecryptWithKey(prevKey)) {
+      return { format: "enc_v1", keySource: "enc_v1_previous", needsRotation: true };
+    }
+  }
+
+  const legacySecret = process.env.ENCRYPTION_LEGACY_KEY;
+  if (legacySecret && legacySecret.trim() && (!isProd || !isPlaceholderSecret(legacySecret))) {
+    const legKey = getDerivedKey("arthax-credential-salt", context, legacySecret.trim());
+    if (tryDecryptWithKey(legKey)) {
+      return { format: "enc_v1", keySource: "enc_v1_legacy", needsRotation: true };
+    }
+  }
+
+  if (!isProd) {
+    const devKey = getDerivedKey("arthax-credential-salt", context, "test-master-encryption-key-32-chars-long!");
+    if (tryDecryptWithKey(devKey)) {
+      return { format: "enc_v1", keySource: "enc_v1_dev_fallback", needsRotation: true };
+    }
+  }
+
+  return { format: "enc_v1", keySource: "enc_v1_unreadable", needsRotation: false };
+}
+
+/**
+ * Forces fresh encryption under the active ENCRYPTION_MASTER_KEY (even for existing enc:v1: rows)
+ * and verifies immediate decryption with only the primary key material.
+ */
+export function reEncryptToPrimaryMasterKey(
+  rawOrCiphertext: string | null | undefined,
+  context: string = "broker-credentials"
+): { rotated: boolean; previousSource: EncryptionKeyLineageSource; value: string | null } {
+  const lineage = inspectEncryptionLineage(rawOrCiphertext, context);
+  if (lineage.keySource === "empty") {
+    return { rotated: false, previousSource: "empty", value: null };
+  }
+  if (!lineage.needsRotation) {
+    return { rotated: false, previousSource: lineage.keySource, value: rawOrCiphertext ?? null };
+  }
+
+  const plaintext = decryptSensitiveData(rawOrCiphertext, context, { allowPlaintextFallback: true });
+  if (!plaintext) {
+    return { rotated: false, previousSource: lineage.keySource, value: null };
+  }
+
+  // Encrypt fresh envelope directly using active ENCRYPTION_MASTER_KEY (bypass idempotency check)
+  const key = getDerivedKey("arthax-credential-salt", context);
+  const iv = crypto.randomBytes(IV_LENGTH);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv, { authTagLength: AUTH_TAG_LENGTH });
+  let ciphertext = cipher.update(plaintext, "utf8", "hex");
+  ciphertext += cipher.final("hex");
+  const authTag = cipher.getAuthTag().toString("hex");
+  const freshEnvelope = `enc:${ENCRYPTION_VERSION}:${iv.toString("hex")}:${authTag}:${ciphertext}`;
+
+  const postLineage = inspectEncryptionLineage(freshEnvelope, context);
+  if (postLineage.keySource !== "enc_v1_primary") {
+    throw new Error(`[Crypto Rotation] Post-rotation primary key verification failed (${postLineage.keySource})`);
+  }
+  return { rotated: true, previousSource: lineage.keySource, value: freshEnvelope };
+}
+
 /**
  * Masks an API key for safe UI rendering and client response.
  * Example: 'abcdef123456789' -> 'abc•••••789'

@@ -565,3 +565,129 @@ def test_golden_wrong_password_pdf_returns_password_required():
     assert right.import_eligible is True
     assert len(right.transactions) == 1
     assert right.metadata.closing_balance == Decimal("4750.00")
+
+
+def _make_multipage_pdf(pages: list[list[str]], password: str | None = None) -> bytes:
+    doc = pymupdf.open()
+    for page_lines in pages:
+        page = doc.new_page()
+        y = 45
+        for ln in page_lines:
+            page.insert_text((36, y), ln, fontsize=9)
+            y += 16
+    if password:
+        raw = doc.tobytes(
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw=password,
+            user_pw=password,
+            permissions=pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_PRINT,
+        )
+    else:
+        raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def test_golden_kotak_multipage_wrapped_cr_dr_pdf():
+    """Golden anonymized multi-page Kotak PDF with wrapped narrations and Dr/Cr markers."""
+    pdf_bytes = _make_multipage_pdf([
+        [
+            "KOTAK MAHINDRA BANK STATEMENT",
+            "Account No: XXXX9012 CRN: 55110022 IFSC: KKBK0000421",
+            "Period: 01/11/2026 to 15/11/2026",
+            "Opening Balance: 45,000.00",
+            "Date Description Chq / Ref No Amount Dr / Cr Balance",
+            "01/11/2026 UPI/ZOMATO MEDIA/329100112233 UPI-1001 645.00 (Dr) 44,355.00",
+            "03/11/2026 NEFT CR-HDFC0000123-ACME PAYROLL NEFT-8821 85,000.00 (Cr) 1,29,355.00",
+            "SALARY NOV 2026",
+        ],
+        [
+            "KOTAK MAHINDRA BANK STATEMENT - PAGE 2",
+            "Date Description Chq / Ref No Amount Dr / Cr Balance",
+            "06/11/2026 MB: SELF TRANSFER TO RD 550022 MB-9910 20,000.00 (Dr) 1,09,355.00",
+            "10/11/2026 IMPS/9911882277/HOUSE RENT NOV IMPS-4421 28,000.00 (Dr) 81,355.00",
+            "Closing Balance: 81,355.00",
+        ],
+    ])
+    res = parser_registry.parse_statement(pdf_bytes, "kotak_nov_2026.pdf", bank_hint="KOTAK")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert res.bank_name == "KOTAK"
+    assert len(res.transactions) == 4
+    assert res.metadata.opening_balance == Decimal("45000.00")
+    assert res.metadata.closing_balance == Decimal("81355.00")
+    assert res.validation.total_credits == Decimal("85000.00")
+    assert res.validation.total_debits == Decimal("48645.00")
+    assert res.validation.reconciliation_tier == "RECONCILED"
+
+
+def test_golden_indian_bank_lakh_format_multipage_pdf():
+    """Golden anonymized Indian Bank multi-page PDF with Indian comma notation (1,25,000.00)."""
+    pdf_bytes = _make_multipage_pdf([
+        [
+            "INDIAN BANK ACCOUNT STATEMENT",
+            "A/c No: XXXXXXXX4321 IFSC: IDIB000C018",
+            "Opening Balance: 1,25,000.00",
+            "Date Particulars Cheque No Withdrawals(Dr) Deposits(Cr) Balance",
+            "01/11/2026 BY SALARY NEFT/ICIC0000102/ACME - - 95,000.00 2,20,000.00",
+            "05/11/2026 TO UPI/411122223333/BIGBASKET - 3,450.50 - 2,16,549.50",
+        ],
+        [
+            "INDIAN BANK ACCOUNT STATEMENT (Contd.)",
+            "Date Particulars Cheque No Withdrawals(Dr) Deposits(Cr) Balance",
+            "08/11/2026 TO ATM WDL CHENNAI ADYAR - 10,000.00 - 2,06,549.50",
+            "12/11/2026 BY INTEREST CREDIT OCT-NOV - - 450.50 2,07,000.00",
+            "Closing Balance: 2,07,000.00",
+        ],
+    ])
+    res = parser_registry.parse_statement(pdf_bytes, "indian_bank_nov_2026.pdf", bank_hint="INDIAN_BANK")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert res.bank_name == "INDIAN_BANK"
+    assert len(res.transactions) == 4
+    assert res.metadata.opening_balance == Decimal("125000.00")
+    assert res.metadata.closing_balance == Decimal("207000.00")
+    assert res.validation.total_credits == Decimal("95450.50")
+    assert res.validation.total_debits == Decimal("13450.50")
+
+
+def test_golden_sbi_multipage_repeated_headers_and_self_transfer_csv():
+    """Golden SBI 2-page PDF with repeated header noise plus SBI self-transfer CSV classification check."""
+    pdf_bytes = _make_multipage_pdf([
+        [
+            "STATE BANK OF INDIA",
+            "Account Number: 00000038123456789 IFSC: SBIN0000691",
+            "Opening Balance: 50000.00",
+            "Txn Date Value Date Description Ref No./Cheque No. Debit Credit Balance",
+            "02/11/2026 02/11/2026 TO TRANSFER-UPI/DR/430112233/AIRTEL UPI-901 799.00 - 49201.00",
+            "04/11/2026 04/11/2026 BY TRANSFER-NEFT*SBIN0001*SELF FUND NEFT-902 - 15000.00 64201.00",
+        ],
+        [
+            "STATE BANK OF INDIA Page 2 of 2",
+            "Txn Date Value Date Description Ref No./Cheque No. Debit Credit Balance",
+            "07/11/2026 07/11/2026 TO TRANSFER-INB/SELF TRANSFER OWN A/C INB-903 10000.00 - 54201.00",
+            "Closing Balance: 54201.00",
+        ],
+    ])
+    res = parser_registry.parse_statement(pdf_bytes, "sbi_multipage_nov2026.pdf", bank_hint="SBI")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert res.bank_name == "SBI"
+    assert len(res.transactions) == 3
+    assert res.metadata.closing_balance == Decimal("54201.00")
+    assert res.validation.total_credits == Decimal("15000.00")
+    assert res.validation.total_debits == Decimal("10799.00")
+
+    from calculation_engine.intelligence.classifier import classifier
+    from calculation_engine.intelligence.models import TransactionClassificationInput
+    self_tx = [t for t in res.transactions if "SELF" in t.original_narration.upper() and t.direction == "DEBIT"][0]
+    cls_self = classifier.classify(
+        TransactionClassificationInput(
+            original_narration=self_tx.original_narration,
+            transaction_date=self_tx.transaction_date,
+            amount=self_tx.amount,
+            direction=self_tx.direction,
+        )
+    )
+    assert cls_self.transaction_type.upper() == "INTERNAL_TRANSFER"
+    assert cls_self.is_transfer is True

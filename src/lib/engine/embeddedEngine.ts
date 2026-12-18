@@ -28,9 +28,9 @@ import {
   analyzeFnoStrategy,
   calculateIcaiFnoTurnover,
   calculateOptionGreeks,
-  calculateZerodhaCharges,
   evaluateFnoPortfolio,
   reconcilePositionExecutions,
+  resolveContractOrEstimatedFnoCharges,
   solveImpliedVolatility,
   type FnoCostBasisMethod,
   type FnoExecutionRecordInput,
@@ -409,6 +409,7 @@ export interface TaxRegimesInputs {
   home_loan_interest_24b?: number;
   hra_exemption?: number;
   other_deductions?: number;
+  special_rate_income?: number;
 }
 
 function computeSurchargeWithMarginalRelief(
@@ -468,6 +469,7 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
 
   const gross = Math.max(0, inputs.gross_income || 0);
   const nps2 = Math.max(0, inputs.nps_80ccd_2 || 0);
+  const specialRateIncome = Math.max(0, Number(inputs.special_rate_income || 0) || 0);
 
   // --- New Regime ---
   const newStdDed = newRules.standardDeduction;
@@ -477,12 +479,13 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
   let newRebate87a = 0;
   let newMarginalRelief87a = 0;
   let newTaxAfterRebate = newBaseTax;
+  const newCombinedFor87a = newTaxable + specialRateIncome;
 
-  if (newTaxable <= newRules.rebate87aMaxIncome) {
+  if (newCombinedFor87a <= newRules.rebate87aMaxIncome) {
     newRebate87a = Math.min(newBaseTax, newRules.rebate87aMaxAmount);
     newTaxAfterRebate = Math.max(0, roundMoney(newBaseTax - newRebate87a));
   } else if (newRules.marginalRelief87a) {
-    const excessOverThreshold = newTaxable - newRules.rebate87aMaxIncome;
+    const excessOverThreshold = newCombinedFor87a - newRules.rebate87aMaxIncome;
     if (newBaseTax > excessOverThreshold) {
       newMarginalRelief87a = roundMoney(newBaseTax - excessOverThreshold);
       newTaxAfterRebate = roundMoney(excessOverThreshold);
@@ -523,7 +526,7 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
 
   let oldRebate87a = 0;
   let oldTaxAfterRebate = oldBaseTax;
-  if (oldTaxable <= oldRules.rebate87aMaxIncome) {
+  if (oldTaxable + specialRateIncome <= oldRules.rebate87aMaxIncome) {
     oldRebate87a = Math.min(oldBaseTax, oldRules.rebate87aMaxAmount);
     oldTaxAfterRebate = Math.max(0, roundMoney(oldBaseTax - oldRebate87a));
   }
@@ -556,6 +559,7 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
     statuteReference: preset.statuteReference,
     recommendedRegime,
     savingsAmount,
+    specialRateIncomeExcludedFrom87a: roundMoney(specialRateIncome),
     advice,
     newRegime: {
       grossIncome: roundMoney(gross),
@@ -2784,8 +2788,25 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
   }
 
   if (inputs.charges) {
-    const ch = inputs.charges;
-    const res = calculateZerodhaCharges(ch.instrument_type, ch.side, ch.quantity, ch.price);
+    const ch = inputs.charges as Record<string, unknown>;
+    const res = resolveContractOrEstimatedFnoCharges({
+      instrumentType: ch.instrument_type as InstrumentType,
+      side: ch.side as TradeSide,
+      quantity: Number(ch.quantity),
+      price: Number(ch.price),
+      tradeDate: typeof ch.trade_date === "string" ? ch.trade_date : typeof ch.executed_at === "string" ? ch.executed_at : null,
+      isExercise: Boolean(ch.is_exercise),
+      contractCharges: ch as {
+        brokerage?: number | null;
+        stt?: number | null;
+        exchange_charges?: number | null;
+        sebi_charges?: number | null;
+        stamp_duty?: number | null;
+        gst?: number | null;
+        total_charges?: number | null;
+        charges?: number | null;
+      },
+    });
     data.zerodha_charges = {
       brokerage: res.brokerage.toFixed(2),
       stt: res.stt.toFixed(2),
@@ -2795,6 +2816,9 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
       gst: res.gst.toFixed(2),
       total_charges: res.totalCharges.toFixed(2),
       turnover: res.turnover.toFixed(2),
+      charge_source: res.chargeSource ?? "ESTIMATED_STATUTORY_FALLBACK",
+      ...(res.sttScheduleVersion ? { stt_schedule_version: res.sttScheduleVersion } : {}),
+      ...(res.sttEffectiveDate ? { stt_effective_date: res.sttEffectiveDate } : {}),
     };
   }
 

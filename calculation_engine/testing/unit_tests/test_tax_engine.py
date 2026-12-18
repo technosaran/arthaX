@@ -643,3 +643,57 @@ def test_section_50aa_debt_mf_and_surcharge_marginal_relief():
     assert new_r["surchargeMarginalRelief"] > 0.0
 
 
+def test_section_87a_excludes_special_rate_cg_and_uses_total_income_threshold():
+    """
+    Finance Act 2025 / Income-tax Act Sec 87A:
+    1. Special-rate STCG (Sec 111A) & LTCG (Sec 112A) count toward Total Income when
+       testing the ₹12,00,000 rebate threshold under AY 2026-27 New Regime.
+    2. Section 87A rebate ONLY reduces normal slab-rate tax, never Sec 111A/112A tax.
+    """
+    engine = TaxEngine()
+
+    # Case A: Normal taxable ₹9,00,000 + Sec 111A STCG ₹2,00,000 => Combined ₹11,00,000 <= ₹12L
+    # Normal tax ₹30,000 is fully rebated; STCG 20% tax = ₹40,000 remains payable (no rebate on 111A).
+    res_under = engine.execute({
+        "assessment_year": "2026-2027",
+        "gross_salary": 975000,
+        "realized_trades": [
+            {
+                "symbol": "TCS",
+                "asset_class": "equity",
+                "buy_date": "2025-05-01",
+                "sell_date": "2025-11-01",
+                "buy_amount": 100000,
+                "sell_amount": 300000,
+            }
+        ],
+    })["data"]
+    assert res_under["regimeComparison"]["specialRateIncomeExcludedFrom87a"] == 200000.0
+    assert res_under["regimeComparison"]["newRegime"]["baseIncomeTax"] == 30000.0
+    assert res_under["regimeComparison"]["newRegime"]["section87aRebate"] == 30000.0
+    assert res_under["regimeComparison"]["newRegime"]["taxAfterRebate"] == 0.0
+    assert res_under["realized"]["equityStcgTax"] == 40000.0
+
+    # Case B: Normal taxable ₹10,00,000 + Sec 111A STCG ₹3,00,000 => Combined ₹13,00,000 > ₹12L
+    # Excess ₹1,00,000 > normal slab tax ₹40,000 => zero 87A rebate & zero marginal relief.
+    res_over = engine.execute({
+        "assessment_year": "2026-2027",
+        "gross_salary": 1075000,
+        "realized_trades": [
+            {
+                "symbol": "TCS",
+                "asset_class": "equity",
+                "buy_date": "2025-05-01",
+                "sell_date": "2025-11-01",
+                "buy_amount": 100000,
+                "sell_amount": 400000,
+            }
+        ],
+    })["data"]
+    assert res_over["regimeComparison"]["specialRateIncomeExcludedFrom87a"] == 300000.0
+    assert res_over["regimeComparison"]["newRegime"]["baseIncomeTax"] == 40000.0
+    assert res_over["regimeComparison"]["newRegime"]["section87aRebate"] == 0.0
+    assert res_over["regimeComparison"]["newRegime"]["taxAfterRebate"] == 40000.0
+    assert res_over["realized"]["equityStcgTax"] == 60000.0
+
+

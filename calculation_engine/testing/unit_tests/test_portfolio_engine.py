@@ -9,6 +9,8 @@ import pytest
 from calculation_engine.modules.portfolio_engine import (
     PortfolioEngine,
     calculate_cagr,
+    calculate_modified_dietz,
+    calculate_twr,
     calculate_xirr,
     calculate_xirr_with_status,
 )
@@ -343,3 +345,84 @@ def test_cross_key_fifo_alias_unification_and_split_fallback(engine):
     assert res["realized_pnl_incomplete"] is False
     assert res["realized_pnl"] == "4000.00"
     assert res["total_pnl"] == "4000.00"
+
+
+def test_modified_dietz_hand_verified_formula(engine):
+    # Period = 100 days (2025-01-01 to 2025-04-11); V0 = 100,000; CF = +50,000 on day 50 (2025-02-20, W = 0.5); V1 = 175,000
+    # R_MD = (175000 - 100000 - 50000) / (100000 + 0.5 * 50000) = 25000 / 125000 = 20.00%
+    md = calculate_modified_dietz(
+        start_value="100000.00",
+        end_value="175000.00",
+        cash_flows=[{"date": "2025-02-20", "amount": "50000.00"}],
+        start_date="2025-01-01",
+        end_date="2025-04-11",
+    )
+    assert md["status"] == "CONVERGED"
+    assert md["period_days"] == 100
+    assert md["net_gain"] == "25000.00"
+    assert md["average_capital"] == "125000.00"
+    assert md["return_percent"] == 20.00
+
+    res = engine.calculate({
+        "valuation_date": "2025-04-11",
+        "holdings": [{"symbol": "TEST", "quantity": "100", "avg_price": "1000", "current_price": "1750", "purchase_date": "2025-01-01"}],
+        "modified_dietz_inputs": {
+            "start_value": "100000.00",
+            "end_value": "175000.00",
+            "cash_flows": [{"date": "2025-02-20", "amount": "50000.00"}],
+            "start_date": "2025-01-01",
+            "end_date": "2025-04-11",
+        },
+    })
+    assert res["modified_dietz"]["return_percent"] == 20.00
+
+
+def test_twr_subperiods_start_and_end_cashflows_hand_verified():
+    # Subperiod 1 (end cashflow): (160000 - 50000 - 100000) / 100000 = +10%
+    # Subperiod 2 (start cashflow): base = 160000 - 60000 = 100000 -> (120000 - 100000) / 100000 = +20%
+    # Chained TWR = 1.10 * 1.20 - 1 = 32.00%
+    twr = calculate_twr(
+        sub_periods=[
+            {"start_value": "100000", "end_value": "160000", "cash_flow": "50000", "cash_flow_timing": "end"},
+            {"start_value": "160000", "end_value": "120000", "cash_flow": "-60000", "cash_flow_timing": "start"},
+        ],
+        annualize=False,
+    )
+    assert twr["status"] == "CONVERGED"
+    assert twr["sub_period_returns"] == [10.0, 20.0]
+    assert twr["twr_percent"] == 32.0
+
+
+def test_xirr_multi_root_detection_and_bonus_split_partial_sale_charges(engine):
+    # Sign-flipping cash flows: -1000, +2300 (0.5 yr), -1320 (1.0 yr) have roots r=0.10 and r=0.20 (multiple_roots)
+    diag = calculate_xirr_with_status([
+        (date(2025, 1, 1), Decimal("-1000.00")),
+        (date(2025, 7, 2), Decimal("2300.00")),
+        (date(2026, 1, 1), Decimal("-1320.00")),
+    ])
+    assert diag["status"] in ("CONVERGED", "MULTIPLE_ROOTS")
+    assert diag["multiple_roots"] is True
+
+    # True FIFO Bonus (1:1) + Split (2:1) + Partial Sale spanning paid lot then zero-cost bonus lot
+    # BUY 100 @ 100 (charges 50 -> Lot 1 cost 10,050) -> BONUS +100 (Lot 2 cost 0) -> SPLIT 2:1 (+200 -> Lot 1=200 @ 50.25, Lot 2=200 @ 0)
+    # SELL #1: 160 @ 40 = 6,400 (charges 20) -> strictly consumes 160 from Lot 1 (cost 160 * 50.25 = 8,040) -> realized = -1,660.00
+    # SELL #2: 100 @ 40 = 4,000 (charges 10) -> consumes remaining 40 of Lot 1 (cost 2,010) + 60 of Bonus Lot 2 (cost 0) -> realized = +1,980.00
+    # Total realized = -1,660 + 1,980 = +320.00; remaining 140 bonus shares carry cost 0.00 -> unrealized @ 50 = 7,000.00
+    res = engine.calculate({
+        "valuation_date": "2026-01-01",
+        "holdings": [
+            {"symbol": "RELIANCE", "quantity": "140", "avg_price": "0.00", "invested_amount": "0.00", "current_price": "50.00", "purchase_date": "2025-03-01"},
+        ],
+        "transactions": [
+            {"symbol": "RELIANCE", "type": "BUY", "quantity": "100", "price": "100.00", "amount": "10000.00", "charges": "50.00", "transaction_date": "2025-01-01"},
+            {"symbol": "RELIANCE", "type": "BONUS", "quantity": "100", "transaction_date": "2025-03-01"},
+            {"symbol": "RELIANCE", "type": "SPLIT", "quantity": "200", "transaction_date": "2025-06-01"},
+            {"symbol": "RELIANCE", "type": "SELL", "quantity": "160", "price": "40.00", "amount": "6400.00", "charges": "20.00", "transaction_date": "2025-09-01"},
+            {"symbol": "RELIANCE", "type": "SELL", "quantity": "100", "price": "40.00", "amount": "4000.00", "charges": "10.00", "transaction_date": "2025-10-01"},
+        ],
+    })
+    assert res["realized_pnl_incomplete"] is False
+    assert res["realized_pnl"] == "320.00"
+    assert res["total_invested"] == "0.00"
+    assert res["unrealized_pnl"] == "7000.00"
+    assert res["total_charges"] == "80.00"

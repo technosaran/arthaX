@@ -261,6 +261,37 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
            AND p.proname IN ('increment_account_balance', 'decrement_account_balance')`
       );
       expect(badProcs.rows).toEqual([]);
+
+      // Also verify 20261218000002 FK covering indexes apply idempotently
+      const fkIdxSql = fs.readFileSync(
+        path.join(migrationsDir, "20261218000002_reconcile_staging_fk_indexes.sql"),
+        "utf8"
+      );
+      await db.exec(fkIdxSql);
+      const fkIdxRows = await db.query<{ indexname: string }>(
+        `SELECT indexname
+         FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND indexname IN (
+             'idx_bank_statements_account_id',
+             'idx_bond_transactions_statement_id',
+             'idx_bond_transactions_user_date',
+             'idx_canonical_transactions_account_id',
+             'idx_expenses_account_id',
+             'idx_income_account_id',
+             'idx_statement_password_hints_account_id'
+           )
+         ORDER BY indexname`
+      );
+      expect(fkIdxRows.rows.map((r) => r.indexname)).toEqual([
+        "idx_bank_statements_account_id",
+        "idx_bond_transactions_statement_id",
+        "idx_bond_transactions_user_date",
+        "idx_canonical_transactions_account_id",
+        "idx_expenses_account_id",
+        "idx_income_account_id",
+        "idx_statement_password_hints_account_id",
+      ]);
     } finally {
       await db.close();
     }

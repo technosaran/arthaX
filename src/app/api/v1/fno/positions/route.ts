@@ -3,8 +3,8 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import {
   calculateNextExitExecutionMetrics,
-  calculateZerodhaCharges,
   evaluateFnoPortfolio,
+  resolveContractOrEstimatedFnoCharges,
   type FnoExecutionRecordInput,
   type FnoPortfolioPositionInput,
   type OptionChainQuote,
@@ -33,8 +33,21 @@ const BrokerGreeksSchema = z
   .optional()
   .nullable();
 
+const ContractChargeFields = {
+  brokerage: z.number().nonnegative().optional().nullable(),
+  stt: z.number().nonnegative().optional().nullable(),
+  exchange_charges: z.number().nonnegative().optional().nullable(),
+  sebi_charges: z.number().nonnegative().optional().nullable(),
+  stamp_duty: z.number().nonnegative().optional().nullable(),
+  gst: z.number().nonnegative().optional().nullable(),
+  total_charges: z.number().nonnegative().optional().nullable(),
+  charges: z.number().nonnegative().optional().nullable(),
+  trade_date: z.string().max(64).optional().nullable(),
+};
+
 // Validation schemas for F&O positions
 const AddFnoPositionSchema = z.object({
+  ...ContractChargeFields,
   symbol: z.string().min(1, "Underlying symbol is required").max(30),
   instrument_type: z.enum(["CE", "PE", "FUT"]),
   strike_price: z.number().positive().optional().nullable(),
@@ -75,6 +88,7 @@ const UpdateFnoPositionSchema = z.object({
 });
 
 const SquareOffPositionSchema = z.object({
+  ...ContractChargeFields,
   id: z.string().uuid("Invalid position ID"),
   exit_price: z.number().nonnegative("Exit price must be non-negative"),
   quantity: z.number().positive("Exit quantity must be positive").optional().nullable(),
@@ -86,6 +100,7 @@ const SquareOffPositionSchema = z.object({
 });
 
 const RecordExecutionSchema = z.object({
+  ...ContractChargeFields,
   action: z.literal("RECORD_EXECUTION"),
   position_id: z.string().uuid("Invalid position ID"),
   execution_id: z.string().min(1, "execution_id is required").max(128),
@@ -235,13 +250,15 @@ export const POST = createApiRoute({
       return apiError("Option contracts (CE/PE) require a valid strike price", "BAD_REQUEST", 400, undefined, req);
     }
 
-    // 1. Calculate Zerodha entry charges
-    const entryCharges = calculateZerodhaCharges(
-      data.instrument_type,
-      data.side,
-      totalQuantity,
-      data.avg_price
-    );
+    // 1. Prioritize broker contract-note charges when provided; otherwise compute date-effective statutory fallback
+    const entryCharges = resolveContractOrEstimatedFnoCharges({
+      instrumentType: data.instrument_type,
+      side: data.side,
+      quantity: totalQuantity,
+      price: data.avg_price,
+      tradeDate: data.trade_date,
+      contractCharges: data,
+    });
 
     const suppliedMargin = data.broker_margin ?? data.user_margin ?? null;
     const isLongOption = data.instrument_type !== "FUT" && data.side === "BUY";
@@ -490,6 +507,7 @@ export const PUT = createApiRoute({
       const effectiveExecId =
         execution_id?.trim() || `exit_${id}_${crypto.randomUUID()}`;
 
+      const execTimestamp = executed_at || new Date().toISOString();
       const exitCalc = calculateNextExitExecutionMetrics({
         position: {
           id: pos.id,
@@ -499,12 +517,16 @@ export const PUT = createApiRoute({
           original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
           closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
           avg_price: Number(pos.avg_price),
+          entry_date: pos.entry_date ?? null,
+          created_at: pos.created_at ?? null,
         },
         existingExecutions: existingExecs,
         exitQuantity: exitQty,
         exitPrice: exit_price,
         executionId: effectiveExecId,
         costMethod: cost_method,
+        executedAt: parsedSquareOff.data.trade_date || execTimestamp,
+        contractCharges: parsedSquareOff.data,
       });
 
       if (exitCalc.isDuplicateExecutionId) {
@@ -530,7 +552,6 @@ export const PUT = createApiRoute({
       const exitCharges = exitCalc.exitCharges;
       const netPnL = exitCalc.netPnl;
       const execAction = exitCalc.isFullClose ? "EXIT" : "PARTIAL_EXIT";
-      const execTimestamp = executed_at || new Date().toISOString();
 
       // Prefer fn_record_fno_execution_atomic (supports partial exits + execution_id dedup + full close)
       let updatedPos: Record<string, unknown> | null = null;
@@ -818,7 +839,14 @@ export const PUT = createApiRoute({
       let grossPnl = 0;
       let netPnl = 0;
       let allocatedEntryCharges = 0;
-      let charges = calculateZerodhaCharges(pos.instrument_type, execSide, execQty, price);
+      let charges = resolveContractOrEstimatedFnoCharges({
+        instrumentType: pos.instrument_type,
+        side: execSide,
+        quantity: execQty,
+        price,
+        tradeDate: parsedExec.data.trade_date || execTimestamp,
+        contractCharges: parsedExec.data,
+      });
       let newAvgPrice: number | null = null;
 
       if (isExit) {
@@ -838,12 +866,16 @@ export const PUT = createApiRoute({
             original_quantity: pos.original_quantity != null ? Number(pos.original_quantity) : null,
             closed_quantity: pos.closed_quantity != null ? Number(pos.closed_quantity) : null,
             avg_price: Number(pos.avg_price),
+            entry_date: pos.entry_date ?? null,
+            created_at: pos.created_at ?? null,
           },
           existingExecutions: Array.isArray(priorExecData) ? (priorExecData as FnoExecutionRecordInput[]) : [],
           exitQuantity: execQty,
           exitPrice: price,
           executionId: execution_id,
           costMethod: cost_method,
+          executedAt: parsedExec.data.trade_date || execTimestamp,
+          contractCharges: parsedExec.data,
         });
 
         if (exitCalc.isDuplicateExecutionId) {

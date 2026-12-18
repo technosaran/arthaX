@@ -146,3 +146,69 @@ Closing Unit Balance: 100  Total Cost Value: 8,000  Market Value on 30-Nov-2026:
     assert res.holdings[0].current_value == Decimal("8650")
     assert res.holdings[0].current_price == Decimal("86")
 
+
+def test_cams_cas_switch_out_and_switch_in_reconcile_portfolio_cost_basis():
+    """Verify Switch-Out redemption & Switch-In acquisition preserve folio/ISIN cost basis across AssetClasses."""
+    from calculation_engine.modules.portfolio_engine import PortfolioEngine
+
+    switch_cas = """Consolidated Account Statement
+01-Apr-2025 To 31-Dec-2025
+Email Id: investor@example.com
+PAN: ABCDE1234F
+CAMS + KFintech + MFCentral
+
+PPFAS Mutual Fund
+Folio No: 77889900
+Parag Parikh Liquid Fund - Direct Plan - Growth - ISIN: INF879O01092
+10-Apr-2025  Purchase                        100,000.00    100.0000   1,000.0000   100.0000
+10-Oct-2025  Switch-Out To Flexi Cap        (105,000.00)  (100.0000)  1,050.0000     0.0000
+Closing Unit Balance: 0.0000  Total Cost Value: 0.00  Market Value on 31-Dec-2025: INR 0.00  NAV on 31-Dec-2025: INR 1,055.0000
+
+PPFAS Mutual Fund
+Folio No: 77889900
+Parag Parikh Flexi Cap Fund - Direct Plan - Growth - ISIN: INF879O01027
+10-Oct-2025  Switch-In From Liquid           105,000.00   1,050.0000   100.0000   1,050.0000
+Closing Unit Balance: 1,050.0000  Total Cost Value: 105,000.00  Market Value on 31-Dec-2025: INR 115,500.00  NAV on 31-Dec-2025: INR 110.0000
+"""
+    res = investment_parser_registry.parse_statement(_make_pdf(switch_cas), "switch_cas.pdf")
+    assert res.parsing_success is True
+    assert len(res.holdings) == 2
+    tx_types = [t.tx_type for t in res.transactions]
+    assert "BUY" in tx_types
+    assert "SWITCH_OUT" in tx_types
+    assert "SWITCH_IN" in tx_types
+
+    # Feed parsed holdings + BUY/SWITCH_OUT/SWITCH_IN into PortfolioEngine to verify end-to-end cost basis & P&L parity
+    pe = PortfolioEngine()
+    engine_res = pe.calculate({
+        "valuation_date": "2025-12-31",
+        "holdings": [
+            {
+                "symbol": h.name,
+                "isin": h.isin,
+                "quantity": str(h.quantity),
+                "avg_price": str(h.invested_amount / h.quantity) if h.quantity > 0 else "0",
+                "invested_amount": str(h.invested_amount),
+                "current_price": str(h.current_price),
+                "current_value": str(h.current_value),
+            }
+            for h in res.holdings
+        ],
+        "transactions": [
+            {
+                "symbol": t.symbol_or_scheme,
+                "isin": t.isin,
+                "type": "SELL" if t.tx_type == "SWITCH_OUT" else ("BUY" if t.tx_type == "SWITCH_IN" else t.tx_type),
+                "quantity": str(t.units),
+                "price": str(t.price_or_nav),
+                "amount": str(t.amount),
+                "transaction_date": t.tx_date.isoformat(),
+            }
+            for t in res.transactions
+        ],
+    })
+    assert engine_res["realized_pnl"] == "5000.00"
+    assert engine_res["unrealized_pnl"] == "10500.00"
+    assert engine_res["total_invested"] == "105000.00"
+    assert engine_res["current_valuation"] == "115500.00"
+

@@ -1550,6 +1550,14 @@ class TaxEngine(BaseCalculator):
         regime_breakeven = None
         gross_salary = inputs.get("gross_salary") or inputs.get("annual_income")
         if gross_salary is not None and to_decimal(gross_salary) > Decimal("0.00"):
+            special_rate_income_for_87a = (
+                max(Decimal("0.00"), adjusted_equity_stcg)
+                + max(Decimal("0.00"), equity_ltcg_gain)
+                + max(Decimal("0.00"), non_equity_ltcg_gain)
+                + max(Decimal("0.00"), bullion_ltcg_gain)
+                + max(Decimal("0.00"), bonds_ltcg_gain)
+                + max(Decimal("0.00"), crypto_gain)
+            )
             regime_comparison = self.compare_regimes(
                 gross_income=to_decimal(gross_salary),
                 deductions_80c=to_decimal(inputs.get("deductions_80c", 0)),
@@ -1559,6 +1567,7 @@ class TaxEngine(BaseCalculator):
                 home_loan_interest_24b=to_decimal(inputs.get("home_loan_interest_24b", 0)),
                 hra_exemption=to_decimal(inputs.get("hra_exemption", 0)),
                 other_deductions=to_decimal(inputs.get("other_deductions", 0)),
+                special_rate_income=special_rate_income_for_87a,
                 assessment_year=rules["assessment_year"],
                 custom_rules=custom_rules,
             )
@@ -2401,6 +2410,7 @@ class TaxEngine(BaseCalculator):
         home_loan_interest_24b: Decimal = Decimal("0.00"),
         hra_exemption: Decimal = Decimal("0.00"),
         other_deductions: Decimal = Decimal("0.00"),
+        special_rate_income: Decimal = Decimal("0.00"),
         assessment_year: Optional[str] = None,
         custom_rules: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -2409,6 +2419,11 @@ class TaxEngine(BaseCalculator):
         Calculates tax liability under both regimes with Section 87A rebate,
         Section 87A marginal relief, Section 80CCD(2) Corporate NPS deductions,
         and High-Net-Worth Surcharge with Marginal Relief.
+
+        Statutory rule (Sec 87A & Finance Act 2025 proviso): special-rate incomes
+        (Sec 111A STCG, Sec 112/112A LTCG, Sec 115BBH VDA) count toward total
+        income for checking the Rs 12L / Rs 7L / Rs 5L threshold, while 87A rebate
+        itself only reduces tax on normal slab-rate income.
         """
         rules = resolve_tax_rules(assessment_year, custom_rules)
         new_cfg = rules["new_regime"]
@@ -2423,6 +2438,7 @@ class TaxEngine(BaseCalculator):
         home_loan_interest_24b = max(Decimal("0.00"), to_decimal(home_loan_interest_24b))
         hra_exemption = max(Decimal("0.00"), to_decimal(hra_exemption))
         other_deductions = max(Decimal("0.00"), to_decimal(other_deductions))
+        special_rate_income = max(Decimal("0.00"), to_decimal(special_rate_income))
 
         # ---------------------------------------------------------
         # 1. New Tax Regime (Section 115BAC / Income-tax Act 2025)
@@ -2436,14 +2452,15 @@ class TaxEngine(BaseCalculator):
 
         new_rebate_limit = new_cfg["rebate_87a_max_income"]
         new_rebate_cap = new_cfg["rebate_87a_max_amount"]
+        new_total_income_for_87a = new_taxable_income + special_rate_income
 
-        # Section 87A Rebate & Marginal Relief
-        if new_taxable_income <= new_rebate_limit:
+        # Section 87A Rebate & Marginal Relief (tested against combined total income; applied only to normal slab tax)
+        if new_total_income_for_87a <= new_rebate_limit:
             new_rebate_87a = min(new_base_tax, new_rebate_cap)
             new_tax_after_87a = max(Decimal("0.00"), new_base_tax - new_rebate_87a)
         elif new_cfg.get("marginal_relief_87a", True):
-            # Proviso to Section 87A: tax payable shall not exceed (taxable_income - rebate_limit)
-            excess_income_over_limit = new_taxable_income - new_rebate_limit
+            # Proviso to Section 87A: normal-income tax payable shall not exceed (total_income - rebate_limit)
+            excess_income_over_limit = new_total_income_for_87a - new_rebate_limit
             if new_base_tax > excess_income_over_limit:
                 new_marginal_relief_87a = new_base_tax - excess_income_over_limit
                 new_tax_after_87a = excess_income_over_limit
@@ -2487,9 +2504,10 @@ class TaxEngine(BaseCalculator):
 
         old_rebate_limit = old_cfg["rebate_87a_max_income"]
         old_rebate_cap = old_cfg["rebate_87a_max_amount"]
+        old_total_income_for_87a = old_taxable_income + special_rate_income
 
-        # Section 87A Rebate for Old Regime (up to 5L)
-        if old_taxable_income <= old_rebate_limit:
+        # Section 87A Rebate for Old Regime (up to 5L combined total income)
+        if old_total_income_for_87a <= old_rebate_limit:
             old_rebate_87a = min(old_base_tax, old_rebate_cap)
             old_tax_after_87a = max(Decimal("0.00"), old_base_tax - old_rebate_87a)
         else:
@@ -2533,6 +2551,7 @@ class TaxEngine(BaseCalculator):
             "statuteReference": rules["statute_reference"],
             "recommendedRegime": recommended_regime,
             "savingsAmount": float(quantize_currency(savings_amount)),
+            "specialRateIncomeExcludedFrom87a": float(quantize_currency(special_rate_income)),
             "advice": advice_summary,
             "newRegime": {
                 "grossIncome": float(quantize_currency(gross_income)),

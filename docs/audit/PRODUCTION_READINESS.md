@@ -1,7 +1,7 @@
 # ArthaX — Production Readiness Report
 
 **Audit Date:** 2026-12-18  
-**Verified Commits:** `1c20c49` (security/calculation/parser remediation) -> `c61bb70` (live backup restore verification fix)  
+**Verified Commits:** `1c20c49` -> `c61bb70` -> `e091d2f` -> current working remediation release (`main`)  
 **Production URL:** `https://arthax.vercel.app`
 
 ---
@@ -12,9 +12,11 @@
 - **ESLint (`npm run lint`):** `0` errors, `0` warnings.
 - **TypeScript (`npm run typecheck`):** `0` errors.
 - **Next.js Production Build (`npm run build`):** `0` errors (`74/74` static pages generated).
-- **Vitest (`npm test`):** `134` files passed, `992` tests passed, `0` failed (includes `portfolioMetricsParity.test.ts` `CalculationStatus` differential parity, PGlite replay, and backup verification).
-- **Pytest (`npm run test:py`):** `411` passed, `0` failed (including `CalculationStatus` + `localcontext(prec>=60)` Hypothesis invariants, multi-factor statement candidate scoring, OCR page diagnostics, and expanded golden bank/investment statements).
-- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed (`3.1m`) in Chromium against `tests/e2e/mock-backend.cjs`.
+- **Vitest (`npm test`):** `134` files passed, `993` tests passed, `0` failed (includes `portfolioMetricsParity.test.ts`, F&O date-effective & contract-note override tests, Sec 87A special-rate parity, encryption-key rotation regression, PGlite replay `20261218000002`, and backup verification).
+- **Pytest (`npm run test:py`):** `419` passed, `0` failed (including `CalculationStatus` + Hypothesis invariants, date-effective F&O STT, Sec 87A Total Income threshold, Modified Dietz/TWR/Bonus+Split FIFO regressions, Kotak/Indian Bank/SBI multi-page PDFs, and CAMS CAS Switch reconciliation).
+- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed (`1.9m`) in Chromium against `tests/e2e/mock-backend.cjs`.
+- **Controlled Concurrency & Atomicity (`scripts/runConcurrencyBenchmark.ts`):** Local `10 / 100 / 1,000` waves passed `100%` across TS embedded engines (`13,439 ops/s` at 1,000), PGlite atomic RPCs (`1,629.5 ops/s` at 1,000 with exact dedup & balance conservation), and FastAPI ASGI (`229.5 req/s` at 1,000); bounded live health bursts (`10` & `50` GETs on `/api/health`, `10` on `/api/py/health`) returned `200 OK`.
+- **Encryption-Key Lineage (`scripts/verifyEncryptionKeyLineage.ts`):** Read-only scan of live Production confirmed `12/12` non-null secret fields on `enc_v1_primary` (`totalNeedsRotation=0`, `totalUnreadable=0`, `legacyKeySafeToRetire=true`).
 - **Mobile (`mobile/`):** `npx tsc --noEmit` (`0` errors) and `node scripts/verifyAfceEngine.js` (`4/4` checks passed).
 - **Supply Chain (`npm audit --omit=dev`):** `0` vulnerabilities.
 - **GitHub Actions CI / CD (`1c20c49` / `c61bb70`):**
@@ -37,7 +39,7 @@
 
 1. **Supabase Leaked Password Protection (`auth_leaked_password_protection`):**
    - Disabled in Supabase Auth (Pro-plan feature; intentionally not enabled automatically without Pro-plan approval).
-2. **Independent Statutory Tax Sign-Off (`R-04`):**
-   - AY `2027-2028` (`BUDGET_2026_NEW_REGIME`) and F&O statutory rate schedules remain simulation parameters with non-advisory disclaimers until externally signed off against gazetted notifications.
-3. **Multi-User Hosted Load Testing & Key Lineage (`R-06`):**
-   - Controlled 10/100/1000-user hosted load testing on Staging and legacy `enc:v1:` key rotation audit remain post-release operational follow-ups.
+2. **Independent Statutory Tax Sign-Off:**
+   - AY `2027-2028` (`BUDGET_2026_NEW_REGIME`) retains non-advisory simulation disclaimers pending external tax-counsel sign-off against gazetted rules (date-effective Finance Act 2026 F&O STT schedules and Sec 87A special-rate CG exclusions are implemented & tested).
+3. **Sustained Multi-Tenant Staging Soak Test (Optional Future Hardening):**
+   - Local `10 / 100 / 1,000` concurrency and bounded live health bursts (`10` / `50` GETs) passed; dedicated multi-user authenticated Staging soak tests require an explicit Staging rate-limit waiver to avoid hitting production/staging IP limits.

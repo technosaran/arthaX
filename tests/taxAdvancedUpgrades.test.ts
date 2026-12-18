@@ -7,6 +7,7 @@ import {
   analyzeTaxGainHarvesting,
   solveRegimeBreakevenDeductions,
 } from "@/utils/taxRules";
+import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
 
 describe("TypeScript TaxRules Upgrades (Surcharge, Sec 234C, Tax-Gain Harvesting, Breakeven Solver)", () => {
   it("computes statutory surcharge tiers, 15% Equity 111A/112A cap, and marginal relief", () => {
@@ -154,5 +155,29 @@ describe("TypeScript TaxRules Upgrades (Surcharge, Sec 234C, Tax-Gain Harvesting
     });
     expect(resOld.status).toBe("OLD_ALWAYS_BETTER");
     expect(resOld.breakeven_total_deductions).toBeNull();
+  });
+
+  it("includes special-rate STCG/LTCG in Sec 87A total-income threshold and excludes special-rate income from rebate parity", () => {
+    // Combined total income = 9L (normal) + 2L (STCG 111A) = 11L <= 12L -> full 30k rebate on normal slab tax
+    const under = executeTaxRegimesTS({
+      gross_income: 975_000,
+      special_rate_income: 200_000,
+      assessment_year: "2026-2027",
+    });
+    expect(under.specialRateIncomeExcludedFrom87a).toBe(200_000);
+    expect(under.newRegime.baseIncomeTax).toBe(30_000);
+    expect(under.newRegime.section87aRebate).toBe(30_000);
+    expect(under.newRegime.taxAfterRebate).toBe(0);
+
+    // Combined total income = 10L (normal) + 3L (STCG 111A) = 13L > 12L -> zero 87A rebate on 40k normal tax
+    const over = executeTaxRegimesTS({
+      gross_income: 1_075_000,
+      special_rate_income: 300_000,
+      assessment_year: "2026-2027",
+    });
+    expect(over.specialRateIncomeExcludedFrom87a).toBe(300_000);
+    expect(over.newRegime.baseIncomeTax).toBe(40_000);
+    expect(over.newRegime.section87aRebate).toBe(0);
+    expect(over.newRegime.taxAfterRebate).toBe(40_000);
   });
 });

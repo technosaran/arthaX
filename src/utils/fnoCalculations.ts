@@ -5,6 +5,23 @@
 
 import { addMoney, mulMoney, roundMoney, subMoney, sumMoney } from "@/utils/money";
 
+export type FnoSttScheduleVersion = "PRE_OCT_2024" | "FINANCE_ACT_2_2024" | "FINANCE_ACT_2026";
+export type FnoChargeSource = "BROKER_CONTRACT_NOTE" | "ESTIMATED_STATUTORY_FALLBACK";
+
+export interface FnoSttSchedule {
+  version: FnoSttScheduleVersion;
+  effectiveDate: string;
+  tradeDate: string;
+  futSellSttRate: number;
+  optSellSttRate: number;
+  optExerciseSttRate: number;
+}
+
+export interface ZerodhaChargesOptions {
+  tradeDate?: string | null;
+  isExercise?: boolean;
+}
+
 export interface ZerodhaChargesBreakdown {
   brokerage: number;
   stt: number;
@@ -14,13 +31,70 @@ export interface ZerodhaChargesBreakdown {
   gst: number;
   totalCharges: number;
   turnover: number;
+  sttScheduleVersion?: FnoSttScheduleVersion;
+  sttEffectiveDate?: string;
+  chargeSource?: FnoChargeSource;
+}
+
+function normalizeFnoTradeDateIso(tradeDate?: string | null): string {
+  if (typeof tradeDate === "string") {
+    const trimmed = tradeDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+      return trimmed.slice(0, 10);
+    }
+  }
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+/**
+ * Resolves date-effective Indian F&O statutory STT rates:
+ * - Pre-Oct 1, 2024: FUT sell 0.0125%, OPT sell 0.0625%, OPT exercise 0.125%
+ * - Oct 1, 2024 – Mar 31, 2026 (Finance (No. 2) Act, 2024): FUT sell 0.02%, OPT sell 0.10%, OPT exercise 0.125%
+ * - Apr 1, 2026+ (Finance Act, 2026): FUT sell 0.05%, OPT sell 0.15%, OPT exercise 0.15%
+ */
+export function resolveFnoSttSchedule(tradeDate?: string | null): FnoSttSchedule {
+  const effDate = normalizeFnoTradeDateIso(tradeDate);
+  if (effDate >= "2026-04-01") {
+    return {
+      version: "FINANCE_ACT_2026",
+      effectiveDate: "2026-04-01",
+      tradeDate: effDate,
+      futSellSttRate: 0.0005,
+      optSellSttRate: 0.0015,
+      optExerciseSttRate: 0.0015,
+    };
+  }
+  if (effDate >= "2024-10-01") {
+    return {
+      version: "FINANCE_ACT_2_2024",
+      effectiveDate: "2024-10-01",
+      tradeDate: effDate,
+      futSellSttRate: 0.0002,
+      optSellSttRate: 0.001,
+      optExerciseSttRate: 0.00125,
+    };
+  }
+  return {
+    version: "PRE_OCT_2024",
+    effectiveDate: "2013-06-01",
+    tradeDate: effDate,
+    futSellSttRate: 0.000125,
+    optSellSttRate: 0.000625,
+    optExerciseSttRate: 0.00125,
+  };
 }
 
 export function calculateZerodhaCharges(
   instrumentType: "CE" | "PE" | "FUT",
   side: "BUY" | "SELL",
   quantity: number,
-  price: number
+  price: number,
+  options?: ZerodhaChargesOptions
 ): ZerodhaChargesBreakdown {
   if (!Number.isFinite(quantity) || !Number.isFinite(price) || quantity <= 0 || price < 0) {
     return {
@@ -35,24 +109,26 @@ export function calculateZerodhaCharges(
     };
   }
 
+  const sched = resolveFnoSttSchedule(options?.tradeDate);
+  const isExercise = Boolean(options?.isExercise);
   const turnover = roundMoney(quantity * price);
 
   // Zerodha Flat Brokerage: ₹20 per executed order or 0.03% (whichever is lower)
   const brokerage = Math.min(20, roundMoney(turnover * 0.0003));
 
-  // STT / CTT (Securities Transaction Tax)
+  // Date-effective STT (Finance Act 2026 / Finance (No. 2) Act 2024 / pre-Oct 2024)
   let stt = 0;
-  if (instrumentType === "FUT") {
-    // Futures: 0.02% on sell side turnover
-    if (side === "SELL") stt = roundMoney(turnover * 0.0002);
-  } else {
-    // Options: 0.125% of premium on sell side turnover
-    if (side === "SELL") stt = roundMoney(turnover * 0.00125);
+  if (side === "SELL" || (instrumentType !== "FUT" && isExercise)) {
+    const sttRate =
+      instrumentType === "FUT"
+        ? sched.futSellSttRate
+        : isExercise
+          ? sched.optExerciseSttRate
+          : sched.optSellSttRate;
+    stt = roundMoney(turnover * sttRate);
   }
 
   // Exchange transaction charges (NSE)
-  // Options: 0.0495% of premium
-  // Futures: 0.0019% of turnover
   const exchangeCharges =
     instrumentType === "FUT"
       ? roundMoney(turnover * 0.000019)
@@ -81,7 +157,90 @@ export function calculateZerodhaCharges(
     gst,
     totalCharges,
     turnover,
+    sttScheduleVersion: sched.version,
+    sttEffectiveDate: sched.effectiveDate,
+    chargeSource: "ESTIMATED_STATUTORY_FALLBACK",
   };
+}
+
+export interface ContractNoteChargeOverrides {
+  brokerage?: number | null;
+  stt?: number | null;
+  exchange_charges?: number | null;
+  sebi_charges?: number | null;
+  stamp_duty?: number | null;
+  gst?: number | null;
+  total_charges?: number | null;
+  charges?: number | null;
+}
+
+/**
+ * Prioritizes broker contract-note actual charges when supplied; falls back to
+ * date-effective statutory estimation otherwise.
+ */
+export function resolveContractOrEstimatedFnoCharges(params: {
+  instrumentType: "CE" | "PE" | "FUT";
+  side: "BUY" | "SELL";
+  quantity: number;
+  price: number;
+  tradeDate?: string | null;
+  isExercise?: boolean;
+  contractCharges?: ContractNoteChargeOverrides | null;
+}): ZerodhaChargesBreakdown {
+  const { instrumentType, side, quantity, price, tradeDate, isExercise, contractCharges } = params;
+  const est = calculateZerodhaCharges(instrumentType, side, quantity, price, {
+    tradeDate,
+    isExercise,
+  });
+
+  if (contractCharges) {
+    const parts = [
+      contractCharges.brokerage,
+      contractCharges.stt,
+      contractCharges.exchange_charges,
+      contractCharges.sebi_charges,
+      contractCharges.stamp_duty,
+      contractCharges.gst,
+    ];
+    const hasParts = parts.some((v) => v !== null && v !== undefined && Number.isFinite(Number(v)));
+    const explicitTotal =
+      contractCharges.total_charges !== null &&
+      contractCharges.total_charges !== undefined &&
+      Number.isFinite(Number(contractCharges.total_charges))
+        ? roundMoney(Number(contractCharges.total_charges))
+        : contractCharges.charges !== null &&
+            contractCharges.charges !== undefined &&
+            Number.isFinite(Number(contractCharges.charges))
+          ? roundMoney(Number(contractCharges.charges))
+          : null;
+
+    if (hasParts || explicitTotal !== null) {
+      const brokerage = hasParts ? roundMoney(Number(contractCharges.brokerage ?? 0)) : 0;
+      const stt = hasParts ? roundMoney(Number(contractCharges.stt ?? 0)) : 0;
+      const exchangeCharges = hasParts ? roundMoney(Number(contractCharges.exchange_charges ?? 0)) : 0;
+      const sebiCharges = hasParts ? roundMoney(Number(contractCharges.sebi_charges ?? 0)) : 0;
+      const stampDuty = hasParts ? roundMoney(Number(contractCharges.stamp_duty ?? 0)) : 0;
+      const gst = hasParts ? roundMoney(Number(contractCharges.gst ?? 0)) : 0;
+      const totalCharges =
+        explicitTotal !== null
+          ? explicitTotal
+          : roundMoney(brokerage + stt + exchangeCharges + sebiCharges + stampDuty + gst);
+
+      return {
+        brokerage,
+        stt,
+        exchangeCharges,
+        sebiCharges,
+        stampDuty,
+        gst,
+        totalCharges,
+        turnover: est.turnover,
+        chargeSource: "BROKER_CONTRACT_NOTE",
+      };
+    }
+  }
+
+  return est;
 }
 
 /**
@@ -1353,8 +1512,10 @@ export function calculateIcaiFnoTurnover(trades: IcaiTradeInput[]): IcaiTurnover
       tradeCharges = roundMoney(t.total_charges);
     } else if (qty > 0 && (entryP > 0 || exitP > 0)) {
       const exitSide: TradeSide = side === "BUY" ? "SELL" : "BUY";
-      const cIn = calculateZerodhaCharges(t.instrument_type, side, qty, entryP).totalCharges;
-      const cOut = calculateZerodhaCharges(t.instrument_type, exitSide, qty, exitP).totalCharges;
+      const inDate = (t as { entry_date?: string; trade_date?: string }).entry_date || (t as { trade_date?: string }).trade_date;
+      const outDate = (t as { exit_date?: string; trade_date?: string }).exit_date || (t as { trade_date?: string }).trade_date;
+      const cIn = calculateZerodhaCharges(t.instrument_type, side, qty, entryP, { tradeDate: inDate }).totalCharges;
+      const cOut = calculateZerodhaCharges(t.instrument_type, exitSide, qty, exitP, { tradeDate: outDate }).totalCharges;
       tradeCharges = addMoney(cIn, cOut);
     }
 
@@ -1548,7 +1709,8 @@ function resolveExecutionChargesAmount(
       exec.instrument_type || fallbackInstrumentType,
       exec.side,
       Number(exec.quantity) || 0,
-      Number(exec.price) || 0
+      Number(exec.price) || 0,
+      { tradeDate: exec.executed_at || exec.created_at || null }
     ).totalCharges;
   }
   return 0;
@@ -1807,12 +1969,16 @@ export function calculateNextExitExecutionMetrics(params: {
     original_quantity?: number | null;
     closed_quantity?: number | null;
     avg_price: number;
+    entry_date?: string | null;
+    created_at?: string | null;
   };
   existingExecutions: FnoExecutionRecordInput[];
   exitQuantity: number;
   exitPrice: number;
   executionId?: string | null;
   costMethod?: FnoCostBasisMethod;
+  executedAt?: string | null;
+  contractCharges?: ContractNoteChargeOverrides | null;
 }): {
   isDuplicateExecutionId: boolean;
   exitSide: TradeSide;
@@ -1824,9 +1990,16 @@ export function calculateNextExitExecutionMetrics(params: {
   isFullClose: boolean;
   exceedsOpenQuantity: boolean;
 } {
-  const { position, existingExecutions, exitQuantity, exitPrice, executionId, costMethod } = params;
+  const { position, existingExecutions, exitQuantity, exitPrice, executionId, costMethod, executedAt, contractCharges } = params;
   const exitSide: TradeSide = position.side === "BUY" ? "SELL" : "BUY";
-  const exitCharges = calculateZerodhaCharges(position.instrument_type, exitSide, exitQuantity, exitPrice);
+  const exitCharges = resolveContractOrEstimatedFnoCharges({
+    instrumentType: position.instrument_type,
+    side: exitSide,
+    quantity: exitQuantity,
+    price: exitPrice,
+    tradeDate: executedAt,
+    contractCharges,
+  });
 
   const normalizedExecId = executionId?.trim() || null;
   if (
@@ -1865,7 +2038,8 @@ export function calculateNextExitExecutionMetrics(params: {
           position.instrument_type,
           position.side,
           seededOriginalQty,
-          Number(position.avg_price)
+          Number(position.avg_price),
+          { tradeDate: position.entry_date || position.created_at || null }
         ).totalCharges,
       };
 
@@ -1953,6 +2127,8 @@ export interface FnoPortfolioPositionInput {
   avg_price: number;
   ltp?: number | null;
   status: "OPEN" | "CLOSED";
+  entry_date?: string | null;
+  created_at?: string | null;
   exit_price?: number | null;
   exit_date?: string | null;
   realized_pnl?: number | null;
@@ -2218,7 +2394,8 @@ export function evaluateFnoPortfolio(params: {
                 pos.instrument_type,
                 pos.side,
                 seededQty,
-                Number(pos.avg_price) || 0
+                Number(pos.avg_price) || 0,
+                { tradeDate: pos.entry_date || pos.created_at || null }
               ).totalCharges,
             }
           : null,

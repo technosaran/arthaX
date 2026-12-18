@@ -20,6 +20,8 @@ from calculation_engine.modules.fno_engine import (
     calculate_zerodha_charges,
     evaluate_fno_portfolio,
     reconcile_position_executions,
+    resolve_contract_or_estimated_fno_charges,
+    resolve_fno_stt_schedule,
     solve_implied_volatility,
 )
 
@@ -148,11 +150,36 @@ def test_zerodha_charges_parity():
     assert small["brokerage"] == Decimal("1.13")
     assert small["stt"] == Decimal("0.00")
 
+    # Current date-effective Finance Act 2026 schedule (0.15% OPT sell, 0.05% FUT sell)
     opt_sell = calculate_zerodha_charges("CE", "SELL", 50, 200)
-    assert opt_sell["stt"] == Decimal("12.50")
+    assert opt_sell["stt"] == Decimal("15.00")
 
     fut_sell = calculate_zerodha_charges("FUT", "SELL", 25, 24000)
-    assert fut_sell["stt"] == Decimal("120.00")
+    assert fut_sell["stt"] == Decimal("300.00")
+
+    # Finance (No. 2) Act, 2024 schedule (2024-10-01 .. 2026-03-31): 0.10% OPT sell, 0.02% FUT sell
+    assert resolve_fno_stt_schedule("2025-06-15")["version"] == "FINANCE_ACT_2_2024"
+    assert calculate_zerodha_charges("CE", "SELL", 50, 200, trade_date="2025-06-15")["stt"] == Decimal("10.00")
+    assert calculate_zerodha_charges("FUT", "SELL", 25, 24000, trade_date="2025-06-15")["stt"] == Decimal("120.00")
+
+    # Pre-Oct 1, 2024 schedule: 0.0625% OPT sell, 0.0125% FUT sell, 0.125% OPT exercise
+    assert resolve_fno_stt_schedule("2024-06-01")["version"] == "PRE_OCT_2024"
+    assert calculate_zerodha_charges("CE", "SELL", 50, 200, trade_date="2024-06-01")["stt"] == Decimal("6.25")
+    assert calculate_zerodha_charges("CE", "SELL", 50, 200, trade_date="2024-06-01", is_exercise=True)["stt"] == Decimal("12.50")
+    assert calculate_zerodha_charges("FUT", "SELL", 25, 24000, trade_date="2024-06-01")["stt"] == Decimal("75.00")
+
+    # Contract-note actuals override estimated statutory fallback cleanly
+    actual = resolve_contract_or_estimated_fno_charges(
+        "FUT",
+        "SELL",
+        25,
+        24000,
+        contract_charges={"brokerage": 20, "stt": 295, "exchange_charges": 11.40, "sebi_charges": 0.60, "stamp_duty": 0, "gst": 5.76},
+        trade_date="2026-12-18",
+    )
+    assert actual["charge_source"] == "BROKER_CONTRACT_NOTE"
+    assert actual["stt"] == Decimal("295.00")
+    assert actual["total_charges"] == Decimal("332.76")
 
 
 def test_multi_leg_straddle_and_iron_condor():
