@@ -506,11 +506,14 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
       expect(sh).toContain("backupVerify.sql");
       expect(sh).toContain("pg_available_extensions");
       expect(sh).toContain("CREATE SCHEMA IF NOT EXISTS extensions;");
+      expect(sh).toContain("DATA_SANITIZED");
+      expect(sh).toContain("platformSchemas");
       expect(sh).not.toContain("--allow-legacy-cbc");
 
       // Also ensure native pg_dump in supabase_backup.yml does not pass invalid --use-copy flag
       const yml = fs.readFileSync(path.join(process.cwd(), ".github/workflows/supabase_backup.yml"), "utf8");
       expect(yml).not.toMatch(/\bpg_dump\b[^\n]*--use-copy/);
+      expect(yml).toContain("original_narration, normalized_narration");
     });
 
     it("documents AES-256-GCM recovery, key management, legacy CBC transition, and restore drills in docs/DISASTER_RECOVERY.md", () => {
@@ -560,6 +563,20 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
         await db.query(
           `INSERT INTO public.transfers (user_id, from_account_id, to_account_id, amount) VALUES ($1, $2, $3, 500)`,
           [userId, accA, accB]
+        );
+        await db.query(
+          `INSERT INTO public.canonical_transactions
+           (id, user_id, account_id, direction, amount, transaction_date, original_narration, normalized_narration, category, dedup_hash)
+           VALUES
+             ('cccccccc-cccc-4ccc-8ccc-ccccccccccc1', $1, $2, 'DEBIT', 100.00, CURRENT_DATE, 'Transfer Out', 'transfer out', 'Transfer', 'smoke-hash-1'),
+             ('cccccccc-cccc-4ccc-8ccc-ccccccccccc2', $1, $3, 'CREDIT', 100.00, CURRENT_DATE, 'Transfer In', 'transfer in', 'Transfer', 'smoke-hash-2')`,
+          [userId, accA, accB]
+        );
+        await db.query(
+          `UPDATE public.canonical_transactions SET transfer_counterpart_id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2' WHERE id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1'`
+        );
+        await db.query(
+          `UPDATE public.canonical_transactions SET transfer_counterpart_id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1' WHERE id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'`
         );
         await db.exec("COMMIT;");
 

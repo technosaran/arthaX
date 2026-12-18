@@ -236,10 +236,80 @@ EONODE
 psql -v ON_ERROR_STOP=1 -d "$TARGET_DB" -f "$SCHEMA_SANITIZED" >/dev/null
 
 if [ -s "$DATA_SQL" ]; then
+  DATA_SANITIZED="$WORK_DIR/data_sanitized.sql"
+  node - "$DATA_SQL" "$DATA_SANITIZED" <<'EONODE_DATA'
+const fs = require("node:fs");
+const [inPath, outPath] = process.argv.slice(2);
+const platformSchemas = new Set([
+  "auth",
+  "storage",
+  "realtime",
+  "supabase_functions",
+  "supabase_migrations",
+  "extensions",
+  "vault",
+  "graphql",
+  "graphql_public",
+  "cron",
+  "net",
+  "pgmq",
+  "pgsodium",
+  "pgsodium_masks",
+  "pgtle",
+  "etl",
+  "dbdev",
+  "pgbouncer",
+  "_realtime",
+  "_analytics",
+  "_supavisor",
+]);
+
+const lines = fs.readFileSync(inPath, "utf8").split(/\r?\n/);
+const out = [];
+let skippingCopy = false;
+let skippedPlatformStreams = 0;
+
+for (const line of lines) {
+  if (skippingCopy) {
+    if (line === "\\.") {
+      skippingCopy = false;
+    }
+    continue;
+  }
+
+  const copyMatch = /^\s*COPY\s+(?:"?([a-zA-Z0-9_]+)"?\.)?"?([a-zA-Z0-9_]+)"?\b.*FROM\s+stdin;\s*$/i.exec(line);
+  if (copyMatch) {
+    const schema = (copyMatch[1] || "public").toLowerCase();
+    if (schema !== "public" && platformSchemas.has(schema)) {
+      skippingCopy = true;
+      skippedPlatformStreams += 1;
+      out.push(`-- [restore-drill skipped managed platform schema COPY stream: ${schema}]`);
+      continue;
+    }
+  }
+
+  const setvalMatch = /^\s*SELECT\s+pg_catalog\.setval\(\s*'([^']+)'/i.exec(line);
+  if (setvalMatch) {
+    const seqParts = setvalMatch[1].replace(/"/g, "").split(".");
+    if (seqParts.length >= 2 && platformSchemas.has(seqParts[0].toLowerCase())) {
+      out.push(`-- [restore-drill skipped managed platform sequence setval: ${seqParts[0].toLowerCase()}]`);
+      continue;
+    }
+  }
+
+  out.push(line);
+}
+
+fs.writeFileSync(outPath, out.join("\n") + "\n", "utf8");
+if (skippedPlatformStreams > 0) {
+  console.log(`Skipped ${skippedPlatformStreams} managed platform schema COPY stream(s) during ephemeral restore drill.`);
+}
+EONODE_DATA
+
   # session_replication_role=replica avoids COPY cycle failures on self-referential FKs
   # (e.g. canonical_transactions.transfer_counterpart_id); FK integrity is re-verified in backupVerify.sql.
   PGOPTIONS="-c session_replication_role=replica -c request.jwt.claim.role=service_role" \
-    psql -v ON_ERROR_STOP=1 -d "$TARGET_DB" -f "$DATA_SQL" >/dev/null
+    psql -v ON_ERROR_STOP=1 -d "$TARGET_DB" -f "$DATA_SANITIZED" >/dev/null
 fi
 
 echo "4. Executing schema, RLS, SECURITY DEFINER, and integrity verification queries..."
