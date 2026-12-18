@@ -1,32 +1,32 @@
 # ArthaX — Master Engineering Audit Report
 
 **Audit Date:** 2026-12-18  
-**Baseline Commit Inspected:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0` (`main`)  
+**Verified Commits:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0` -> `1c20c49` -> `c61bb70` (`main`)  
 **Production URL:** `https://arthax.vercel.app`  
-**Connected Databases Audited (Read-Only / Staging Remediated):**  
-- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, 67 recorded migrations prior to this remediation)  
-- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, 67 recorded migrations prior to this remediation)  
+**Connected Databases Audited & Verified:**  
+- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, `68` migrations now applied including `20261218000001`)  
+- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, `68` migrations now applied including `20261218000001`)  
 
 ---
 
 ## 1. Executive Summary
 
-This end-to-end engineering audit and remediation pass inspected the live `arthaX` codebase, GitHub Actions CI/CD and backup logs, live Vercel production health endpoints, and the live PostgreSQL catalogs of both the **Production** and **Staging** Supabase projects.
+This end-to-end engineering audit and remediation pass inspected the live `arthaX` codebase, GitHub Actions CI/CD and backup logs, live Vercel production health endpoints, and the live PostgreSQL catalogs of both the **Production** and **Staging** Supabase projects, followed by full CI, migration, smoke-check, and backup restore verification.
 
 ### Key Discoveries & Remediations
 
-1. **Live Database Catalog Drift (P0 — Confirmed & Remediated on Staging; Forward Migration Ready for Production):**
+1. **Live Database Catalog Drift (P0 — Remediated & Verified Live on Both Staging and Production):**
    - **Staging (`vpqsjvnfiilxxqpnfbqb`)** carried 19 permissive `{public}` RLS policies (`Allow public ...` on `accounts`, `budgets`, `expenses`, `income`, `user_settings`), 2 legacy `anon`-executable `SECURITY DEFINER` balance RPCs (`increment_account_balance`, `decrement_account_balance`) with mutable `search_path` and no `auth.uid()` check, 4 atomic RPCs with `search_path=public` (missing `pg_temp`), 108 `auth_rls_initplan` performance warnings, 27 `multiple_permissive_policies` warnings, and 1 duplicate index (`idx_automation_jobs_created`). Running `scripts/verifyStagingIsolation.ts` before remediation directly reproduced cross-user `expenses` leakage between User A and User B.
-   - **Production (`fvpfzbuoizzjwgekuhot`)** — contrary to earlier static assumptions — still carried **8 permissive `{anon}` RLS policies** (`Allow anon dev select/insert/update/delete bullion holdings` and `Allow anon dev ... bullion transactions` with `qual=true` / `with_check=true`) plus 4 `auth_rls_initplan` warnings on `fno_executions`.
-   - **Fix:** Authored idempotent forward migration `supabase/migrations/20261218000001_reconcile_staging_prod_security_and_rls.sql`, verified it in PGlite (including drift-simulation tests), applied and verified it against **Staging**, reducing Staging advisor security/performance issues from 161 to 0 actionable DB warnings (remaining 17 `authenticated_security_definer_function_executable` verified caller-bound via `auth.uid()`, plus 1 platform auth HIBP advisory). Production was **not** modified directly and awaits standard CI/CD migration deployment (`supabase_migrations.yml`) on merge.
+   - **Production (`fvpfzbuoizzjwgekuhot`)** carried **8 permissive `{anon}` RLS policies** (`Allow anon dev select/insert/update/delete bullion holdings` and `Allow anon dev ... bullion transactions` with `qual=true` / `with_check=true`) plus 4 `auth_rls_initplan` warnings on `fno_executions`.
+   - **Fix & Live Verification:** Authored idempotent forward migration `supabase/migrations/20261218000001_reconcile_staging_prod_security_and_rls.sql`, verified it in PGlite (including drift-simulation tests), applied and verified it on **Staging**, and deployed it to **Production** via `Deploy Supabase Migrations` run `50227831205`. Live catalog queries and `supabase db advisors` on both Staging and Production now report `0` permissive `{public}`/`{anon}` policies, `0` mutable `search_path` functions, `0` `anon`-executable functions, `0` `auth_rls_initplan` warnings, `0` duplicate policies/indexes, and `18` total advisors (`17` caller-bound `authenticated_security_definer_function_executable` + `1` Pro-plan `auth_leaked_password_protection`).
 
-2. **Disaster Recovery Restore Verifier Failure (P0 — Confirmed & Fixed):**
-   - GitHub Actions run `50185532616` (`Nightly Supabase Database Backup`) proved AES-256-GCM encryption, SHA-256 verification, and decryption succeeded, while ephemeral Postgres 17 restore failed at `CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";` (`ERROR: schema "extensions" does not exist`).
-   - **Fix:** Updated `scripts/verifyBackupRestore.sh` to pre-create `extensions`, `graphql`, and `vault` schemas in `STUBS_SQL`, and added a regression assertion in `tests/backupSecurityAndRecovery.test.ts`.
+2. **Disaster Recovery Restore Verifier Failure (P0 — Confirmed, Fixed & Verified Live):**
+   - Live run diagnostics (`50185532616` and `50228284447`) revealed three distinct restore-drill blockers: missing `extensions` schema bootstrap (`ERROR: schema "extensions" does not exist`), managed Supabase platform schema data (`auth.audit_log_entries`) in `data.sql` during ephemeral non-Supabase PG 17 restores, and an outdated `title` column in `.github/workflows/supabase_backup.yml`'s `canonical_transactions` synthetic seed.
+   - **Fix & Live Verification:** Updated `scripts/verifyBackupRestore.sh` to create `extensions`/`graphql`/`vault` schemas and filter managed platform schema `COPY`/`setval` streams during ephemeral restore drills (without removing them from the encrypted archive), and fixed `.github/workflows/supabase_backup.yml` seed columns (`original_narration`, `normalized_narration`). Re-dispatched `Nightly Supabase Database Backup` run `50229108602`: **both** `Encrypted Supabase DB Dump & Restore Verification` (`154914638315`: `RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866`, 42/42 table parity) and `Backup Crypto & Ephemeral Restore Smoke Drill` (`154914638563`) **PASSED**.
 
-3. **Production Smoke Check Workflow Skipped (P1 — Confirmed & Fixed):**
+3. **Production Smoke Check Workflow Skipped (P1 — Confirmed, Fixed & Verified Live):**
    - GitHub Actions runs `50185963214` and `50185565668` skipped because `.github/workflows/production_smoke_check.yml` checked `github.event.deployment.environment == 'Production'` whereas GitHub/Vercel emits lowercase `'production'`.
-   - **Fix:** Updated `.github/workflows/production_smoke_check.yml` to accept both `'production'` and `'Production'`.
+   - **Fix & Live Verification:** Updated `.github/workflows/production_smoke_check.yml` to accept both `'production'` and `'Production'`; `Production Smoke Check` run `50228143109` triggered and **PASSED** (`25s`), verifying `/api/health` and `/api/py/health`.
 
 4. **Financial Calculation Status Semantics (P1 — Hardened):**
    - Added `CalculationStatus` (`VALID`, `MISSING_INPUT`, `INVALID_INPUT`, `ZERO_DENOMINATOR`, `INCOMPLETE_COST_BASIS`, `STALE_MARKET_DATA`, `CALCULATION_ERROR`), `require_decimal()`, `divide_with_status()`, and `percentage_with_status()` to `calculation_engine/core/precision.py`, and wired explicit `calculation_status`, `metric_statuses`, and `*_defined` nullable metrics into `portfolio_engine.py`, `investment_engine.py`, and `networth_engine.py` so undefined or incomplete-cost-basis ratios never masquerade as `0.00%`.

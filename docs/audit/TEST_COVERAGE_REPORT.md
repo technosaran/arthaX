@@ -1,21 +1,25 @@
 # ArthaX — Test Coverage & Verification Report
 
 **Audit Date:** 2026-12-18  
-**Baseline Commit:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0`+
+**Verified Commits:** `1c20c49` -> `c61bb70`
 
 ---
 
-## 1. Executed Test Suites (Post-Final-Code-Edit)
+## 1. Executed Test Suites & Live CI Workflows
 
-| Suite | Command | Scope | Result |
+| Suite | Command / Workflow | Scope | Result |
 |---|---|---|---|
 | **ESLint** | `npm run lint` | Entire Next.js / TypeScript / test codebase | **Passed** (`0` errors, `0` warnings) |
 | **Web TypeScript** | `npm run typecheck` | `tsc --noEmit` across `src/`, `scripts/`, `tests/` | **Passed** (`0` errors) |
-| **Vitest Unit, API & PGlite DB Suite** | `npm test` (`vitest run --maxWorkers=2`) | 134 test files including PGlite full migration replay (`migrationReplay202612.test.ts`), drift remediation, backup crypto & `backupVerify.sql` (`backupSecurityAndRecovery.test.ts`), SQL function security, golden financial parity, MCP server, and API hardening | **134 files passed, 990 tests passed, 0 failed** (`80.48s`) |
+| **Vitest Unit, API & PGlite DB Suite** | `npm test` (`vitest run --maxWorkers=2`) | 134 test files including PGlite full migration replay (`migrationReplay202612.test.ts`), drift remediation, backup crypto & `backupVerify.sql` (`backupSecurityAndRecovery.test.ts`), SQL function security, golden financial parity, MCP server, and API hardening | **134 files passed, 990 tests passed, 0 failed** (`tests/backupSecurityAndRecovery.test.ts` re-run at `11/11` passing after backup sanitizer update) |
 | **Python AFCE & Ingestion Pytest Suite** | `npm run test:py` | Precision & explicit `CalculationStatus` + Hypothesis invariants, portfolio/investment/networth/tax/F&O/reconciliation engines, 6 bank adapters + generic PDF/CSV + multi-factor candidate scorer + OCR page diagnostics, CAMS/NSDL/Broker CAS ingestion, FastAPI integration routes | **407 passed, 0 failed** (`38.51s`, 3 third-party deprecation warnings) |
 | **Playwright End-to-End (Chromium)** | `npm run test:e2e` | Unauth redirects, login hydration, dashboard financial consistency, module navigation, expense creation, mobile viewport (`390x844`), two-user UI isolation, CSV upload reconciliation, `SCANNED_PDF_OCR_UNAVAILABLE`, and tax approval UI | **4 passed, 0 failed** (`2.0m`, against `tests/e2e/mock-backend.cjs`) |
 | **Mobile TypeScript & AFCE** | `cd mobile && npx tsc --noEmit && node scripts/verifyAfceEngine.js` | Mobile client types & integer-paise financial math verification | **0 TS errors**, **4/4 AFCE checks passed** |
 | **Live Staging Isolation Check** | `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` | Live `arthaX-staging` (`vpqsjvnfiilxxqpnfbqb`): `anon` read/RPC rejection + 2-user JWT horizontal isolation across 10 tables + cross-user RPC rejection | **Passed** (`STAGING_ISOLATION_EXIT=0`) |
+| **Live GitHub CI Quality Gate** | `CI / Production Quality Gate` (`50227831147`) | All 8 CI jobs (Vitest, Pytest, Mobile, PGlite, Playwright, Lint/TSC, Audit/Secret Scan, Production Build) | **Passed** (`8/8` jobs green) |
+| **Live Migration Deployment** | `Deploy Supabase Migrations` (`50227831205`) | PGlite pre-check + Production `supabase db push` applying `20261218000001` | **Passed** (`2/2` jobs green) |
+| **Live Production Smoke Check** | `Production Smoke Check` (`50228143109`) | Vercel `production` deployment `/api/health` and `/api/py/health` verification | **Passed** (`25s`) |
+| **Live Backup & Ephemeral Restore Drill** | `Nightly Supabase Database Backup` (`50229108602`) | Encrypted Production dump + AES-256-GCM verify + ephemeral PG 17 restore (`154914638315`: `RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866`, 42/42 parity) + synthetic smoke drill (`154914638563`) | **Passed** (`2/2` jobs green) |
 | **Dependency Supply Chain** | `npm audit --omit=dev` | Production npm dependency tree | **0 vulnerabilities** |
 
 ---

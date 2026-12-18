@@ -33,10 +33,13 @@
 - `authenticated`-callable `SECURITY DEFINER` functions: **17** (all verified to enforce `v_caller_role = 'service_role'` OR `auth.uid()::text = p_user_id` and `SET search_path = public, pg_temp`)
 - Live 2-user + `anon` + RPC isolation test (`npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts`): **PASS** (`0` cross-user or `anon` rows across 10 tables; `anon` RPCs and cross-user `fn_record_expense_atomic` rejected).
 
-### Production Remediation Status
+### Production Remediation Status (Verified Live)
 
-- `supabase/migrations/20261218000001_reconcile_staging_prod_security_and_rls.sql` drops the 8 residual `"Allow anon dev ... bullion ..."` policies, revokes `PUBLIC`/`anon` table grants on `bullion_holdings` & `bullion_transactions`, and wraps `fno_executions` policies in `(select auth.uid())`.
-- Verified in PGlite drift-simulation test (`tests/migrationReplay202612.test.ts`); ready for automated Production deployment via `.github/workflows/supabase_migrations.yml` upon push/merge review.
+- `Deploy Supabase Migrations` run `50227831205` applied `supabase/migrations/20261218000001_reconcile_staging_prod_security_and_rls.sql` to Production (`fvpfzbuoizzjwgekuhot`), recording `68` migrations in `supabase_migrations.schema_migrations`.
+- Re-queried live Production `pg_policies` and `supabase db advisors`:
+  - Permissive `{public}` / `{anon}` / `true` policies: **0** (all 8 `Allow anon dev ...` bullion policies eliminated)
+  - `auth_rls_initplan` warnings: **0** (4 `fno_executions` policies fixed)
+  - Total advisors: **18** (`17` caller-bound `authenticated_security_definer_function_executable` + `1` Pro-plan `auth_leaked_password_protection`), matching Staging parity cleanly.
 
 ---
 
