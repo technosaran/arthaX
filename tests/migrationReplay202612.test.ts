@@ -293,12 +293,33 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
         "idx_statement_password_hints_account_id",
       ]);
 
-      // Apply 20261218000003 immutable transaction_revisions & canonical source guard
+      // Apply 20261218000003 + 20261218000004 immutable transaction_revisions & advisory lock hardening
       const revSql = fs.readFileSync(
         path.join(migrationsDir, "20261218000003_immutable_transaction_revisions.sql"),
         "utf8"
       );
       await db.exec(revSql);
+      const lockSql = fs.readFileSync(
+        path.join(migrationsDir, "20261218000004_harden_revision_locking_and_canonical_guard.sql"),
+        "utf8"
+      );
+      await db.exec(lockSql);
+
+      const fnoCheckSql = fs.readFileSync(
+        path.join(migrationsDir, "20261218000005_fix_fno_trades_add_action_check.sql"),
+        "utf8"
+      );
+      await db.exec(fnoCheckSql);
+
+      const fnoActionChk = await db.query<{ def: string }>(
+        `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'fno_trades_action_check'`
+      );
+      expect(fnoActionChk.rows[0]?.def).toContain("'ADD'");
+
+      const revFnProc = await db.query<{ prosrc: string }>(
+        `SELECT prosrc FROM pg_proc WHERE proname = 'fn_record_ledger_transaction_revision' AND pronamespace = 'public'::regnamespace`
+      );
+      expect(revFnProc.rows[0]?.prosrc).toContain("pg_advisory_xact_lock");
 
       await db.query(`SELECT set_config('request.jwt.claim.role', 'service_role', false)`);
       const u1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -313,6 +334,7 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
       );
       const expId = expRes.rows[0].id;
       await db.query(`UPDATE public.expenses SET amount = 650.00 WHERE id = $1::uuid`, [expId]);
+      await db.query(`UPDATE public.expenses SET category = 'Software' WHERE id = $1::uuid`, [expId]);
       await db.query(`DELETE FROM public.expenses WHERE id = $1::uuid`, [expId]);
 
       const revs = await db.query<{
@@ -331,7 +353,8 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
       expect(revs.rows.map((r) => ({ rev: r.revision_number, ev: r.event_type, delta: r.delta_amount }))).toEqual([
         { rev: 1, ev: "ORIGINAL_RECORDED", delta: "500.00" },
         { rev: 2, ev: "USER_ADJUSTMENT", delta: "150.00" },
-        { rev: 3, ev: "DELETION_REVERSAL", delta: "-650.00" },
+        { rev: 3, ev: "RECLASSIFICATION", delta: "0.00" },
+        { rev: 4, ev: "DELETION_REVERSAL", delta: "-650.00" },
       ]);
 
       // Revision history cannot be mutated or deleted even by service_role

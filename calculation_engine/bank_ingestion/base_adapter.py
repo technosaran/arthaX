@@ -952,7 +952,11 @@ class BaseBankAdapter(ABC):
             return None
 
         bal = amt_candidates[0] if len(amt_candidates) >= 2 else None
-        amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
+        if len(amt_candidates) >= 3 and amt_candidates[1] == Decimal("0.00") and amt_candidates[2] > Decimal("0.00"):
+            # Dual numeric columns (Withdrawal, Deposit, Balance) where empty side is explicit 0.00
+            amt = amt_candidates[2]
+        else:
+            amt = amt_candidates[1] if len(amt_candidates) >= 2 else amt_candidates[0]
 
         body_tokens = self._strip_trailing_amount_tokens(tokens[1:])
         clean_narration = " ".join(body_tokens).strip() or " ".join(tokens[1:]).strip()

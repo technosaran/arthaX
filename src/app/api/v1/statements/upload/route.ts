@@ -16,6 +16,7 @@ import { createServiceDelegationToken } from "@/utils/crypto";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import { recordParserTelemetry } from "@/utils/telemetry";
+import { emitDurableParserTelemetry } from "@/lib/backend/durableTelemetry";
 import crypto from "crypto";
 
 export const maxDuration = 120;
@@ -213,16 +214,19 @@ export const POST = createApiRoute({
             pyRes = await callParseEndpoint();
           } catch {
             recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+            emitDurableParserTelemetry("failed");
             return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
           }
         } else {
           recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+          emitDurableParserTelemetry("failed");
           return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
         }
       }
 
       if (!pyRes.ok) {
         recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+        emitDurableParserTelemetry("failed");
         const errJson = await pyRes.json().catch(() => ({}));
         const detail = errJson.detail || errJson.message || "Failed to parse statement.";
         let errorMessage = "Failed to parse statement.";
@@ -425,6 +429,7 @@ export const POST = createApiRoute({
         }
 
         recordParserTelemetry({ outcome: "quarantined", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+        emitDurableParserTelemetry("quarantined");
         return buildBlockedStatementResponse({
           reconciliationTier,
           validation,
@@ -723,6 +728,7 @@ export const POST = createApiRoute({
                   : "DISCREPANCY")
             ).toUpperCase();
             recordParserTelemetry({ outcome: "quarantined", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+            emitDurableParserTelemetry("quarantined");
             return buildBlockedStatementResponse({
               reconciliationTier: effectiveTier,
               validation,
@@ -982,11 +988,13 @@ export const POST = createApiRoute({
       // 7. Invalidate multi-tier caches to trigger immediate UI consistency
       await invalidateUserCaches(userId!, ["ACCOUNTS", "EXPENSES", "INCOME", "PORTFOLIO", "LEDGER", "TRANSFERS", "BUDGETS", "ANALYTICS"]);
 
+      const parserOutcome = validation?.is_valid ? "reconciled" : "quarantined";
       recordParserTelemetry({
-        outcome: validation?.is_valid ? "reconciled" : "quarantined",
+        outcome: parserOutcome,
         fileType: fileTypeExt,
         durationMs: Date.now() - parseStartMs,
       });
+      emitDurableParserTelemetry(parserOutcome);
 
       return apiSuccess(
         {

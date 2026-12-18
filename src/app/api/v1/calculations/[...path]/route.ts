@@ -15,6 +15,7 @@ import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { recordCalculationTelemetry } from "@/utils/telemetry";
+import { emitDurableCalculationTelemetry } from "@/lib/backend/durableTelemetry";
 import {
   executeAnomalyDetectionTS,
   executeBudgetAnalysisTS,
@@ -535,6 +536,7 @@ export async function POST(
       outcome: "python_ok",
       durationMs: pyResult.latencyMs || Date.now() - calcStart,
     });
+    emitDurableCalculationTelemetry("python_ok");
     const provenance =
       typeof pyResult.data.engine_provenance === "string"
         ? pyResult.data.engine_provenance
@@ -555,6 +557,7 @@ export async function POST(
       outcome: "python_error_4xx",
       durationMs: pyResult.latencyMs || Date.now() - calcStart,
     });
+    emitDurableCalculationTelemetry("python_error_4xx");
     const isProd = isProductionOrPreviewEnv() || process.env.NODE_ENV === "production";
     const errDetail = isProd
       ? "Calculation engine execution error"
@@ -571,6 +574,7 @@ export async function POST(
       outcome: "failed_503",
       durationMs: pyResult.latencyMs || Date.now() - calcStart,
     });
+    emitDurableCalculationTelemetry("failed_503");
     logger.warn("Python-only calculation route unavailable (no TS fallback)", "CalculationEngineBridge", {
       subPath,
       pythonOnly: true,
@@ -596,6 +600,7 @@ export async function POST(
         outcome: "ts_fallback",
         durationMs: Date.now() - calcStart,
       });
+      emitDurableCalculationTelemetry("ts_fallback");
       logger.warn("Python engine unavailable or degraded, serving embedded TS fallback", "CalculationEngineBridge", {
         subPath,
         status: pyResult.status,
@@ -628,6 +633,7 @@ export async function POST(
     outcome: "failed_503",
     durationMs: Date.now() - calcStart,
   });
+  emitDurableCalculationTelemetry("failed_503");
 
   return apiError(
     "Calculation engine is temporarily unavailable. Please try again shortly.",

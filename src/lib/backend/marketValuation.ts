@@ -1,6 +1,7 @@
 import * as redisModule from "@/utils/redis";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { recordMarketDataTelemetry } from "@/utils/telemetry";
+import { emitDurableMarketDataTelemetry } from "@/lib/backend/durableTelemetry";
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -260,15 +261,18 @@ async function fetchYahooChartMeta(
 
     if (!res.ok) {
       recordMarketDataTelemetry({ provider: "yahoo_finance", freshness: "unavailable", providerLatencyMs });
+      emitDurableMarketDataTelemetry("unavailable");
       return null;
     }
     const json = await res.json();
     const meta = json?.chart?.result?.[0]?.meta || null;
+    const freshness = meta ? "live" : "unavailable";
     recordMarketDataTelemetry({
       provider: "yahoo_finance",
-      freshness: meta ? "live" : "unavailable",
+      freshness,
       providerLatencyMs,
     });
+    emitDurableMarketDataTelemetry(freshness);
     return meta;
   } catch {
     clearTimeout(timeout);
@@ -277,6 +281,7 @@ async function fetchYahooChartMeta(
       freshness: "unavailable",
       providerLatencyMs: Date.now() - providerStart,
     });
+    emitDurableMarketDataTelemetry("unavailable");
     return null;
   }
 }
@@ -437,9 +442,11 @@ export async function fetchBatchStockQuotes(
     const cachedCount = parsedItems.length - symbolsToFetch.length;
     if (cachedCount > 0) {
       recordMarketDataTelemetry({ provider: "quote_cache", freshness: "cached" });
+      emitDurableMarketDataTelemetry("cached");
     }
     if (anyFallback) {
       recordMarketDataTelemetry({ provider: "quote_fallback", freshness: "stale" });
+      emitDurableMarketDataTelemetry("stale");
     }
   return {
     quotes: quotesMap,
@@ -532,10 +539,12 @@ export async function fetchLiveBullionRates(options?: {
   const forceRefresh = Boolean(options?.forceRefresh);
 
   if (!forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now) {
+    const freshness = bullionMemoryCache.data.isStale ? "stale" : "cached";
     recordMarketDataTelemetry({
       provider: "bullion_memory",
-      freshness: bullionMemoryCache.data.isStale ? "stale" : "cached",
+      freshness,
     });
+    emitDurableMarketDataTelemetry(freshness);
     return {
       rates: bullionMemoryCache.data,
       cached: true,

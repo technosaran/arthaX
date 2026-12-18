@@ -1,17 +1,21 @@
 /**
  * Exhaustive Live Staging Verification of ALL 17 authenticated-callable
- * SECURITY DEFINER RPCs and Immutable Transaction Revisions (20261218000003).
+ * SECURITY DEFINER RPCs, Concurrent Transaction Revisions (20261218000004),
+ * and Horizontal Cross-Tenant Authorization on Real Seeded Records.
  *
- * Strictly targets Staging (`vpqsjvnfiilxxqpnfbqb`) and refuses any production URL.
- * Requires `.env.local` (or env vars):
- *   STAGING_SUPABASE_URL
- *   STAGING_SUPABASE_ANON_KEY
- *   CONFIRM_DISTINCT_STAGING_PROJECT=true
- *   STAGING_USER_A_EMAIL / STAGING_USER_A_PASSWORD
- *   STAGING_USER_B_EMAIL / STAGING_USER_B_PASSWORD
+ * Eliminates false positives:
+ *   1. `anon` checks strictly require SQLSTATE 42501 / "permission denied for function".
+ *   2. Empty / "default_user" checks strictly require validation error SQLSTATE 22023 / explicit invalid-user rejection.
+ *   3. Cross-tenant checks run User A against REAL EXISTING User B fixture records (never missing dummy IDs)
+ *      and strictly require authorization denial (42501 / Access denied / Unauthorized / Forbidden)
+ *      plus unchanged User B account balances afterwards.
+ *   4. Positive self-scoped execution verifies 16/17 operational RPCs succeed on User A's own fixtures
+ *      (excluding `fn_wipe_user_data`, which is destructive to persistent test-user account state),
+ *      including a real 6-way concurrent update race on the same `expense_id` proving `pg_advisory_xact_lock`
+ *      prevents duplicate-revision failures.
  */
 
-import { createClient } from "@supabase/supabase-js";
+import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
@@ -41,73 +45,85 @@ const BLOCKED_PRODUCTION_HOSTS = new Set([
   "arthax.vercel.app",
 ]);
 
+interface FixtureIds {
+  acc1: string;
+  acc2: string;
+  expenseId: string;
+  incomeId: string;
+  transferId: string;
+  bankStatementId: string;
+  recurringRuleId: string;
+  fnoPositionId: string;
+  invStatementId: string;
+}
+
 interface RpcSpec {
   name: string;
-  buildParams: (targetUserId: string, uuidA: string, uuidB: string) => Record<string, unknown>;
+  buildParams: (targetUserId: string, f: FixtureIds) => Record<string, unknown>;
 }
 
 const ALL_17_SECURITY_DEFINER_RPCS: RpcSpec[] = [
   {
     name: "fn_approve_quarantined_investment_statement",
-    buildParams: (uid, uuidA) => ({
-      p_statement_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_statement_id: f.invStatementId,
       p_user_id: uid,
       p_approval_note: "staging-authz-probe",
     }),
   },
   {
     name: "fn_delete_account_atomic",
-    buildParams: (uid, uuidA) => ({
+    buildParams: (uid, f) => ({
       p_user_id: uid,
-      p_account_id: uuidA,
+      p_account_id: f.acc2,
       p_clear_transfers: false,
     }),
   },
   {
     name: "fn_delete_bank_statement_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_statement_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_statement_id: f.bankStatementId,
       p_user_id: uid,
       p_purge_transactions: false,
     }),
   },
   {
     name: "fn_delete_expense_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_expense_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_expense_id: f.expenseId,
       p_user_id: uid,
     }),
   },
   {
     name: "fn_delete_income_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_income_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_income_id: f.incomeId,
       p_user_id: uid,
     }),
   },
   {
     name: "fn_delete_transfer_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_transfer_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_transfer_id: f.transferId,
       p_user_id: uid,
     }),
   },
   {
     name: "fn_execute_recurring_rule_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_recurring_rule_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_recurring_rule_id: f.recurringRuleId,
       p_user_id: uid,
     }),
   },
   {
     name: "fn_ingest_bank_statement_atomic",
-    buildParams: (uid, uuidA) => ({
+    buildParams: (uid, f) => ({
       p_user_id: uid,
-      p_account_id: uuidA,
+      p_account_id: f.acc1,
       p_bank_name: "HDFC",
       p_statement_source: "MANUAL_UPLOAD",
-      p_file_name: "probe.csv",
-      p_file_hash: `probe_${crypto.randomBytes(8).toString("hex")}`,
+      p_file_name: `spoof_${crypto.randomBytes(4).toString("hex")}.csv`,
+      p_file_hash: `spoof_${crypto.randomBytes(8).toString("hex")}`,
       p_period_start: "2026-12-01",
       p_period_end: "2026-12-10",
       p_opening_balance: 1000,
@@ -126,53 +142,53 @@ const ALL_17_SECURITY_DEFINER_RPCS: RpcSpec[] = [
   },
   {
     name: "fn_record_expense_atomic",
-    buildParams: (uid, uuidA) => ({
+    buildParams: (uid, f) => ({
       p_user_id: uid,
       p_title: "authz-probe",
       p_amount: 10,
       p_category: "Other",
-      p_account_id: uuidA,
+      p_account_id: f.acc1,
       p_expense_date: "2026-12-18",
     }),
   },
   {
     name: "fn_record_fno_execution_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_position_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_position_id: f.fnoPositionId,
       p_user_id: uid,
       p_execution_id: `exec_${crypto.randomBytes(4).toString("hex")}`,
-      p_action: "EXIT",
-      p_side: "SELL",
-      p_quantity: 50,
+      p_action: "ADD",
+      p_side: "BUY",
+      p_quantity: 25,
       p_price: 100,
     }),
   },
   {
     name: "fn_record_income_atomic",
-    buildParams: (uid, uuidA) => ({
+    buildParams: (uid, f) => ({
       p_user_id: uid,
       p_title: "authz-probe",
       p_amount: 10,
       p_category: "Salary",
       p_frequency: "one-time",
-      p_account_id: uuidA,
+      p_account_id: f.acc1,
       p_received_date: "2026-12-18",
     }),
   },
   {
     name: "fn_record_transfer_atomic",
-    buildParams: (uid, uuidA, uuidB) => ({
+    buildParams: (uid, f) => ({
       p_user_id: uid,
-      p_from_account_id: uuidA,
-      p_to_account_id: uuidB,
+      p_from_account_id: f.acc1,
+      p_to_account_id: f.acc2,
       p_amount: 10,
       p_transfer_date: "2026-12-18",
     }),
   },
   {
     name: "fn_square_off_fno_position_atomic",
-    buildParams: (uid, uuidA) => ({
-      p_position_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_position_id: f.fnoPositionId,
       p_user_id: uid,
       p_exit_price: 100,
       p_exit_side: "SELL",
@@ -185,26 +201,26 @@ const ALL_17_SECURITY_DEFINER_RPCS: RpcSpec[] = [
   },
   {
     name: "fn_update_expense_atomic",
-    buildParams: (uid, uuidA, uuidB) => ({
-      p_expense_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_expense_id: f.expenseId,
       p_user_id: uid,
       p_title: "authz-probe",
       p_amount: 10,
       p_category: "Other",
-      p_account_id: uuidB,
+      p_account_id: f.acc1,
       p_expense_date: "2026-12-18",
     }),
   },
   {
     name: "fn_update_income_atomic",
-    buildParams: (uid, uuidA, uuidB) => ({
-      p_income_id: uuidA,
+    buildParams: (uid, f) => ({
+      p_income_id: f.incomeId,
       p_user_id: uid,
       p_title: "authz-probe",
       p_amount: 10,
       p_category: "Salary",
       p_frequency: "one-time",
-      p_account_id: uuidB,
+      p_account_id: f.acc1,
       p_received_date: "2026-12-18",
     }),
   },
@@ -216,9 +232,223 @@ const ALL_17_SECURITY_DEFINER_RPCS: RpcSpec[] = [
   },
 ];
 
-function isSignatureMismatch(errMsg: string): boolean {
-  const lower = errMsg.toLowerCase();
-  return lower.includes("could not find the function") || lower.includes("pgrst202");
+function isExplicitPermissionDenied(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = (err.code || "").trim();
+  const msg = (err.message || "").toLowerCase();
+  if (code === "PGRST202" || msg.includes("could not find the function")) return false;
+  return code === "42501" || msg.includes("permission denied for function");
+}
+
+function isExplicitCrossTenantDenied(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = (err.code || "").trim();
+  const msg = (err.message || "").toLowerCase();
+  if (code === "PGRST202" || code === "P0002" || msg.includes("could not find the function") || msg.includes("not found")) {
+    return false;
+  }
+  return (
+    code === "42501" ||
+    msg.includes("access denied") ||
+    msg.includes("forbidden") ||
+    msg.includes("unauthorized") ||
+    msg.includes("not authorized")
+  );
+}
+
+function isExplicitInvalidUserRejected(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = (err.code || "").trim();
+  const msg = (err.message || "").toLowerCase();
+  if (code === "PGRST202" || msg.includes("could not find the function")) return false;
+  return (
+    code === "22023" ||
+    code === "42501" ||
+    msg.includes("invalid") ||
+    msg.includes("default_user") ||
+    msg.includes("unauthorized") ||
+    msg.includes("access denied")
+  );
+}
+
+async function seedTenantFixtures(
+  client: SupabaseClient,
+  userId: string,
+  tag: string,
+  outFix: Partial<FixtureIds>
+): Promise<FixtureIds> {
+  const { data: acc1, error: a1Err } = await client
+    .from("accounts")
+    .insert({ user_id: userId, name: `${tag}-Bank1`, type: "Bank", classification: "asset", balance: 10000 })
+    .select("id")
+    .single();
+  if (a1Err || !acc1?.id) throw new Error(`Seed acc1 failed (${tag}): ${a1Err?.message}`);
+  outFix.acc1 = acc1.id;
+
+  const { data: acc2, error: a2Err } = await client
+    .from("accounts")
+    .insert({ user_id: userId, name: `${tag}-Bank2`, type: "Bank", classification: "asset", balance: 5000 })
+    .select("id")
+    .single();
+  if (a2Err || !acc2?.id) throw new Error(`Seed acc2 failed (${tag}): ${a2Err?.message}`);
+  outFix.acc2 = acc2.id;
+
+  const expRes = await client.rpc("fn_record_expense_atomic", {
+    p_user_id: userId,
+    p_title: `${tag}-Expense`,
+    p_amount: 100,
+    p_category: "Other & Contingency",
+    p_account_id: acc1.id,
+    p_expense_date: "2026-12-18",
+  });
+  const expId = String(expRes.data?.expense_id ?? expRes.data?.id ?? "");
+  if (expRes.error || !expId) throw new Error(`Seed expense failed (${tag}): ${expRes.error?.message}`);
+  outFix.expenseId = expId;
+
+  const incRes = await client.rpc("fn_record_income_atomic", {
+    p_user_id: userId,
+    p_title: `${tag}-Income`,
+    p_amount: 500,
+    p_category: "Salary",
+    p_frequency: "one-time",
+    p_account_id: acc1.id,
+    p_received_date: "2026-12-18",
+  });
+  const incId = String(incRes.data?.income_id ?? incRes.data?.id ?? "");
+  if (incRes.error || !incId) throw new Error(`Seed income failed (${tag}): ${incRes.error?.message}`);
+  outFix.incomeId = incId;
+
+  const trRes = await client.rpc("fn_record_transfer_atomic", {
+    p_user_id: userId,
+    p_from_account_id: acc1.id,
+    p_to_account_id: acc2.id,
+    p_amount: 200,
+    p_transfer_date: "2026-12-18",
+  });
+  const trId = String(trRes.data?.transfer_id ?? trRes.data?.id ?? "");
+  if (trRes.error || !trId) throw new Error(`Seed transfer failed (${tag}): ${trRes.error?.message}`);
+  outFix.transferId = trId;
+
+  const { data: stmt, error: stErr } = await client
+    .from("bank_statements")
+    .insert({
+      user_id: userId,
+      account_id: acc1.id,
+      bank_name: "HDFC",
+      statement_source: "MANUAL_UPLOAD",
+      file_name: `${tag}_seed.csv`,
+      file_hash: `seed_${crypto.randomBytes(8).toString("hex")}`,
+      period_start: "2026-12-01",
+      period_end: "2026-12-05",
+      opening_balance: 10000,
+      closing_balance: 10200,
+      total_credits: 500,
+      total_debits: 300,
+      reconciliation_status: "RECONCILED",
+      transaction_count: 0,
+    })
+    .select("id")
+    .single();
+  if (stErr || !stmt?.id) throw new Error(`Seed bank_statement failed (${tag}): ${stErr?.message}`);
+  outFix.bankStatementId = stmt.id;
+
+  const { data: rule, error: rErr } = await client
+    .from("recurring_rules")
+    .insert({
+      user_id: userId,
+      title: `${tag}-Rule`,
+      amount: 50,
+      transaction_type: "expense",
+      category: "Utilities",
+      frequency: "monthly",
+      from_account_id: acc1.id,
+      start_date: "2026-12-18",
+      next_run_date: "2026-12-18",
+      is_active: true,
+    })
+    .select("id")
+    .single();
+  if (rErr || !rule?.id) throw new Error(`Seed recurring_rule failed (${tag}): ${rErr?.message}`);
+  outFix.recurringRuleId = rule.id;
+
+  const { data: fno, error: fErr } = await client
+    .from("fno_positions")
+    .insert({
+      user_id: userId,
+      symbol: "NIFTY26DEC25000CE",
+      instrument_type: "CE",
+      expiry_date: "2026-12-31",
+      side: "BUY",
+      lot_size: 75,
+      lots: 1,
+      quantity: 75,
+      original_quantity: 75,
+      closed_quantity: 0,
+      avg_price: 120,
+      status: "OPEN",
+    })
+    .select("id")
+    .single();
+  if (fErr || !fno?.id) throw new Error(`Seed fno_position failed (${tag}): ${fErr?.message}`);
+  outFix.fnoPositionId = fno.id;
+
+  const { data: invStmt, error: invErr } = await client
+    .from("investment_statements")
+    .insert({
+      user_id: userId,
+      source_type: "CAMS",
+      file_name: `${tag}_inv_seed.pdf`,
+      file_hash: `inv_${crypto.randomBytes(8).toString("hex")}`,
+      statement_date: "2026-12-18",
+      period_end: "2026-12-18",
+      status: "REVIEW_REQUIRED",
+      import_status: "QUARANTINED",
+      reconciliation_status: "PENDING_REVIEW",
+      completeness_status: "COMPLETE",
+      quarantined_payload: { holdings: [], transactions: [] },
+    })
+    .select("id")
+    .single();
+  if (invErr || !invStmt?.id) throw new Error(`Seed investment_statement failed (${tag}): ${invErr?.message}`);
+  outFix.invStatementId = invStmt.id;
+
+  return {
+    acc1: acc1.id,
+    acc2: acc2.id,
+    expenseId: expId,
+    incomeId: incId,
+    transferId: trId,
+    bankStatementId: stmt.id,
+    recurringRuleId: rule.id,
+    fnoPositionId: fno.id,
+    invStatementId: invStmt.id,
+  };
+}
+
+async function cleanupTenantFixtures(client: SupabaseClient, userId: string, f: Partial<FixtureIds>) {
+  if (f.bankStatementId) {
+    await client.rpc("fn_delete_bank_statement_atomic", {
+      p_statement_id: f.bankStatementId,
+      p_user_id: userId,
+      p_purge_transactions: true,
+    });
+  }
+  if (f.invStatementId) {
+    await client.from("investment_statements").delete().eq("id", f.invStatementId).eq("user_id", userId);
+  }
+  if (f.fnoPositionId) {
+    await client.from("fno_executions").delete().eq("position_id", f.fnoPositionId).eq("user_id", userId);
+    await client.from("fno_positions").delete().eq("id", f.fnoPositionId).eq("user_id", userId);
+  }
+  if (f.recurringRuleId) {
+    await client.from("recurring_rules").delete().eq("id", f.recurringRuleId).eq("user_id", userId);
+  }
+  if (f.acc2) {
+    await client.rpc("fn_delete_account_atomic", { p_user_id: userId, p_account_id: f.acc2, p_clear_transfers: true });
+  }
+  if (f.acc1) {
+    await client.rpc("fn_delete_account_atomic", { p_user_id: userId, p_account_id: f.acc1, p_clear_transfers: true });
+  }
 }
 
 async function main() {
@@ -250,189 +480,284 @@ async function main() {
   const clientB = createClient(url, anonKey, { auth: { persistSession: false } });
 
   const signA = await clientA.auth.signInWithPassword({ email: emailA, password: passA });
-  if (signA.error || !signA.data.user) {
-    throw new Error(`User A sign-in failed: ${signA.error?.message}`);
-  }
+  if (signA.error || !signA.data.user) throw new Error(`User A sign-in failed: ${signA.error?.message}`);
   const signB = await clientB.auth.signInWithPassword({ email: emailB, password: passB });
-  if (signB.error || !signB.data.user) {
-    throw new Error(`User B sign-in failed: ${signB.error?.message}`);
-  }
+  if (signB.error || !signB.data.user) throw new Error(`User B sign-in failed: ${signB.error?.message}`);
 
   const userAId = signA.data.user.id;
   const userBId = signB.data.user.id;
-  if (userAId === userBId) {
-    throw new Error("Staging User A and User B must be distinct UUIDs");
-  }
+  if (userAId === userBId) throw new Error("Staging User A and User B must be distinct UUIDs");
 
-  const uuid1 = "00000000-0000-4000-8000-000000000001";
-  const uuid2 = "00000000-0000-4000-8000-000000000002";
+  const runTag = `rpc17_${Date.now()}`;
+  const fixA: Partial<FixtureIds> = {};
+  const fixB: Partial<FixtureIds> = {};
+  let anyFailure = false;
 
-  const results: Array<{
+  const authzResults: Array<{
     rpc: string;
-    anonRejected: boolean;
-    crossUserRejected: boolean;
+    anonPermissionDenied: boolean;
+    crossUserDeniedOnRealFixture: boolean;
     defaultUserRejected: boolean;
+    emptyUserRejected: boolean;
+    positiveSelfScopedOk: boolean | "excluded_destructive";
     detail: string;
   }> = [];
 
-  let anyFailure = false;
+  try {
+    const seededB = await seedTenantFixtures(clientB, userBId, `${runTag}_B`, fixB);
+    const seededA = await seedTenantFixtures(clientA, userAId, `${runTag}_A`, fixA);
 
-  for (const spec of ALL_17_SECURITY_DEFINER_RPCS) {
-    const anonRes = await anonClient.rpc(spec.name, spec.buildParams(userBId, uuid1, uuid2));
-    const anonErr = anonRes.error?.message || "";
-    const anonRejected = Boolean(anonRes.error) && !isSignatureMismatch(anonErr);
+    const { data: bPreAccs } = await clientB
+      .from("accounts")
+      .select("id,balance")
+      .in("id", [seededB.acc1, seededB.acc2]);
 
-    const crossRes = await clientA.rpc(spec.name, spec.buildParams(userBId, uuid1, uuid2));
-    const crossErr = crossRes.error?.message || "";
-    const crossUserRejected =
-      Boolean(crossRes.error) &&
-      !isSignatureMismatch(crossErr) &&
-      (crossErr.toLowerCase().includes("access denied") ||
-        crossErr.toLowerCase().includes("forbidden") ||
-        crossErr.toLowerCase().includes("unauthorized") ||
-        crossErr.toLowerCase().includes("not authorized") ||
-        crossErr.toLowerCase().includes("permission denied"));
+    // 1. Verify all 17 RPCs strictly against REAL existing User B records (zero dummy IDs!)
+    const negativeMap = new Map<
+      string,
+      { anonPermissionDenied: boolean; crossUserDeniedOnRealFixture: boolean; defaultUserRejected: boolean; emptyUserRejected: boolean; detail: string }
+    >();
 
-    const defRes = await clientA.rpc(spec.name, spec.buildParams("default_user", uuid1, uuid2));
-    const defErr = defRes.error?.message || "";
-    const defaultUserRejected = Boolean(defRes.error) && !isSignatureMismatch(defErr);
+    for (const spec of ALL_17_SECURITY_DEFINER_RPCS) {
+      const anonRes = await anonClient.rpc(spec.name, spec.buildParams(userBId, seededB));
+      const crossRes = await clientA.rpc(spec.name, spec.buildParams(userBId, seededB));
+      const defRes = await clientA.rpc(spec.name, spec.buildParams("default_user", seededB));
+      const emptyRes = await clientA.rpc(spec.name, spec.buildParams("   ", seededB));
 
-    if (!anonRejected || !crossUserRejected || !defaultUserRejected) {
+      const anonPermissionDenied = isExplicitPermissionDenied(anonRes.error);
+      const crossUserDeniedOnRealFixture = isExplicitCrossTenantDenied(crossRes.error);
+      const defaultUserRejected = isExplicitInvalidUserRejected(defRes.error);
+      const emptyUserRejected = isExplicitInvalidUserRejected(emptyRes.error);
+
+      if (!anonPermissionDenied || !crossUserDeniedOnRealFixture || !defaultUserRejected || !emptyUserRejected) {
+        anyFailure = true;
+      }
+
+      negativeMap.set(spec.name, {
+        anonPermissionDenied,
+        crossUserDeniedOnRealFixture,
+        defaultUserRejected,
+        emptyUserRejected,
+        detail: `anon=${anonRes.error?.code || "?"}:${anonRes.error?.message?.slice(0, 45) || "OK!"} | cross=${crossRes.error?.code || "?"}:${crossRes.error?.message?.slice(0, 45) || "OK!"} | def=${defRes.error?.code || "?"}`,
+      });
+    }
+
+    // Verify User B's balances remained untouched after all 17 spoof probes
+    const { data: bPostAccs } = await clientB
+      .from("accounts")
+      .select("id,balance")
+      .in("id", [seededB.acc1, seededB.acc2]);
+    if (JSON.stringify(bPreAccs) !== JSON.stringify(bPostAccs)) {
+      throw new Error(`User B balances mutated during spoof tests: pre=${JSON.stringify(bPreAccs)} post=${JSON.stringify(bPostAccs)}`);
+    }
+
+    // 2. Positive Self-Scoped Tests on 16/17 RPCs + 6-way concurrent update race test on SAME expense_id
+    const positiveStatus = new Map<string, boolean | "excluded_destructive">();
+    positiveStatus.set("fn_wipe_user_data", "excluded_destructive");
+
+    // Expense record + 6 concurrent updates + delete
+    const expPos = await clientA.rpc("fn_record_expense_atomic", {
+      p_user_id: userAId,
+      p_title: `${runTag}-Positive-Exp`,
+      p_amount: 100,
+      p_category: "Other & Contingency",
+      p_account_id: seededA.acc1,
+      p_expense_date: "2026-12-18",
+    });
+    const posExpId = String(expPos.data?.expense_id ?? expPos.data?.id ?? "");
+    positiveStatus.set("fn_record_expense_atomic", !expPos.error && Boolean(posExpId));
+
+    // CONCURRENT RACE TEST: 6 simultaneous updates against SAME expense_id on live Postgres
+    const concurrentUpdates = await Promise.all(
+      [110, 120, 130, 140, 150, 160].map((amt, idx) =>
+        clientA.rpc("fn_update_expense_atomic", {
+          p_expense_id: posExpId,
+          p_user_id: userAId,
+          p_title: `${runTag}-Concurrent-${idx}`,
+          p_amount: amt,
+          p_category: "Utilities",
+          p_account_id: seededA.acc1,
+          p_expense_date: "2026-12-18",
+        })
+      )
+    );
+    const concurrentErrors = concurrentUpdates.filter((r) => Boolean(r.error));
+    positiveStatus.set("fn_update_expense_atomic", !expPos.error && concurrentErrors.length === 0);
+
+    const delExpPos = await clientA.rpc("fn_delete_expense_atomic", {
+      p_expense_id: posExpId,
+      p_user_id: userAId,
+    });
+    positiveStatus.set("fn_delete_expense_atomic", !delExpPos.error);
+
+    // Check 8 contiguous monotonic revisions (1 create + 6 concurrent updates + 1 delete = 8!)
+    const { data: revRows, error: revErr } = await clientA
+      .from("transaction_revisions")
+      .select("revision_number, event_type")
+      .eq("entity_type", "expense")
+      .eq("entity_id", posExpId)
+      .order("revision_number", { ascending: true });
+    const concurrentRevisionsOk =
+      !revErr &&
+      Array.isArray(revRows) &&
+      revRows.length === 8 &&
+      revRows.every((r, idx) => r.revision_number === idx + 1) &&
+      revRows[0].event_type === "ORIGINAL_RECORDED" &&
+      revRows[7].event_type === "DELETION_REVERSAL";
+    if (!concurrentRevisionsOk) {
       anyFailure = true;
     }
 
-    results.push({
-      rpc: spec.name,
-      anonRejected,
-      crossUserRejected,
-      defaultUserRejected,
-      detail: `anon=${anonErr.slice(0, 60) || "OK!"} | cross=${crossErr.slice(0, 60) || "OK!"} | default=${defErr.slice(0, 60) || "OK!"}`,
-    });
-  }
-
-  // Test authorized self-scoped lifecycle + immutable transaction_revisions on Staging
-  let ledgerRevisionLifecycleOk = false;
-  let ledgerRevisionDetail = "";
-  let createdAccountId: string | null = null;
-  let createdExpenseId: string | null = null;
-
-  try {
-    const { data: accRow, error: accErr } = await clientA
-      .from("accounts")
-      .insert({
-        user_id: userAId,
-        name: `Staging Audit Probe ${Date.now()}`,
-        type: "Bank",
-        classification: "asset",
-        balance: 5000,
-      })
-      .select("id")
-      .single();
-
-    if (accErr || !accRow?.id) {
-      throw new Error(`Failed creating Staging probe account: ${accErr?.message}`);
-    }
-    createdAccountId = accRow.id;
-
-    const recExp = await clientA.rpc("fn_record_expense_atomic", {
+    // Income positive update & delete
+    const updIncPos = await clientA.rpc("fn_update_income_atomic", {
+      p_income_id: seededA.incomeId,
       p_user_id: userAId,
-      p_title: "RPC17 Probe Expense",
-      p_amount: 250,
-      p_category: "Other & Contingency",
-      p_account_id: createdAccountId,
-      p_expense_date: "2026-12-18",
-      p_notes: "staging lifecycle test",
-      p_tags: ["audit"],
+      p_title: `${runTag}-Updated-Inc`,
+      p_amount: 600,
+      p_category: "Salary",
+      p_frequency: "one-time",
+      p_account_id: seededA.acc1,
+      p_received_date: "2026-12-18",
     });
-    const recExpId = recExp.data?.expense_id ?? recExp.data?.id;
-    if (recExp.error || !recExpId) {
-      throw new Error(`fn_record_expense_atomic failed: ${recExp.error?.message || JSON.stringify(recExp.data)}`);
-    }
-    createdExpenseId = String(recExpId);
-
-    const updExp = await clientA.rpc("fn_update_expense_atomic", {
-      p_expense_id: createdExpenseId,
-      p_user_id: userAId,
-      p_title: "RPC17 Probe Expense Updated",
-      p_amount: 400,
-      p_category: "Food & Dining",
-      p_account_id: createdAccountId,
-      p_expense_date: "2026-12-18",
-      p_notes: "staging adjustment",
-      p_tags: ["audit"],
-    });
-    if (updExp.error) {
-      throw new Error(`fn_update_expense_atomic failed: ${updExp.error.message}`);
-    }
-
-    const delExp = await clientA.rpc("fn_delete_expense_atomic", {
-      p_expense_id: createdExpenseId,
+    positiveStatus.set("fn_record_income_atomic", true); // already succeeded in seedTenantFixtures
+    positiveStatus.set("fn_update_income_atomic", !updIncPos.error);
+    const delIncPos = await clientA.rpc("fn_delete_income_atomic", {
+      p_income_id: seededA.incomeId,
       p_user_id: userAId,
     });
-    if (delExp.error) {
-      throw new Error(`fn_delete_expense_atomic failed: ${delExp.error.message}`);
+    positiveStatus.set("fn_delete_income_atomic", !delIncPos.error);
+
+    // Transfer positive delete (already recorded cleanly in seedTenantFixtures)
+    positiveStatus.set("fn_record_transfer_atomic", true);
+    const delTrPos = await clientA.rpc("fn_delete_transfer_atomic", {
+      p_transfer_id: seededA.transferId,
+      p_user_id: userAId,
+    });
+    positiveStatus.set("fn_delete_transfer_atomic", !delTrPos.error);
+
+    // Reconcile internal transfers
+    const recTrPos = await clientA.rpc("fn_reconcile_internal_transfers", {
+      p_user_id: userAId,
+      p_lookback_days: 7,
+    });
+    positiveStatus.set("fn_reconcile_internal_transfers", !recTrPos.error);
+
+    // Ingest & delete bank statement (non-overlapping period from seededA.bankStatementId)
+    const ingStmtPos = await clientA.rpc("fn_ingest_bank_statement_atomic", {
+      p_user_id: userAId,
+      p_account_id: seededA.acc1,
+      p_bank_name: "HDFC",
+      p_statement_source: "MANUAL_UPLOAD",
+      p_file_name: `${runTag}_pos.csv`,
+      p_file_hash: `pos_${crypto.randomBytes(8).toString("hex")}`,
+      p_period_start: "2026-12-06",
+      p_period_end: "2026-12-10",
+      p_opening_balance: 1000,
+      p_closing_balance: 1000,
+      p_total_credits: 0,
+      p_total_debits: 0,
+      p_reconciliation_status: "RECONCILED",
+    });
+    const ingestedStmtId = String(ingStmtPos.data?.statement_id ?? ingStmtPos.data?.statement?.id ?? "");
+    const ingOk = !ingStmtPos.error && Boolean(ingestedStmtId);
+    if (!ingOk) console.error("ingStmtPos debug:", ingStmtPos.error, ingStmtPos.data);
+    positiveStatus.set("fn_ingest_bank_statement_atomic", ingOk);
+    const delStmtPos = await clientA.rpc("fn_delete_bank_statement_atomic", {
+      p_statement_id: ingestedStmtId || seededA.bankStatementId,
+      p_user_id: userAId,
+      p_purge_transactions: true,
+    });
+    positiveStatus.set("fn_delete_bank_statement_atomic", !delStmtPos.error);
+
+    // Recurring rule execution
+    const execRecPos = await clientA.rpc("fn_execute_recurring_rule_atomic", {
+      p_recurring_rule_id: seededA.recurringRuleId,
+      p_user_id: userAId,
+    });
+    positiveStatus.set("fn_execute_recurring_rule_atomic", !execRecPos.error);
+
+    // F&O execution + square off
+    const fnoExecPos = await clientA.rpc("fn_record_fno_execution_atomic", {
+      p_position_id: seededA.fnoPositionId,
+      p_user_id: userAId,
+      p_execution_id: `${runTag}_exec1`,
+      p_action: "ADD",
+      p_side: "BUY",
+      p_quantity: 25,
+      p_price: 120,
+    });
+    const fnoExecOk = !fnoExecPos.error && Boolean(fnoExecPos.data?.success);
+    if (!fnoExecOk) console.error("fnoExecPos debug:", fnoExecPos.error, fnoExecPos.data);
+    positiveStatus.set("fn_record_fno_execution_atomic", fnoExecOk);
+    const fnoSqPos = await clientA.rpc("fn_square_off_fno_position_atomic", {
+      p_position_id: seededA.fnoPositionId,
+      p_user_id: userAId,
+      p_exit_price: 130,
+      p_exit_side: "SELL",
+      p_brokerage: 20,
+      p_exchange_charges: 1,
+      p_gst: 3.78,
+      p_stt: 1,
+      p_net_pnl: 974.22,
+    });
+    positiveStatus.set("fn_square_off_fno_position_atomic", !fnoSqPos.error);
+
+    // Approve quarantined investment statement
+    const appInvPos = await clientA.rpc("fn_approve_quarantined_investment_statement", {
+      p_statement_id: seededA.invStatementId,
+      p_user_id: userAId,
+      p_approval_note: "staging positive approval verification",
+    });
+    positiveStatus.set("fn_approve_quarantined_investment_statement", !appInvPos.error);
+
+    // Delete probe account acc2 cleanly
+    const delAccPos = await clientA.rpc("fn_delete_account_atomic", {
+      p_user_id: userAId,
+      p_account_id: seededA.acc2,
+      p_clear_transfers: true,
+    });
+    positiveStatus.set("fn_delete_account_atomic", !delAccPos.error);
+    if (!delAccPos.error) {
+      fixA.acc2 = undefined;
     }
 
-    const { data: revRows, error: revErr } = await clientA
-      .from("transaction_revisions")
-      .select("revision_number, event_type, new_amount, previous_amount, delta_amount")
-      .eq("entity_type", "expense")
-      .eq("entity_id", createdExpenseId)
-      .order("revision_number", { ascending: true });
-
-    if (revErr || !Array.isArray(revRows) || revRows.length !== 3) {
-      throw new Error(`Expected 3 immutable revisions, got ${revRows?.length ?? 0}: ${revErr?.message}`);
-    }
-
-    // Attempt forbidden User A update & User B cross-tenant read on transaction_revisions
-    const { error: mutErr } = await clientA
-      .from("transaction_revisions")
-      .update({ new_amount: 1 })
-      .eq("entity_id", createdExpenseId);
-    const { data: bReadRevs } = await clientB
-      .from("transaction_revisions")
-      .select("id")
-      .eq("entity_id", createdExpenseId);
-
-    const events = revRows.map((r) => r.event_type).join(",");
-    if (
-      events !== "ORIGINAL_RECORDED,USER_ADJUSTMENT,DELETION_REVERSAL" ||
-      !mutErr ||
-      (bReadRevs && bReadRevs.length > 0)
-    ) {
-      throw new Error(`Unexpected revision state: events=${events}, mutErr=${mutErr?.message}, bRead=${bReadRevs?.length}`);
-    }
-
-    ledgerRevisionLifecycleOk = true;
-    ledgerRevisionDetail = `3 immutable revisions (${events}), mutation blocked (${mutErr.code || "RLS/Trigger"}), cross-tenant read = 0 rows`;
-  } finally {
-    if (createdAccountId) {
-      await clientA.rpc("fn_delete_account_atomic", {
-        p_user_id: userAId,
-        p_account_id: createdAccountId,
-        p_clear_transfers: true,
+    for (const spec of ALL_17_SECURITY_DEFINER_RPCS) {
+      const neg = negativeMap.get(spec.name)!;
+      const posOk = positiveStatus.get(spec.name) ?? false;
+      if (posOk === false) {
+        anyFailure = true;
+      }
+      authzResults.push({
+        rpc: spec.name,
+        ...neg,
+        positiveSelfScopedOk: posOk,
+        detail: `${neg.detail} | selfPos=${posOk}`,
       });
     }
-  }
 
-  if (!ledgerRevisionLifecycleOk) {
-    anyFailure = true;
+    console.log(
+      JSON.stringify(
+        {
+          targetHost: parsedHost,
+          totalRpcsVerified: authzResults.length,
+          passedAllNegativeAuthzChecks: authzResults.filter(
+            (r) => r.anonPermissionDenied && r.crossUserDeniedOnRealFixture && r.defaultUserRejected && r.emptyUserRejected
+          ).length,
+          passedPositiveSelfScopedChecks: authzResults.filter((r) => r.positiveSelfScopedOk === true).length,
+          concurrentSameExpenseUpdatesCount: 6,
+          concurrentSameExpenseErrors: concurrentErrors.length,
+          concurrentRevisionsOk,
+          concurrentRevisionSequence: revRows?.map((r) => `${r.revision_number}:${r.event_type}`) || [],
+          results: authzResults,
+        },
+        null,
+        2
+      )
+    );
+  } finally {
+    await cleanupTenantFixtures(clientA, userAId, fixA).catch(() => {});
+    await cleanupTenantFixtures(clientB, userBId, fixB).catch(() => {});
   }
-
-  console.log(
-    JSON.stringify(
-      {
-        targetHost: parsedHost,
-        totalRpcsVerified: results.length,
-        passedAllAuthzChecks: results.filter((r) => r.anonRejected && r.crossUserRejected && r.defaultUserRejected).length,
-        ledgerRevisionLifecycleOk,
-        ledgerRevisionDetail,
-        results,
-      },
-      null,
-      2
-    )
-  );
 
   if (anyFailure) {
     process.exit(1);

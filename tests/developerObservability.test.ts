@@ -173,6 +173,7 @@ describe("Developer Observability & Admin Security Suite", () => {
         const svcJson = await svcRes.json();
         expect(typeof svcJson.services.database.latencyMs).toBe("number");
         expect(svcJson.services).not.toHaveProperty("redis");
+        expect(svcJson.durableTelemetry).toBeUndefined();
 
         // ADMIN_API_KEY sees full privileged diagnostics
         const adminRes = await healthGet(
@@ -191,6 +192,9 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(adminJson.telemetry).toHaveProperty("calculations");
         expect(adminJson.telemetry).toHaveProperty("marketData");
         expect(adminJson.workerQueue).toBeDefined();
+        expect(adminJson.durableTelemetry).toEqual(
+          expect.objectContaining({ durable: false, scope: "redis_unconfigured" })
+        );
       } finally {
         global.fetch = originalFetch;
       }
@@ -239,6 +243,71 @@ describe("Developer Observability & Admin Security Suite", () => {
       expect(snap.calculations.failed503).toBe(1);
       expect(snap.marketData.freshRatePercent).toBe(50);
       expect(snap.marketData.avgProviderLatencyMs).toBe(95);
+    });
+
+    it("persists cross-instance durable telemetry into Redis hash counters and aggregates snapshots cleanly", async () => {
+      const store: Record<string, string> = {};
+      const redisMock = await import("@/utils/redis");
+      const mutableMock = redisMock as unknown as {
+        isRedisConfigured: boolean;
+        redis: {
+          hincrby: (key: string, field: string, inc: number) => Promise<number>;
+          hset: (key: string, kv: Record<string, string | number>) => Promise<number>;
+          expire: (key: string, sec: number) => Promise<number>;
+          hgetall: (key: string) => Promise<Record<string, unknown> | null>;
+        } | null;
+      };
+      mutableMock.isRedisConfigured = true;
+      mutableMock.redis = {
+        hincrby: async (_k, field, inc) => {
+          const next = Number(store[field] ?? 0) + inc;
+          store[field] = String(next);
+          return next;
+        },
+        hset: async (_k, kv) => {
+          for (const [k, v] of Object.entries(kv)) store[k] = String(v);
+          return Object.keys(kv).length;
+        },
+        expire: async () => 1,
+        hgetall: async () => ({ ...store }),
+      };
+
+      try {
+        const {
+          emitDurableWorkerBatchTelemetry,
+          emitDurableParserTelemetry,
+          emitDurableCalculationTelemetry,
+          emitDurableMarketDataTelemetry,
+          getDurableOperationalTelemetrySnapshot,
+        } = await import("@/lib/backend/durableTelemetry");
+
+        emitDurableWorkerBatchTelemetry({ claimed: 5, completed: 4, failed: 1, recovered: 1 });
+        emitDurableParserTelemetry("reconciled");
+        emitDurableParserTelemetry("failed");
+        emitDurableCalculationTelemetry("python_ok");
+        emitDurableCalculationTelemetry("failed_503");
+        emitDurableMarketDataTelemetry("stale");
+
+        await new Promise((r) => setTimeout(r, 20));
+        const durable = await getDurableOperationalTelemetrySnapshot();
+
+        expect(durable.durable).toBe(true);
+        expect(durable.scope).toBe("redis_global");
+        expect(durable.worker).toEqual({
+          batchesTotal: 1,
+          claimedTotal: 5,
+          completedTotal: 4,
+          failedTotal: 1,
+          recoveredTotal: 1,
+        });
+        expect(durable.parser).toEqual({ total: 2, reconciled: 1, quarantined: 0, failed: 1 });
+        expect(durable.calculations.pythonOk).toBe(1);
+        expect(durable.calculations.failed503).toBe(1);
+        expect(durable.marketData.stale).toBe(1);
+      } finally {
+        mutableMock.isRedisConfigured = false;
+        mutableMock.redis = null;
+      }
     });
   });
 

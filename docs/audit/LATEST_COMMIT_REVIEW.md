@@ -1,10 +1,10 @@
 # ArthaX — Production & Repository Verification Review
 
 **Audit Date:** 2026-12-18  
-**Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> current architectural & immutable-ledger remediation release (`main`)  
-**Production URL:** [arthax.vercel.app](https://arthax.vercel.app) (`GET /api/health` and `GET /api/py/health` verified `200 OK`; `Production Smoke Check` run `50228143109` **PASSED**)  
-**Database Migration Count:** `70` local migrations (`20261111000000`–`20261218000003`); all `70` applied on Staging (`vpqsjvnfiilxxqpnfbqb`), `69` currently applied on Production (`fvpfzbuoizzjwgekuhot`, including `20261218000002`, with `20261218000003` immutable `transaction_revisions` queued for CI deploy).  
-**Verdict:** **`PRODUCTION & STAGING HARDENED; INDEPENDENT FORMULA VERSIONS, COMPILER-AST CYCLES, IMMUTABLE TRANSACTION REVISIONS, MOBILE PYTHON AFCE TAX ROUTING, ADMIN TELEMETRY & 17/17 LIVE STAGING RPC PROOFS VERIFIED`**
+**Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> `f26eefa` -> current remediation release (`main`)  
+**Production URL:** [arthax.vercel.app](https://arthax.vercel.app) (`GET /api/health` and `GET /api/py/health` verified `200 OK`; `Production Smoke Check` run `50228143109` / `50275735836` **PASSED**)  
+**Database Migration Count:** `72` local migrations (`20261111000000`–`20261218000005`); all `72` applied on Staging (`vpqsjvnfiilxxqpnfbqb`), `70` currently applied on Production (`fvpfzbuoizzjwgekuhot`, including `20261218000003` via run `50276722170`, with `20261218000004` & `20261218000005` queued for CI deploy).  
+**Verdict:** **`PRODUCTION & STAGING HARDENED; ADVISORY-LOCKED REVISIONS, DURABLE REDIS TELEMETRY, 17/17 NEGATIVE + 16/16 POSITIVE STAGING RPC MATRIX, FNO_TRADES ADD CONSTRAINT FIX & END-TO-END FINANCIAL/PARSER CORPUS VERIFIED`**
 
 ---
 
@@ -33,13 +33,17 @@
    - **Mobile Tax Consolidation (`mobile/src/`):** Routed online mobile tax calculation through `/api/v1/analytics/tax` (`fetchAuthoritativeTaxAnalysis`) and updated offline fallback to `IN-ITA-2025-v3` (`offlineSubsetOnly: true`).
    - **Privacy-Safe Operational Telemetry (`src/utils/telemetry.ts`, `outboxWorker.ts`, `marketValuation.ts`, `statements/upload/route.ts`, `calculations/[...path]/route.ts`, `health/route.ts`):** Tracks worker queue depth/latency + `correlationId`, parser success rates, calculation fallbacks/503s, and market-data freshness/provider latency; strictly gated behind `X-Admin-Key` on `/api/health`.
    - **Live 17/17 RPC Authorization & Multi-Tenant Staging Load (`verifyAll17SecurityDefinerRpcs.ts`, `runStagingLoadTest.ts`):** Verified `17/17` RPCs reject `anon`, cross-user spoof, and `default_user` on live Staging, plus `10/25/50` concurrent two-tenant Staging waves (`340` ops, `74.06 ops/s` at 50 concurrency, `0` errors, `0` cross-tenant leaks).
+   - **Advisory-Locked Transaction Revisions & `fno_trades` `'ADD'` Constraint Fix (`20261218000004` & `20261218000005`):** Added `pg_advisory_xact_lock` serialization in `fn_record_ledger_transaction_revision()` (proven via 6-way concurrent update race on the same Staging `expense_id`: `0` errors, contiguous revisions `1..8`) and aligned `fno_trades_action_check` with `'ADD'`.
+   - **Durable Cross-Instance Telemetry (`src/lib/backend/durableTelemetry.ts`):** Added Upstash Redis hash `arthax:ops_telemetry:v1` aggregation alongside per-isolate metrics behind admin-only `/api/health`.
+   - **Hardened 17-RPC Authorization & Positive Matrix (`scripts/verifyAll17SecurityDefinerRpcs.ts`):** Seeded real User A & User B fixtures on live Staging; verified `17/17` strict `42501`/`22023` negative rejections + unchanged User B balances, and `16/16` positive operational RPCs (`fn_wipe_user_data` excluded cleanly); inspected live Production `pg_proc` (`17/17` `SET search_path = public, pg_temp`, `anon_exec = false`, `checks_auth_uid = true`).
+   - **End-to-End Closed-Form Financial & Parser Audit (`base_adapter.py`, `test_end_to_end_financial_audit_corpus.py`):** Fixed visual PDF dual-numeric `0.00` placeholder amount extraction (`amt_candidates[2]`) and verified closed-form FIFO+Bonus, Net Worth overdrafts, BSM Put-Call parity, Finance Act 2026 STT vs contract-note override, Sec 87A crossover, and multi-page HDFC PDF reconciliation (`36/36` tests).
 6. **Full Post-Edit Gate Results:**
    - `npm run lint`: `0` errors, `0` warnings
    - `npm run typecheck`: `0` errors
    - `npm run build`: `0` errors (`74/74` pages)
-   - `npm test`: `135` files, `998` tests passed
-   - `npm run test:py`: `422` passed
-   - `npm run test:e2e`: `4` passed (`2.7m`)
+   - `npm test`: `135` files, `999` tests passed
+   - `npm run test:py`: `427` passed (`3` third-party deprecation warnings)
+   - `npm run test:e2e`: `4` passed (`3.0m`)
    - Mobile `tsc --noEmit` & `verifyAfceEngine.js`: `0` errors, `4/4` checks passed
    - `npm audit --omit=dev`: `0` vulnerabilities
 

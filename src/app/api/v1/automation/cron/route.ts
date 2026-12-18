@@ -8,6 +8,7 @@ import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
 import { runZerodhaCronSync } from "@/utils/zerodhaCron";
 import { processOutboxBatch } from "@/utils/outboxWorker";
+import { emitDurableWorkerBatchTelemetry } from "@/lib/backend/durableTelemetry";
 import { runScheduledEmailAlertsBatch } from "@/lib/backend/emailAlerts";
 import {
   buildSkippedCronResponse,
@@ -134,6 +135,7 @@ async function handleAutomationCron(req: NextRequest) {
 
       if (outboxOutcome.status === "fulfilled") {
         outboxSummary = outboxOutcome.value;
+        emitDurableWorkerBatchTelemetry(outboxSummary);
       } else {
         const msg = outboxOutcome.reason instanceof Error ? outboxOutcome.reason.message : String(outboxOutcome.reason);
         logger.error("Outbox batch processing failed inside unified cron", "AutomationCron", outboxOutcome.reason);

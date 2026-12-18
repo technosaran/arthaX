@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { processOutboxBatch } from "@/utils/outboxWorker";
+import { emitDurableWorkerBatchTelemetry } from "@/lib/backend/durableTelemetry";
 import {
   buildSkippedCronResponse,
   claimCronExecution,
@@ -64,6 +65,7 @@ async function handleOutboxCron(req: NextRequest) {
     }
 
     const batchFailed = summary.status === "failed";
+    emitDurableWorkerBatchTelemetry(summary);
     await finishCronExecution(claim, {
       status: batchFailed ? "FAILED" : "COMPLETED",
       summary: {

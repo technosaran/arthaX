@@ -3,7 +3,7 @@
 **Updated:** 2026-12-18  
 **Verified Baseline Commits:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0` -> `1c20c49` (security/code/audit remediation) -> `c61bb70` (backup restore verification fix)  
 **Vercel Production URL:** [arthax.vercel.app](https://arthax.vercel.app) (`GET /api/health` & `/api/py/health` verified `200 OK`; `Production Smoke Check` run `50228143109` **PASSED**)  
-**Database Status:** `70` migrations in repo (`20261111000000`–`20261218000003`). Staging (`vpqsjvnfiilxxqpnfbqb`) has all `70` applied (`PROD_ONLY` index diff `[]`, `0` new advisors); Production (`fvpfzbuoizzjwgekuhot`) currently has `69` applied (`20261218000002` applied, `20261218000003` immutable `transaction_revisions` queued for CI push on `main`).
+**Database Status:** `72` migrations in repo (`20261111000000`–`20261218000005`). Staging (`vpqsjvnfiilxxqpnfbqb`) has all `72` applied (`0` new advisors); Production (`fvpfzbuoizzjwgekuhot`) currently has `70` applied (`20261218000003` applied via run `50276722170`, with `20261218000004` advisory-lock revision hardening and `20261218000005` `fno_trades_action_check` `'ADD'` fix queued for CI push on `main`).
 
 ---
 

@@ -7,6 +7,7 @@ import { rateLimit } from "@/utils/rateLimit";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import { getOperationalTelemetrySnapshot } from "@/utils/telemetry";
+import { getDurableOperationalTelemetrySnapshot } from "@/lib/backend/durableTelemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -107,8 +108,8 @@ export async function GET(req: Request) {
 
   const pyUrl = getPythonServiceUrl();
 
-  // Run DB, optional Redis, optional Outbox queue depth, and Calculation Engine readiness checks concurrently
-  const [dbResult, redisResult, outboxQueueResult, calcReadiness] = await Promise.all([
+  // Run DB, optional Redis, optional Outbox queue depth, optional durable Redis telemetry, and Calculation Engine readiness checks concurrently
+  const [dbResult, redisResult, outboxQueueResult, durableTelemetryResult, calcReadiness] = await Promise.all([
     (async () => {
       try {
         const dbStart = Date.now();
@@ -181,6 +182,10 @@ export async function GET(req: Request) {
         return { unavailable: true };
       }
     })(),
+    (async () => {
+      if (!canViewAdminIntegrations) return null;
+      return getDurableOperationalTelemetrySnapshot();
+    })(),
     checkPythonServiceReadiness(pyUrl, {
       timeoutMs: /^https?:\/\/(?:127\.0\.0\.1|localhost)\b/i.test(pyUrl) ? 2500 : 5000,
       skipCircuitBreaker: true,
@@ -226,6 +231,7 @@ export async function GET(req: Request) {
             durationMs: totalDuration,
             workerQueue: outboxQueueResult,
             telemetry: getOperationalTelemetrySnapshot(),
+            durableTelemetry: durableTelemetryResult,
           }
         : {}),
       services: checks,
