@@ -81,6 +81,8 @@ export interface BullionPortfolioSummary {
   totalCurrentValue: number;
   totalUnrealizedPnL: number;
   totalReturnPercent: number;
+  totalReturnPercentDefined: number | null;
+  totalReturnStatus: "VALID" | "ZERO_DENOMINATOR";
   gold: {
     itemCount: number;
     totalWeightGrams: number;
@@ -89,6 +91,8 @@ export interface BullionPortfolioSummary {
     currentValue: number;
     unrealizedPnL: number;
     returnPercent: number;
+    returnPercentDefined: number | null;
+    returnStatus: "VALID" | "ZERO_DENOMINATOR";
     weightInTolas: number;
     weightInSovereigns: number;
   };
@@ -100,6 +104,8 @@ export interface BullionPortfolioSummary {
     currentValue: number;
     unrealizedPnL: number;
     returnPercent: number;
+    returnPercentDefined: number | null;
+    returnStatus: "VALID" | "ZERO_DENOMINATOR";
     weightInKg: number;
     weightInTolas: number;
   };
@@ -243,10 +249,11 @@ export function calculateHoldingMetrics(
   const currentValue = mulMoney(currentRatePerGram, totalWeight);
   const investedAmount = roundMoney(holding.total_buy_price || 0);
   const unrealizedPnL = subMoney(currentValue, investedAmount);
-  const returnPercent =
+  const returnPercentDefined =
     investedAmount > 0
       ? percentMoney(unrealizedPnL, investedAmount, { clamp: false })
-      : 0;
+      : null;
+  const returnPercent = returnPercentDefined ?? 0;
 
   return {
     totalWeight,
@@ -256,6 +263,8 @@ export function calculateHoldingMetrics(
     investedAmount,
     unrealizedPnL,
     returnPercent,
+    returnPercentDefined,
+    returnStatus: investedAmount > 0 ? ("VALID" as const) : ("ZERO_DENOMINATOR" as const),
     isProfit: unrealizedPnL >= 0,
     weightInTolas: gramsToTolas(totalWeight),
     weightInSovereigns: holding.metal === "GOLD" ? gramsToSovereigns(totalWeight) : 0,
@@ -281,6 +290,8 @@ export function calculatePortfolioSummary(
     currentValue: 0,
     unrealizedPnL: 0,
     returnPercent: 0,
+    returnPercentDefined: null as number | null,
+    returnStatus: "ZERO_DENOMINATOR" as "VALID" | "ZERO_DENOMINATOR",
     weightInTolas: 0,
     weightInSovereigns: 0,
   };
@@ -293,6 +304,8 @@ export function calculatePortfolioSummary(
     currentValue: 0,
     unrealizedPnL: 0,
     returnPercent: 0,
+    returnPercentDefined: null as number | null,
+    returnStatus: "ZERO_DENOMINATOR" as "VALID" | "ZERO_DENOMINATOR",
     weightInKg: 0,
     weightInTolas: 0,
   };
@@ -332,27 +345,33 @@ export function calculatePortfolioSummary(
 
   // Calculate Gold P&L & conversions
   goldSummary.unrealizedPnL = subMoney(goldSummary.currentValue, goldSummary.investedAmount);
-  goldSummary.returnPercent =
+  goldSummary.returnPercentDefined =
     goldSummary.investedAmount > 0
       ? percentMoney(goldSummary.unrealizedPnL, goldSummary.investedAmount, { clamp: false })
-      : 0;
+      : null;
+  goldSummary.returnPercent = goldSummary.returnPercentDefined ?? 0;
+  goldSummary.returnStatus = goldSummary.investedAmount > 0 ? "VALID" : "ZERO_DENOMINATOR";
   goldSummary.weightInTolas = gramsToTolas(goldSummary.totalWeightGrams);
   goldSummary.weightInSovereigns = gramsToSovereigns(goldSummary.totalWeightGrams);
 
   // Calculate Silver P&L & conversions
   silverSummary.unrealizedPnL = subMoney(silverSummary.currentValue, silverSummary.investedAmount);
-  silverSummary.returnPercent =
+  silverSummary.returnPercentDefined =
     silverSummary.investedAmount > 0
       ? percentMoney(silverSummary.unrealizedPnL, silverSummary.investedAmount, { clamp: false })
-      : 0;
+      : null;
+  silverSummary.returnPercent = silverSummary.returnPercentDefined ?? 0;
+  silverSummary.returnStatus = silverSummary.investedAmount > 0 ? "VALID" : "ZERO_DENOMINATOR";
   silverSummary.weightInKg = +(silverSummary.totalWeightGrams / 1000).toFixed(3);
   silverSummary.weightInTolas = gramsToTolas(silverSummary.totalWeightGrams);
 
   const totalUnrealizedPnL = subMoney(totalCurrentValue, totalInvested);
-  const totalReturnPercent =
+  const totalReturnPercentDefined =
     totalInvested > 0
       ? percentMoney(totalUnrealizedPnL, totalInvested, { clamp: false })
-      : 0;
+      : null;
+  const totalReturnPercent = totalReturnPercentDefined ?? 0;
+  const totalReturnStatus = totalInvested > 0 ? ("VALID" as const) : ("ZERO_DENOMINATOR" as const);
 
   // Convert storage map with percentages
   const byStorage: Record<string, { count: number; totalValue: number; percent: number }> = {};
@@ -379,6 +398,8 @@ export function calculatePortfolioSummary(
     totalCurrentValue,
     totalUnrealizedPnL,
     totalReturnPercent,
+    totalReturnPercentDefined,
+    totalReturnStatus,
     gold: goldSummary,
     silver: silverSummary,
     byStorage,

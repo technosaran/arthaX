@@ -482,3 +482,86 @@ def test_generic_pdf_preserves_page_level_extraction_diagnostics():
     assert isinstance(page_confs, list) and len(page_confs) == 2
     assert page_confs[0]["page"] == 1 and page_confs[0]["method"] == "embedded_text"
     assert page_confs[1]["page"] == 2 and page_confs[1]["confidence"] == 1.0
+
+
+def test_golden_multi_channel_imps_neft_rtgs_card_and_refund_reversal():
+    """Golden CSV covering IMPS, NEFT, RTGS, ATM/POS, bank charges, and refund exclusion."""
+    csv_text = (
+        "AXIS BANK STATEMENT\n"
+        "Opening Balance: 100000.00\n"
+        "Tran Date,Chq No,Particulars,Debit,Credit,Balance\n"
+        "01-11-2026,NEFT001,NEFT/SAL/ACME CORP,,75000.00,175000.00\n"
+        "02-11-2026,IMPS002,IMPS/P2A/9876543210/RENT,25000.00,,150000.00\n"
+        "03-11-2026,RTGS003,RTGS/HDFC/HOME LOAN DOWNPAY,50000.00,,100000.00\n"
+        "04-11-2026,POS004,POS 4111XXXXXXXX1234 AMAZON PAY,4500.00,,95500.00\n"
+        "05-11-2026,REV005,POS REV REFUND AMAZON PAY,,4500.00,100000.00\n"
+        "06-11-2026,ATM006,ATM WDL HDFC KORAMANGALA,5000.00,,95000.00\n"
+        "07-11-2026,CHG007,CONSOLIDATED IMPS CHARGES + GST,59.00,,94941.00\n"
+    )
+    res = parser_registry.parse_statement(csv_text.encode("utf-8"), "axis_multichannel.csv", bank_hint="AXIS")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert len(res.transactions) == 7
+    assert res.validation.total_credits == Decimal("79500.00")
+    assert res.validation.total_debits == Decimal("84559.00")
+    assert res.metadata.closing_balance == Decimal("94941.00")
+    # Verify refund credit row and classification pipeline does not treat it as ordinary income
+    from calculation_engine.intelligence.classifier import classifier
+    from calculation_engine.intelligence.models import TransactionClassificationInput
+    refund_tx = [t for t in res.transactions if "REFUND" in t.original_narration][0]
+    assert refund_tx.direction == "CREDIT"
+    assert refund_tx.amount == Decimal("4500.00")
+    classified = classifier.classify(
+        TransactionClassificationInput(
+            original_narration=refund_tx.original_narration,
+            transaction_date=refund_tx.transaction_date,
+            amount=refund_tx.amount,
+            direction=refund_tx.direction,
+        )
+    )
+    assert "REFUND" in classified.transaction_type.upper() or "REFUND" in classified.category.upper()
+
+
+def test_golden_distinct_references_same_amount_and_date_preserved():
+    """Two genuine same-day same-amount UPI purchases with distinct RRNs must not collapse into 1."""
+    csv_text = (
+        "HDFC BANK LTD\n"
+        "Opening Balance: 2000.00\n"
+        "Date,Narration,Chq/Ref No,Value Dt,Withdrawal Amt.,Deposit Amt.,Closing Balance\n"
+        "10/11/2026,UPI-CAFE CO-cafe@okaxis-RRN1001,1001,10/11/2026,150.00,,1850.00\n"
+        "10/11/2026,UPI-CAFE CO-cafe@okaxis-RRN1002,1002,10/11/2026,150.00,,1700.00\n"
+    )
+    res = parser_registry.parse_statement(csv_text.encode("utf-8"), "hdfc_same_day.csv", bank_hint="HDFC")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert len(res.transactions) == 2
+    assert res.metadata.closing_balance == Decimal("1700.00")
+
+
+def test_golden_malformed_and_corrupt_bytes_quarantined_safely():
+    """Corrupt/truncated non-table documents must fail safely without claiming import eligibility."""
+    res = parser_registry.parse_statement(b"%PDF-1.4\n%%CORRUPT_TRUNCATED_STREAM\x00\xff", "broken.pdf")
+    assert res.import_eligible is False
+    assert len(res.transactions) == 0
+
+
+def test_golden_wrong_password_pdf_returns_password_required():
+    """Encrypted PDF with wrong password must report failure safely and block import."""
+    pdf_bytes = _make_pdf(
+        [
+            "ICICI BANK STATEMENT",
+            "Opening Balance: 5000.00",
+            "01/11/2026 UPI/SWIGGY 250.00 Dr 4750.00",
+            "Closing Balance: 4750.00",
+        ],
+        password="CORRECT_PASS_2026",
+    )
+    wrong = parser_registry.parse_statement(pdf_bytes, "icici_locked.pdf", passwords=["WRONG_PASS"])
+    assert wrong.success is False
+    assert wrong.import_eligible is False
+
+    right = parser_registry.parse_statement(pdf_bytes, "icici_locked.pdf", passwords=["CORRECT_PASS_2026"])
+    assert right.success is True
+    assert right.import_eligible is True
+    assert len(right.transactions) == 1
+    assert right.metadata.closing_balance == Decimal("4750.00")

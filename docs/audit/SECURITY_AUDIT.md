@@ -51,3 +51,31 @@
 - **Dependency Audit (`npm audit --omit=dev`):** **0 vulnerabilities** (`found 0 vulnerabilities`, exit code `0`).
 - **Encryption at Rest:** AES-256-GCM versioned envelopes (`enc:v1:...` for credentials; `ARTHAXBK` v2 AEAD envelopes for DB backups).
 - **Platform Auth Setting (`auth_leaked_password_protection`):** Remains disabled at Supabase Auth level (Supabase Pro-plan feature; not enabled automatically per cost/authorization rules).
+
+---
+
+## 3. Function-by-Function Review of All 17 `authenticated`-Callable `SECURITY DEFINER` RPCs
+
+Live `pg_proc` introspection across both **Production** (`fvpfzbuoizzjwgekuhot`) and **Staging** (`vpqsjvnfiilxxqpnfbqb`) verified that all 17 functions share identical authorization logic (the sole catalog diff across all 17 is `?` vs `₹` in default text strings on `fn_record_fno_execution_atomic` and `fn_square_off_fno_position_atomic`), enforce `SET search_path TO 'public', 'pg_temp'`, deny `anon` (`anon_exec = false`), reject empty/`default_user` inputs, and validate `v_caller_role = 'service_role'` or `auth.uid()::text = p_user_id` before scoping every table read/write by `user_id = p_user_id`:
+
+| # | Function (`public.*`) | Fixed `search_path` | `anon` Exec | Caller Check & Ownership Guard |
+|---|---|---|---|---|
+| 1 | `fn_approve_quarantined_investment_statement` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; statement lookup & update filtered `id = p_statement_id AND user_id = p_user_id` |
+| 2 | `fn_delete_account_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; locks/updates/deletes `accounts` & `transfers` filtered by `user_id = p_user_id` |
+| 3 | `fn_delete_bank_statement_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; filters `bank_statements`, `canonical_transactions`, and cascades via atomic delete RPCs with `p_user_id` |
+| 4 | `fn_delete_expense_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `expenses` and `accounts` locked & updated `AND user_id = p_user_id` |
+| 5 | `fn_delete_income_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `income` and `accounts` locked & updated `AND user_id = p_user_id` |
+| 6 | `fn_delete_transfer_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; ordered lock on `from_account_id`/`to_account_id` + `transfers` delete all scoped `AND user_id = p_user_id` |
+| 7 | `fn_execute_recurring_rule_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `recurring_rules` and both `accounts` locked & updated `AND user_id = p_user_id` |
+| 8 | `fn_ingest_bank_statement_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `bank_statements` and `accounts` lookups/writes scoped `user_id = p_user_id` |
+| 9 | `fn_reconcile_internal_transfers` | `public, pg_temp` | `false` | Bars `anon` + verifies `auth.uid() = p_user_id`; self-join & updates/deletes scoped `d.user_id = p_user_id` / `user_id = p_user_id` |
+| 10 | `fn_record_expense_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `accounts` lookup & balance deduction scoped `AND user_id = p_user_id` |
+| 11 | `fn_record_fno_execution_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `fno_executions` and `fno_positions` scoped `user_id = p_user_id` |
+| 12 | `fn_record_income_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `accounts` lookup & balance credit scoped `AND user_id = p_user_id` |
+| 13 | `fn_record_transfer_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; deadlock-ordered `accounts` lock & updates scoped `AND user_id = p_user_id` |
+| 14 | `fn_square_off_fno_position_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; `fno_positions` lookup & `OPEN` close scoped `AND user_id = p_user_id` |
+| 15 | `fn_update_expense_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; old/new `accounts` ordered lock + `expenses` update scoped `AND user_id = p_user_id` |
+| 16 | `fn_update_income_atomic` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; old/new `accounts` ordered lock + `income` update scoped `AND user_id = p_user_id` |
+| 17 | `fn_wipe_user_data` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; deletes and account/settings resets scoped `WHERE user_id = p_user_id` / `WHERE id = p_user_id` |
+
+Note: Supporting helper `public.fn_get_caller_role()` sets `SET search_path TO 'public', 'pg_temp'` and resolves caller role strictly from `request.jwt.claim.role` -> `auth.role()` -> `current_setting('role', true)`.

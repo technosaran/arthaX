@@ -544,6 +544,14 @@ describe("Telegram Integration Suite", () => {
       expect(res).toContain("SIP: ₹5,000.00");
       expect(res).toContain("9,948.00");
       expect(res).toContain("11,357.00");
+
+      const zeroBasis = formatMutualFundsSummary({
+        holdings,
+        totalInvested: 0,
+        totalCurrent: 11357,
+        totalPnl: 11357,
+      });
+      expect(zeroBasis).toContain("(N/A)");
     });
 
     it("formats physical bullion portfolio with gold & silver metrics", () => {

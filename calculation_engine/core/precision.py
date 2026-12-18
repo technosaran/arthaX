@@ -266,12 +266,22 @@ def percentage_with_status(
             "status": CalculationStatus.ZERO_DENOMINATOR,
             "reason": "Total capital/denominator is zero; percentage is mathematically undefined.",
         }
-    pct = ((part_dec / tot_dec) * Decimal("100")).quantize(places, rounding=rounding)
-    return {
-        "value": pct,
-        "status": CalculationStatus.VALID,
-        "reason": None,
-    }
+    try:
+        from decimal import localcontext
+        with localcontext() as ctx:
+            ctx.prec = max(ctx.prec, 60)
+            pct = ((part_dec / tot_dec) * Decimal("100")).quantize(places, rounding=rounding)
+        return {
+            "value": pct,
+            "status": CalculationStatus.VALID,
+            "reason": None,
+        }
+    except (InvalidOperation, ArithmeticError) as exc:
+        return {
+            "value": None,
+            "status": CalculationStatus.CALCULATION_ERROR,
+            "reason": str(exc),
+        }
 
 
 def format_inr(val: Union[Decimal, float, int, str]) -> str:

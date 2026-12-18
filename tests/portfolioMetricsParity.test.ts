@@ -216,10 +216,14 @@ print(json.dumps(out))
       "total_charges",
       "total_withdrawals",
       "absolute_return_percent",
+      "absolute_return_percent_defined",
+      "absolute_return_status",
+      "calculation_status",
       "xirr_status",
     ] as const) {
       expect(tsPort[k], `portfolio.${k}`).toEqual(pyOut.portfolio[k]);
     }
+    expect(tsPort.metric_statuses).toEqual(pyOut.portfolio.metric_statuses);
     expect(Math.abs(Number(tsPort.xirr_percent) - Number(pyOut.portfolio.xirr_percent))).toBeLessThanOrEqual(0.05);
 
     const tsBudget = executeBudgetAnalysisTS(cases[0].budget);
@@ -235,5 +239,81 @@ print(json.dumps(out))
     ] as const) {
       expect(tsBudget[k], `budget.${k}`).toEqual(pyOut.budget[k]);
     }
+  });
+
+  it("matches Python CalculationStatus and nullable absolute_return_percent_defined across zero-denominator and incomplete cost-basis scenarios", () => {
+    const scenarios = [
+      {
+        name: "zero_cost_basis_bonus_only",
+        payload: {
+          holdings: [{ symbol: "BONUS", quantity: 10, avg_buy_price: 0, current_price: 250, purchase_date: "2025-01-01" }],
+          transactions: [],
+        },
+        expectedCalcStatus: "ZERO_DENOMINATOR",
+        expectedAbsDefined: null,
+        expectedAbsStatus: "ZERO_DENOMINATOR",
+      },
+      {
+        name: "sell_exceeding_fifo_lots",
+        payload: {
+          holdings: [],
+          transactions: [
+            { symbol: "INFY", type: "BUY", quantity: 5, amount: 5000, transaction_date: "2025-01-10" },
+            { symbol: "INFY", type: "SELL", quantity: 12, amount: 14400, transaction_date: "2025-06-10" },
+          ],
+        },
+        expectedCalcStatus: "INCOMPLETE_COST_BASIS",
+        expectedAbsDefined: null,
+        expectedAbsStatus: "INCOMPLETE_COST_BASIS",
+      },
+      {
+        name: "partial_fifo_realized_and_dividends",
+        payload: {
+          valuation_date: "2026-06-01",
+          holdings: [
+            { symbol: "HDFCBANK", quantity: 10, avg_buy_price: 1500, current_price: 1700, purchase_date: "2025-01-01" },
+          ],
+          transactions: [
+            { symbol: "HDFCBANK", type: "BUY", quantity: 20, amount: 30000, charges: 50, transaction_date: "2025-01-01" },
+            { symbol: "HDFCBANK", type: "SELL", quantity: 10, amount: 16500, charges: 40, transaction_date: "2025-09-01" },
+            { symbol: "HDFCBANK", type: "DIVIDEND", amount: 500, transaction_date: "2026-02-01" },
+          ],
+        },
+        expectedCalcStatus: "VALID",
+        expectedAbsDefined: 13.03,
+        expectedAbsStatus: "VALID",
+      },
+    ];
+
+    const pyExe = resolvePythonExecutable();
+    expect(pyExe, "Python interpreter must be available").toBeTruthy();
+
+    const pyScript = `
+import json, sys
+from calculation_engine.modules.portfolio_engine import PortfolioEngine
+cases = json.loads(sys.stdin.read())
+out = [PortfolioEngine().calculate(c["payload"]) for c in cases]
+print(json.dumps(out))
+`;
+    const pyResults = JSON.parse(
+      execFileSync(pyExe!, ["-c", pyScript], {
+        input: JSON.stringify(scenarios),
+        encoding: "utf8",
+        timeout: 15000,
+      })
+    ) as Array<Record<string, unknown>>;
+
+    scenarios.forEach((sc, idx) => {
+      const pyRes = pyResults[idx];
+      const tsRes = executePortfolioMetricsTS(sc.payload as Record<string, unknown>) as Record<string, unknown>;
+      expect(pyRes.calculation_status, `${sc.name}.py.calc_status`).toBe(sc.expectedCalcStatus);
+      expect(tsRes.calculation_status, `${sc.name}.ts.calc_status`).toBe(sc.expectedCalcStatus);
+      expect(pyRes.absolute_return_status, `${sc.name}.py.abs_status`).toBe(sc.expectedAbsStatus);
+      expect(tsRes.absolute_return_status, `${sc.name}.ts.abs_status`).toBe(sc.expectedAbsStatus);
+      expect(pyRes.absolute_return_percent_defined, `${sc.name}.py.abs_defined`).toEqual(sc.expectedAbsDefined);
+      expect(tsRes.absolute_return_percent_defined, `${sc.name}.ts.abs_defined`).toEqual(sc.expectedAbsDefined);
+      expect(tsRes.realized_pnl, `${sc.name}.realized_pnl`).toEqual(pyRes.realized_pnl);
+      expect(tsRes.unrealized_pnl, `${sc.name}.unrealized_pnl`).toEqual(pyRes.unrealized_pnl);
+    });
   });
 });

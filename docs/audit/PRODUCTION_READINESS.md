@@ -12,9 +12,9 @@
 - **ESLint (`npm run lint`):** `0` errors, `0` warnings.
 - **TypeScript (`npm run typecheck`):** `0` errors.
 - **Next.js Production Build (`npm run build`):** `0` errors (`74/74` static pages generated).
-- **Vitest (`npm test`):** `134` files passed, `990` tests passed, `0` failed (`tests/backupSecurityAndRecovery.test.ts` re-verified at `11/11` passing after backup script update).
-- **Pytest (`npm run test:py`):** `407` passed, `0` failed (including `CalculationStatus` invariants, multi-factor statement candidate scoring, OCR page diagnostics, and golden bank/investment statements).
-- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed in Chromium against `tests/e2e/mock-backend.cjs`.
+- **Vitest (`npm test`):** `134` files passed, `992` tests passed, `0` failed (includes `portfolioMetricsParity.test.ts` `CalculationStatus` differential parity, PGlite replay, and backup verification).
+- **Pytest (`npm run test:py`):** `411` passed, `0` failed (including `CalculationStatus` + `localcontext(prec>=60)` Hypothesis invariants, multi-factor statement candidate scoring, OCR page diagnostics, and expanded golden bank/investment statements).
+- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed (`3.1m`) in Chromium against `tests/e2e/mock-backend.cjs`.
 - **Mobile (`mobile/`):** `npx tsc --noEmit` (`0` errors) and `node scripts/verifyAfceEngine.js` (`4/4` checks passed).
 - **Supply Chain (`npm audit --omit=dev`):** `0` vulnerabilities.
 - **GitHub Actions CI / CD (`1c20c49` / `c61bb70`):**

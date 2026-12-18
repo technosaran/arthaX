@@ -1036,7 +1036,7 @@ export function formatMutualFundsSummary({
 
   const pnlSign = totalPnl >= 0 ? "+" : "";
   const pnlEmoji = totalPnl >= 0 ? "🟢" : "🔴";
-  const pnlPercent = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : 0;
+  const pnlPercent = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : null;
 
   const rows = holdings.slice(0, 6).map((mf) => {
     const sipTag = mf.is_sip_active ? ` <i>[SIP: ${formatCurrencyINR(Number(mf.sip_amount) || 0)}]</i>` : "";
@@ -1051,7 +1051,9 @@ export function formatMutualFundsSummary({
     `\n\n━━━━━━━━━━━━━━━━━━━\n` +
     `💰 <b>Invested:</b> ${formatCurrencyINR(totalInvested)}\n` +
     `📈 <b>Current Value:</b> ${formatCurrencyINR(totalCurrent)}\n` +
-    `${pnlEmoji} <b>Total P&amp;L:</b> ${pnlSign}${formatCurrencyINR(totalPnl)} (${pnlSign}${pnlPercent.toFixed(2)}%)\n\n` +
+    `${pnlEmoji} <b>Total P&amp;L:</b> ${pnlSign}${formatCurrencyINR(totalPnl)} (${
+      pnlPercent !== null ? `${pnlSign}${pnlPercent.toFixed(2)}%` : "N/A"
+    })\n\n` +
     `<i>⚡ Daily updated AMFI NAV valuation</i>`
   );
 }

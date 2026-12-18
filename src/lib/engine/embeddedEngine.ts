@@ -307,8 +307,27 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       ? 999.99
       : 0;
 
+  const nwCalcStatus =
+    crypto.length > 0 && !fx.available
+      ? "MISSING_INPUT"
+      : totalUnpriced > 0 || hasFxFallback
+        ? "STALE_MARKET_DATA"
+        : "VALID";
+
   return {
     currency,
+    calculation_status: nwCalcStatus,
+    metric_statuses: {
+      liquidity_ratio: totalAssets > 0 ? "VALID" : "ZERO_DENOMINATOR",
+      debt_to_asset_ratio: totalAssets > 0 ? "VALID" : "ZERO_DENOMINATOR",
+      leverage_multiplier: netWorth > 0 ? "VALID" : "ZERO_DENOMINATOR",
+      fx_conversion:
+        crypto.length === 0 || (fx.available && !fx.isStale)
+          ? "VALID"
+          : fx.available
+            ? "STALE_MARKET_DATA"
+            : "MISSING_INPUT",
+    },
     net_worth: netWorth.toFixed(2),
     total_assets: totalAssets.toFixed(2),
     total_liabilities: totalLiabilities.toFixed(2),
@@ -1650,6 +1669,8 @@ export function executePortfolioMetricsTS(inputs: {
       current_value: currentVal.toFixed(2),
       unrealized_pnl: pnl.toFixed(2),
       return_percent: invested > 0 ? percentMoney(pnl, invested, { clamp: false }) : 0,
+      return_percent_defined: invested > 0 ? percentMoney(pnl, invested, { clamp: false }) : null,
+      return_status: invested > 0 ? "VALID" : "ZERO_DENOMINATOR",
       days_held: daysHeld,
       tax_holding_status: taxHoldingStatus,
     };
@@ -2055,12 +2076,42 @@ export function executePortfolioMetricsTS(inputs: {
     );
   }
   const absReturnDenom = totalCapitalInvested > 0 ? totalCapitalInvested : totalInvested;
+  const absReturnComputed = absReturnDenom > 0 ? percentMoney(totalPnl, absReturnDenom, { clamp: false }) : 0;
+  const absReturnStatus = sellExceededLots
+    ? "INCOMPLETE_COST_BASIS"
+    : absReturnDenom > 0
+      ? "VALID"
+      : "ZERO_DENOMINATOR";
+  const absReturnDefined = absReturnStatus === "VALID" ? absReturnComputed : null;
+  const portfolioCalcStatus = sellExceededLots
+    ? "INCOMPLETE_COST_BASIS"
+    : unpricedCount > 0
+      ? "STALE_MARKET_DATA"
+      : totalCapitalInvested <= 0
+        ? "ZERO_DENOMINATOR"
+        : "VALID";
+  const cagrStatus =
+    cagrPercent !== null
+      ? "VALID"
+      : cagrInapplicableReason
+        ? "INVALID_INPUT"
+        : totalInvested <= 0 || portfolioYears <= 0
+          ? "ZERO_DENOMINATOR"
+          : "MISSING_INPUT";
   const sortedByPnl = [...holdingSummaries].sort(
     (a, b) => Number(b.unrealized_pnl) - Number(a.unrealized_pnl)
   );
 
   return {
     currency,
+    calculation_status: portfolioCalcStatus,
+    metric_statuses: {
+      absolute_return: absReturnStatus,
+      cagr: cagrStatus,
+      xirr: xirrDiag.status === "CONVERGED" ? "VALID" : xirrDiag.status,
+      realized_pnl: realizedPnlIncomplete ? "INCOMPLETE_COST_BASIS" : "VALID",
+      market_valuation: unpricedCount > 0 ? "STALE_MARKET_DATA" : "VALID",
+    },
     total_invested: totalInvested.toFixed(2),
     total_contributions: totalContributions.toFixed(2),
     total_capital_invested: totalCapitalInvested.toFixed(2),
@@ -2072,7 +2123,9 @@ export function executePortfolioMetricsTS(inputs: {
     dividends_interest: dividendsInterest.toFixed(2),
     total_charges: totalCharges.toFixed(2),
     total_withdrawals: totalWithdrawals.toFixed(2),
-    absolute_return_percent: absReturnDenom > 0 ? percentMoney(totalPnl, absReturnDenom, { clamp: false }) : 0,
+    absolute_return_percent: absReturnComputed,
+    absolute_return_percent_defined: absReturnDefined,
+    absolute_return_status: absReturnStatus,
     cashflow_reconciliation: {
       total_contributions: totalContributions.toFixed(2),
       unbacked_open_invested: unbackedOpenInvested.toFixed(2),

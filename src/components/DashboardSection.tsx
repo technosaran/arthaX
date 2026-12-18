@@ -875,7 +875,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   }, [totalMonthIncome, totalMonthExpense]);
 
   const savingsRate = useMemo(() => {
-    if (totalMonthIncome <= 0) return 0;
+    if (totalMonthIncome <= 0) return null;
     const rate = (netSavings / totalMonthIncome) * 100;
     return Math.max(0, Math.min(100, Math.round(rate)));
   }, [netSavings, totalMonthIncome]);
@@ -1486,11 +1486,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               subtitle={
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span className="text-[var(--app-muted)]">Savings Rate</span>
-                  <span className="font-mono text-emerald-400">{savingsRate}%</span>
+                  <span className="font-mono text-emerald-400">
+                    {savingsRate !== null ? `${savingsRate}%` : "N/A (no income)"}
+                  </span>
                 </div>
               }
               progress={{
-                value: savingsRate,
+                value: savingsRate ?? 0,
                 color: "#10b981",
               }}
               onClick={() => onNavigate?.("budgets")}

@@ -34,10 +34,13 @@
 
 ## 2. Golden Statement Test Corpus Coverage
 
-Verified in `calculation_engine/testing/unit_tests/test_golden_statements.py` and companion adapter/intelligence suites (**103 passed, 0 failed**):
+Verified in `calculation_engine/testing/unit_tests/test_golden_statements.py` and companion adapter/intelligence suites:
 - All 6 major Indian banks (SBI, HDFC, ICICI, Axis, Kotak, Indian Bank) across CSV and multi-page PDF formats
-- Generic PSU/private bank PDFs (PNB, BoB, Canara, Union, Federal) with newest-first ordering and AES-256 PDF password decryption
+- Generic PSU/private bank PDFs (PNB, BoB, Canara, Union, Federal) with newest-first ordering and AES-256 PDF password decryption (both wrong-password failure rejection and valid-password unlock)
 - Semicolon-delimited and CP1252-encoded CSV files
+- Multi-channel IMPS, NEFT, RTGS, POS card, ATM withdrawal, consolidated bank charges, and refund/reversal classification checks
+- Same-day identical-amount transactions with distinct reference numbers (preserving legitimate entries without false collapse)
+- Malformed/truncated binary stream quarantine (guaranteeing `import_eligible = False`)
 - Contradictory narration vs running-balance resolution and missing-opening-balance quarantine
 - Noisy high-count vs clean low-discrepancy candidate-selection regression
 - Page-level extraction confidence diagnostics (`ocr_page_confidences`)

@@ -124,5 +124,8 @@ def test_percentage_with_status_invariant(part, total):
         assert res["status"] == CalculationStatus.ZERO_DENOMINATOR
         assert res["value"] is None
     else:
-        assert res["status"] == CalculationStatus.VALID
-        assert isinstance(res["value"], Decimal)
+        assert res["status"] in (CalculationStatus.VALID, CalculationStatus.CALCULATION_ERROR)
+        if res["status"] == CalculationStatus.VALID:
+            assert isinstance(res["value"], Decimal)
+        else:
+            assert res["value"] is None

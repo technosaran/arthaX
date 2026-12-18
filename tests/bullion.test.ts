@@ -254,5 +254,36 @@ describe("Physical Gold & Silver Bullion Engine", () => {
       expect(summary.totalCurrentValue).toBe(11000);
       expect(summary.totalUnrealizedPnL).toBe(-0.3);
     });
+
+    it("marks returnPercentDefined as null and ZERO_DENOMINATOR when cost basis is zero", () => {
+      const gifted: BullionHolding = {
+        id: "gift-1",
+        user_id: "user-1",
+        metal: "GOLD",
+        name: "Gifted Coin",
+        item_type: "COIN",
+        purity: "24K",
+        purity_percentage: 99.9,
+        weight_grams: 5,
+        quantity: 1,
+        buy_price_per_gram: 0,
+        making_charges: 0,
+        tax_gst: 0,
+        total_buy_price: 0,
+        purchase_date: "2026-01-01",
+        storage_location: "Safe",
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      const metrics = calculateHoldingMetrics(gifted, mockRates);
+      expect(metrics.returnPercentDefined).toBeNull();
+      expect(metrics.returnStatus).toBe("ZERO_DENOMINATOR");
+
+      const summary = calculatePortfolioSummary([gifted], mockRates);
+      expect(summary.totalReturnPercentDefined).toBeNull();
+      expect(summary.totalReturnStatus).toBe("ZERO_DENOMINATOR");
+      expect(summary.gold.returnPercentDefined).toBeNull();
+      expect(summary.gold.returnStatus).toBe("ZERO_DENOMINATOR");
+    });
   });
 });

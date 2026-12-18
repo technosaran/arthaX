@@ -755,6 +755,8 @@ class PortfolioEngine(BaseCalculator):
 
             unrealized = val - inv
             ret_pct = safe_percentage(unrealized, inv) if inv > Decimal("0") else Decimal("0.00")
+            ret_pct_defined = float(ret_pct) if inv > Decimal("0") else None
+            ret_status = CalculationStatus.VALID if inv > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR
 
             holding_summaries.append({
                 "symbol": str(h.get("symbol") or h.get("scheme_name") or h.get("name") or ""),
@@ -766,6 +768,8 @@ class PortfolioEngine(BaseCalculator):
                 "current_value": str(quantize_currency(val)),
                 "unrealized_pnl": str(quantize_currency(unrealized)),
                 "return_percent": float(ret_pct),
+                "return_percent_defined": ret_pct_defined,
+                "return_status": ret_status,
                 "is_price_fallback": is_price_fallback,
                 "days_held": days_held,
                 "tax_holding_status": tax_status,

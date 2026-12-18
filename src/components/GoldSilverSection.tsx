@@ -1283,7 +1283,8 @@ export default function GoldSilverSection() {
                           }`}
                         >
                           {metrics.isProfit ? "+" : ""}
-                          {formatCurrencyINR(metrics.unrealizedPnL)} ({metrics.returnPercent}%)
+                          {formatCurrencyINR(metrics.unrealizedPnL)} (
+                          {metrics.returnPercentDefined !== null ? `${metrics.returnPercentDefined}%` : "N/A"})
                         </div>
                       </div>
                     </div>

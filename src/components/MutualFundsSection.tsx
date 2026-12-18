@@ -81,9 +81,29 @@ export interface MutualFundSearchResult {
 }
 
 export interface PortfolioQuantMetrics {
+  calculation_status?: string;
+  metric_statuses?: {
+    absolute_return?: string;
+    cagr?: string;
+    xirr?: string;
+    realized_pnl?: string;
+    market_valuation?: string;
+  };
+  absolute_return_percent?: number;
+  absolute_return_percent_defined?: number | null;
+  absolute_return_status?: string;
   cagr_percent: number | null;
+  cagr_applicable?: boolean;
+  cagr_inapplicable_reason?: string | null;
   xirr_percent: number | null;
+  xirr_status?: string;
+  realized_pnl_incomplete?: boolean;
+  unpriced_holdings_count?: number;
+  total_pnl?: string;
+  unrealized_pnl?: string;
+  realized_pnl?: string;
   portfolio_holding_years: number;
+  _engine?: string;
   concentration_analytics?: {
     herfindahl_index_hhi: number;
     effective_number_of_bets: number;
@@ -727,18 +747,22 @@ export default function MutualFundsSection() {
     }
 
     const totalPnL = subMoney(totalCurrentValue, totalInvested);
-    const totalPnLPercent = totalInvested > 0 ? percentMoney(totalPnL, totalInvested, { clamp: false }) : 0;
+    const totalPnLPercentDefined = totalInvested > 0 ? percentMoney(totalPnL, totalInvested, { clamp: false }) : null;
+    const totalPnLPercent = totalPnLPercentDefined ?? 0;
     const prevValue = subMoney(totalCurrentValue, todayChange);
-    const todayChangePercent =
-      prevValue > 0 ? percentMoney(todayChange, prevValue, { clamp: false }) : 0;
+    const todayChangePercentDefined =
+      prevValue > 0 ? percentMoney(todayChange, prevValue, { clamp: false }) : null;
+    const todayChangePercent = todayChangePercentDefined ?? 0;
 
     return {
       totalInvested,
       totalCurrentValue,
       totalPnL,
       totalPnLPercent,
+      totalPnLPercentDefined,
       todayChange,
       todayChangePercent,
+      todayChangePercentDefined,
       activeSipsCount,
       monthlySipCommitment: Math.round(monthlySipCommitment),
       elssInvested,
@@ -874,7 +898,11 @@ export default function MutualFundsSection() {
                   direction: portfolioStats.todayChange >= 0 ? "up" : "down",
                   value: `${portfolioStats.todayChange >= 0 ? "+" : ""}${formatINR(
                     portfolioStats.todayChange
-                  )} (${portfolioStats.todayChangePercent}%) Today`,
+                  )} (${
+                    portfolioStats.todayChangePercentDefined !== null
+                      ? `${portfolioStats.todayChangePercentDefined}%`
+                      : "N/A"
+                  }) Today`,
                 }
               : undefined
           }
@@ -890,7 +918,11 @@ export default function MutualFundsSection() {
             direction: portfolioStats.totalPnL >= 0 ? "up" : "down",
             value: `${portfolioStats.totalPnL >= 0 ? "+" : ""}${formatINR(
               portfolioStats.totalPnL
-            )} (${portfolioStats.totalPnLPercent}%) Total`,
+            )} (${
+              portfolioStats.totalPnLPercentDefined !== null
+                ? `${portfolioStats.totalPnLPercentDefined}%`
+                : "N/A"
+            }) Total`,
           }}
         />
 
@@ -1096,7 +1128,7 @@ export default function MutualFundsSection() {
                         Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * avgNav).toFixed(2);
                       const currentVal = +(units * liveNav).toFixed(2);
                       const pnl = currentVal - invested;
-                      const pnlPercent = invested > 0 ? +((pnl / invested) * 100).toFixed(2) : 0;
+                      const pnlPercent = invested > 0 ? +((pnl / invested) * 100).toFixed(2) : null;
                       const isProfit = pnl >= 0;
 
                       return (
@@ -1195,11 +1227,14 @@ export default function MutualFundsSection() {
                             </div>
                             <div
                               className={`text-[10px] font-mono ${
-                                isProfit ? "text-emerald-400" : "text-rose-400"
+                                pnlPercent === null
+                                  ? "text-[var(--app-muted)]"
+                                  : isProfit
+                                    ? "text-emerald-400"
+                                    : "text-rose-400"
                               }`}
                             >
-                              {isProfit ? "+" : ""}
-                              {pnlPercent}%
+                              {pnlPercent !== null ? `${isProfit ? "+" : ""}${pnlPercent}%` : "N/A"}
                             </div>
                           </td>
 
@@ -1246,7 +1281,7 @@ export default function MutualFundsSection() {
                   Number(h.invested_amount) > 0 ? Number(h.invested_amount) : +(units * avgNav).toFixed(2);
                 const currentVal = +(units * liveNav).toFixed(2);
                 const pnl = currentVal - invested;
-                const pnlPercent = invested > 0 ? +((pnl / invested) * 100).toFixed(2) : 0;
+                const pnlPercent = invested > 0 ? +((pnl / invested) * 100).toFixed(2) : null;
                 const isProfit = pnl >= 0;
 
                 return (
@@ -1343,7 +1378,7 @@ export default function MutualFundsSection() {
                           }`}
                         >
                           {isProfit ? "+" : ""}
-                          {formatINR(pnl)} ({pnlPercent}%)
+                          {formatINR(pnl)} ({pnlPercent !== null ? `${pnlPercent}%` : "N/A"})
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -1458,8 +1493,20 @@ export default function MutualFundsSection() {
       {/* 6. ALLOCATION & QUANT METRICS TAB */}
       {viewTab === "allocations" && (
         <div className="space-y-6">
+          {quantMetrics && quantMetrics.calculation_status && quantMetrics.calculation_status !== "VALID" && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Calculation status: <strong className="font-mono">{quantMetrics.calculation_status}</strong>
+                {quantMetrics.realized_pnl_incomplete
+                  ? " — Some redemption quantities exceed available FIFO buy lots; returns marked incomplete."
+                  : (quantMetrics.unpriced_holdings_count ?? 0) > 0
+                    ? ` — ${quantMetrics.unpriced_holdings_count} holding(s) using cost-basis fallback valuation.`
+                    : " — Denominator is zero; return percentages are reported as N/A."}
+              </span>
+            </div>
+          )}
           {quantMetrics && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
                 <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)] flex items-center gap-1.5">
                   <TrendingUp size={12} className="text-emerald-400" />
@@ -1470,6 +1517,11 @@ export default function MutualFundsSection() {
                     ? `${quantMetrics.xirr_percent.toFixed(2)}% p.a.`
                     : "Need >1 dated cashflow"}
                 </div>
+                {quantMetrics.xirr_status && quantMetrics.xirr_status !== "CONVERGED" && (
+                  <div className="text-[10px] text-amber-400 mt-0.5 font-mono">
+                    {quantMetrics.xirr_status}
+                  </div>
+                )}
               </div>
               <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
                 <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">CAGR Return</div>
@@ -1479,7 +1531,25 @@ export default function MutualFundsSection() {
                     : "N/A"}
                 </div>
                 <div className="text-[10px] text-[var(--app-muted)] mt-0.5">
-                  Span: {quantMetrics.portfolio_holding_years ?? 0} yrs
+                  {quantMetrics.cagr_percent === null && quantMetrics.cagr_inapplicable_reason
+                    ? quantMetrics.cagr_inapplicable_reason.replace(/_/g, " ")
+                    : `Span: ${quantMetrics.portfolio_holding_years ?? 0} yrs`}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">
+                <div className="text-[11px] uppercase tracking-wider text-[var(--app-muted)]">Absolute Return</div>
+                <div className="text-xl font-black font-mono text-[var(--app-fg)] mt-1">
+                  {quantMetrics.absolute_return_percent_defined !== null &&
+                  quantMetrics.absolute_return_percent_defined !== undefined
+                    ? `${quantMetrics.absolute_return_percent_defined.toFixed(2)}%`
+                    : quantMetrics.absolute_return_status
+                      ? "N/A"
+                      : quantMetrics.absolute_return_percent !== undefined && Number(portfolioStats.totalInvested) > 0
+                        ? `${Number(quantMetrics.absolute_return_percent).toFixed(2)}%`
+                        : "N/A"}
+                </div>
+                <div className="text-[10px] text-[var(--app-muted)] mt-0.5 font-mono">
+                  {quantMetrics.absolute_return_status || "VALID"}
                 </div>
               </div>
               <div className="rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] p-4">

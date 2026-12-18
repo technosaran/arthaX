@@ -635,7 +635,8 @@ export default function BondsSection() {
     const weightedCouponRate = totalFaceValue > 0 ? (weightedCouponNum / totalFaceValue) * 100 : 0;
     const weightedYtm = weightedYtmDen > 0 ? weightedYtmNum / weightedYtmDen : 0;
     const totalPnl = totalCurrentValue - totalInvested;
-    const totalReturnPct = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : 0;
+    const totalReturnPctDefined = totalInvested > 0 ? (totalPnl / totalInvested) * 100 : null;
+    const totalReturnPct = totalReturnPctDefined ?? 0;
 
     let nextCouponDays: number | null = null;
     let nextCouponItem: UpcomingCoupon | null = null;
@@ -659,6 +660,7 @@ export default function BondsSection() {
       weightedYtm,
       totalPnl,
       totalReturnPct,
+      totalReturnPctDefined,
       typeDistribution,
       ratingDistribution,
       upcomingCoupons,
@@ -817,7 +819,9 @@ export default function BondsSection() {
           icon={<TrendingUp size={18} />}
           iconColor={stats.totalPnl >= 0 ? "emerald" : "rose"}
           trend={{
-            value: `${stats.totalPnl >= 0 ? "+" : ""}${formatINR(stats.totalPnl)} (${stats.totalReturnPct.toFixed(2)}%)`,
+            value: `${stats.totalPnl >= 0 ? "+" : ""}${formatINR(stats.totalPnl)} (${
+              stats.totalReturnPctDefined !== null ? `${stats.totalReturnPctDefined.toFixed(2)}%` : "N/A"
+            })`,
             direction: stats.totalPnl >= 0 ? "up" : "down",
             label: "Unrealized P&L",
           }}
@@ -1105,7 +1109,7 @@ export default function BondsSection() {
                       const invested = Number(b.invested_amount) > 0 ? Number(b.invested_amount) : qty * buyPrice;
                       const curVal = qty * curPrice;
                       const pnl = curVal - invested;
-                      const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
+                      const pnlPct = invested > 0 ? (pnl / invested) * 100 : null;
 
                       return (
                         <tr key={b.id} className="hover:bg-[var(--app-card-hover)] transition-colors">
@@ -1241,7 +1245,7 @@ export default function BondsSection() {
                                 }`}
                               >
                                 {pnl >= 0 ? "+" : ""}
-                                {formatINR(pnl)} ({pnlPct.toFixed(1)}%)
+                                {formatINR(pnl)} ({pnlPct !== null ? `${pnlPct.toFixed(1)}%` : "N/A"})
                               </div>
                             </div>
                           </td>
@@ -1297,7 +1301,7 @@ export default function BondsSection() {
                 const invested = Number(b.invested_amount) > 0 ? Number(b.invested_amount) : qty * buyPrice;
                 const curVal = qty * curPrice;
                 const pnl = curVal - invested;
-                const pnlPct = invested > 0 ? (pnl / invested) * 100 : 0;
+                const pnlPct = invested > 0 ? (pnl / invested) * 100 : null;
 
                 return (
                   <div
@@ -1338,7 +1342,7 @@ export default function BondsSection() {
                         <span className="font-bold text-[var(--app-fg)] text-sm">{formatINR(curVal)}</span>
                         <span className={`text-[10px] font-semibold block ${pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                           {pnl >= 0 ? "+" : ""}
-                          {formatINR(pnl)} ({pnlPct.toFixed(1)}%)
+                          {formatINR(pnl)} ({pnlPct !== null ? `${pnlPct.toFixed(1)}%` : "N/A"})
                         </span>
                       </div>
                     </div>

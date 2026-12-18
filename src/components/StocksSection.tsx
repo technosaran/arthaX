@@ -546,7 +546,8 @@ export default function StocksSection() {
       const ltp = quote && quote.currentPrice > 0 ? quote.currentPrice : avgPrice;
       const currentValue = mulMoney(qty, ltp);
       const pnl = subMoney(currentValue, invested);
-      const pnlPercent = invested > 0 ? (pnl / invested) * 100 : 0;
+      const pnlPercentDefined = invested > 0 ? (pnl / invested) * 100 : null;
+      const pnlPercent = pnlPercentDefined ?? 0;
 
       const dayChangePerShare = quote?.change || 0;
       const dayChangePercent = quote?.changePercent || 0;
@@ -567,6 +568,7 @@ export default function StocksSection() {
         currentValue,
         pnl,
         pnlPercent,
+        pnlPercentDefined,
         dayChangePerShare,
         dayChangePercent,
         dayTotalChange,
@@ -575,16 +577,20 @@ export default function StocksSection() {
     }
 
     const totalPnL = subMoney(totalCurrentValue, totalInvested);
-    const totalPnLPercent = totalInvested > 0 ? (totalPnL / totalInvested) * 100 : 0;
-    const dayChangePercent = totalPrevValue > 0 ? (totalDayChange / totalPrevValue) * 100 : 0;
+    const totalPnLPercentDefined = totalInvested > 0 ? (totalPnL / totalInvested) * 100 : null;
+    const totalPnLPercent = totalPnLPercentDefined ?? 0;
+    const dayChangePercentDefined = totalPrevValue > 0 ? (totalDayChange / totalPrevValue) * 100 : null;
+    const dayChangePercent = dayChangePercentDefined ?? 0;
 
     return {
       totalInvested,
       totalCurrentValue,
       totalPnL,
       totalPnLPercent,
+      totalPnLPercentDefined,
       totalDayChange,
       dayChangePercent,
+      dayChangePercentDefined,
       enrichedHoldings: enriched,
     };
   }, [holdings, quotes]);
@@ -768,8 +774,9 @@ export default function StocksSection() {
                 portfolioStats.totalPnL >= 0 ? "text-emerald-400" : "text-rose-400"
               }`}
             >
-              {portfolioStats.totalPnL >= 0 ? "+" : ""}
-              {portfolioStats.totalPnLPercent.toFixed(2)}% absolute return
+              {portfolioStats.totalPnLPercentDefined !== null
+                ? `${portfolioStats.totalPnL >= 0 ? "+" : ""}${portfolioStats.totalPnLPercentDefined.toFixed(2)}% absolute return`
+                : "N/A (no cost basis)"}
             </span>
           }
           icon={
@@ -800,8 +807,9 @@ export default function StocksSection() {
                 portfolioStats.totalDayChange >= 0 ? "text-emerald-400" : "text-rose-400"
               }`}
             >
-              {portfolioStats.totalDayChange >= 0 ? "+" : ""}
-              {portfolioStats.dayChangePercent.toFixed(2)}% vs Prev Close
+              {portfolioStats.dayChangePercentDefined !== null
+                ? `${portfolioStats.totalDayChange >= 0 ? "+" : ""}${portfolioStats.dayChangePercentDefined.toFixed(2)}% vs Prev Close`
+                : "N/A vs Prev Close"}
             </span>
           }
           icon={
@@ -1017,11 +1025,16 @@ export default function StocksSection() {
                             </div>
                             <div
                               className={`text-[10px] font-semibold ${
-                                isProfit ? "text-emerald-500/90" : "text-rose-500/90"
+                                h.pnlPercentDefined === null
+                                  ? "text-[var(--app-muted)]"
+                                  : isProfit
+                                    ? "text-emerald-500/90"
+                                    : "text-rose-500/90"
                               }`}
                             >
-                              {isProfit ? "+" : ""}
-                              {h.pnlPercent.toFixed(2)}%
+                              {h.pnlPercentDefined !== null
+                                ? `${isProfit ? "+" : ""}${h.pnlPercentDefined.toFixed(2)}%`
+                                : "N/A"}
                             </div>
                           </td>
 
@@ -1253,8 +1266,11 @@ export default function StocksSection() {
                           }`}
                         >
                           {isProfit ? "+" : ""}
-                          {formatINR(h.pnl)} ({isProfit ? "+" : ""}
-                          {h.pnlPercent.toFixed(2)}%)
+                          {formatINR(h.pnl)} (
+                          {h.pnlPercentDefined !== null
+                            ? `${isProfit ? "+" : ""}${h.pnlPercentDefined.toFixed(2)}%`
+                            : "N/A"}
+                          )
                         </div>
                       </div>
                       {(h.target_price || h.stop_loss) && (

@@ -24,9 +24,9 @@
    - `npm run lint`: `0` errors, `0` warnings
    - `npm run typecheck`: `0` errors
    - `npm run build`: `0` errors (`74/74` pages)
-   - `npm test`: `134` files, `990` tests passed
-   - `npm run test:py`: `407` passed
-   - `npm run test:e2e`: `4` passed (`2.0m`)
+   - `npm test`: `134` files, `992` tests passed
+   - `npm run test:py`: `411` passed
+   - `npm run test:e2e`: `4` passed (`3.1m`)
    - Mobile `tsc --noEmit` & `verifyAfceEngine.js`: `0` errors, `4/4` checks passed
    - `npm audit --omit=dev`: `0` vulnerabilities
 
