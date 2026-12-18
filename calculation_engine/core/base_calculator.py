@@ -20,12 +20,13 @@ class CalculationMetadata(BaseModel):
     calculation_type: str
     version: str
     contract_version: str = "2.0.0"
-    formula_version: str = "1.0.0"
+    formula_version: str
     input_schema_version: str = "1.0.0"
     output_schema_version: str = "1.0.0"
     authoritative_engine: str = "python_afce"
     execution_time_ms: float
     timestamp: str
+    valuation_date: Optional[str] = None
     market_data_timestamp: Optional[str] = None
     status: str
     user_id: Optional[str] = None
@@ -39,6 +40,7 @@ class BaseCalculator(ABC):
     """
     CALCULATION_TYPE = "GENERIC"
     ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "1.0.0"
     CONTRACT_VERSION = "2.0.0"
     INPUT_SCHEMA_VERSION = "1.0.0"
     OUTPUT_SCHEMA_VERSION = "1.0.0"
@@ -102,23 +104,42 @@ class BaseCalculator(ABC):
                     "error": str(audit_exc),
                 }
 
+        val_date = None
         market_ts = None
         if isinstance(inputs, dict):
-            raw_mts = inputs.get("market_data_timestamp") or inputs.get("valuation_date")
-            if raw_mts is not None:
-                market_ts = str(raw_mts)
+            raw_vd = inputs.get("valuation_date")
+            if raw_vd is not None and str(raw_vd).strip():
+                val_date = str(raw_vd).strip()
+            raw_md = inputs.get("market_data")
+            raw_mts = (
+                inputs.get("market_data_timestamp")
+                or inputs.get("quote_timestamp")
+                or (raw_md.get("timestamp") if isinstance(raw_md, dict) else None)
+            )
+            if raw_mts is not None and str(raw_mts).strip():
+                market_ts = str(raw_mts).strip()
+
+        if market_ts is None and isinstance(result, dict):
+            res_mts = result.get("market_data_timestamp")
+            if not res_mts and isinstance(result.get("valuation_metadata"), dict):
+                vm = result["valuation_metadata"]
+                fx_v = vm.get("fx_valuation")
+                res_mts = vm.get("market_data_timestamp") or (fx_v.get("timestamp") if isinstance(fx_v, dict) else None)
+            if res_mts is not None and str(res_mts).strip():
+                market_ts = str(res_mts).strip()
 
         metadata = CalculationMetadata(
             calculation_id=calc_id,
             calculation_type=self.CALCULATION_TYPE,
             version=self.ENGINE_VERSION,
             contract_version=self.CONTRACT_VERSION,
-            formula_version=self.ENGINE_VERSION,
+            formula_version=self.FORMULA_VERSION,
             input_schema_version=self.INPUT_SCHEMA_VERSION,
             output_schema_version=self.OUTPUT_SCHEMA_VERSION,
             authoritative_engine="python_afce",
             execution_time_ms=elapsed_ms,
             timestamp=datetime.now(timezone.utc).isoformat(),
+            valuation_date=val_date,
             market_data_timestamp=market_ts,
             status=status,
             user_id=user_id,

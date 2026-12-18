@@ -2133,6 +2133,7 @@ class FnoQuantEngine(BaseCalculator):
     """
     CALCULATION_TYPE = "FNO_QUANT"
     ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "FNO_QUANT-FA2026-2.1.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if not isinstance(inputs, dict):

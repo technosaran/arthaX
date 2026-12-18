@@ -292,6 +292,66 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
         "idx_income_account_id",
         "idx_statement_password_hints_account_id",
       ]);
+
+      // Apply 20261218000003 immutable transaction_revisions & canonical source guard
+      const revSql = fs.readFileSync(
+        path.join(migrationsDir, "20261218000003_immutable_transaction_revisions.sql"),
+        "utf8"
+      );
+      await db.exec(revSql);
+
+      await db.query(`SELECT set_config('request.jwt.claim.role', 'service_role', false)`);
+      const u1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const accRes = await db.query<{ id: string }>(
+        `INSERT INTO public.accounts (user_id, name, type, balance) VALUES ($1, 'LedgerBank', 'Bank', 5000.00) RETURNING id`,
+        [u1]
+      );
+      const expRes = await db.query<{ id: string }>(
+        `INSERT INTO public.expenses (user_id, account_id, title, amount, category, expense_date)
+         VALUES ($1, $2::uuid, 'Cloud Host', 500.00, 'Utilities', '2026-12-18') RETURNING id`,
+        [u1, accRes.rows[0].id]
+      );
+      const expId = expRes.rows[0].id;
+      await db.query(`UPDATE public.expenses SET amount = 650.00 WHERE id = $1::uuid`, [expId]);
+      await db.query(`DELETE FROM public.expenses WHERE id = $1::uuid`, [expId]);
+
+      const revs = await db.query<{
+        revision_number: number;
+        event_type: string;
+        previous_amount: string | null;
+        new_amount: string | null;
+        delta_amount: string | null;
+      }>(
+        `SELECT revision_number, event_type, previous_amount::text, new_amount::text, delta_amount::text
+         FROM public.transaction_revisions
+         WHERE entity_type = 'expense' AND entity_id = $1::uuid
+         ORDER BY revision_number ASC`,
+        [expId]
+      );
+      expect(revs.rows.map((r) => ({ rev: r.revision_number, ev: r.event_type, delta: r.delta_amount }))).toEqual([
+        { rev: 1, ev: "ORIGINAL_RECORDED", delta: "500.00" },
+        { rev: 2, ev: "USER_ADJUSTMENT", delta: "150.00" },
+        { rev: 3, ev: "DELETION_REVERSAL", delta: "-650.00" },
+      ]);
+
+      // Revision history cannot be mutated or deleted even by service_role
+      await expect(
+        db.query(`DELETE FROM public.transaction_revisions WHERE entity_id = $1::uuid`, [expId])
+      ).rejects.toThrow(/append-only and cannot be modified or deleted/i);
+
+      // Canonical source fields (amount, original_narration) are immutable, while category enrichment succeeds
+      const canRes = await db.query<{ id: string }>(
+        `INSERT INTO public.canonical_transactions
+         (user_id, account_id, transaction_date, amount, direction, original_narration, normalized_narration, dedup_hash)
+         VALUES ($1, $2::uuid, '2026-12-18', 1200.00, 'DEBIT', 'UPI/ORIGINAL', 'UPI/ORIGINAL', 'hash-immut-1')
+         RETURNING id`,
+        [u1, accRes.rows[0].id]
+      );
+      const canId = canRes.rows[0].id;
+      await expect(
+        db.query(`UPDATE public.canonical_transactions SET amount = 999.00 WHERE id = $1::uuid`, [canId])
+      ).rejects.toThrow(/immutable source fields/i);
+      await db.query(`UPDATE public.canonical_transactions SET category = 'Dining', user_overridden = true WHERE id = $1::uuid`, [canId]);
     } finally {
       await db.close();
     }

@@ -664,6 +664,8 @@ def asset_class_concentration(
 
 class PortfolioEngine(BaseCalculator):
     CALCULATION_TYPE = "PORTFOLIO"
+    ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "PORTFOLIO_FIFO_XIRR-2.1.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import fs from "fs";
 import path from "path";
+import ts from "typescript";
 
 const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
   "src/components/AccountAdjustModal.tsx",
@@ -37,8 +38,68 @@ function collectTsFiles(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-describe("Architecture Dependency Boundaries & Cycle Guard", () => {
-  it("enforces zero circular imports and zero upward layer violations in src/", () => {
+/**
+ * Extracts static ES imports, re-exports (`export * from` / `export { ... } from`),
+ * dynamic `import("...")`, and CommonJS `require("...")` using the real TypeScript Compiler AST.
+ */
+export function extractAstModuleSpecifiers(filePath: string, sourceText: string): string[] {
+  const scriptKind = filePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true, scriptKind);
+  const specifiers: string[] = [];
+
+  const visit = (node: ts.Node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      specifiers.push(node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length >= 1) {
+        const arg0 = node.arguments[0];
+        if (ts.isStringLiteralLike(arg0)) specifiers.push(arg0.text);
+      } else if (
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "require" &&
+        node.arguments.length >= 1
+      ) {
+        const arg0 = node.arguments[0];
+        if (ts.isStringLiteralLike(arg0)) specifiers.push(arg0.text);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+  return specifiers;
+}
+
+export function detectGraphCycles(edges: Map<string, string[]>): string[] {
+  const state = new Map<string, number>();
+  const stack: string[] = [];
+  const cycles: string[] = [];
+
+  const dfs = (u: string) => {
+    state.set(u, 1);
+    stack.push(u);
+    for (const v of edges.get(u) || []) {
+      if (state.get(v) === 1) {
+        const idx = stack.indexOf(v);
+        cycles.push(stack.slice(idx).concat(v).join(" -> "));
+      } else if (!state.get(v)) {
+        dfs(v);
+      }
+    }
+    stack.pop();
+    state.set(u, 2);
+  };
+
+  for (const u of edges.keys()) {
+    if (!state.get(u)) dfs(u);
+  }
+  return cycles;
+}
+
+describe("Architecture Dependency Boundaries & Compiler-AST Cycle Guard", () => {
+  it("enforces zero circular imports (static, dynamic import(), require(), re-exports) and zero upward layer violations in src/", () => {
     const srcRoot = path.resolve(process.cwd(), "src");
     const files = collectTsFiles(srcRoot);
     const byRel = new Set(files.map((f) => path.relative(process.cwd(), f).replace(/\\/g, "/")));
@@ -72,11 +133,11 @@ describe("Architecture Dependency Boundaries & Cycle Guard", () => {
     for (const file of files) {
       const fromRel = path.relative(process.cwd(), file).replace(/\\/g, "/");
       const content = fs.readFileSync(file, "utf8");
-      const importRe = /(?:import|from)\s+['"]([^'"]+)['"]/g;
+      const specifiers = extractAstModuleSpecifiers(file, content);
       const targets: string[] = [];
-      let match: RegExpExecArray | null;
-      while ((match = importRe.exec(content))) {
-        const toRel = resolveImport(file, match[1]);
+
+      for (const spec of specifiers) {
+        const toRel = resolveImport(file, spec);
         if (!toRel) continue;
         targets.push(toRel);
 
@@ -96,27 +157,7 @@ describe("Architecture Dependency Boundaries & Cycle Guard", () => {
       edges.set(fromRel, Array.from(new Set(targets)));
     }
 
-    const state = new Map<string, number>();
-    const stack: string[] = [];
-    const cycles: string[] = [];
-    const dfs = (u: string) => {
-      state.set(u, 1);
-      stack.push(u);
-      for (const v of edges.get(u) || []) {
-        if (state.get(v) === 1) {
-          const idx = stack.indexOf(v);
-          cycles.push(stack.slice(idx).concat(v).join(" -> "));
-        } else if (!state.get(v)) {
-          dfs(v);
-        }
-      }
-      stack.pop();
-      state.set(u, 2);
-    };
-    for (const u of edges.keys()) {
-      if (!state.get(u)) dfs(u);
-    }
-
+    const cycles = detectGraphCycles(edges);
     expect(cycles).toEqual([]);
     expect(violations).toEqual([]);
 
@@ -124,5 +165,25 @@ describe("Architecture Dependency Boundaries & Cycle Guard", () => {
       (p) => !DIRECT_SUPABASE_COMPONENT_ALLOWLIST.has(p)
     );
     expect(unapprovedDirectSupabase).toEqual([]);
+  });
+
+  it("detects dynamic import(), CommonJS require(), and re-export cycles via TypeScript AST", () => {
+    const specsA = extractAstModuleSpecifiers(
+      "a.ts",
+      `export { foo } from "./b";
+       async function load() { return await import("./c"); }
+       const d = require("./d");
+       // commented: import("./ignored")`
+    );
+    expect(specsA).toEqual(["./b", "./c", "./d"]);
+
+    const syntheticCycles = detectGraphCycles(
+      new Map([
+        ["src/utils/a.ts", ["src/utils/b.ts"]],
+        ["src/utils/b.ts", ["src/utils/a.ts"]],
+      ])
+    );
+    expect(syntheticCycles).toHaveLength(1);
+    expect(syntheticCycles[0]).toContain("src/utils/a.ts -> src/utils/b.ts -> src/utils/a.ts");
   });
 });

@@ -145,6 +145,8 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(pubJson.success).toBe(true);
         expect(pubJson.status).toBe("ok");
         expect(pubJson.services).toBeUndefined();
+        expect(pubJson.telemetry).toBeUndefined();
+        expect(pubJson.workerQueue).toBeUndefined();
 
         // CRON_SECRET sees database/calculationEngine status, but cannot unlock admin integrations or internal latency diagnostics
         const cronRes = await healthGet(
@@ -158,6 +160,8 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(cronJson.services).toHaveProperty("calculationEngine");
         expect(cronJson.services).not.toHaveProperty("redis");
         expect(cronJson.services.database.latencyMs).toBeUndefined();
+        expect(cronJson.telemetry).toBeUndefined();
+        expect(cronJson.workerQueue).toBeUndefined();
 
         // INTERNAL_SERVICE_KEY gets latency diagnostics without admin integration disclosures
         const svcRes = await healthGet(
@@ -182,9 +186,59 @@ describe("Developer Observability & Admin Security Suite", () => {
         expect(adminJson.services).toHaveProperty("redis");
         expect(adminJson.services).toHaveProperty("telegram");
         expect(adminJson.services).toHaveProperty("geminiAi");
+        expect(adminJson.telemetry).toHaveProperty("worker");
+        expect(adminJson.telemetry).toHaveProperty("parser");
+        expect(adminJson.telemetry).toHaveProperty("calculations");
+        expect(adminJson.telemetry).toHaveProperty("marketData");
+        expect(adminJson.workerQueue).toBeDefined();
       } finally {
         global.fetch = originalFetch;
       }
+    });
+  });
+
+  describe("Operational telemetry collector", () => {
+    it("records worker batch, parser outcomes, calculation failures, and market-data freshness without PII", async () => {
+      const {
+        recordWorkerBatchTelemetry,
+        recordParserTelemetry,
+        recordCalculationTelemetry,
+        recordMarketDataTelemetry,
+        getOperationalTelemetrySnapshot,
+        resetOperationalTelemetryForTests,
+      } = await import("@/utils/telemetry");
+
+      resetOperationalTelemetryForTests();
+
+      recordWorkerBatchTelemetry({
+        workerId: "outbox-worker-abc",
+        correlationId: "req_outbox_123",
+        claimed: 4,
+        completed: 3,
+        failed: 1,
+        recovered: 1,
+        durationMs: 145,
+      });
+      recordParserTelemetry({ outcome: "reconciled", fileType: "pdf", durationMs: 320 });
+      recordParserTelemetry({ outcome: "quarantined", fileType: "pdf", durationMs: 280 });
+      recordCalculationTelemetry({ outcome: "python_ok", durationMs: 42 });
+      recordCalculationTelemetry({ outcome: "ts_fallback", durationMs: 18 });
+      recordCalculationTelemetry({ outcome: "failed_503", durationMs: 500 });
+      recordMarketDataTelemetry({ provider: "yahoo_finance", freshness: "live", providerLatencyMs: 95 });
+      recordMarketDataTelemetry({ provider: "quote_fallback", freshness: "stale" });
+
+      const snap = getOperationalTelemetrySnapshot();
+      expect(snap.worker.batchesTotal).toBe(1);
+      expect(snap.worker.completedTotal).toBe(3);
+      expect(snap.worker.recoveredTotal).toBe(1);
+      expect(snap.worker.recentBatches[0].correlationId).toBe("req_outbox_123");
+      expect(snap.parser.successRatePercent).toBe(50);
+      expect(snap.parser.byFileType.pdf).toEqual({ total: 2, reconciled: 1, quarantined: 1, failed: 0 });
+      expect(snap.calculations.total).toBe(3);
+      expect(snap.calculations.tsFallback).toBe(1);
+      expect(snap.calculations.failed503).toBe(1);
+      expect(snap.marketData.freshRatePercent).toBe(50);
+      expect(snap.marketData.avgProviderLatencyMs).toBe(95);
     });
   });
 

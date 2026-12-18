@@ -736,6 +736,8 @@ def _build_holding_record(
 
 class InvestmentEngine(BaseCalculator):
     CALCULATION_TYPE = "INVESTMENT"
+    ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "INVESTMENT_FIFO-2.0.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """

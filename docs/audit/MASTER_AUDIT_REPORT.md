@@ -4,8 +4,8 @@
 **Verified Commits:** `83fd054a` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> current remediation release (`main`)  
 **Production URL:** `https://arthax.vercel.app`  
 **Connected Databases Audited & Verified:**  
-- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, `68` migrations applied; `20261218000002` idempotent FK index parity queued for CI push)  
-- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, `69` migrations applied including `20261218000001` & `20261218000002`)  
+- Production: `fvpfzbuoizzjwgekuhot` (`arthaX`, PostgreSQL 17.11, `ap-south-1`, `69` migrations applied including `20261218000002`; `20261218000003` immutable `transaction_revisions` queued for CI push on `main`)  
+- Staging: `vpqsjvnfiilxxqpnfbqb` (`arthaX-staging`, PostgreSQL 17.12, `ap-south-1`, `70` migrations applied including `20261218000001`–`20261218000003`)  
 
 ---
 

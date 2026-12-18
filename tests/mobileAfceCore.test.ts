@@ -642,5 +642,40 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(res.reviewRequiredCandidates?.some((c) => c.name === "User Spoofed AMFI Fund" && c.metadataStatus === "USER_DECLARED")).toBe(true);
     expect(res.ineligibleCandidates?.find((c) => c.name === "ICICI Silver ETF")?.applicableRule).toBe("ITA_FA2_2024_LISTED_SILVER_ETF_12M");
     expect(res.ineligibleCandidates?.find((c) => c.name === "Commodity Basket ETF")?.holdingPeriodStatus).toBe("SHORT_TERM");
+    expect(res.ruleVersion).toBe("IN-ITA-2025-v3");
+    expect(res.offlineSubsetOnly).toBe(true);
+    expect(res.authoritativeSource).toBe("mobile_offline_subset_v3");
+  });
+
+  it("maintains strict equity Sec 112A & Sec 111A capital gains parity with canonical Python TaxEngine rules", () => {
+    const mobileTax = calculateTaxHarvesting(
+      [],
+      [],
+      {
+        realizedTrades: [
+          {
+            assetClass: "EQUITY",
+            gain: 225000, // Equity LTCG > 125,000 exemption -> taxable = 100,000 @ 12.5% = 12,500
+            acquisitionDate: "2024-06-01",
+            saleDate: "2025-09-01",
+          },
+          {
+            assetClass: "EQUITY",
+            gain: 50000, // Equity STCG post-Jul-2024 -> 50,000 @ 20% = 10,000
+            acquisitionDate: "2025-02-01",
+            saleDate: "2025-09-01",
+          },
+        ],
+      },
+      { includeCess: false, referenceDate: "2025-09-01" }
+    );
+
+    expect(mobileTax.ltcgRealized).toBe(225000);
+    expect(mobileTax.ltcgExemptionLimit).toBe(125000);
+    expect(mobileTax.ltcgTaxable).toBe(100000);
+    expect(mobileTax.stcgRealized).toBe(50000);
+    expect(mobileTax.taxBreakdown?.equityLtcgTax).toBe(12500);
+    expect(mobileTax.taxBreakdown?.equityStcgTax).toBe(10000);
+    expect(mobileTax.estimatedTaxPayable).toBe(22500);
   });
 });

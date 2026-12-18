@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { syncUserGmailStatements } from "@/utils/gmail";
-import { safeServerErrorMessage } from "@/utils/apiResponse";
+import { extractRequestId, safeServerErrorMessage } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { checkAndAutoUpdateTaxRules } from "@/utils/taxAutoUpdater";
 import { runRecurringJobs } from "@/utils/recurringJobs";
@@ -25,6 +25,7 @@ const CRON_TIME_BUDGET_MS = 240_000;
 
 async function handleAutomationCron(req: NextRequest) {
   const cronStartTime = Date.now();
+  const cronCorrelationId = extractRequestId(req);
   const authError = verifyCronRequestAuth(req, "AutomationCron");
   if (authError) {
     return authError;
@@ -116,7 +117,7 @@ async function handleAutomationCron(req: NextRequest) {
         runRecurringJobs(),
         runZerodhaCronSync({ skipLock: true }),
         checkAndAutoUpdateTaxRules(),
-        processOutboxBatch(),
+        processOutboxBatch({ correlationId: cronCorrelationId }),
         runScheduledEmailAlertsBatch(),
       ]);
 
@@ -140,6 +141,7 @@ async function handleAutomationCron(req: NextRequest) {
           success: false,
           status: "failed",
           workerId: "automation-cron",
+          correlationId: cronCorrelationId,
           recovered: 0,
           claimed: 0,
           completed: 0,

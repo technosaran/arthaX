@@ -1,5 +1,6 @@
 import * as redisModule from "@/utils/redis";
 import { coalesceInFlight } from "@/utils/coalesce";
+import { recordMarketDataTelemetry } from "@/utils/telemetry";
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -243,6 +244,7 @@ async function fetchYahooChartMeta(
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 4000);
+  const providerStart = Date.now();
 
   try {
     const res = await fetch(url, {
@@ -254,12 +256,27 @@ async function fetchYahooChartMeta(
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    const providerLatencyMs = Date.now() - providerStart;
 
-    if (!res.ok) return null;
+    if (!res.ok) {
+      recordMarketDataTelemetry({ provider: "yahoo_finance", freshness: "unavailable", providerLatencyMs });
+      return null;
+    }
     const json = await res.json();
-    return json?.chart?.result?.[0]?.meta || null;
+    const meta = json?.chart?.result?.[0]?.meta || null;
+    recordMarketDataTelemetry({
+      provider: "yahoo_finance",
+      freshness: meta ? "live" : "unavailable",
+      providerLatencyMs,
+    });
+    return meta;
   } catch {
     clearTimeout(timeout);
+    recordMarketDataTelemetry({
+      provider: "yahoo_finance",
+      freshness: "unavailable",
+      providerLatencyMs: Date.now() - providerStart,
+    });
     return null;
   }
 }
@@ -417,9 +434,16 @@ export async function fetchBatchStockQuotes(
     );
   }
 
+    const cachedCount = parsedItems.length - symbolsToFetch.length;
+    if (cachedCount > 0) {
+      recordMarketDataTelemetry({ provider: "quote_cache", freshness: "cached" });
+    }
+    if (anyFallback) {
+      recordMarketDataTelemetry({ provider: "quote_fallback", freshness: "stale" });
+    }
   return {
     quotes: quotesMap,
-    cachedCount: parsedItems.length - symbolsToFetch.length,
+    cachedCount,
     fetchedCount: symbolsToFetch.length,
     anyFallback,
   };
@@ -508,6 +532,10 @@ export async function fetchLiveBullionRates(options?: {
   const forceRefresh = Boolean(options?.forceRefresh);
 
   if (!forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now) {
+    recordMarketDataTelemetry({
+      provider: "bullion_memory",
+      freshness: bullionMemoryCache.data.isStale ? "stale" : "cached",
+    });
     return {
       rates: bullionMemoryCache.data,
       cached: true,

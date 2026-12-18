@@ -81,3 +81,11 @@ Live `pg_proc` introspection across both **Production** (`fvpfzbuoizzjwgekuhot`)
 | 17 | `fn_wipe_user_data` | `public, pg_temp` | `false` | `fn_get_caller_role()` / `auth.uid() = p_user_id`; deletes and account/settings resets scoped `WHERE user_id = p_user_id` / `WHERE id = p_user_id` |
 
 Note: Supporting helper `public.fn_get_caller_role()` sets `SET search_path TO 'public', 'pg_temp'` and resolves caller role strictly from `request.jwt.claim.role` -> `auth.role()` -> `current_setting('role', true)`.
+
+### Functional Execution Matrix (`scripts/verifyAll17SecurityDefinerRpcs.ts` Live on Staging `vpqsjvnfiilxxqpnfbqb`)
+
+Executed live functional authorization probes against **every one** of the 17 `SECURITY DEFINER` RPCs after applying `20261218000003_immutable_transaction_revisions.sql`:
+- **Anonymous (`anon`) Execution:** **17 / 17** rejected (`permission denied for function ...`).
+- **Cross-Tenant Spoofing (Authenticated User A supplying User B `p_user_id`):** **17 / 17** rejected (`Access denied`, `Unauthorized`, or `Forbidden`).
+- **Sentinel / Invalid `p_user_id` (`"default_user"`):** **17 / 17** rejected (`Invalid ...`).
+- **Authorized Self-Scoped Lifecycle + Immutable `transaction_revisions`:** Verified `fn_record_expense_atomic` -> `fn_update_expense_atomic` -> `fn_delete_expense_atomic` produces 3 append-only revision rows (`ORIGINAL_RECORDED`, `USER_ADJUSTMENT`, `DELETION_REVERSAL`), User A direct `UPDATE` fails (`42501`), User B cross-tenant read returns `0` rows, and Staging `supabase db advisors --type all --level warn` remains unchanged at `18` (`0` new RLS/security/performance warnings).

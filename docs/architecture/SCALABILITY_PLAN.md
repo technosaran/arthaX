@@ -14,6 +14,12 @@
 - **Bounded Hosted Production Probes (`https://arthax.vercel.app`):**
   - `/api/health`: `10` GETs (`p50=368.70ms`, `p95=444.68ms`) and `50` GETs (`p50=310.64ms`, `p95=678.20ms`, `66.2 req/s`), `100%` HTTP `200 OK` within fresh rate-limit window; subsequent immediate bursts trigger `429` via Upstash Redis IP limiter as designed.
   - `/api/py/health`: `10` GETs (`p50=150.16ms`, `p95=239.61ms`, `41.7 req/s`, `10/10` `200 OK`).
+- **Authenticated Multi-Tenant Hosted Staging Benchmark (`vpqsjvnfiilxxqpnfbqb.supabase.co`, `scripts/runStagingLoadTest.ts`, 2026-12-18):**
+  - Executed `340` concurrent authenticated operations interleaving `STAGING_USER_A` and `STAGING_USER_B` across `accounts`, `expenses`, `transaction_revisions`, `fn_reconcile_internal_transfers`, and continuous cross-tenant probes:
+    - **10 concurrent workers (40 ops):** `11.28 ops/s`, `p50=367.56ms`, `p95=2245.62ms`, `p99=2407.81ms`, `0` errors, `0` cross-tenant leaks.
+    - **25 concurrent workers (100 ops):** `35.53 ops/s`, `p50=346.50ms`, `p95=1715.46ms`, `p99=1847.77ms`, `0` errors, `0` cross-tenant leaks.
+    - **50 concurrent workers (200 ops):** `74.06 ops/s`, `p50=296.01ms`, `p95=1249.54ms`, `p99=1569.26ms`, `0` errors, `0` cross-tenant leaks.
+  - **Honest Scope:** Verifies live hosted Supabase PostgreSQL + PostgREST + RLS + `SECURITY DEFINER` RPC behavior up to `50` concurrent tenants; `1,000`-user hosted Vercel/Supabase soak testing remains bounded locally (`PGlite` / `ASGI`) until a dedicated paid staging pool is provisioned.
 
 ---
 

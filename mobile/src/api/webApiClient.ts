@@ -36,4 +36,6 @@ export const {
   updateEmailAlertSettings,
   triggerEmailAlertAction,
   fetchCalculationHealth,
+  fetchAuthoritativeTaxAnalysis,
+  fetchAuthoritativeCalculation,
 } = client;

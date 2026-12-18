@@ -1,7 +1,7 @@
 # ArthaX — Observability, SRE & Failure Recovery Runbooks
 
 **Updated:** 2026-12-18  
-**Telemetry Stack:** Structured Privacy-Scrubbed Logger ([logger.ts](file:///c:/Users/saran/Desktop/arthaX/src/utils/logger.ts)), Sentry (`@sentry/nextjs` + [sentry_init.py](file:///c:/Users/saran/Desktop/arthaX/calculation_engine/api/sentry_init.py)), Correlation IDs (`X-Request-Id`), Calculation Audit Trail ([calculation_logger.py](file:///c:/Users/saran/Desktop/arthaX/calculation_engine/audit/calculation_logger.py))
+**Telemetry Stack:** Structured Privacy-Scrubbed Logger ([logger.ts](file:///c:/Users/saran/Desktop/arthaX/src/utils/logger.ts)), Operational Telemetry Collector ([telemetry.ts](file:///c:/Users/saran/Desktop/arthaX/src/utils/telemetry.ts)), Sentry (`@sentry/nextjs` + [sentry_init.py](file:///c:/Users/saran/Desktop/arthaX/calculation_engine/api/sentry_init.py)), Correlation IDs (`X-Request-Id` & worker `correlationId`), Calculation Audit Trail ([calculation_logger.py](file:///c:/Users/saran/Desktop/arthaX/calculation_engine/audit/calculation_logger.py))
 
 ---
 
@@ -21,9 +21,10 @@ flowchart TD
 
 ## 2. Telemetry & Privacy Controls (Implemented)
 
-- **Correlation Propagation:** `extractRequestId()` (`src/utils/apiResponse.ts`) forwards `X-Request-Id` / `x-correlation-id` into Python FastAPI, where `_preauth_ip_rate_limit_middleware` (`api/index.py`) echoes/assigns `X-Request-Id` on every response (including `429`).
-- **PII Scrubbing:** Both `logger.ts` and `sentry_init.py` strip passwords, tokens, bearer strings, JWTs, PANs (`[A-Z]{5}[0-9]{4}[A-Z]`), raw narrations, statement bytes (`content_base64`), and balances before emission (`send_default_pii=False`).
-- **OpenTelemetry Status (Evaluated / Proposed):** Full OpenTelemetry exporter is not currently installed (`0` `@opentelemetry` imports in `src/`). Request-ID correlation + Sentry traces currently cover Next.js ↔ Python hops cleanly without collector hosting overhead.
+- **Correlation Propagation:** `extractRequestId()` (`src/utils/apiResponse.ts`) forwards `X-Request-Id` / `x-correlation-id` into Python FastAPI, where `_preauth_ip_rate_limit_middleware` (`api/index.py`) echoes/assigns `X-Request-Id` on every response (including `429`). Background `processOutboxBatch()` binds `correlationId` across batch execution and failure logs.
+- **Operational Telemetry (`src/utils/telemetry.ts` & Admin `/api/health`):** Zero-dependency leaf collector tracks worker batch latency/outcomes (`batchesTotal`, `claimedTotal`, `completedTotal`, `failedTotal`, `recoveredTotal`, `recentBatches`), statement parser outcomes/latency (`reconciled`, `quarantined`, `failed`, `successRatePercent`), calculation fallback/error rates (`pythonOk`, `tsFallback`, `pythonError4xx`, `failed503`), and market-data provider latency & freshness (`live`, `cached`, `stale`, `unavailable`, `freshRatePercent`). Admin `/api/health` (`X-Admin-Key`) also reports sampled `job_outbox` queue depth (`queued`, `processing`, `deadLetter`), while `public`, `cron`, and `internal_service` callers remain strictly redacted.
+- **PII Scrubbing:** `logger.ts`, `telemetry.ts` (aggregate counters only; zero user IDs, amounts, or narrations), and `sentry_init.py` strip passwords, tokens, bearer strings, JWTs, PANs (`[A-Z]{5}[0-9]{4}[A-Z]`), raw narrations, statement bytes (`content_base64`), and balances (`send_default_pii=False`).
+- **OpenTelemetry Status (Evaluated / Deferred):** Standalone OpenTelemetry collectors remain deferred; lightweight in-process telemetry + request/job correlation IDs + Sentry cover operational visibility without collector hosting costs.
 
 ---
 

@@ -87,6 +87,39 @@ export interface CalculationHealthResponse {
   _engine?: string;
 }
 
+export interface AuthoritativeTaxAnalysisResponse {
+  assessmentYear?: string;
+  financialYear?: string;
+  taxRulesVersion?: string;
+  costBasisStatus?: string;
+  verifiedTaxReady?: boolean;
+  _engine?: string;
+  realized?: {
+    equityLtcgGain?: number;
+    equityLtcgTaxable?: number;
+    equityLtcgTax?: number;
+    equityStcgGain?: number;
+    equityStcgTax?: number;
+    nonEquityLtcgGain?: number;
+    nonEquityLtcgTax?: number;
+    debtGain?: number;
+    debtTax?: number;
+    cryptoGain?: number;
+    cryptoTax?: number;
+    totalRealizedGains?: number;
+    totalEstimatedTax?: number;
+  };
+  harvestingOpportunities?: Array<{
+    id?: string;
+    symbol?: string;
+    assetClass?: string;
+    unrealizedLoss?: number;
+    applicableRule?: string;
+    potentialTaxSavings?: number;
+  }>;
+  totalHarvestableLoss?: number;
+}
+
 const DEFAULT_API_BASE_URL = 'https://arthax.vercel.app';
 
 export function normalizeApiBaseUrl(rawUrl?: string | null): string {
@@ -241,6 +274,19 @@ export function createWebApiClient(deps: WebApiClientDeps) {
     fetchCalculationHealth() {
       return request<CalculationHealthResponse>('/api/v1/calculations/health', {
         method: 'GET',
+      });
+    },
+    fetchAuthoritativeTaxAnalysis(assessmentYear?: string) {
+      const qs = assessmentYear ? `?ay=${encodeURIComponent(assessmentYear)}` : '';
+      return request<AuthoritativeTaxAnalysisResponse>(`/api/v1/analytics/tax${qs}`, {
+        method: 'GET',
+      });
+    },
+    fetchAuthoritativeCalculation<T = Record<string, unknown>>(subPath: string, body: Record<string, unknown>) {
+      const cleanPath = subPath.replace(/^\/+/, '');
+      return request<T>(`/api/v1/calculations/${cleanPath}`, {
+        method: 'POST',
+        body,
       });
     },
   };

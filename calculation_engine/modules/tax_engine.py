@@ -759,6 +759,8 @@ def classify_holding_tax_horizon(
 
 class TaxEngine(BaseCalculator):
     CALCULATION_TYPE = "TAX"
+    ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "IN_TAX-FA2025-2.1.0"
 
     def match_lots_fifo(
         self,

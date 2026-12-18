@@ -35,6 +35,8 @@ import {
   createAccountInSupabase as apiCreateAccount,
   createGoalInSupabase as apiCreateGoal,
 } from '../api/financialService';
+import { fetchAuthoritativeTaxAnalysis } from '../api/webApiClient';
+import type { AuthoritativeTaxAnalysisResponse } from '../api/webApiClientCore';
 import { useAuth } from './AuthContext';
 import {
   NetWorthSnapshotPoint,
@@ -185,6 +187,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [totalBudgetLimit, setTotalBudgetLimit] = useState(0);
   const [netWorthHistory, setNetWorthHistory] = useState<NetWorthSnapshotPoint[]>([]);
   const [familyMembersCount, setFamilyMembersCount] = useState(0);
+  const [serverTaxAnalysis, setServerTaxAnalysis] = useState<AuthoritativeTaxAnalysisResponse | null>(null);
   const [statementBounds, setStatementBounds] = useState<{
     openingBalance: number;
     closingBalance: number;
@@ -231,6 +234,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         famCount,
         snapshots,
         latestStmt,
+        taxApiRes,
       ] = await Promise.all([
         fetchTransactions(demo, accountNameMap),
         fetchStocks(demo),
@@ -243,10 +247,13 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         fetchFamilyMembersCount(demo),
         fetchNetWorthSnapshots(demo),
         fetchLatestStatementSummary(demo),
+        demo ? Promise.resolve(null) : fetchAuthoritativeTaxAnalysis().catch(() => null),
       ]);
 
       const budgetRes = await fetchBudgetsWithSpend(demo, txs);
       if (reqSeq !== activeReqSeqRef.current) return;
+
+      setServerTaxAnalysis(taxApiRes && taxApiRes.ok && taxApiRes.data ? taxApiRes.data : null);
 
       setAccounts(accs);
       setTransactions(txs);
@@ -285,6 +292,7 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setFnoPositions([]);
       setGoals([]);
       setFamilyMembersCount(0);
+      setServerTaxAnalysis(null);
       setBudgets([]);
       setTotalBudgetLimit(0);
       setNetWorthHistory([]);
@@ -410,9 +418,49 @@ export const FinancialProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return calculateBudgetPacing(budgetSpent, limit);
   }, [budgets, totalBudgetLimit, cashFlow.genuineExpense]);
 
-  const taxHarvesting = useMemo(() => {
-    return calculateTaxHarvesting(stocks, mutualFunds);
-  }, [stocks, mutualFunds]);
+  const taxHarvesting = useMemo<TaxHarvestingMetrics>(() => {
+    const offline = calculateTaxHarvesting(stocks, mutualFunds);
+    if (serverTaxAnalysis?.realized) {
+      const r = serverTaxAnalysis.realized;
+      const ltcgRealized = Number(r.equityLtcgGain ?? 0);
+      const ltcgTaxable = Number(r.equityLtcgTaxable ?? 0);
+      const ltcgExemptionLimit = 125000;
+      const ltcgExemptionRemaining = Math.max(0, ltcgExemptionLimit - Math.max(0, ltcgRealized));
+      const opps = Array.isArray(serverTaxAnalysis.harvestingOpportunities)
+        ? serverTaxAnalysis.harvestingOpportunities
+        : [];
+      const harvestingCandidates = opps.map((o) => ({
+        name: String(o.symbol || 'Asset'),
+        unrealizedLoss: Number(o.unrealizedLoss ?? 0),
+        applicableRule: o.applicableRule,
+        eligible: true,
+        requiresReview: false,
+      }));
+      const harvestableLoss =
+        typeof serverTaxAnalysis.totalHarvestableLoss === 'number'
+          ? serverTaxAnalysis.totalHarvestableLoss
+          : offline.confirmedHarvestingLoss;
+      return {
+        ...offline,
+        ruleVersion: serverTaxAnalysis.taxRulesVersion || offline.ruleVersion,
+        offlineSubsetOnly: false,
+        authoritativeSource: serverTaxAnalysis._engine || 'python_afce',
+        ltcgRealized,
+        ltcgExemptionLimit,
+        ltcgExemptionRemaining,
+        ltcgTaxable,
+        stcgRealized: Number(r.equityStcgGain ?? 0),
+        nonEquityRealizedGain: Number(r.debtGain ?? 0),
+        nonEquityLtcgRealized: Number(r.nonEquityLtcgGain ?? 0),
+        cryptoVdaGain: Number(r.cryptoGain ?? 0),
+        estimatedTaxPayable: Number(r.totalEstimatedTax ?? offline.estimatedTaxPayable),
+        taxLossHarvestingPotential: Number(harvestableLoss ?? 0),
+        confirmedHarvestingLoss: Number(harvestableLoss ?? 0),
+        harvestingCandidates: harvestingCandidates.length > 0 ? harvestingCandidates : offline.harvestingCandidates,
+      };
+    }
+    return offline;
+  }, [stocks, mutualFunds, serverTaxAnalysis]);
 
   const reconciliation = useMemo(() => {
     const opening = statementBounds?.openingBalance ?? 0;

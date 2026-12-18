@@ -426,3 +426,29 @@ def test_xirr_multi_root_detection_and_bonus_split_partial_sale_charges(engine):
     assert res["total_invested"] == "0.00"
     assert res["unrealized_pnl"] == "7000.00"
     assert res["total_charges"] == "80.00"
+
+
+def test_calculation_metadata_formula_version_and_market_timestamp_separation(engine):
+    # When only valuation_date is passed, market_data_timestamp must stay None (never spoofed by valuation_date)
+    exec_only_vd = engine.execute({
+        "valuation_date": "2026-12-18",
+        "holdings": [{"symbol": "TCS", "quantity": "10", "avg_price": "3500", "current_price": "4000", "purchase_date": "2025-01-01"}],
+        "transactions": [{"symbol": "TCS", "type": "BUY", "quantity": "10", "price": "3500", "amount": "35000", "transaction_date": "2025-01-01"}],
+    })
+    meta1 = exec_only_vd["metadata"]
+    assert meta1["version"] == "1.0.0"
+    assert meta1["formula_version"] == "PORTFOLIO_FIFO_XIRR-2.1.0"
+    assert meta1["formula_version"] != meta1["version"]
+    assert meta1["valuation_date"] == "2026-12-18"
+    assert meta1["market_data_timestamp"] is None
+
+    # When actual market_data_timestamp is observed, both are preserved distinctly
+    exec_with_md = engine.execute({
+        "valuation_date": "2026-12-18",
+        "market_data_timestamp": "2026-12-18T10:15:30Z",
+        "holdings": [{"symbol": "TCS", "quantity": "10", "avg_price": "3500", "current_price": "4000", "purchase_date": "2025-01-01"}],
+        "transactions": [{"symbol": "TCS", "type": "BUY", "quantity": "10", "price": "3500", "amount": "35000", "transaction_date": "2025-01-01"}],
+    })
+    meta2 = exec_with_md["metadata"]
+    assert meta2["valuation_date"] == "2026-12-18"
+    assert meta2["market_data_timestamp"] == "2026-12-18T10:15:30Z"

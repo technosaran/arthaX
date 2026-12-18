@@ -119,4 +119,47 @@ describe("Mobile Web API Client", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("https://arthax.vercel.app/api/v1/notifications/email");
     expect(fetchMock.mock.calls[1][1].method).toBe("PATCH");
   });
+
+  it("routes authoritative tax analysis and calculations through /api/v1/analytics/tax and /api/v1/calculations/*", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            assessmentYear: "2026-2027",
+            taxRulesVersion: "Budget 2025",
+            _engine: "python_afce",
+            realized: { equityLtcgGain: 200000, equityLtcgTaxable: 75000, totalEstimatedTax: 9375 },
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: { contract_version: "2.0.0", authoritative_engine: "python_afce" },
+        }),
+      });
+
+    const client = createWebApiClient({
+      baseUrl: "https://arthax.vercel.app",
+      getAccessToken: async () => "jwt-auth",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    const taxRes = await client.fetchAuthoritativeTaxAnalysis("2026-2027");
+    expect(taxRes.ok).toBe(true);
+    expect(taxRes.data?._engine).toBe("python_afce");
+    expect(taxRes.data?.realized?.equityLtcgTaxable).toBe(75000);
+    expect(fetchMock.mock.calls[0][0]).toBe("https://arthax.vercel.app/api/v1/analytics/tax?ay=2026-2027");
+
+    const calcRes = await client.fetchAuthoritativeCalculation("tax/regimes", { gross_income: 1275000 });
+    expect(calcRes.ok).toBe(true);
+    expect(fetchMock.mock.calls[1][0]).toBe("https://arthax.vercel.app/api/v1/calculations/tax/regimes");
+    expect(fetchMock.mock.calls[1][1].method).toBe("POST");
+  });
 });

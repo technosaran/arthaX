@@ -23,6 +23,8 @@ from ..core.validators import validate_currency_code
 
 class NetWorthEngine(BaseCalculator):
     CALCULATION_TYPE = "NETWORTH"
+    ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "NETWORTH_FX-2.0.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """

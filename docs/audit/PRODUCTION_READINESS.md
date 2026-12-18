@@ -1,7 +1,7 @@
 # ArthaX — Production Readiness Report
 
 **Audit Date:** 2026-12-18  
-**Verified Commits:** `1c20c49` -> `c61bb70` -> `e091d2f` -> current working remediation release (`main`)  
+**Verified Commits:** `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> current architectural & immutable-ledger remediation release (`main`)  
 **Production URL:** `https://arthax.vercel.app`
 
 ---
@@ -12,10 +12,10 @@
 - **ESLint (`npm run lint`):** `0` errors, `0` warnings.
 - **TypeScript (`npm run typecheck`):** `0` errors.
 - **Next.js Production Build (`npm run build`):** `0` errors (`74/74` static pages generated).
-- **Vitest (`npm test`):** `134` files passed, `993` tests passed, `0` failed (includes `portfolioMetricsParity.test.ts`, F&O date-effective & contract-note override tests, Sec 87A special-rate parity, encryption-key rotation regression, PGlite replay `20261218000002`, and backup verification).
-- **Pytest (`npm run test:py`):** `419` passed, `0` failed (including `CalculationStatus` + Hypothesis invariants, date-effective F&O STT, Sec 87A Total Income threshold, Modified Dietz/TWR/Bonus+Split FIFO regressions, Kotak/Indian Bank/SBI multi-page PDFs, and CAMS CAS Switch reconciliation).
-- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed (`1.9m`) in Chromium against `tests/e2e/mock-backend.cjs`.
-- **Controlled Concurrency & Atomicity (`scripts/runConcurrencyBenchmark.ts`):** Local `10 / 100 / 1,000` waves passed `100%` across TS embedded engines (`13,439 ops/s` at 1,000), PGlite atomic RPCs (`1,629.5 ops/s` at 1,000 with exact dedup & balance conservation), and FastAPI ASGI (`229.5 req/s` at 1,000); bounded live health bursts (`10` & `50` GETs on `/api/health`, `10` on `/api/py/health`) returned `200 OK`.
+- **Vitest (`npm test`):** `135` files passed, `998` tests passed, `0` failed (includes `architectureBoundaries.test.ts` Compiler-AST cycle gate, `developerObservability.test.ts` telemetry & redaction checks, `mobileAfceCore.test.ts` / `mobileWebApiClient.test.ts` tax routing parity, `migrationReplay202612.test.ts` 70-migration PGlite replay with `20261218000003`, F&O date-effective & contract-note override tests, Sec 87A special-rate parity, encryption-key rotation regression, and backup verification).
+- **Pytest (`npm run test:py`):** `422` passed, `0` failed (includes `test_architecture_boundaries.py` AST import+re-export cycle gate, independent `FORMULA_VERSION` & `market_data_timestamp` separation, `CalculationStatus` + Hypothesis invariants, date-effective F&O STT, Sec 87A Total Income threshold, Modified Dietz/TWR/Bonus+Split FIFO regressions, 6 bank adapters + CAMS CAS Switch reconciliation).
+- **Playwright E2E (`npm run test:e2e`):** `4` passed, `0` failed (`2.7m`) in Chromium against `tests/e2e/mock-backend.cjs`.
+- **Controlled Concurrency & Hosted Staging Load (`runConcurrencyBenchmark.ts`, `runStagingLoadTest.ts`):** Local `10 / 100 / 1,000` waves passed `100%` across TS embedded engines (`13,439 ops/s` at 1,000), PGlite atomic RPCs (`1,629.5 ops/s` at 1,000), and FastAPI ASGI (`229.5 req/s` at 1,000); bounded live health bursts (`10` & `50` GETs) returned `200 OK`; live authenticated two-tenant Staging load (`10 / 25 / 50` concurrent workers, `340` ops) passed at `74.06 ops/s` peak with `0` errors and `0` cross-tenant leaks.
 - **Encryption-Key Lineage (`scripts/verifyEncryptionKeyLineage.ts`):** Read-only scan of live Production confirmed `12/12` non-null secret fields on `enc_v1_primary` (`totalNeedsRotation=0`, `totalUnreadable=0`, `legacyKeySafeToRetire=true`).
 - **Mobile (`mobile/`):** `npx tsc --noEmit` (`0` errors) and `node scripts/verifyAfceEngine.js` (`4/4` checks passed).
 - **Supply Chain (`npm audit --omit=dev`):** `0` vulnerabilities.
@@ -29,9 +29,11 @@
   - `GET https://arthax.vercel.app/api/py/health` -> `200 OK` (`{"status":"healthy","ready":true,"engine_provenance":"python_fastapi_afce","numpy_accelerated":true,"auth_enabled":true}`)
   - Production Supabase (`fvpfzbuoizzjwgekuhot`): `20261218000001` recorded in `schema_migrations`, `0` `{public}`/`{anon}`/`true` permissive policies (`bullion_*` anon policies dropped), `0` `auth_rls_initplan` warnings (`fno_executions` fixed; `18` total advisors matching Staging).
 - **Live Staging Verification (2026-12-18):**
-  - Applied `supabase/migrations/20261218000001_reconcile_staging_prod_security_and_rls.sql` to `arthaX-staging` (`vpqsjvnfiilxxqpnfbqb`).
-  - `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` -> **PASS** (`0` cross-user or `anon` rows across 10 tables; `anon` RPCs and cross-user atomic RPCs rejected).
-  - `supabase db advisors --linked --project-ref vpqsjvnfiilxxqpnfbqb` -> **0** permissive/initplan/mutable-search_path/duplicate-index warnings.
+  - Applied `supabase/migrations/20261218000001`–`20261218000003` to `arthaX-staging` (`vpqsjvnfiilxxqpnfbqb`, `70/70` migrations).
+  - `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` -> **PASS** (`0` cross-user or `anon` rows across 10 tables).
+  - `npx tsx scripts/verifyAll17SecurityDefinerRpcs.ts` -> **PASS** (`17/17` RPCs rejected `anon`, cross-user spoof, and `default_user` + verified 3 immutable `transaction_revisions` lifecycle rows).
+  - `npx tsx scripts/runStagingLoadTest.ts` -> **PASS** (`10 / 25 / 50` concurrency waves, `340` ops, `0` errors, `0` leaks).
+  - `supabase db advisors --linked --project-ref vpqsjvnfiilxxqpnfbqb` -> **0** permissive/initplan/mutable-search_path/duplicate-index warnings (`18` advisors matching expected baseline).
 
 ---
 

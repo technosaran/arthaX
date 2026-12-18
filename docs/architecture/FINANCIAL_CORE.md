@@ -13,7 +13,7 @@
 | **Net Worth** | Python `networth_engine.py` | Yes (`ts_embedded_fallback`) | Offline subset in `afceCore.ts` | Parity verified (`tests/goldenFinancialParity.test.ts`, `fxParity.test.ts`) |
 | **Portfolio Metrics (XIRR, CAGR, TWR, Dietz, FIFO)** | Python `portfolio_engine.py` | Yes (`ts_embedded_fallback`) | Prefer server `/api/v1/calculations/portfolio` | Parity verified (`tests/portfolioMetricsParity.test.ts`) |
 | **F&O Greeks, IV, Payoff & Date-Effective Charges** | Python `fno_engine.py` | Yes (`ts_embedded_fallback`) | Consume API (`fno/positions`) | Parity verified across `PRE_OCT_2024`, `FINANCE_ACT_2_2024`, `FINANCE_ACT_2026` (`tests/fno.test.ts`, `test_fno_engine.py`) |
-| **Indian Tax Comparator & Breakeven** | Python `tax_engine.py` | Yes (`ts_embedded_fallback`) | Tax harvesting subset (`IN-ITA-FA2-2024-v2`) | Parity verified for Sec 87A incl. special-rate CG threshold (`tests/taxAdvancedUpgrades.test.ts`) |
+| **Indian Tax Comparator & Breakeven** | Python `tax_engine.py` | Yes (`ts_embedded_fallback`) | Online routes to `/api/v1/analytics/tax`; offline subset `IN-ITA-2025-v3` (`offlineSubsetOnly: true`) | Parity verified across Sec 87A incl. special-rate CG & Sec 112A ₹1.25L (`tests/taxAdvancedUpgrades.test.ts`, `tests/mobileAfceCore.test.ts`, `tests/mobileWebApiClient.test.ts`) |
 | **Tax Harvesting & Capital Gains (Full Ledger)** | Python `tax_engine.py` | **No (Fail Closed 503)** | Read-only from `/api/v1/analytics/tax` | Strictly Python AFCE authoritative |
 | **Expenses, Income, Investments, Reconciliation** | Python AFCE | **No (Fail Closed 503)** | Synced via BFF + Supabase | Strictly Python AFCE authoritative |
 | **Debt Optimization, Goals, Risk Allocation, Runway** | Python AFCE | Yes (`ts_embedded_fallback`) | Server API preferred | Parity verified (`debtEngine.test.ts`, `goalEngine.test.ts`, `riskAllocationEngine.test.ts`) |
@@ -34,15 +34,17 @@
 Every envelope through `BaseCalculator.execute()` (`calculation_engine/core/base_calculator.py`) and `formatEngineResponse()` (`src/app/api/v1/calculations/[...path]/route.ts`) carries non-breaking version & provenance metadata:
 - `contract_version`: `"2.0.0"`
 - `authoritative_engine`: `"python_afce"` or `"ts_embedded_fallback"`
-- `calculation_version` / `formula_version`: engine version string (e.g. `"1.0.0"`)
+- `engine_version`: Python service runtime/engine implementation version (`"1.0.0"`)
+- `formula_version`: Independent financial formula version per domain (`FNO_QUANT-FA2026-2.1.0`, `IN_TAX-FA2025-2.1.0`, `PORTFOLIO_FIFO_XIRR-2.1.0`, `NETWORTH_FX-2.0.0`, `INVESTMENT_FIFO-2.0.0`), decoupled from engine API release version
 - `input_schema_version` / `output_schema_version`: `"1.0.0"`
 - `calculation_timestamp`: UTC ISO-8601 execution timestamp
-- `market_data_timestamp`: valuation date or quote timestamp when provided
+- `valuation_date`: Explicit asset valuation date when supplied (`None`/`null` otherwise)
+- `market_data_timestamp`: Observed market quote / FX timestamp only (`None`/`null` when only `valuation_date` is supplied; never conflates `valuation_date` with live price observation time)
 
 ---
 
-## 4. Inline Duplication & Remaining Consolidation Roadmap
+## 4. Mobile & Web Parity Governance (Implemented)
 
-- **Current Finding:** A small presentation helper in `mobile/src/engine/afceCore.ts` retains `INDIAN_TAX_RULE_VERSION = 'IN-ITA-FA2-2024-v2'` for offline harvesting display, while Web & Python enforce versioned AY presets up to `2027-2028`.
-- **Target Remediation:** Route mobile advanced analytics directly to `/api/v1/analytics/tax` and `/api/v1/calculations/*` when online, reserving offline mobile math strictly for balance summing & checksum checks.
+- **Authoritative Online Tax Routing:** `mobile/src/api/webApiClientCore.ts` (`fetchAuthoritativeTaxAnalysis`, `fetchAuthoritativeCalculation`) routes online mobile tax computations through Python `/api/v1/analytics/tax` via `FinancialContext.tsx`, tagging `authoritativeSource: "python_afce"` and `offlineSubsetOnly: false`.
+- **Offline Subset Guardrail:** When offline or in demo mode, `mobile/src/engine/afceCore.ts` runs its audited integer-paise offline subset (`INDIAN_TAX_RULE_VERSION = "IN-ITA-2025-v3"` with FY 2025-26 Sec 112A `₹1,25,000` exemption / `12.5%` LTCG & `20%` STCG parity) and explicitly flags `offlineSubsetOnly: true`.
 - **SQL Boundary:** Verified `0` XIRR/tax/Greeks formulas duplicated inside SQL migrations; SQL RPCs handle exclusively ACID account/ledger state transitions.

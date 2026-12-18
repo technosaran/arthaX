@@ -1,7 +1,7 @@
 # ArthaX — Domain Boundaries & Dependency Audit
 
 **Updated:** 2026-12-18  
-**Static Verification:** Enforced via `tests/architectureBoundaries.test.ts` (`src/`: 252+ TS/TSX files) & `calculation_engine/testing/unit_tests/test_architecture_boundaries.py` (`109+` Python files)
+**Static Verification:** Enforced via TypeScript Compiler AST (`ts.createSourceFile` parsing static `import`, `export ... from`, dynamic `import()`, and CommonJS `require()`) in `tests/architectureBoundaries.test.ts` & full Python AST (`ast.Import` + `ast.ImportFrom` + package re-exports) in `calculation_engine/testing/unit_tests/test_architecture_boundaries.py`
 
 ---
 
@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|
 | 1 | **Identity & Access** | `/auth/callback`, `/api/v1/user/identity`, `/api/v1/mcp/token` | `src/utils/auth.ts`, `crypto.ts`, `mcpAuth.ts`, `requestSecurity.ts` | `calculation_engine/api/auth.py` | `user_settings`, `oauth_state_nonces`, `mcp_access_tokens` |
 | 2 | **Banking & Accounts** | `/api/v1/accounts`, `/api/v1/accounts/[id]` | `accountOwnership.ts`, `accountGuards.ts`, `accountCreditMeta.ts`, `creditCardMetrics.ts` | `modules/reconciliation_engine.py` | `accounts` |
-| 3 | **Transaction Ledger** | `/api/v1/transactions`, `/api/v1/transactions/reclassify`, `/api/v1/transactions/rules`, `/api/v1/transfers` | `canonicalLedgerSync.ts`, `transfers.ts`, `transactionSemantics.ts`, `reclassifyTransactions.ts` | `intelligence/transfer_matcher.py`, `modules/reconciliation_engine.py` | `expenses`, `income`, `transfers`, `canonical_transactions`, `user_classification_rules`, `financial_audit_logs` |
+| 3 | **Transaction Ledger** | `/api/v1/transactions`, `/api/v1/transactions/reclassify`, `/api/v1/transactions/rules`, `/api/v1/transfers` | `canonicalLedgerSync.ts`, `transfers.ts`, `transactionSemantics.ts`, `reclassifyTransactions.ts` | `intelligence/transfer_matcher.py`, `modules/reconciliation_engine.py` | `expenses`, `income`, `transfers`, `canonical_transactions`, `transaction_revisions`, `user_classification_rules`, `financial_audit_logs` |
 | 4 | **Statement Ingestion** | `/api/v1/statements*`, `/api/v1/investments/statements*`, `/api/v1/user/bank-passwords` | `bankPasswords.ts`, `statementEnricher.ts`, `investmentIngestor.ts`, `uploadValidation.ts` | `bank_ingestion/*`, `investment_ingestion/*`, `intelligence/*` | `bank_statements`, `statement_password_hints`, `statement_attachment_jobs`, `investment_statements` |
 | 5 | **Portfolio Management** | `/api/v1/calculations/portfolio`, `/api/v1/calculations/portfolio-risk` | `embeddedEngine.ts`, `riskAllocationEngine.ts` | `modules/portfolio_engine.py`, `modules/risk_allocation_engine.py` | Read-only synthesis across holdings & transactions |
 | 6 | **Investment Management** | `/api/v1/stocks/*`, `/api/v1/mutual-funds/*`, `/api/v1/bonds/*`, `/api/v1/bullion/*`, `/api/v1/crypto/*` | `bondDirectory.ts`, `bullionCalculations.ts`, `mfMetadataVerifier.ts`, `binance.ts` | `modules/investment_engine.py` | `stock_holdings`, `stock_transactions`, `mutual_fund_holdings`, `mutual_fund_transactions`, `bond_holdings`, `bond_transactions`, `bullion_holdings`, `bullion_transactions`, `crypto_holdings`, `crypto_trades` |

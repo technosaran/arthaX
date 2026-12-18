@@ -6,6 +6,7 @@ import { checkPythonServiceReadiness, getPythonServiceUrl } from "@/utils/python
 import { rateLimit } from "@/utils/rateLimit";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
+import { getOperationalTelemetrySnapshot } from "@/utils/telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -106,8 +107,8 @@ export async function GET(req: Request) {
 
   const pyUrl = getPythonServiceUrl();
 
-  // Run DB, optional Redis, and Calculation Engine readiness checks concurrently
-  const [dbResult, redisResult, calcReadiness] = await Promise.all([
+  // Run DB, optional Redis, optional Outbox queue depth, and Calculation Engine readiness checks concurrently
+  const [dbResult, redisResult, outboxQueueResult, calcReadiness] = await Promise.all([
     (async () => {
       try {
         const dbStart = Date.now();
@@ -148,6 +149,38 @@ export async function GET(req: Request) {
       }
       return { status: "disabled" as const };
     })(),
+    (async () => {
+      if (!canViewAdminIntegrations) return null;
+      try {
+        const { data: rows, error } = await supabaseAdmin
+          .from("job_outbox")
+          .select("status")
+          .limit(1000);
+        if (error || !Array.isArray(rows)) {
+          return { unavailable: true };
+        }
+        let queued = 0;
+        let processing = 0;
+        let deadLetter = 0;
+        let completed = 0;
+        for (const row of rows as Array<{ status?: unknown }>) {
+          const st = String(row.status || "").toUpperCase();
+          if (st === "QUEUED" || st === "RETRY_SCHEDULED") queued += 1;
+          else if (st === "PROCESSING") processing += 1;
+          else if (st === "DEAD_LETTER" || st === "FAILED") deadLetter += 1;
+          else if (st === "COMPLETED") completed += 1;
+        }
+        return {
+          queued,
+          processing,
+          deadLetter,
+          completed,
+          sampledRows: rows.length,
+        };
+      } catch {
+        return { unavailable: true };
+      }
+    })(),
     checkPythonServiceReadiness(pyUrl, {
       timeoutMs: /^https?:\/\/(?:127\.0\.0\.1|localhost)\b/i.test(pyUrl) ? 2500 : 5000,
       skipCircuitBreaker: true,
@@ -187,7 +220,14 @@ export async function GET(req: Request) {
       success: isAllHealthy,
       status: isAllHealthy ? "ok" : "degraded",
       timestamp: new Date().toISOString(),
-      ...(canViewAdminIntegrations ? { accessLevel, durationMs: totalDuration } : {}),
+      ...(canViewAdminIntegrations
+        ? {
+            accessLevel,
+            durationMs: totalDuration,
+            workerQueue: outboxQueueResult,
+            telemetry: getOperationalTelemetrySnapshot(),
+          }
+        : {}),
       services: checks,
       version: "2.0.0",
       requestId,

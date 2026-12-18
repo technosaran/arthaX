@@ -61,4 +61,18 @@ Executed `npx tsx scripts/runConcurrencyBenchmark.ts` across three `10 / 100 / 1
 | `hosted_py_health_readonly` (`arthax.vercel.app/api/py/health`) | 10 | 10 / 0 | 239.64 | 41.7/s | 150.16 | 239.61 | 239.61 | Bounded read-only live HTTP 200 OK |
 
 ### Honest Scope Distinction
-- `10 / 100 / 1,000` atomic SQL and calculation concurrency measurements were executed locally against WASM PostgreSQL (`PGlite`), Node/V8 (`embeddedEngine.ts`), and FastAPI ASGI (`api.index:app`); `100`/`1,000`-user sustained authenticated multi-tenant soak tests against hosted Supabase Free/Pro connection pools were deliberately omitted to avoid rate-limiting or disrupting live Production workloads.
+- `10 / 100 / 1,000` atomic SQL and calculation concurrency measurements were executed locally against WASM PostgreSQL (`PGlite`), Node/V8 (`embeddedEngine.ts`), and FastAPI ASGI (`api.index:app`); hosted `10 / 25 / 50` concurrency is measured directly against Staging (`vpqsjvnfiilxxqpnfbqb`), while `100` / `1,000`-user sustained multi-tenant DDoS soak tests against hosted free/nano pools were deliberately omitted to avoid rate-limiting or disrupting shared platform infrastructure.
+
+---
+
+## 5. Authenticated Multi-Tenant Hosted Staging Benchmark (`scripts/runStagingLoadTest.ts`, 2026-12-18)
+
+Executed against live Staging (`vpqsjvnfiilxxqpnfbqb.supabase.co`) after applying `20261218000003` (`70/70` migrations), interleaving real authenticated `STAGING_USER_A` and `STAGING_USER_B` JWT sessions across PostgREST `accounts`, `expenses`, `transaction_revisions`, `fn_reconcile_internal_transfers`, and continuous cross-tenant probes:
+
+| Concurrency | Operations | Wall (ms) | Throughput | p50 (ms) | p95 (ms) | p99 (ms) | Avg (ms) | Errors | Cross-Tenant Leaks |
+|---|---|---|---|---|---|---|---|---|---|
+| 10 concurrent workers | 40 | 3,546.45 | 11.28 ops/s | 367.56 | 2,245.62 | 2,407.81 | 733.59 | 0 | 0 |
+| 25 concurrent workers | 100 | 2,814.48 | 35.53 ops/s | 346.50 | 1,715.46 | 1,847.77 | 543.60 | 0 | 0 |
+| 50 concurrent workers | 200 | 2,700.34 | 74.06 ops/s | 296.01 | 1,249.54 | 1,569.26 | 400.30 | 0 | 0 |
+
+*(Not covered by this hosted Staging run: 1,000-user hosted soak saturation and Vercel serverless origin cold-start bursts.)*

@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { syncUserGmailStatements } from "@/utils/gmail";
 import { syncAllZerodhaSections } from "@/utils/zerodha";
+import { recordWorkerBatchTelemetry } from "@/utils/telemetry";
 
 export interface OutboxJobRecord {
   id: string;
@@ -17,6 +18,7 @@ export interface OutboxBatchSummary {
   success: boolean;
   status: "completed" | "partial" | "skipped" | "failed";
   workerId: string;
+  correlationId: string;
   recovered: number;
   claimed: number;
   completed: number;
@@ -30,6 +32,7 @@ export interface ProcessOutboxOptions {
   maxPerUser?: number;
   staleThresholdSeconds?: number;
   workerId?: string;
+  correlationId?: string;
 }
 
 async function dispatchOutboxJob(job: OutboxJobRecord): Promise<Record<string, unknown>> {
@@ -109,12 +112,14 @@ export async function processOutboxBatch(
   options: ProcessOutboxOptions = {}
 ): Promise<OutboxBatchSummary> {
   const workerId = options.workerId || `outbox-worker-${crypto.randomUUID().slice(0, 8)}`;
+  const correlationId = options.correlationId || `req_outbox_${workerId}`;
 
   if (typeof supabaseAdmin?.rpc !== "function") {
     return {
       success: true,
       status: "skipped",
       workerId,
+      correlationId,
       recovered: 0,
       claimed: 0,
       completed: 0,
@@ -158,11 +163,21 @@ export async function processOutboxBatch(
 
   if (claimError) {
     const msg = claimError.message || "Failed to claim outbox jobs";
-    logger.error("[OutboxWorker] Outbox claim failed:", "OutboxWorker", claimError);
+    logger.error("[OutboxWorker] Outbox claim failed:", "OutboxWorker", claimError, { workerId, correlationId });
+    recordWorkerBatchTelemetry({
+      workerId,
+      correlationId,
+      claimed: 0,
+      completed: 0,
+      failed: 1,
+      recovered,
+      durationMs: Date.now() - startTime,
+    });
     return {
       success: false,
       status: "failed",
       workerId,
+      correlationId,
       recovered,
       claimed: 0,
       completed: 0,
@@ -251,10 +266,21 @@ export async function processOutboxBatch(
         ? "partial"
         : "completed";
 
+  recordWorkerBatchTelemetry({
+    workerId,
+    correlationId,
+    claimed: jobs.length,
+    completed,
+    failed,
+    recovered,
+    durationMs: Date.now() - startTime,
+  });
+
   return {
     success: !recoveryFailed && failed === 0 && claimError === null,
     status,
     workerId,
+    correlationId,
     recovered,
     claimed: jobs.length,
     completed,

@@ -36,7 +36,7 @@ export interface BudgetPacingResult {
   alertMessage?: string;
 }
 
-export const INDIAN_TAX_RULE_VERSION = 'IN-ITA-FA2-2024-v2';
+export const INDIAN_TAX_RULE_VERSION = 'IN-ITA-2025-v3';
 
 export interface TaxHarvestingCandidate {
   name: string;
@@ -83,6 +83,8 @@ export interface TaxHarvestingCandidate {
 
 export interface TaxHarvestingMetrics {
   ruleVersion?: string;
+  offlineSubsetOnly?: boolean;
+  authoritativeSource?: string;
   ltcgRealized: number;
   ltcgExemptionLimit: number;
   ltcgExemptionRemaining: number;
@@ -1214,6 +1216,8 @@ export function calculateTaxHarvesting(
 
   return {
     ruleVersion: INDIAN_TAX_RULE_VERSION,
+    offlineSubsetOnly: true,
+    authoritativeSource: 'mobile_offline_subset_v3',
     ltcgRealized,
     ltcgExemptionLimit: effectiveLtcgExemptionLimit,
     ltcgExemptionRemaining,

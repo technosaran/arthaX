@@ -14,6 +14,7 @@ import {
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
+import { recordCalculationTelemetry } from "@/utils/telemetry";
 import {
   executeAnomalyDetectionTS,
   executeBudgetAnalysisTS,
@@ -230,7 +231,8 @@ function formatEngineResponse(data: Record<string, unknown> | null | undefined) 
       ? {
           execution_time_ms: meta.execution_time_ms,
           calculation_version: meta.version,
-          formula_version: meta.formula_version ?? meta.version,
+          ...(typeof meta.formula_version === "string" ? { formula_version: meta.formula_version } : {}),
+          ...(typeof meta.valuation_date === "string" ? { valuation_date: meta.valuation_date } : {}),
           ...(typeof meta.market_data_timestamp === "string"
             ? { market_data_timestamp: meta.market_data_timestamp }
             : {}),
@@ -512,6 +514,7 @@ export async function POST(
   const delegationToken = createServiceDelegationToken(userId);
 
   const isFallbackCapable = !PYTHON_ONLY_POST_ROUTES.has(subPath);
+  const calcStart = Date.now();
   const pyResult = await callPythonCalculationService({
     baseUrl,
     path: targetPath,
@@ -528,6 +531,10 @@ export async function POST(
   });
 
   if (pyResult.ok && pyResult.data) {
+    recordCalculationTelemetry({
+      outcome: "python_ok",
+      durationMs: pyResult.latencyMs || Date.now() - calcStart,
+    });
     const provenance =
       typeof pyResult.data.engine_provenance === "string"
         ? pyResult.data.engine_provenance
@@ -544,6 +551,10 @@ export async function POST(
 
   // Non-retryable 4xx (e.g. 401/403/422) must never be masked by the TS fallback engine.
   if (pyResult.status < 500 && !pyResult.retryableFailure) {
+    recordCalculationTelemetry({
+      outcome: "python_error_4xx",
+      durationMs: pyResult.latencyMs || Date.now() - calcStart,
+    });
     const isProd = isProductionOrPreviewEnv() || process.env.NODE_ENV === "production";
     const errDetail = isProd
       ? "Calculation engine execution error"
@@ -556,6 +567,10 @@ export async function POST(
 
   // Python-only routes have no embedded TypeScript equivalent; fail cleanly with 503.
   if (PYTHON_ONLY_POST_ROUTES.has(subPath)) {
+    recordCalculationTelemetry({
+      outcome: "failed_503",
+      durationMs: pyResult.latencyMs || Date.now() - calcStart,
+    });
     logger.warn("Python-only calculation route unavailable (no TS fallback)", "CalculationEngineBridge", {
       subPath,
       pythonOnly: true,
@@ -577,6 +592,10 @@ export async function POST(
   try {
     const fallbackResult = executeEmbeddedFallback(subPath, body);
     if (fallbackResult !== null) {
+      recordCalculationTelemetry({
+        outcome: "ts_fallback",
+        durationMs: Date.now() - calcStart,
+      });
       logger.warn("Python engine unavailable or degraded, serving embedded TS fallback", "CalculationEngineBridge", {
         subPath,
         status: pyResult.status,
@@ -604,6 +623,11 @@ export async function POST(
     });
     return apiValidationError(undefined, "Invalid calculation payload.", req);
   }
+
+  recordCalculationTelemetry({
+    outcome: "failed_503",
+    durationMs: Date.now() - calcStart,
+  });
 
   return apiError(
     "Calculation engine is temporarily unavailable. Please try again shortly.",
