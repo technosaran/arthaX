@@ -1,73 +1,80 @@
-# ArthaX — Target Architecture & System Design
+# ArthaX — Target Architecture & Modernization Blueprint
 
 **Updated:** 2026-12-18  
-**Architecture Version:** 2.6.0  
-**Status:** Active Production Standard (Synchronized with `main`)
+**Architecture Version:** 3.0.0  
+**Target Pattern:** Modular Monolith with Explicit Domain Boundaries & Single Financial Calculation Authority
 
 ---
 
-## 1. System Topology & Technology Stack
+## 1. Architectural Principles
 
-ArthaX preserves a focused, proven fintech stack without unnecessary language or database proliferation:
-- **Web Frontend & API Layer:** Next.js 16.5.1 (App Router, Turbopack), React 19.3.1, TypeScript 6, Tailwind CSS 4.3.5, React Query 5, Zod 4.
-- **Authoritative Calculation & Ingestion Engine:** Python 3.12 FastAPI (`api/index.py` on Vercel Serverless; `python_service/main.py` / `Dockerfile` with Tesseract OCR on Render) using `decimal.Decimal` arithmetic.
-- **Mobile Client:** Expo / React Native (`mobile/`) sharing deterministic AFCE integer-paise invariants (`mobile/src/engine/afceCore.ts`).
-- **Database & Tenant Isolation:** Supabase PostgreSQL 17 with Row-Level Security (`(select auth.uid())::text = user_id`), atomic `SECURITY DEFINER` RPCs (`SET search_path = public, pg_temp`), transactional `job_outbox`, `idempotency_keys`, and `cron_execution_locks`.
-- **Caching & Observability:** Upstash Redis (cache-aside + fail-closed rate limiting), Sentry (`@sentry/nextjs` + privacy-scrubbed Python `sentry-sdk`), GitHub Actions CI/CD, encrypted nightly backups (`AES-256-GCM` `ARTHAXBK` v2).
+1. **Preserve Working Stack:** Next.js 16 + React 19 + TypeScript + Python FastAPI + Supabase PostgreSQL 17 + Upstash Redis remain the complete technology core. Zero unnecessary microservices, message brokers, or secondary databases are introduced.
+2. **Acyclic Module Graph (Enforced in CI):** Zero circular imports in TypeScript (`tests/architectureBoundaries.test.ts`) and Python (`calculation_engine/testing/unit_tests/test_architecture_boundaries.py`).
+3. **Strict Financial Authority:** Python AFCE (`calculation_engine/`) is the authoritative calculation kernel. Versioned contracts (`contract_version: "2.0.0"`, `authoritative_engine`, `formula_version`) accompany engine responses across Python and Next.js bridge fallbacks.
+4. **SQL for Atomicity, Not Business Math:** PostgreSQL RPCs own multi-table ACID state transitions, `FOR UPDATE` account locks, outbox lease management, and RLS tenant isolation — never portfolio XIRR, F&O Greeks, or tax bracket formulas.
+
+---
+
+## 2. Target Bounded Context Architecture
 
 ```mermaid
 flowchart TD
-    subgraph ClientLayer["Client Layer"]
-        WebUI["Next.js 16 + React 19 Web App"]
-        MobileApp["Expo / React Native Client"]
+    subgraph UILayer["Presentation Layer (Web & Mobile)"]
+        WebUI["React Domain Sections (src/components/*)"]
+        MobileUI["Expo Screens (mobile/src/screens/*)"]
     end
 
-    subgraph APILayer["Next.js API & Security Layer (Vercel)"]
-        NextAPI["App Router API Routes (/api/v1/*)"]
-        AuthGuard["Auth + CSRF + Fail-Closed Rate Limit"]
-        IdemGuard["DB Idempotency Keys & Cron Locks"]
-        CryptoSvc["AES-256-GCM (enc:v1:*) & OAuth Nonces"]
-        TSFallback["TS Embedded Fallback (non-authoritative subsets)"]
+    subgraph ApiGateway["BFF & API Boundary Layer (/api/v1/*)"]
+        RouteBuilder["createApiRoute (Auth, Zod, CSRF, Rate Limit, RequestId)"]
+        CalcBridge["Calculation Bridge (/api/v1/calculations/[...path])"]
     end
 
-    subgraph ComputeEngine["Authoritative Python Engine (FastAPI)"]
-        FastAPI["/api/py/* Calculation & Ingestion API"]
-        MathEngines["AFCE Modules (Precision, NetWorth, Portfolio, Investment, Tax, F&O, Reconciliation)"]
-        BankParsers["Bank Statement Registry (6 Banks + Generic PDF/CSV + Multi-Factor Scorer + Gemini Fallback)"]
-        InvParsers["Investment Parsers (CAMS/KFintech CAS, NSDL/CDSL, Broker CSV)"]
+    subgraph Domains["15 Bounded Contexts (Target Modular Monolith)"]
+        IAM["Identity & Access"]
+        BankAcc["Banking & Accounts"]
+        Ledger["Canonical Ledger"]
+        Ingest["Statement Ingestion"]
+        Portfolio["Portfolio & FIFO"]
+        Invest["Investments"]
+        Market["Market Data & FX"]
+        Wealth["Net Worth & Wealth"]
+        FnO["Trading & Derivatives (F&O)"]
+        Tax["Tax Computation"]
+        CashFlow["Budgets & Cash Flow"]
+        Family["Family Finance"]
+        Integrations["Broker, Gmail & Bots"]
+        Notify["Notifications"]
+        Analytics["Analytics & Reporting"]
     end
 
-    subgraph StorageLayer["PostgreSQL (Supabase) & Redis"]
-        SupabaseDB[("PostgreSQL 17 + Strict RLS + Atomic RPCs")]
-        OutboxTable[("Transactional Job Outbox")]
-        RedisCache[("Upstash Redis")]
+    subgraph Infrastructure["Persistence, Cache & Async Infrastructure"]
+        Postgres[("Supabase PostgreSQL 17 + RLS + Outbox")]
+        RedisCache[("Upstash Redis Cache-Aside")]
+        PyAFCE["Python AFCE Engine (calculation_engine/)"]
     end
 
-    WebUI --> NextAPI
-    MobileApp --> NextAPI
-    NextAPI --> AuthGuard
-    AuthGuard --> IdemGuard
-    AuthGuard --> CryptoSvc
-    AuthGuard --> FastAPI
-    AuthGuard --> TSFallback
-    AuthGuard --> RedisCache
-    AuthGuard --> SupabaseDB
-    NextAPI --> OutboxTable
-    FastAPI --> MathEngines
-    FastAPI --> BankParsers
-    FastAPI --> InvParsers
+    WebUI --> RouteBuilder
+    MobileUI --> RouteBuilder
+    RouteBuilder --> Domains
+    CalcBridge --> PyAFCE
+    Portfolio --> PyAFCE
+    Tax --> PyAFCE
+    FnO --> PyAFCE
+    Ingest --> PyAFCE
+    Ledger --> Postgres
+    BankAcc --> Postgres
+    Market --> RedisCache
+    Integrations --> Postgres
 ```
 
 ---
 
-## 2. Authoritative Calculation & Ingestion Boundaries
+## 3. Target Modernization State Matrix
 
-1. **Python AFCE as Canonical Source of Truth:**
-   - Complex financial domains (`expenses`, `income`, `reconciliation`, `investments`, `tax`, statement parsing, CAS ingestion) fail closed (`503`) if the Python service is unavailable.
-   - Fallback-capable routes (`networth`, `portfolio`, `budget`, `tax/regimes`, `fno`, `debt`, `goals`, `portfolio-risk`, `forecast/runway`, `analytics/*`) tag `_engine: "ts_embedded_fallback"` when served by `embeddedEngine.ts`.
-   - `CalculationStatus` (`VALID`, `MISSING_INPUT`, `INVALID_INPUT`, `ZERO_DENOMINATOR`, `INCOMPLETE_COST_BASIS`, `STALE_MARKET_DATA`, `CALCULATION_ERROR`) explicitly distinguishes unavailable/undefined values from `0.00`.
-
-2. **Database Integrity & Disaster Recovery:**
-   - All user-owned tables enforce `(select auth.uid())::text = user_id` (`id` on `user_settings`) with zero permissive `PUBLIC` or `anon` policies.
-   - All balance-mutating operations run inside atomic `SECURITY DEFINER` RPCs (`fn_record_*_atomic`, `fn_delete_*_atomic`, `fn_ingest_bank_statement_atomic`, `fn_square_off_fno_position_atomic`, `fn_record_fno_execution_atomic`) with row locking (`FOR UPDATE`), `SET search_path = public, pg_temp`, and explicit `auth.uid()` / `service_role` authorization.
-   - Nightly backups (`supabase_backup.yml`) dump roles, schema, and data, encrypt with `AES-256-GCM` (`ARTHAXBK` v2), and run an isolated PostgreSQL 17 restore verification (`scripts/verifyBackupRestore.sh` + `scripts/backupVerify.sql`) prior to artifact upload.
+| Dimension | Current Verified State | Target State | Enforcement Mechanism |
+|---|---|---|---|
+| **Circular Dependencies** | `0` TS cycles (eliminated `redis<->coalesce` and `zerodha<->zerodhaAutoLogin`), `0` Python cycles | Keep `0` cycles permanently | `tests/architectureBoundaries.test.ts` + `test_architecture_boundaries.py` |
+| **Upward Layer Violations** | `0` (`lib`/`utils` do not import `components`/`app`; `components` do not import `lib/backend`/`app/api`) | Keep `0` violations | `tests/architectureBoundaries.test.ts` |
+| **UI Direct DB Coupling** | 20 existing components use `@/utils/supabase/client` (allowlisted for gradual extraction) | Migrate remaining reads/mutations behind `/api/v1/*` BFF endpoints incrementally | Allowlist blocks any new component DB imports (`expect(unapproved).toEqual([])`) |
+| **Monolithic Component & Service Size** | `SettingsSection.tsx` (4,762 lines), `gmail.ts` (3,246 lines), `fnoCalculations.ts` (2,940 lines), `embeddedEngine.ts` (2,837 lines) | Decompose monoliths into per-domain subcomponents and leaf service files (Proposal / Incremental) | Review gates on new PRs |
+| **Calculation Contract Versioning** | Python `CalculationMetadata` & Next `/api/v1/calculations/*` emit `contract_version: "2.0.0"`, `formula_version`, `authoritative_engine`, `calculation_timestamp` | Propagate contract metadata into UI & Mobile consumers | `base_calculator.py` + `calculations/[...path]/route.ts` |

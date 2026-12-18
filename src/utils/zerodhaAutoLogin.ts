@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { logger } from "@/utils/logger";
-import { exchangeRequestToken, ZerodhaIntegrationRecord } from "@/utils/zerodha";
+import { exchangeRequestToken, ZerodhaIntegrationRecord } from "@/utils/zerodhaSession";
 import { decryptSensitiveData } from "@/utils/crypto";
 
 export interface ZerodhaAutoLoginParams {

@@ -93,19 +93,26 @@ allowed_origins = build_allowed_origins(IS_PROD)
 
 @app.middleware("http")
 async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
+    import uuid
+    req_id = (request.headers.get("x-request-id") or request.headers.get("x-correlation-id") or "").strip()
+    if not req_id or len(req_id) > 64:
+        req_id = f"pyreq_{uuid.uuid4().hex[:16]}"
     blocked = await check_preauth_ip_rate_limit_async(request)
     if blocked is not None:
         return JSONResponse(
             status_code=429,
-            content={"detail": "Too many requests from this IP. Please retry shortly."},
+            content={"detail": "Too many requests from this IP. Please retry shortly.", "requestId": req_id},
             headers={
+                "X-Request-Id": req_id,
                 "Retry-After": str(max(1, blocked.retry_after)),
                 "X-RateLimit-Limit": str(blocked.limit),
                 "X-RateLimit-Remaining": "0",
                 "X-RateLimit-Reset": str(blocked.reset_at),
             },
         )
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Request-Id", req_id)
+    return response
 
 
 app.add_middleware(

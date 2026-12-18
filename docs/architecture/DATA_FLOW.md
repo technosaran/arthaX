@@ -1,98 +1,87 @@
-# ArthaX — Data Flow & Lifecycle Specifications
+# ArthaX — End-to-End Data Flow Specifications
 
-**Date**: November 22, 2026  
-**Version**: 2.4.0
+**Updated:** 2026-12-18  
+**Architecture Version:** 3.0.0
 
 ---
 
-## 1. Bank Statement Ingestion & Reconciliation Flow
+## 1. Bank Statement Ingestion & Reconciliation Flow (Implemented)
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor User as Authenticated User
-    participant Web as Next.js API (/statements/upload)
-    participant Idem as Idempotency Guard (DB)
-    participant Outbox as Job Outbox (DB)
-    participant Py as Python FastAPI Service
-    participant DB as PostgreSQL (Supabase)
+    participant Web as Next.js (/api/v1/statements/upload)
+    participant Idem as fn_claim_idempotency_key (DB)
+    participant Py as Python FastAPI (/statements/parse)
+    participant DB as PostgreSQL (fn_ingest_bank_statement_atomic)
+    participant Ledger as canonicalLedgerSync.ts
     participant Cache as Upstash Redis
 
-    User->>Web: Upload Statement PDF/CSV + Metadata
-    Web->>Idem: Claim Idempotency Key (SHA-256 Payload Hash)
-    Idem-->>Web: Lock Acquired (isFirstAttempt=true)
-    Web->>Py: Send File Bytes & Context
-    Py->>Py: Parse PDF/CSV -> Extract Transactions
-    Py->>Py: Reconcile Opening/Closing Balances
-    Py-->>Web: Normalized Transactions + Confidence Scores
-    Web->>DB: Begin Transaction: Insert Canonical Records & Provenance
-    Web->>DB: Update Account Balances (Atomic RPC)
-    DB-->>Web: Commit Transaction
-    Web->>Cache: Invalidate User Cache (ACCOUNTS, LEDGER)
-    Web->>Idem: Complete Idempotency Record (Status 200)
-    Web-->>User: Ingestion Success Summary
+    User->>Web: Upload PDF/CSV + Password Hint
+    Web->>Idem: Claim SHA-256 Request Idempotency Key
+    Idem-->>Web: Lock Acquired
+    Web->>Py: POST bytes + X-Request-Id + Delegation Token
+    Py->>Py: Multi-adapter parse + _score_candidate()
+    Py->>Py: validate_statement_math (Opening + Credits - Debits == Closing)
+    Py-->>Web: StatementParseResult (import_eligible, tier, transactions)
+    Web->>DB: Execute fn_ingest_bank_statement_atomic (Row-Locked + Dedup Hash)
+    DB-->>Web: Inserted Canonical IDs + Quarantined Status
+    Web->>Ledger: Sync non-transfer items into expenses / income
+    Web->>Cache: Invalidate ACCOUNTS, EXPENSES, INCOME, LEDGER, ANALYTICS
+    Web-->>User: Ingestion Summary (X-Request-Id preserved)
 ```
 
 ---
 
-## 2. Hardened Google OAuth & Gmail Synchronization Flow
+## 2. Authoritative Calculation & Fallback Flow (Implemented)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor User as Authenticated User
-    participant Route as Next.js /oauth Route
-    participant NonceDB as oauth_state_nonces (DB)
-    participant Google as Google Accounts OAuth 2.0
-    participant Callback as Next.js /callback Route
-    participant Crypto as AES-256-GCM Crypto
+    actor Caller as Web UI / Mobile / API Consumer
+    participant BFF as Next.js Calculation Bridge (/api/v1/calculations/[...path])
+    participant Py as Python FastAPI AFCE (/api/py/calculations/*)
+    participant TS as Embedded TS Engine (embeddedEngine.ts)
 
-    User->>Route: Initiate Gmail Connection (GET /api/v1/integrations/gmail/oauth)
-    Route->>Route: Generate PKCE Verifier & Challenge
-    Route->>Route: Generate Cryptographic Nonce
-    Route->>NonceDB: Insert Nonce (Fail-Closed)
-    Route->>Route: Sign State using OAUTH_STATE_SECRET (HMAC-SHA256)
-    Route-->>User: Set HTTP-Only Cookies (arthax_oauth_nonce, arthax_oauth_verifier) & Redirect to Google
-    User->>Google: Consent to Gmail Read-Only Access
-    Google-->>Callback: Redirect with Authorization Code & State
-    Callback->>Callback: Verify Signed State (Timing-Safe constantTimeCompare)
-    Callback->>Callback: Validate Session Binding (auth.userId == state.userId)
-    Callback->>Callback: Validate CSRF Nonce Cookie against State Nonce
-    Callback->>NonceDB: Atomically Consume Nonce (fn_consume_oauth_nonce)
-    Callback->>Callback: Require PKCE code_verifier Cookie
-    Callback->>Google: Exchange Code + PKCE Verifier for Tokens
-    Google-->>Callback: Return Access Token & Refresh Token
-    Callback->>Crypto: Encrypt Tokens (enc:v1:...) using ENCRYPTION_MASTER_KEY
-    Callback->>NonceDB: Upsert gmail_integrations Record
-    Callback-->>User: Redirect to Settings with Success Banner
+    Caller->>BFF: POST inputs + Bearer JWT
+    BFF->>Py: Forward payload + HMAC Service Delegation Token + X-Request-Id
+    alt Python AFCE Healthy (HTTP 200)
+        Py-->>BFF: Result + CalculationMetadata (contract_version=2.0.0, CalculationStatus)
+        BFF-->>Caller: Authoritative Response (authoritative_engine="python_afce")
+    else Python 4xx Validation Error
+        Py-->>BFF: HTTP 401/403/422
+        BFF-->>Caller: Propagate 4xx cleanly (Never masked by fallback)
+    else Python 5xx/Unreachable & Route in PYTHON_ONLY_POST_ROUTES
+        BFF-->>Caller: Fail Closed HTTP 503 SERVICE_UNAVAILABLE
+    else Python 5xx/Unreachable & Route Supports Fallback
+        BFF->>TS: Execute TS fallback (integer-paise)
+        TS-->>BFF: Fallback result + CalculationStatus
+        BFF-->>Caller: Tagged Response (_engine="ts_embedded_fallback", contract_version=2.0.0)
+    end
 ```
 
 ---
 
-## 3. Transactional Outbox Worker Processing Flow
+## 3. Google OAuth & Transactional Outbox Sync Flow (Implemented)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Cron as Vercel Cron / Daemon Worker
-    participant RPC as fn_claim_outbox_jobs (DB)
-    participant Queue as job_outbox Table
-    participant Handler as Job Handler Execution
-    participant Complete as fn_complete_outbox_job (DB)
-    participant Fail as fn_fail_outbox_job (DB)
+    participant Cron as Vercel Cron / Automation Trigger
+    participant Lock as cron_execution_locks (DB)
+    participant Claim as fn_claim_outbox_jobs (SKIP LOCKED)
+    participant Worker as outboxWorker.ts (Concur=6 users, Seq per user)
+    participant Ext as Gmail / Zerodha APIs
 
-    Cron->>RPC: Call fn_claim_outbox_jobs(workerId, batchSize=5)
-    Note over RPC: Enforces caller_role == 'service_role'
-    RPC->>Queue: SELECT FOR UPDATE SKIP LOCKED WHERE status='QUEUED'
-    RPC->>Queue: UPDATE status='PROCESSING', locked_by=workerId
-    RPC-->>Cron: Return Claimed Batch
-    loop For each job in batch
-        Cron->>Handler: Execute Worker Logic (e.g., GMAIL_SYNC)
-        alt Execution Succeeded
-            Cron->>Complete: fn_complete_outbox_job(jobId, resultJson)
-        else Execution Failed
-            Cron->>Fail: fn_fail_outbox_job(jobId, errorText)
-            Note over Fail: Retries with exponential backoff or DEAD_LETTER if max_attempts exceeded
-        end
+    Cron->>Lock: claimCronExecution(outbox-worker, lease=300s)
+    Lock-->>Cron: Lease Claimed
+    Cron->>Claim: Claim batch (maxPerUser=2)
+    Claim-->>Cron: Queued / Expired-Lease Jobs
+    Worker->>Ext: Execute GMAIL_SYNC / PORTFOLIO_SYNC / RECONCILIATION
+    alt Success
+        Worker->>Claim: fn_complete_outbox_job(jobId, summary)
+    else Recoverable Error
+        Worker->>Claim: fn_fail_outbox_job(jobId, err, exponential/custom delay)
     end
 ```

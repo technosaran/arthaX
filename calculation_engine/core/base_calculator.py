@@ -19,8 +19,14 @@ class CalculationMetadata(BaseModel):
     calculation_id: str
     calculation_type: str
     version: str
+    contract_version: str = "2.0.0"
+    formula_version: str = "1.0.0"
+    input_schema_version: str = "1.0.0"
+    output_schema_version: str = "1.0.0"
+    authoritative_engine: str = "python_afce"
     execution_time_ms: float
     timestamp: str
+    market_data_timestamp: Optional[str] = None
     status: str
     user_id: Optional[str] = None
     audit_durability: Optional[Dict[str, Any]] = None
@@ -33,6 +39,9 @@ class BaseCalculator(ABC):
     """
     CALCULATION_TYPE = "GENERIC"
     ENGINE_VERSION = "1.0.0"
+    CONTRACT_VERSION = "2.0.0"
+    INPUT_SCHEMA_VERSION = "1.0.0"
+    OUTPUT_SCHEMA_VERSION = "1.0.0"
 
     def execute(self, inputs: Any, user_id: Optional[str] = None, context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
@@ -93,12 +102,24 @@ class BaseCalculator(ABC):
                     "error": str(audit_exc),
                 }
 
+        market_ts = None
+        if isinstance(inputs, dict):
+            raw_mts = inputs.get("market_data_timestamp") or inputs.get("valuation_date")
+            if raw_mts is not None:
+                market_ts = str(raw_mts)
+
         metadata = CalculationMetadata(
             calculation_id=calc_id,
             calculation_type=self.CALCULATION_TYPE,
             version=self.ENGINE_VERSION,
+            contract_version=self.CONTRACT_VERSION,
+            formula_version=self.ENGINE_VERSION,
+            input_schema_version=self.INPUT_SCHEMA_VERSION,
+            output_schema_version=self.OUTPUT_SCHEMA_VERSION,
+            authoritative_engine="python_afce",
             execution_time_ms=elapsed_ms,
             timestamp=datetime.now(timezone.utc).isoformat(),
+            market_data_timestamp=market_ts,
             status=status,
             user_id=user_id,
             audit_durability=audit_durability,

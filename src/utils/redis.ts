@@ -23,7 +23,7 @@ if (typeof window === "undefined" && !isRedisConfigured && process.env.NODE_ENV 
   );
 }
 
-import { coalesceInFlight } from "./coalesce";
+import { coalesceInFlight } from "./inFlightCoalesce";
 export { coalesceInFlight };
 
 /**

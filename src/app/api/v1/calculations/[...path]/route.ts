@@ -201,14 +201,39 @@ function isDeveloperOrAdmin(req: NextRequest, userId: string): boolean {
 function formatEngineResponse(data: Record<string, unknown> | null | undefined) {
   const isWrapped = data && typeof data === "object" && data.data && typeof data.data === "object";
   const meta = data?.metadata as Record<string, unknown> | undefined;
+  const fallbackTimestamp = new Date().toISOString();
+  const resolvedProvenance =
+    typeof data?.engine_provenance === "string"
+      ? data.engine_provenance
+      : typeof data?._engine === "string"
+        ? data._engine
+        : typeof meta?.authoritative_engine === "string"
+          ? meta.authoritative_engine
+          : "python_afce";
   return {
     success: true,
     ...(data || {}),
     ...(isWrapped ? (data!.data as Record<string, unknown>) : {}),
+    contract_version:
+      typeof meta?.contract_version === "string" ? meta.contract_version : "2.0.0",
+    authoritative_engine:
+      typeof meta?.authoritative_engine === "string"
+        ? meta.authoritative_engine
+        : resolvedProvenance,
+    calculation_timestamp:
+      typeof meta?.timestamp === "string"
+        ? meta.timestamp
+        : typeof data?.calculated_at === "string"
+          ? data.calculated_at
+          : fallbackTimestamp,
     ...(meta && typeof meta === "object"
       ? {
           execution_time_ms: meta.execution_time_ms,
           calculation_version: meta.version,
+          formula_version: meta.formula_version ?? meta.version,
+          ...(typeof meta.market_data_timestamp === "string"
+            ? { market_data_timestamp: meta.market_data_timestamp }
+            : {}),
         }
       : {}),
   };
