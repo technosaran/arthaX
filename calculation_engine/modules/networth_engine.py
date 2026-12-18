@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import List, Dict, Any, Optional
 from ..core.precision import (
+    CalculationStatus,
     to_decimal,
     quantize_currency,
     safe_divide,
@@ -393,8 +394,29 @@ class NetWorthEngine(BaseCalculator):
             "valuation_timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
+        nw_calc_status = (
+            CalculationStatus.MISSING_INPUT
+            if (crypto and not fx.available)
+            else (
+                CalculationStatus.STALE_MARKET_DATA
+                if (total_unpriced > 0 or has_fx_fallback)
+                else CalculationStatus.VALID
+            )
+        )
+
         return {
             "currency": preferred_currency,
+            "calculation_status": nw_calc_status,
+            "metric_statuses": {
+                "liquidity_ratio": CalculationStatus.VALID if total_assets > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
+                "debt_to_asset_ratio": CalculationStatus.VALID if total_assets > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
+                "leverage_multiplier": CalculationStatus.VALID if net_worth > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
+                "fx_conversion": (
+                    CalculationStatus.VALID
+                    if (not crypto or (fx.available and not fx_is_stale))
+                    else (CalculationStatus.STALE_MARKET_DATA if fx.available else CalculationStatus.MISSING_INPUT)
+                ),
+            },
             "net_worth": str(quantize_currency(net_worth, currency=preferred_currency)),
             "total_assets": str(quantize_currency(total_assets, currency=preferred_currency)),
             "total_liabilities": str(quantize_currency(total_liabilities, currency=preferred_currency)),

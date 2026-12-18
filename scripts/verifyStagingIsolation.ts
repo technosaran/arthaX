@@ -1,5 +1,5 @@
 /**
- * Non-destructive Live Staging Supabase Two-User RLS & Tenant Isolation Verifier.
+ * Non-destructive Live Staging Supabase Two-User & Anon RLS / RPC Isolation Verifier.
  *
  * Requires dedicated staging environment variables (never run against production):
  *   STAGING_SUPABASE_URL
@@ -8,7 +8,7 @@
  *   STAGING_USER_B_EMAIL / STAGING_USER_B_PASSWORD
  *
  * Usage:
- *   npx tsx scripts/verifyStagingIsolation.ts
+ *   npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts
  */
 
 import { createClient } from "@supabase/supabase-js";
@@ -56,6 +56,7 @@ async function main() {
     }
   }
 
+  const anonClient = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const clientA = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
   const clientB = createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -77,31 +78,76 @@ async function main() {
     process.exit(1);
   }
 
-  const tablesToCheck = [
-    "bank_accounts",
-    "expenses",
-    "stock_holdings",
-    "mutual_fund_holdings",
-    "user_settings",
+  const tablesToCheck: Array<{ name: string; ownerCol: string }> = [
+    { name: "accounts", ownerCol: "user_id" },
+    { name: "expenses", ownerCol: "user_id" },
+    { name: "income", ownerCol: "user_id" },
+    { name: "budgets", ownerCol: "user_id" },
+    { name: "transfers", ownerCol: "user_id" },
+    { name: "bullion_holdings", ownerCol: "user_id" },
+    { name: "bullion_transactions", ownerCol: "user_id" },
+    { name: "stock_holdings", ownerCol: "user_id" },
+    { name: "mutual_fund_holdings", ownerCol: "user_id" },
+    { name: "user_settings", ownerCol: "id" },
   ];
 
   let failed = false;
-  for (const table of tablesToCheck) {
-    const aReadsB = await clientA.from(table).select("*").eq("user_id", userBId).limit(5);
+
+  // 1. Verify anonymous role cannot read any user-owned table
+  for (const { name } of tablesToCheck) {
+    const anonRead = await anonClient.from(name).select("*").limit(5);
+    if (!anonRead.error && (anonRead.data || []).length > 0) {
+      console.error(`[StagingIsolation] FAIL: anon role read ${anonRead.data!.length} rows from ${name}!`);
+      failed = true;
+    }
+  }
+
+  // 2. Verify anonymous role cannot execute legacy balance-changing RPCs
+  for (const fnName of ["increment_account_balance", "decrement_account_balance"]) {
+    const anonRpc = await anonClient.rpc(fnName, {
+      p_account_id: "00000000-0000-0000-0000-000000000001",
+      p_user_id: userAId,
+      p_amount: 1,
+    });
+    if (!anonRpc.error) {
+      console.error(`[StagingIsolation] FAIL: anon role executed ${fnName} without error!`);
+      failed = true;
+    }
+  }
+
+  // 3. Verify two-user horizontal isolation across all checked tables
+  for (const { name, ownerCol } of tablesToCheck) {
+    const aReadsB = await clientA.from(name).select("*").eq(ownerCol, userBId).limit(5);
     if (aReadsB.error) {
-      console.warn(`[StagingIsolation] ${table} read probe returned error: ${aReadsB.error.message}`);
+      console.error(`[StagingIsolation] FAIL: ${name} read probe for User A errored: ${aReadsB.error.message}`);
+      failed = true;
     } else if ((aReadsB.data || []).length > 0) {
-      console.error(`[StagingIsolation] FAIL: User A read ${aReadsB.data!.length} rows from ${table} belonging to User B!`);
+      console.error(`[StagingIsolation] FAIL: User A read ${aReadsB.data!.length} rows from ${name} belonging to User B!`);
       failed = true;
     }
 
-    const bReadsA = await clientB.from(table).select("*").eq("user_id", userAId).limit(5);
+    const bReadsA = await clientB.from(name).select("*").eq(ownerCol, userAId).limit(5);
     if (bReadsA.error) {
-      console.warn(`[StagingIsolation] ${table} reverse probe returned error: ${bReadsA.error.message}`);
+      console.error(`[StagingIsolation] FAIL: ${name} reverse probe for User B errored: ${bReadsA.error.message}`);
+      failed = true;
     } else if ((bReadsA.data || []).length > 0) {
-      console.error(`[StagingIsolation] FAIL: User B read ${bReadsA.data!.length} rows from ${table} belonging to User A!`);
+      console.error(`[StagingIsolation] FAIL: User B read ${bReadsA.data!.length} rows from ${name} belonging to User A!`);
       failed = true;
     }
+  }
+
+  // 4. Verify User A cannot invoke mutating SECURITY DEFINER RPC targeting User B
+  const crossRpc = await clientA.rpc("fn_record_expense_atomic", {
+    p_user_id: userBId,
+    p_title: "Cross-tenant probe",
+    p_amount: 1,
+    p_category: "Other & Contingency",
+    p_account_id: null,
+    p_expense_date: "2026-12-18",
+  });
+  if (!crossRpc.error) {
+    console.error("[StagingIsolation] FAIL: User A executed fn_record_expense_atomic for User B!");
+    failed = true;
   }
 
   await clientA.auth.signOut();
@@ -112,7 +158,7 @@ async function main() {
   }
 
   console.log(
-    `[StagingIsolation] PASS: Verified 0 cross-user rows visible across ${tablesToCheck.length} tables using real staging JWTs.`
+    `[StagingIsolation] PASS: Verified anon isolation, RPC authorization, and 0 cross-user rows visible across ${tablesToCheck.length} tables using real staging JWTs.`
   );
 }
 

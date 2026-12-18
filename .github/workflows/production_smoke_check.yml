@@ -17,7 +17,7 @@ permissions:
 jobs:
   smoke-check:
     name: Verify Live Web & Python Health Endpoints
-    if: github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Production')
+    if: github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && (github.event.deployment.environment == 'production' || github.event.deployment.environment == 'Production'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

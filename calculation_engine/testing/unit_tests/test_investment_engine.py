@@ -299,3 +299,13 @@ def test_bonus_and_split_adjust_fifo_cost_basis(engine):
     # After 2:1 split, 20 shares @ 200. Selling 10 @ 250 -> cost 2000, realized PnL = +500.00
     assert res["realized_cost_basis"] == "2000.00"
     assert res["total_realized_pnl"] == "500.00"
+    assert res["calculation_status"] == "VALID"
+    assert res["total_return_percent_defined"] == 25.0
+
+
+def test_zero_investment_exposes_zero_denominator_status(engine):
+    res = engine.calculate({"holdings": [], "transactions": []})
+    assert res["calculation_status"] == "ZERO_DENOMINATOR"
+    assert res["metric_statuses"]["total_return"] == "ZERO_DENOMINATOR"
+    assert res["total_return_percent_defined"] is None
+    assert res["profit_factor_defined"] is None

@@ -505,6 +505,7 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
       expect(sh).toContain("request.jwt.claim.role=service_role");
       expect(sh).toContain("backupVerify.sql");
       expect(sh).toContain("pg_available_extensions");
+      expect(sh).toContain("CREATE SCHEMA IF NOT EXISTS extensions;");
       expect(sh).not.toContain("--allow-legacy-cbc");
 
       // Also ensure native pg_dump in supabase_backup.yml does not pass invalid --use-copy flag

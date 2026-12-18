@@ -8,10 +8,14 @@ from hypothesis import given, strategies as st
 import pytest
 
 from calculation_engine.core.precision import (
+    CalculationStatus,
     to_decimal,
+    require_decimal,
     quantize_currency,
     safe_divide,
     safe_percentage,
+    divide_with_status,
+    percentage_with_status,
     format_inr,
 )
 from calculation_engine.core.exceptions import InvalidFinancialDataError
@@ -83,3 +87,42 @@ def test_quantize_currency_preserves_two_decimal_places(amt):
     assert isinstance(q, Decimal)
     # Check exponent is at most -2
     assert q.as_tuple().exponent == -2
+
+
+def test_explicit_calculation_statuses_never_mask_missing_or_zero_denominator():
+    with pytest.raises(InvalidFinancialDataError):
+        require_decimal(None)
+
+    missing = divide_with_status(None, 100)
+    assert missing["value"] is None
+    assert missing["status"] == CalculationStatus.MISSING_INPUT
+
+    zero_den = divide_with_status(100, 0)
+    assert zero_den["value"] is None
+    assert zero_den["status"] == CalculationStatus.ZERO_DENOMINATOR
+
+    bad_inp = percentage_with_status("not-a-number", 100)
+    assert bad_inp["value"] is None
+    assert bad_inp["status"] == CalculationStatus.INVALID_INPUT
+
+    zero_pct = percentage_with_status(50, "0.00")
+    assert zero_pct["value"] is None
+    assert zero_pct["status"] == CalculationStatus.ZERO_DENOMINATOR
+
+    valid_pct = percentage_with_status(25, 200)
+    assert valid_pct["status"] == CalculationStatus.VALID
+    assert valid_pct["value"] == Decimal("12.50")
+
+
+@given(
+    part=st.decimals(min_value=-1e8, max_value=1e8, allow_nan=False, allow_infinity=False),
+    total=st.decimals(min_value=-1e8, max_value=1e8, allow_nan=False, allow_infinity=False),
+)
+def test_percentage_with_status_invariant(part, total):
+    res = percentage_with_status(part, total)
+    if total == Decimal("0"):
+        assert res["status"] == CalculationStatus.ZERO_DENOMINATOR
+        assert res["value"] is None
+    else:
+        assert res["status"] == CalculationStatus.VALID
+        assert isinstance(res["value"], Decimal)

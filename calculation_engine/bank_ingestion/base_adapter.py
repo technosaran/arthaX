@@ -1215,27 +1215,58 @@ def extract_pdf_text_with_ocr_fallback(
     doc: Any,
     max_ocr_pages: int = 8,
     dpi: int = 150,
+    page_confidences_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[str, bool, float]:
-    """Extracts embedded PDF text, falling back to bounded OCR for scanned PDFs to guard memory."""
+    """
+    Extracts embedded PDF text, falling back to bounded OCR for scanned PDFs to guard memory.
+    When `page_confidences_out` is provided, populates page-level extraction diagnostics.
+    """
     full_text = ""
     for i in range(doc.page_count):
-        full_text += (doc[i].get_text() or "") + "\n"
+        page_txt = doc[i].get_text() or ""
+        full_text += page_txt + "\n"
+        if page_confidences_out is not None:
+            page_confidences_out.append({
+                "page": i + 1,
+                "method": "embedded_text",
+                "chars": len(page_txt.strip()),
+                "lines": len([ln for ln in page_txt.splitlines() if ln.strip()]),
+                "confidence": 1.0 if len(page_txt.strip()) >= 30 else 0.0,
+            })
 
     if len(full_text.strip()) >= 30 or doc.page_count <= 0:
         return full_text, False, 0.0
 
     from .pdf_decryptor import release_pdf_memory
 
+    if page_confidences_out is not None:
+        page_confidences_out.clear()
+
     ocr_text = ""
     capped_pages = min(doc.page_count, max_ocr_pages)
+    page_confs: List[float] = []
     for i in range(capped_pages):
         page = doc[i]
         tp = page.get_textpage_ocr(language="eng", dpi=dpi)
-        ocr_text += (page.get_text(textpage=tp) or "") + "\n"
+        page_ocr_txt = page.get_text(textpage=tp) or ""
+        ocr_text += page_ocr_txt + "\n"
+        non_empty_lines = len([ln for ln in page_ocr_txt.splitlines() if ln.strip()])
+        page_chars = len(page_ocr_txt.strip())
+        p_conf = round(min(0.90, 0.45 + (non_empty_lines * 0.025)), 4) if page_chars >= 15 else 0.0
+        page_confs.append(p_conf)
+        if page_confidences_out is not None:
+            page_confidences_out.append({
+                "page": i + 1,
+                "method": "tesseract_ocr",
+                "chars": page_chars,
+                "lines": non_empty_lines,
+                "confidence": p_conf,
+            })
         tp = None
         release_pdf_memory()
 
     if len(ocr_text.strip()) >= 30:
-        ocr_conf = min(0.85, 0.5 + (len(ocr_text.splitlines()) * 0.02))
+        valid_confs = [c for c in page_confs if c > 0]
+        ocr_conf = round(sum(valid_confs) / len(valid_confs), 4) if valid_confs else min(0.85, 0.5 + (len(ocr_text.splitlines()) * 0.02))
         return ocr_text, True, ocr_conf
     return full_text, False, 0.0

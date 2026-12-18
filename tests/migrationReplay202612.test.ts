@@ -196,11 +196,71 @@ describe("Full-Schema Postgres Migration Replay (PGlite)", () => {
              'fn_release_api_idempotency',
              'fn_consume_oauth_nonce',
              'fn_guard_mf_provenance',
-             'fn_sync_canonical_transaction_to_ledger'
+             'fn_sync_canonical_transaction_to_ledger',
+             'handle_new_user'
            )
            AND has_function_privilege('authenticated', p.oid, 'EXECUTE')`
       );
       expect(internalRpcAuthExec.rows).toEqual([]);
+    } finally {
+      await db.close();
+    }
+  }, 60000);
+
+  it("remediates drifted staging/prod permissive policies and legacy balance RPCs via 20261218000001 forward migration", async () => {
+    const db = await createFreshSupabaseStubDb();
+    try {
+      for (const file of migrationFiles) {
+        const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+        await db.exec(sql);
+      }
+
+      // Simulate exact Staging & Production drift observed in live catalog audit
+      await db.exec(`
+        CREATE POLICY "Allow public read accounts" ON public.accounts FOR SELECT USING (true);
+        CREATE POLICY "Allow public select on expenses" ON public.expenses FOR SELECT USING (true);
+        CREATE POLICY "Allow public update" ON public.user_settings FOR UPDATE USING (true);
+        CREATE POLICY "Allow anon dev select bullion holdings" ON public.bullion_holdings FOR SELECT TO anon USING (true);
+        CREATE POLICY "Allow anon dev insert bullion transactions" ON public.bullion_transactions FOR INSERT TO anon WITH CHECK (true);
+        CREATE OR REPLACE FUNCTION public.increment_account_balance(p_account_id uuid, p_user_id text, p_amount numeric)
+        RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER AS $$
+        BEGIN
+          UPDATE public.accounts SET balance = balance + p_amount WHERE id = p_account_id AND user_id = p_user_id;
+          RETURN 0;
+        END;
+        $$;
+        CREATE OR REPLACE FUNCTION public.decrement_account_balance(p_account_id uuid, p_user_id text, p_amount numeric)
+        RETURNS numeric LANGUAGE plpgsql SECURITY DEFINER AS $$
+        BEGIN
+          UPDATE public.accounts SET balance = balance - p_amount WHERE id = p_account_id AND user_id = p_user_id;
+          RETURN 0;
+        END;
+        $$;
+      `);
+
+      // Apply forward remediation migration
+      const fixSql = fs.readFileSync(
+        path.join(migrationsDir, "20261218000001_reconcile_staging_prod_security_and_rls.sql"),
+        "utf8"
+      );
+      await db.exec(fixSql);
+
+      const badPolicies = await db.query<{ tablename: string; policyname: string }>(
+        `SELECT tablename, policyname
+         FROM pg_policies
+         WHERE schemaname = 'public'
+           AND ('anon' = ANY(roles) OR 'public' = ANY(roles) OR qual = 'true' OR with_check = 'true')`
+      );
+      expect(badPolicies.rows).toEqual([]);
+
+      const badProcs = await db.query<{ proname: string }>(
+        `SELECT p.proname
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+           AND p.proname IN ('increment_account_balance', 'decrement_account_balance')`
+      );
+      expect(badProcs.rows).toEqual([]);
     } finally {
       await db.close();
     }

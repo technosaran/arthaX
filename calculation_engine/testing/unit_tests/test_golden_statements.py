@@ -5,6 +5,7 @@ and Generic Indian banks across edge cases: newest-first ordering, same-day mult
 transactions, zero/negative balances, UPI P2P/P2M, NEFT/IMPS/RTGS, refunds, and missing opening balance.
 """
 
+from datetime import date
 from decimal import Decimal
 import pymupdf
 import pytest
@@ -307,3 +308,177 @@ def test_golden_generic_pdf_psu_and_private_banks_newest_first_with_password(ban
     assert res.metadata.opening_balance == Decimal("10000.00")
     assert res.metadata.closing_balance == Decimal("14250.00")
     assert len(res.transactions) == 2
+
+
+def test_golden_csv_semicolon_and_cp1252_encoding_reconciles():
+    csv_text = (
+        "HDFC BANK LTD\n"
+        "Opening Balance: 5000.00\n"
+        "Date;Narration;Chq/Ref No;Withdrawal Amt;Deposit Amt;Closing Balance\n"
+        "01/11/2026;UPI/SWIGGY ORDER – café;REF101;450.50;;4549.50\n"
+        "02/11/2026;NEFT/SALARY CREDIT;REF102;;10000.00;14549.50\n"
+        "03/11/2026;SMS CHARGES;REF103;18.00;;14531.50\n"
+    )
+    res = parser_registry.parse_statement(csv_text.encode("cp1252"), "hdfc_semicolon.csv", bank_hint="HDFC")
+    assert res.success is True
+    assert res.import_eligible is True
+    assert len(res.transactions) == 3
+    assert res.metadata.opening_balance == Decimal("5000.00")
+    assert res.metadata.closing_balance == Decimal("14531.50")
+
+
+def test_candidate_scoring_prefers_accurate_reconciled_parse_over_noisy_high_count_parse():
+    from calculation_engine.bank_ingestion.base_adapter import BaseBankAdapter
+    from calculation_engine.bank_ingestion.models import ParsedTransactionItem, StatementMetadata, StatementParseResult
+    from calculation_engine.bank_ingestion.parser_registry import StatementParserRegistry
+    from calculation_engine.bank_ingestion.statement_validator import validate_statement_math
+
+    class NoisyHighCountAdapter(BaseBankAdapter):
+        BANK_NAME = "NOISY_MOCK"
+        def can_parse(self, content: bytes, filename: str) -> bool:
+            return filename == "ambiguous.stmt"
+        def parse(self, content: bytes, filename: str, passwords=None) -> StatementParseResult:
+            meta = StatementMetadata(
+                bank_name="NOISY_MOCK",
+                statement_period_start=date(2026, 11, 1),
+                statement_period_end=date(2026, 11, 30),
+                opening_balance=Decimal("1000.00"),
+                closing_balance=Decimal("900.00"),
+            )
+            # 5 duplicate/invalid rows with huge discrepancy (fails reconciliation)
+            txs = [
+                ParsedTransactionItem(
+                    transaction_date=date(2026, 11, 2),
+                    amount=Decimal("500.00"),
+                    direction="DEBIT",
+                    original_narration="DUP ROW",
+                    normalized_narration="DUP ROW",
+                    raw_row_index=i + 1,
+                    direction_confidence=0.4,
+                )
+                for i in range(5)
+            ]
+            val = validate_statement_math(meta, txs)
+            return StatementParseResult(
+                success=False,
+                bank_name="NOISY_MOCK",
+                metadata=meta,
+                transactions=txs,
+                validation=val,
+                file_hash="mockhash",
+                file_name=filename,
+            )
+
+    class CleanFewerRowsAdapter(BaseBankAdapter):
+        BANK_NAME = "CLEAN_MOCK"
+        def can_parse(self, content: bytes, filename: str) -> bool:
+            return filename == "ambiguous.stmt"
+        def parse(self, content: bytes, filename: str, passwords=None) -> StatementParseResult:
+            meta = StatementMetadata(
+                bank_name="CLEAN_MOCK",
+                statement_period_start=date(2026, 11, 1),
+                statement_period_end=date(2026, 11, 30),
+                opening_balance=Decimal("1000.00"),
+                closing_balance=Decimal("900.00"),
+            )
+            txs = [
+                ParsedTransactionItem(
+                    transaction_date=date(2026, 11, 2),
+                    amount=Decimal("100.00"),
+                    direction="DEBIT",
+                    original_narration="UPI/ZOMATO",
+                    normalized_narration="UPI/ZOMATO",
+                    transaction_reference="RRN123456",
+                    balance_after_transaction=Decimal("900.00"),
+                    raw_row_index=1,
+                    direction_confidence=1.0,
+                )
+            ]
+            val = validate_statement_math(meta, txs)
+            return StatementParseResult(
+                success=True,
+                bank_name="CLEAN_MOCK",
+                metadata=meta,
+                transactions=txs,
+                validation=val,
+                file_hash="mockhash",
+                file_name=filename,
+            )
+
+    # Even if BOTH failed math (e.g. slightly off closing), clean low-discrepancy non-duplicate candidate must win
+    # Test candidate selection when BOTH fail full reconciliation (discrepancy + duplicate penalty beats raw count)
+    class NearValidCleanAdapter(BaseBankAdapter):
+        BANK_NAME = "NEAR_CLEAN_MOCK"
+        def can_parse(self, content: bytes, filename: str) -> bool:
+            return filename == "ambiguous2.stmt"
+        def parse(self, content: bytes, filename: str, passwords=None) -> StatementParseResult:
+            meta = StatementMetadata(
+                bank_name="NEAR_CLEAN_MOCK",
+                statement_period_start=date(2026, 11, 1),
+                statement_period_end=date(2026, 11, 30),
+                opening_balance=Decimal("1000.00"),
+                closing_balance=Decimal("899.00"),  # tiny 1.00 discrepancy
+            )
+            txs = [
+                ParsedTransactionItem(
+                    transaction_date=date(2026, 11, 2),
+                    amount=Decimal("100.00"),
+                    direction="DEBIT",
+                    original_narration="UPI/ZOMATO",
+                    normalized_narration="UPI/ZOMATO",
+                    transaction_reference="RRN123456",
+                    balance_after_transaction=Decimal("900.00"),
+                    raw_row_index=1,
+                    direction_confidence=1.0,
+                )
+            ]
+            val = validate_statement_math(meta, txs)
+            return StatementParseResult(
+                success=False,
+                bank_name="NEAR_CLEAN_MOCK",
+                metadata=meta,
+                transactions=txs,
+                validation=val,
+                file_hash="mockhash2",
+                file_name=filename,
+            )
+
+    class NoisyManyAdapter(NoisyHighCountAdapter):
+        def can_parse(self, content: bytes, filename: str) -> bool:
+            return filename == "ambiguous2.stmt"
+
+    reg2 = StatementParserRegistry()
+    reg2.adapters = [NoisyManyAdapter(), NearValidCleanAdapter()]
+    res2 = reg2.parse_statement(b"dummy-non-pdf", "ambiguous2.stmt")
+    assert res2.bank_name == "NEAR_CLEAN_MOCK"
+    assert res2.raw_metadata["candidate_score_breakdown"]["duplicate_penalty"] == 0.0
+
+    reg = StatementParserRegistry()
+    reg.adapters = [NoisyHighCountAdapter(), CleanFewerRowsAdapter()]
+    res = reg.parse_statement(b"dummy-non-pdf", "ambiguous.stmt")
+    assert res.bank_name == "CLEAN_MOCK"
+    assert res.import_eligible is True
+
+
+def test_generic_pdf_preserves_page_level_extraction_diagnostics():
+    pdf_bytes = _make_multipage_pdf(
+        [
+            [
+                "FEDERAL BANK - e-Statement",
+                "Account Number: XXXXXX7890",
+                "Opening Balance: 1000.00",
+                "01/11/2026 UPI/DR/TEA 50.00 Dr 950.00",
+            ],
+            [
+                "FEDERAL BANK - e-Statement (Page 2)",
+                "02/11/2026 NEFT CR REFUND 150.00 Cr 1100.00",
+                "Closing Balance: 1100.00",
+            ],
+        ]
+    )
+    res = parser_registry.parse_statement(pdf_bytes, "federal_multipage.pdf")
+    assert res.success is True
+    page_confs = res.raw_metadata.get("ocr_page_confidences")
+    assert isinstance(page_confs, list) and len(page_confs) == 2
+    assert page_confs[0]["page"] == 1 and page_confs[0]["method"] == "embedded_text"
+    assert page_confs[1]["page"] == 2 and page_confs[1]["confidence"] == 1.0

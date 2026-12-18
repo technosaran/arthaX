@@ -90,9 +90,12 @@ class GenericPdfBankAdapter(BaseBankAdapter):
 
         is_ocr = False
         ocr_confidence = 0.0
+        ocr_page_confidences: List[Dict[str, Any]] = []
         try:
             try:
-                full_text, is_ocr, ocr_confidence = extract_pdf_text_with_ocr_fallback(doc)
+                full_text, is_ocr, ocr_confidence = extract_pdf_text_with_ocr_fallback(
+                    doc, page_confidences_out=ocr_page_confidences
+                )
             except Exception as ocr_err:
                 doc.close()
                 return self._build_empty_failure(
@@ -219,7 +222,10 @@ class GenericPdfBankAdapter(BaseBankAdapter):
                 pass
 
         raw_meta: Dict[str, Any] = {}
+        if ocr_page_confidences:
+            raw_meta["ocr_page_confidences"] = ocr_page_confidences
         if is_ocr:
+            raw_meta["is_ocr"] = True
             raw_meta["ocr_applied"] = True
             raw_meta["ocr_confidence"] = ocr_confidence
 

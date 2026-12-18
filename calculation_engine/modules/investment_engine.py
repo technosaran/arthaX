@@ -13,7 +13,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.base_calculator import BaseCalculator
 from ..core.precision import (
+    CalculationStatus,
     DEFAULT_CURRENCY,
+    divide_with_status,
+    percentage_with_status,
     quantize_currency,
     quantize_units,
     safe_divide,
@@ -1011,14 +1014,51 @@ class InvestmentEngine(BaseCalculator):
         unrealized_is_profit = total_unrealized_pnl >= Decimal("0.00")
         realized_is_profit = False if realized_pnl_incomplete else (total_realized_pnl >= Decimal("0.00"))
 
-        total_return_percent = safe_percentage(total_absolute_return, total_capital_deployed) if total_capital_deployed > Decimal("0") else Decimal("0.00")
-        unrealized_return_pct = safe_percentage(total_unrealized_pnl, total_invested) if total_invested > Decimal("0") else Decimal("0.00")
-        realized_return_pct = safe_percentage(total_realized_pnl, realized_cost_basis) if realized_cost_basis > Decimal("0") else Decimal("0.00")
+        total_ret_diag = percentage_with_status(
+            total_absolute_return,
+            total_capital_deployed if total_capital_deployed > Decimal("0") else Decimal("0"),
+        )
+        unrealized_ret_diag = percentage_with_status(
+            total_unrealized_pnl,
+            total_invested if total_invested > Decimal("0") else Decimal("0"),
+        )
+        realized_ret_diag = percentage_with_status(
+            total_realized_pnl,
+            realized_cost_basis if realized_cost_basis > Decimal("0") else Decimal("0"),
+        )
         dividend_yield_basis = total_invested if total_invested > Decimal("0") else realized_cost_basis
-        dividend_yield_pct = safe_percentage(total_dividends_interest, dividend_yield_basis) if dividend_yield_basis > Decimal("0") else Decimal("0.00")
+        dividend_yield_diag = percentage_with_status(
+            total_dividends_interest,
+            dividend_yield_basis if dividend_yield_basis > Decimal("0") else Decimal("0"),
+        )
+
+        total_return_percent = total_ret_diag["value"] if total_ret_diag["status"] == CalculationStatus.VALID else Decimal("0.00")
+        unrealized_return_pct = unrealized_ret_diag["value"] if unrealized_ret_diag["status"] == CalculationStatus.VALID else Decimal("0.00")
+        realized_return_pct = realized_ret_diag["value"] if realized_ret_diag["status"] == CalculationStatus.VALID else Decimal("0.00")
+        dividend_yield_pct = dividend_yield_diag["value"] if dividend_yield_diag["status"] == CalculationStatus.VALID else Decimal("0.00")
         dividend_return_pct = safe_percentage(total_dividends_interest, total_capital_deployed) if total_capital_deployed > Decimal("0") else Decimal("0.00")
         unrealized_contribution_pct = safe_percentage(total_unrealized_pnl, total_capital_deployed) if total_capital_deployed > Decimal("0") else Decimal("0.00")
         realized_contribution_pct = safe_percentage(total_realized_pnl, total_capital_deployed) if total_capital_deployed > Decimal("0") else Decimal("0.00")
+
+        total_return_status = (
+            CalculationStatus.INCOMPLETE_COST_BASIS
+            if portfolio_review_required
+            else total_ret_diag["status"]
+        )
+        realized_return_status = (
+            CalculationStatus.INCOMPLETE_COST_BASIS
+            if realized_pnl_incomplete
+            else realized_ret_diag["status"]
+        )
+        inv_calc_status = (
+            CalculationStatus.INCOMPLETE_COST_BASIS
+            if portfolio_review_required
+            else (
+                CalculationStatus.ZERO_DENOMINATOR
+                if total_capital_deployed <= Decimal("0")
+                else CalculationStatus.VALID
+            )
+        )
 
         # 5. Portfolio Health & Allocation Breakdown
         gross_profits = Decimal("0.00")
@@ -1047,10 +1087,16 @@ class InvestmentEngine(BaseCalculator):
 
         total_rated = winning_count + losing_count
         win_rate_pct = safe_percentage(Decimal(winning_count), Decimal(total_rated)) if total_rated > 0 else Decimal("0.00")
+        profit_factor_diag = divide_with_status(gross_profits, gross_losses)
         profit_factor = (
-            safe_divide(gross_profits, gross_losses)
-            if gross_losses > Decimal("0.00")
+            profit_factor_diag["value"]
+            if profit_factor_diag["status"] == CalculationStatus.VALID
             else (Decimal("99.00") if gross_profits > Decimal("0.00") else Decimal("1.00"))
+        )
+        profit_factor_defined = (
+            float(quantize_currency(profit_factor_diag["value"]))
+            if profit_factor_diag["status"] == CalculationStatus.VALID and profit_factor_diag["value"] is not None
+            else None
         )
 
         allocation = {}
@@ -1068,6 +1114,14 @@ class InvestmentEngine(BaseCalculator):
 
         return {
             "currency": preferred_currency,
+            "calculation_status": inv_calc_status,
+            "metric_statuses": {
+                "total_return": total_return_status,
+                "unrealized_return": unrealized_ret_diag["status"],
+                "realized_return": realized_return_status,
+                "dividend_yield": dividend_yield_diag["status"],
+                "profit_factor": profit_factor_diag["status"],
+            },
             "status": portfolio_status,
             "cost_basis_status": portfolio_status,
             "review_required": portfolio_review_required,
@@ -1083,14 +1137,24 @@ class InvestmentEngine(BaseCalculator):
             "total_current_value": str(quantize_currency(total_current_value, currency=preferred_currency)),
             "total_unrealized_pnl": str(quantize_currency(total_unrealized_pnl, currency=preferred_currency)),
             "unrealized_return_percent": float(unrealized_return_pct),
+            "unrealized_return_percent_defined": (
+                float(unrealized_ret_diag["value"]) if unrealized_ret_diag["status"] == CalculationStatus.VALID else None
+            ),
             "total_realized_pnl": str(quantize_currency(total_realized_pnl, currency=preferred_currency)),
             "realized_return_percent": float(realized_return_pct),
+            "realized_return_percent_defined": (
+                float(realized_ret_diag["value"]) if realized_return_status == CalculationStatus.VALID else None
+            ),
             "total_dividends_interest": str(quantize_currency(total_dividends_interest, currency=preferred_currency)),
             "total_standalone_charges": str(quantize_currency(total_standalone_charges, currency=preferred_currency)),
             "dividend_yield_percent": float(dividend_yield_pct),
             "dividend_return_percent": float(dividend_return_pct),
             "total_absolute_return": str(quantize_currency(total_absolute_return, currency=preferred_currency)),
             "total_return_percent": float(total_return_percent),
+            "total_return_percent_defined": (
+                float(total_ret_diag["value"]) if total_return_status == CalculationStatus.VALID else None
+            ),
+            "profit_factor_defined": profit_factor_defined,
             "is_profit": is_profit,
             "return_breakdown": {
                 "capital_base": str(quantize_currency(total_capital_deployed, currency=preferred_currency)),

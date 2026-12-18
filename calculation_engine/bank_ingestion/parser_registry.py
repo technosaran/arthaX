@@ -144,10 +144,95 @@ class StatementParserRegistry:
                 res.raw_metadata["password_hints"] = password_hints
             return res
 
+        def _score_candidate(cand: StatementParseResult) -> tuple:
+            """
+            Multi-factor candidate quality scorer prioritizing:
+            1. Mathematical reconciliation (is_valid & import_eligible, lowest discrepancy)
+            2. Bank-specific format & adapter alignment
+            3. Transaction completeness & direction confidence
+            4. Date coverage & period consistency
+            5. Duplicate-row penalty (rejects inflated noisy parses)
+            6. OCR confidence (when scanned)
+            7. Transaction count ONLY as a final tie-breaker
+            """
+            txs = cand.transactions or []
+            tx_count = len(txs)
+            val = cand.validation
+            is_reconciled = bool(cand.success and cand.import_eligible and val and val.is_valid)
+            discrepancy = float(val.discrepancy_amount) if val else 999999.0
+            ambiguous_rows = int(val.ambiguous_rows_count) if val else 0
+
+            reconciliation_score = 1000.0 if is_reconciled else max(-500.0, -min(500.0, discrepancy) - (ambiguous_rows * 50.0))
+
+            active_bank_target = (detected_pdf_bank if detected_pdf_bank and detected_pdf_bank != "BANK" else None) or bank_hint
+            cand_bank = (cand.bank_name or "").upper()
+            bank_match_score = 0.0
+            if active_bank_target and cand_bank == active_bank_target.upper():
+                bank_match_score += 80.0
+            if cand_bank not in ("GENERIC_PDF", "GENERIC_CSV", "BANK", ""):
+                bank_match_score += 20.0
+
+            if tx_count > 0:
+                avg_dir_conf = sum(float(getattr(t, "direction_confidence", 1.0)) for t in txs) / tx_count
+                non_empty_narr = sum(1 for t in txs if (t.normalized_narration or t.original_narration or "").strip()) / tx_count
+                with_bal_or_ref = sum(1 for t in txs if t.balance_after_transaction is not None or t.transaction_reference) / tx_count
+                completeness_score = (avg_dir_conf * 100.0) + (non_empty_narr * 30.0) + (with_bal_or_ref * 20.0)
+
+                seen_fps = set()
+                dup_count = 0
+                in_period = 0
+                p_start = cand.metadata.statement_period_start if cand.metadata else None
+                p_end = cand.metadata.statement_period_end if cand.metadata else None
+                for t in txs:
+                    fp = (
+                        t.transaction_date.isoformat(),
+                        str(t.amount),
+                        t.direction,
+                        (t.transaction_reference or t.normalized_narration or "").strip().upper(),
+                    )
+                    if fp in seen_fps:
+                        dup_count += 1
+                    else:
+                        seen_fps.add(fp)
+                    if p_start and p_end and p_start <= t.transaction_date <= p_end:
+                        in_period += 1
+
+                date_coverage_score = 25.0 * (in_period / tx_count)
+                duplicate_penalty = dup_count * 40.0
+            else:
+                completeness_score = 0.0
+                date_coverage_score = 0.0
+                duplicate_penalty = 0.0
+
+            ocr_conf = float(cand.raw_metadata.get("ocr_confidence") or 0.0)
+            is_ocr_cand = bool(cand.raw_metadata.get("ocr_applied") or cand.raw_metadata.get("is_ocr"))
+            ocr_score = ocr_conf * 30.0 if is_ocr_cand else 10.0
+
+            total_score = (
+                reconciliation_score
+                + bank_match_score
+                + completeness_score
+                + date_coverage_score
+                + ocr_score
+                - duplicate_penalty
+                + min(tx_count, 500) * 0.05
+            )
+            cand.raw_metadata["candidate_score"] = round(total_score, 4)
+            cand.raw_metadata["candidate_score_breakdown"] = {
+                "reconciliation": round(reconciliation_score, 2),
+                "bank_match": round(bank_match_score, 2),
+                "completeness": round(completeness_score, 2),
+                "date_coverage": round(date_coverage_score, 2),
+                "duplicate_penalty": round(duplicate_penalty, 2),
+                "ocr_score": round(ocr_score, 2),
+                "tx_count": tx_count,
+            }
+            return (1 if is_reconciled else 0, total_score, -discrepancy, tx_count)
+
         def _update_best_candidate(cand: Optional[StatementParseResult]):
             nonlocal best_candidate, diagnostic_failure
             if cand and cand.transactions:
-                if best_candidate is None or len(cand.transactions) > len(best_candidate.transactions):
+                if best_candidate is None or _score_candidate(cand) > _score_candidate(best_candidate):
                     best_candidate = cand
             elif cand and cand.errors and diagnostic_failure is None:
                 for err in cand.errors:

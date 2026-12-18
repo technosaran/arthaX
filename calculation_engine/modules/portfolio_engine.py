@@ -10,10 +10,12 @@ from decimal import Decimal
 import math
 from typing import List, Dict, Any, Optional, Tuple, Union
 from ..core.precision import (
+    CalculationStatus,
     to_decimal,
     quantize_currency,
     quantize_units,
     quantize_rate,
+    percentage_with_status,
     safe_percentage,
     DEFAULT_CURRENCY,
 )
@@ -1035,10 +1037,24 @@ class PortfolioEngine(BaseCalculator):
                 - total_capital_invested
                 - total_charges
             )
+        abs_ret_diag = percentage_with_status(
+            total_pnl,
+            total_capital_invested if total_capital_invested > Decimal("0") else Decimal("0"),
+        )
         absolute_return_pct = (
-            safe_percentage(total_pnl, total_capital_invested)
-            if total_capital_invested > Decimal("0")
+            abs_ret_diag["value"]
+            if abs_ret_diag["status"] == CalculationStatus.VALID
             else Decimal("0.00")
+        )
+        absolute_return_status = (
+            CalculationStatus.INCOMPLETE_COST_BASIS
+            if sell_exceeded_lots
+            else abs_ret_diag["status"]
+        )
+        absolute_return_percent_defined = (
+            float(abs_ret_diag["value"])
+            if absolute_return_status == CalculationStatus.VALID and abs_ret_diag["value"] is not None
+            else None
         )
 
         # 5. Top Winners & Laggards Attribution
@@ -1132,8 +1148,55 @@ class PortfolioEngine(BaseCalculator):
         ltcg_free_headroom = min(ltcg_gains, Decimal("125000.00"))
         ac_concentration = asset_class_concentration(asset_class_allocation, denom_value)
 
+        portfolio_calc_status = (
+            CalculationStatus.INCOMPLETE_COST_BASIS
+            if sell_exceeded_lots
+            else (
+                CalculationStatus.STALE_MARKET_DATA
+                if unpriced_holdings_count > 0
+                else (
+                    CalculationStatus.ZERO_DENOMINATOR
+                    if total_capital_invested <= Decimal("0")
+                    else CalculationStatus.VALID
+                )
+            )
+        )
+        cagr_status = (
+            CalculationStatus.VALID
+            if cagr_rate is not None
+            else (
+                CalculationStatus.INVALID_INPUT
+                if cagr_inapplicable_reason
+                else (
+                    CalculationStatus.ZERO_DENOMINATOR
+                    if total_invested <= Decimal("0") or portfolio_years <= Decimal("0")
+                    else CalculationStatus.MISSING_INPUT
+                )
+            )
+        )
+
         result: Dict[str, Any] = {
             "currency": preferred_currency,
+            "calculation_status": portfolio_calc_status,
+            "metric_statuses": {
+                "absolute_return": absolute_return_status,
+                "cagr": cagr_status,
+                "xirr": (
+                    CalculationStatus.VALID
+                    if xirr_diag["status"] == "CONVERGED"
+                    else xirr_diag["status"]
+                ),
+                "realized_pnl": (
+                    CalculationStatus.INCOMPLETE_COST_BASIS
+                    if realized_pnl_incomplete
+                    else CalculationStatus.VALID
+                ),
+                "market_valuation": (
+                    CalculationStatus.STALE_MARKET_DATA
+                    if unpriced_holdings_count > 0
+                    else CalculationStatus.VALID
+                ),
+            },
             "total_invested": str(quantize_currency(total_invested)),
             "total_contributions": str(quantize_currency(total_contributions)),
             "total_capital_invested": str(quantize_currency(total_capital_invested)),
@@ -1146,6 +1209,8 @@ class PortfolioEngine(BaseCalculator):
             "total_charges": str(quantize_currency(total_charges)),
             "total_withdrawals": str(quantize_currency(total_withdrawals)),
             "absolute_return_percent": float(absolute_return_pct),
+            "absolute_return_percent_defined": absolute_return_percent_defined,
+            "absolute_return_status": absolute_return_status,
             "cashflow_reconciliation": {
                 "total_contributions": str(quantize_currency(total_contributions)),
                 "unbacked_open_invested": str(quantize_currency(unbacked_open_invested)),

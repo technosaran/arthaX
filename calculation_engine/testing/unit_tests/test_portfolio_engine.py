@@ -299,6 +299,15 @@ def test_contributions_withdrawals_mixed_snapshot_and_incomplete_cost_basis_guar
     assert incomplete["realized_pnl"] == "0.00"
     assert incomplete["total_pnl"] == "0.00"
     assert incomplete["cashflow_reconciliation"]["reconciliation_mode"] == "INCOMPLETE_COST_BASIS"
+    assert incomplete["calculation_status"] == "INCOMPLETE_COST_BASIS"
+    assert incomplete["absolute_return_percent_defined"] is None
+    assert incomplete["absolute_return_status"] == "INCOMPLETE_COST_BASIS"
+
+    # 3. Zero-investment portfolio exposes ZERO_DENOMINATOR status instead of genuine 0%
+    zero_inv = engine.calculate({"holdings": [], "transactions": []})
+    assert zero_inv["calculation_status"] == "ZERO_DENOMINATOR"
+    assert zero_inv["absolute_return_status"] == "ZERO_DENOMINATOR"
+    assert zero_inv["absolute_return_percent_defined"] is None
 
 
 def test_cross_key_fifo_alias_unification_and_split_fallback(engine):

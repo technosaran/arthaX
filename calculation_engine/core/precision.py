@@ -9,6 +9,17 @@ import math
 
 from .exceptions import InvalidFinancialDataError
 
+
+class CalculationStatus:
+    """Explicit calculation validity statuses so unavailable/undefined metrics never masquerade as 0."""
+    VALID = "VALID"
+    MISSING_INPUT = "MISSING_INPUT"
+    INVALID_INPUT = "INVALID_INPUT"
+    ZERO_DENOMINATOR = "ZERO_DENOMINATOR"
+    INCOMPLETE_COST_BASIS = "INCOMPLETE_COST_BASIS"
+    STALE_MARKET_DATA = "STALE_MARKET_DATA"
+    CALCULATION_ERROR = "CALCULATION_ERROR"
+
 # Precision quantizers
 CURRENCY_PLACES = Decimal("0.01")              # 2 decimal places (standard fiat: INR, USD, EUR)
 UNIT_PLACES = Decimal("0.0001")                # 4 decimal places (stocks/mutual fund units)
@@ -169,6 +180,98 @@ def safe_percentage(
         return Decimal("0.00")
     pct = (to_decimal(part) / tot_dec) * Decimal("100")
     return pct.quantize(places, rounding=ROUND_HALF_UP)
+
+
+def require_decimal(val: Any) -> Decimal:
+    """Strictly parses a required financial input, rejecting None/NaN/Inf/empty values."""
+    return to_decimal(val, strict=True, allow_none=False)
+
+
+def divide_with_status(
+    numerator: Any,
+    denominator: Any,
+    places: Optional[Decimal] = None,
+    rounding: str = ROUND_HALF_UP,
+) -> Dict[str, Any]:
+    """
+    Divides numerator by denominator while preserving explicit unavailability status.
+    Never converts None or division-by-zero into a misleading 0.00 result.
+    """
+    if numerator is None or denominator is None:
+        return {
+            "value": None,
+            "status": CalculationStatus.MISSING_INPUT,
+            "reason": "Numerator or denominator input is missing.",
+        }
+    try:
+        num_dec = to_decimal(numerator, strict=True, allow_none=False)
+        den_dec = to_decimal(denominator, strict=True, allow_none=False)
+    except InvalidFinancialDataError as exc:
+        return {
+            "value": None,
+            "status": CalculationStatus.INVALID_INPUT,
+            "reason": str(exc),
+        }
+    if den_dec == Decimal("0"):
+        return {
+            "value": None,
+            "status": CalculationStatus.ZERO_DENOMINATOR,
+            "reason": "Denominator is zero; ratio is mathematically undefined.",
+        }
+    try:
+        quotient = num_dec / den_dec
+        if places is not None:
+            quotient = quotient.quantize(places, rounding=rounding)
+        return {
+            "value": quotient,
+            "status": CalculationStatus.VALID,
+            "reason": None,
+        }
+    except (InvalidOperation, ArithmeticError) as exc:
+        return {
+            "value": None,
+            "status": CalculationStatus.CALCULATION_ERROR,
+            "reason": str(exc),
+        }
+
+
+def percentage_with_status(
+    part: Any,
+    total: Any,
+    places: Decimal = Decimal("0.01"),
+    rounding: str = ROUND_HALF_UP,
+) -> Dict[str, Any]:
+    """
+    Computes (part / total) * 100 with explicit calculation status.
+    Returns value=None and status=ZERO_DENOMINATOR/MISSING_INPUT when undefined.
+    """
+    if part is None or total is None:
+        return {
+            "value": None,
+            "status": CalculationStatus.MISSING_INPUT,
+            "reason": "Part or total input is missing.",
+        }
+    try:
+        part_dec = to_decimal(part, strict=True, allow_none=False)
+        tot_dec = to_decimal(total, strict=True, allow_none=False)
+    except InvalidFinancialDataError as exc:
+        return {
+            "value": None,
+            "status": CalculationStatus.INVALID_INPUT,
+            "reason": str(exc),
+        }
+    if tot_dec == Decimal("0"):
+        return {
+            "value": None,
+            "status": CalculationStatus.ZERO_DENOMINATOR,
+            "reason": "Total capital/denominator is zero; percentage is mathematically undefined.",
+        }
+    pct = ((part_dec / tot_dec) * Decimal("100")).quantize(places, rounding=rounding)
+    return {
+        "value": pct,
+        "status": CalculationStatus.VALID,
+        "reason": None,
+    }
 
 
 def format_inr(val: Union[Decimal, float, int, str]) -> str:
