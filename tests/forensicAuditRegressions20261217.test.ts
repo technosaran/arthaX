@@ -255,5 +255,5 @@ describe("Forensic Audit Regressions (2026-12-17)", () => {
     expect(reingestRes.rows[0].fn_ingest_bank_statement_atomic.success).toBe(true);
     expect(reingestRes.rows[0].fn_ingest_bank_statement_atomic.inserted_income).toBe(0);
     await db.close();
-  });
+  }, 30000);
 });

@@ -183,9 +183,12 @@ describe("Site-wide UX, Navigation, SEO & Mobile Audit Fixes", () => {
     expect(csv).toContain(`"'=EVIL()"`);
 
     const settings = readRel("src/components/SettingsSection.tsx");
-    expect(settings).toContain('import { escapeCsvCell } from "@/utils/csvExport"');
-    expect(settings).toContain("function formatCsvMoney");
+    const exportClient = readRel("src/utils/workspaceExportClient.ts");
+    expect(settings).toContain("runWorkspaceExport");
+    expect(exportClient).toContain('import { escapeCsvCell } from "@/utils/csvExport"');
+    expect(exportClient).toContain("function formatCsvMoney");
     expect(settings).not.toContain("function escapeCSV(");
+    expect(exportClient).not.toContain("function escapeCSV(");
   });
 
   it("enforces financial calculation guards, accessibility attributes, and mobile privacy masking", () => {
