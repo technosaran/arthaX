@@ -241,22 +241,29 @@ export default function AccountsSection() {
           }
         }
 
-        const supabase = createClient();
-
         const headers = await getAuthHeaders();
 
-        // Parallel burst: Fetch accounts (including merged credit-card metadata) & internal transfers
-        const [accountsApiRes, transfersRes] = await Promise.all([
+        // Parallel burst: Fetch accounts (including merged credit-card metadata) & internal transfers via BFF APIs
+        const [accountsApiRes, transfersApiRes] = await Promise.all([
           fetch("/api/v1/accounts", { headers }),
-          supabase
-            .from("transfers")
-            .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
-            .eq("user_id", user.id)
-            .order("transfer_date", { ascending: false })
-            .limit(100),
+          fetch("/api/v1/transfers?limit=100", { headers }),
         ]);
 
         const accountsApiJson = await readJsonSafe(accountsApiRes);
+        const transfersApiJson = await readJsonSafe<{
+          success?: boolean;
+          data?: {
+            transfers?: Array<{
+              id: string;
+              from_account_id: string;
+              to_account_id: string;
+              amount: number;
+              transfer_date: string;
+              notes: string | null;
+              created_at?: string;
+            }>;
+          };
+        }>(transfersApiRes);
         if (!accountsApiRes.ok || !accountsApiJson?.success) {
           if (isMountedRef.current && activeUserIdRef.current === reqUserId) {
             setErrorMsg("Failed to load accounts.");
@@ -289,35 +296,37 @@ export default function AccountsSection() {
           created_at: acc.created_at ? String(acc.created_at) : undefined,
         }));
 
-        // Auto-provision permanent Cash in Hand account if missing (let PostgreSQL generate a unique UUID)
+        // Auto-provision permanent Cash in Hand account if missing via BFF API
         const hasCash = fetchedAccounts.some(isCashAccount);
         if (!hasCash) {
-          const { data: newCash, error: cashErr } = await supabase
-            .from("accounts")
-            .insert([
-              {
-                user_id: user.id,
-                name: "Cash in Hand",
-                type: "Liquid Cash",
-                classification: "asset",
-                balance: 0,
-                last_four: "CASH",
-              },
-            ])
-            .select()
-            .single();
+          const cashRes = await fetch("/api/v1/accounts", {
+            method: "POST",
+            headers: {
+              ...headers,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              name: "Cash in Hand",
+              type: "Liquid Cash",
+              classification: "asset",
+              balance: 0,
+              last_four: "CASH",
+            }),
+          });
+          const cashJson = await readJsonSafe<{ success?: boolean; data?: Record<string, unknown> }>(cashRes);
 
           if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-          if (!cashErr && newCash) {
+          if (cashRes.ok && cashJson?.success && cashJson.data) {
+            const newCash = cashJson.data;
             fetchedAccounts.unshift({
-              id: newCash.id,
-              name: newCash.name,
-              type: newCash.type,
+              id: String(newCash.id),
+              name: String(newCash.name || "Cash in Hand"),
+              type: String(newCash.type || "Liquid Cash"),
               balance: Number(newCash.balance) || 0,
-              last_four: newCash.last_four || "CASH",
+              last_four: newCash.last_four ? String(newCash.last_four) : "CASH",
               classification: "asset",
-              created_at: newCash.created_at,
+              created_at: newCash.created_at ? String(newCash.created_at) : undefined,
             });
           }
         }
@@ -326,7 +335,11 @@ export default function AccountsSection() {
         setLastUpdatedAt(Date.now());
         saveToCache(redisKey, fetchedAccounts);
 
-        if (transfersRes.error) {
+        const transferRows =
+          transfersApiRes.ok && transfersApiJson?.success && Array.isArray(transfersApiJson.data?.transfers)
+            ? transfersApiJson.data.transfers
+            : null;
+        if (!transferRows) {
           setErrorMsg("Accounts loaded, but internal transfer history failed to synchronize.");
         } else {
           // Build Account Transfers History (Account Section data only)
@@ -335,8 +348,7 @@ export default function AccountsSection() {
 
           const unifiedActivity: AccountActivity[] = [];
 
-          if (transfersRes.data) {
-            transfersRes.data.forEach((t) => {
+          transferRows.forEach((t) => {
               const fromName = accountMap.get(t.from_account_id) || "Source Account";
               const toName = accountMap.get(t.to_account_id) || "Destination Account";
               unifiedActivity.push({
@@ -354,8 +366,7 @@ export default function AccountsSection() {
                 toAccountName: toName,
                 created_at: t.created_at,
               });
-            });
-          }
+          });
 
           unifiedActivity.sort((a, b) => {
             const dateDiff = new Date(b.date).getTime() - new Date(a.date).getTime();

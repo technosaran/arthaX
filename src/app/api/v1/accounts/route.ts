@@ -21,7 +21,7 @@ const CreateAccountSchema = z.object({
   last_four: z
     .string()
     .trim()
-    .regex(/^\d{1,4}$/, "last_four must be 1 to 4 digits")
+    .regex(/^(?:\d{1,4}|CASH)$/, "last_four must be 1 to 4 digits or CASH")
     .optional()
     .nullable(),
   credit_limit: z.number().finite().min(0).max(1_000_000_000).optional().nullable(),

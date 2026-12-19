@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
-import { createClient, getFreshAccessToken } from "@/utils/supabase/client";
+import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -117,7 +117,6 @@ const SECTOR_COLORS: Record<string, string> = {
 export default function StocksSection() {
   const { user } = useAuth();
   const { showToast } = useToast();
-  const supabase = useMemo(() => createClient(), []);
 
   // Holdings & Quotes State
   const [holdings, setHoldings] = useState<StockHolding[]>([]);
@@ -282,13 +281,22 @@ export default function StocksSection() {
 
       const [holdingsRes, accountsRes] = await Promise.all([
         fetch("/api/v1/stocks/holdings", { headers }),
-        supabase.from("accounts").select("id, name, type, balance").eq("user_id", user.id).order("name", { ascending: true }),
+        fetch("/api/v1/accounts", { headers }),
       ]);
 
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-      if (!accountsRes.error && accountsRes.data) {
-        setAccounts(accountsRes.data);
+      if (accountsRes.ok) {
+        const accountsJson = await readJsonSafe<{
+          success?: boolean;
+          data?: Array<{ id: string; name: string; type: string; balance?: number }>;
+        }>(accountsRes);
+        if (accountsJson?.success && Array.isArray(accountsJson.data)) {
+          const sortedAccounts = [...accountsJson.data]
+            .map((a) => ({ id: a.id, name: a.name, type: a.type, balance: Number(a.balance) || 0 }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          setAccounts(sortedAccounts);
+        }
       }
 
       if (!holdingsRes.ok) {
@@ -320,7 +328,7 @@ export default function StocksSection() {
         pendingRefetchRef.current = false;
       }
     }
-  }, [user, supabase, showToast, fetchQuotesForHoldings]);
+  }, [user, showToast, fetchQuotesForHoldings]);
 
   useEffect(() => {
     if (!user) return;

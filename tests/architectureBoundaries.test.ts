@@ -26,20 +26,15 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
 ]);
 
 const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
-  "src/components/AccountsSection.tsx",
-  "src/components/BondsSection.tsx",
   "src/components/BudgetsSection.tsx",
   "src/components/CommandPalette.tsx",
   "src/components/DashboardSection.tsx",
-  "src/components/EmailStatementStatusBanner.tsx",
   "src/components/ExpensesSection.tsx",
   "src/components/FamilySection.tsx",
   "src/components/GoalsSection.tsx",
   "src/components/IncomeSection.tsx",
   "src/components/LedgerSection.tsx",
-  "src/components/MutualFundsSection.tsx",
   "src/components/SettingsSection.tsx",
-  "src/components/StocksSection.tsx",
 ]);
 
 function collectTsFiles(dir: string, out: string[] = []): string[] {
