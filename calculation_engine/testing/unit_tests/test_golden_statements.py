@@ -117,15 +117,23 @@ def test_golden_csv_corpus_supported_banks(
     assert res.metadata.closing_balance == expected_close
 
 
-def _make_multipage_pdf(pages_lines: list[list[str]]) -> bytes:
+def _make_multipage_pdf(pages: list[list[str]], password: str | None = None) -> bytes:
     doc = pymupdf.open()
-    for page_lines in pages_lines:
+    for page_lines in pages:
         page = doc.new_page()
         y = 45
         for ln in page_lines:
-            page.insert_text((40, y), ln, fontsize=9)
+            page.insert_text((36, y), ln, fontsize=9)
             y += 16
-    raw = doc.tobytes()
+    if password:
+        raw = doc.tobytes(
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            owner_pw=password,
+            user_pw=password,
+            permissions=pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_PRINT,
+        )
+    else:
+        raw = doc.tobytes()
     doc.close()
     return raw
 
@@ -565,27 +573,6 @@ def test_golden_wrong_password_pdf_returns_password_required():
     assert right.import_eligible is True
     assert len(right.transactions) == 1
     assert right.metadata.closing_balance == Decimal("4750.00")
-
-
-def _make_multipage_pdf(pages: list[list[str]], password: str | None = None) -> bytes:
-    doc = pymupdf.open()
-    for page_lines in pages:
-        page = doc.new_page()
-        y = 45
-        for ln in page_lines:
-            page.insert_text((36, y), ln, fontsize=9)
-            y += 16
-    if password:
-        raw = doc.tobytes(
-            encryption=pymupdf.PDF_ENCRYPT_AES_256,
-            owner_pw=password,
-            user_pw=password,
-            permissions=pymupdf.PDF_PERM_ACCESSIBILITY | pymupdf.PDF_PERM_PRINT,
-        )
-    else:
-        raw = doc.tobytes()
-    doc.close()
-    return raw
 
 
 def test_golden_kotak_multipage_wrapped_cr_dr_pdf():

@@ -53,7 +53,7 @@ import {
   saveToLocalCache,
 } from "@/utils/cacheClient";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
-import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { readJsonSafe, extractApiErrorMessage, fetchWithNetworkRetry } from "@/utils/apiClient";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -613,35 +613,27 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
     const fetchUserId = userId;
     try {
-      const supabase = createClient();
-      const [accRes, incRes, expRes, budRes] = await Promise.all([
-        supabase.from("accounts").select("id", { count: "exact", head: true }).eq("user_id", fetchUserId),
-        supabase.from("income").select("id", { count: "exact", head: true }).eq("user_id", fetchUserId),
-        supabase.from("expenses").select("id", { count: "exact", head: true }).eq("user_id", fetchUserId),
-        supabase.from("budgets").select("id", { count: "exact", head: true }).eq("user_id", fetchUserId),
-      ]);
+      const res = await fetchWithNetworkRetry("/api/v1/user/settings");
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: {
+          counts?: {
+            accounts: number;
+            income: number;
+            expenses: number;
+            budgets: number;
+            ledger: number;
+            total: number;
+          };
+        };
+      }>(res);
 
-      if (accRes.error) throw accRes.error;
-      if (incRes.error) throw incRes.error;
-      if (expRes.error) throw expRes.error;
-      if (budRes.error) throw budRes.error;
+      if (!res.ok || !json?.success || !json.data?.counts) {
+        throw new Error(extractApiErrorMessage(json, "Failed to load settings counts."));
+      }
 
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
-
-      const accCount = accRes.count || 0;
-      const incCount = incRes.count || 0;
-      const expCount = expRes.count || 0;
-      const budCount = budRes.count || 0;
-      const totalCount = accCount + incCount + expCount + budCount;
-
-      setCounts({
-        accounts: accCount,
-        income: incCount,
-        expenses: expCount,
-        budgets: budCount,
-        ledger: incCount + expCount,
-        total: totalCount,
-      });
+      setCounts(json.data.counts);
     } catch (err) {
       console.warn("Failed to fetch settings telemetry counts:", err);
     } finally {
@@ -1811,15 +1803,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     setSaveStatus("saving");
 
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from("user_settings").upsert({
-        id: user.id,
-        name: nameToSave,
-        theme: theme || "dark",
-        updated_at: new Date().toISOString(),
+      const res = await fetchWithNetworkRetry("/api/v1/user/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: nameToSave,
+          theme: theme || "dark",
+        }),
       });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
 
-      if (!error) {
+      if (res.ok && json?.success) {
         setSaveStatus("saved");
         isDirtyRef.current = false;
 
@@ -1838,7 +1832,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         setTimeout(() => setSaveStatus("idle"), 2500);
       } else {
         setSaveStatus("idle");
-        showToast("Save Failed", error.message || "Could not save name.", "error");
+        showToast("Save Failed", extractApiErrorMessage(json, "Could not save name."), "error");
       }
     } catch {
       setSaveStatus("idle");
@@ -1964,35 +1958,48 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
   };
 
-  // Helper to fetch full records for exports
+  // Helper to fetch full records for exports via authenticated BFF routes
   const fetchAllData = async () => {
     if (!user?.id) {
       throw new Error("Please sign in to export workspace data.");
     }
-    const supabase = createClient();
-    const [accRes, incRes, expRes, budRes, trfRes, setRes] = await Promise.all([
-      supabase.from("accounts").select("*").eq("user_id", user.id).order("name"),
-      supabase.from("income").select("*").eq("user_id", user.id).order("received_date", { ascending: false }),
-      supabase.from("expenses").select("*").eq("user_id", user.id).order("expense_date", { ascending: false }),
-      supabase.from("budgets").select("*").eq("user_id", user.id).order("created_at", { ascending: false }),
-      supabase.from("transfers").select("*").eq("user_id", user.id).order("transfer_date", { ascending: false }),
-      supabase.from("user_settings").select("*").eq("id", user.id).maybeSingle(),
+    const [exportRes, budgetsRes, settingsRes] = await Promise.all([
+      fetchWithNetworkRetry("/api/v1/workspace/export?format=json"),
+      fetchWithNetworkRetry("/api/v1/budgets"),
+      fetchWithNetworkRetry("/api/v1/user/settings"),
     ]);
 
-    if (accRes.error) throw accRes.error;
-    if (incRes.error) throw incRes.error;
-    if (expRes.error) throw expRes.error;
-    if (budRes.error) throw budRes.error;
-    if (trfRes.error) throw trfRes.error;
-    if (setRes.error) throw setRes.error;
+    const [exportJson, budgetsJson, settingsJson] = await Promise.all([
+      readJsonSafe<{
+        success?: boolean;
+        data?: {
+          accounts?: [];
+          income?: [];
+          expenses?: [];
+          transfers?: [];
+        };
+      }>(exportRes),
+      readJsonSafe<{ success?: boolean; data?: [] }>(budgetsRes),
+      readJsonSafe<{ success?: boolean; data?: { settings?: Record<string, unknown> | null } }>(settingsRes),
+    ]);
+
+    if (!exportRes.ok || !exportJson?.success || !exportJson.data) {
+      throw new Error(extractApiErrorMessage(exportJson, "Failed to load workspace export data."));
+    }
+    if (!budgetsRes.ok || !budgetsJson?.success) {
+      throw new Error(extractApiErrorMessage(budgetsJson, "Failed to load budgets for export."));
+    }
+    if (!settingsRes.ok || !settingsJson?.success) {
+      throw new Error(extractApiErrorMessage(settingsJson, "Failed to load settings for export."));
+    }
 
     return {
-      accounts: accRes.data || [],
-      income: incRes.data || [],
-      expenses: expRes.data || [],
-      budgets: budRes.data || [],
-      transfers: trfRes.data || [],
-      settings: setRes.data || null,
+      accounts: exportJson.data.accounts || [],
+      income: exportJson.data.income || [],
+      expenses: exportJson.data.expenses || [],
+      budgets: budgetsJson.data || [],
+      transfers: exportJson.data.transfers || [],
+      settings: settingsJson.data?.settings || null,
     };
   };
 

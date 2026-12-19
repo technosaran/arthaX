@@ -20,6 +20,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -51,7 +52,6 @@ import {
   formatDisplayDate,
   formatLastUpdatedStamp,
   getCurrentMonthYear,
-  getMonthDateRange,
 } from "@/utils/monthUtils";
 import { StatCard } from "@/components/ui/StatCard";
 import { Badge } from "@/components/ui/Badge";
@@ -336,11 +336,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         const reqSeq = ++fetchSeqRef.current;
         setLoadError(null);
         try {
-          const supabase = createClient();
       const istMonth = getCurrentMonthYear();
-      const { start: monthStart, nextMonthStart } = getMonthDateRange(istMonth);
 
-      // Fire slower live-valuation analytics in parallel without blocking fast Supabase first-paint data
+      // Fire slower live-valuation analytics in parallel with fast BFF dashboard telemetry
       setAnalyticsPending(true);
       const analyticsPromise = fetch(
         `/api/v1/analytics?month=${encodeURIComponent(istMonth)}${forceRefresh ? "&refresh=true" : ""}`
@@ -348,77 +346,52 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null);
 
-      // Fast concurrent DB burst: accounts, active month expenses/income, recent activity, investments, goals
-      const [
-        accountsRes,
-        expensesRes,
-        incomeRes,
-        transfersRes,
-        cryptoRes,
-        stocksRes,
-        mfRes,
-        bondsRes,
-        bullionRes,
-        goalsRes,
-      ] = await Promise.all([
-        supabase
-          .from("accounts")
-          .select("id, name, type, balance, last_four, classification")
-          .eq("user_id", user.id),
-        supabase
-          .from("expenses")
-          .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at, transaction_type, transfer_id")
-          .eq("user_id", user.id)
-          .gte("expense_date", monthStart)
-          .lt("expense_date", nextMonthStart)
-          .order("expense_date", { ascending: false })
-          .limit(250),
-        supabase
-          .from("income")
-          .select("id, title, amount, category, account_id, received_date, notes, tags, created_at, transaction_type, transfer_id")
-          .eq("user_id", user.id)
-          .gte("received_date", monthStart)
-          .lt("received_date", nextMonthStart)
-          .order("received_date", { ascending: false })
-          .limit(200),
-        supabase
-          .from("transfers")
-          .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
-          .eq("user_id", user.id)
-          .order("transfer_date", { ascending: false })
-          .limit(25),
-        supabase
-          .from("crypto_holdings")
-          .select("asset, total_value_usd")
-          .eq("user_id", user.id),
-        supabase
-          .from("stock_holdings")
-          .select("symbol, exchange, quantity, avg_buy_price")
-          .eq("user_id", user.id),
-        supabase
-          .from("mutual_fund_holdings")
-          .select("units, current_nav, avg_nav, invested_amount")
-          .eq("user_id", user.id),
-        supabase
-          .from("bond_holdings")
-          .select("quantity, avg_buy_price, invested_amount, current_price, face_value")
-          .eq("user_id", user.id),
-        supabase
-          .from("bullion_holdings")
-          .select("metal, weight_grams, quantity, total_buy_price")
-          .eq("user_id", user.id),
-        supabase
-          .from("family_goals")
-          .select("id, title, current_amount, target_amount, target_date")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false })
-          .limit(4),
-      ]);
+      const dashRes = await fetchWithNetworkRetry(
+        `/api/v1/dashboard?month=${encodeURIComponent(istMonth)}`
+      );
+      const dashJson = await readJsonSafe<{
+        success?: boolean;
+        data?: {
+          accounts?: AccountItem[];
+          expenses?: ExpenseItem[];
+          income?: IncomeItem[];
+          transfers?: TransferItem[];
+          crypto_holdings?: Array<{ asset: string; total_value_usd?: number | null }> | null;
+          stock_holdings?: Array<{ quantity?: number | string | null; avg_buy_price?: number | string | null }> | null;
+          mutual_fund_holdings?: Array<{
+            invested_amount?: number | string | null;
+            current_nav?: number | string | null;
+            avg_nav?: number | string | null;
+            units?: number | string | null;
+          }> | null;
+          bond_holdings?: Array<{
+            invested_amount?: number | string | null;
+            current_price?: number | string | null;
+            avg_buy_price?: number | string | null;
+            face_value?: number | string | null;
+            quantity?: number | string | null;
+          }> | null;
+          bullion_holdings?: Array<{ total_buy_price?: number | string | null }> | null;
+          family_goals?: Array<{
+            id: string;
+            title: string;
+            current_amount?: number | string | null;
+            target_amount?: number | string | null;
+            target_date?: string | null;
+          }> | null;
+        };
+      }>(dashRes);
 
-      const queryErrors = [accountsRes.error, expensesRes.error, incomeRes.error, transfersRes.error].filter(Boolean);
-      if (queryErrors.length > 0) {
-        throw new Error(queryErrors[0]?.message || "Unable to sync latest ledger telemetry.");
+      if (!dashRes.ok || !dashJson?.success || !dashJson.data) {
+        throw new Error(extractApiErrorMessage(dashJson, "Unable to sync latest ledger telemetry."));
       }
+
+      const dash = dashJson.data;
+      const accountsData = dash.accounts || [];
+      const expensesData = dash.expenses || [];
+      const incomeData = dash.income || [];
+      const transfersData = dash.transfers || [];
+
       if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
       // 1. Resolve user display name
@@ -435,11 +408,11 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
       // Resolve Crypto Holdings USD Valuation
       let cryptoUsdTotal = totalCryptoUsdRef.current;
-      if (!cryptoRes.error) {
+      if (dash.crypto_holdings !== null && dash.crypto_holdings !== undefined) {
         let cryptoList: { asset: string; total_value_usd: number }[] = [];
         cryptoUsdTotal = 0;
-        if (cryptoRes?.data && cryptoRes.data.length > 0) {
-          cryptoList = (cryptoRes.data as Array<{ asset: string; total_value_usd?: number | null }>).map((c) => ({
+        if (dash.crypto_holdings.length > 0) {
+          cryptoList = dash.crypto_holdings.map((c) => ({
             asset: c.asset,
             total_value_usd: roundMoney(c.total_value_usd || 0),
           }));
@@ -451,36 +424,40 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
       const prevBreakdown = investmentsBreakdownRef.current;
       // Investment Valuations (preserve prior slice on transient query errors)
-      const stocksTotal = !stocksRes.error
-        ? sumMoney(
-            ((stocksRes?.data || []) as Array<{ quantity?: number | string | null; avg_buy_price?: number | string | null }>).map((s) =>
-              mulMoney(Number(s.quantity) || 0, Number(s.avg_buy_price) || 0)
+      const stocksTotal =
+        dash.stock_holdings !== null && dash.stock_holdings !== undefined
+          ? sumMoney(
+              dash.stock_holdings.map((s) =>
+                mulMoney(Number(s.quantity) || 0, Number(s.avg_buy_price) || 0)
+              )
             )
-          )
-        : prevBreakdown.stocks;
-      const mfTotal = !mfRes.error
-        ? sumMoney(
-            ((mfRes?.data || []) as Array<{ invested_amount?: number | string | null; current_nav?: number | string | null; avg_nav?: number | string | null; units?: number | string | null }>).map((m) => {
-              const inv = roundMoney(m.invested_amount || 0);
-              if (inv > 0) return inv;
-              const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
-              return mulMoney(Number(m.units) || 0, nav);
-            })
-          )
-        : prevBreakdown.mutualFunds;
-      const bondsTotal = !bondsRes.error
-        ? sumMoney(
-            ((bondsRes?.data || []) as Array<{ invested_amount?: number | string | null; current_price?: number | string | null; avg_buy_price?: number | string | null; face_value?: number | string | null; quantity?: number | string | null }>).map((b) => {
-              const inv = roundMoney(b.invested_amount || 0);
-              if (inv > 0) return inv;
-              const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
-              return mulMoney(Number(b.quantity) || 0, p);
-            })
-          )
-        : prevBreakdown.bonds;
-      const bullionTotal = !bullionRes.error
-        ? sumMoney(((bullionRes?.data || []) as Array<{ total_buy_price?: number | string | null }>).map((bul) => roundMoney(bul.total_buy_price || 0)))
-        : prevBreakdown.bullion;
+          : prevBreakdown.stocks;
+      const mfTotal =
+        dash.mutual_fund_holdings !== null && dash.mutual_fund_holdings !== undefined
+          ? sumMoney(
+              dash.mutual_fund_holdings.map((m) => {
+                const inv = roundMoney(m.invested_amount || 0);
+                if (inv > 0) return inv;
+                const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
+                return mulMoney(Number(m.units) || 0, nav);
+              })
+            )
+          : prevBreakdown.mutualFunds;
+      const bondsTotal =
+        dash.bond_holdings !== null && dash.bond_holdings !== undefined
+          ? sumMoney(
+              dash.bond_holdings.map((b) => {
+                const inv = roundMoney(b.invested_amount || 0);
+                if (inv > 0) return inv;
+                const p = Number(b.current_price) || Number(b.avg_buy_price) || Number(b.face_value) || 1000;
+                return mulMoney(Number(b.quantity) || 0, p);
+              })
+            )
+          : prevBreakdown.bonds;
+      const bullionTotal =
+        dash.bullion_holdings !== null && dash.bullion_holdings !== undefined
+          ? sumMoney(dash.bullion_holdings.map((bul) => roundMoney(bul.total_buy_price || 0)))
+          : prevBreakdown.bullion;
       // Strict Currency Separation: INR investments are strictly INR (Stocks, MFs, Bonds, Bullion).
       // Crypto holdings are denominated in USD and kept independent for the USD currency view.
       const totalInvestments = sumMoney([stocksTotal, mfTotal, bondsTotal, bullionTotal]);
@@ -497,8 +474,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       // 2. Resolve accounts and accurate net worth (Total Assets - Total Liabilities, handling overpaid credit balances cleanly)
       let mapped: AccountItem[] = [];
       let total = 0;
-      if (accountsRes.data && accountsRes.data.length > 0) {
-        mapped = accountsRes.data.map((item) => ({
+      if (accountsData.length > 0) {
+        mapped = accountsData.map((item) => ({
           id: item.id,
           name: item.name,
           type: item.type,
@@ -523,7 +500,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setNetWorth(total);
       setLastUpdatedAt(Date.now());
 
-      const cleanMonthlyExpenses = ((expensesRes.data as ExpenseItem[]) || []).filter((e) => {
+      const cleanMonthlyExpenses = expensesData.filter((e) => {
         if (isFamilyTransfer(e)) return false;
         const txType = String((e as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
         if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
@@ -531,7 +508,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         if (parseExpenseSemantics(e).excludeFromCashflow) return false;
         return true;
       });
-      const cleanMonthlyIncomes = ((incomeRes.data as IncomeItem[]) || []).filter((inc) => {
+      const cleanMonthlyIncomes = incomeData.filter((inc) => {
         const txType = String((inc as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
         if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
           return false;
@@ -539,19 +516,13 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         if ((inc as { transfer_id?: string | null }).transfer_id) return false;
         return true;
       });
-      if (expensesRes.data) setExpenses(cleanMonthlyExpenses);
-      if (incomeRes.data) setIncomes(cleanMonthlyIncomes);
-      if (transfersRes.data) setTransfers(transfersRes.data as TransferItem[]);
+      setExpenses(cleanMonthlyExpenses);
+      setIncomes(cleanMonthlyIncomes);
+      setTransfers(transfersData);
 
-      if (!goalsRes.error && Array.isArray(goalsRes.data)) {
+      if (Array.isArray(dash.family_goals)) {
         setGoalsSummary(
-          (goalsRes.data as Array<{
-            id: string;
-            title: string;
-            current_amount?: number | string | null;
-            target_amount?: number | string | null;
-            target_date?: string | null;
-          }>).map((g) => ({
+          dash.family_goals.map((g) => ({
             id: g.id,
             title: g.title,
             current_amount: Number(g.current_amount || 0),
@@ -569,8 +540,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           netWorth: total,
           accounts: mapped,
           expenses: cleanMonthlyExpenses,
-          incomes: (incomeRes.data as IncomeItem[]) || [],
-          transfers: (transfersRes.data as TransferItem[]) || [],
+          incomes: incomeData,
+          transfers: transfersData,
           totalCryptoUsd: cryptoUsdTotal,
           livePortfolioAssets: null,
           investmentsBreakdown: nextBreakdown,
@@ -698,8 +669,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               netWorth: analyticsPayload.portfolio?.netWorth ?? total,
               accounts: mapped,
               expenses: cleanMonthlyExpenses,
-              incomes: (incomeRes.data as IncomeItem[]) || [],
-              transfers: (transfersRes.data as TransferItem[]) || [],
+              incomes: incomeData,
+              transfers: transfersData,
               totalCryptoUsd: cryptoUsdTotal,
               livePortfolioAssets: resolvedLiveAssets,
               investmentsBreakdown: resolvedBreakdown,

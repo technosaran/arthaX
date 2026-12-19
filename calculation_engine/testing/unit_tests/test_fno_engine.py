@@ -9,7 +9,6 @@ import math
 import pytest
 
 from calculation_engine.core.exceptions import (
-    InvalidFinancialDataError,
     OutOfRangeFinancialValueError,
 )
 from calculation_engine.modules.fno_engine import (

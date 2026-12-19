@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { formatINRWhole as formatINR, roundMoney, subMoney, sumMoney } from "@/utils/money";
-import { isMissingColumnError } from "@/utils/supabaseErrors";
+import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import {
   Users,
   UserPlus,
@@ -35,7 +35,6 @@ import { getFromLocalCache, saveToLocalCache, invalidateCacheKeys, invalidateAll
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import {
-  buildFamilyMemberTag,
   doesExpenseMatchFamilyMember,
   normalizePhone10,
   parseUpiVpaList,
@@ -247,27 +246,24 @@ export default function FamilySection() {
       let keepFetching = true;
       while (keepFetching) {
         keepFetching = false;
-        const supabase = createClient();
+        const res = await fetchWithNetworkRetry("/api/v1/family");
+        const json = await readJsonSafe<{
+          success?: boolean;
+          data?: {
+            members?: Array<Record<string, unknown>>;
+            accounts?: Array<{ id: string; name: string; type: string; balance: number }>;
+            expenses?: FamilyExpenseItem[];
+          };
+        }>(res);
 
-        const [mRes, aRes, expRes] = await Promise.all([
-          supabase.from("family_members").select("*").eq("user_id", fetchUserId).order("created_at", { ascending: true }),
-          supabase.from("accounts").select("id, name, type, balance").eq("user_id", fetchUserId).order("name", { ascending: true }),
-          supabase
-            .from("expenses")
-            .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
-            .eq("user_id", fetchUserId)
-            .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
-            .order("expense_date", { ascending: false }),
-        ]);
-
-        if (mRes.error) throw mRes.error;
-        if (aRes.error) throw aRes.error;
-        if (expRes.error) throw expRes.error;
+        if (!res.ok || !json?.success || !json.data) {
+          throw new Error(extractApiErrorMessage(json, "Failed to load family tracking data."));
+        }
 
         if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
-        if (mRes.data) {
-          const mappedMembers: FamilyMember[] = (mRes.data as Array<Record<string, unknown>>).map((item) => ({
+        if (Array.isArray(json.data.members)) {
+          const mappedMembers: FamilyMember[] = json.data.members.map((item) => ({
             ...(item as unknown as FamilyMember),
             monthly_allowance: Number(item.monthly_allowance) || 0,
             current_spending: Number(item.current_spending) || 0,
@@ -276,9 +272,9 @@ export default function FamilySection() {
           saveToLocalCache(membersKey, mappedMembers, 3600);
         }
 
-        if (aRes.data) {
+        if (Array.isArray(json.data.accounts)) {
           setAccounts(
-            aRes.data.map((acc) => ({
+            json.data.accounts.map((acc) => ({
               id: acc.id,
               name: acc.name,
               type: acc.type,
@@ -287,17 +283,17 @@ export default function FamilySection() {
           );
         }
 
-        if (expRes.data) {
+        if (Array.isArray(json.data.expenses)) {
           setFamilyExpenses(
-            expRes.data
-              .filter((e) => isFamilyTransfer(e) || e.category === "Family & Child Care")
+            json.data.expenses
+              .filter((e) => isFamilyTransfer(e) || (e as { category?: string }).category === "Family & Child Care")
               .map((e) => ({
                 id: e.id,
                 amount: Number(e.amount) || 0,
                 expense_date: e.expense_date,
                 title: e.title,
-                notes: e.notes,
-                account_id: e.account_id,
+                notes: e.notes ?? null,
+                account_id: e.account_id ?? null,
                 tags: e.tags || [],
                 created_at: e.created_at,
               }))
@@ -775,58 +771,49 @@ export default function FamilySection() {
     const hasUniqueIdentifier = parsedVpas.length > 0 || Boolean(normalizePhone10(phone));
 
     try {
-      const supabase = createClient();
-
       if (editingMember) {
-        const basePayload = {
-          name,
-          relationship,
-          monthly_allowance,
-          avatar_color,
-          phone,
-          email,
-          notes,
-        };
-        let { error } = await supabase
-          .from("family_members")
-          .update({ ...basePayload, upi_vpa, aliases })
-          .eq("id", editingMember.id)
-          .eq("user_id", user.id);
-
-        if (error && isMissingColumnError(error, ["upi_vpa", "aliases"])) {
-          ({ error } = await supabase
-            .from("family_members")
-            .update(basePayload)
-            .eq("id", editingMember.id)
-            .eq("user_id", user.id));
+        const res = await fetchWithNetworkRetry("/api/v1/family", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: editingMember.id,
+            name,
+            relationship,
+            monthly_allowance,
+            avatar_color,
+            phone,
+            email,
+            notes,
+            upi_vpa,
+            aliases,
+          }),
+        });
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Could not save family member details."));
         }
-
-        if (error) throw error;
         showToast("Member Updated", `${name} (${relationship}) has been updated successfully.`, "success");
       } else {
-        const baseInsert = {
-          user_id: user.id,
-          name,
-          relationship,
-          role: "member",
-          monthly_allowance,
-          current_spending: 0,
-          avatar_color,
-          phone,
-          email,
-          notes,
-        };
-        let { error } = await supabase.from("family_members").insert({
-          ...baseInsert,
-          upi_vpa,
-          aliases,
+        const res = await fetchWithNetworkRetry("/api/v1/family", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "create_member",
+            name,
+            relationship,
+            monthly_allowance,
+            avatar_color,
+            phone,
+            email,
+            notes,
+            upi_vpa,
+            aliases,
+          }),
         });
-
-        if (error && isMissingColumnError(error, ["upi_vpa", "aliases"])) {
-          ({ error } = await supabase.from("family_members").insert(baseInsert));
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Could not save family member details."));
         }
-
-        if (error) throw error;
         showToast("Family Member Added", `${name} (${relationship}) has been enrolled in family tracking.`, "success");
       }
 
@@ -862,9 +849,13 @@ export default function FamilySection() {
     const { id, name } = deleteMemberTarget;
     setSubmitting(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from("family_members").delete().eq("id", id).eq("user_id", user.id);
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry(`/api/v1/family?id=${encodeURIComponent(id)}&type=member`, {
+        method: "DELETE",
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, `Could not remove ${name}.`));
+      }
       showToast("Member Removed", `${name} has been removed from family tracking.`, "info");
       setDeleteMemberTarget(null);
       await invalidateCacheKeys([membersKey]);
@@ -891,7 +882,6 @@ export default function FamilySection() {
     }
 
     try {
-      const supabase = createClient();
       const effectiveDate = transferDate || getLocalDateString();
       const currentMonthExpSum = familyExpenses
         .filter(
@@ -905,29 +895,22 @@ export default function FamilySection() {
         ? Number((currentMonthExpSum + val).toFixed(2))
         : Number(currentMonthExpSum.toFixed(2));
 
-      // 1. Atomically record as a family support transfer with deterministic member UUID tag FIRST
-      const { error: expError } = await supabase.rpc("fn_record_expense_atomic", {
-        p_user_id: user.id,
-        p_title: `Money sent to ${transferMember.name}`,
-        p_amount: val,
-        p_category: "Family & Child Care",
-        p_account_id: transferAccountId || null,
-        p_expense_date: effectiveDate,
-        p_notes: transferNotes || `Family support transfer to ${transferMember.name} (${transferMember.relationship})`,
-        p_tags: ["family", "transfer", buildFamilyMemberTag(transferMember.id)],
+      const res = await fetchWithNetworkRetry("/api/v1/family", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "log_transfer",
+          member_id: transferMember.id,
+          amount: val,
+          account_id: transferAccountId || null,
+          transfer_date: effectiveDate,
+          notes: transferNotes || `Family support transfer to ${transferMember.name} (${transferMember.relationship})`,
+          new_spending: newSpending,
+        }),
       });
-
-      if (expError) throw expError;
-
-      // 2. Sync family member's cached spending counter for the active month
-      const { error: memberError } = await supabase
-        .from("family_members")
-        .update({ current_spending: newSpending })
-        .eq("id", transferMember.id)
-        .eq("user_id", user.id);
-
-      if (memberError) {
-        console.warn("[FamilySection] Failed to update member spending cache after transfer:", memberError);
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not record money transfer to family member."));
       }
 
       showToast("Transfer Logged", `Recorded ${formatINR(val)} sent to ${transferMember.name} and adjusted balances.`, "success");
@@ -955,14 +938,15 @@ export default function FamilySection() {
     setSubmitting(true);
 
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("family_members")
-        .update({ current_spending: 0 })
-        .eq("id", resetMember.id)
-        .eq("user_id", user.id);
-
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry("/api/v1/family", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: resetMember.id, current_spending: 0 }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not reset family spending cycle."));
+      }
       showToast("Cycle Reset", `Monthly spending counter reset to ₹0 for ${resetMember.name}.`, "success");
 
       setResetModalOpen(false);
@@ -989,26 +973,18 @@ export default function FamilySection() {
     setSubmitting(true);
 
     try {
-      const supabase = createClient();
-      const { error } = await supabase.rpc("fn_delete_expense_atomic", {
-        p_expense_id: item.id,
-        p_user_id: user.id,
-      });
-      if (error) throw error;
-
-      if (itemAmount && item.expense_date?.startsWith(currentMonthYear)) {
-        const matchedMember = members.find((m) => doesExpenseMatchMember(item, m, members));
-        if (matchedMember) {
-          const updatedSpending = Math.max(0, Number(matchedMember.current_spending || 0) - itemAmount);
-          const { error: memberErr } = await supabase
-            .from("family_members")
-            .update({ current_spending: updatedSpending })
-            .eq("id", matchedMember.id)
-            .eq("user_id", user.id);
-          if (memberErr) {
-            console.warn("[FamilySection] Failed to decrement member spending after transfer reversal:", memberErr);
-          }
-        }
+      const matchedMember =
+        itemAmount && item.expense_date?.startsWith(currentMonthYear)
+          ? members.find((m) => doesExpenseMatchMember(item, m, members))
+          : undefined;
+      const memberParam = matchedMember ? `&member_id=${encodeURIComponent(matchedMember.id)}` : "";
+      const res = await fetchWithNetworkRetry(
+        `/api/v1/family?id=${encodeURIComponent(item.id)}&type=transfer${memberParam}`,
+        { method: "DELETE" }
+      );
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not reverse transfer record."));
       }
 
       showToast("Transfer Reversed", `${formatINR(itemAmount || 0)} refunded to your account balance.`, "success");

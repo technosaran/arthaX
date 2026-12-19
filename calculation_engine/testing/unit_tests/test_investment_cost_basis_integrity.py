@@ -5,7 +5,6 @@ corporate actions (split/reverse-split/bonus/redemption/dividends), fractional l
 precision, return denominator edge cases, and fully exited holdings.
 """
 
-from decimal import Decimal
 import pytest
 
 from calculation_engine.core.exceptions import InvalidFinancialDataError

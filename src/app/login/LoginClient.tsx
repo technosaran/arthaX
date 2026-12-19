@@ -696,6 +696,7 @@ export default function LoginClient() {
                 variant="primary"
                 size="lg"
                 loading={loading}
+                disabled={!hydrated}
                 className="w-full mt-2"
                 icon={
                   mode === "signin" ? (

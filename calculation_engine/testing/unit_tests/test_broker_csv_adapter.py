@@ -4,8 +4,6 @@ and FastAPI endpoint /api/py/investments/parse-statement.
 """
 
 import base64
-import os
-from datetime import date
 from decimal import Decimal
 import pymupdf
 from fastapi.testclient import TestClient

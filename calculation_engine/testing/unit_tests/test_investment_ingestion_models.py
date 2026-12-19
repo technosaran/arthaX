@@ -5,7 +5,6 @@ Unit tests for investment_ingestion models, dedup hashing, and registry decrypti
 from datetime import date
 from decimal import Decimal
 import pymupdf
-import pytest
 
 from calculation_engine.investment_ingestion import (
     AssetClass,

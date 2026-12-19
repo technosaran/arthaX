@@ -473,7 +473,7 @@ def test_sbi_pdf_blank_debit_cell_with_rrn_never_reads_rrn_as_amount():
 
 def test_parser_registry_tries_gemini_fallback_when_best_candidate_discrepant(monkeypatch):
     import pymupdf
-    from calculation_engine.bank_ingestion.models import StatementParseResult, ValidationResult
+    from calculation_engine.bank_ingestion.models import StatementParseResult
     from calculation_engine.bank_ingestion.pdf_decryptor import compute_file_hash
 
     doc = pymupdf.open()

@@ -2,9 +2,7 @@
 Unit Tests: Risk & Asset Allocation Engine + Portfolio Engine Upgrades (TWR, Modified Dietz, Asset-Class Concentration)
 """
 
-from datetime import date
 from decimal import Decimal
-import math
 import pytest
 
 from calculation_engine.core.exceptions import InvalidFinancialDataError

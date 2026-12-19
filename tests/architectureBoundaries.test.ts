@@ -24,11 +24,7 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
   "src/components/TopNav.tsx",
 ]);
 
-const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
-  "src/components/DashboardSection.tsx",
-  "src/components/FamilySection.tsx",
-  "src/components/SettingsSection.tsx",
-]);
+const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set<string>([]);
 
 function collectTsFiles(dir: string, out: string[] = []): string[] {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {

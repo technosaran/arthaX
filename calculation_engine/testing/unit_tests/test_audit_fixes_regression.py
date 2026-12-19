@@ -256,10 +256,6 @@ def test_bank_adapters_cr_dr_between_amount_and_balance_and_same_date_reverse_or
         assert res.transactions[1].balance_after_transaction == Decimal("15550.00")
 
     # 2. SBI CSV empty DEBIT cell does not fall back to positional Credit/Balance column
-    sbi_csv = (
-        "Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Debit,Credit,Balance\n"
-        "01/11/2026,01/11/2026,SALARY NOV,REF1,0001,,25000.00,25000.00\n"
-    ).encode("utf-8")
     # Reordered SBI columns: Branch before Credit before Debit (Credit at col 5!)
     sbi_reordered = (
         "Txn Date,Value Date,Description,Ref No./Cheque No.,Branch Code,Credit,Debit,Balance\n"

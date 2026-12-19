@@ -6,7 +6,6 @@ and ingestion audit fixes in calculation_engine.
 import base64
 from decimal import Decimal
 from datetime import datetime, date
-import pytest
 
 from calculation_engine.api import auth as auth_mod
 from calculation_engine.core.validators import parse_iso_date

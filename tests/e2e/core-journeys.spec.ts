@@ -5,15 +5,31 @@ const PRIMARY_EMAIL = "e2e.primary@arthax.test";
 const PRIMARY_PASSWORD = "E2ePassword!2026";
 
 async function signInUser(page: Page, email: string, password: string) {
-  await page.goto("/login", { waitUntil: "domcontentloaded" });
+  await page.goto("/login", { waitUntil: "networkidle" });
   await page.locator('form[data-hydrated="true"]').waitFor({ state: "attached", timeout: 25_000 });
+  const submitBtn = page.locator('button[type="submit"]');
+  await submitBtn.waitFor({ state: "visible", timeout: 15_000 });
+  await expect(submitBtn).toBeEnabled({ timeout: 15_000 });
+
   const emailInput = page.locator('input[name="email"]');
   const passwordInput = page.locator('input[name="password"]');
-  await emailInput.fill(email);
-  await passwordInput.fill(password);
+
+  // Retry fill if Next.js Fast Refresh triggers a brief reload on cold dev navigation
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.locator('form[data-hydrated="true"]').waitFor({ state: "attached", timeout: 15_000 });
+    await emailInput.fill(email);
+    await passwordInput.fill(password);
+    const curEmail = await emailInput.inputValue().catch(() => "");
+    const curPass = await passwordInput.inputValue().catch(() => "");
+    if (curEmail === email && curPass === password) {
+      break;
+    }
+    await page.waitForTimeout(300);
+  }
+
   await expect(emailInput).toHaveValue(email);
   await expect(passwordInput).toHaveValue(password);
-  await page.locator('button[type="submit"]').click();
+  await submitBtn.click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 25_000 });
 }
 
@@ -86,10 +102,11 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
         (a: { name?: string }) => a.name === "HDFC Bank"
       )?.id || null;
 
-    // Create an expense through authenticated API & confirm persistence across reload
-    const createRes = await page.evaluate(
+    // Create an expense through authenticated API & test Dashboard/Budgets/Goals/Family/Settings BFF flows
+    const bffCheck = await page.evaluate(
       async ({ todayIso, accountId }) => {
-        const res = await fetch("/api/v1/transactions", {
+        const currentMonth = todayIso.slice(0, 7);
+        const expRes = await fetch("/api/v1/transactions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -101,11 +118,53 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
             date: todayIso,
           }),
         });
-        return { status: res.status, body: await res.json() };
+        const dashRes = await fetch(`/api/v1/dashboard?month=${currentMonth}`);
+        const budCreateRes = await fetch("/api/v1/budgets", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            category: "E2E Travel",
+            amount: 8000,
+            period: "monthly",
+            month_year: currentMonth,
+            alert_threshold: 80,
+          }),
+        });
+        const budCreateJson = await budCreateRes.json();
+        const goalCreateRes = await fetch("/api/v1/goals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "E2E Emergency Reserve",
+            target_amount: 100000,
+            current_amount: 25000,
+            category: "Emergency Fund",
+            icon: "ShieldCheck",
+          }),
+        });
+        const goalCreateJson = await goalCreateRes.json();
+        const famRes = await fetch("/api/v1/family");
+        const setRes = await fetch("/api/v1/user/settings");
+
+        return {
+          expStatus: expRes.status,
+          dashStatus: dashRes.status,
+          budStatus: budCreateRes.status,
+          budId: budCreateJson?.data?.id || null,
+          goalStatus: goalCreateRes.status,
+          goalId: goalCreateJson?.data?.id || null,
+          famStatus: famRes.status,
+          setStatus: setRes.status,
+        };
       },
       { todayIso: new Date().toISOString().slice(0, 10), accountId: hdfcAccountId }
     );
-    expect(createRes.status).toBe(201);
+    expect(bffCheck.expStatus).toBe(201);
+    expect(bffCheck.dashStatus).toBe(200);
+    expect(bffCheck.budStatus).toBe(201);
+    expect(bffCheck.goalStatus).toBe(201);
+    expect(bffCheck.famStatus).toBe(200);
+    expect(bffCheck.setStatus).toBe(200);
 
     // Walk across core tabs ensuring zero crashes or 5xx responses
     const tabs = [
@@ -123,9 +182,9 @@ test.describe("ArthaX Critical User Journeys & Multi-Tenant Isolation E2E", () =
       "settings",
     ];
     for (const tab of tabs) {
-      await page.goto(`/?tab=${tab}`);
+      await page.goto(`/?tab=${tab}`, { waitUntil: "load" });
       await expect(page.locator("body")).toBeVisible();
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(300);
     }
 
     // Confirm newly created expense appears on reload in Ledger

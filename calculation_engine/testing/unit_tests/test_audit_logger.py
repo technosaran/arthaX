@@ -2,7 +2,6 @@
 Unit Tests: Durable Audit Logger Persistence, Retry Recovery, Failure Logging & Metrics Separation
 """
 
-import io
 import json
 import os
 import urllib.error
@@ -542,7 +541,7 @@ def test_renewable_lease_atomic_eval_release_quarantine_and_dead_letter_replay(t
                 redis_kv[k] = val
                 return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
             if op == "EVAL":
-                script, _nkeys, key, arg1 = cmd[1], cmd[2], cmd[3], cmd[4]
+                script, key, arg1 = cmd[1], cmd[3], cmd[4]
                 eval_calls.append((script, key, arg1))
                 if "expire" in script:
                     if redis_kv.get(key) == arg1:
