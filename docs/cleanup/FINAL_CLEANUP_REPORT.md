@@ -3,13 +3,13 @@
 **Date:** 2026-12-19  
 **Repository:** `technosaran/arthaX`  
 **Base Branch & Commit:** `main` @ `eb235f457e79ce8538d7bf4912bccc8c98adb76c`  
-**Cleanup Branch:** `chore/repository-cleanup`
+**Integrated Branch & Head:** Cleanup originated on `chore/repository-cleanup`, was fast-forward merged into `main` at `b982ba9` (`CI run 50467083196`: 8/8 jobs passed), followed by dependency/CI integration (`3098b7a`), and all temporary/remote non-`main` branches were deleted.
 
 ---
 
 ## A. Executive Summary
 
-Completed an evidence-driven repository audit, dead-code removal, logic consolidation, oversized module decomposition, dependency verification, database/migration reconciliation check, and documentation alignment on `chore/repository-cleanup` without modifying `main` or executing destructive database operations.
+Completed an evidence-driven repository audit, dead-code removal, logic consolidation, oversized module decomposition, dependency verification, database/migration reconciliation check, and documentation alignment (initially committed on `chore/repository-cleanup` and merged into `main` at `b982ba9` without executing destructive database operations).
 
 Key outcomes:
 - **Zero whole source/migration/asset files deleted** after exhaustive TypeScript AST (`1,226` exports), Python AST/pyflakes (`113` `.py` files), mobile (`37` files), Next.js route/cron/webhook, MCP, and `public/` asset reference tracing proved prior hardening had left no orphaned files.
@@ -32,7 +32,7 @@ Key outcomes:
    - `api/index.py` & `calculation_engine/intelligence/ml_classifier.py`: Replaced unused eager `import numpy as np` with `importlib.util.find_spec("numpy") is not None`.
    - Removed unused imports in `calculation_engine/api/calculation_routes.py` (`Decimal`), `calculation_engine/bank_ingestion/gemini_pdf_fallback.py` (`date`), `calculation_engine/bank_ingestion/generic_csv_adapter.py` (`base64`, `Tuple`), `calculation_engine/modules/income_engine.py` (`date`), `calculation_engine/modules/investment_engine.py` (`safe_divide`), and dead `user_id =` binding in `calculation_routes.py` while keeping the `resolve_user_id(...)` call.
 
-*(See [DEAD_CODE_INVENTORY.md](file:///c:/Users/saran/Desktop/arthaX/docs/cleanup/DEAD_CODE_INVENTORY.md) for the complete classification table.)*
+*(See [DEAD_CODE_INVENTORY.md](./DEAD_CODE_INVENTORY.md) for the complete classification table.)*
 
 ---
 
@@ -68,7 +68,7 @@ Key outcomes:
 - **Mobile `mobile/package.json` (`20` dependencies, `2` devDependencies):** Preserved intact alongside `mobile/package-lock.json`.
 - **Security Audit:** `npm audit --omit=dev` -> `found 0 vulnerabilities`.
 
-*(See [DEPENDENCY_CLEANUP_REPORT.md](file:///c:/Users/saran/Desktop/arthaX/docs/cleanup/DEPENDENCY_CLEANUP_REPORT.md).)*
+*(See [DEPENDENCY_CLEANUP_REPORT.md](./DEPENDENCY_CLEANUP_REPORT.md).)*
 
 ---
 
@@ -90,7 +90,7 @@ Key outcomes:
 
 ## H. Verification & Test Results
 
-| Verification Check | Baseline (`eb235f4`) | Post-Cleanup (`chore/repository-cleanup`) |
+| Verification Check | Baseline (`eb235f4`) | Post-Cleanup (`main` @ `b982ba9` / `CI 50467083196`) |
 |---|---|---|
 | `npm run typecheck` | FAIL (`@vercel/analytics/next` missing in local `node_modules`) | **PASS** (exit `0`, clean after `tsc --noEmit` & `--noUnusedLocals`) |
 | `npm run lint` (ESLint) | PASS (`0` errors, `0` warnings) | **PASS** (exit `0`, re-run after final test commit `e22670d`) |
@@ -117,7 +117,7 @@ Items intentionally deferred to avoid risky UI/behavioral churn or breaking sour
 
 ## J. Final Inventory Comparison
 
-| Metric / Directory | Baseline (`eb235f4`) | Post-Cleanup (`chore/repository-cleanup`) | Delta |
+| Metric / Directory | Baseline (`eb235f4`) | Post-Cleanup (`main` @ `b982ba9`) | Delta |
 |---|---:|---:|---|
 | Git-tracked files (total repo) | `733` | `750` | `+17` (`+10` extracted modular TS helpers, `+7` cleanup reports, `0` deletions) |
 | `src/` total / `.ts`+`.tsx` | `263` / `256` | `273` / `266` | `+10` modular files |
@@ -131,7 +131,7 @@ Items intentionally deferred to avoid risky UI/behavioral churn or breaking sour
 | `src/utils/fnoCalculations.ts` (physical lines / KB) | `2,940` / `101.4 KB` | `21` / `0.6 KB` | Replaced monolith with `5` modular `src/utils/fno/*` files + barrel |
 | `src/lib/engine/embeddedEngine.ts` (physical lines / KB) | `2,839` / `107.7 KB` | `1,410` / `52.9 KB` | `-1,429` lines (`-54.8 KB`) via `portfolioEngine.ts` + `forecastAnomalyEngine.ts` |
 | Production build `.next/static` | Failed locally before `npm ci` | `4.5 MB` | Clean build |
-| Next.js API routes / Python routes | `68` / `20` unique Python paths | `68` / `20` unique Python paths | `0` broken or removed contracts |
+| Next.js route handlers (`api/` + `auth/callback`) / Python routes | `67` + `1` (`68`) / `20` unique Python paths | `67` + `1` (`68`) / `20` unique Python paths | `0` broken or removed contracts |
 
 ---
 

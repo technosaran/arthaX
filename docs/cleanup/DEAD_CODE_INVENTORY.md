@@ -1,7 +1,7 @@
 # ArthaX — Complete Dead-Code & Duplication Inventory
 
 **Phase:** 2 (Dead-Code Investigation)  
-**Branch:** `chore/repository-cleanup`  
+**Branch Status:** Executed on `chore/repository-cleanup`, merged to `main` (`b982ba9`)  
 **Verification Method:** Full TypeScript Compiler AST export/reference scan (`1,226` exports across `src/`), `tsc --noEmit --noUnusedLocals --noUnusedParameters`, Python AST import/symbol scan (`113` `.py` files), `pyflakes`, mobile import graph scan (`37` files), `scripts/` + `public/` + `.github/workflows/` reference tracing, and `tests/` `fs.readFileSync` invariant checks.
 
 ---
@@ -28,7 +28,7 @@
 | `calculation_engine/intelligence/ml_classifier.py:25` (`import numpy as np  # noqa: F401`) | Unused import | `pyflakes` + file search: `np` never referenced anywhere in `ml_classifier.py`; only `_NUMPY_AVAILABLE` is set | Unused eager `numpy` import | Replace with `importlib.util.find_spec("numpy") is not None` |
 | Unused Python imports (`calculation_routes.py:726` `Decimal`; `gemini_pdf_fallback.py:15` `date`; `generic_csv_adapter.py:7,13` `base64`, `Tuple`; `income_engine.py:7` `date`; `investment_engine.py:15` `safe_divide`) | Unused imports | `pyflakes` across `api/`, `python_service/`, `calculation_engine/` | Dead imports | Remove unused imports |
 | Unused Python local assignments (`calculation_routes.py:860` `user_id = ...`; `tax_engine.py:2284` `new_cfg`; `sbi_adapter.py:234` `as e`; `axis/hdfc/icici/kotak_adapter.py` `reported_opening`, `closing_balance`, `header_line`) | Dead local variables | `pyflakes` across `calculation_engine/` | Assigned values never read (preserve side-effecting function calls like `resolve_user_id(...)`) | Clean up dead local bindings while preserving all validation/parsing side effects |
-| `package.json` `devDependencies.vite` | Redundant direct devDependency | `npm ls vite` shows `vite@8.4.2` is already a transitive dep of `vitest` and `@sentry/nextjs`; `0` repo files import `vite` | No direct Vite config or usage in repository | Remove `"vite"` from `devDependencies` (verify lockfile/build) |
+| `package.json` `devDependencies.vite` | Peer devDependency (originally investigated as candidate, retained) | `npm ls vite` shows `vitest@5.1.2` declares `vite` as a runtime peer dependency; removing `vite` failed `vitest` startup with `ERR_MODULE_NOT_FOUND: Cannot find package 'vite'` | No direct repo import, but required by Vitest runner | **Retained (`Category C/D`)** — `0` packages removed (matches [DEPENDENCY_CLEANUP_REPORT.md](./DEPENDENCY_CLEANUP_REPORT.md)) |
 | Unnecessary `export` modifiers on internal-only TS symbols (51 value symbols across `GoalsSection.tsx`, `goalEngine.ts`, `riskAllocationEngine.ts`, `chartColors.ts`, `cronExecution.ts`, `gmail.ts`, `mfMetadataVerifier.ts`, `statementEnricher.ts`, `transactionSemantics.ts`, `zerodha.ts`, etc.) | Over-exported internals | TS AST scan: `0` external refs in `src/`, `tests/`, `scripts/`, `mobile/`; `>=2` internal refs | Tightens module surface without deleting logic | Unexport confirmed internal-only helpers where safe (retain framework/CLI exports) |
 
 *Note on latent bug discovered during dead-code `pyflakes` scan:*  
