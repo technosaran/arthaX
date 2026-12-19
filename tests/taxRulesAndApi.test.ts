@@ -33,12 +33,15 @@ import {
   resetAutoTaxCache,
 } from "@/utils/taxAutoUpdater";
 import {
+  LATEST_STATUTORY_AY,
+  STATUTORY_TAX_PRESETS,
   getCurrentIndianAssessmentYear,
   getCurrentTaxYearPreset,
   getFiscalYearDateRange,
   normalizeAssessmentYear,
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
+import taxPolicyConfig from "../calculation_engine/config/tax_policy.json";
 
 const TEST_USER_ID = "user-tax-test-001";
 type FromResult = ReturnType<typeof supabaseAdmin.from>;
@@ -711,5 +714,16 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     expect(revSymbols).toContain("Ambiguous Basket ETF");
     expect(revSymbols).toContain("Self Attested Equity Fund");
     expect(revSymbols).toContain("Conflicting Holding Days ETF");
+  });
+
+  it("loads statutory tax presets directly from shared calculation_engine/config/tax_policy.json", () => {
+    expect(LATEST_STATUTORY_AY).toBe(taxPolicyConfig.latest_statutory_ay);
+    expect(Object.keys(STATUTORY_TAX_PRESETS).sort()).toEqual(
+      Object.keys(taxPolicyConfig.assessment_years).sort()
+    );
+    expect(STATUTORY_TAX_PRESETS["2024-2025"].rules.equity.ltcgExemptionLimit).toBe(100000);
+    expect(STATUTORY_TAX_PRESETS["2025-2026"].rules.equity.ltcgExemptionLimit).toBe(125000);
+    expect(STATUTORY_TAX_PRESETS["2026-2027"].rules.newRegime.rebate87aMaxIncome).toBe(1200000);
+    expect(STATUTORY_TAX_PRESETS["2027-2028"].rules.newRegime.standardDeduction).toBe(75000);
   });
 });

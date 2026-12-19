@@ -1,6 +1,35 @@
 // Shared F&O domain types and interfaces
 
-import type { ZerodhaChargesBreakdown } from "./charges";
+export type FnoSttScheduleVersion = "PRE_OCT_2024" | "FINANCE_ACT_2_2024" | "FINANCE_ACT_2026";
+export type FnoChargeSource = "BROKER_CONTRACT_NOTE" | "ESTIMATED_STATUTORY_FALLBACK";
+
+export interface FnoSttSchedule {
+  version: FnoSttScheduleVersion;
+  effectiveDate: string;
+  tradeDate: string;
+  futSellSttRate: number;
+  optSellSttRate: number;
+  optExerciseSttRate: number;
+}
+
+export interface ZerodhaChargesOptions {
+  tradeDate?: string | null;
+  isExercise?: boolean;
+}
+
+export interface ZerodhaChargesBreakdown {
+  brokerage: number;
+  stt: number;
+  exchangeCharges: number;
+  sebiCharges: number;
+  stampDuty: number;
+  gst: number;
+  totalCharges: number;
+  turnover: number;
+  sttScheduleVersion?: FnoSttScheduleVersion;
+  sttEffectiveDate?: string;
+  chargeSource?: FnoChargeSource;
+}
 
 export type OptionType = "CE" | "PE";
 export type InstrumentType = "CE" | "PE" | "FUT";

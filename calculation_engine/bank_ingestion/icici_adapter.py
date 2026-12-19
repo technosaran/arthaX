@@ -131,8 +131,6 @@ class IciciBankAdapter(BaseBankAdapter):
             return self._build_empty_failure(filename, file_hash, "Missing essential transaction columns in ICICI CSV.")
 
         transactions: List[ParsedTransactionItem] = []
-        closing_balance = None
-        reported_opening = opening_balance
         parsing_errors: List[str] = []
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
@@ -163,8 +161,6 @@ class IciciBankAdapter(BaseBankAdapter):
                     if (bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
                     else None
                 )
-                if bal is not None:
-                    closing_balance = bal
             except InvalidAmountError as ae:
                 parsing_errors.append(f"Row {row_idx}: {str(ae)}")
                 continue

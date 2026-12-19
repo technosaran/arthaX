@@ -112,7 +112,6 @@ class HdfcBankAdapter(BaseBankAdapter):
         if header_index == -1:
             return self._build_empty_failure(filename, file_hash, "Could not find HDFC CSV transaction table header row.")
 
-        header_line = lines[header_index]
         reader = csv.reader(io.StringIO("\n".join(lines[header_index:])))
         try:
             raw_headers = next(reader)
@@ -132,8 +131,6 @@ class HdfcBankAdapter(BaseBankAdapter):
             return self._build_empty_failure(filename, file_hash, "Missing essential transaction columns in HDFC CSV.")
 
         transactions: List[ParsedTransactionItem] = []
-        closing_balance = None
-        reported_opening = opening_balance
         parsing_errors: List[str] = []
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
@@ -167,8 +164,6 @@ class HdfcBankAdapter(BaseBankAdapter):
                     if (bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"))
                     else None
                 )
-                if bal is not None:
-                    closing_balance = bal
             except InvalidAmountError as ae:
                 parsing_errors.append(f"Row {row_idx}: {str(ae)}")
                 continue

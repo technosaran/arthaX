@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { roundMoney } from "@/utils/money";
+import taxPolicyConfig from "../../calculation_engine/config/tax_policy.json";
 
 export interface TaxSlab {
   /** Upper limit in INR for this slab, or null for the top open-ended bracket. */
@@ -112,166 +113,126 @@ export const TaxRuleOverrideSchema = z.object({
 
 export const TaxRuleOverridesMapSchema = z.record(z.string(), TaxRuleOverrideSchema);
 
-const OLD_REGIME_STANDARD: TaxRegimeRules = {
-  standardDeduction: 50000,
-  rebate87aMaxIncome: 500000,
-  rebate87aMaxAmount: 12500,
-  marginalRelief87a: false,
-  slabs: [
-    { upTo: 250000, rate: 0 },
-    { upTo: 500000, rate: 0.05 },
-    { upTo: 1000000, rate: 0.2 },
-    { upTo: null, rate: 0.3 },
-  ],
-};
+interface RawRegimePolicy {
+  standard_deduction: string;
+  rebate_87a_max_income: string;
+  rebate_87a_max_amount: string;
+  marginal_relief_87a: boolean;
+  slabs: ReadonlyArray<ReadonlyArray<string | null>>;
+}
 
-const BUDGET_2025_NEW_REGIME: TaxRegimeRules = {
-  standardDeduction: 75000,
-  rebate87aMaxIncome: 1200000,
-  rebate87aMaxAmount: 60000,
-  marginalRelief87a: true,
-  slabs: [
-    { upTo: 400000, rate: 0 },
-    { upTo: 800000, rate: 0.05 },
-    { upTo: 1200000, rate: 0.1 },
-    { upTo: 1600000, rate: 0.15 },
-    { upTo: 2000000, rate: 0.2 },
-    { upTo: 2400000, rate: 0.25 },
-    { upTo: null, rate: 0.3 },
-  ],
-};
+function decodeRegimePolicy(raw: RawRegimePolicy): TaxRegimeRules {
+  return {
+    standardDeduction: Number(raw.standard_deduction),
+    rebate87aMaxIncome: Number(raw.rebate_87a_max_income),
+    rebate87aMaxAmount: Number(raw.rebate_87a_max_amount),
+    marginalRelief87a: Boolean(raw.marginal_relief_87a),
+    slabs: raw.slabs.map(([limit, rate]) => ({
+      upTo: limit === null ? null : Number(limit),
+      rate: Number(rate),
+    })),
+  };
+}
 
-// Explicit rule table for Tax Year 2026-27 (AY 2027-28) under Income-tax Act, 2025
-// & Union Budget 2026 (Sec 202 new regime slabs; decoupled from BUDGET_2025_NEW_REGIME).
-const BUDGET_2026_NEW_REGIME: TaxRegimeRules = {
-  standardDeduction: 75000,
-  rebate87aMaxIncome: 1200000,
-  rebate87aMaxAmount: 60000,
-  marginalRelief87a: true,
-  slabs: [
-    { upTo: 400000, rate: 0 },
-    { upTo: 800000, rate: 0.05 },
-    { upTo: 1200000, rate: 0.1 },
-    { upTo: 1600000, rate: 0.15 },
-    { upTo: 2000000, rate: 0.2 },
-    { upTo: 2400000, rate: 0.25 },
-    { upTo: null, rate: 0.3 },
-  ],
-};
+const OLD_REGIME_STANDARD = decodeRegimePolicy(taxPolicyConfig.old_regime_standard as RawRegimePolicy);
 
 const CRYPTO_VDA_DEFAULT: TaxRuleSet["cryptoVda"] = {
-  flatRate: 0.3,
-  cessRate: 0.04,
-  effectiveRate: 0.312,
-  allowLossSetoff: false,
+  flatRate: Number(taxPolicyConfig.crypto_vda_default.flat_rate),
+  cessRate: Number(taxPolicyConfig.crypto_vda_default.cess_rate),
+  effectiveRate: Number(taxPolicyConfig.crypto_vda_default.effective_rate),
+  allowLossSetoff: Boolean(taxPolicyConfig.crypto_vda_default.allow_loss_setoff),
 };
 
 const POST_BUDGET_2024_CAP_GAINS: Pick<TaxRuleSet, "equity" | "bullion" | "bondsListed" | "cryptoVda"> = {
   equity: {
-    ltcgThresholdDays: 365,
-    stcgRate: 0.2,
-    ltcgRate: 0.125,
-    ltcgExemptionLimit: 125000,
+    ltcgThresholdDays: Number(taxPolicyConfig.post_2024_cap_gains.equity.holding_threshold_days),
+    stcgRate: Number(taxPolicyConfig.post_2024_cap_gains.equity.stcg_rate),
+    ltcgRate: Number(taxPolicyConfig.post_2024_cap_gains.equity.ltcg_rate),
+    ltcgExemptionLimit: Number(taxPolicyConfig.post_2024_cap_gains.equity.ltcg_exemption_limit),
   },
-  bullion: { ltcgThresholdDays: 730, ltcgRate: 0.125 },
-  bondsListed: { ltcgThresholdDays: 365, ltcgRate: 0.125 },
+  bullion: {
+    ltcgThresholdDays: Number(taxPolicyConfig.post_2024_cap_gains.bullion.holding_threshold_days),
+    ltcgRate: Number(taxPolicyConfig.post_2024_cap_gains.bullion.ltcg_rate),
+  },
+  bondsListed: {
+    ltcgThresholdDays: Number(taxPolicyConfig.post_2024_cap_gains.bonds_listed.holding_threshold_days),
+    ltcgRate: Number(taxPolicyConfig.post_2024_cap_gains.bonds_listed.ltcg_rate),
+  },
   cryptoVda: CRYPTO_VDA_DEFAULT,
 };
 
-export const STATUTORY_TAX_PRESETS: Record<string, TaxYearPreset> = {
-  "2024-2025": {
-    assessmentYear: "2024-2025",
-    financialYear: "2023-2024",
-    label: "FY 2023–24 (AY 2024–25)",
-    shortLabel: "FY 23–24",
-    rulesVersion: "Finance Act, 2023 (Pre-Budget 2024)",
-    statuteReference: "Income-tax Act, 1961 (FY 2023–24)",
-    effectiveFrom: "2023-04-01",
-    rules: {
-      equity: {
-        ltcgThresholdDays: 365,
-        stcgRate: 0.15,
-        ltcgRate: 0.1,
-        ltcgExemptionLimit: 100000,
-      },
-      bullion: { ltcgThresholdDays: 1095, ltcgRate: 0.2 },
-      bondsListed: { ltcgThresholdDays: 365, ltcgRate: 0.1 },
-      cryptoVda: CRYPTO_VDA_DEFAULT,
-      newRegime: {
-        standardDeduction: 50000,
-        rebate87aMaxIncome: 700000,
-        rebate87aMaxAmount: 25000,
-        marginalRelief87a: true,
-        slabs: [
-          { upTo: 300000, rate: 0 },
-          { upTo: 600000, rate: 0.05 },
-          { upTo: 900000, rate: 0.1 },
-          { upTo: 1200000, rate: 0.15 },
-          { upTo: 1500000, rate: 0.2 },
-          { upTo: null, rate: 0.3 },
-        ],
-      },
-      oldRegime: OLD_REGIME_STANDARD,
-    },
-  },
-  "2025-2026": {
-    assessmentYear: "2025-2026",
-    financialYear: "2024-2025",
-    label: "FY 2024–25 (AY 2025–26)",
-    shortLabel: "FY 24–25",
-    rulesVersion: "Union Budget 2024 (Finance (No. 2) Act, 2024)",
-    statuteReference: "Income-tax Act, 1961 (post 23 Jul 2024 reform)",
-    effectiveFrom: "2024-07-23",
-    rules: {
-      ...POST_BUDGET_2024_CAP_GAINS,
-      newRegime: {
-        standardDeduction: 75000,
-        rebate87aMaxIncome: 700000,
-        rebate87aMaxAmount: 25000,
-        marginalRelief87a: true,
-        slabs: [
-          { upTo: 300000, rate: 0 },
-          { upTo: 700000, rate: 0.05 },
-          { upTo: 1000000, rate: 0.1 },
-          { upTo: 1200000, rate: 0.15 },
-          { upTo: 1500000, rate: 0.2 },
-          { upTo: null, rate: 0.3 },
-        ],
-      },
-      oldRegime: OLD_REGIME_STANDARD,
-    },
-  },
-  "2026-2027": {
-    assessmentYear: "2026-2027",
-    financialYear: "2025-2026",
-    label: "FY 2025–26 (AY 2026–27)",
-    shortLabel: "FY 25–26",
-    rulesVersion: "Union Budget 2025 (Finance Act, 2025)",
-    statuteReference: "Income-tax Act, 1961 (Sec 115BAC & Sec 87A ₹12L Rebate)",
-    effectiveFrom: "2025-04-01",
-    rules: {
-      ...POST_BUDGET_2024_CAP_GAINS,
-      newRegime: BUDGET_2025_NEW_REGIME,
-      oldRegime: OLD_REGIME_STANDARD,
-    },
-  },
-  "2027-2028": {
-    assessmentYear: "2027-2028",
-    financialYear: "2026-2027",
-    label: "Tax Year 2026–27 (AY 2027–28)",
-    shortLabel: "FY 26–27",
-    rulesVersion: "Income-tax Act, 2025 & Union Budget 2026",
-    statuteReference: "Income-tax Act, 2025 (effective 1 Apr 2026)",
-    effectiveFrom: "2026-04-01",
-    rules: {
-      ...POST_BUDGET_2024_CAP_GAINS,
-      newRegime: BUDGET_2026_NEW_REGIME,
-      oldRegime: OLD_REGIME_STANDARD,
-    },
-  },
+type PolicyAyEntry = {
+  assessment_year: string;
+  financial_year: string;
+  label: string;
+  short_label: string;
+  version: string;
+  statute_reference: string;
+  statute_reference_display?: string;
+  effective_date: string;
+  use_post_2024_cap_gains?: boolean;
+  equity?: {
+    holding_threshold_days: number;
+    stcg_rate: string;
+    ltcg_rate: string;
+    ltcg_exemption_limit: string;
+  };
+  bullion?: { holding_threshold_days: number; ltcg_rate: string };
+  bonds_listed?: { holding_threshold_days: number; ltcg_rate: string };
+  new_regime_ref?: "budget_2025_new_regime" | "budget_2026_new_regime";
+  new_regime?: RawRegimePolicy;
 };
 
-export const LATEST_STATUTORY_AY = "2027-2028";
+function buildStatutoryPreset(entry: PolicyAyEntry): TaxYearPreset {
+  const newRegimeRaw = entry.new_regime_ref
+    ? (taxPolicyConfig[entry.new_regime_ref] as RawRegimePolicy)
+    : (entry.new_regime as RawRegimePolicy);
+
+  const capGains: Pick<TaxRuleSet, "equity" | "bullion" | "bondsListed" | "cryptoVda"> =
+    entry.use_post_2024_cap_gains
+      ? POST_BUDGET_2024_CAP_GAINS
+      : {
+          equity: {
+            ltcgThresholdDays: Number(entry.equity!.holding_threshold_days),
+            stcgRate: Number(entry.equity!.stcg_rate),
+            ltcgRate: Number(entry.equity!.ltcg_rate),
+            ltcgExemptionLimit: Number(entry.equity!.ltcg_exemption_limit),
+          },
+          bullion: {
+            ltcgThresholdDays: Number(entry.bullion!.holding_threshold_days),
+            ltcgRate: Number(entry.bullion!.ltcg_rate),
+          },
+          bondsListed: {
+            ltcgThresholdDays: Number(entry.bonds_listed!.holding_threshold_days),
+            ltcgRate: Number(entry.bonds_listed!.ltcg_rate),
+          },
+          cryptoVda: CRYPTO_VDA_DEFAULT,
+        };
+
+  return {
+    assessmentYear: entry.assessment_year,
+    financialYear: entry.financial_year,
+    label: entry.label,
+    shortLabel: entry.short_label,
+    rulesVersion: entry.version,
+    statuteReference: entry.statute_reference_display ?? entry.statute_reference,
+    effectiveFrom: entry.effective_date,
+    rules: {
+      ...capGains,
+      newRegime: decodeRegimePolicy(newRegimeRaw),
+      oldRegime: OLD_REGIME_STANDARD,
+    },
+  };
+}
+
+export const STATUTORY_TAX_PRESETS: Record<string, TaxYearPreset> = Object.fromEntries(
+  Object.entries(taxPolicyConfig.assessment_years as unknown as Record<string, PolicyAyEntry>).map(([ay, entry]) => [
+    ay,
+    buildStatutoryPreset(entry),
+  ])
+);
+
+export const LATEST_STATUTORY_AY = taxPolicyConfig.latest_statutory_ay;
 
 /**
  * Normalizes strings like "2026-27", "2026-2027", or "AY 2026-27" into "2026-2027".

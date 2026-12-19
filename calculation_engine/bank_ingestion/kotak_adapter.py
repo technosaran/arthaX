@@ -134,8 +134,6 @@ class KotakBankAdapter(BaseBankAdapter):
             return self._build_empty_failure(filename, file_hash, "Missing essential transaction columns in Kotak CSV.")
 
         transactions: List[ParsedTransactionItem] = []
-        closing_balance = None
-        reported_opening = opening_balance
         parsing_errors: List[str] = []
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
@@ -216,7 +214,6 @@ class KotakBankAdapter(BaseBankAdapter):
                 if bal_raw and bal_raw.upper() not in ("-", "--", "NA", "N/A", "NIL", "NONE", "NULL"):
                     try:
                         bal = parse_amount(bal_raw)
-                        closing_balance = bal
                     except InvalidAmountError as ae:
                         parsing_errors.append(f"Row {row_idx}: {str(ae)}")
                         continue

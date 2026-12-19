@@ -8,9 +8,11 @@ Supports versioned statutory tax rules across Financial Years / Assessment Years
 Also supports user-defined rule overrides for future budgets without code updates.
 """
 
+import json
 import re
 from datetime import datetime, date
 from decimal import Decimal
+from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 from collections import defaultdict, deque
 
@@ -25,81 +27,61 @@ from ..core.validators import parse_iso_date, IST_TIMEZONE, now_ist
 from ..core.base_calculator import BaseCalculator
 
 
-OLD_REGIME_STANDARD = {
-    "standard_deduction": Decimal("50000.00"),
-    "rebate_87a_max_income": Decimal("500000.00"),
-    "rebate_87a_max_amount": Decimal("12500.00"),
-    "marginal_relief_87a": False,
-    "slabs": [
-        (Decimal("250000.00"), Decimal("0.00")),
-        (Decimal("500000.00"), Decimal("0.05")),
-        (Decimal("1000000.00"), Decimal("0.20")),
-        (None, Decimal("0.30")),
-    ],
-}
+_TAX_POLICY_PATH = Path(__file__).resolve().parent.parent / "config" / "tax_policy.json"
+with _TAX_POLICY_PATH.open("r", encoding="utf-8") as _f:
+    _TAX_POLICY = json.load(_f)
 
-BUDGET_2025_NEW_REGIME = {
-    "standard_deduction": Decimal("75000.00"),
-    "rebate_87a_max_income": Decimal("1200000.00"),
-    "rebate_87a_max_amount": Decimal("60000.00"),
-    "marginal_relief_87a": True,
-    "slabs": [
-        (Decimal("400000.00"), Decimal("0.00")),
-        (Decimal("800000.00"), Decimal("0.05")),
-        (Decimal("1200000.00"), Decimal("0.10")),
-        (Decimal("1600000.00"), Decimal("0.15")),
-        (Decimal("2000000.00"), Decimal("0.20")),
-        (Decimal("2400000.00"), Decimal("0.25")),
-        (None, Decimal("0.30")),
-    ],
-}
 
+def _decode_regime_cfg(raw: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "standard_deduction": Decimal(str(raw["standard_deduction"])),
+        "rebate_87a_max_income": Decimal(str(raw["rebate_87a_max_income"])),
+        "rebate_87a_max_amount": Decimal(str(raw["rebate_87a_max_amount"])),
+        "marginal_relief_87a": bool(raw["marginal_relief_87a"]),
+        "slabs": [
+            (Decimal(str(limit)) if limit is not None else None, Decimal(str(rate)))
+            for limit, rate in raw["slabs"]
+        ],
+    }
+
+
+OLD_REGIME_STANDARD = _decode_regime_cfg(_TAX_POLICY["old_regime_standard"])
+BUDGET_2025_NEW_REGIME = _decode_regime_cfg(_TAX_POLICY["budget_2025_new_regime"])
 # Explicit rule table for Tax Year 2026-27 (AY 2027-28) under Income-tax Act, 2025
 # & Union Budget 2026 (Sec 202 new regime slabs; decoupled from BUDGET_2025_NEW_REGIME).
-BUDGET_2026_NEW_REGIME = {
-    "standard_deduction": Decimal("75000.00"),
-    "rebate_87a_max_income": Decimal("1200000.00"),
-    "rebate_87a_max_amount": Decimal("60000.00"),
-    "marginal_relief_87a": True,
-    "slabs": [
-        (Decimal("400000.00"), Decimal("0.00")),
-        (Decimal("800000.00"), Decimal("0.05")),
-        (Decimal("1200000.00"), Decimal("0.10")),
-        (Decimal("1600000.00"), Decimal("0.15")),
-        (Decimal("2000000.00"), Decimal("0.20")),
-        (Decimal("2400000.00"), Decimal("0.25")),
-        (None, Decimal("0.30")),
-    ],
-}
+BUDGET_2026_NEW_REGIME = _decode_regime_cfg(_TAX_POLICY["budget_2026_new_regime"])
 
+_CRYPTO_VDA_RAW = _TAX_POLICY["crypto_vda_default"]
 _CRYPTO_VDA_DEFAULT = {
-    "flat_rate": Decimal("0.30"),
-    "cess_rate": Decimal("0.04"),
-    "effective_rate": Decimal("0.312"),
-    "allow_loss_setoff": False,
+    "flat_rate": Decimal(str(_CRYPTO_VDA_RAW["flat_rate"])),
+    "cess_rate": Decimal(str(_CRYPTO_VDA_RAW["cess_rate"])),
+    "effective_rate": Decimal(str(_CRYPTO_VDA_RAW["effective_rate"])),
+    "allow_loss_setoff": bool(_CRYPTO_VDA_RAW["allow_loss_setoff"]),
 }
 
+_POST_RAW = _TAX_POLICY["post_2024_cap_gains"]
 _POST_2024_CAP_GAINS = {
     "equity": {
-        "holding_threshold_days": 365,
-        "stcg_rate": Decimal("0.20"),
-        "ltcg_rate": Decimal("0.125"),
-        "ltcg_exemption_limit": Decimal("125000.00"),
+        "holding_threshold_days": int(_POST_RAW["equity"]["holding_threshold_days"]),
+        "stcg_rate": Decimal(str(_POST_RAW["equity"]["stcg_rate"])),
+        "ltcg_rate": Decimal(str(_POST_RAW["equity"]["ltcg_rate"])),
+        "ltcg_exemption_limit": Decimal(str(_POST_RAW["equity"]["ltcg_exemption_limit"])),
     },
-    "debt_mutual_funds": {"tax_treatment": "SLAB_RATE"},
+    "debt_mutual_funds": dict(_POST_RAW["debt_mutual_funds"]),
     "bullion": {
-        "holding_threshold_days": 730,
-        "stcg_rate": "SLAB_RATE",
-        "ltcg_rate": Decimal("0.125"),
+        "holding_threshold_days": int(_POST_RAW["bullion"]["holding_threshold_days"]),
+        "stcg_rate": str(_POST_RAW["bullion"]["stcg_rate"]),
+        "ltcg_rate": Decimal(str(_POST_RAW["bullion"]["ltcg_rate"])),
     },
     "bonds_listed": {
-        "holding_threshold_days": 365,
-        "stcg_rate": "SLAB_RATE",
-        "ltcg_rate": Decimal("0.125"),
+        "holding_threshold_days": int(_POST_RAW["bonds_listed"]["holding_threshold_days"]),
+        "stcg_rate": str(_POST_RAW["bonds_listed"]["stcg_rate"]),
+        "ltcg_rate": Decimal(str(_POST_RAW["bonds_listed"]["ltcg_rate"])),
     },
     "crypto_vda": _CRYPTO_VDA_DEFAULT,
-    "fno_derivatives": {"tax_treatment": "SLAB_RATE"},
+    "fno_derivatives": dict(_POST_RAW["fno_derivatives"]),
 }
+
 
 def _clone_rules(rules: Dict[str, Any]) -> Dict[str, Any]:
     """Fast structural clone avoiding expensive copy.deepcopy over immutable Decimals/tuples."""
@@ -115,89 +97,72 @@ def _clone_rules(rules: Dict[str, Any]) -> Dict[str, Any]:
         "old_regime": {**rules["old_regime"], "slabs": list(rules["old_regime"]["slabs"])},
     }
 
-# Retained for backward compatibility with existing callers/tests
-BUDGET_2024_TAX_RULES = _clone_rules({
-    **_POST_2024_CAP_GAINS,
-    "version": "Union Budget 2024 (Finance (No. 2) Act, 2024)",
-    "statute_reference": "Income-tax Act, 1961 (post 23 Jul 2024 reform)",
-    "effective_date": "2024-07-23",
-    "new_regime": {
-        "standard_deduction": Decimal("75000.00"),
-        "rebate_87a_max_income": Decimal("700000.00"),
-        "rebate_87a_max_amount": Decimal("25000.00"),
-        "marginal_relief_87a": True,
-        "slabs": [
-            (Decimal("300000.00"), Decimal("0.00")),
-            (Decimal("700000.00"), Decimal("0.05")),
-            (Decimal("1000000.00"), Decimal("0.10")),
-            (Decimal("1200000.00"), Decimal("0.15")),
-            (Decimal("1500000.00"), Decimal("0.20")),
-            (None, Decimal("0.30")),
-        ],
-    },
-    "old_regime": OLD_REGIME_STANDARD,
-})
 
-TAX_RULES_BY_AY: Dict[str, Dict[str, Any]] = {
-    "2024-2025": {
-        "assessment_year": "2024-2025",
-        "financial_year": "2023-2024",
-        "version": "Finance Act, 2023 (Pre-Budget 2024)",
-        "statute_reference": "Income-tax Act, 1961 (FY 2023-24)",
-        "effective_date": "2023-04-01",
-        "equity": {
-            "holding_threshold_days": 365,
-            "stcg_rate": Decimal("0.15"),
-            "ltcg_rate": Decimal("0.10"),
-            "ltcg_exemption_limit": Decimal("100000.00"),
-        },
-        "debt_mutual_funds": {"tax_treatment": "SLAB_RATE"},
-        "bullion": {"holding_threshold_days": 1095, "stcg_rate": "SLAB_RATE", "ltcg_rate": Decimal("0.20")},
-        "bonds_listed": {"holding_threshold_days": 365, "stcg_rate": "SLAB_RATE", "ltcg_rate": Decimal("0.10")},
-        "crypto_vda": _CRYPTO_VDA_DEFAULT,
-        "fno_derivatives": {"tax_treatment": "SLAB_RATE"},
-        "new_regime": {
-            "standard_deduction": Decimal("50000.00"),
-            "rebate_87a_max_income": Decimal("700000.00"),
-            "rebate_87a_max_amount": Decimal("25000.00"),
-            "marginal_relief_87a": True,
-            "slabs": [
-                (Decimal("300000.00"), Decimal("0.00")),
-                (Decimal("600000.00"), Decimal("0.05")),
-                (Decimal("900000.00"), Decimal("0.10")),
-                (Decimal("1200000.00"), Decimal("0.15")),
-                (Decimal("1500000.00"), Decimal("0.20")),
-                (None, Decimal("0.30")),
-            ],
-        },
-        "old_regime": OLD_REGIME_STANDARD,
-    },
-    "2025-2026": {
-        **BUDGET_2024_TAX_RULES,
-        "assessment_year": "2025-2026",
-        "financial_year": "2024-2025",
-    },
-    "2026-2027": {
-        **BUDGET_2024_TAX_RULES,
-        "assessment_year": "2026-2027",
-        "financial_year": "2025-2026",
-        "version": "Union Budget 2025 (Finance Act, 2025)",
-        "statute_reference": "Income-tax Act, 1961 (Sec 115BAC & Sec 87A ₹12L Rebate)",
-        "effective_date": "2025-04-01",
-        "new_regime": BUDGET_2025_NEW_REGIME,
-    },
-    "2027-2028": {
-        **BUDGET_2024_TAX_RULES,
-        "assessment_year": "2027-2028",
-        "financial_year": "2026-2027",
-        "version": "Income-tax Act, 2025 & Union Budget 2026",
-        "statute_reference": "Income-tax Act, 2025 (effective 1 Apr 2026)",
-        "effective_date": "2026-04-01",
-        "new_regime": BUDGET_2026_NEW_REGIME,
-    },
+_REGIME_REFS = {
+    "budget_2025_new_regime": BUDGET_2025_NEW_REGIME,
+    "budget_2026_new_regime": BUDGET_2026_NEW_REGIME,
 }
 
-LATEST_STATUTORY_AY = "2027-2028"
+
+def _build_ay_entry(ay_raw: Dict[str, Any]) -> Dict[str, Any]:
+    cap_base = (
+        {
+            "equity": dict(_POST_2024_CAP_GAINS["equity"]),
+            "debt_mutual_funds": dict(_POST_2024_CAP_GAINS["debt_mutual_funds"]),
+            "bullion": dict(_POST_2024_CAP_GAINS["bullion"]),
+            "bonds_listed": dict(_POST_2024_CAP_GAINS["bonds_listed"]),
+            "crypto_vda": _CRYPTO_VDA_DEFAULT,
+            "fno_derivatives": dict(_POST_2024_CAP_GAINS["fno_derivatives"]),
+        }
+        if ay_raw.get("use_post_2024_cap_gains")
+        else {
+            "equity": {
+                "holding_threshold_days": int(ay_raw["equity"]["holding_threshold_days"]),
+                "stcg_rate": Decimal(str(ay_raw["equity"]["stcg_rate"])),
+                "ltcg_rate": Decimal(str(ay_raw["equity"]["ltcg_rate"])),
+                "ltcg_exemption_limit": Decimal(str(ay_raw["equity"]["ltcg_exemption_limit"])),
+            },
+            "debt_mutual_funds": {"tax_treatment": "SLAB_RATE"},
+            "bullion": {
+                "holding_threshold_days": int(ay_raw["bullion"]["holding_threshold_days"]),
+                "stcg_rate": str(ay_raw["bullion"]["stcg_rate"]),
+                "ltcg_rate": Decimal(str(ay_raw["bullion"]["ltcg_rate"])),
+            },
+            "bonds_listed": {
+                "holding_threshold_days": int(ay_raw["bonds_listed"]["holding_threshold_days"]),
+                "stcg_rate": str(ay_raw["bonds_listed"]["stcg_rate"]),
+                "ltcg_rate": Decimal(str(ay_raw["bonds_listed"]["ltcg_rate"])),
+            },
+            "crypto_vda": _CRYPTO_VDA_DEFAULT,
+            "fno_derivatives": {"tax_treatment": "SLAB_RATE"},
+        }
+    )
+    if "new_regime_ref" in ay_raw:
+        new_regime = _REGIME_REFS[ay_raw["new_regime_ref"]]
+    else:
+        new_regime = _decode_regime_cfg(ay_raw["new_regime"])
+
+    return {
+        **cap_base,
+        "assessment_year": ay_raw["assessment_year"],
+        "financial_year": ay_raw["financial_year"],
+        "version": ay_raw["version"],
+        "statute_reference": ay_raw["statute_reference"],
+        "effective_date": ay_raw["effective_date"],
+        "new_regime": new_regime,
+        "old_regime": OLD_REGIME_STANDARD,
+    }
+
+
+TAX_RULES_BY_AY: Dict[str, Dict[str, Any]] = {
+    ay_key: _build_ay_entry(ay_raw)
+    for ay_key, ay_raw in _TAX_POLICY["assessment_years"].items()
+}
+
+# Retained for backward compatibility with existing callers/tests
+BUDGET_2024_TAX_RULES = _clone_rules(TAX_RULES_BY_AY["2025-2026"])
+
+LATEST_STATUTORY_AY = str(_TAX_POLICY["latest_statutory_ay"])
 _AY_RE_SHORT = re.compile(r"^(\d{4})-(\d{2})$")
 _AY_RE_FULL = re.compile(r"^(\d{4})-(\d{4})$")
 _AY_PREFIX = re.compile(r"^(AY|FY)\s*", flags=re.IGNORECASE)
@@ -2281,7 +2246,6 @@ class TaxEngine(BaseCalculator):
         gross = max(Decimal("0.00"), to_decimal(gross_income))
         corp_nps = max(Decimal("0.00"), to_decimal(nps_80ccd_2))
         old_cfg = rules["old_regime"]
-        new_cfg = rules["new_regime"]
         cess_rate = Decimal("0.04")
 
         if gross <= Decimal("0.00"):

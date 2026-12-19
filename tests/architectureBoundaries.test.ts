@@ -26,6 +26,24 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
   "src/components/TopNav.tsx",
 ]);
 
+const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
+  "src/components/AccountAdjustModal.tsx",
+  "src/components/AccountsSection.tsx",
+  "src/components/BondsSection.tsx",
+  "src/components/BudgetsSection.tsx",
+  "src/components/CommandPalette.tsx",
+  "src/components/DashboardSection.tsx",
+  "src/components/EmailStatementStatusBanner.tsx",
+  "src/components/ExpensesSection.tsx",
+  "src/components/FamilySection.tsx",
+  "src/components/GoalsSection.tsx",
+  "src/components/IncomeSection.tsx",
+  "src/components/LedgerSection.tsx",
+  "src/components/MutualFundsSection.tsx",
+  "src/components/SettingsSection.tsx",
+  "src/components/StocksSection.tsx",
+]);
+
 function collectTsFiles(dir: string, out: string[] = []): string[] {
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, ent.name);
@@ -165,6 +183,13 @@ describe("Architecture Dependency Boundaries & Compiler-AST Cycle Guard", () => 
       (p) => !DIRECT_SUPABASE_COMPONENT_ALLOWLIST.has(p)
     );
     expect(unapprovedDirectSupabase).toEqual([]);
+
+    const unapprovedDirectSupabaseQueries = Array.from(new Set(directSupabaseComponents)).filter((p) => {
+      if (DIRECT_SUPABASE_QUERY_ALLOWLIST.has(p)) return false;
+      const src = fs.readFileSync(path.resolve(process.cwd(), p), "utf8");
+      return /(?<!Array)\.from\(|\.rpc\(/.test(src);
+    });
+    expect(unapprovedDirectSupabaseQueries).toEqual([]);
   });
 
   it("detects dynamic import(), CommonJS require(), and re-export cycles via TypeScript AST", () => {

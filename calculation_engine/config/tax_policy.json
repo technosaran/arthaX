@@ -1,0 +1,163 @@
+{
+  "latest_statutory_ay": "2027-2028",
+  "crypto_vda_default": {
+    "flat_rate": "0.30",
+    "cess_rate": "0.04",
+    "effective_rate": "0.312",
+    "allow_loss_setoff": false
+  },
+  "old_regime_standard": {
+    "standard_deduction": "50000.00",
+    "rebate_87a_max_income": "500000.00",
+    "rebate_87a_max_amount": "12500.00",
+    "marginal_relief_87a": false,
+    "slabs": [
+      ["250000.00", "0.00"],
+      ["500000.00", "0.05"],
+      ["1000000.00", "0.20"],
+      [null, "0.30"]
+    ]
+  },
+  "budget_2025_new_regime": {
+    "standard_deduction": "75000.00",
+    "rebate_87a_max_income": "1200000.00",
+    "rebate_87a_max_amount": "60000.00",
+    "marginal_relief_87a": true,
+    "slabs": [
+      ["400000.00", "0.00"],
+      ["800000.00", "0.05"],
+      ["1200000.00", "0.10"],
+      ["1600000.00", "0.15"],
+      ["2000000.00", "0.20"],
+      ["2400000.00", "0.25"],
+      [null, "0.30"]
+    ]
+  },
+  "budget_2026_new_regime": {
+    "standard_deduction": "75000.00",
+    "rebate_87a_max_income": "1200000.00",
+    "rebate_87a_max_amount": "60000.00",
+    "marginal_relief_87a": true,
+    "slabs": [
+      ["400000.00", "0.00"],
+      ["800000.00", "0.05"],
+      ["1200000.00", "0.10"],
+      ["1600000.00", "0.15"],
+      ["2000000.00", "0.20"],
+      ["2400000.00", "0.25"],
+      [null, "0.30"]
+    ]
+  },
+  "post_2024_cap_gains": {
+    "equity": {
+      "holding_threshold_days": 365,
+      "stcg_rate": "0.20",
+      "ltcg_rate": "0.125",
+      "ltcg_exemption_limit": "125000.00"
+    },
+    "debt_mutual_funds": {
+      "tax_treatment": "SLAB_RATE"
+    },
+    "bullion": {
+      "holding_threshold_days": 730,
+      "stcg_rate": "SLAB_RATE",
+      "ltcg_rate": "0.125"
+    },
+    "bonds_listed": {
+      "holding_threshold_days": 365,
+      "stcg_rate": "SLAB_RATE",
+      "ltcg_rate": "0.125"
+    },
+    "fno_derivatives": {
+      "tax_treatment": "SLAB_RATE"
+    }
+  },
+  "assessment_years": {
+    "2024-2025": {
+      "assessment_year": "2024-2025",
+      "financial_year": "2023-2024",
+      "label": "FY 2023–24 (AY 2024–25)",
+      "short_label": "FY 23–24",
+      "version": "Finance Act, 2023 (Pre-Budget 2024)",
+      "statute_reference": "Income-tax Act, 1961 (FY 2023-24)",
+      "statute_reference_display": "Income-tax Act, 1961 (FY 2023–24)",
+      "effective_date": "2023-04-01",
+      "equity": {
+        "holding_threshold_days": 365,
+        "stcg_rate": "0.15",
+        "ltcg_rate": "0.10",
+        "ltcg_exemption_limit": "100000.00"
+      },
+      "bullion": {
+        "holding_threshold_days": 1095,
+        "stcg_rate": "SLAB_RATE",
+        "ltcg_rate": "0.20"
+      },
+      "bonds_listed": {
+        "holding_threshold_days": 365,
+        "stcg_rate": "SLAB_RATE",
+        "ltcg_rate": "0.10"
+      },
+      "new_regime": {
+        "standard_deduction": "50000.00",
+        "rebate_87a_max_income": "700000.00",
+        "rebate_87a_max_amount": "25000.00",
+        "marginal_relief_87a": true,
+        "slabs": [
+          ["300000.00", "0.00"],
+          ["600000.00", "0.05"],
+          ["900000.00", "0.10"],
+          ["1200000.00", "0.15"],
+          ["1500000.00", "0.20"],
+          [null, "0.30"]
+        ]
+      }
+    },
+    "2025-2026": {
+      "assessment_year": "2025-2026",
+      "financial_year": "2024-2025",
+      "label": "FY 2024–25 (AY 2025–26)",
+      "short_label": "FY 24–25",
+      "version": "Union Budget 2024 (Finance (No. 2) Act, 2024)",
+      "statute_reference": "Income-tax Act, 1961 (post 23 Jul 2024 reform)",
+      "effective_date": "2024-07-23",
+      "use_post_2024_cap_gains": true,
+      "new_regime": {
+        "standard_deduction": "75000.00",
+        "rebate_87a_max_income": "700000.00",
+        "rebate_87a_max_amount": "25000.00",
+        "marginal_relief_87a": true,
+        "slabs": [
+          ["300000.00", "0.00"],
+          ["700000.00", "0.05"],
+          ["1000000.00", "0.10"],
+          ["1200000.00", "0.15"],
+          ["1500000.00", "0.20"],
+          [null, "0.30"]
+        ]
+      }
+    },
+    "2026-2027": {
+      "assessment_year": "2026-2027",
+      "financial_year": "2025-2026",
+      "label": "FY 2025–26 (AY 2026–27)",
+      "short_label": "FY 25–26",
+      "version": "Union Budget 2025 (Finance Act, 2025)",
+      "statute_reference": "Income-tax Act, 1961 (Sec 115BAC & Sec 87A ₹12L Rebate)",
+      "effective_date": "2025-04-01",
+      "use_post_2024_cap_gains": true,
+      "new_regime_ref": "budget_2025_new_regime"
+    },
+    "2027-2028": {
+      "assessment_year": "2027-2028",
+      "financial_year": "2026-2027",
+      "label": "Tax Year 2026–27 (AY 2027–28)",
+      "short_label": "FY 26–27",
+      "version": "Income-tax Act, 2025 & Union Budget 2026",
+      "statute_reference": "Income-tax Act, 2025 (effective 1 Apr 2026)",
+      "effective_date": "2026-04-01",
+      "use_post_2024_cap_gains": true,
+      "new_regime_ref": "budget_2026_new_regime"
+    }
+  }
+}

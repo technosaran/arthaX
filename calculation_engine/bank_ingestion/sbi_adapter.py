@@ -232,7 +232,7 @@ def parse_amount(val: Any) -> Decimal:
     except InvalidAmountError:
         raise
     except Exception as e:
-        raise InvalidAmountError(f"Invalid monetary amount format: '{val}'")
+        raise InvalidAmountError(f"Invalid monetary amount format: '{val}'") from e
 
 
 class SbiBankAdapter(BaseBankAdapter):
