@@ -4,9 +4,9 @@ import { coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
 import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/utils/monthUtils";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
-import { getMonthBounds, parseMonthParam } from "@/lib/backend/queryParams";
+import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
-import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics, type ExpenseSemanticInput } from "@/utils/transactionSemantics";
 import { logger } from "@/utils/logger";
 import {
   computeBullionHoldingValuation,
@@ -153,18 +153,36 @@ export const GET = createApiRoute({
           .from("accounts")
           .select("id, name, type, classification, balance, last_four")
           .eq("user_id", userId!),
-        supabaseAdmin
-          .from("expenses")
-          .select("id, amount, category, expense_date, title, notes, tags, transaction_type, transfer_id")
-          .eq("user_id", userId!)
-          .gte("expense_date", monthStart)
-          .lte("expense_date", monthEnd),
-        supabaseAdmin
-          .from("income")
-          .select("id, amount, category, received_date")
-          .eq("user_id", userId!)
-          .gte("received_date", monthStart)
-          .lte("received_date", monthEnd),
+        fetchAllPagedRows<ExpenseSemanticInput & {
+          id: string;
+          expense_date?: string | null;
+        }>(() =>
+          supabaseAdmin
+            .from("expenses")
+            .select("id, amount, category, expense_date, title, notes, tags, transaction_type, transfer_id")
+            .eq("user_id", userId!)
+            .gte("expense_date", monthStart)
+            .lte("expense_date", monthEnd)
+            .order("expense_date", { ascending: false })
+            .order("id", { ascending: false })
+        ),
+        fetchAllPagedRows<{
+          id: string;
+          amount: number | string;
+          category?: string | null;
+          received_date?: string | null;
+          transaction_type?: string | null;
+          transfer_id?: string | null;
+        }>(() =>
+          supabaseAdmin
+            .from("income")
+            .select("id, amount, category, received_date, transaction_type, transfer_id")
+            .eq("user_id", userId!)
+            .gte("received_date", monthStart)
+            .lte("received_date", monthEnd)
+            .order("received_date", { ascending: false })
+            .order("id", { ascending: false })
+        ),
         supabaseAdmin
           .from("budgets")
           .select("category, amount")
@@ -430,7 +448,16 @@ export const GET = createApiRoute({
       const rawExpenses = (expensesRes.data || []).filter(
         (e) => !isTransferOrFamily(e) && !parseExpenseSemantics(e).excludeFromCashflow
       );
-      const rawIncome = incomeRes.data || [];
+      const rawIncome = (incomeRes.data || []).filter((inc) => {
+        const txType = String(inc.transaction_type || "").toLowerCase();
+        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
+          return false;
+        }
+        if (inc.transfer_id) {
+          return false;
+        }
+        return true;
+      });
 
       const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => getSignedNetExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));

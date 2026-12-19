@@ -4,9 +4,10 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
-import { isValidUuid } from "@/lib/backend/queryParams";
+import { fetchAllPagedRows, isValidUuid } from "@/lib/backend/queryParams";
+import { syncFamilyMemberCurrentSpending } from "@/lib/backend/familySpending";
 import { isMissingColumnError } from "@/utils/supabaseErrors";
-import { addMoney, roundMoney } from "@/utils/money";
+import { roundMoney } from "@/utils/money";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { buildFamilyMemberTag } from "@/utils/familyMatcher";
@@ -85,12 +86,25 @@ export const GET = createApiRoute({
         .select("id, name, type, balance")
         .eq("user_id", userId!)
         .order("name", { ascending: true }),
-      supabaseAdmin
-        .from("expenses")
-        .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
-        .eq("user_id", userId!)
-        .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
-        .order("expense_date", { ascending: false }),
+      fetchAllPagedRows<{
+        id: string;
+        amount: number | string;
+        expense_date: string;
+        title: string;
+        notes?: string | null;
+        category?: string | null;
+        account_id?: string | null;
+        tags?: string[] | null;
+        created_at?: string;
+      }>(() =>
+        supabaseAdmin
+          .from("expenses")
+          .select("id, amount, expense_date, title, notes, category, account_id, tags, created_at")
+          .eq("user_id", userId!)
+          .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
+          .order("expense_date", { ascending: false })
+          .order("id", { ascending: false })
+      ),
     ]);
 
     if (mRes.error || aRes.error || expRes.error) {
@@ -183,24 +197,11 @@ export const POST = createApiRoute({
         return apiError("Could not record money transfer to family member.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      const nextSpending =
-        body.new_spending !== undefined
-          ? roundMoney(body.new_spending)
-          : addMoney(Number(member.current_spending || 0), amount);
-
-      const { error: updateErr } = await supabaseAdmin
-        .from("family_members")
-        .update({ current_spending: nextSpending })
-        .eq("id", member.id)
-        .eq("user_id", userId!);
-
-      if (updateErr) {
-        logger.warn("Failed to update member spending cache after transfer", "FamilyAPI", {
-          userId,
-          memberId: member.id,
-          error: updateErr.message,
-        });
-      }
+      const syncedTotals = await syncFamilyMemberCurrentSpending(userId!, [String(member.id)]);
+      const currentSpending =
+        syncedTotals[String(member.id)] !== undefined
+          ? syncedTotals[String(member.id)]
+          : roundMoney(Number(member.current_spending || 0) + (effectiveDate.slice(0, 7) === getLocalDateString(new Date(), "Asia/Kolkata").slice(0, 7) ? amount : 0));
 
       await invalidateUserCaches(
         userId!,
@@ -209,7 +210,7 @@ export const POST = createApiRoute({
       );
 
       return apiSuccess(
-        { expense: rpcResult, member_id: member.id, current_spending: nextSpending },
+        { expense: rpcResult, member_id: member.id, current_spending: currentSpending },
         undefined,
         201,
         req
@@ -345,25 +346,10 @@ export const DELETE = createApiRoute({
         return apiError("Could not reverse transfer record.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      if (memberIdParam && existingExpense?.amount) {
-        const { data: memRow } = await supabaseAdmin
-          .from("family_members")
-          .select("id, current_spending")
-          .eq("id", memberIdParam)
-          .eq("user_id", userId!)
-          .maybeSingle();
-
-        if (memRow) {
-          const updatedSpending = Math.max(
-            0,
-            roundMoney(Number(memRow.current_spending || 0) - Number(existingExpense.amount || 0))
-          );
-          await supabaseAdmin
-            .from("family_members")
-            .update({ current_spending: updatedSpending })
-            .eq("id", memberIdParam)
-            .eq("user_id", userId!);
-        }
+      if (memberIdParam) {
+        await syncFamilyMemberCurrentSpending(userId!, [memberIdParam]);
+      } else {
+        await syncFamilyMemberCurrentSpending(userId!);
       }
 
       const monthPrefix =

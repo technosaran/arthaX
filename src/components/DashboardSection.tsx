@@ -244,6 +244,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     projectedMonthEndExpense: number;
     inflowsCount?: number;
   } | null>(null);
+  const [analyticsCategoryBreakdown, setAnalyticsCategoryBreakdown] = useState<
+    Array<{ category: string; amount: number; percentage: number; count: number }> | null
+  >(null);
   const [livePortfolioAssets, setLivePortfolioAssets] = useState<number | null>(
     initialCache?.livePortfolioAssets ?? null
   );
@@ -651,6 +654,9 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           if (Array.isArray(analyticsPayload.budgetStatus)) {
             setBudgetStatus(analyticsPayload.budgetStatus);
           }
+          if (Array.isArray(analyticsPayload.categoryBreakdown)) {
+            setAnalyticsCategoryBreakdown(analyticsPayload.categoryBreakdown);
+          }
           if (analyticsPayload.monthlyCashFlow && analyticsPayload.velocity) {
             setAnalyticsCashFlow({
               totalIncome: Number(analyticsPayload.monthlyCashFlow.totalIncome || 0),
@@ -1010,8 +1016,23 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
     return ensureDistinctSegmentColors(segments);
   }, [cryptoHoldings, formatUSD]);
 
-  // Top Expense Categories this Month (split-, refund-, and exclusion-aware to match totalMonthExpense)
+  // Top Expense Categories this Month (uses full-month server analytics when available, else paginated active month expenses)
   const topExpenseCategories = useMemo(() => {
+    if (analyticsCategoryBreakdown && analyticsCategoryBreakdown.length > 0) {
+      return analyticsCategoryBreakdown
+        .filter((item) => Number(item.amount) > 0)
+        .slice(0, 5)
+        .map((item, index) => ({
+          category: item.category,
+          amount: Number(item.amount) || 0,
+          percentage:
+            totalMonthExpense > 0
+              ? Math.min(100, Math.max(0, Math.round((Number(item.amount) / totalMonthExpense) * 100)))
+              : Math.min(100, Math.max(0, Math.round(Number(item.percentage) || 0))),
+          color: CHART_PALETTE[index % CHART_PALETTE.length],
+        }));
+    }
+
     const catMap = currentMonthExpenses.reduce((acc, curr) => {
       for (const alloc of expandExpenseCategoryAllocations(curr)) {
         const cat = alloc.category || "Other";
@@ -1033,7 +1054,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             : 0,
         color: CHART_PALETTE[index % CHART_PALETTE.length],
       }));
-  }, [currentMonthExpenses, totalMonthExpense]);
+  }, [analyticsCategoryBreakdown, currentMonthExpenses, totalMonthExpense]);
 
   // Combined Recent Activity (Latest 5 items)
   const recentActivities: ActivityItem[] = useMemo(() => {

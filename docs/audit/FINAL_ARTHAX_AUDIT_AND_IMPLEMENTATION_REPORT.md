@@ -10,7 +10,7 @@
 
 Completed an end-to-end, evidence-driven repository cleanup, dependency/CI consolidation, financial-policy synchronization, adapter cleanup, browser-to-BFF security boundary migration, operations/DR documentation, and multi-gate regression verification across ArthaX (`Next.js 16.5.2`, `Python 3.12 FastAPI AFCE`, `Supabase/PostgreSQL`, and `Expo React Native`).
 
-All automated verification suites (TypeScript, ESLint, `139` Vitest files / `1,021` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, full `pyflakes` repo scan, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities. (Note: historical `2026-12-18` count of `999` in [TEST_COVERAGE_REPORT.md](./TEST_COVERAGE_REPORT.md) preceded the `+22` net tests added across cleanup/audit remediation; `1,000` was the `3098b7a` baseline.)
+All automated verification suites (TypeScript, ESLint, `140` Vitest files / `1,023` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, full `pyflakes` repo scan, live Staging isolation, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities. (Note: historical `2026-12-18` count of `999` in [TEST_COVERAGE_REPORT.md](./TEST_COVERAGE_REPORT.md) preceded the `+24` net tests added across cleanup/audit remediation; `1,000` was the `3098b7a` baseline.)
 
 ---
 
@@ -51,14 +51,14 @@ All automated verification suites (TypeScript, ESLint, `139` Vitest files / `1,0
 |---|---|---|---|
 | `npm run typecheck` (`tsc --noEmit`) | Entire Next.js / TypeScript workspace | **PASS** (`exit 0`) | Latest local pass |
 | `npm run lint` (`eslint`) | ESLint rules across `src/` & `tests/` | **PASS** (`exit 0`) | `0` errors, `0` warnings |
-| `npm run test` (Vitest) | Unit, API, financial parity (incl. live 9-engine parity & Jan 1 rollover), PGlite 72-migration & boundary AST | **PASS** (`139` files, `1,021` tests) | Latest local pass |
+| `npm run test` (Vitest) | Unit, API, >1k-row dashboard pagination, family transfer sync, parity (9-engine & Jan 1), PGlite 72-migration & AST | **PASS** (`140` files, `1,023` tests) | Latest local pass |
 | `npm run test:py` (Pytest) | Python AFCE unit, parity, security & parser corpus | **PASS** (`429` passed, `3` library deprecation warnings) | Latest local pass |
 | `pyflakes` (All Python) | `api/` + `calculation_engine/` (production + all tests) | **PASS** (`exit 0`, `0` warnings) | Latest local pass |
 | `npm run build` (`next build`) | Turbopack production build & static/dynamic routes | **PASS** (`exit 0`) | Latest local pass |
 | `npm run test:e2e` (Playwright) | Chromium critical journeys, auth redirects, two-user isolation, BFF checks, statement upload | **PASS** (`4` passed) | Latest local pass (`3.6m`, `mock-backend.cjs`) |
 | Mobile (`tsc --noEmit` & `verifyAfceEngine.js`) | React Native / Expo TS + AFCE offline math checks | **PASS** (`exit 0`, `4/4` checks) | Latest local pass |
 | `npm audit --omit=dev` | Production Node dependencies | **PASS** (`0` vulnerabilities) | Latest local pass |
-| GitHub Actions CI | `CI / Production Quality Gate` on `b982ba9`–`adf621a` | **PASS** (`8/8` jobs on each run) | `adf621a` (`50475806396`) confirmed green; new push triggers CI |
+| GitHub Actions CI | `CI / Production Quality Gate` on `b982ba9`–`cf3d50b` | **PASS** (`8/8` jobs on each run) | `cf3d50b` (`50493359273`) confirmed green; final release push watched to completion |
 
 ---
 

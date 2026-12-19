@@ -57,3 +57,52 @@ export function getMonthBounds(monthStr: string): {
 
   return { start, end, nextMonthStart, lastDay };
 }
+
+export interface SupabasePagedResult<T> {
+  data: T[] | null;
+  error: { code?: string | null; message: string } | null;
+}
+
+/**
+ * Fetches all rows across PostgREST 1,000-row limits via deterministic `.range(from, to)` paging.
+ * Falls back cleanly to a single awaited query when running under minimal unit-test mocks without `.range()`.
+ */
+export async function fetchAllPagedRows<T>(
+  buildQuery: () => unknown,
+  pageSize: number = 1000,
+  maxPages: number = 25
+): Promise<SupabasePagedResult<T>> {
+  const probe = buildQuery() as {
+    range?: (from: number, to: number) => PromiseLike<SupabasePagedResult<T>>;
+  } & PromiseLike<SupabasePagedResult<T>>;
+
+  if (typeof probe.range !== "function") {
+    return await probe;
+  }
+
+  const allRows: T[] = [];
+  let page = 0;
+
+  while (page < maxPages) {
+    const q = buildQuery() as {
+      range: (from: number, to: number) => PromiseLike<SupabasePagedResult<T>>;
+    };
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await q.range(from, to);
+
+    if (error) {
+      return { data: null, error };
+    }
+
+    const batch = Array.isArray(data) ? data : [];
+    allRows.push(...batch);
+
+    if (batch.length < pageSize) {
+      break;
+    }
+    page += 1;
+  }
+
+  return { data: allRows, error: null };
+}

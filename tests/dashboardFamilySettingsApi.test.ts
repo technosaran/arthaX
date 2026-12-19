@@ -90,6 +90,7 @@ function createChain(table: string, result: SupabaseResult, recorders: ChainReco
     return chain;
   });
   chain.gte = vi.fn(() => chain);
+  chain.lte = vi.fn(() => chain);
   chain.lt = vi.fn(() => chain);
   chain.or = vi.fn(() => chain);
   chain.order = vi.fn(() => chain);
@@ -237,6 +238,38 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
           )
         )
         .mockImplementationOnce((table: string) =>
+          createChain(
+            table,
+            { data: [{ id: UUID_1, name: "Meera", phone: null, upi_vpa: null, aliases: [], current_spending: 1000 }], error: null },
+            recorders
+          )
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(
+            table,
+            {
+              data: [
+                {
+                  id: "exp-prev",
+                  amount: 1000,
+                  title: "Money sent to Meera",
+                  category: "Family & Child Care",
+                  tags: ["family", `family_member:${UUID_1}`],
+                },
+                {
+                  id: "exp-new",
+                  amount: 5000,
+                  title: "Money sent to Meera",
+                  category: "Family & Child Care",
+                  tags: ["family", `family_member:${UUID_1}`],
+                },
+              ],
+              error: null,
+            },
+            recorders
+          )
+        )
+        .mockImplementationOnce((table: string) =>
           createChain(table, { data: { id: UUID_1, current_spending: 6000 }, error: null }, recorders)
         );
       mocks.rpc.mockResolvedValueOnce({ data: { id: "exp-new" }, error: null });
@@ -287,7 +320,29 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
           )
         )
         .mockImplementationOnce((table: string) =>
-          createChain(table, { data: { id: UUID_1, current_spending: 5000 }, error: null }, recorders)
+          createChain(
+            table,
+            { data: [{ id: UUID_1, name: "Meera", phone: null, upi_vpa: null, aliases: [], current_spending: 5000 }], error: null },
+            recorders
+          )
+        )
+        .mockImplementationOnce((table: string) =>
+          createChain(
+            table,
+            {
+              data: [
+                {
+                  id: "exp-remain",
+                  amount: 2500,
+                  title: "Money sent to Meera",
+                  category: "Family & Child Care",
+                  tags: ["family", `family_member:${UUID_1}`],
+                },
+              ],
+              error: null,
+            },
+            recorders
+          )
         )
         .mockImplementationOnce((table: string) =>
           createChain(table, { data: { id: UUID_1, current_spending: 2500 }, error: null }, recorders)
@@ -304,7 +359,7 @@ describe("Dashboard, Family & User Settings BFF API Routes", () => {
         p_expense_id: UUID_2,
         p_user_id: "user-123",
       });
-      expect((recorders[3].updated as { current_spending: number }).current_spending).toBe(2500);
+      expect((recorders[4].updated as { current_spending: number }).current_spending).toBe(2500);
     });
   });
 

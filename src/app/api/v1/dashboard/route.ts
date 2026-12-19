@@ -1,7 +1,7 @@
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
-import { getMonthBounds, parseMonthParam } from "@/lib/backend/queryParams";
+import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { getCurrentMonthYear } from "@/utils/monthUtils";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
@@ -35,32 +35,36 @@ export const GET = createApiRoute({
         .from("accounts")
         .select("id, name, type, balance, last_four, classification")
         .eq("user_id", userId!),
-      supabaseAdmin
-        .from("expenses")
-        .select(
-          "id, title, amount, category, account_id, expense_date, notes, tags, created_at, transaction_type, transfer_id"
-        )
-        .eq("user_id", userId!)
-        .gte("expense_date", monthStart)
-        .lt("expense_date", nextMonthStart)
-        .order("expense_date", { ascending: false })
-        .limit(250),
-      supabaseAdmin
-        .from("income")
-        .select(
-          "id, title, amount, category, account_id, received_date, notes, tags, created_at, transaction_type, transfer_id"
-        )
-        .eq("user_id", userId!)
-        .gte("received_date", monthStart)
-        .lt("received_date", nextMonthStart)
-        .order("received_date", { ascending: false })
-        .limit(200),
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("expenses")
+          .select(
+            "id, title, amount, category, account_id, expense_date, notes, tags, created_at, transaction_type, transfer_id"
+          )
+          .eq("user_id", userId!)
+          .gte("expense_date", monthStart)
+          .lt("expense_date", nextMonthStart)
+          .order("expense_date", { ascending: false })
+          .order("id", { ascending: false })
+      ),
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("income")
+          .select(
+            "id, title, amount, category, account_id, received_date, notes, tags, created_at, transaction_type, transfer_id"
+          )
+          .eq("user_id", userId!)
+          .gte("received_date", monthStart)
+          .lt("received_date", nextMonthStart)
+          .order("received_date", { ascending: false })
+          .order("id", { ascending: false })
+      ),
       supabaseAdmin
         .from("transfers")
         .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
         .eq("user_id", userId!)
         .order("transfer_date", { ascending: false })
-        .limit(25),
+        .limit(50),
       supabaseAdmin
         .from("crypto_holdings")
         .select("asset, total_value_usd")

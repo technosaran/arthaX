@@ -2,6 +2,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { syncFamilyMemberCurrentSpending } from "@/lib/backend/familySpending";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
 import {
@@ -241,6 +242,7 @@ export const POST = createApiRoute({
     }
 
     if (updatedExpenses > 0) {
+      await syncFamilyMemberCurrentSpending(userId!);
       await invalidateUserCaches(userId!, ["EXPENSES", "LEDGER", "BUDGETS", "ANALYTICS"]);
       await invalidateCachedData([getUserCacheKey(userId!, CACHE_KEYS.FAMILY_MEMBERS)]);
     }
