@@ -29,10 +29,8 @@ const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
   "src/components/BudgetsSection.tsx",
   "src/components/CommandPalette.tsx",
   "src/components/DashboardSection.tsx",
-  "src/components/ExpensesSection.tsx",
   "src/components/FamilySection.tsx",
   "src/components/GoalsSection.tsx",
-  "src/components/IncomeSection.tsx",
   "src/components/LedgerSection.tsx",
   "src/components/SettingsSection.tsx",
 ]);

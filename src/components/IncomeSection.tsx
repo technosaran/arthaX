@@ -41,7 +41,7 @@ import {
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
-import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { fetchAllTransactionsByType, fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import {
   extractRuleSuggestionFromTransaction,
   isNeedsReviewTransaction,
@@ -292,32 +292,35 @@ export default function IncomeSection() {
           }
         }
 
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("accounts")
-          .select("id, name, type, balance, last_four, classification")
-          .eq("user_id", user.id)
-          .order("name", { ascending: true });
+        const res = await fetchWithNetworkRetry("/api/v1/accounts");
+        const json = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(res);
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
           setErrorMsg((prev) => prev || "Unable to load linked accounts.");
-        } else if (data) {
-          const mapped: AccountItem[] = data.map((a) => ({
-            id: a.id,
-            name: a.name,
-            type: a.type,
-            classification:
-              a.classification ||
-              (a.type?.toLowerCase().includes("credit") ||
-              a.name?.toLowerCase().includes("credit") ||
-              a.type?.toLowerCase().includes("loan")
-                ? "liability"
-                : "asset"),
-            balance: Number(a.balance) || 0,
-            last_four: a.last_four,
-          }));
+        } else {
+          const mapped: AccountItem[] = json.data
+            .map((a) => {
+              const name = String(a.name || "");
+              const type = String(a.type || "Savings Account");
+              const rawClass = a.classification as "asset" | "liability" | undefined;
+              return {
+                id: String(a.id),
+                name,
+                type,
+                classification:
+                  rawClass ||
+                  (type.toLowerCase().includes("credit") ||
+                  name.toLowerCase().includes("credit") ||
+                  type.toLowerCase().includes("loan")
+                    ? "liability"
+                    : "asset"),
+                balance: Number(a.balance) || 0,
+                last_four: a.last_four ? String(a.last_four) : undefined,
+              };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name));
           setAccounts(mapped);
           saveToCache(redisAccountsKey, mapped, 3600);
         }
@@ -365,29 +368,24 @@ export default function IncomeSection() {
           }
         }
 
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("income")
-          .select("id, title, amount, category, frequency, account_id, received_date, notes, tags, created_at")
-          .eq("user_id", user.id)
-          .order("received_date", { ascending: false });
+        const incRes = await fetchAllTransactionsByType<Record<string, unknown>>("income");
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
+        if (!incRes.ok) {
           setErrorMsg("Unable to retrieve income records. Please try again.");
-        } else if (data) {
-          const mapped: IncomeItem[] = data.map((item) => ({
-            id: item.id,
-            title: item.title,
+        } else {
+          const mapped: IncomeItem[] = incRes.data.map((item) => ({
+            id: String(item.id),
+            title: String(item.title || ""),
             amount: Number(item.amount) || 0,
-            category: item.category,
-            frequency: item.frequency,
-            account_id: item.account_id,
-            received_date: item.received_date,
-            notes: item.notes,
-            tags: Array.isArray(item.tags) ? item.tags : [],
-            created_at: item.created_at,
+            category: String(item.category || "Other"),
+            frequency: String(item.frequency || "Monthly"),
+            account_id: item.account_id ? String(item.account_id) : null,
+            received_date: String(item.received_date || item.date || ""),
+            notes: item.notes ? String(item.notes) : null,
+            tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+            created_at: item.created_at ? String(item.created_at) : undefined,
           }));
 
           setIncomes(mapped);

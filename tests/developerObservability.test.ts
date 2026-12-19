@@ -636,5 +636,24 @@ describe("Developer Observability & Admin Security Suite", () => {
       expect(formatted).toContain("/bot[REDACTED]/");
       errSpy.mockRestore();
     });
+
+    it("serializes plain PostgREST/database error objects safely without [object Object] while redacting tokens", async () => {
+      const { logger } = await import("@/utils/logger");
+      const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      logger.error("RPC failed", "WorkspaceWipe", {
+        code: "42P01",
+        message: 'relation "public.missing_table" does not exist',
+        access_token: "secret-leak-123",
+      });
+
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const formatted = String(errSpy.mock.calls[0][0]);
+      expect(formatted).not.toContain("[object Object]");
+      expect(formatted).not.toContain("secret-leak-123");
+      expect(formatted).toContain('"code":"42P01"');
+      expect(formatted).toContain('"access_token":"[REDACTED]"');
+      errSpy.mockRestore();
+    });
   });
 });

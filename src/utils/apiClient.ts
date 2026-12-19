@@ -75,3 +75,46 @@ export async function fetchWithNetworkRetry(
   }
   throw lastErr;
 }
+
+/**
+ * Fetches all cursor-paginated transaction rows of a given type ("expense" | "income")
+ * from the authenticated BFF `/api/v1/transactions` endpoint without row truncation.
+ */
+export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
+  type: "expense" | "income",
+  options?: { maxPages?: number }
+): Promise<{ ok: true; data: T[] } | { ok: false; error: string }> {
+  const maxPages = options?.maxPages ?? 50;
+  const collected: T[] = [];
+  let cursor: string | null = null;
+  let pageCount = 0;
+
+  while (pageCount < maxPages) {
+    const qs = new URLSearchParams({ type, limit: "100" });
+    if (cursor) qs.set("cursor", cursor);
+
+    const res = await fetchWithNetworkRetry(`/api/v1/transactions?${qs.toString()}`);
+    const json = await readJsonSafe<{
+      success?: boolean;
+      data?: T[];
+      meta?: { nextCursor?: string | null };
+    }>(res);
+
+    if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+      return {
+        ok: false,
+        error: extractApiErrorMessage(json, `Failed to load ${type} records.`),
+      };
+    }
+
+    collected.push(...json.data);
+    const nextCursor = json.meta?.nextCursor || null;
+    if (!nextCursor || nextCursor === cursor || json.data.length === 0) {
+      break;
+    }
+    cursor = nextCursor;
+    pageCount += 1;
+  }
+
+  return { ok: true, data: collected };
+}

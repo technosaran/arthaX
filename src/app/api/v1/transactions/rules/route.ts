@@ -14,6 +14,7 @@ const CreateClassificationRuleSchema = z.object({
   match_pattern: z.string().min(2).max(100),
   assigned_category: z.string().min(2).max(50),
   assigned_type: z.enum(["EXPENSE", "INCOME", "TRANSFER", "INVESTMENT", "REFUND"]),
+  expense_ids: z.array(z.string().uuid()).max(200).optional(),
 });
 
 export const GET = createApiRoute({
@@ -355,13 +356,16 @@ export const POST = createApiRoute({
         if (typeof unlinkedProbe?.is === "function") {
           const { data: unlinkedRows, error: unlinkedErr } = await unlinkedProbe.is("canonical_transaction_id", null);
           if (!unlinkedErr && Array.isArray(unlinkedRows)) {
-            const matchingUnlinked = unlinkedRows.filter((exp) =>
-              matchesRuleOnLedgerRow({
-                matchField: match_field,
-                matchPattern: cleanPattern,
-                title: exp.title,
-                notes: exp.notes,
-              })
+            const explicitIds = new Set(body.expense_ids || []);
+            const matchingUnlinked = unlinkedRows.filter(
+              (exp) =>
+                explicitIds.has(exp.id) ||
+                matchesRuleOnLedgerRow({
+                  matchField: match_field,
+                  matchPattern: cleanPattern,
+                  title: exp.title,
+                  notes: exp.notes,
+                })
             );
             const CHUNK = 20;
             for (let i = 0; i < matchingUnlinked.length; i += CHUNK) {

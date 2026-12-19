@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-19  
 **Branch:** `main` (all non-`main` branches integrated & deleted)  
-**Verified Commit Range:** `eb235f4` (pre-cleanup baseline) → `ca3d8c1` (latest code/test commit) + documentation closure  
+**Verified Commit Range:** `eb235f4` (pre-cleanup baseline) → `8005baf` (`CI run 50472160765` green) → current logging & `IncomeSection`/`ExpensesSection` remediation on `main`  
 
 ---
 
@@ -10,19 +10,20 @@
 
 Completed an end-to-end, evidence-driven repository cleanup, dependency/CI consolidation, financial-policy synchronization, adapter cleanup, browser-to-BFF security boundary migration, operations/DR documentation, and multi-gate regression verification across ArthaX (`Next.js 16.5.2`, `Python 3.12 FastAPI AFCE`, `Supabase/PostgreSQL`, and `Expo React Native`).
 
-All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,003` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, `pyflakes` production scan, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities.
+All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,004` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, `pyflakes` production scan, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities. (Note: historical `2026-12-18` count of `999` in [TEST_COVERAGE_REPORT.md](./TEST_COVERAGE_REPORT.md) preceded the `+5` tests added during cleanup/audit remediation; `1,000` was the `3098b7a` baseline.)
 
 ---
 
 ## 2. Original Baseline vs. Post-Hardening State
 
 - **Baseline (`eb235f4`):** `733` git-tracked files, `@vercel/analytics` missing from local `node_modules`, PGlite multi-tenant RLS test flaking at `5000ms` timeout under worker contention, internal TS tax surcharge duplication (`embeddedEngine.ts` vs `taxRules.ts`), `7` duplicated Supabase error predicates, duplicated Python statement HTTP transport, monolithic `fnoCalculations.ts` (`2,940` physical lines) and `embeddedEngine.ts` (`2,839` physical lines), latent unimported exceptions in `portfolio_engine.py`, `11` open Dependabot PRs, duplicated statutory tax presets across Python/TS, and `AccountAdjustModal` / `StocksSection` / `AccountsSection` making direct browser `.from()` / `.rpc()` calls.
-- **Current State (`main` @ `ca3d8c1`+):**
+- **Current State (`main`):**
   - Single active branch (`main`) with all `12` stale/Dependabot remote branches cleanly integrated & deleted (`0` open PRs).
   - Clean modular domain layout (`src/utils/fno/*`, `src/lib/engine/{portfolioEngine,forecastAnomalyEngine}.ts`, `src/utils/supabaseErrors.ts`, `src/utils/workspaceExportClient.ts`, `src/lib/backend/pythonStatementBridge.ts`).
   - Shared single-source `calculation_engine/config/tax_policy.json` powering both Python `tax_engine.py` and TS `taxRules.ts`.
   - `pyflakes` cleanly passing (`0` warnings) across all production Python modules.
-  - Hardened UI boundary guard (`DIRECT_SUPABASE_QUERY_ALLOWLIST` reduced `15 → 9` components after migrating `AccountAdjustModal`, `StocksSection`, and `AccountsSection`).
+  - Hardened structured logger (`src/utils/logger.ts`) eliminating `[object Object]` error logs and double-bracket redaction artifacts.
+  - Hardened UI boundary guard (`DIRECT_SUPABASE_QUERY_ALLOWLIST` reduced `15 → 7` components after migrating `AccountAdjustModal`, `StocksSection`, `AccountsSection`, `IncomeSection`, and `ExpensesSection`).
 
 ---
 
@@ -35,8 +36,9 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 | **AUD-003 (`8fac0df`)** | Financial Engine & Tax Policy Parity | Statutory AY `2024-2025`–`2027-2028` tax slabs, 87A rebates, and CG rates duplicated in Python & TS | `calculation_engine/config/tax_policy.json`, `calculation_engine/modules/tax_engine.py`, `src/utils/taxRules.ts`, `tests/taxRulesAndApi.test.ts` | **Fixed:** Extracted canonical JSON policy shared by Python & TS (preserving `Decimal` & object identity invariants) | `taxRulesAndApi.test.ts`, `test_tax_engine.py` (`429/429` Pytest, `1,001/1,001` Vitest) |
 | **AUD-004 & AUD-007 (`8fac0df`)** | Statement Parsers & Code Quality | Unused local `reported_opening`, `closing_balance`, `header_line`, `new_cfg`; inverted type import `fno/types.ts` → `./charges` | `axis_adapter.py`, `hdfc_adapter.py`, `icici_adapter.py`, `kotak_adapter.py`, `sbi_adapter.py`, `tax_engine.py`, `src/utils/fno/{types,charges}.ts` | **Fixed:** Removed dead locals, added `from e` chaining in `sbi_adapter.py`, made `fno/types.ts` zero-dependency | `pyflakes` (`exit 0`), `pytest` (`429/429`), `eslint` (`0` warnings) |
 | **AUD-005 (`0657503`)** | Backend Security & Route Audit | `48` API routes use `supabaseAdmin` (elevated privileges) | Audit across all `48` routes under `src/app/api/` | **Verified Clean:** All `42` authenticated `/api/v1/*` routes enforce auth + `rateLimit` + `user_id` scoping; all `5` non-cron/webhook `csrf=false` routes (`health`, `crypto/trades`, `gmail/oauth`, `gmail/callback`, `zerodha/callback`) are `GET`-only | Static route matrix + existing RLS/API auth suites |
-| **AUD-002 (`0657503`, `ca3d8c1`)** | UI/BFF Security Boundaries | Direct browser `.from()` / `.rpc()` calls in legacy components bypass server Zod validation & audit logs | `src/components/{AccountAdjustModal,StocksSection,AccountsSection}.tsx`, `src/app/api/v1/accounts/[id]/route.ts`, `src/app/api/v1/accounts/route.ts`, `tests/architectureBoundaries.test.ts`, `tests/accountDeletion.test.ts` | **Partially Fixed (`15 → 9` remaining):** Added atomic server `balance_adjustment` to `PATCH /api/v1/accounts/[id]`; migrated `AccountAdjustModal`, `StocksSection`, and `AccountsSection` DB operations to `/api/v1/*`; tightened `DIRECT_SUPABASE_QUERY_ALLOWLIST` in `architectureBoundaries.test.ts` | `accountDeletion.test.ts`, `architectureBoundaries.test.ts`, Playwright E2E (`4/4`), CI `50471214813` |
-| **AUD-001 & Phase 9–12 Docs** | DB Sync, Operations, UI/UX, Innovation, Jan 2027 | Consolidated operational runbooks, UI audit metrics, and fresh-start readiness | `docs/audit/{INITIAL_AUDIT_REPORT,JANUARY_2027_READINESS,OPERATIONS_AND_RECOVERY,PRODUCT_INNOVATION_ROADMAP,UI_UX_AUDIT}.md`, `docs/cleanup/POST_CLEANUP_REVIEW.md` | **Verified & Documented:** Confirmed `Deploy Supabase Migrations` (`50291467043`) & `Nightly Backup` (`50229108602`) green; documented non-destructive Jan 1, 2027 strategy | Live GitHub workflow logs & schema replay tests |
+| **AUD-002 (`0657503`, `ca3d8c1`, current)** | UI/BFF Security Boundaries | Direct browser `.from()` / `.rpc()` calls in legacy components bypass server Zod validation & audit logs | `src/components/{AccountAdjustModal,StocksSection,AccountsSection,IncomeSection,ExpensesSection}.tsx`, `src/utils/apiClient.ts` (`fetchAllTransactionsByType`), `src/app/api/v1/accounts/`, `src/app/api/v1/transactions/rules/route.ts`, `tests/architectureBoundaries.test.ts`, `tests/accountDeletion.test.ts` | **Partially Fixed (`15 → 7` remaining):** Added atomic server `balance_adjustment` & server `expense_ids` rule propagation; migrated `AccountAdjustModal`, `StocksSection`, `AccountsSection`, `IncomeSection`, and `ExpensesSection` DB queries/mutations onto `/api/v1/*`; tightened `DIRECT_SUPABASE_QUERY_ALLOWLIST` in `architectureBoundaries.test.ts` | `accountDeletion.test.ts`, `architectureBoundaries.test.ts`, `Vitest` (`1,004`), Playwright E2E (`4/4`) |
+| **AUD-009 (current)** | Monitoring & Error Serialization | Plain PostgREST error objects serialized as `[object Object]`; already-redacted strings could produce `[REDACTED]]` | `src/utils/logger.ts`, `tests/developerObservability.test.ts` | **Fixed:** Added `formatUnknownError()` with secret/token sanitization and fixed `scrubSensitiveString` negative lookahead | `tests/developerObservability.test.ts` (`10/10`) |
+| **AUD-001 & Phase 9–12 Docs** | DB Sync, Operations, UI/UX, Innovation, Jan 2027 | Consolidated operational runbooks, UI audit metrics, and fresh-start readiness | `docs/audit/{INITIAL_AUDIT_REPORT,JANUARY_2027_READINESS,OPERATIONS_AND_RECOVERY,PRODUCT_INNOVATION_ROADMAP,UI_UX_AUDIT}.md`, `docs/cleanup/POST_CLEANUP_REVIEW.md` | **Verified & Documented:** Confirmed `Deploy Supabase Migrations` (`50291467043`) & `Nightly Backup` (`50229108602`) green; documented non-destructive Jan 1, 2027 strategy | Live GitHub workflow logs (`50472160765` on `8005baf` **8/8** green) & schema replay tests |
 
 ---
 
@@ -44,16 +46,16 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 
 | Suite / Command | Scope | Result | Timing / Notes |
 |---|---|---|---|
-| `npm run typecheck` (`tsc --noEmit`) | Entire Next.js / TypeScript workspace | **PASS** (`exit 0`) | Verified on `ca3d8c1` |
-| `npm run lint` (`eslint`) | ESLint rules across `src/` & `tests/` | **PASS** (`exit 0`) | `0` errors, `0` warnings (`ca3d8c1`) |
-| `npm run test` (Vitest) | Unit, API, financial parity, PGlite 72-migration & boundary AST | **PASS** (`135` files, `1,003` tests) | `69.49s` (`ca3d8c1`) |
-| `npm run test:py` (Pytest) | Python AFCE unit, parity, security & parser corpus | **PASS** (`429` passed, `3` library deprecation warnings) | `25.71s` (`ca3d8c1`) |
+| `npm run typecheck` (`tsc --noEmit`) | Entire Next.js / TypeScript workspace | **PASS** (`exit 0`) | Latest local pass |
+| `npm run lint` (`eslint`) | ESLint rules across `src/` & `tests/` | **PASS** (`exit 0`) | `0` errors, `0` warnings |
+| `npm run test` (Vitest) | Unit, API, financial parity, PGlite 72-migration & boundary AST | **PASS** (`135` files, `1,004` tests) | `70.51s` |
+| `npm run test:py` (Pytest) | Python AFCE unit, parity, security & parser corpus | **PASS** (`429` passed, `3` library deprecation warnings) | `25.71s` (`ca3d8c1`; no Python edits after) |
 | `pyflakes` (Production Python) | `api/` + `calculation_engine/{api,core,modules,bank_ingestion,investment_ingestion,intelligence,audit}` | **PASS** (`exit 0`, `0` warnings) | Verified after `8fac0df` |
-| `npm run build` (`next build`) | Turbopack production build & static/dynamic routes | **PASS** (`exit 0`, `74/74` pages) | `.next/static` = `4.51 MB` (`ca3d8c1`) |
-| `npm run test:e2e` (Playwright) | Chromium critical journeys, auth redirects, two-user isolation, statement upload | **PASS** (`4` passed) | `2.4m` (`ca3d8c1`) |
-| Mobile (`tsc --noEmit` & `verifyAfceEngine.js`) | React Native / Expo TS + AFCE offline math checks | **PASS** (`exit 0`, `4/4` checks) | Verified (`ca3d8c1`) |
-| `npm audit --omit=dev` | Production Node dependencies | **PASS** (`0` vulnerabilities) | Verified (`ca3d8c1`) |
-| GitHub Actions CI | `CI / Production Quality Gate` on `b982ba9`, `08b0958`, `8fac0df`, `0657503` | **PASS** (`8/8` jobs on each run) | `ca3d8c1` + final docs push follows |
+| `npm run build` (`next build`) | Turbopack production build & static/dynamic routes | **PASS** (`exit 0`, `74/74` pages) | Latest local pass |
+| `npm run test:e2e` (Playwright) | Chromium critical journeys, auth redirects, two-user isolation, statement upload | **PASS** (`4` passed) | `2.4m` (`ca3d8c1`; live staging RLS step in `ci.yml` skips cleanly unless `STAGING_SUPABASE_*` secrets are set) |
+| Mobile (`tsc --noEmit` & `verifyAfceEngine.js`) | React Native / Expo TS + AFCE offline math checks | **PASS** (`exit 0`, `4/4` checks) | Verified on `ca3d8c1` |
+| `npm audit --omit=dev` | Production Node dependencies | **PASS** (`0` vulnerabilities) | Verified on `ca3d8c1` |
+| GitHub Actions CI | `CI / Production Quality Gate` on `b982ba9`, `08b0958`, `8fac0df`, `0657503`, `ca3d8c1`, `8005baf` | **PASS** (`8/8` jobs on each run) | `8005baf` (`50472160765`) confirmed green; new push triggers CI for this batch |
 
 ---
 
@@ -67,8 +69,9 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 
 ## 6. Remaining Issues & Known Limitations (`P2` / `P3`)
 
-1. **`AUD-002` Remaining `9` Direct-Supabase UI Components (`P2`):** `BudgetsSection`, `CommandPalette`, `DashboardSection`, `ExpensesSection`, `FamilySection`, `GoalsSection`, `IncomeSection`, `LedgerSection`, and `SettingsSection` still execute direct browser `.from()` / `.rpc()` calls (protected by RLS, guarded against expansion by `architectureBoundaries.test.ts`). Migrating them should happen incrementally alongside adding `/api/v1/goals`.
+1. **`AUD-002` Remaining `7` Direct-Supabase UI Components (`P2`):** `BudgetsSection`, `CommandPalette`, `DashboardSection`, `FamilySection`, `GoalsSection`, `LedgerSection`, and `SettingsSection` still execute direct browser `.from()` / `.rpc()` calls (protected by RLS, guarded against expansion by `architectureBoundaries.test.ts`). Migrating them should proceed incrementally alongside `/api/v1/budgets` and `/api/v1/goals`.
 2. **External Tax Counsel Review (`R-04`):** Retain non-advisory disclaimers on `AY 2027-2028+` regime comparisons until external CA sign-off.
+3. **CI Live Staging Secrets (`ci.yml`):** Configure `STAGING_SUPABASE_URL` & `STAGING_SUPABASE_ANON_KEY` in GitHub Actions or keep the explicit manual staging verification workflow if remote staging isolation checks should run on every push.
 3. **Plan-Gated Auth Protection (`R-05` / `AUD-008`):** Supabase leaked password protection (`auth_leaked_password_protection`) requires Supabase Pro plan.
 4. **UI Freshness & Component Size (`UX-01`, `UX-02`, `UX-04`):** Standardize `STALE_MARKET_DATA` / `CalculationStatus` badges across asset sections and check `aria-label` coverage on legacy icon buttons.
 5. **Minor Python Test Lint (`AUD-007`):** `13` unused imports/definitions remain inside `calculation_engine/testing/unit_tests/`.

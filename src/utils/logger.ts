@@ -125,9 +125,24 @@ function scrubSensitiveString(text: string): string {
     .replace(/\/bot\d+:[A-Za-z0-9_-]{20,}\//g, "/bot[REDACTED]/")
     .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, "[REDACTED_PAN]")
     .replace(
-      /(["']?(?:password|api_?key|api_?secret|client_?secret|code_?verifier|secret|totp(?:_secret)?|twofa_value|token|access_token|refresh_token|signature|checksum)["']?\s*[:=]\s*["']?)([^"'\s,;}\]]+)/gi,
+      /(["']?(?:password|api_?key|api_?secret|client_?secret|code_?verifier|secret|totp(?:_secret)?|twofa_value|token|access_token|refresh_token|signature|checksum)["']?\s*[:=]\s*["']?)(?!\[REDACTED(?:_[A-Z]+)?\])([^"'\s,;}\]]+)/gi,
       "$1[REDACTED]"
     );
+}
+
+function formatUnknownError(err: unknown): string {
+  if (err instanceof Error) {
+    const body = err.stack || err.message;
+    return err.name && body && !body.startsWith(err.name) ? `${err.name}: ${body}` : body || err.name;
+  }
+  if (err && typeof err === "object") {
+    try {
+      return JSON.stringify(sanitizeMetadata(err));
+    } catch {
+      return "[Unserializable Error Object]";
+    }
+  }
+  return String(err);
 }
 
 class StructuredLogger {
@@ -144,9 +159,10 @@ class StructuredLogger {
         meta = "[Unserializable Metadata]";
       }
     }
-    const rawError = payload.error
-      ? ` Error: ${payload.error instanceof Error ? payload.error.stack || payload.error.message : String(payload.error)}`
-      : "";
+    const rawError =
+      payload.error !== undefined && payload.error !== null
+        ? ` Error: ${formatUnknownError(payload.error)}`
+        : "";
     const cleanError = scrubSensitiveString(rawError);
 
     return `${timestamp} ${level.toUpperCase()} ${context} ${cleanMessage}${meta ? ` Meta: ${meta}` : ""}${cleanError}`;

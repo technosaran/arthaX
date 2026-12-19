@@ -59,7 +59,7 @@ import {
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
-import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import { fetchAllTransactionsByType, fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import {
   detectRecurringReviewCandidates,
@@ -326,32 +326,35 @@ export default function ExpensesSection() {
           }
         }
 
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("accounts")
-          .select("id, name, type, balance, last_four, classification")
-          .eq("user_id", user.id)
-          .order("name", { ascending: true });
+        const res = await fetchWithNetworkRetry("/api/v1/accounts");
+        const json = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(res);
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
           setErrorMsg((prev) => prev || "Unable to load linked accounts.");
-        } else if (data) {
-          const mapped: AccountItem[] = data.map((a) => ({
-            id: a.id,
-            name: a.name,
-            type: a.type,
-            classification:
-              a.classification ||
-              (a.type?.toLowerCase().includes("credit") ||
-              a.name?.toLowerCase().includes("credit") ||
-              a.type?.toLowerCase().includes("loan")
-                ? "liability"
-                : "asset"),
-            balance: Number(a.balance) || 0,
-            last_four: a.last_four,
-          }));
+        } else {
+          const mapped: AccountItem[] = json.data
+            .map((a) => {
+              const name = String(a.name || "");
+              const type = String(a.type || "Savings Account");
+              const rawClass = a.classification as "asset" | "liability" | undefined;
+              return {
+                id: String(a.id),
+                name,
+                type,
+                classification:
+                  rawClass ||
+                  (type.toLowerCase().includes("credit") ||
+                  name.toLowerCase().includes("credit") ||
+                  type.toLowerCase().includes("loan")
+                    ? "liability"
+                    : "asset"),
+                balance: Number(a.balance) || 0,
+                last_four: a.last_four ? String(a.last_four) : undefined,
+              };
+            })
+            .sort((a, b) => a.name.localeCompare(b.name));
           setAccounts(mapped);
           saveToCache(redisAccountsKey, mapped, 3600);
         }
@@ -399,28 +402,23 @@ export default function ExpensesSection() {
           }
         }
 
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("expenses")
-          .select("id, title, amount, category, account_id, expense_date, notes, tags, created_at")
-          .eq("user_id", user.id)
-          .order("expense_date", { ascending: false });
+        const expRes = await fetchAllTransactionsByType<Record<string, unknown>>("expense");
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
+        if (!expRes.ok) {
           setErrorMsg("Unable to retrieve expense records. Please try again.");
-        } else if (data) {
-          const mapped: ExpenseItem[] = data.map((item) => ({
-            id: item.id,
-            title: item.title,
+        } else {
+          const mapped: ExpenseItem[] = expRes.data.map((item) => ({
+            id: String(item.id),
+            title: String(item.title || ""),
             amount: Number(item.amount) || 0,
-            category: normalizeCategoryName(item.category),
-            account_id: item.account_id,
-            expense_date: item.expense_date,
-            notes: item.notes,
-            tags: item.tags || [],
-            created_at: item.created_at,
+            category: normalizeCategoryName(String(item.category || "Other")),
+            account_id: item.account_id ? String(item.account_id) : null,
+            expense_date: String(item.expense_date || item.date || ""),
+            notes: item.notes ? String(item.notes) : null,
+            tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+            created_at: item.created_at ? String(item.created_at) : undefined,
           }));
 
           setExpenses(mapped);
@@ -531,20 +529,15 @@ export default function ExpensesSection() {
   const loadRecentRefundIncomes = useCallback(async () => {
     if (!user) return;
     try {
-      const supabase = createClient();
-      const { data } = await supabase
-        .from("income")
-        .select("id, title, amount, category, received_date")
-        .eq("user_id", user.id)
-        .order("received_date", { ascending: false })
-        .limit(40);
-      if (Array.isArray(data) && isMountedRef.current) {
-        const mapped = data.map((r) => ({
+      const res = await fetchWithNetworkRetry("/api/v1/transactions?type=income&limit=40");
+      const json = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(res);
+      if (res.ok && json?.success && Array.isArray(json.data) && isMountedRef.current) {
+        const mapped = json.data.map((r) => ({
           id: String(r.id),
           title: String(r.title || "Inflow"),
           amount: Number(r.amount) || 0,
           category: String(r.category || "Other"),
-          received_date: String(r.received_date || ""),
+          received_date: String(r.received_date || r.date || ""),
         }));
         mapped.sort((a, b) => {
           const aRefund = /refund|cashback|reimb/i.test(`${a.title} ${a.category}`) ? 0 : 1;
@@ -839,40 +832,13 @@ export default function ExpensesSection() {
           match_pattern: candidate.matchPattern,
           assigned_category: chosenCategory,
           assigned_type: "EXPENSE",
+          ...(candidate.expenseIds.length > 0 ? { expense_ids: candidate.expenseIds.slice(0, 200) } : {}),
         }),
       });
       if (!ruleRes.ok) {
         const ruleJson = await readJsonSafe(ruleRes);
         showToast("Rule Save Failed", extractApiErrorMessage(ruleJson, "Could not apply recurring category rule."), "error");
         return;
-      }
-
-      // Also update any matching expense rows directly (covers non-canonical/manual logs too)
-      if (candidate.expenseIds.length > 0) {
-        const supabase = createClient();
-        if (chosenCategory === "Family & Child Care") {
-          for (const expId of candidate.expenseIds) {
-            const existing = expenses.find((e) => e.id === expId);
-            const mergedTags = Array.from(new Set([...(existing?.tags || []), "family", "family_support"]));
-            const { error: updErr } = await supabase
-              .from("expenses")
-              .update({ category: chosenCategory, tags: mergedTags })
-              .eq("id", expId)
-              .eq("user_id", user.id);
-            if (updErr) {
-              throw new Error(updErr.message || "Failed to update matching expense categories.");
-            }
-          }
-        } else {
-          const { error: updErr } = await supabase
-            .from("expenses")
-            .update({ category: chosenCategory })
-            .in("id", candidate.expenseIds)
-            .eq("user_id", user.id);
-          if (updErr) {
-            throw new Error(updErr.message || "Failed to update matching expense categories.");
-          }
-        }
       }
 
       showToast(
