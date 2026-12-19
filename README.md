@@ -45,7 +45,7 @@
 
 ### 1. Prerequisites
 - Node.js >= 20.x
-- Python >= 3.10 (for the optional local analytics engine)
+- Python 3.12 (for the FastAPI calculation & statement parsing service)
 - Supabase account & project
 
 ### 2. Installation
@@ -82,6 +82,12 @@ Run the comprehensive test suite:
 ```bash
 # Run Vitest unit & integration test suites
 npm test
+
+# Run Python AFCE pytest suite
+npm run test:py
+
+# Run Playwright E2E suite
+npm run test:e2e
 
 # Run ESLint validation
 npm run lint
