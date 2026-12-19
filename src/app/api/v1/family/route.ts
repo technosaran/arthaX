@@ -109,8 +109,24 @@ export const GET = createApiRoute({
 
     if (mRes.error || aRes.error || expRes.error) {
       const err = mRes.error || aRes.error || expRes.error;
-      logger.error("Failed to fetch family data", "FamilyAPI", err, { userId });
-      return apiError("Failed to load family tracking data.", "DATABASE_ERROR", 500, undefined, req);
+      const errCode =
+        err &&
+        typeof err === "object" &&
+        "code" in err &&
+        ((err as { code?: unknown }).code === "PAGINATION_LIMIT_EXCEEDED" ||
+          (err as { code?: unknown }).code === "PAGINATION_CONCURRENCY_ERROR")
+          ? String((err as { code: unknown }).code)
+          : "DATABASE_ERROR";
+      logger.error("Failed to fetch family data", "FamilyAPI", err, { userId, code: errCode });
+      return apiError(
+        errCode === "DATABASE_ERROR"
+          ? "Failed to load family tracking data."
+          : (err as { message?: string }).message || "Family pagination safety check failed.",
+        errCode,
+        500,
+        undefined,
+        req
+      );
     }
 
     const members = (mRes.data || []).map((item) => ({
@@ -197,11 +213,7 @@ export const POST = createApiRoute({
         return apiError("Could not record money transfer to family member.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      const syncedTotals = await syncFamilyMemberCurrentSpending(userId!, [String(member.id)]);
-      const currentSpending =
-        syncedTotals[String(member.id)] !== undefined
-          ? syncedTotals[String(member.id)]
-          : roundMoney(Number(member.current_spending || 0) + (effectiveDate.slice(0, 7) === getLocalDateString(new Date(), "Asia/Kolkata").slice(0, 7) ? amount : 0));
+      const syncResult = await syncFamilyMemberCurrentSpending(userId!, [String(member.id)]);
 
       await invalidateUserCaches(
         userId!,
@@ -209,8 +221,27 @@ export const POST = createApiRoute({
         { monthPrefix: effectiveDate.slice(0, 7) }
       );
 
+      if (!syncResult.ok) {
+        return apiSuccess(
+          {
+            expense: rpcResult,
+            member_id: member.id,
+            current_spending: null,
+            spending_sync: { status: "failed", error: syncResult.error.message },
+          },
+          undefined,
+          201,
+          req
+        );
+      }
+
       return apiSuccess(
-        { expense: rpcResult, member_id: member.id, current_spending: currentSpending },
+        {
+          expense: rpcResult,
+          member_id: member.id,
+          current_spending: syncResult.totals[String(member.id)] ?? 0,
+          spending_sync: { status: "synced", month: syncResult.month },
+        },
         undefined,
         201,
         req
@@ -346,11 +377,9 @@ export const DELETE = createApiRoute({
         return apiError("Could not reverse transfer record.", "DATABASE_ERROR", 500, undefined, req);
       }
 
-      if (memberIdParam) {
-        await syncFamilyMemberCurrentSpending(userId!, [memberIdParam]);
-      } else {
-        await syncFamilyMemberCurrentSpending(userId!);
-      }
+      const syncResult = memberIdParam
+        ? await syncFamilyMemberCurrentSpending(userId!, [memberIdParam])
+        : await syncFamilyMemberCurrentSpending(userId!);
 
       const monthPrefix =
         typeof existingExpense?.expense_date === "string"
@@ -363,7 +392,19 @@ export const DELETE = createApiRoute({
         { monthPrefix }
       );
 
-      return apiSuccess({ deleted: true, id, type: "transfer" }, undefined, 200, req);
+      return apiSuccess(
+        {
+          deleted: true,
+          id,
+          type: "transfer",
+          spending_sync: syncResult.ok
+            ? { status: "synced", month: syncResult.month, totals: syncResult.totals }
+            : { status: "failed", error: syncResult.error.message },
+        },
+        undefined,
+        200,
+        req
+      );
     }
 
     const { data, error } = await supabaseAdmin

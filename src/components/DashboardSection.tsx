@@ -34,7 +34,7 @@ import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/cha
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
 import { getTimeGreeting } from "@/utils/greeting";
-import { isFamilyTransfer } from "@/utils/expenseFilter";
+import { isTransferOrExcludedExpense, isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics } from "@/utils/transactionSemantics";
 import { formatTransactionDisplay } from "@/utils/transactionDisplay";
 import {
@@ -503,22 +503,8 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       setNetWorth(total);
       setLastUpdatedAt(Date.now());
 
-      const cleanMonthlyExpenses = expensesData.filter((e) => {
-        if (isFamilyTransfer(e)) return false;
-        const txType = String((e as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
-        if (txType === "transfer" || txType === "transfer_out" || txType === "transfer_in") return false;
-        if ((e as { transfer_id?: string | null }).transfer_id) return false;
-        if (parseExpenseSemantics(e).excludeFromCashflow) return false;
-        return true;
-      });
-      const cleanMonthlyIncomes = incomeData.filter((inc) => {
-        const txType = String((inc as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
-        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
-          return false;
-        }
-        if ((inc as { transfer_id?: string | null }).transfer_id) return false;
-        return true;
-      });
+      const cleanMonthlyExpenses = expensesData.filter((e) => !isTransferOrExcludedExpense(e));
+      const cleanMonthlyIncomes = incomeData.filter((inc) => !isTransferOrExcludedIncome(inc));
       setExpenses(cleanMonthlyExpenses);
       setIncomes(cleanMonthlyIncomes);
       setTransfers(transfersData);
@@ -543,7 +529,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
           netWorth: total,
           accounts: mapped,
           expenses: cleanMonthlyExpenses,
-          incomes: incomeData,
+          incomes: cleanMonthlyIncomes,
           transfers: transfersData,
           totalCryptoUsd: cryptoUsdTotal,
           livePortfolioAssets: null,
@@ -675,7 +661,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
               netWorth: analyticsPayload.portfolio?.netWorth ?? total,
               accounts: mapped,
               expenses: cleanMonthlyExpenses,
-              incomes: incomeData,
+              incomes: cleanMonthlyIncomes,
               transfers: transfersData,
               totalCryptoUsd: cryptoUsdTotal,
               livePortfolioAssets: resolvedLiveAssets,
@@ -844,7 +830,7 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
 
   const totalMonthExpense = useMemo(() => {
     if (analyticsCashFlow) return analyticsCashFlow.totalExpense;
-    return sumMoney(currentMonthExpenses.map((curr) => getSignedNetExpenseAmount(curr)));
+    return Math.max(0, sumMoney(currentMonthExpenses.map((curr) => getSignedNetExpenseAmount(curr))));
   }, [analyticsCashFlow, currentMonthExpenses]);
 
   const netSavings = useMemo(() => {

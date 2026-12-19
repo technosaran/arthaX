@@ -3,11 +3,41 @@ import { apiSuccess, apiError, apiNotFound } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
+import { syncFamilyMemberCurrentSpending, type FamilySpendingSyncResult } from "@/lib/backend/familySpending";
 import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
+import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { buildTagsWithSemantics, ExpenseSplitItem } from "@/utils/transactionSemantics";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
+
+function isExpensePotentiallyFamily(row: {
+  category?: string | null;
+  title?: string | null;
+  notes?: string | null;
+  tags?: string[] | null;
+}): boolean {
+  if (row.category === "Family & Child Care") return true;
+  if (isFamilyTransfer(row)) return true;
+  return Array.isArray(row.tags) && row.tags.some((t) => String(t).startsWith("family_member:"));
+}
+
+async function fetchExistingExpenseFamilyFlag(expenseId: string, userId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("expenses")
+      .select("category, title, notes, tags")
+      .eq("id", expenseId)
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (error || !data) return false;
+    return isExpensePotentiallyFamily(
+      data as { category?: string | null; title?: string | null; notes?: string | null; tags?: string[] | null }
+    );
+  } catch {
+    return false;
+  }
+}
 
 const ExpenseSplitSchema = z.object({
   category: z.string().min(1).max(80),
@@ -277,6 +307,30 @@ export const POST = createApiRoute({
     }
 
     const monthPrefix = data.date.slice(0, 7);
+    const shouldSyncFamily =
+      data.type === "expense" &&
+      (matchedFamilyMember ||
+        isExpensePotentiallyFamily({
+          title: data.title,
+          category: data.category,
+          notes: data.notes,
+          tags: data.tags,
+        }));
+
+    let spendingSync: { status: "synced"; month: string } | { status: "failed"; error: string } | undefined;
+    if (shouldSyncFamily) {
+      const syncResult: FamilySpendingSyncResult = await syncFamilyMemberCurrentSpending(userId!);
+      if (!syncResult.ok) {
+        logger.warn("Family spending sync failed after transaction creation", "TransactionsAPI", {
+          userId,
+          error: syncResult.error.message,
+        });
+        spendingSync = { status: "failed", error: syncResult.error.message };
+      } else {
+        spendingSync = { status: "synced", month: syncResult.month };
+      }
+    }
+
     await invalidateUserCaches(
       userId,
       [
@@ -287,12 +341,17 @@ export const POST = createApiRoute({
         "LEDGER",
         "BUDGETS",
         "ANALYTICS",
-        ...(matchedFamilyMember ? ["FAMILY_MEMBERS" as const] : []),
+        ...(shouldSyncFamily ? ["FAMILY_MEMBERS" as const] : []),
       ],
       { monthPrefix }
     );
 
-    return apiSuccess(rpcResponse, undefined, 201, req);
+    const payload =
+      spendingSync && rpcResponse && typeof rpcResponse === "object"
+        ? { ...(rpcResponse as Record<string, unknown>), spending_sync: spendingSync }
+        : rpcResponse;
+
+    return apiSuccess(payload, undefined, 201, req);
   },
 });
 
@@ -307,7 +366,9 @@ export const DELETE = createApiRoute({
     }
 
     let result: unknown;
+    let deletedWasFamily = false;
     if (type === "expense") {
+      deletedWasFamily = await fetchExistingExpenseFamilyFlag(id, userId!);
       const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc("fn_delete_expense_atomic", {
         p_expense_id: id,
         p_user_id: userId!,
@@ -349,6 +410,20 @@ export const DELETE = createApiRoute({
     const monthPrefix =
       typeof rawDate === "string" && /^\d{4}-\d{2}/.test(rawDate) ? rawDate.slice(0, 7) : undefined;
 
+    let spendingSync: { status: "synced"; month: string } | { status: "failed"; error: string } | undefined;
+    if (type === "expense" && deletedWasFamily) {
+      const syncResult = await syncFamilyMemberCurrentSpending(userId!);
+      if (!syncResult.ok) {
+        logger.warn("Family spending sync failed after transaction deletion", "TransactionsAPI", {
+          userId,
+          error: syncResult.error.message,
+        });
+        spendingSync = { status: "failed", error: syncResult.error.message };
+      } else {
+        spendingSync = { status: "synced", month: syncResult.month };
+      }
+    }
+
     await invalidateUserCaches(
       userId,
       [
@@ -359,11 +434,17 @@ export const DELETE = createApiRoute({
         "LEDGER",
         "BUDGETS",
         "ANALYTICS",
+        ...(deletedWasFamily ? ["FAMILY_MEMBERS" as const] : []),
       ],
       monthPrefix ? { monthPrefix } : undefined
     );
 
-    return apiSuccess(result, undefined, 200, req);
+    const deletePayload =
+      spendingSync && typeof result === "object" && result !== null
+        ? { ...resultObj, spending_sync: spendingSync }
+        : result;
+
+    return apiSuccess(deletePayload, undefined, 200, req);
   },
 });
 
@@ -374,6 +455,7 @@ export const PATCH = createApiRoute({
   handler: async ({ userId, body, req }) => {
     let result: unknown;
     let rpcErr: { code?: string; message?: string } | null = null;
+    let shouldSyncFamilyAfterPatch = false;
 
     if (body.type === "expense") {
       const semanticTags =
@@ -388,6 +470,15 @@ export const PATCH = createApiRoute({
               splits: (body.splits as ExpenseSplitItem[] | undefined) ?? null,
             })
           : body.tags || [];
+
+      const newIsFamily = isExpensePotentiallyFamily({
+        category: body.category,
+        title: body.title,
+        notes: body.notes,
+        tags: semanticTags,
+      });
+      const prevWasFamily = newIsFamily ? true : await fetchExistingExpenseFamilyFlag(body.id, userId!);
+      shouldSyncFamilyAfterPatch = newIsFamily || prevWasFamily;
 
       const res = await supabaseAdmin.rpc("fn_update_expense_atomic", {
         p_expense_id: body.id,
@@ -486,6 +577,20 @@ export const PATCH = createApiRoute({
     }
 
     const monthPrefix = body.date.slice(0, 7);
+    let spendingSync: { status: "synced"; month: string } | { status: "failed"; error: string } | undefined;
+    if (shouldSyncFamilyAfterPatch) {
+      const syncResult = await syncFamilyMemberCurrentSpending(userId!);
+      if (!syncResult.ok) {
+        logger.warn("Family spending sync failed after transaction update", "TransactionsAPI", {
+          userId,
+          error: syncResult.error.message,
+        });
+        spendingSync = { status: "failed", error: syncResult.error.message };
+      } else {
+        spendingSync = { status: "synced", month: syncResult.month };
+      }
+    }
+
     await invalidateUserCaches(
       userId,
       [
@@ -496,11 +601,16 @@ export const PATCH = createApiRoute({
         "LEDGER",
         "BUDGETS",
         "ANALYTICS",
-        ...(body.category === "Family & Child Care" ? ["FAMILY_MEMBERS" as const] : []),
+        ...(shouldSyncFamilyAfterPatch ? ["FAMILY_MEMBERS" as const] : []),
       ],
       { monthPrefix }
     );
 
-    return apiSuccess(result, undefined, 200, req);
+    const patchPayload =
+      spendingSync && typeof result === "object" && result !== null
+        ? { ...(result as Record<string, unknown>), spending_sync: spendingSync }
+        : result;
+
+    return apiSuccess(patchPayload, undefined, 200, req);
   },
 });

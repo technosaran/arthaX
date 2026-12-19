@@ -1,8 +1,26 @@
+import {
+  getSignedNetExpenseAmount,
+  parseExpenseSemantics,
+  type ExpenseSemanticInput,
+} from "@/utils/transactionSemantics";
+import { subMoney, sumMoney } from "@/utils/money";
+
 export interface TransactionLike {
   title?: string | null;
   notes?: string | null;
   tags?: string[] | null;
   category?: string | null;
+}
+
+export interface CashflowExpenseLike extends TransactionLike, ExpenseSemanticInput {
+  transaction_type?: string | null;
+  transfer_id?: string | null;
+}
+
+export interface CashflowIncomeLike {
+  amount?: number | string | null;
+  transaction_type?: string | null;
+  transfer_id?: string | null;
 }
 
 /**
@@ -33,4 +51,82 @@ export function isFamilyTransfer(item: TransactionLike): boolean {
   }
 
   return false;
+}
+
+/**
+ * Authoritative cashflow exclusion check shared by Dashboard and Analytics.
+ * Excludes internal transfers, family support transfers, and explicit cashflow exclusions.
+ */
+export function isTransferOrExcludedExpense(e: CashflowExpenseLike): boolean {
+  if (!e) return true;
+  const txType = (e.transaction_type || "").toLowerCase();
+  if (txType === "transfer_out" || txType === "transfer_in" || txType === "transfer") {
+    return true;
+  }
+  if (e.transfer_id) {
+    return true;
+  }
+  const tags = Array.isArray(e.tags) ? e.tags : [];
+  if (
+    tags.some((t) =>
+      ["family", "family_support", "transfer", "internal_transfer"].includes(
+        String(t || "").trim().toLowerCase()
+      )
+    )
+  ) {
+    return true;
+  }
+  const cat = (e.category || "").toLowerCase();
+  const title = (e.title || "").toLowerCase();
+  const notes = (e.notes || "").toLowerCase();
+  if (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) {
+    return true;
+  }
+  if (
+    title.includes("money sent to") ||
+    notes.includes("family support transfer") ||
+    notes.includes("family allowance")
+  ) {
+    return true;
+  }
+  if (cat === "transfer" || title.startsWith("transfer to") || title.startsWith("transfer from")) {
+    return true;
+  }
+  if (parseExpenseSemantics(e).excludeFromCashflow) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Authoritative income exclusion check shared by Dashboard and Analytics.
+ * Excludes internal transfers and refund credits linked as income transfers.
+ */
+export function isTransferOrExcludedIncome(inc: CashflowIncomeLike): boolean {
+  if (!inc) return true;
+  const txType = String(inc.transaction_type || "").toLowerCase();
+  if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
+    return true;
+  }
+  if (inc.transfer_id) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Computes canonical monthly cashflow totals (totalIncome, totalExpense, netSavings)
+ * with identical transfer, family-transfer, and refund semantics.
+ */
+export function computeMonthlyCashflowTotals(
+  expenses: CashflowExpenseLike[],
+  incomes: CashflowIncomeLike[]
+): { totalIncome: number; totalExpense: number; netSavings: number } {
+  const cleanExpenses = expenses.filter((e) => !isTransferOrExcludedExpense(e));
+  const cleanIncomes = incomes.filter((i) => !isTransferOrExcludedIncome(i));
+
+  const totalExpense = Math.max(0, sumMoney(cleanExpenses.map((e) => getSignedNetExpenseAmount(e))));
+  const totalIncome = sumMoney(cleanIncomes.map((i) => Number(i.amount) || 0));
+  const netSavings = subMoney(totalIncome, totalExpense);
+  return { totalIncome, totalExpense, netSavings };
 }

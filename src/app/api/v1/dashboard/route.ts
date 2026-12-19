@@ -4,6 +4,11 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { getCurrentMonthYear } from "@/utils/monthUtils";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import {
+  computeMonthlyCashflowTotals,
+  type CashflowExpenseLike,
+  type CashflowIncomeLike,
+} from "@/utils/expenseFilter";
 import { logger } from "@/utils/logger";
 
 export const GET = createApiRoute({
@@ -95,19 +100,41 @@ export const GET = createApiRoute({
 
     const coreErrors = [accountsRes.error, expensesRes.error, incomeRes.error, transfersRes.error].filter(Boolean);
     if (coreErrors.length > 0) {
-      logger.error("Dashboard core query failed", "DashboardAPI", coreErrors[0], { userId, activeMonth });
-      return apiError("Unable to sync latest ledger telemetry.", "DATABASE_ERROR", 500, undefined, req);
+      const firstErr = coreErrors[0] as { code?: string | null; message?: string | null } | null;
+      const errCode =
+        firstErr?.code === "PAGINATION_LIMIT_EXCEEDED" || firstErr?.code === "PAGINATION_CONCURRENCY_ERROR"
+          ? firstErr.code
+          : "DATABASE_ERROR";
+      logger.error("Dashboard core query failed", "DashboardAPI", firstErr, {
+        userId,
+        activeMonth,
+        code: errCode,
+      });
+      return apiError(
+        errCode === "DATABASE_ERROR"
+          ? "Unable to sync latest ledger telemetry."
+          : firstErr?.message || "Dataset pagination safety check failed.",
+        errCode,
+        500,
+        undefined,
+        req
+      );
     }
 
     const sliceError = (err: { code?: string | null; message?: string | null } | null | undefined) =>
       Boolean(err && !isMissingRelationError(err));
 
+    const expensesData = (expensesRes.data || []) as unknown as CashflowExpenseLike[];
+    const incomeData = (incomeRes.data || []) as unknown as CashflowIncomeLike[];
+    const monthlySummary = computeMonthlyCashflowTotals(expensesData, incomeData);
+
     return apiSuccess(
       {
         month: activeMonth,
+        monthlySummary,
         accounts: accountsRes.data || [],
-        expenses: expensesRes.data || [],
-        income: incomeRes.data || [],
+        expenses: expensesData,
+        income: incomeData,
         transfers: transfersRes.data || [],
         crypto_holdings: cryptoRes.error ? null : cryptoRes.data || [],
         stock_holdings: stocksRes.error ? null : stocksRes.data || [],

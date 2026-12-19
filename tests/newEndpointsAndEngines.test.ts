@@ -230,6 +230,15 @@ describe("new REST endpoints (/recurring, /transfers, /transactions PATCH, /stat
       error: null,
     });
 
+    vi.spyOn(getSupabaseAdmin(), "from").mockImplementation((() => ({
+      select: vi.fn().mockReturnThis(),
+      eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValueOnce({
+        data: { category: "Food & Dining", title: "Old Grocery", notes: null, tags: [] },
+        error: null,
+      }),
+    })) as never);
+
     const rpcSpy = vi.spyOn(getSupabaseAdmin(), "rpc").mockResolvedValueOnce({
       data: { success: true, id: "33333333-3333-4333-8333-333333333333" },
       error: null,

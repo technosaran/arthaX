@@ -6,7 +6,8 @@ import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
-import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, parseExpenseSemantics, type ExpenseSemanticInput } from "@/utils/transactionSemantics";
+import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, type ExpenseSemanticInput } from "@/utils/transactionSemantics";
+import { isTransferOrExcludedExpense, isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { logger } from "@/utils/logger";
 import {
   computeBullionHoldingValuation,
@@ -400,64 +401,9 @@ export const GET = createApiRoute({
         }
       };
 
-      // 2. Cash flow calculations (excluding internal transfers / family transfers from spending)
-      const isTransferOrFamily = (e: {
-        category?: string | null;
-        title?: string | null;
-        notes?: string | null;
-        tags?: unknown;
-        transaction_type?: string | null;
-        transfer_id?: string | null;
-      }): boolean => {
-        const txType = (e.transaction_type || "").toLowerCase();
-        if (txType === "transfer_out" || txType === "transfer_in" || txType === "transfer") {
-          return true;
-        }
-        if (e.transfer_id) {
-          return true;
-        }
-        const tags = Array.isArray(e.tags) ? e.tags : [];
-        if (
-          tags.some((t) =>
-            ["family", "family_support", "transfer", "internal_transfer"].includes(
-              String(t || "").trim().toLowerCase()
-            )
-          )
-        ) {
-          return true;
-        }
-        const cat = (e.category || "").toLowerCase();
-        const title = (e.title || "").toLowerCase();
-        const notes = (e.notes || "").toLowerCase();
-        if (cat.includes("family") && (title.includes("sent") || notes.includes("family transfer"))) {
-          return true;
-        }
-        if (
-          title.includes("money sent to") ||
-          notes.includes("family support transfer") ||
-          notes.includes("family allowance")
-        ) {
-          return true;
-        }
-        if (cat === "transfer" || title.startsWith("transfer to") || title.startsWith("transfer from")) {
-          return true;
-        }
-        return false;
-      };
-
-      const rawExpenses = (expensesRes.data || []).filter(
-        (e) => !isTransferOrFamily(e) && !parseExpenseSemantics(e).excludeFromCashflow
-      );
-      const rawIncome = (incomeRes.data || []).filter((inc) => {
-        const txType = String(inc.transaction_type || "").toLowerCase();
-        if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out" || txType === "refund") {
-          return false;
-        }
-        if (inc.transfer_id) {
-          return false;
-        }
-        return true;
-      });
+      // 2. Cash flow calculations (shared authoritative transfer, family, and refund exclusions)
+      const rawExpenses = (expensesRes.data || []).filter((e) => !isTransferOrExcludedExpense(e));
+      const rawIncome = (incomeRes.data || []).filter((inc) => !isTransferOrExcludedIncome(inc));
 
       const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => getSignedNetExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));
@@ -612,7 +558,28 @@ export const GET = createApiRoute({
 
       return apiSuccess(summary, { cached: false, month: targetMonth }, 200, req);
     } catch (err: unknown) {
-      logger.error("Analytics computation failed", "AnalyticsAPI", err, { userId, requestId: req.headers.get("x-request-id") });
+      const paginationCode =
+        err &&
+        typeof err === "object" &&
+        "code" in err &&
+        ((err as { code?: unknown }).code === "PAGINATION_LIMIT_EXCEEDED" ||
+          (err as { code?: unknown }).code === "PAGINATION_CONCURRENCY_ERROR")
+          ? String((err as { code: unknown }).code)
+          : null;
+      logger.error("Analytics computation failed", "AnalyticsAPI", err, {
+        userId,
+        requestId: req.headers.get("x-request-id"),
+        ...(paginationCode ? { code: paginationCode } : {}),
+      });
+      if (paginationCode) {
+        return apiError(
+          (err as { message?: string }).message || "Dataset pagination safety check failed.",
+          paginationCode,
+          500,
+          undefined,
+          req
+        );
+      }
       return apiError("Failed to calculate analytics.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
   },

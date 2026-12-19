@@ -298,11 +298,15 @@ describe("Large-Dataset Dashboard Pagination & Family Transfer Consistency", () 
     expect(logRes.status).toBe(201);
     const logJson = await logRes.json();
     expect(logJson.data.current_spending).toBe(7000.5);
+    expect(logJson.data.spending_sync).toEqual({ status: "synced", month: activeMonth });
     expect(persistedUpdates).toContainEqual({ current_spending: 7000.5 });
 
     // 2. Direct active-month sync check & deleting a PRIOR-month transfer must NOT corrupt active-month current_spending
     const syncedDirect = await syncFamilyMemberCurrentSpending(USER_ID, [MEMBER_ID], activeMonth);
-    expect(syncedDirect[MEMBER_ID]).toBe(7000.5);
+    expect(syncedDirect.ok).toBe(true);
+    if (syncedDirect.ok) {
+      expect(syncedDirect.totals[MEMBER_ID]).toBe(7000.5);
+    }
 
     persistedUpdates.length = 0;
     currentMonthExpenses.pop();
@@ -313,6 +317,12 @@ describe("Large-Dataset Dashboard Pagination & Family Transfer Consistency", () 
       )
     );
     expect(priorDeleteRes.status).toBe(200);
+    const priorDeleteJson = await priorDeleteRes.json();
+    expect(priorDeleteJson.data.spending_sync).toEqual({
+      status: "synced",
+      month: activeMonth,
+      totals: { [MEMBER_ID]: 5000.5 },
+    });
     // Mock member row already has current_spending = 5000.5 matching remaining active-month expenses (5000.5),
     // so deleting a prior-month expense leaves active-month spending untouched at 5000.5 with zero erroneous decrement
     expect(persistedUpdates).toHaveLength(0);

@@ -241,8 +241,12 @@ export const POST = createApiRoute({
       for (const c of counts) updatedExpenses += c;
     }
 
+    let spendingSync: { status: "synced" | "failed"; error?: string } = { status: "synced" };
     if (updatedExpenses > 0) {
-      await syncFamilyMemberCurrentSpending(userId!);
+      const syncResult = await syncFamilyMemberCurrentSpending(userId!);
+      spendingSync = syncResult.ok
+        ? { status: "synced" }
+        : { status: "failed", error: syncResult.error.message };
       await invalidateUserCaches(userId!, ["EXPENSES", "LEDGER", "BUDGETS", "ANALYTICS"]);
       await invalidateCachedData([getUserCacheKey(userId!, CACHE_KEYS.FAMILY_MEMBERS)]);
     }
@@ -251,6 +255,7 @@ export const POST = createApiRoute({
       {
         matchedCount: matchedCanonical.size,
         updatedExpenses,
+        spending_sync: spendingSync,
       },
       undefined,
       200,

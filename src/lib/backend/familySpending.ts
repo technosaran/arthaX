@@ -13,83 +13,138 @@ interface MemberSpendingRow extends FamilyMemberMatcherInput {
 interface FamilyExpenseRow {
   id: string;
   amount: number | string;
+  expense_date?: string | null;
   title?: string | null;
   notes?: string | null;
   category?: string | null;
   tags?: string[] | null;
 }
 
+export type FamilySpendingSyncResult =
+  | {
+      ok: true;
+      month: string;
+      totals: Record<string, number>;
+      syncedMemberIds: string[];
+    }
+  | {
+      ok: false;
+      month: string;
+      error: { code?: string | null; message: string };
+    };
+
 /**
- * Recomputes active IST month family spending deterministically from authoritative `expenses`
- * rows and persists `family_members.current_spending` scoped to `userId`.
+ * Recomputes active IST month family spending deterministically from paginated, stably ordered
+ * `expenses` rows and persists `family_members.current_spending` scoped to `userId`.
+ * Explicitly reports `{ ok: false, error }` if querying or persisting fails so callers never
+ * misreport a stale cached total as a freshly recomputed authoritative value.
  */
 export async function syncFamilyMemberCurrentSpending(
   userId: string,
   targetMemberIds?: string[],
   targetMonth?: string
-): Promise<Record<string, number>> {
+): Promise<FamilySpendingSyncResult> {
   const activeMonth = targetMonth || getCurrentMonthYear();
   const { start: monthStart, end: monthEnd } = getMonthBounds(activeMonth);
 
-  const [membersRes, expensesRes] = await Promise.all([
-    supabaseAdmin
-      .from("family_members")
-      .select("id, name, phone, upi_vpa, aliases, current_spending")
-      .eq("user_id", userId),
-    fetchAllPagedRows<FamilyExpenseRow>(() =>
+  try {
+    const [membersRes, expensesRes] = await Promise.all([
       supabaseAdmin
-        .from("expenses")
-        .select("id, amount, title, notes, category, tags")
+        .from("family_members")
+        .select("id, name, phone, upi_vpa, aliases, current_spending")
         .eq("user_id", userId)
-        .gte("expense_date", monthStart)
-        .lte("expense_date", monthEnd)
-        .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
-    ),
-  ]);
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true }),
+      fetchAllPagedRows<FamilyExpenseRow>(() =>
+        supabaseAdmin
+          .from("expenses")
+          .select("id, amount, expense_date, title, notes, category, tags")
+          .eq("user_id", userId)
+          .gte("expense_date", monthStart)
+          .lte("expense_date", monthEnd)
+          .or("category.eq.Family & Child Care,title.ilike.%Money sent to%,tags.cs.{family},tags.cs.{family_support}")
+          .order("expense_date", { ascending: false })
+          .order("id", { ascending: false })
+      ),
+    ]);
 
-  if (membersRes.error || expensesRes.error) {
-    const err = membersRes.error || expensesRes.error;
-    logger.warn("Skipped family spending cache sync due to query error", "FamilySpendingSync", {
-      userId,
-      error: err?.message,
-    });
-    return {};
-  }
-
-  const allMembers = (membersRes.data || []) as MemberSpendingRow[];
-  const allExpenses = (expensesRes.data || []) as FamilyExpenseRow[];
-  const filterSet = targetMemberIds && targetMemberIds.length > 0 ? new Set(targetMemberIds) : null;
-  const updatedTotals: Record<string, number> = {};
-
-  for (const member of allMembers) {
-    if (filterSet && !filterSet.has(String(member.id))) {
-      continue;
+    if (membersRes.error || expensesRes.error) {
+      const err = membersRes.error || expensesRes.error;
+      const msg = err?.message || "Failed to read family spending records.";
+      logger.warn("Family spending sync failed during read", "FamilySpendingSync", {
+        userId,
+        code: err?.code,
+        error: msg,
+      });
+      return {
+        ok: false,
+        month: activeMonth,
+        error: { code: err?.code ?? "DATABASE_ERROR", message: msg },
+      };
     }
 
-    const totalForMember = sumMoney(
-      allExpenses
-        .filter((exp) => doesExpenseMatchFamilyMember(exp, member, allMembers))
-        .map((exp) => Number(exp.amount) || 0)
-    );
-    updatedTotals[String(member.id)] = totalForMember;
+    const allMembers = (membersRes.data || []) as MemberSpendingRow[];
+    const allExpenses = (expensesRes.data || []) as FamilyExpenseRow[];
+    const filterSet = targetMemberIds && targetMemberIds.length > 0 ? new Set(targetMemberIds) : null;
+    const updatedTotals: Record<string, number> = {};
+    const syncedMemberIds: string[] = [];
 
-    const currentCached = Number(member.current_spending || 0);
-    if (Math.abs(currentCached - totalForMember) > 0.005) {
-      const { error: updateErr } = await supabaseAdmin
-        .from("family_members")
-        .update({ current_spending: totalForMember })
-        .eq("id", member.id)
-        .eq("user_id", userId);
+    for (const member of allMembers) {
+      const memberId = String(member.id);
+      if (filterSet && !filterSet.has(memberId)) {
+        continue;
+      }
 
-      if (updateErr) {
-        logger.warn("Failed to persist recomputed family member current_spending", "FamilySpendingSync", {
-          userId,
-          memberId: member.id,
-          error: updateErr.message,
-        });
+      const totalForMember = sumMoney(
+        allExpenses
+          .filter((exp) => doesExpenseMatchFamilyMember(exp, member, allMembers))
+          .map((exp) => Number(exp.amount) || 0)
+      );
+      updatedTotals[memberId] = totalForMember;
+      syncedMemberIds.push(memberId);
+
+      const currentCached = Number(member.current_spending || 0);
+      if (Math.abs(currentCached - totalForMember) > 0.005) {
+        const { error: updateErr } = await supabaseAdmin
+          .from("family_members")
+          .update({ current_spending: totalForMember })
+          .eq("id", member.id)
+          .eq("user_id", userId);
+
+        if (updateErr) {
+          logger.warn("Failed to persist recomputed family member current_spending", "FamilySpendingSync", {
+            userId,
+            memberId,
+            error: updateErr.message,
+          });
+          return {
+            ok: false,
+            month: activeMonth,
+            error: {
+              code: updateErr.code ?? "DATABASE_ERROR",
+              message: updateErr.message || "Failed to update family member current_spending.",
+            },
+          };
+        }
       }
     }
-  }
 
-  return updatedTotals;
+    return {
+      ok: true,
+      month: activeMonth,
+      totals: updatedTotals,
+      syncedMemberIds,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    logger.warn("Unexpected error during family spending sync", "FamilySpendingSync", {
+      userId,
+      error: msg,
+    });
+    return {
+      ok: false,
+      month: activeMonth,
+      error: { code: "SYNC_ERROR", message: msg },
+    };
+  }
 }
