@@ -2,13 +2,8 @@ import { NextResponse } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import * as gmailUtils from "@/utils/gmail";
-import {
-  ensurePythonServiceOnline,
-  getCalculationEngineUnreachableMessage,
-  getPythonProtectionBypassHeaders,
-  getPythonServiceUrl,
-} from "@/utils/pythonService";
-import { createServiceDelegationToken } from "@/utils/crypto";
+import { getCalculationEngineUnreachableMessage } from "@/utils/pythonService";
+import { postPythonStatementRequest } from "@/lib/backend/pythonStatementBridge";
 import {
   OFFICIAL_CAS_SOURCES,
   enrichAndIngestInvestmentStatement,
@@ -101,53 +96,28 @@ export const POST = createApiRoute({
         : storedPasswords;
 
       const contentBase64 = bytes.toString("base64");
-
-      const pythonServiceUrl = getPythonServiceUrl();
-      const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-      const delegationToken = createServiceDelegationToken(userId!);
-
-      const parseHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-User-Id": userId!,
-        ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
-        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
-      };
-      const pyBody = JSON.stringify({
-        user_id: userId,
-        filename: sanitizedFilename,
-        content_base64: contentBase64,
-        passwords: candidatePasswords.slice(0, 25),
-        source_hint: sourceHint,
+      const pyCall = await postPythonStatementRequest({
+        endpointPath: "/api/py/investments/parse-statement",
+        userId: userId!,
+        payload: {
+          user_id: userId,
+          filename: sanitizedFilename,
+          content_base64: contentBase64,
+          passwords: candidatePasswords.slice(0, 25),
+          source_hint: sourceHint,
+        },
+        timeoutMs: STATEMENT_PARSE_TIMEOUT_MS,
       });
-
-      const callParseEndpoint = () =>
-        fetch(`${pythonServiceUrl}/api/py/investments/parse-statement`, {
-          method: "POST",
-          headers: parseHeaders,
-          body: pyBody,
-          signal: AbortSignal.timeout(STATEMENT_PARSE_TIMEOUT_MS),
-        });
-
-      let pyRes: Response;
-      try {
-        pyRes = await callParseEndpoint();
-        if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
-          const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-          if (!isTest) {
-            await new Promise((r) => setTimeout(r, 3500));
-          }
-          pyRes = await callParseEndpoint();
-        }
-      } catch {
-        await ensurePythonServiceOnline(pythonServiceUrl);
-        try {
-          pyRes = await callParseEndpoint();
-        } catch {
-          return apiError(getCalculationEngineUnreachableMessage(pythonServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
-        }
+      if (!pyCall.ok) {
+        return apiError(
+          getCalculationEngineUnreachableMessage(pyCall.pythonServiceUrl),
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
       }
+      const pyRes = pyCall.response;
 
       if (!pyRes.ok) {
         const errText = await pyRes.text();

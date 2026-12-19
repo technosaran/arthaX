@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import { formatINRWhole as formatINR, roundMoney, subMoney, sumMoney } from "@/utils/money";
+import { isMissingColumnError } from "@/utils/supabaseErrors";
 import {
   Users,
   UserPlus,
@@ -792,7 +793,7 @@ export default function FamilySection() {
           .eq("id", editingMember.id)
           .eq("user_id", user.id);
 
-        if (error && (error.code === "42703" || error.code === "PGRST204" || /upi_vpa|aliases/i.test(error.message || ""))) {
+        if (error && isMissingColumnError(error, ["upi_vpa", "aliases"])) {
           ({ error } = await supabase
             .from("family_members")
             .update(basePayload)
@@ -821,7 +822,7 @@ export default function FamilySection() {
           aliases,
         });
 
-        if (error && (error.code === "42703" || error.code === "PGRST204" || /upi_vpa|aliases/i.test(error.message || ""))) {
+        if (error && isMissingColumnError(error, ["upi_vpa", "aliases"])) {
           ({ error } = await supabase.from("family_members").insert(baseInsert));
         }
 

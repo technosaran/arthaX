@@ -7,6 +7,7 @@ import {
   type AddToFamilyIntentSpec,
   type FamilyMemberMatcherInput,
 } from "@/utils/familyMatcher";
+import { isMissingColumnError } from "@/utils/supabaseErrors";
 
 const AUTO_CARD_COLORS = [
   "#10B981",
@@ -89,7 +90,7 @@ export async function ensureFamilyMemberCard(params: {
         .eq("id", matched.id)
         .eq("user_id", userId);
 
-      if (error && (error.code === "42703" || error.code === "PGRST204" || /upi_vpa|aliases/i.test(error.message || ""))) {
+      if (error && isMissingColumnError(error, ["upi_vpa", "aliases"])) {
         ({ error } = await supabaseAdmin
           .from("family_members")
           .update({ phone: nextPhone })
@@ -137,7 +138,7 @@ export async function ensureFamilyMemberCard(params: {
     .select("id, name, relationship, phone, upi_vpa, aliases")
     .single();
 
-  if (insErr && (insErr.code === "42703" || insErr.code === "PGRST204" || /upi_vpa|aliases/i.test(insErr.message || ""))) {
+  if (insErr && isMissingColumnError(insErr, ["upi_vpa", "aliases"])) {
     ({ data: inserted, error: insErr } = await supabaseAdmin
       .from("family_members")
       .insert(baseInsert)

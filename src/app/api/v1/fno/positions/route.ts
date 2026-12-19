@@ -14,6 +14,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
+import { isMissingRelationOrColumnError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -113,15 +114,6 @@ const RecordExecutionSchema = z.object({
   executed_at: z.string().max(64).optional().nullable(),
   notes: z.string().max(500).optional().nullable(),
 });
-
-function isMissingRelationOrColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "42P01" || err.code === "42703" || err.code === "PGRST205" || err.code === "PGRST204") {
-    return true;
-  }
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("does not exist") || msg.includes("could not find the table") || msg.includes("column");
-}
 
 function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;

@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiSuccess, apiError, safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { isMissingRelationError } from "@/utils/supabaseErrors";
 
 function sanitizeCsvField(val: unknown): string {
   if (val === null || val === undefined) return '""';
@@ -28,13 +29,6 @@ const ALLOWED_EXPORT_ENTITIES = new Set([
   "transactions",
   "portfolio",
 ]);
-
-function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "42P01" || err.code === "PGRST205") return true;
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("does not exist") || msg.includes("could not find the table");
-}
 
 export const GET = createApiRoute({
   auth: "required",

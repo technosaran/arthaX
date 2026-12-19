@@ -8,6 +8,7 @@ import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
+import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { z } from "zod";
 
 const WipeRequestSchema = z.object({
@@ -56,13 +57,6 @@ const VERIFICATION_TABLES = [
   "net_worth_snapshots",
   "user_classification_rules",
 ] as const;
-
-function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "42P01" || err.code === "PGRST205") return true;
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("does not exist") || msg.includes("could not find the table");
-}
 
 async function handleWipe(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);

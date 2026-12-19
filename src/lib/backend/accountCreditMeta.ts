@@ -1,4 +1,5 @@
 import { redis } from "@/utils/redis";
+import { isMissingColumnError as isMissingColumnErrorShared } from "@/utils/supabaseErrors";
 
 export interface AccountCreditMeta {
   credit_limit?: number | null;
@@ -14,18 +15,12 @@ function userMetaKey(userId: string): string {
 }
 
 export function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  const msg = String(err.message || "").toLowerCase();
-  const code = String(err.code || "").toUpperCase();
-  return (
-    code === "42703" ||
-    code === "PGRST204" ||
-    msg.includes("credit_limit") ||
-    msg.includes("billing_cycle_day") ||
-    msg.includes("payment_due_day") ||
-    msg.includes("reward_points") ||
-    msg.includes("column") && msg.includes("does not exist")
-  );
+  return isMissingColumnErrorShared(err, [
+    "credit_limit",
+    "billing_cycle_day",
+    "payment_due_day",
+    "reward_points",
+  ]);
 }
 
 export async function getUserAccountCreditMetaMap(

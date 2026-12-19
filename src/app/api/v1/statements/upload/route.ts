@@ -10,9 +10,9 @@ import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImp
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
 import { fetchUserPasswordCandidates, isGenericBankIdentifier, normalizeBankName } from "@/utils/gmail";
-import { ensurePythonServiceOnline, getCalculationEngineUnreachableMessage, getPythonProtectionBypassHeaders, getPythonServiceUrl } from "@/utils/pythonService";
+import { getCalculationEngineUnreachableMessage } from "@/utils/pythonService";
+import { postPythonStatementRequest } from "@/lib/backend/pythonStatementBridge";
 import { fetchUserClassificationContext } from "@/lib/backend/classificationContext";
-import { createServiceDelegationToken } from "@/utils/crypto";
 import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import { recordParserTelemetry } from "@/utils/telemetry";
@@ -152,9 +152,6 @@ export const POST = createApiRoute({
       }
 
       // 2. Send to Python Calculation & Parsing Engine
-      const internalKey = (process.env.INTERNAL_SERVICE_KEY || "").trim();
-      const delegationToken = createServiceDelegationToken(userId!);
-
       const base64Content = buffer.toString("base64");
       const [defaultCandidates, classificationContext] = await Promise.all([
         fetchUserPasswordCandidates(userId!).catch(() => []),
@@ -175,54 +172,33 @@ export const POST = createApiRoute({
           : {}),
       };
 
-      const pyServiceUrl = getPythonServiceUrl();
       const parseStartMs = Date.now();
       const fileTypeExt = sanitizedFilename.includes(".")
         ? sanitizedFilename.split(".").pop() || "unknown"
         : "unknown";
-      const parseHeaders: Record<string, string> = {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "X-User-Id": userId!,
-        ...(typeof getPythonProtectionBypassHeaders === "function" ? getPythonProtectionBypassHeaders() : {}),
-        ...(internalKey ? { "X-Internal-Service-Key": internalKey } : {}),
-        ...(delegationToken ? { "X-Service-Delegation-Token": delegationToken } : {}),
-      };
-      const callParseEndpoint = () =>
-        fetch(`${pyServiceUrl}/api/py/statements/parse`, {
-          method: "POST",
-          headers: parseHeaders,
-          body: JSON.stringify(pyPayload),
-          signal: AbortSignal.timeout(STATEMENT_PARSE_TIMEOUT_MS),
-        });
-
-      let pyRes: Response;
-      try {
-        pyRes = await callParseEndpoint();
-        if (!pyRes.ok && (pyRes.status === 502 || pyRes.status === 503 || pyRes.status === 504)) {
-          const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-          if (!isTest) {
-            await new Promise((r) => setTimeout(r, 3500));
-          }
-          pyRes = await callParseEndpoint();
-        }
-      } catch (fetchErr) {
-        logger.warn("Calculation engine unreachable during upload, checking wake/auto-start...", "StatementUpload", { error: String(fetchErr) });
-        const recovered = await ensurePythonServiceOnline(pyServiceUrl);
-        if (recovered) {
-          try {
-            pyRes = await callParseEndpoint();
-          } catch {
-            recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
-            emitDurableParserTelemetry("failed");
-            return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
-          }
-        } else {
-          recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
-          emitDurableParserTelemetry("failed");
-          return apiError(getCalculationEngineUnreachableMessage(pyServiceUrl), "SERVICE_UNAVAILABLE", 503, undefined, req);
-        }
+      const pyCall = await postPythonStatementRequest({
+        endpointPath: "/api/py/statements/parse",
+        userId: userId!,
+        payload: pyPayload,
+        timeoutMs: STATEMENT_PARSE_TIMEOUT_MS,
+        onWakeLog: (fetchErr) => {
+          logger.warn("Calculation engine unreachable during upload, checking wake/auto-start...", "StatementUpload", {
+            error: String(fetchErr),
+          });
+        },
+      });
+      if (!pyCall.ok) {
+        recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });
+        emitDurableParserTelemetry("failed");
+        return apiError(
+          getCalculationEngineUnreachableMessage(pyCall.pythonServiceUrl),
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
       }
+      const pyRes = pyCall.response;
 
       if (!pyRes.ok) {
         recordParserTelemetry({ outcome: "failed", fileType: fileTypeExt, durationMs: Date.now() - parseStartMs });

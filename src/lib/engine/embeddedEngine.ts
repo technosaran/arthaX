@@ -19,8 +19,8 @@ import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { getCurrentMonthYear, getLocalDateString } from "@/utils/monthUtils";
 import {
   TaxRuleOverride,
-  TaxSlab,
   calculateProgressiveSlabTax,
+  calculateSurchargeWithMarginalRelief,
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
 import { resolveUsdInrFxTS } from "./fxPolicy";
@@ -412,54 +412,6 @@ export interface TaxRegimesInputs {
   special_rate_income?: number;
 }
 
-function computeSurchargeWithMarginalRelief(
-  taxableIncome: number,
-  baseTax: number,
-  slabs: TaxSlab[],
-  isNewRegime: boolean
-): { surcharge: number; relief: number } {
-  if (taxableIncome <= 5000000 || baseTax <= 0) {
-    return { surcharge: 0, relief: 0 };
-  }
-
-  let nominalRate = 0.1;
-  let threshold = 5000000;
-  let priorSurchargeRateAtThreshold = 0;
-
-  if (taxableIncome <= 10000000) {
-    nominalRate = 0.1;
-    threshold = 5000000;
-    priorSurchargeRateAtThreshold = 0;
-  } else if (taxableIncome <= 20000000) {
-    nominalRate = 0.15;
-    threshold = 10000000;
-    priorSurchargeRateAtThreshold = 0.1;
-  } else if (taxableIncome <= 50000000) {
-    nominalRate = 0.25;
-    threshold = 20000000;
-    priorSurchargeRateAtThreshold = 0.15;
-  } else {
-    nominalRate = isNewRegime ? 0.25 : 0.37;
-    threshold = 50000000;
-    priorSurchargeRateAtThreshold = 0.25;
-  }
-
-  const taxAtThreshold = calculateProgressiveSlabTax(threshold, slabs);
-  const priorSurcharge = taxAtThreshold * priorSurchargeRateAtThreshold;
-  const maxPayable = taxAtThreshold + priorSurcharge + (taxableIncome - threshold);
-  const nominalSurcharge = baseTax * nominalRate;
-  const totalUnderNominal = baseTax + nominalSurcharge;
-
-  if (totalUnderNominal > maxPayable) {
-    const relief = roundMoney(totalUnderNominal - maxPayable);
-    return {
-      surcharge: roundMoney(Math.max(0, nominalSurcharge - relief)),
-      relief,
-    };
-  }
-  return { surcharge: roundMoney(nominalSurcharge), relief: 0 };
-}
-
 /**
  * Tax regime comparison mirroring Python `TaxEngine.compare_regimes()`.
  */
@@ -492,13 +444,15 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
     }
   }
 
-  const newSurchargeRes = computeSurchargeWithMarginalRelief(
-    newTaxable,
-    newTaxAfterRebate,
-    newRules.slabs,
-    true
-  );
-  const newCess = roundMoney((newTaxAfterRebate + newSurchargeRes.surcharge) * 0.04);
+  const newSurchargeRes = calculateSurchargeWithMarginalRelief({
+    taxableIncome: newTaxable,
+    baseTax: newTaxAfterRebate,
+    slabs: newRules.slabs,
+    isNewRegime: true,
+    assessmentYear: preset.assessmentYear,
+    customOverride: inputs.custom_rules,
+  });
+  const newCess = newSurchargeRes.cess;
   const newTotalTax = roundMoney(newTaxAfterRebate + newSurchargeRes.surcharge + newCess);
 
   // --- Old Regime ---
@@ -531,13 +485,15 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
     oldTaxAfterRebate = Math.max(0, roundMoney(oldBaseTax - oldRebate87a));
   }
 
-  const oldSurchargeRes = computeSurchargeWithMarginalRelief(
-    oldTaxable,
-    oldTaxAfterRebate,
-    oldRules.slabs,
-    false
-  );
-  const oldCess = roundMoney((oldTaxAfterRebate + oldSurchargeRes.surcharge) * 0.04);
+  const oldSurchargeRes = calculateSurchargeWithMarginalRelief({
+    taxableIncome: oldTaxable,
+    baseTax: oldTaxAfterRebate,
+    slabs: oldRules.slabs,
+    isNewRegime: false,
+    assessmentYear: preset.assessmentYear,
+    customOverride: inputs.custom_rules,
+  });
+  const oldCess = oldSurchargeRes.cess;
   const oldTotalTax = roundMoney(oldTaxAfterRebate + oldSurchargeRes.surcharge + oldCess);
 
   const savingsAmount = roundMoney(Math.abs(oldTotalTax - newTotalTax));
@@ -571,7 +527,7 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
       section87aMarginalRelief: roundMoney(newMarginalRelief87a),
       taxAfterRebate: roundMoney(newTaxAfterRebate),
       surcharge: newSurchargeRes.surcharge,
-      surchargeMarginalRelief: newSurchargeRes.relief,
+      surchargeMarginalRelief: newSurchargeRes.surchargeMarginalRelief,
       cess: newCess,
       totalTax: newTotalTax,
       effectiveRatePercent: gross > 0 ? percentMoney(newTotalTax, gross) : 0,
@@ -586,7 +542,7 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
       section87aRebate: roundMoney(oldRebate87a),
       taxAfterRebate: roundMoney(oldTaxAfterRebate),
       surcharge: oldSurchargeRes.surcharge,
-      surchargeMarginalRelief: oldSurchargeRes.relief,
+      surchargeMarginalRelief: oldSurchargeRes.surchargeMarginalRelief,
       cess: oldCess,
       totalTax: oldTotalTax,
       effectiveRatePercent: gross > 0 ? percentMoney(oldTotalTax, gross) : 0,

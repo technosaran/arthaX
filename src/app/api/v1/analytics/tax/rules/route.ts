@@ -14,16 +14,14 @@ import {
 } from "@/utils/taxRules";
 import { logger } from "@/utils/logger";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { isMissingColumnError as isMissingSupabaseColumnError } from "@/utils/supabaseErrors";
 
 const PutTaxRulesSchema = z.object({
   overrides: TaxRuleOverridesMapSchema,
 });
 
 function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "42703" || err.code === "PGRST204") return true;
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("tax_rule_overrides") && (msg.includes("does not exist") || msg.includes("schema cache"));
+  return isMissingSupabaseColumnError(err, ["tax_rule_overrides"]);
 }
 
 async function readUserTaxOverrides(
