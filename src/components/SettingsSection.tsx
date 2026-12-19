@@ -42,13 +42,9 @@ import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import { getLocalDateString } from "@/utils/monthUtils";
 import {
-  exportLedgerPDF,
-  exportExpensesPDF,
-  exportIncomePDF,
-  exportBudgetsPDF,
-  exportAccountsPDF,
-  exportMasterPortfolioPDF,
-} from "@/utils/pdfExport";
+  runWorkspaceExport,
+  type WorkspaceExportTarget,
+} from "@/utils/workspaceExportClient";
 import {
   invalidateCacheKeys,
   invalidateAllFinancialCache,
@@ -58,7 +54,6 @@ import {
 } from "@/utils/cacheClient";
 import { CACHE_KEYS, getUserCacheKey } from "@/utils/cacheKeys";
 import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
-import { escapeCsvCell } from "@/utils/csvExport";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -83,27 +78,6 @@ import {
   isStandalonePwa,
   triggerPwaInstallPrompt,
 } from "@/utils/pwaInstall";
-
-// Safe fixed-precision money formatting for CSV cells (prevents NaN and keeps finite negative numbers numeric)
-function formatCsvMoney(val: unknown): string {
-  const num = Number(val);
-  return Number.isFinite(num) ? num.toFixed(2) : "0.00";
-}
-
-// Utility to trigger client-side file downloads with UTF-8 BOM support
-function triggerFileDownload(content: string, fileName: string, mimeType: string = "text/csv;charset=utf-8;") {
-  const isCSV = fileName.endsWith(".csv");
-  const payload = isCSV && !content.startsWith("\uFEFF") ? "\uFEFF" + content : content;
-  const blob = new Blob([payload], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.setAttribute("href", url);
-  link.setAttribute("download", fileName);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
-}
 
 interface DataCounts {
   accounts: number;
@@ -2022,520 +1996,35 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     };
   };
 
-  // Export All JSON Backup (Server-side full workspace + client budgets/settings)
-  const handleExportAllJSON = async () => {
+  const handleExport = async (target: WorkspaceExportTarget) => {
+    setExportingTarget(target);
     try {
-      setExportingTarget("all_json");
-      let serverBundle: Record<string, unknown> | null = null;
-      try {
-        const token = await getFreshAccessToken();
-        const headers: Record<string, string> = {};
-        if (token) headers["Authorization"] = `Bearer ${token}`;
-        const exportRes = await fetch("/api/v1/workspace/export?format=json", { headers });
-        if (exportRes.ok) {
-          const json = await exportRes.json();
-          serverBundle = (json.data ?? json) as Record<string, unknown>;
-        }
-      } catch {
-        // Fallback to direct client fetch below
+      const outcome = await runWorkspaceExport(target, {
+        fetchAllData,
+        getFreshAccessToken,
+      });
+      showToast(outcome.title, outcome.message, outcome.variant);
+      if (outcome.shouldRefreshCounts) {
+        refreshCounts();
       }
-
-      const { accounts, income, expenses, budgets, settings } = await fetchAllData();
-      const serverTransfers = serverBundle?.transfers;
-      const totalItems =
-        accounts.length +
-        income.length +
-        expenses.length +
-        budgets.length +
-        (Array.isArray(serverTransfers) ? serverTransfers.length : 0);
-
-      if (totalItems === 0 && !serverBundle) {
-        showToast("No Data", "No records found in database to export.", "info");
-        return;
-      }
-
-      const backupObject = serverBundle
-        ? {
-            app: "arthaX",
-            version: "2.0",
-            export_timestamp: new Date().toISOString(),
-            ...serverBundle,
-            budgets,
-            user_settings: settings,
-          }
-        : {
-            app: "arthaX",
-            version: "1.0",
-            export_timestamp: new Date().toISOString(),
-            summary: {
-              accounts_count: accounts.length,
-              income_count: income.length,
-              expenses_count: expenses.length,
-              budgets_count: budgets.length,
-              total_transactions: income.length + expenses.length,
-              total_records: totalItems,
-            },
-            user_settings: settings,
-            accounts,
-            income,
-            expenses,
-            budgets,
-          };
-
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      const jsonContent = JSON.stringify(backupObject, null, 2);
-      triggerFileDownload(jsonContent, `arthaX_backup_${dateStr}.json`, "application/json");
-
-      showToast("Backup Ready", `Complete JSON backup (${totalItems} items) downloaded.`, "success");
-      refreshCounts();
-    } catch (err) {
-      console.error("JSON Export failed:", err);
-      showToast("Export Failed", "Could not export database backup.", "error");
     } finally {
       setExportingTarget(null);
     }
   };
 
-  interface CsvAccountRow {
-    id: string;
-    name: string;
-    type?: string | null;
-    balance?: number | string | null;
-    last_four?: string | null;
-    created_at?: string | null;
-  }
-
-  interface CsvExpenseRow {
-    id?: string;
-    title?: string | null;
-    amount: number | string;
-    category?: string | null;
-    expense_date: string;
-    account_id?: string | null;
-    notes?: string | null;
-    created_at?: string | null;
-  }
-
-  interface CsvIncomeRow {
-    id?: string;
-    title?: string | null;
-    amount: number | string;
-    category?: string | null;
-    frequency?: string | null;
-    received_date: string;
-    account_id?: string | null;
-    notes?: string | null;
-    created_at?: string | null;
-  }
-
-  interface CsvTransferRow {
-    id?: string;
-    from_account_id?: string | null;
-    to_account_id?: string | null;
-    amount: number | string;
-    transfer_date: string;
-    notes?: string | null;
-    created_at?: string | null;
-  }
-
-  interface CsvBudgetRow {
-    id?: string;
-    category?: string | null;
-    month_year?: string | null;
-    amount?: number | string | null;
-    period?: string | null;
-    alert_threshold?: number | string | null;
-    notes?: string | null;
-  }
-
-  interface CsvLedgerEntry {
-    id?: string;
-    date: string;
-    type: "DEBIT" | "CREDIT" | "TRANSFER";
-    title: string;
-    category: string;
-    account_id?: string | null;
-    amount: number;
-    notes?: string | null;
-    created_at?: string | null;
-  }
-
-  // CSV Generators
-  const getExpensesCSV = (expenses: CsvExpenseRow[], accounts: CsvAccountRow[]) => {
-    const headers = ["Expense Title", "Amount (INR)", "Category", "Expense Date", "Paid From Account", "Notes", "Voucher ID"];
-    const rows = expenses.map((item) => {
-      const acc = accounts.find((a) => a.id === item.account_id);
-      return [
-        escapeCsvCell(item.title),
-        formatCsvMoney(item.amount),
-        escapeCsvCell(item.category),
-        escapeCsvCell(item.expense_date),
-        escapeCsvCell(acc ? acc.name : "Unlinked"),
-        escapeCsvCell(item.notes || ""),
-        escapeCsvCell(item.id),
-      ];
-    });
-    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  };
-
-  const getIncomeCSV = (income: CsvIncomeRow[], accounts: CsvAccountRow[]) => {
-    const headers = ["Income Stream", "Amount (INR)", "Category", "Frequency", "Received Date", "Deposited Into Account", "Notes", "Voucher ID"];
-    const rows = income.map((item) => {
-      const acc = accounts.find((a) => a.id === item.account_id);
-      return [
-        escapeCsvCell(item.title),
-        formatCsvMoney(item.amount),
-        escapeCsvCell(item.category),
-        escapeCsvCell(item.frequency),
-        escapeCsvCell(item.received_date),
-        escapeCsvCell(acc ? acc.name : "Unlinked"),
-        escapeCsvCell(item.notes || ""),
-        escapeCsvCell(item.id),
-      ];
-    });
-    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  };
-
-  const getLedgerCSV = (
-    income: CsvIncomeRow[],
-    expenses: CsvExpenseRow[],
-    accounts: CsvAccountRow[],
-    transfers: CsvTransferRow[] = []
-  ) => {
-    const headers = ["Voucher ID", "Date", "Type", "Title", "Category", "Account Name", "Account Type", "Debit (INR)", "Credit (INR)", "Notes", "Created At"];
-    const entries: CsvLedgerEntry[] = [
-      ...expenses.map((e) => ({
-        id: e.id,
-        date: e.expense_date,
-        type: "DEBIT" as const,
-        title: e.title || "",
-        category: e.category || "",
-        account_id: e.account_id,
-        amount: Number(e.amount) || 0,
-        notes: e.notes,
-        created_at: e.created_at,
-      })),
-      ...income.map((i) => ({
-        id: i.id,
-        date: i.received_date,
-        type: "CREDIT" as const,
-        title: i.title || "",
-        category: i.category || "",
-        account_id: i.account_id,
-        amount: Number(i.amount) || 0,
-        notes: i.notes,
-        created_at: i.created_at,
-      })),
-      ...transfers.map((tr) => {
-        const fromAcc = accounts.find((a) => a.id === tr.from_account_id);
-        const toAcc = accounts.find((a) => a.id === tr.to_account_id);
-        return {
-          id: tr.id,
-          date: tr.transfer_date,
-          type: "TRANSFER" as const,
-          title: `Transfer: ${fromAcc?.name || "Source"} -> ${toAcc?.name || "Destination"}`,
-          category: "Transfer",
-          account_id: tr.from_account_id,
-          amount: Number(tr.amount) || 0,
-          notes: tr.notes,
-          created_at: tr.created_at,
-        };
-      }),
-    ];
-    entries.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-
-    const rows = entries.map((item) => {
-      const acc = accounts.find((a) => a.id === item.account_id);
-      const debitVal = item.type === "DEBIT" ? formatCsvMoney(item.amount) : "";
-      const creditVal = item.type === "CREDIT" ? formatCsvMoney(item.amount) : "";
-      return [
-        escapeCsvCell(item.id),
-        escapeCsvCell(item.date),
-        escapeCsvCell(item.type),
-        escapeCsvCell(item.title),
-        escapeCsvCell(item.category),
-        escapeCsvCell(acc ? acc.name : "Unlinked"),
-        escapeCsvCell(acc ? acc.type : "-"),
-        debitVal,
-        creditVal,
-        escapeCsvCell(item.notes || ""),
-        escapeCsvCell(item.created_at),
-      ];
-    });
-    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  };
-
-  const getBudgetsCSV = (budgets: CsvBudgetRow[]) => {
-    const headers = ["Category", "Month / Year", "Budget Limit (INR)", "Period", "Alert Threshold (%)", "Notes", "Budget ID"];
-    const rows = budgets.map((b) => [
-      escapeCsvCell(b.category),
-      escapeCsvCell(b.month_year),
-      formatCsvMoney(b.amount),
-      escapeCsvCell(b.period || "monthly"),
-      escapeCsvCell(Number.isFinite(Number(b.alert_threshold)) ? Number(b.alert_threshold) : 80),
-      escapeCsvCell(b.notes || ""),
-      escapeCsvCell(b.id),
-    ]);
-    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  };
-
-  const getAccountsCSV = (accounts: CsvAccountRow[]) => {
-    const headers = ["Account Name", "Account Type", "Current Balance (INR)", "Last 4 Digits / Ref", "Created At", "Account ID"];
-    const rows = accounts.map((a) => [
-      escapeCsvCell(a.name),
-      escapeCsvCell(a.type),
-      formatCsvMoney(a.balance),
-      escapeCsvCell(a.last_four || ""),
-      escapeCsvCell(a.created_at),
-      escapeCsvCell(a.id),
-    ]);
-    return [headers.map((h) => escapeCsvCell(h)).join(","), ...rows.map((r) => r.join(","))].join("\r\n");
-  };
-
-  // CSV Individual Handlers
-  const handleExportExpensesCSV = async () => {
-    try {
-      setExportingTarget("expenses");
-      const { expenses, accounts } = await fetchAllData();
-      if (expenses.length === 0) {
-        showToast("No Data", "There are no expenses to export.", "info");
-        return;
-      }
-      const csvData = getExpensesCSV(expenses, accounts);
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      triggerFileDownload(csvData, `arthaX_expenses_${dateStr}.csv`);
-      showToast("Export Ready", `${expenses.length} expenses exported to CSV.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not export expenses.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportIncomeCSV = async () => {
-    try {
-      setExportingTarget("income");
-      const { income, accounts } = await fetchAllData();
-      if (income.length === 0) {
-        showToast("No Data", "There are no income records to export.", "info");
-        return;
-      }
-      const csvData = getIncomeCSV(income, accounts);
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      triggerFileDownload(csvData, `arthaX_income_${dateStr}.csv`);
-      showToast("Export Ready", `${income.length} income records exported to CSV.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not export income.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportLedgerCSV = async () => {
-    try {
-      setExportingTarget("ledger");
-      const { income, expenses, accounts, transfers } = await fetchAllData();
-      const totalTx = income.length + expenses.length + transfers.length;
-      if (totalTx === 0) {
-        showToast("No Data", "There are no transactions in ledger to export.", "info");
-        return;
-      }
-      const csvData = getLedgerCSV(income, expenses, accounts, transfers);
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      triggerFileDownload(csvData, `arthaX_Consolidated_Ledger_${dateStr}.csv`);
-      showToast("Export Ready", `${totalTx} transactions exported to CSV.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not export ledger statement.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportBudgetsCSV = async () => {
-    try {
-      setExportingTarget("budgets");
-      const { budgets } = await fetchAllData();
-      if (budgets.length === 0) {
-        showToast("No Data", "There are no budget targets to export.", "info");
-        return;
-      }
-      const csvData = getBudgetsCSV(budgets);
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      triggerFileDownload(csvData, `arthaX_budgets_${dateStr}.csv`);
-      showToast("Export Ready", `${budgets.length} budget limits exported to CSV.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not export budgets.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportAccountsCSV = async () => {
-    try {
-      setExportingTarget("accounts");
-      const { accounts } = await fetchAllData();
-      if (accounts.length === 0) {
-        showToast("No Data", "There are no accounts to export.", "info");
-        return;
-      }
-      const csvData = getAccountsCSV(accounts);
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      triggerFileDownload(csvData, `arthaX_accounts_${dateStr}.csv`);
-      showToast("Export Ready", `${accounts.length} accounts exported to CSV.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not export accounts.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  // Bulk CSV Export
-  const handleExportAllCSVs = async () => {
-    try {
-      setExportingTarget("all_csv");
-      const { accounts, income, expenses, budgets, transfers } = await fetchAllData();
-      const dateStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      const tasks: Array<() => void> = [];
-
-      if (income.length > 0 || expenses.length > 0 || transfers.length > 0) {
-        tasks.push(() => triggerFileDownload(getLedgerCSV(income, expenses, accounts, transfers), `arthaX_Consolidated_Ledger_${dateStr}.csv`));
-      }
-      if (expenses.length > 0) {
-        tasks.push(() => triggerFileDownload(getExpensesCSV(expenses, accounts), `arthaX_expenses_${dateStr}.csv`));
-      }
-      if (income.length > 0) {
-        tasks.push(() => triggerFileDownload(getIncomeCSV(income, accounts), `arthaX_income_${dateStr}.csv`));
-      }
-      if (budgets.length > 0) {
-        tasks.push(() => triggerFileDownload(getBudgetsCSV(budgets), `arthaX_budgets_${dateStr}.csv`));
-      }
-      if (accounts.length > 0) {
-        tasks.push(() => triggerFileDownload(getAccountsCSV(accounts), `arthaX_accounts_${dateStr}.csv`));
-      }
-
-      if (tasks.length === 0) {
-        showToast("No Data", "No records found in database to export.", "info");
-        return;
-      }
-
-      for (let i = 0; i < tasks.length; i += 1) {
-        tasks[i]();
-        if (i < tasks.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 300));
-        }
-      }
-
-      showToast("Bulk Export Complete", `${tasks.length} CSV files downloaded.`, "success");
-    } catch {
-      showToast("Export Failed", "Could not complete bulk CSV export.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  // PDF Handlers
-  const handleExportLedgerPDF = async () => {
-    try {
-      setExportingTarget("ledger_pdf");
-      const { income, expenses, accounts } = await fetchAllData();
-      if (income.length === 0 && expenses.length === 0) {
-        showToast("No Data", "There are no transactions to export.", "info");
-        return;
-      }
-      await exportLedgerPDF(income, expenses, accounts);
-      showToast("PDF Ready", "Consolidated Ledger Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Ledger PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportExpensesPDF = async () => {
-    try {
-      setExportingTarget("expenses_pdf");
-      const { expenses, accounts } = await fetchAllData();
-      if (expenses.length === 0) {
-        showToast("No Data", "There are no expenses to export.", "info");
-        return;
-      }
-      await exportExpensesPDF(expenses, accounts);
-      showToast("PDF Ready", "Expenses Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Expenses PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportIncomePDF = async () => {
-    try {
-      setExportingTarget("income_pdf");
-      const { income, accounts } = await fetchAllData();
-      if (income.length === 0) {
-        showToast("No Data", "There are no income records to export.", "info");
-        return;
-      }
-      await exportIncomePDF(income, accounts);
-      showToast("PDF Ready", "Income Streams Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Income PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportBudgetsPDF = async () => {
-    try {
-      setExportingTarget("budgets_pdf");
-      const { budgets, expenses } = await fetchAllData();
-      if (budgets.length === 0) {
-        showToast("No Data", "There are no budgets configured to export.", "info");
-        return;
-      }
-      await exportBudgetsPDF(budgets, expenses);
-      showToast("PDF Ready", "Category Budgets Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Budgets PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportAccountsPDF = async () => {
-    try {
-      setExportingTarget("accounts_pdf");
-      const { accounts } = await fetchAllData();
-      if (accounts.length === 0) {
-        showToast("No Data", "There are no accounts to export.", "info");
-        return;
-      }
-      await exportAccountsPDF(accounts);
-      showToast("PDF Ready", "Bank & Liquid Accounts Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Accounts PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
-
-  const handleExportMasterPDF = async () => {
-    try {
-      setExportingTarget("master_pdf");
-      const { accounts, income, expenses, budgets } = await fetchAllData();
-      const total = accounts.length + income.length + expenses.length + budgets.length;
-      if (total === 0) {
-        showToast("No Data", "No records found in database to export.", "info");
-        return;
-      }
-      await exportMasterPortfolioPDF(accounts, income, expenses, budgets);
-      showToast("PDF Ready", "Comprehensive Portfolio Statement downloaded.", "success");
-    } catch {
-      showToast("Export Failed", "Could not generate Master Portfolio PDF.", "error");
-    } finally {
-      setExportingTarget(null);
-    }
-  };
+  const handleExportAllJSON = () => handleExport("all_json");
+  const handleExportExpensesCSV = () => handleExport("expenses");
+  const handleExportIncomeCSV = () => handleExport("income");
+  const handleExportLedgerCSV = () => handleExport("ledger");
+  const handleExportBudgetsCSV = () => handleExport("budgets");
+  const handleExportAccountsCSV = () => handleExport("accounts");
+  const handleExportAllCSVs = () => handleExport("all_csv");
+  const handleExportLedgerPDF = () => handleExport("ledger_pdf");
+  const handleExportExpensesPDF = () => handleExport("expenses_pdf");
+  const handleExportIncomePDF = () => handleExport("income_pdf");
+  const handleExportBudgetsPDF = () => handleExport("budgets_pdf");
+  const handleExportAccountsPDF = () => handleExport("accounts_pdf");
+  const handleExportMasterPDF = () => handleExport("master_pdf");
 
   const DATASET_ROWS = [
     {
