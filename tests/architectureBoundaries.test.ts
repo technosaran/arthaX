@@ -4,7 +4,6 @@ import path from "path";
 import ts from "typescript";
 
 const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
-  "src/components/AccountAdjustModal.tsx",
   "src/components/AccountsSection.tsx",
   "src/components/BondsSection.tsx",
   "src/components/BudgetsSection.tsx",
@@ -27,7 +26,6 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
 ]);
 
 const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
-  "src/components/AccountAdjustModal.tsx",
   "src/components/AccountsSection.tsx",
   "src/components/BondsSection.tsx",
   "src/components/BudgetsSection.tsx",

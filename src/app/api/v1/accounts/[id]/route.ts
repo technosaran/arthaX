@@ -5,7 +5,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
-import { subMoney } from "@/utils/money";
+import { roundMoney, subMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 import {
   deleteAccountCreditMetaFallback,
@@ -35,6 +35,12 @@ const AccountPatchSchema = z
     billing_cycle_day: z.number().int().min(1).max(31).optional().nullable(),
     payment_due_day: z.number().int().min(1).max(31).optional().nullable(),
     reward_points: z.number().int().min(0).max(100_000_000).optional().nullable(),
+    balance_adjustment: z
+      .object({
+        operation: z.enum(["credit", "debit", "set"]),
+        amount: z.number().finite().min(0).max(1_000_000_000),
+      })
+      .optional(),
   })
   .refine((v) => Object.values(v).some((val) => val !== undefined), {
     message: "At least one account field must be provided.",
@@ -418,7 +424,25 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
     if (body.name !== undefined) baseUpdates.name = body.name;
     if (body.type !== undefined) baseUpdates.type = body.type;
     if (body.classification !== undefined) baseUpdates.classification = body.classification;
-    if (body.balance !== undefined) baseUpdates.balance = body.balance;
+    if (body.balance_adjustment !== undefined) {
+      const currentBal = Number(existing.balance) || 0;
+      const effectiveClassification = body.classification ?? existing.classification;
+      const isLiability = effectiveClassification === "liability";
+      const adjAmt = body.balance_adjustment.amount;
+      if (body.balance_adjustment.operation === "credit") {
+        baseUpdates.balance = isLiability
+          ? Math.max(0, roundMoney(currentBal - adjAmt))
+          : roundMoney(currentBal + adjAmt);
+      } else if (body.balance_adjustment.operation === "debit") {
+        baseUpdates.balance = isLiability
+          ? roundMoney(currentBal + adjAmt)
+          : Math.max(0, roundMoney(currentBal - adjAmt));
+      } else {
+        baseUpdates.balance = roundMoney(adjAmt);
+      }
+    } else if (body.balance !== undefined) {
+      baseUpdates.balance = body.balance;
+    }
     if (body.last_four !== undefined) baseUpdates.last_four = body.last_four;
 
     const ccPatch = {
@@ -473,7 +497,8 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
 
     try {
       const oldBal = Number(existing.balance) || 0;
-      const newBal = body.balance !== undefined ? Number(body.balance) : oldBal;
+      const newBal =
+        baseUpdates.balance !== undefined ? Number(baseUpdates.balance) : oldBal;
       await supabaseAdmin.from("financial_audit_logs").insert({
         user_id: userId!,
         entity_type: "account",

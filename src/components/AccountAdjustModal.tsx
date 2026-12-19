@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import BankLogo from "@/components/BankLogo";
-import { createClient } from "@/utils/supabase/client";
+import { fetchWithNetworkRetry, readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
@@ -167,8 +167,25 @@ function AccountAdjustModalContent({
     e.preventDefault();
     if (!user) return;
 
+    const callJsonApi = async <T = Record<string, unknown>>(
+      url: string,
+      method: "POST" | "PATCH",
+      payload: Record<string, unknown>,
+      fallbackError: string
+    ): Promise<T> => {
+      const res = await fetchWithNetworkRetry(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await readJsonSafe<T & { data?: T }>(res);
+      if (!res.ok) {
+        throw new Error(extractApiErrorMessage(json, fallbackError));
+      }
+      return (json && typeof json === "object" && "data" in json && json.data ? json.data : json) as T;
+    };
+
     setSubmitting(true);
-    const supabase = createClient();
 
     try {
       if (mode === "deposit") {
@@ -199,16 +216,18 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const { error } = await supabase.rpc("fn_record_transfer_atomic", {
-            p_user_id: user.id,
-            p_from_account_id: fromAccountId,
-            p_to_account_id: toAccountId,
-            p_amount: parsedAmount,
-            p_transfer_date: date,
-            p_notes: notes.trim() || `Cash deposit into ${account.name}`,
-          });
-
-          if (error) throw error;
+          await callJsonApi(
+            "/api/v1/transfers",
+            "POST",
+            {
+              from_account_id: fromAccountId,
+              to_account_id: toAccountId,
+              amount: parsedAmount,
+              transfer_date: date,
+              notes: notes.trim() || `Cash deposit into ${account.name}`,
+            },
+            "Failed to record deposit transfer."
+          );
 
           showToast(
             "Deposit Successful",
@@ -223,19 +242,22 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const { error } = await supabase.rpc("fn_record_income_atomic", {
-            p_user_id: user.id,
-            p_title: title.trim() || `Deposit to ${account.name}`,
-            p_amount: parsedAmount,
-            p_category: category,
-            p_frequency: "One-Time",
-            p_account_id: account.id,
-            p_received_date: date,
-            p_notes: notes.trim() || null,
-            p_tags: ["deposit", "adjustment"],
-          });
-
-          if (error) throw error;
+          await callJsonApi(
+            "/api/v1/transactions",
+            "POST",
+            {
+              type: "income",
+              title: title.trim() || `Deposit to ${account.name}`,
+              amount: parsedAmount,
+              category,
+              frequency: "One-Time",
+              account_id: account.id,
+              date,
+              notes: notes.trim() || null,
+              tags: ["deposit", "adjustment"],
+            },
+            "Failed to log deposit income."
+          );
 
           showToast(
             "Income Logged & Credited",
@@ -243,34 +265,27 @@ function AccountAdjustModalContent({
             "success"
           );
         } else {
-          // 3. Direct Balance Increase
+          // 3. Direct Balance Increase (computed atomically against fresh DB state on server)
           if (parsedAmount <= 0) {
             showToast("Invalid Amount", "Please enter an amount greater than zero.", "warning");
             setSubmitting(false);
             return;
           }
-          // Fetch freshest account balance to prevent stale override
-          const { data: freshAcc } = await supabase
-            .from("accounts")
-            .select("balance, classification")
-            .eq("id", account.id)
-            .eq("user_id", user.id)
-            .single();
 
-          const baseBal = freshAcc ? Number(freshAcc.balance) || 0 : account.balance;
-          const isLiability = (freshAcc?.classification || account.classification) === "liability";
-          // If liability (debt), depositing/adding money reduces the debt. If asset, it increases balance.
-          const newBalance = isLiability
-            ? Math.max(0, Number((baseBal - parsedAmount).toFixed(2)))
-            : Number((baseBal + parsedAmount).toFixed(2));
+          const updatedRes = await callJsonApi<{ account?: { balance?: number; classification?: string } }>(
+            `/api/v1/accounts/${encodeURIComponent(account.id)}`,
+            "PATCH",
+            {
+              balance_adjustment: {
+                operation: "credit",
+                amount: parsedAmount,
+              },
+            },
+            "Failed to increase account balance."
+          );
 
-          const { error } = await supabase
-            .from("accounts")
-            .update({ balance: newBalance })
-            .eq("id", account.id)
-            .eq("user_id", user.id);
-
-          if (error) throw error;
+          const isLiability = (updatedRes.account?.classification || account.classification) === "liability";
+          const newBalance = Number(updatedRes.account?.balance ?? account.balance);
 
           showToast(
             isLiability ? "Debt Reduced" : "Balance Increased",
@@ -306,16 +321,18 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const { error } = await supabase.rpc("fn_record_transfer_atomic", {
-            p_user_id: user.id,
-            p_from_account_id: fromAccountId,
-            p_to_account_id: toAccountId,
-            p_amount: parsedAmount,
-            p_transfer_date: date,
-            p_notes: notes.trim() || `Withdrawal from ${account.name}`,
-          });
-
-          if (error) throw error;
+          await callJsonApi(
+            "/api/v1/transfers",
+            "POST",
+            {
+              from_account_id: fromAccountId,
+              to_account_id: toAccountId,
+              amount: parsedAmount,
+              transfer_date: date,
+              notes: notes.trim() || `Withdrawal from ${account.name}`,
+            },
+            "Failed to record withdrawal transfer."
+          );
 
           showToast(
             "Withdrawal Successful",
@@ -330,18 +347,21 @@ function AccountAdjustModalContent({
             return;
           }
 
-          const { error } = await supabase.rpc("fn_record_expense_atomic", {
-            p_user_id: user.id,
-            p_title: title.trim() || `Expense from ${account.name}`,
-            p_amount: parsedAmount,
-            p_category: category,
-            p_account_id: account.id,
-            p_expense_date: date,
-            p_notes: notes.trim() || null,
-            p_tags: ["withdrawal", "adjustment"],
-          });
-
-          if (error) throw error;
+          await callJsonApi(
+            "/api/v1/transactions",
+            "POST",
+            {
+              type: "expense",
+              title: title.trim() || `Expense from ${account.name}`,
+              amount: parsedAmount,
+              category,
+              account_id: account.id,
+              date,
+              notes: notes.trim() || null,
+              tags: ["withdrawal", "adjustment"],
+            },
+            "Failed to record withdrawal expense."
+          );
 
           showToast(
             "Expense Recorded",
@@ -349,34 +369,27 @@ function AccountAdjustModalContent({
             "success"
           );
         } else {
-          // 3. Direct Balance Decrease
+          // 3. Direct Balance Decrease (computed atomically against fresh DB state on server)
           if (parsedAmount <= 0) {
             showToast("Invalid Amount", "Please enter an amount greater than zero.", "warning");
             setSubmitting(false);
             return;
           }
-          // Fetch freshest account balance to prevent stale override
-          const { data: freshAcc } = await supabase
-            .from("accounts")
-            .select("balance, classification")
-            .eq("id", account.id)
-            .eq("user_id", user.id)
-            .single();
 
-          const baseBal = freshAcc ? Number(freshAcc.balance) || 0 : account.balance;
-          const isLiability = (freshAcc?.classification || account.classification) === "liability";
-          // If liability (debt), withdrawing/drawing increases the debt. If asset, it decreases balance.
-          const newBalance = isLiability
-            ? Number((baseBal + parsedAmount).toFixed(2))
-            : Math.max(0, Number((baseBal - parsedAmount).toFixed(2)));
+          const updatedRes = await callJsonApi<{ account?: { balance?: number; classification?: string } }>(
+            `/api/v1/accounts/${encodeURIComponent(account.id)}`,
+            "PATCH",
+            {
+              balance_adjustment: {
+                operation: "debit",
+                amount: parsedAmount,
+              },
+            },
+            "Failed to decrease account balance."
+          );
 
-          const { error } = await supabase
-            .from("accounts")
-            .update({ balance: newBalance })
-            .eq("id", account.id)
-            .eq("user_id", user.id);
-
-          if (error) throw error;
+          const isLiability = (updatedRes.account?.classification || account.classification) === "liability";
+          const newBalance = Number(updatedRes.account?.balance ?? account.balance);
 
           showToast(
             isLiability ? "Debt Increased" : "Balance Deducted",
@@ -386,26 +399,24 @@ function AccountAdjustModalContent({
         }
       } else {
         // Direct Adjust / Calibrate
-        const isLiability = account.classification === "liability";
-        let newBalance = account.balance;
+        let operation: "credit" | "debit" | "set";
+        let adjAmount: number;
         if (adjustType === "add") {
           if (parsedAmount <= 0) {
             showToast("Invalid Amount", "Please enter an amount to add.", "warning");
             setSubmitting(false);
             return;
           }
-          newBalance = isLiability
-            ? Math.max(0, Number((account.balance - parsedAmount).toFixed(2)))
-            : Number((account.balance + parsedAmount).toFixed(2));
+          operation = "credit";
+          adjAmount = parsedAmount;
         } else if (adjustType === "subtract") {
           if (parsedAmount <= 0) {
             showToast("Invalid Amount", "Please enter an amount to deduct.", "warning");
             setSubmitting(false);
             return;
           }
-          newBalance = isLiability
-            ? Number((account.balance + parsedAmount).toFixed(2))
-            : Math.max(0, Number((account.balance - parsedAmount).toFixed(2)));
+          operation = "debit";
+          adjAmount = parsedAmount;
         } else {
           const parsedExact = parseFloat(exactBalanceInput);
           if (isNaN(parsedExact) || parsedExact < 0) {
@@ -413,16 +424,23 @@ function AccountAdjustModalContent({
             setSubmitting(false);
             return;
           }
-          newBalance = Number(parsedExact.toFixed(2));
+          operation = "set";
+          adjAmount = Number(parsedExact.toFixed(2));
         }
 
-        const { error } = await supabase
-          .from("accounts")
-          .update({ balance: newBalance })
-          .eq("id", account.id)
-          .eq("user_id", user.id);
+        const updatedRes = await callJsonApi<{ account?: { balance?: number } }>(
+          `/api/v1/accounts/${encodeURIComponent(account.id)}`,
+          "PATCH",
+          {
+            balance_adjustment: {
+              operation,
+              amount: adjAmount,
+            },
+          },
+          "Failed to calibrate account balance."
+        );
 
-        if (error) throw error;
+        const newBalance = Number(updatedRes.account?.balance ?? account.balance);
 
         showToast(
           "Balance Calibrated",

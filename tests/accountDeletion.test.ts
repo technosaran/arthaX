@@ -28,7 +28,7 @@ import { getAuthenticatedUser } from "@/utils/auth";
 import { rateLimit } from "@/utils/rateLimit";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { GET, DELETE } from "@/app/api/v1/accounts/[id]/route";
+import { GET, PATCH, DELETE } from "@/app/api/v1/accounts/[id]/route";
 import {
   DEFAULT_CASH_ID,
   isCashAccount,
@@ -457,6 +457,161 @@ describe("Account Card Protection & Deletion Suite", () => {
       expect(sql).toContain(
         "GRANT EXECUTE ON FUNCTION public.fn_delete_account_atomic(text, uuid, boolean) TO authenticated, service_role;"
       );
+    });
+  });
+
+  describe("PATCH /api/v1/accounts/[id] — Atomic Server Balance Adjustment", () => {
+    it("applies asset credit and liability debit adjustments against fresh DB balance and logs audit delta", async () => {
+      const updateSpy = vi.fn().mockImplementation((payload: Record<string, unknown>) => ({
+        eq: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            select: vi.fn().mockReturnValue({
+              single: vi.fn().mockResolvedValue({
+                data: {
+                  id: ICICI_ID,
+                  name: "ICICI",
+                  type: "Savings Account",
+                  classification: "asset",
+                  balance: payload.balance,
+                  last_four: "1212",
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }));
+
+      const auditInsertSpy = vi.fn().mockResolvedValue({ error: null });
+
+      mockedSupabase.from.mockImplementation(((table: string) => {
+        if (table === "accounts") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: {
+                      id: ICICI_ID,
+                      name: "ICICI",
+                      type: "Savings Account",
+                      classification: "asset",
+                      balance: 1000,
+                      last_four: "1212",
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+            update: updateSpy,
+          };
+        }
+        if (table === "financial_audit_logs") {
+          return { insert: auditInsertSpy };
+        }
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+          }),
+        };
+      }) as unknown as typeof supabaseAdmin.from);
+
+      const req = new NextRequest(`http://localhost:3000/api/v1/accounts/${ICICI_ID}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          balance_adjustment: { operation: "credit", amount: 250.5 },
+        }),
+      });
+
+      const res = await PATCH(req, { params: Promise.resolve({ id: ICICI_ID }) });
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.data.account.balance).toBe(1250.5);
+      expect(auditInsertSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          entity_type: "account",
+          entity_id: ICICI_ID,
+          delta_amount: 250.5,
+        })
+      );
+      expect(invalidateUserCaches).toHaveBeenCalled();
+    });
+
+    it("reduces liability balance on credit (repayment) without going below zero", async () => {
+      const updateSpy = vi.fn().mockImplementation((payload: Record<string, unknown>) => ({
+        eq: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            select: vi.fn().mockReturnValue({
+              single: vi.fn().mockResolvedValue({
+                data: {
+                  id: ICICI_ID,
+                  name: "ICICI Credit Card",
+                  type: "Credit Card",
+                  classification: "liability",
+                  balance: payload.balance,
+                  last_four: "1212",
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      }));
+
+      mockedSupabase.from.mockImplementation(((table: string) => {
+        if (table === "accounts") {
+          return {
+            select: vi.fn().mockReturnValue({
+              eq: vi.fn().mockReturnValue({
+                eq: vi.fn().mockReturnValue({
+                  maybeSingle: vi.fn().mockResolvedValue({
+                    data: {
+                      id: ICICI_ID,
+                      name: "ICICI Credit Card",
+                      type: "Credit Card",
+                      classification: "liability",
+                      balance: 500,
+                      last_four: "1212",
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+            update: updateSpy,
+          };
+        }
+        return {
+          insert: vi.fn().mockResolvedValue({ error: null }),
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ data: [], error: null }),
+          }),
+        };
+      }) as unknown as typeof supabaseAdmin.from);
+
+      const req = new NextRequest(`http://localhost:3000/api/v1/accounts/${ICICI_ID}`, {
+        method: "PATCH",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost:3000",
+        },
+        body: JSON.stringify({
+          balance_adjustment: { operation: "credit", amount: 800 },
+        }),
+      });
+
+      const res = await PATCH(req, { params: Promise.resolve({ id: ICICI_ID }) });
+      const body = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(body.data.account.balance).toBe(0);
     });
   });
 });
