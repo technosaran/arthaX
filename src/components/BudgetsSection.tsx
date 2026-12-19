@@ -22,6 +22,12 @@ import {
 } from "lucide-react";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { createClient } from "@/utils/supabase/client";
+import {
+  extractApiErrorMessage,
+  fetchAllTransactionsByType,
+  fetchWithNetworkRetry,
+  readJsonSafe,
+} from "@/utils/apiClient";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -198,19 +204,15 @@ export default function BudgetsSection() {
           }
         }
 
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("budgets")
-          .select("id, user_id, category, amount, period, month_year, alert_threshold, notes, created_at")
-          .eq("user_id", user.id)
-          .order("created_at", { ascending: false });
+        const res = await fetchWithNetworkRetry("/api/v1/budgets");
+        const json = await readJsonSafe<{ success?: boolean; data?: BudgetItem[] }>(res);
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
-          setErrorMsg("Unable to retrieve budget records.");
-        } else if (data) {
-          const mapped: BudgetItem[] = data.map((b) => ({
+        if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+          setErrorMsg(extractApiErrorMessage(json, "Unable to retrieve budget records."));
+        } else {
+          const mapped: BudgetItem[] = json.data.map((b) => ({
             id: b.id,
             user_id: b.user_id,
             category: b.category,
@@ -218,7 +220,7 @@ export default function BudgetsSection() {
             period: b.period,
             month_year: b.month_year,
             alert_threshold: Number(b.alert_threshold) || 80,
-            notes: b.notes,
+            notes: b.notes ?? null,
             created_at: b.created_at,
           }));
           setBudgets(mapped);
@@ -260,25 +262,30 @@ export default function BudgetsSection() {
       let keepFetching = true;
       while (keepFetching) {
         keepFetching = false;
-        const supabase = createClient();
-        const { data, error } = await supabase
-          .from("expenses")
-          .select("id, title, amount, category, expense_date, notes, tags")
-          .eq("user_id", user.id);
+        const result = await fetchAllTransactionsByType<{
+          id: string;
+          title: string;
+          amount: number;
+          category: string;
+          date?: string;
+          expense_date?: string;
+          notes?: string | null;
+          tags?: string[];
+        }>("expense");
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (error) {
+        if (!result.ok) {
           setErrorMsg("Unable to load monthly expenses for budget utilization.");
-        } else if (data) {
+        } else {
           setExpenses(
-            data.map((e) => ({
+            result.data.map((e) => ({
               id: e.id,
               title: e.title,
               amount: Number(e.amount) || 0,
               category: normalizeCategoryName(e.category),
-              expense_date: e.expense_date,
-              notes: e.notes,
+              expense_date: String(e.expense_date || e.date || ""),
+              notes: e.notes ?? null,
               tags: e.tags || [],
             }))
           );
@@ -639,8 +646,6 @@ export default function BudgetsSection() {
 
     setSubmitting(true);
     try {
-      const supabase = createClient();
-
       if (editingBudget) {
         const conflicting = currentMonthBudgets.find(
           (b) =>
@@ -655,18 +660,21 @@ export default function BudgetsSection() {
           );
           return;
         }
-        const { error } = await supabase
-          .from("budgets")
-          .update({
+        const res = await fetchWithNetworkRetry("/api/v1/budgets", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: editingBudget.id,
             category: resolvedCategory,
             amount: parsedAmount,
             alert_threshold: parsedThreshold,
             notes: formNotes.trim() || null,
-          })
-          .eq("id", editingBudget.id)
-          .eq("user_id", user.id);
-
-        if (error) throw error;
+          }),
+        });
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Error saving budget record."));
+        }
         showToast("Budget Updated", `Updated limit for ${resolvedCategory} to ${formatINR(parsedAmount)}`, "success");
       } else {
         const existing = currentMonthBudgets.find(
@@ -674,30 +682,38 @@ export default function BudgetsSection() {
         );
 
         if (existing) {
-          const { error } = await supabase
-            .from("budgets")
-            .update({
+          const res = await fetchWithNetworkRetry("/api/v1/budgets", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: existing.id,
               amount: parsedAmount,
               alert_threshold: parsedThreshold,
               notes: formNotes.trim() || null,
-            })
-            .eq("id", existing.id)
-            .eq("user_id", user.id);
-
-          if (error) throw error;
+            }),
+          });
+          const json = await readJsonSafe<{ success?: boolean }>(res);
+          if (!res.ok || !json?.success) {
+            throw new Error(extractApiErrorMessage(json, "Error saving budget record."));
+          }
           showToast("Budget Updated", `Updated existing budget for ${resolvedCategory}`, "success");
         } else {
-          const { error } = await supabase.from("budgets").insert({
-            user_id: user.id,
-            category: resolvedCategory,
-            amount: parsedAmount,
-            period: "monthly",
-            month_year: selectedMonthYear,
-            alert_threshold: parsedThreshold,
-            notes: formNotes.trim() || null,
+          const res = await fetchWithNetworkRetry("/api/v1/budgets", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              category: resolvedCategory,
+              amount: parsedAmount,
+              period: "monthly",
+              month_year: selectedMonthYear,
+              alert_threshold: parsedThreshold,
+              notes: formNotes.trim() || null,
+            }),
           });
-
-          if (error) throw error;
+          const json = await readJsonSafe<{ success?: boolean }>(res);
+          if (!res.ok || !json?.success) {
+            throw new Error(extractApiErrorMessage(json, "Error saving budget record."));
+          }
           showToast("Budget Added", `Budget of ${formatINR(parsedAmount)} set for ${resolvedCategory}`, "success");
         }
       }
@@ -718,13 +734,13 @@ export default function BudgetsSection() {
     if (!user || deleting) return;
     setDeleting(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase
-        .from("budgets")
-        .delete()
-        .eq("id", id)
-        .eq("user_id", user.id);
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry(`/api/v1/budgets?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not remove budget target."));
+      }
 
       showToast("Budget Removed", `Removed budget target for ${category}`, "info");
       setDeleteConfirmationId(null);
@@ -742,9 +758,24 @@ export default function BudgetsSection() {
     if (!user || rolloverPreview.toInsert.length === 0 || submittingCopy) return;
     setSubmittingCopy(true);
     try {
-      const supabase = createClient();
-      const { error } = await supabase.from("budgets").insert(rolloverPreview.toInsert);
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry("/api/v1/budgets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: rolloverPreview.toInsert.map((item) => ({
+            category: item.category,
+            amount: item.amount,
+            period: item.period === "quarterly" || item.period === "yearly" ? item.period : "monthly",
+            month_year: item.month_year,
+            alert_threshold: item.alert_threshold,
+            notes: item.notes ?? null,
+          })),
+        }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Could not copy budgets."));
+      }
 
       showToast(
         "Budgets Copied",

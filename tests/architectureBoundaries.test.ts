@@ -7,7 +7,6 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
   "src/components/AccountsSection.tsx",
   "src/components/BondsSection.tsx",
   "src/components/BudgetsSection.tsx",
-  "src/components/CommandPalette.tsx",
   "src/components/DashboardSection.tsx",
   "src/components/EmailAlertsCard.tsx",
   "src/components/EmailStatementStatusBanner.tsx",
@@ -26,11 +25,8 @@ const DIRECT_SUPABASE_COMPONENT_ALLOWLIST = new Set([
 ]);
 
 const DIRECT_SUPABASE_QUERY_ALLOWLIST = new Set([
-  "src/components/BudgetsSection.tsx",
-  "src/components/CommandPalette.tsx",
   "src/components/DashboardSection.tsx",
   "src/components/FamilySection.tsx",
-  "src/components/GoalsSection.tsx",
   "src/components/SettingsSection.tsx",
 ]);
 

@@ -15,6 +15,7 @@ export type CacheTarget =
   | "INCOME"
   | "LEDGER"
   | "BUDGETS"
+  | "GOALS"
   | "TRANSFERS"
   | "ANALYTICS"
   | "TAX"
@@ -78,6 +79,9 @@ export async function invalidateUserCaches(
         break;
       case "BUDGETS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BUDGETS));
+        break;
+      case "GOALS":
+        keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.GOALS));
         break;
       case "TRANSFERS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.TRANSFERS));

@@ -21,7 +21,7 @@ import { useTheme } from "@/context/ThemeContext";
 import { usePrivacyMode } from "@/utils/privacyMode";
 import { useToast } from "@/context/ToastContext";
 import { useAuth } from "@/context/AuthContext";
-import { createClient } from "@/utils/supabase/client";
+import { fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import { formatINR } from "@/utils/money";
 
 interface CommandPaletteProps {
@@ -85,33 +85,29 @@ export default function CommandPalette({
     const timer = setTimeout(async () => {
       setSearchingRemote(true);
       try {
-        const supabase = createClient();
-        const pattern = `%${trimmed.replace(/[%_,()]/g, "")}%`;
+        const needle = trimmed.toLowerCase();
 
         const [txRes, accRes, goalsRes, stocksRes] = await Promise.all([
-          fetch(`/api/v1/transactions?search=${encodeURIComponent(trimmed)}&limit=6`, {
+          fetchWithNetworkRetry(`/api/v1/transactions?search=${encodeURIComponent(trimmed)}&limit=6`, {
             signal: controller.signal,
           })
-            .then((r) => (r.ok ? r.json() : null))
+            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
             .catch(() => null),
-          supabase
-            .from("accounts")
-            .select("id, name, type, balance")
-            .eq("user_id", user.id)
-            .ilike("name", pattern)
-            .limit(4),
-          supabase
-            .from("family_goals")
-            .select("id, title, current_amount, target_amount")
-            .eq("user_id", user.id)
-            .ilike("title", pattern)
-            .limit(4),
-          supabase
-            .from("stock_holdings")
-            .select("id, symbol, company_name, quantity")
-            .eq("user_id", user.id)
-            .or(`symbol.ilike.${pattern},company_name.ilike.${pattern}`)
-            .limit(4),
+          fetchWithNetworkRetry("/api/v1/accounts", { signal: controller.signal })
+            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
+            .catch(() => null),
+          fetchWithNetworkRetry(`/api/v1/goals?search=${encodeURIComponent(trimmed)}&limit=4`, {
+            signal: controller.signal,
+          })
+            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
+            .catch(() => null),
+          fetchWithNetworkRetry("/api/v1/stocks/holdings", { signal: controller.signal })
+            .then((r) =>
+              r.ok
+                ? readJsonSafe<{ data?: { holdings?: Array<Record<string, unknown>> } }>(r)
+                : null
+            )
+            .catch(() => null),
         ]);
 
         if (controller.signal.aborted) return;
@@ -134,11 +130,14 @@ export default function CommandPalette({
           });
         }
 
-        for (const acc of accRes.data || []) {
+        const matchedAccounts = (Array.isArray(accRes?.data) ? accRes.data : [])
+          .filter((acc) => String(acc.name || "").toLowerCase().includes(needle))
+          .slice(0, 4);
+        for (const acc of matchedAccounts) {
           dynamic.push({
             id: `acc:${acc.id}`,
             label: `${acc.name} (${formatINR(Number(acc.balance || 0))})`,
-            subtitle: acc.type,
+            subtitle: String(acc.type || "Account"),
             section: "Account",
             icon: <Landmark size={15} className="text-sky-400" />,
             onExecute: () => {
@@ -148,10 +147,11 @@ export default function CommandPalette({
           });
         }
 
-        for (const g of goalsRes.data || []) {
+        const matchedGoals = Array.isArray(goalsRes?.data) ? goalsRes.data : [];
+        for (const g of matchedGoals.slice(0, 4)) {
           dynamic.push({
             id: `goal:${g.id}`,
-            label: g.title,
+            label: String(g.title || "Goal"),
             subtitle: `${formatINR(Number(g.current_amount || 0))} / ${formatINR(Number(g.target_amount || 0))}`,
             section: "Goal",
             icon: <Target size={15} className="text-amber-400" />,
@@ -162,7 +162,15 @@ export default function CommandPalette({
           });
         }
 
-        for (const s of stocksRes.data || []) {
+        const stockHoldings = Array.isArray(stocksRes?.data?.holdings) ? stocksRes.data.holdings : [];
+        const matchedStocks = stockHoldings
+          .filter(
+            (s) =>
+              String(s.symbol || "").toLowerCase().includes(needle) ||
+              String(s.company_name || "").toLowerCase().includes(needle)
+          )
+          .slice(0, 4);
+        for (const s of matchedStocks) {
           dynamic.push({
             id: `stock:${s.id}`,
             label: `${s.symbol}${s.company_name ? ` — ${s.company_name}` : ""}`,

@@ -28,6 +28,7 @@ import {
   Users,
 } from "lucide-react";
 import { createClient } from "@/utils/supabase/client";
+import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
 import { getUserCacheKey, CACHE_KEYS } from "@/utils/cacheKeys";
@@ -295,18 +296,16 @@ export default function GoalsSection() {
             }
           }
 
-          const supabase = createClient();
-          const { data, error } = await supabase
-            .from("family_goals")
-            .select("*")
-            .eq("user_id", fetchUserId)
-            .order("created_at", { ascending: false });
+          const res = await fetchWithNetworkRetry("/api/v1/goals");
+          const json = await readJsonSafe<{ success?: boolean; data?: GoalItem[] }>(res);
 
-          if (error) throw error;
+          if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+            throw new Error(extractApiErrorMessage(json, "Failed to load financial goals."));
+          }
 
           if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
 
-          const normalized: GoalItem[] = (data || []).map((row) => ({
+          const normalized: GoalItem[] = json.data.map((row) => ({
             ...row,
             target_amount: Number(row.target_amount) || 0,
             current_amount: Number(row.current_amount) || 0,
@@ -470,7 +469,6 @@ export default function GoalsSection() {
     }
 
     setSubmitting(true);
-    const supabase = createClient();
 
     try {
       const computedStatus: "active" | "completed" | "paused" =
@@ -486,7 +484,6 @@ export default function GoalsSection() {
       );
 
       const payload = {
-        user_id: user.id,
         title: formTitle.trim(),
         category: formCategory,
         icon: formIcon,
@@ -499,17 +496,26 @@ export default function GoalsSection() {
       };
 
       if (editingGoal) {
-        const { error } = await supabase
-          .from("family_goals")
-          .update(payload)
-          .eq("id", editingGoal.id)
-          .eq("user_id", user.id);
-
-        if (error) throw error;
+        const res = await fetchWithNetworkRetry("/api/v1/goals", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: editingGoal.id, ...payload }),
+        });
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Failed to update goal."));
+        }
         showToast("Goal Updated", `"${formTitle.trim()}" milestones and details have been saved.`, "success");
       } else {
-        const { error } = await supabase.from("family_goals").insert([payload]);
-        if (error) throw error;
+        const res = await fetchWithNetworkRetry("/api/v1/goals", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = await readJsonSafe<{ success?: boolean }>(res);
+        if (!res.ok || !json?.success) {
+          throw new Error(extractApiErrorMessage(json, "Failed to save goal."));
+        }
         showToast("Goal Created", `New goal "${formTitle.trim()}" (${formatINR(targetVal)}) established!`, "success");
       }
 
@@ -546,44 +552,33 @@ export default function GoalsSection() {
     }
 
     setSubmitting(true);
-    const supabase = createClient();
 
     try {
+      const res = await fetchWithNetworkRetry("/api/v1/goals", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: depositTargetGoal.id,
+          deposit: {
+            type: depositType,
+            amount: delta,
+            note: depositNote.trim() || null,
+          },
+        }),
+      });
+      const json = await readJsonSafe<{ success?: boolean; data?: GoalItem }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to update goal balance."));
+      }
+
       const newAmount =
-        depositType === "add"
+        json.data?.current_amount ??
+        (depositType === "add"
           ? depositTargetGoal.current_amount + delta
-          : Math.max(0, depositTargetGoal.current_amount - delta);
-
+          : Math.max(0, depositTargetGoal.current_amount - delta));
       const targetAmount = depositTargetGoal.target_amount;
-      const isNowCompleted = newAmount >= targetAmount && targetAmount > 0;
-      const newStatus = isNowCompleted
-        ? "completed"
-        : depositTargetGoal.status === "completed"
-        ? "active"
-        : depositTargetGoal.status;
-
-      const stamp = formatDisplayDate(getLocalDateString(new Date(), "Asia/Kolkata"), { includeYear: false });
-      const signPrefix = depositType === "add" ? "+" : "-";
-      const logEntry = depositNote.trim()
-        ? `[${stamp} ${signPrefix}${formatINR(delta)}: ${depositNote.trim()}]`
-        : null;
-      const updatedNotes = logEntry
-        ? depositTargetGoal.notes
-          ? `${logEntry} • ${depositTargetGoal.notes}`
-          : logEntry
-        : depositTargetGoal.notes;
-
-      const { error } = await supabase
-        .from("family_goals")
-        .update({
-          current_amount: newAmount,
-          status: newStatus,
-          ...(logEntry ? { notes: updatedNotes } : {}),
-        })
-        .eq("id", depositTargetGoal.id)
-        .eq("user_id", user.id);
-
-      if (error) throw error;
+      const isNowCompleted =
+        json.data?.status === "completed" || (newAmount >= targetAmount && targetAmount > 0);
 
       if (depositType === "add") {
         if (isNowCompleted && depositTargetGoal.status !== "completed") {
@@ -619,15 +614,16 @@ export default function GoalsSection() {
     }
     const nextStatus = goal.status === "paused" ? "active" : "paused";
     setTogglingId(goal.id);
-    const supabase = createClient();
     try {
-      const { error } = await supabase
-        .from("family_goals")
-        .update({ status: nextStatus })
-        .eq("id", goal.id)
-        .eq("user_id", user.id);
-
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry("/api/v1/goals", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: goal.id, status: nextStatus }),
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to update status"));
+      }
       showToast(
         nextStatus === "paused" ? "Goal Paused" : "Goal Resumed",
         nextStatus === "paused"
@@ -649,15 +645,14 @@ export default function GoalsSection() {
   const handleDeleteGoal = async (id: string) => {
     if (!user || submitting) return;
     setSubmitting(true);
-    const supabase = createClient();
     try {
-      const { error } = await supabase
-        .from("family_goals")
-        .delete()
-        .eq("id", id)
-        .eq("user_id", user.id);
-
-      if (error) throw error;
+      const res = await fetchWithNetworkRetry(`/api/v1/goals?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const json = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !json?.success) {
+        throw new Error(extractApiErrorMessage(json, "Failed to delete goal."));
+      }
       showToast("Goal Removed", "Financial goal and milestones have been permanently removed.", "info");
       setDeleteConfirmationId(null);
       invalidateCacheKeys([redisGoalsKey]);
