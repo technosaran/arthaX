@@ -32,6 +32,20 @@ export const GET = createApiRoute({
       return apiError("Invalid account_id UUID.", "VALIDATION_ERROR", 400, undefined, req);
     }
     const limit = parseIntParam(query.get("limit"), 50, 1, 200);
+    const rawCursor = query.get("cursor")?.trim() || null;
+    let cursorDate: string | null = null;
+    let cursorId: string | null = null;
+    if (rawCursor) {
+      const [cDate, cId] = rawCursor.split("|");
+      if (!cDate || !/^\d{4}-\d{2}-\d{2}$/.test(cDate)) {
+        return apiError("Invalid cursor format. Expected YYYY-MM-DD|uuid.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      if (cId && !isValidUuid(cId)) {
+        return apiError("Invalid cursor UUID.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      cursorDate = cDate;
+      cursorId = cId || null;
+    }
     const shouldReconcile = query.get("reconcile") === "1" || query.get("reconcile") === "true";
 
     let reconciliation: {
@@ -67,12 +81,17 @@ export const GET = createApiRoute({
       .select("*")
       .eq("user_id", userId!)
       .order("transfer_date", { ascending: false })
-      .order("created_at", { ascending: false })
-      .limit(limit);
+      .order("id", { ascending: false })
+      .limit(limit + 1);
 
     if (monthCheck.value) {
       const { start, nextMonthStart } = getMonthBounds(monthCheck.value);
       q = q.gte("transfer_date", start).lt("transfer_date", nextMonthStart);
+    }
+    if (cursorDate) {
+      q = cursorId
+        ? q.or(`transfer_date.lt.${cursorDate},and(transfer_date.eq.${cursorDate},id.lt.${cursorId})`)
+        : q.lt("transfer_date", cursorDate);
     }
     if (accountId) {
       q = q.or(`from_account_id.eq.${accountId},to_account_id.eq.${accountId}`);
@@ -88,8 +107,17 @@ export const GET = createApiRoute({
       return apiError("Failed to fetch transfers.", "DATABASE_ERROR", 500, undefined, req);
     }
 
+    const rawTransfers = transfersRes.data || [];
+    const hasMore = rawTransfers.length > limit;
+    const pagedTransfers = hasMore ? rawTransfers.slice(0, limit) : rawTransfers;
+    const lastTr = pagedTransfers[pagedTransfers.length - 1] as { transfer_date?: string; id?: string } | undefined;
+    const nextCursor =
+      hasMore && lastTr?.transfer_date && lastTr?.id
+        ? `${String(lastTr.transfer_date).slice(0, 10)}|${String(lastTr.id)}`
+        : null;
+
     const accountMap = new Map((accountsRes.data || []).map((a) => [a.id, a]));
-    const transfers = (transfersRes.data || []).map((tr) => ({
+    const transfers = pagedTransfers.map((tr) => ({
       ...tr,
       from_account: accountMap.get(tr.from_account_id) || null,
       to_account: accountMap.get(tr.to_account_id) || null,
@@ -97,7 +125,7 @@ export const GET = createApiRoute({
 
     return apiSuccess(
       { transfers, count: transfers.length, ...(reconciliation ? { reconciliation } : {}) },
-      undefined,
+      nextCursor ? { nextCursor } : undefined,
       200,
       req
     );

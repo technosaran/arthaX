@@ -33,7 +33,13 @@ import {
   computeNextMonth,
   computePrevMonth,
 } from "@/utils/monthUtils";
-import { readJsonSafe, extractApiErrorMessage } from "@/utils/apiClient";
+import {
+  fetchAllTransactionsByType,
+  fetchAllTransfers,
+  fetchWithNetworkRetry,
+  readJsonSafe,
+  extractApiErrorMessage,
+} from "@/utils/apiClient";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -283,51 +289,39 @@ export default function LedgerSection() {
           }
         }
 
-        const supabase = createClient();
-
-        const [accountsRes, incomeRes, expensesRes, transfersRes] = await Promise.all([
-          supabase
-            .from("accounts")
-            .select("id, name, type, balance, classification, last_four, created_at")
-            .eq("user_id", user.id)
-            .order("name", { ascending: true }),
-          supabase
-            .from("income")
-            .select("id, title, amount, category, frequency, account_id, received_date, notes, transaction_type, transfer_id, created_at")
-            .eq("user_id", user.id)
-            .order("received_date", { ascending: false }),
-          supabase
-            .from("expenses")
-            .select("id, title, amount, category, account_id, expense_date, notes, tags, transaction_type, transfer_id, created_at")
-            .eq("user_id", user.id)
-            .order("expense_date", { ascending: false }),
-          supabase
-            .from("transfers")
-            .select("id, from_account_id, to_account_id, amount, transfer_date, notes, created_at")
-            .eq("user_id", user.id)
-            .order("transfer_date", { ascending: false }),
+        const [accHttpRes, incRes, expRes, trRes] = await Promise.all([
+          fetchWithNetworkRetry("/api/v1/accounts"),
+          fetchAllTransactionsByType<Record<string, unknown>>("income"),
+          fetchAllTransactionsByType<Record<string, unknown>>("expense"),
+          fetchAllTransfers<Record<string, unknown>>(),
         ]);
+        const accJson = await readJsonSafe<{ success?: boolean; data?: Array<Record<string, unknown>> }>(accHttpRes);
 
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
 
-        if (accountsRes.error || incomeRes.error || expensesRes.error || transfersRes.error) {
+        if (!accHttpRes.ok || !accJson?.success || !Array.isArray(accJson.data) || !incRes.ok || !expRes.ok || !trRes.ok) {
           setErrorMsg("Unable to synchronize complete ledger. Check network connectivity.");
         } else {
-          const mappedAccounts: AccountItem[] = (accountsRes.data || []).map((a) => ({
-            id: a.id,
-            name: a.name,
-            type: a.type,
-            balance: Number(a.balance) || 0,
-            classification:
-              a.classification ||
-              (a.type?.toLowerCase().includes("credit") ||
-              a.name?.toLowerCase().includes("credit") ||
-              a.type?.toLowerCase().includes("loan")
-                ? "liability"
-                : "asset"),
-            last_four: a.last_four,
-            created_at: a.created_at,
-          }));
+          const mappedAccounts: AccountItem[] = accJson.data.map((a) => {
+            const name = String(a.name || "");
+            const type = String(a.type || "Savings Account");
+            const rawClass = a.classification as "asset" | "liability" | undefined;
+            return {
+              id: String(a.id),
+              name,
+              type,
+              balance: Number(a.balance) || 0,
+              classification:
+                rawClass ||
+                (type.toLowerCase().includes("credit") ||
+                name.toLowerCase().includes("credit") ||
+                type.toLowerCase().includes("loan")
+                  ? "liability"
+                  : "asset"),
+              last_four: a.last_four ? String(a.last_four) : undefined,
+              created_at: a.created_at ? String(a.created_at) : undefined,
+            };
+          });
 
           mappedAccounts.sort((a, b) => {
             if (a.id === DEFAULT_CASH_ID || a.type === "Liquid Cash") return -1;
@@ -335,52 +329,52 @@ export default function LedgerSection() {
             return a.name.localeCompare(b.name);
           });
 
-          const mappedIncome: RawIncomeItem[] = (incomeRes.data || [])
+          const mappedIncome: RawIncomeItem[] = incRes.data
             .filter((item) => {
-              const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+              const txType = String(item.transaction_type || "").toLowerCase();
               if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-              if ((item as { transfer_id?: string | null }).transfer_id) return false;
+              if (item.transfer_id) return false;
               return true;
             })
             .map((item) => ({
-              id: item.id,
-              title: item.title,
+              id: String(item.id),
+              title: String(item.title || ""),
               amount: Number(item.amount) || 0,
-              category: item.category,
-              frequency: item.frequency || "Monthly",
-              account_id: item.account_id,
-              received_date: item.received_date,
-              notes: item.notes,
-              created_at: item.created_at,
+              category: String(item.category || "Other"),
+              frequency: String(item.frequency || "Monthly"),
+              account_id: item.account_id ? String(item.account_id) : null,
+              received_date: String(item.received_date || item.date || ""),
+              notes: item.notes ? String(item.notes) : null,
+              created_at: item.created_at ? String(item.created_at) : undefined,
             }));
 
-          const mappedExpenses: RawExpenseItem[] = (expensesRes.data || [])
+          const mappedExpenses: RawExpenseItem[] = expRes.data
             .filter((item) => {
-              const txType = String((item as { transaction_type?: string | null }).transaction_type || "").toLowerCase();
+              const txType = String(item.transaction_type || "").toLowerCase();
               if (txType === "transfer" || txType === "transfer_in" || txType === "transfer_out") return false;
-              if ((item as { transfer_id?: string | null }).transfer_id) return false;
+              if (item.transfer_id) return false;
               return true;
             })
             .map((item) => ({
-              id: item.id,
-              title: item.title,
+              id: String(item.id),
+              title: String(item.title || ""),
               amount: Number(item.amount) || 0,
-              category: item.category,
-              account_id: item.account_id,
-              expense_date: item.expense_date,
-              notes: item.notes,
-              tags: Array.isArray(item.tags) ? item.tags : [],
-              created_at: item.created_at,
+              category: String(item.category || "Other"),
+              account_id: item.account_id ? String(item.account_id) : null,
+              expense_date: String(item.expense_date || item.date || ""),
+              notes: item.notes ? String(item.notes) : null,
+              tags: Array.isArray(item.tags) ? (item.tags as string[]) : [],
+              created_at: item.created_at ? String(item.created_at) : undefined,
             }));
 
-          const mappedTransfers: RawTransferItem[] = (transfersRes?.data || []).map((t) => ({
-            id: t.id,
-            from_account_id: t.from_account_id,
-            to_account_id: t.to_account_id,
+          const mappedTransfers: RawTransferItem[] = trRes.data.map((t) => ({
+            id: String(t.id),
+            from_account_id: String(t.from_account_id || ""),
+            to_account_id: String(t.to_account_id || ""),
             amount: Number(t.amount) || 0,
-            transfer_date: t.transfer_date,
-            notes: t.notes,
-            created_at: t.created_at,
+            transfer_date: String(t.transfer_date || ""),
+            notes: t.notes ? String(t.notes) : null,
+            created_at: t.created_at ? String(t.created_at) : undefined,
           }));
 
           setAccounts(mappedAccounts);

@@ -134,7 +134,8 @@ class BudgetEngine(BaseCalculator):
 
             cat_display = normalize_budget_category(str(b.get("category") or "Other").strip())
             cat_key = cat_display.lower()
-            amt = to_decimal(b.get("amount", 0))
+            raw_budget_amt = b.get("amount") if b.get("amount") is not None else b.get("monthly_limit", 0)
+            amt = to_decimal(raw_budget_amt)
             threshold = int(b.get("alert_threshold") or 80)
 
             if cat_key in merged_budgets:

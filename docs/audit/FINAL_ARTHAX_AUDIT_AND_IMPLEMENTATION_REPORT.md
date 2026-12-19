@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-19  
 **Branch:** `main` (all non-`main` branches integrated & deleted)  
-**Verified Commit Range:** `eb235f4` (pre-cleanup baseline) → `8005baf` (`CI run 50472160765` green) → current logging & `IncomeSection`/`ExpensesSection` remediation on `main`  
+**Verified Commit Range:** `eb235f4` (pre-cleanup baseline) → `989e8e8` → current `LedgerSection` migration & live 9-engine parity pass on `main`  
 
 ---
 
@@ -10,7 +10,7 @@
 
 Completed an end-to-end, evidence-driven repository cleanup, dependency/CI consolidation, financial-policy synchronization, adapter cleanup, browser-to-BFF security boundary migration, operations/DR documentation, and multi-gate regression verification across ArthaX (`Next.js 16.5.2`, `Python 3.12 FastAPI AFCE`, `Supabase/PostgreSQL`, and `Expo React Native`).
 
-All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,004` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, `pyflakes` production scan, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities. (Note: historical `2026-12-18` count of `999` in [TEST_COVERAGE_REPORT.md](./TEST_COVERAGE_REPORT.md) preceded the `+5` tests added during cleanup/audit remediation; `1,000` was the `3098b7a` baseline.)
+All automated verification suites (TypeScript, ESLint, `136` Vitest files / `1,005` tests, `429` Python `pytest` tests, `4` Playwright Chromium E2E journeys, production Next.js Turbopack build, Mobile `tsc` + AFCE verifier, `pyflakes` production scan, and `npm audit --omit=dev`) pass with `0` failures and `0` production dependency vulnerabilities. (Note: historical `2026-12-18` count of `999` in [TEST_COVERAGE_REPORT.md](./TEST_COVERAGE_REPORT.md) preceded the `+6` net tests added across cleanup/audit remediation; `1,000` was the `3098b7a` baseline.)
 
 ---
 
@@ -23,7 +23,8 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
   - Shared single-source `calculation_engine/config/tax_policy.json` powering both Python `tax_engine.py` and TS `taxRules.ts`.
   - `pyflakes` cleanly passing (`0` warnings) across all production Python modules.
   - Hardened structured logger (`src/utils/logger.ts`) eliminating `[object Object]` error logs and double-bracket redaction artifacts.
-  - Hardened UI boundary guard (`DIRECT_SUPABASE_QUERY_ALLOWLIST` reduced `15 → 7` components after migrating `AccountAdjustModal`, `StocksSection`, `AccountsSection`, `IncomeSection`, and `ExpensesSection`).
+  - Hardened UI boundary guard (`DIRECT_SUPABASE_QUERY_ALLOWLIST` reduced `15 → 6` components after migrating `AccountAdjustModal`, `StocksSection`, `AccountsSection`, `IncomeSection`, `ExpensesSection`, and `LedgerSection`).
+  - Live FastAPI ASGI ↔ TypeScript parity verified across `9` overlapping engines (`tests/crossLanguageEngineParity.test.ts`), catching and fixing a `budget_engine.py` `monthly_limit` fallback discrepancy.
 
 ---
 
@@ -36,8 +37,9 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 | **AUD-003 (`8fac0df`)** | Financial Engine & Tax Policy Parity | Statutory AY `2024-2025`–`2027-2028` tax slabs, 87A rebates, and CG rates duplicated in Python & TS | `calculation_engine/config/tax_policy.json`, `calculation_engine/modules/tax_engine.py`, `src/utils/taxRules.ts`, `tests/taxRulesAndApi.test.ts` | **Fixed:** Extracted canonical JSON policy shared by Python & TS (preserving `Decimal` & object identity invariants) | `taxRulesAndApi.test.ts`, `test_tax_engine.py` (`429/429` Pytest, `1,001/1,001` Vitest) |
 | **AUD-004 & AUD-007 (`8fac0df`)** | Statement Parsers & Code Quality | Unused local `reported_opening`, `closing_balance`, `header_line`, `new_cfg`; inverted type import `fno/types.ts` → `./charges` | `axis_adapter.py`, `hdfc_adapter.py`, `icici_adapter.py`, `kotak_adapter.py`, `sbi_adapter.py`, `tax_engine.py`, `src/utils/fno/{types,charges}.ts` | **Fixed:** Removed dead locals, added `from e` chaining in `sbi_adapter.py`, made `fno/types.ts` zero-dependency | `pyflakes` (`exit 0`), `pytest` (`429/429`), `eslint` (`0` warnings) |
 | **AUD-005 (`0657503`)** | Backend Security & Route Audit | `48` API routes use `supabaseAdmin` (elevated privileges) | Audit across all `48` routes under `src/app/api/` | **Verified Clean:** All `42` authenticated `/api/v1/*` routes enforce auth + `rateLimit` + `user_id` scoping; all `5` non-cron/webhook `csrf=false` routes (`health`, `crypto/trades`, `gmail/oauth`, `gmail/callback`, `zerodha/callback`) are `GET`-only | Static route matrix + existing RLS/API auth suites |
-| **AUD-002 (`0657503`, `ca3d8c1`, current)** | UI/BFF Security Boundaries | Direct browser `.from()` / `.rpc()` calls in legacy components bypass server Zod validation & audit logs | `src/components/{AccountAdjustModal,StocksSection,AccountsSection,IncomeSection,ExpensesSection}.tsx`, `src/utils/apiClient.ts` (`fetchAllTransactionsByType`), `src/app/api/v1/accounts/`, `src/app/api/v1/transactions/rules/route.ts`, `tests/architectureBoundaries.test.ts`, `tests/accountDeletion.test.ts` | **Partially Fixed (`15 → 7` remaining):** Added atomic server `balance_adjustment` & server `expense_ids` rule propagation; migrated `AccountAdjustModal`, `StocksSection`, `AccountsSection`, `IncomeSection`, and `ExpensesSection` DB queries/mutations onto `/api/v1/*`; tightened `DIRECT_SUPABASE_QUERY_ALLOWLIST` in `architectureBoundaries.test.ts` | `accountDeletion.test.ts`, `architectureBoundaries.test.ts`, `Vitest` (`1,004`), Playwright E2E (`4/4`) |
-| **AUD-009 (current)** | Monitoring & Error Serialization | Plain PostgREST error objects serialized as `[object Object]`; already-redacted strings could produce `[REDACTED]]` | `src/utils/logger.ts`, `tests/developerObservability.test.ts` | **Fixed:** Added `formatUnknownError()` with secret/token sanitization and fixed `scrubSensitiveString` negative lookahead | `tests/developerObservability.test.ts` (`10/10`) |
+| **AUD-002 (`0657503`, `ca3d8c1`, `989e8e8`, current)** | UI/BFF Security Boundaries | Direct browser `.from()` / `.rpc()` calls in legacy components bypass server Zod validation & audit logs | `src/components/{AccountAdjustModal,StocksSection,AccountsSection,IncomeSection,ExpensesSection,LedgerSection}.tsx`, `src/utils/apiClient.ts` (`fetchAllTransactionsByType`, `fetchAllTransfers`), `src/app/api/v1/{accounts,transfers,transactions/rules}/`, `tests/architectureBoundaries.test.ts`, `tests/accountDeletion.test.ts` | **Partially Fixed (`15 → 6` remaining):** Added atomic server `balance_adjustment`, server `expense_ids` rule propagation, and cursor-paginated `/api/v1/transfers`; migrated `6` components off direct `.from()` / `.rpc()` queries onto `/api/v1/*`; tightened `DIRECT_SUPABASE_QUERY_ALLOWLIST` in `architectureBoundaries.test.ts` | `accountDeletion.test.ts`, `architectureBoundaries.test.ts`, `Vitest` (`1,005`), Playwright E2E (`4/4`) |
+| **AUD-009 (`989e8e8`)** | Monitoring & Error Serialization | Plain PostgREST error objects serialized as `[object Object]`; already-redacted strings could produce `[REDACTED]]` | `src/utils/logger.ts`, `tests/developerObservability.test.ts` | **Fixed:** Added `formatUnknownError()` with secret/token sanitization and fixed `scrubSensitiveString` negative lookahead | `tests/developerObservability.test.ts` (`10/10`) |
+| **AUD-010 (current)** | Financial Cross-Language Parity | Live 9-engine parity suite caught `budget_engine.py` reading only `amount` vs TS `amount ?? monthly_limit` | `calculation_engine/modules/budget_engine.py`, `tests/crossLanguageEngineParity.test.ts` | **Fixed & Verified:** Aligned Python `budget_engine.py` to support both `amount` and `monthly_limit`, and verified live Python FastAPI ASGI ↔ TS `embeddedEngine.ts` parity across all `9` engines | `tests/crossLanguageEngineParity.test.ts`, `pytest` (`429/429`) |
 | **AUD-001 & Phase 9–12 Docs** | DB Sync, Operations, UI/UX, Innovation, Jan 2027 | Consolidated operational runbooks, UI audit metrics, and fresh-start readiness | `docs/audit/{INITIAL_AUDIT_REPORT,JANUARY_2027_READINESS,OPERATIONS_AND_RECOVERY,PRODUCT_INNOVATION_ROADMAP,UI_UX_AUDIT}.md`, `docs/cleanup/POST_CLEANUP_REVIEW.md` | **Verified & Documented:** Confirmed `Deploy Supabase Migrations` (`50291467043`) & `Nightly Backup` (`50229108602`) green; documented non-destructive Jan 1, 2027 strategy | Live GitHub workflow logs (`50472160765` on `8005baf` **8/8** green) & schema replay tests |
 
 ---
@@ -48,8 +50,8 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 |---|---|---|---|
 | `npm run typecheck` (`tsc --noEmit`) | Entire Next.js / TypeScript workspace | **PASS** (`exit 0`) | Latest local pass |
 | `npm run lint` (`eslint`) | ESLint rules across `src/` & `tests/` | **PASS** (`exit 0`) | `0` errors, `0` warnings |
-| `npm run test` (Vitest) | Unit, API, financial parity, PGlite 72-migration & boundary AST | **PASS** (`135` files, `1,004` tests) | `70.51s` |
-| `npm run test:py` (Pytest) | Python AFCE unit, parity, security & parser corpus | **PASS** (`429` passed, `3` library deprecation warnings) | `25.71s` (`ca3d8c1`; no Python edits after) |
+| `npm run test` (Vitest) | Unit, API, financial parity (incl. live 9-engine parity), PGlite 72-migration & boundary AST | **PASS** (`136` files, `1,005` tests) | Latest local pass |
+| `npm run test:py` (Pytest) | Python AFCE unit, parity, security & parser corpus | **PASS** (`429` passed, `3` library deprecation warnings) | Verified after `budget_engine.py` edit |
 | `pyflakes` (Production Python) | `api/` + `calculation_engine/{api,core,modules,bank_ingestion,investment_ingestion,intelligence,audit}` | **PASS** (`exit 0`, `0` warnings) | Verified after `8fac0df` |
 | `npm run build` (`next build`) | Turbopack production build & static/dynamic routes | **PASS** (`exit 0`, `74/74` pages) | Latest local pass |
 | `npm run test:e2e` (Playwright) | Chromium critical journeys, auth redirects, two-user isolation, statement upload | **PASS** (`4` passed) | `2.4m` (`ca3d8c1`; live staging RLS step in `ci.yml` skips cleanly unless `STAGING_SUPABASE_*` secrets are set) |
@@ -69,7 +71,7 @@ All automated verification suites (TypeScript, ESLint, `135` Vitest files / `1,0
 
 ## 6. Remaining Issues & Known Limitations (`P2` / `P3`)
 
-1. **`AUD-002` Remaining `7` Direct-Supabase UI Components (`P2`):** `BudgetsSection`, `CommandPalette`, `DashboardSection`, `FamilySection`, `GoalsSection`, `LedgerSection`, and `SettingsSection` still execute direct browser `.from()` / `.rpc()` calls (protected by RLS, guarded against expansion by `architectureBoundaries.test.ts`). Migrating them should proceed incrementally alongside `/api/v1/budgets` and `/api/v1/goals`.
+1. **`AUD-002` Remaining `6` Direct-Supabase UI Components (`P2`):** `BudgetsSection`, `CommandPalette`, `DashboardSection`, `FamilySection`, `GoalsSection`, and `SettingsSection` still execute direct browser `.from()` / `.rpc()` calls (protected by RLS, guarded against expansion by `architectureBoundaries.test.ts`). Migrating them should proceed incrementally alongside `/api/v1/budgets` and `/api/v1/goals`.
 2. **External Tax Counsel Review (`R-04`):** Retain non-advisory disclaimers on `AY 2027-2028+` regime comparisons until external CA sign-off.
 3. **CI Live Staging Secrets (`ci.yml`):** Configure `STAGING_SUPABASE_URL` & `STAGING_SUPABASE_ANON_KEY` in GitHub Actions or keep the explicit manual staging verification workflow if remote staging isolation checks should run on every push.
 3. **Plan-Gated Auth Protection (`R-05` / `AUD-008`):** Supabase leaked password protection (`auth_leaked_password_protection`) requires Supabase Pro plan.

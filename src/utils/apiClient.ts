@@ -118,3 +118,46 @@ export async function fetchAllTransactionsByType<T = Record<string, unknown>>(
 
   return { ok: true, data: collected };
 }
+
+/**
+ * Fetches all cursor-paginated transfer rows from the authenticated BFF `/api/v1/transfers`
+ * endpoint without truncating histories beyond 200 entries.
+ */
+export async function fetchAllTransfers<T = Record<string, unknown>>(
+  options?: { maxPages?: number }
+): Promise<{ ok: true; data: T[] } | { ok: false; error: string }> {
+  const maxPages = options?.maxPages ?? 50;
+  const collected: T[] = [];
+  let cursor: string | null = null;
+  let pageCount = 0;
+
+  while (pageCount < maxPages) {
+    const qs = new URLSearchParams({ limit: "200" });
+    if (cursor) qs.set("cursor", cursor);
+
+    const res = await fetchWithNetworkRetry(`/api/v1/transfers?${qs.toString()}`);
+    const json = await readJsonSafe<{
+      success?: boolean;
+      data?: { transfers?: T[] };
+      meta?: { nextCursor?: string | null };
+    }>(res);
+
+    const rows = json?.data?.transfers;
+    if (!res.ok || !json?.success || !Array.isArray(rows)) {
+      return {
+        ok: false,
+        error: extractApiErrorMessage(json, "Failed to load transfer records."),
+      };
+    }
+
+    collected.push(...rows);
+    const nextCursor = json.meta?.nextCursor || null;
+    if (!nextCursor || nextCursor === cursor || rows.length === 0) {
+      break;
+    }
+    cursor = nextCursor;
+    pageCount += 1;
+  }
+
+  return { ok: true, data: collected };
+}
