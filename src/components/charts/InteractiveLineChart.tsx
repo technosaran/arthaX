@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useRef, useId } from "react";
+import { useState, useMemo, useRef, useId } from "react";
 import {
   TrendingUp,
   TrendingDown,

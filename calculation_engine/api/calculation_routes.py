@@ -723,7 +723,6 @@ def classify_batch_transactions(
     Classifies a batch of transactions and detects internal transfers across user accounts.
     """
     resolve_user_id(payload.user_id, x_user_id, auth)
-    from decimal import Decimal
     classified = []
     for raw in payload.transactions:
         from ..core.precision import to_decimal
@@ -857,7 +856,7 @@ def sync_gmail_statements(
     extracts attachments, decrypts password-protected statements, validates balances,
     and classifies all extracted transactions.
     """
-    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    resolve_user_id(payload.user_id, x_user_id, auth)
     ingestor = GmailStatementIngestor(access_token=payload.access_token)
     try:
         res = ingestor.sync_statements(

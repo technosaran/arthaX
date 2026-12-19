@@ -15,17 +15,14 @@ Supports:
 
 from __future__ import annotations
 
+import importlib.util
 import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-try:
-    import numpy as np  # noqa: F401
-    _NUMPY_AVAILABLE = True
-except ImportError:
-    _NUMPY_AVAILABLE = False
+_NUMPY_AVAILABLE = importlib.util.find_spec("numpy") is not None
 
 
 # Strip noisy banking boilerplate, UTR/RRN numbers, IFSC codes, and UPI handles' domain noise

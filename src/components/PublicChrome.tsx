@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, ExternalLink, Mail, Menu, X } from "lucide-react";
 import Logo from "@/components/Logo";

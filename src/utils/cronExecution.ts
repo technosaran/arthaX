@@ -8,7 +8,6 @@ import { getLocalDateString } from "@/utils/monthUtils";
 import * as rateLimitModule from "@/utils/rateLimit";
 
 export const VERCEL_HOBBY_MONTHLY_EXECUTION_LIMIT = 4000;
-export const RECOMMENDED_MONTHLY_EXECUTION_BUDGET = 3600;
 export const RENDER_ACTIVE_KEEPALIVE_START_HOUR_IST = 6;
 export const RENDER_ACTIVE_KEEPALIVE_END_HOUR_IST = 23;
 export const RENDER_KEEPALIVE_COOLDOWN_SECONDS = 180;

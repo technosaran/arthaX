@@ -4,7 +4,6 @@ Calculates total income by source, monthly & annual aggregates, recurring income
 net cash flow, savings rate, and income vs. expenditure analysis.
 """
 
-from datetime import date
 import re
 from decimal import Decimal
 from typing import List, Dict, Any, Optional

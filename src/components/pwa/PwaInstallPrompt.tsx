@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useSyncExternalStore } from "react";
+import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
 import { Download, X, Share, PlusSquare, MonitorSmartphone } from "lucide-react";
 import Logo from "@/components/Logo";
 import {

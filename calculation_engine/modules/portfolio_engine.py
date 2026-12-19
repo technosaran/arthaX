@@ -19,6 +19,7 @@ from ..core.precision import (
     safe_percentage,
     DEFAULT_CURRENCY,
 )
+from ..core.exceptions import InvalidFinancialDataError, OutOfRangeFinancialValueError
 from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 from ..core.base_calculator import BaseCalculator
 from .tax_engine import classify_holding_tax_horizon

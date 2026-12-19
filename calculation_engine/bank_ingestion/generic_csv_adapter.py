@@ -4,13 +4,12 @@ Parses standard CSV bank statements with dynamic column matching.
 Works with HDFC, ICICI, Axis, Kotak, and custom export formats.
 """
 
-import base64
 import csv
 import io
 import re
 from datetime import date
 from decimal import Decimal
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any
 
 from .base_adapter import (
     BaseBankAdapter,

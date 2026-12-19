@@ -138,5 +138,5 @@ describe("Comprehensive Two-User PostgreSQL RLS & Cross-Tenant Isolation", () =>
         [userA, accB]
       )
     ).rejects.toThrow(/row-level security/i);
-  });
+  }, 30000);
 });

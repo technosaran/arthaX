@@ -1,4 +1,3 @@
-import React from "react";
 import type { Metadata } from "next";
 import { CheckCircle2, Mail } from "lucide-react";
 import { PublicFooter, PublicHeader } from "@/components/PublicChrome";

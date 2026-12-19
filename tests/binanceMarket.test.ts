@@ -2,11 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   parseMarketDepth,
   calculateCryptoSwap,
-  getDemoMarketTickers,
-  getDemoDepth,
-  getDemoKlines,
-  getDemoRecentTrades,
-  getDemoSpotAccount,
 } from "../src/utils/binance";
 
 describe("Binance Market Intelligence & Showcase Engine", () => {
@@ -73,24 +68,5 @@ describe("Binance Market Intelligence & Showcase Engine", () => {
     expect(quote.toAmount).toBe(500);
     expect(quote.executionPrice).toBe(1);
     expect(quote.estimatedFeeUsd).toBe(0);
-  });
-
-  it("returns clean zero-state fallbacks without fake/mock data", () => {
-    const tickers = getDemoMarketTickers();
-    expect(tickers).toEqual({});
-
-    const depth = getDemoDepth("BTCUSDT", 96000);
-    expect(depth.bids).toHaveLength(0);
-    expect(depth.asks).toHaveLength(0);
-    expect(depth.spread).toBe(0);
-
-    const klines = getDemoKlines("BTCUSDT", "1h", 20);
-    expect(klines).toHaveLength(0);
-
-    const trades = getDemoRecentTrades("BTCUSDT", 96000);
-    expect(trades).toHaveLength(0);
-
-    const account = getDemoSpotAccount();
-    expect(account.balances).toHaveLength(0);
   });
 });

@@ -5,6 +5,7 @@ Hardened for Production Security (CORS, JWT Authentication, Rate/Size Restrictio
 Enhanced with NumPy & SciPy for Vectorized Financial Intelligence, Monte Carlo Simulations & Versioned Indian Tax Engine (FY 2023-24 through FY 2026-27+)
 """
 
+import importlib.util
 import os
 import sys
 import shutil
@@ -34,11 +35,7 @@ if not os.getenv("SSL_CERT_FILE"):
         pass
 
 # High-Performance Mathematical & Statistical Libraries
-try:
-    import numpy as np
-    NUMPY_AVAILABLE = True
-except ImportError:
-    NUMPY_AVAILABLE = False
+NUMPY_AVAILABLE = importlib.util.find_spec("numpy") is not None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:

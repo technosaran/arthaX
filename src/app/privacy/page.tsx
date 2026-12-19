@@ -1,4 +1,3 @@
-import React from "react";
 import type { Metadata } from "next";
 import { ShieldCheck, Lock, EyeOff, UserCheck, Mail } from "lucide-react";
 import { PublicFooter, PublicHeader } from "@/components/PublicChrome";
