@@ -129,6 +129,26 @@ export async function runZerodhaCronSync(options?: {
 
   for (const targetUserId of targetUserIds) {
     try {
+      const authAdmin = (supabaseAdmin as unknown as {
+        auth?: { admin?: { getUserById?: (id: string) => Promise<{ data?: { user?: unknown } | null; error?: unknown }> } };
+      }).auth?.admin;
+      if (typeof authAdmin?.getUserById === "function") {
+        const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(targetUserId);
+        if (userLookupErr || !userLookup?.user) {
+          logger.info(
+            `[Zerodha Cron] Skipping nonexistent/deleted auth user: ${targetUserId}`,
+            "ZerodhaCron"
+          );
+          results.push({
+            userId: targetUserId,
+            autoLoginSuccess: false,
+            syncSuccess: false,
+            error: "Authorized user does not exist in auth.users",
+          });
+          continue;
+        }
+      }
+
       const { configured, connected, integration, isTokenExpired } =
         await getZerodhaIntegration(targetUserId);
 

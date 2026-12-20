@@ -78,21 +78,31 @@ export async function getZerodhaIntegration(userId: string): Promise<{
       (process.env.NODE_ENV !== "production" && userId === "default_user");
 
     if (!record && envApiKey && envApiSecret && isAuthorizedOwner) {
-      const encryptedSecret = encryptSensitiveData(envApiSecret, "broker-credentials");
-      const { data: upserted } = await supabaseAdmin
-        .from("zerodha_integrations")
-        .upsert(
-          {
-            user_id: userId,
-            api_key: envApiKey,
-            api_secret: encryptedSecret,
-          },
-          { onConflict: "user_id" }
-        )
-        .select("*")
-        .maybeSingle();
-      if (upserted) {
-        record = upserted;
+      let userExists = true;
+      const authAdmin = (supabaseAdmin as unknown as {
+        auth?: { admin?: { getUserById?: (id: string) => Promise<{ data?: { user?: unknown } | null; error?: unknown }> } };
+      }).auth?.admin;
+      if (typeof authAdmin?.getUserById === "function" && userId !== "default_user") {
+        const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(userId);
+        userExists = Boolean(!userLookupErr && userLookup?.user);
+      }
+      if (userExists) {
+        const encryptedSecret = encryptSensitiveData(envApiSecret, "broker-credentials");
+        const { data: upserted } = await supabaseAdmin
+          .from("zerodha_integrations")
+          .upsert(
+            {
+              user_id: userId,
+              api_key: envApiKey,
+              api_secret: encryptedSecret,
+            },
+            { onConflict: "user_id" }
+          )
+          .select("*")
+          .maybeSingle();
+        if (upserted) {
+          record = upserted;
+        }
       }
     }
 

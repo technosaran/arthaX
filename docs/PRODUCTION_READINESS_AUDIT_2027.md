@@ -134,8 +134,7 @@ Upstash Free Tier limit: **500,000 commands / month** (storage limit 256 MB). No
 1. **Tenant Isolation & RLS**: Verified via `scripts/verifyStagingIsolation.ts` (anon + 2-user isolation across 10 tables & RPC) and E2E Test 3 (User A vs User B).
 2. **Webhook & Cron Authentication**:
    - Crons verify `CRON_SECRET` / timing-safe token comparison.
-   - `POST /api/webhooks/whatsapp` properly fails closed (`500`) when `WHATSAPP_APP_SECRET` is missing — requires provisioning in Vercel Prod (`AUDIT-004`).
-   - `POST /api/shortcuts/expense` requires `SHORTCUTS_AUTHORIZED_USER_ID` when using `x-api-key` — requires provisioning in Vercel Prod (`AUDIT-004`).
+   - `POST /api/webhooks/whatsapp` and `POST /api/shortcuts/expense` were cleanly removed per `AUDIT-008` (live Production routes now return `404`).
 3. **Python / Next.js Service-to-Service Auth**: Uses HMAC-signed delegation headers (`INTERNAL_SERVICE_KEY`, `SERVICE_DELEGATION_SECRET`).
 4. **Error & Telemetry Privacy (`AUDIT-005`)**: Python `sentry_init.py` already strips PII and sensitive keys; Next.js `src/sentry.server.config.ts`, `src/sentry.edge.config.ts`, and `src/instrumentation-client.ts` now wire `beforeSend: scrubSentryEvent` via [sentryScrub.ts](file:///c:/Users/saran/Desktop/arthaX/src/utils/sentryScrub.ts) (`AUDIT-005`).
 5. **Production Test Isolation (`AUDIT-003`)**: Python-spawning Vitest suites and Python `api/index.py`, `rate_limit.py`, and `calculation_logger.py` are now isolated in test mode (`ARTHAX_DISABLE_DOTENV=1`, `NODE_ENV=test`, `ARTHAX_ENV=test`, `VITEST`) so local/CI runs cannot load `.env.local` or write to Production Supabase/Redis (`PROD_AUDIT_LOG_ROWS=7` stayed unchanged after `npm test`).

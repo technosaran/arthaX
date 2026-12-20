@@ -248,4 +248,49 @@ describe("Zerodha Multi-Owner Session Deduplication & Unified Automation Cron", 
     expect(selectedCols[0]).toContain("api_key");
     expect(selectedCols[0]).not.toContain("api_key_encrypted");
   });
+
+  it("skips deleted/nonexistent auth users without creating orphan zerodha_integrations or accounts rows", async () => {
+    process.env.ZERODHA_AUTHORIZED_USER_ID = "deleted-user-1";
+    process.env.ZERODHA_API_KEY = "kite_key_1";
+    process.env.ZERODHA_API_SECRET = "kite_secret_1";
+
+    const upsertMock = vi.fn().mockResolvedValue({ error: null });
+    const getUserByIdMock = vi.fn().mockResolvedValue({
+      data: { user: null },
+      error: { message: "User not found" },
+    });
+
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        auth: {
+          admin: {
+            getUserById: getUserByIdMock,
+          },
+        },
+        from: vi.fn().mockReturnValue({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          upsert: upsertMock,
+        }),
+      },
+    }));
+
+    const { getZerodhaIntegration } = await import("@/utils/zerodha");
+    const integrationRes = await getZerodhaIntegration("deleted-user-1");
+    expect(integrationRes.integration).toBeNull();
+    expect(upsertMock).not.toHaveBeenCalled();
+
+    const { runZerodhaCronSync } = await import("@/utils/zerodhaCron");
+    const cronSummary = await runZerodhaCronSync({ skipLock: true });
+    expect(cronSummary.status).toBe("failed");
+    expect(cronSummary.results[0]).toEqual({
+      userId: "deleted-user-1",
+      autoLoginSuccess: false,
+      syncSuccess: false,
+      error: "Authorized user does not exist in auth.users",
+    });
+    expect(getUserByIdMock).toHaveBeenCalledWith("deleted-user-1");
+    expect(upsertMock).not.toHaveBeenCalled();
+  });
 });
