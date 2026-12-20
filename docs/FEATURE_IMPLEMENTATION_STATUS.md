@@ -53,7 +53,7 @@
 
 | Feature | Status | Evidence / File Paths | Gaps / Notes |
 |---|---|---|---|
-| **Gemini + Deterministic RAG Financial Assistant** | `NEEDS IMPROVEMENT` | `src/app/api/v1/ai/ask/route.ts`, `src/utils/financialRag.ts`, `src/utils/gemini.ts` | Tenant-scoped RAG + deterministic fallback works; needs Health Score, 30/60/90 forecast, Insights context, and explicit Fact/Estimate/Prediction labels. |
+| **Gemini + Deterministic RAG Financial Assistant & NL What-If** | `ALREADY IMPLEMENTED` | `src/app/api/v1/ai/ask/route.ts`, `src/lib/backend/nlWhatIfEngine.ts`, `src/utils/financialRag.ts`, `src/utils/gemini.ts` | Tenant-scoped RAG + deterministic What-If scenario executor (e.g. car/home down-payment + loan modeling, market shocks) feeding verified simulation numbers. |
 | **Hybrid Transaction Classifier & ML Fallback** | `ALREADY IMPLEMENTED` | `calculation_engine/intelligence/{classifier,ml_classifier,entity_database,upi_parser}.py` | Deterministic rules + Naive Bayes / TF-IDF cosine prototype with abstention. |
 | **Spending Anomalies & Recurring Creep Detection** | `ALREADY IMPLEMENTED` | `calculation_engine/intelligence/{forecast_anomaly_engine,recurring_predictor}.py` | MAD/IQR spikes, velocity bursts, price creep, cadence prediction. |
 | **MCP Server (Stdio & Remote HTTP)** | `ALREADY IMPLEMENTED` | `src/mcp/{server,httpServer,config,tools/*}.ts`, `src/app/api/v1/mcp/*` | 10 user-scoped tools with Zod + rate limit + HMAC/Bearer auth. |
@@ -68,6 +68,10 @@
 | **Insurance Policy Management & Adequacy** | `ALREADY IMPLEMENTED` | `20261220000001_*`, `wealth_modules_engine.py`, `/api/v1/wealth`, `WealthVaultSection.tsx` | Term/life/health CRUD, HLV adequacy gap, 60-day renewal & nominee audit. |
 | **Retirement Planning (EPF/PPF/NPS, Corpus & SWR)** | `ALREADY IMPLEMENTED` | `20261220000001_*`, `wealth_modules_engine.py`, `/api/v1/wealth`, `WealthVaultSection.tsx` | EPF/PPF/NPS tracking, corpus projection & shortfall SIP calculation. |
 | **Liability & Debt Management** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/debt_engine.py`, `src/lib/engine/debtEngine.ts`, `src/utils/creditCardMetrics.ts`, `AccountsSection.tsx` | Amortization, Avalanche/Snowball, prepay vs invest, CC trap, FOIR. |
+| **Investment Decision Journal** | `ALREADY IMPLEMENTED` | `20261221000002_*`, `/api/v1/investments/journal`, `WealthVaultSection.tsx` | Thesis, expected vs matched return comparison, exit conditions, & review status. |
+| **Financial Life Events Manager** | `ALREADY IMPLEMENTED` | `20261221000002_*`, `/api/v1/wealth/life-events`, `WealthVaultSection.tsx` | Tracks Education/Marriage/Home/Vehicle milestones with down-payment & loan gap analysis. |
+| **Passive Income Tracker** | `ALREADY IMPLEMENTED` | `/api/v1/wealth/passive-income`, `WealthVaultSection.tsx` | Separates `CONFIRMED_RECEIVED` dividends/interest/rental receipts vs `EXPECTED_ESTIMATED` coupon & rental run-rates. |
+| **Financial Document Vault & Estate Nominees** | `ALREADY IMPLEMENTED` | `20261221000002_*`, `/api/v1/wealth/documents`, `WealthVaultSection.tsx` | Private `financial-vault` bucket (`public = false`), magic-byte + SHA-256 verification, short-lived signed URLs, & nominee metadata. |
 
 ---
 
@@ -79,7 +83,7 @@
 | **Statement Quarantine & Approval Queue** | `ALREADY IMPLEMENTED` | `src/app/api/v1/investments/statements/[id]/approve/route.ts`, `EmailStatementStatusBanner.tsx` | Works for Gmail-ingested investment statements. |
 | **Centralized Reconciliation Centre (Persistence + Resolution UI)** | `ALREADY IMPLEMENTED` | `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `src/app/api/v1/reconciliation/issues/route.ts`, `src/components/WealthIntelligencePanel.tsx` | Persistent issue queue with severity, suggested resolution, user approval/dismissal, and audit history. |
 | **Centralized Financial Calendar & Recurring UI** | `ALREADY IMPLEMENTED` | `src/app/api/v1/calendar/route.ts`, `src/components/WealthIntelligencePanel.tsx` | Aggregates credit card dues, EMIs, SIPs, bills, bond maturities, insurance renewals, and Sec 234C tax dates + recurring commitment predictor. |
-| **Data Export, Workspace Wipe & Account Deletion** | `ALREADY IMPLEMENTED` | `src/app/api/v1/workspace/{export,wipe}/route.ts`, `src/app/api/v1/user/account/route.ts`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `src/components/SettingsSection.tsx` | Covers all financial & wealth tables (JSON/CSV export, atomic wipe, and self-service `DELETE MY ACCOUNT`). |
+| **Data Export, Workspace Wipe & Account Deletion** | `ALREADY IMPLEMENTED` | `src/app/api/v1/workspace/{export,wipe}/route.ts`, `src/app/api/v1/user/account/route.ts`, `20261221000002_*`, `src/components/SettingsSection.tsx` | Stage-tracked atomic deletion failing closed on partial errors, storage cleanup, and complete wealth/journal/vault export & wipe coverage. |
 | **Immutable Transaction Audit Trail** | `ALREADY IMPLEMENTED` | `supabase/migrations/20261218000003_immutable_transaction_revisions.sql`, `20261218000004_*` | Append-only `transaction_revisions` serialized with advisory locks. |
 
 ---

@@ -62,6 +62,9 @@ const VERIFICATION_TABLES = [
   "insurance_policies",
   "retirement_accounts",
   "reconciliation_issues",
+  "investment_journal_entries",
+  "financial_life_events",
+  "financial_document_vault",
 ] as const;
 
 async function handleWipe(req: NextRequest) {

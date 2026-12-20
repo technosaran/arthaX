@@ -1,7 +1,19 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Building2, Shield, PiggyBank, Plus, Trash2, AlertTriangle, CheckCircle2 } from "lucide-react";
+import {
+  Building2,
+  Shield,
+  PiggyBank,
+  Plus,
+  Trash2,
+  AlertTriangle,
+  CheckCircle2,
+  Compass,
+  BookMarked,
+  Coins,
+  FileLock2,
+} from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
@@ -11,7 +23,77 @@ import { useToast } from "@/context/ToastContext";
 import { formatINRClean } from "@/utils/money";
 import { readJsonSafe } from "@/utils/apiClient";
 
-type WealthTab = "real_estate" | "insurance" | "retirement";
+type WealthTab =
+  | "real_estate"
+  | "insurance"
+  | "retirement"
+  | "life_events"
+  | "journal"
+  | "passive_income"
+  | "documents";
+
+interface LifeEventRow {
+  id: string;
+  event_type: string;
+  title: string;
+  target_date: string;
+  estimated_cost: number;
+  down_payment: number;
+  loan_requirement: number;
+  priority: string;
+  status: string;
+  covered_by_current_liquid?: boolean;
+}
+
+interface JournalEntryRow {
+  id: string;
+  asset_class: string;
+  symbol_or_scheme: string;
+  thesis: string;
+  expected_annual_return_pct: number;
+  target_horizon_months: number;
+  exit_conditions: string;
+  actual_return_pct: number | null;
+  variance_vs_expected_pct: number | null;
+  status: string;
+}
+
+interface PassiveIncomeData {
+  confirmedReceived: {
+    dividends: number;
+    interestAndCoupons: number;
+    rentalIncome: number;
+    total: number;
+    classification: string;
+  };
+  expectedAnnualRunRate: {
+    bondCouponsAndFdInterest: number;
+    grossRentalIncome: number;
+    netRentalAfterMaintenanceAndTax: number;
+    totalGrossAnnual: number;
+    estimatedMonthlyAverage: number;
+    classification: string;
+  };
+  recentConfirmed: Array<{
+    id: string;
+    date: string;
+    kind: string;
+    title: string;
+    amount: number;
+  }>;
+}
+
+interface DocumentVaultRow {
+  id: string;
+  document_type: string;
+  title: string;
+  issuer_or_counterparty: string;
+  document_date: string | null;
+  expiry_date: string | null;
+  nominee_or_beneficiary: string | null;
+  storage_path: string | null;
+  file_name: string | null;
+}
 
 interface PropertyRow {
   id: string;
@@ -109,6 +191,31 @@ export default function WealthVaultSection() {
   const [annualIncomeForHlv, setAnnualIncomeForHlv] = useState(1500000);
   const [saving, setSaving] = useState(false);
 
+  // Life Events, Decision Journal, Passive Income, Document Vault states
+  const [lifeEvents, setLifeEvents] = useState<LifeEventRow[]>([]);
+  const [evTitle, setEvTitle] = useState("");
+  const [evType, setEvType] = useState("HOME_PURCHASE");
+  const [evDate, setEvDate] = useState("2028-06-01");
+  const [evCost, setEvCost] = useState("");
+  const [evDown, setEvDown] = useState("");
+
+  const [journalEntries, setJournalEntries] = useState<JournalEntryRow[]>([]);
+  const [jAssetClass, setJAssetClass] = useState("STOCK");
+  const [jSymbol, setJSymbol] = useState("");
+  const [jThesis, setJThesis] = useState("");
+  const [jExpectedRet, setJExpectedRet] = useState("14");
+  const [jExitCond, setJExitCond] = useState("");
+
+  const [passiveIncome, setPassiveIncome] = useState<PassiveIncomeData | null>(null);
+
+  const [documents, setDocuments] = useState<DocumentVaultRow[]>([]);
+  const [docTitle, setDocTitle] = useState("");
+  const [docType, setDocType] = useState("INSURANCE_POLICY");
+  const [docIssuer, setDocIssuer] = useState("");
+  const [docNominee, setDocNominee] = useState("");
+  const [docExpiry, setDocExpiry] = useState("");
+  const [docFile, setDocFile] = useState<File | null>(null);
+
   const reloadAll = useCallback(async () => {
     try {
       const [wRes, aRes] = await Promise.all([
@@ -196,6 +303,22 @@ export default function WealthVaultSection() {
           });
           const json = (await readJsonSafe(res)) as { data?: typeof retirementAnalysis } | null;
           if (active && res.ok && json?.data) setRetirementAnalysis(json.data);
+        } else if (tab === "life_events") {
+          const res = await fetch("/api/v1/wealth/life-events");
+          const json = (await readJsonSafe(res)) as { data?: { events?: LifeEventRow[] } } | null;
+          if (active && res.ok && json?.data?.events) setLifeEvents(json.data.events);
+        } else if (tab === "journal") {
+          const res = await fetch("/api/v1/investments/journal");
+          const json = (await readJsonSafe(res)) as { data?: { entries?: JournalEntryRow[] } } | null;
+          if (active && res.ok && json?.data?.entries) setJournalEntries(json.data.entries);
+        } else if (tab === "passive_income") {
+          const res = await fetch("/api/v1/wealth/passive-income");
+          const json = (await readJsonSafe(res)) as { data?: PassiveIncomeData } | null;
+          if (active && res.ok && json?.data) setPassiveIncome(json.data);
+        } else if (tab === "documents") {
+          const res = await fetch("/api/v1/wealth/documents");
+          const json = (await readJsonSafe(res)) as { data?: { documents?: DocumentVaultRow[] } } | null;
+          if (active && res.ok && json?.data?.documents) setDocuments(json.data.documents);
         }
       } catch {
         // Non-fatal
@@ -310,10 +433,146 @@ export default function WealthVaultSection() {
   };
 
   const handleDelete = async (kind: WealthTab, id: string) => {
-    const res = await fetch(`/api/v1/wealth?kind=${kind}&id=${id}`, { method: "DELETE" });
+    const endpoint =
+      kind === "life_events"
+        ? `/api/v1/wealth/life-events?id=${id}`
+        : kind === "journal"
+        ? `/api/v1/investments/journal?id=${id}`
+        : kind === "documents"
+        ? `/api/v1/wealth/documents?id=${id}`
+        : `/api/v1/wealth?kind=${kind}&id=${id}`;
+    const res = await fetch(endpoint, { method: "DELETE" });
     if (res.ok) {
       showToast("Record deleted.", "success");
-      await reloadAll();
+      if (kind === "life_events") {
+        setLifeEvents((prev) => prev.filter((x) => x.id !== id));
+      } else if (kind === "journal") {
+        setJournalEntries((prev) => prev.filter((x) => x.id !== id));
+      } else if (kind === "documents") {
+        setDocuments((prev) => prev.filter((x) => x.id !== id));
+      } else {
+        await reloadAll();
+      }
+    }
+  };
+
+  const handleAddLifeEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!evTitle.trim()) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/v1/wealth/life-events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          event_type: evType,
+          title: evTitle.trim(),
+          target_date: evDate,
+          estimated_cost: Number(evCost) || 0,
+          down_payment: Number(evDown) || 0,
+        }),
+      });
+      if (!res.ok) {
+        showToast("Failed to save life event.", "error");
+        return;
+      }
+      setEvTitle("");
+      setEvCost("");
+      setEvDown("");
+      showToast("Life event added!", "success");
+      const refresh = await fetch("/api/v1/wealth/life-events");
+      const json = (await readJsonSafe(refresh)) as { data?: { events?: LifeEventRow[] } } | null;
+      if (refresh.ok && json?.data?.events) setLifeEvents(json.data.events);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddJournalEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!jSymbol.trim() || !jThesis.trim()) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/v1/investments/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          asset_class: jAssetClass,
+          symbol_or_scheme: jSymbol.trim(),
+          thesis: jThesis.trim(),
+          expected_annual_return_pct: Number(jExpectedRet) || 12,
+          exit_conditions: jExitCond.trim(),
+        }),
+      });
+      if (!res.ok) {
+        showToast("Failed to save investment journal entry.", "error");
+        return;
+      }
+      setJSymbol("");
+      setJThesis("");
+      setJExitCond("");
+      showToast("Investment thesis recorded!", "success");
+      const refresh = await fetch("/api/v1/investments/journal");
+      const json = (await readJsonSafe(refresh)) as { data?: { entries?: JournalEntryRow[] } } | null;
+      if (refresh.ok && json?.data?.entries) setJournalEntries(json.data.entries);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!docTitle.trim()) return;
+    setSaving(true);
+    try {
+      let res: Response;
+      if (docFile) {
+        const form = new FormData();
+        form.append("document_type", docType);
+        form.append("title", docTitle.trim());
+        form.append("issuer_or_counterparty", docIssuer.trim());
+        if (docNominee.trim()) form.append("nominee_or_beneficiary", docNominee.trim());
+        if (docExpiry) form.append("expiry_date", docExpiry);
+        form.append("file", docFile);
+        res = await fetch("/api/v1/wealth/documents", { method: "POST", body: form });
+      } else {
+        res = await fetch("/api/v1/wealth/documents", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            document_type: docType,
+            title: docTitle.trim(),
+            issuer_or_counterparty: docIssuer.trim(),
+            nominee_or_beneficiary: docNominee.trim() || null,
+            expiry_date: docExpiry || null,
+          }),
+        });
+      }
+      if (!res.ok) {
+        showToast("Failed to store document record.", "error");
+        return;
+      }
+      setDocTitle("");
+      setDocIssuer("");
+      setDocNominee("");
+      setDocExpiry("");
+      setDocFile(null);
+      showToast("Document added to vault!", "success");
+      const refresh = await fetch("/api/v1/wealth/documents");
+      const json = (await readJsonSafe(refresh)) as { data?: { documents?: DocumentVaultRow[] } } | null;
+      if (refresh.ok && json?.data?.documents) setDocuments(json.data.documents);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenSignedDoc = async (id: string) => {
+    const res = await fetch(`/api/v1/wealth/documents?signed_id=${id}`);
+    const json = (await readJsonSafe(res)) as { data?: { signedUrl?: string } } | null;
+    if (res.ok && json?.data?.signedUrl) {
+      window.open(json.data.signedUrl, "_blank", "noopener,noreferrer");
+    } else {
+      showToast("No private file attachment stored for this entry.", "warning");
     }
   };
 
@@ -355,6 +614,10 @@ export default function WealthVaultSection() {
               { id: "real_estate", label: "Real Estate", icon: Building2 },
               { id: "insurance", label: "Insurance", icon: Shield },
               { id: "retirement", label: "Retirement (EPF/PPF/NPS)", icon: PiggyBank },
+              { id: "life_events", label: "Life Events", icon: Compass },
+              { id: "journal", label: "Decision Journal", icon: BookMarked },
+              { id: "passive_income", label: "Passive Income", icon: Coins },
+              { id: "documents", label: "Documents & Nominees", icon: FileLock2 },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -604,6 +867,321 @@ export default function WealthVaultSection() {
           </div>
         )}
 
+        {/* LIFE EVENTS MANAGER */}
+        {tab === "life_events" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddLifeEvent} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <input
+                  required
+                  placeholder="Milestone Title (e.g. Home Down Payment)"
+                  value={evTitle}
+                  onChange={(e) => setEvTitle(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <select
+                  value={evType}
+                  onChange={(e) => setEvType(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="HOME_PURCHASE">Home Purchase</option>
+                  <option value="VEHICLE_PURCHASE">Vehicle Purchase</option>
+                  <option value="EDUCATION">Education</option>
+                  <option value="MARRIAGE">Marriage</option>
+                  <option value="EMERGENCY_RESERVE">Emergency Reserve</option>
+                  <option value="RETIREMENT">Retirement</option>
+                </select>
+                <input
+                  type="date"
+                  required
+                  value={evDate}
+                  onChange={(e) => setEvDate(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  placeholder="Estimated Cost (₹)"
+                  value={evCost}
+                  onChange={(e) => setEvCost(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Down Payment (₹)"
+                    value={evDown}
+                    onChange={(e) => setEvDown(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Add
+                  </Button>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {lifeEvents.map((ev) => (
+                <Card key={ev.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {ev.title} <Badge variant="neutral">{ev.event_type}</Badge>
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Target: {ev.target_date} · Cost: {formatINRClean(ev.estimated_cost)} · Loan Gap:{" "}
+                      {formatINRClean(ev.loan_requirement)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${ev.title}`}
+                    onClick={() => void handleDelete("life_events", ev.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* INVESTMENT DECISION JOURNAL */}
+        {tab === "journal" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddJournalEntry} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <select
+                  value={jAssetClass}
+                  onChange={(e) => setJAssetClass(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="STOCK">Stock</option>
+                  <option value="MUTUAL_FUND">Mutual Fund</option>
+                  <option value="BOND">Bond</option>
+                  <option value="BULLION">Bullion / Gold</option>
+                </select>
+                <input
+                  required
+                  placeholder="Symbol / Scheme (e.g. TCS)"
+                  value={jSymbol}
+                  onChange={(e) => setJSymbol(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  required
+                  placeholder="Investment Thesis"
+                  value={jThesis}
+                  onChange={(e) => setJThesis(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="Expected Return % p.a."
+                  value={jExpectedRet}
+                  onChange={(e) => setJExpectedRet(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    placeholder="Exit Conditions"
+                    value={jExitCond}
+                    onChange={(e) => setJExitCond(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Log
+                  </Button>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {journalEntries.map((entry) => (
+                <Card key={entry.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {entry.symbol_or_scheme} <Badge variant="neutral">{entry.asset_class}</Badge>
+                    </div>
+                    <p className="text-xs text-[var(--app-muted)]">{entry.thesis}</p>
+                    <div className="text-[11px] font-mono text-[var(--app-muted)]">
+                      Target: {entry.expected_annual_return_pct}% p.a.
+                      {entry.actual_return_pct !== null
+                        ? ` · Matched Holding Return: ${entry.actual_return_pct}% (Variance: ${
+                            (entry.variance_vs_expected_pct || 0) >= 0 ? "+" : ""
+                          }${entry.variance_vs_expected_pct}%)`
+                        : " · No matched active holding yet"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${entry.symbol_or_scheme}`}
+                    onClick={() => void handleDelete("journal", entry.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PASSIVE INCOME TRACKER */}
+        {tab === "passive_income" && (
+          <div className="space-y-4">
+            {passiveIncome ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <Card className="p-5 space-y-2">
+                    <div className="text-[11px] font-mono uppercase text-emerald-600 dark:text-emerald-400">
+                      Confirmed Received Passive Income
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono">
+                      {formatINRClean(passiveIncome.confirmedReceived.total)}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Dividends: {formatINRClean(passiveIncome.confirmedReceived.dividends)} · Interest/Coupons:{" "}
+                      {formatINRClean(passiveIncome.confirmedReceived.interestAndCoupons)} · Rental:{" "}
+                      {formatINRClean(passiveIncome.confirmedReceived.rentalIncome)}
+                    </div>
+                  </Card>
+                  <Card className="p-5 space-y-2">
+                    <div className="text-[11px] font-mono uppercase text-sky-500">
+                      Expected Annual Passive Run-Rate (Estimated)
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono">
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.totalGrossAnnual)}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Bond Coupons: {formatINRClean(passiveIncome.expectedAnnualRunRate.bondCouponsAndFdInterest)} · Gross Rent:{" "}
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.grossRentalIncome)} (~
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.estimatedMonthlyAverage)}/mo)
+                    </div>
+                  </Card>
+                </div>
+                <Card className="p-4 space-y-2">
+                  <div className="text-xs font-bold">Recent Confirmed Passive Receipts</div>
+                  {passiveIncome.recentConfirmed.length === 0 ? (
+                    <div className="text-xs text-[var(--app-muted)]">No confirmed passive income entries recorded yet.</div>
+                  ) : (
+                    passiveIncome.recentConfirmed.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between text-xs py-1 border-b border-[var(--app-border-subtle)] last:border-0">
+                        <span>
+                          <span className="font-mono text-[var(--app-muted)] mr-2">{item.date}</span>
+                          {item.title}
+                        </span>
+                        <span className="font-mono font-bold text-emerald-500">+{formatINRClean(item.amount)}</span>
+                      </div>
+                    ))
+                  )}
+                </Card>
+              </>
+            ) : (
+              <div className="text-xs text-[var(--app-muted)]">Aggregating passive income streams...</div>
+            )}
+          </div>
+        )}
+
+        {/* FINANCIAL DOCUMENT & ESTATE NOMINEE VAULT */}
+        {tab === "documents" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddDocument} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="INSURANCE_POLICY">Insurance Policy</option>
+                  <option value="ESTATE_NOMINEE">Estate &amp; Nominee Record</option>
+                  <option value="PROPERTY_DOCUMENT">Property Deed / Record</option>
+                  <option value="LOAN_DOCUMENT">Loan Agreement</option>
+                  <option value="TAX_DOCUMENT">Tax / ITR Document</option>
+                  <option value="BANK_STATEMENT">Bank Statement</option>
+                </select>
+                <input
+                  required
+                  placeholder="Document / Asset Title"
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  placeholder="Issuer / Custodian (e.g. HDFC)"
+                  value={docIssuer}
+                  onChange={(e) => setDocIssuer(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  placeholder="Registered Nominee / Beneficiary"
+                  value={docNominee}
+                  onChange={(e) => setDocNominee(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <div className="flex gap-2 items-center">
+                  <input
+                    type="date"
+                    title="Expiry / Renewal Date"
+                    value={docExpiry}
+                    onChange={(e) => setDocExpiry(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Save
+                  </Button>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-5 flex items-center justify-between gap-3 pt-1">
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx"
+                    onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                    className="text-xs text-[var(--app-muted)]"
+                  />
+                  <span className="text-[11px] font-mono text-[var(--app-muted)]">
+                    Private encrypted vault (`financial-vault`, max 10 MB, short-lived signed access only)
+                  </span>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {documents.map((doc) => (
+                <Card key={doc.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {doc.title} <Badge variant="neutral">{doc.document_type}</Badge>
+                    </div>
+                    <div className="text-xs text-[var(--app-muted)]">
+                      {doc.issuer_or_counterparty || "User Record"}
+                      {doc.nominee_or_beneficiary ? ` · Nominee: ${doc.nominee_or_beneficiary}` : ""}
+                      {doc.expiry_date ? ` · Expires: ${doc.expiry_date}` : ""}
+                    </div>
+                    {doc.storage_path && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenSignedDoc(doc.id)}
+                        className="text-[11px] font-mono text-emerald-500 hover:underline cursor-pointer"
+                      >
+                        Open Private Document ({doc.file_name || "file"})
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${doc.title}`}
+                    onClick={() => void handleDelete("documents", doc.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* RETIREMENT */}
         {tab === "retirement" && (
           <div className="space-y-4">
@@ -734,6 +1312,321 @@ export default function WealthVaultSection() {
                     type="button"
                     aria-label={`Delete ${r.account_name}`}
                     onClick={() => void handleDelete("retirement", r.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* LIFE EVENTS MANAGER */}
+        {tab === "life_events" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddLifeEvent} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <input
+                  required
+                  placeholder="Milestone Title (e.g. Home Down Payment)"
+                  value={evTitle}
+                  onChange={(e) => setEvTitle(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <select
+                  value={evType}
+                  onChange={(e) => setEvType(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="HOME_PURCHASE">Home Purchase</option>
+                  <option value="VEHICLE_PURCHASE">Vehicle Purchase</option>
+                  <option value="EDUCATION">Education</option>
+                  <option value="MARRIAGE">Marriage</option>
+                  <option value="EMERGENCY_RESERVE">Emergency Reserve</option>
+                  <option value="RETIREMENT">Retirement</option>
+                </select>
+                <input
+                  type="date"
+                  required
+                  value={evDate}
+                  onChange={(e) => setEvDate(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  required
+                  placeholder="Estimated Cost (₹)"
+                  value={evCost}
+                  onChange={(e) => setEvCost(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Down Payment (₹)"
+                    value={evDown}
+                    onChange={(e) => setEvDown(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Add
+                  </Button>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {lifeEvents.map((ev) => (
+                <Card key={ev.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {ev.title} <Badge variant="neutral">{ev.event_type}</Badge>
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Target: {ev.target_date} · Cost: {formatINRClean(ev.estimated_cost)} · Loan Gap:{" "}
+                      {formatINRClean(ev.loan_requirement)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${ev.title}`}
+                    onClick={() => void handleDelete("life_events", ev.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* INVESTMENT DECISION JOURNAL */}
+        {tab === "journal" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddJournalEntry} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <select
+                  value={jAssetClass}
+                  onChange={(e) => setJAssetClass(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="STOCK">Stock</option>
+                  <option value="MUTUAL_FUND">Mutual Fund</option>
+                  <option value="BOND">Bond</option>
+                  <option value="BULLION">Bullion / Gold</option>
+                </select>
+                <input
+                  required
+                  placeholder="Symbol / Scheme (e.g. TCS)"
+                  value={jSymbol}
+                  onChange={(e) => setJSymbol(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  required
+                  placeholder="Investment Thesis"
+                  value={jThesis}
+                  onChange={(e) => setJThesis(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  type="number"
+                  step="0.5"
+                  placeholder="Expected Return % p.a."
+                  value={jExpectedRet}
+                  onChange={(e) => setJExpectedRet(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
+                <div className="flex gap-2">
+                  <input
+                    placeholder="Exit Conditions"
+                    value={jExitCond}
+                    onChange={(e) => setJExitCond(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Log
+                  </Button>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {journalEntries.map((entry) => (
+                <Card key={entry.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {entry.symbol_or_scheme} <Badge variant="neutral">{entry.asset_class}</Badge>
+                    </div>
+                    <p className="text-xs text-[var(--app-muted)]">{entry.thesis}</p>
+                    <div className="text-[11px] font-mono text-[var(--app-muted)]">
+                      Target: {entry.expected_annual_return_pct}% p.a.
+                      {entry.actual_return_pct !== null
+                        ? ` · Matched Holding Return: ${entry.actual_return_pct}% (Variance: ${
+                            (entry.variance_vs_expected_pct || 0) >= 0 ? "+" : ""
+                          }${entry.variance_vs_expected_pct}%)`
+                        : " · No matched active holding yet"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${entry.symbol_or_scheme}`}
+                    onClick={() => void handleDelete("journal", entry.id)}
+                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PASSIVE INCOME TRACKER */}
+        {tab === "passive_income" && (
+          <div className="space-y-4">
+            {passiveIncome ? (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <Card className="p-5 space-y-2">
+                    <div className="text-[11px] font-mono uppercase text-emerald-600 dark:text-emerald-400">
+                      Confirmed Received Passive Income
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono">
+                      {formatINRClean(passiveIncome.confirmedReceived.total)}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Dividends: {formatINRClean(passiveIncome.confirmedReceived.dividends)} · Interest/Coupons:{" "}
+                      {formatINRClean(passiveIncome.confirmedReceived.interestAndCoupons)} · Rental:{" "}
+                      {formatINRClean(passiveIncome.confirmedReceived.rentalIncome)}
+                    </div>
+                  </Card>
+                  <Card className="p-5 space-y-2">
+                    <div className="text-[11px] font-mono uppercase text-sky-500">
+                      Expected Annual Passive Run-Rate (Estimated)
+                    </div>
+                    <div className="text-2xl font-extrabold font-mono">
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.totalGrossAnnual)}
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Bond Coupons: {formatINRClean(passiveIncome.expectedAnnualRunRate.bondCouponsAndFdInterest)} · Gross Rent:{" "}
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.grossRentalIncome)} (~
+                      {formatINRClean(passiveIncome.expectedAnnualRunRate.estimatedMonthlyAverage)}/mo)
+                    </div>
+                  </Card>
+                </div>
+                <Card className="p-4 space-y-2">
+                  <div className="text-xs font-bold">Recent Confirmed Passive Receipts</div>
+                  {passiveIncome.recentConfirmed.length === 0 ? (
+                    <div className="text-xs text-[var(--app-muted)]">No confirmed passive income entries recorded yet.</div>
+                  ) : (
+                    passiveIncome.recentConfirmed.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between text-xs py-1 border-b border-[var(--app-border-subtle)] last:border-0">
+                        <span>
+                          <span className="font-mono text-[var(--app-muted)] mr-2">{item.date}</span>
+                          {item.title}
+                        </span>
+                        <span className="font-mono font-bold text-emerald-500">+{formatINRClean(item.amount)}</span>
+                      </div>
+                    ))
+                  )}
+                </Card>
+              </>
+            ) : (
+              <div className="text-xs text-[var(--app-muted)]">Aggregating passive income streams...</div>
+            )}
+          </div>
+        )}
+
+        {/* FINANCIAL DOCUMENT & ESTATE NOMINEE VAULT */}
+        {tab === "documents" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddDocument} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <select
+                  value={docType}
+                  onChange={(e) => setDocType(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                >
+                  <option value="INSURANCE_POLICY">Insurance Policy</option>
+                  <option value="ESTATE_NOMINEE">Estate &amp; Nominee Record</option>
+                  <option value="PROPERTY_DOCUMENT">Property Deed / Record</option>
+                  <option value="LOAN_DOCUMENT">Loan Agreement</option>
+                  <option value="TAX_DOCUMENT">Tax / ITR Document</option>
+                  <option value="BANK_STATEMENT">Bank Statement</option>
+                </select>
+                <input
+                  required
+                  placeholder="Document / Asset Title"
+                  value={docTitle}
+                  onChange={(e) => setDocTitle(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  placeholder="Issuer / Custodian (e.g. HDFC)"
+                  value={docIssuer}
+                  onChange={(e) => setDocIssuer(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <input
+                  placeholder="Registered Nominee / Beneficiary"
+                  value={docNominee}
+                  onChange={(e) => setDocNominee(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                />
+                <div className="flex gap-2 items-center">
+                  <input
+                    type="date"
+                    title="Expiry / Renewal Date"
+                    value={docExpiry}
+                    onChange={(e) => setDocExpiry(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    Save
+                  </Button>
+                </div>
+                <div className="sm:col-span-2 lg:col-span-5 flex items-center justify-between gap-3 pt-1">
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx"
+                    onChange={(e) => setDocFile(e.target.files?.[0] || null)}
+                    className="text-xs text-[var(--app-muted)]"
+                  />
+                  <span className="text-[11px] font-mono text-[var(--app-muted)]">
+                    Private encrypted vault (`financial-vault`, max 10 MB, short-lived signed access only)
+                  </span>
+                </div>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {documents.map((doc) => (
+                <Card key={doc.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {doc.title} <Badge variant="neutral">{doc.document_type}</Badge>
+                    </div>
+                    <div className="text-xs text-[var(--app-muted)]">
+                      {doc.issuer_or_counterparty || "User Record"}
+                      {doc.nominee_or_beneficiary ? ` · Nominee: ${doc.nominee_or_beneficiary}` : ""}
+                      {doc.expiry_date ? ` · Expires: ${doc.expiry_date}` : ""}
+                    </div>
+                    {doc.storage_path && (
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenSignedDoc(doc.id)}
+                        className="text-[11px] font-mono text-emerald-500 hover:underline cursor-pointer"
+                      >
+                        Open Private Document ({doc.file_name || "file"})
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Delete ${doc.title}`}
+                    onClick={() => void handleDelete("documents", doc.id)}
                     className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
                   >
                     <Trash2 size={14} />

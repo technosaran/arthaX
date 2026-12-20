@@ -68,6 +68,9 @@ export const GET = createApiRoute({
         retirementRes,
         reconciliationRes,
         recurringRes,
+        journalRes,
+        lifeEventsRes,
+        documentsRes,
       ] = await Promise.all([
         supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
         supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }).limit(EXPORT_ROW_CAP),
@@ -87,6 +90,9 @@ export const GET = createApiRoute({
         supabaseAdmin.from("retirement_accounts").select("*").eq("user_id", userId!).limit(1000),
         supabaseAdmin.from("reconciliation_issues").select("*").eq("user_id", userId!).limit(2000),
         supabaseAdmin.from("recurring_rules").select("*").eq("user_id", userId!).limit(1000),
+        supabaseAdmin.from("investment_journal_entries").select("*").eq("user_id", userId!).limit(2000),
+        supabaseAdmin.from("financial_life_events").select("*").eq("user_id", userId!).limit(1000),
+        supabaseAdmin.from("financial_document_vault").select("*").eq("user_id", userId!).limit(2000),
       ]);
 
       const requiredError =
@@ -109,6 +115,9 @@ export const GET = createApiRoute({
         retirementRes.error,
         reconciliationRes.error,
         recurringRes.error,
+        journalRes.error,
+        lifeEventsRes.error,
+        documentsRes.error,
       ].find((err) => err && !isMissingRelationError(err));
       const queryError = requiredError || optionalErrors;
       if (queryError) {
@@ -147,7 +156,10 @@ export const GET = createApiRoute({
           real_estate_properties: realEstateRes.data || [],
           insurance_policies: insuranceRes.data || [],
           retirement_accounts: retirementRes.data || [],
+          financial_life_events: lifeEventsRes.data || [],
+          financial_document_vault: documentsRes.data || [],
         },
+        investment_journal: journalRes.data || [],
         reconciliation_issues: reconciliationRes.data || [],
         recurring_rules: recurringRes.data || [],
         audit_trail: auditRes.data || [],

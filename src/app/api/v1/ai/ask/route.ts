@@ -4,6 +4,7 @@ import { apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { generateFinancialAnswer, stripUnsafeHtmlAndNormalizePlainText } from "@/utils/gemini";
 import { buildLiveUserRagContext, retrieveFinancialRagHybridAsync } from "@/utils/financialRag";
+import { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } from "@/lib/backend/nlWhatIfEngine";
 
 const AskAiSchema = z.object({
   question: z.string().trim().min(2, "Question must be at least 2 characters").max(1000),
@@ -42,6 +43,9 @@ export const POST = createApiRoute({
     let liveSummary = "";
     let ragContext = "";
     let sources: Array<{ id: string; title: string; source: string; score: number }> = [];
+    let simulationResult: ReturnType<typeof runDeterministicNlWhatIf> | null = null;
+
+    const whatIfIntent = detectAndParseWhatIfQuery(question);
 
     if (includeLiveContext) {
       const [accountsRes, ragData] = await Promise.all([
@@ -49,7 +53,7 @@ export const POST = createApiRoute({
           ? Promise.resolve(
               supabaseAdmin
                 .from("accounts")
-                .select("name, balance, type")
+                .select("name, balance, type, classification")
                 .eq("user_id", userId!)
                 .limit(20)
             ).catch(() => ({ data: null }))
@@ -64,8 +68,36 @@ export const POST = createApiRoute({
           balance: Number(a.balance || 0),
           type: String(a.type || "bank"),
         }));
+
+        if (whatIfIntent.isWhatIf) {
+          let liquidCash = 0;
+          let totalLiabilities = 0;
+          for (const a of accountsRes.data as Array<{ balance?: number; type?: string; classification?: string }>) {
+            const bal = Number(a.balance || 0);
+            const isLiab = a.classification === "liability" || /credit|loan/i.test(String(a.type || ""));
+            if (isLiab) {
+              if (bal >= 0) totalLiabilities += bal;
+              else liquidCash += Math.abs(bal);
+            } else {
+              liquidCash += Math.max(0, bal);
+            }
+          }
+          const summaryIncomeMatch = ragData.liveSummary.match(/Income:\s*₹([\d,]+)/i);
+          const summaryExpMatch = ragData.liveSummary.match(/Expense[s]?:\s*₹([\d,]+)/i);
+          const summaryInvMatch = ragData.liveSummary.match(/Investments:\s*₹([\d,]+)/i);
+          simulationResult = runDeterministicNlWhatIf(whatIfIntent, {
+            liquidCash,
+            investedMarketAssets: summaryInvMatch ? Number(summaryInvMatch[1].replace(/,/g, "")) || 0 : 0,
+            otherAssets: 0,
+            totalLiabilities,
+            monthlyIncome: summaryIncomeMatch ? Number(summaryIncomeMatch[1].replace(/,/g, "")) || 0 : 0,
+            monthlyExpense: summaryExpMatch ? Number(summaryExpMatch[1].replace(/,/g, "")) || 0 : 0,
+          });
+        }
       }
-      liveSummary = ragData.liveSummary;
+      liveSummary = simulationResult
+        ? `${simulationResult.summaryText}\n\n${ragData.liveSummary}`
+        : ragData.liveSummary;
       ragContext = ragData.ragContext;
       sources = ragData.sources;
     } else {
@@ -77,6 +109,17 @@ export const POST = createApiRoute({
         source: c.source,
         score: c.score,
       }));
+      if (whatIfIntent.isWhatIf) {
+        simulationResult = runDeterministicNlWhatIf(whatIfIntent, {
+          liquidCash: 0,
+          investedMarketAssets: 0,
+          otherAssets: 0,
+          totalLiabilities: 0,
+          monthlyIncome: 0,
+          monthlyExpense: 0,
+        });
+        liveSummary = simulationResult.summaryText;
+      }
     }
 
     const geminiRes = await generateFinancialAnswer({
@@ -92,6 +135,7 @@ export const POST = createApiRoute({
           answer: stripUnsafeHtmlAndNormalizePlainText(geminiRes.answer),
           mode: "gemini_rag",
           liveSummary: liveSummary || null,
+          simulation: simulationResult,
           sources,
         },
         undefined,
@@ -111,6 +155,7 @@ export const POST = createApiRoute({
         ),
         mode: "rag_fallback",
         liveSummary: liveSummary || null,
+        simulation: simulationResult,
         sources,
       },
       undefined,

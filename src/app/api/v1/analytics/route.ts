@@ -39,8 +39,16 @@ export interface AnalyticsSummary {
       mutualFunds: number;
       bonds: number;
       bullion: number;
+      realEstate?: number;
+      retirement?: number;
       totalInvestments: number;
     };
+  };
+  truthMetadata?: {
+    methodologyVersion: string;
+    calculationTimestamp: string;
+    dataQualityClassification: "VERIFIED" | "ESTIMATED" | "STALE";
+    staleWarnings: string[];
   };
   usdPortfolio: {
     cryptoUsd: number;
@@ -137,7 +145,19 @@ export const GET = createApiRoute({
       const isCurrentMonth = targetMonth === getCurrentMonthYear(now);
       const currentDay = isCurrentMonth ? Number(istToday.slice(8, 10)) : lastDayNum;
 
-      // Parallel fetch: Accounts, Monthly Expenses, Monthly Income, Budgets, and Investments
+      // Parallel fetch: Accounts, Monthly Expenses, Monthly Income, Budgets, Investments, Wealth Vault, and Snapshots
+      const safeOptionalQuery = async <T,>(
+        fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
+      ): Promise<T[]> => {
+        try {
+          const res = await fn();
+          if (res?.error || !Array.isArray(res?.data)) return [];
+          return res.data;
+        } catch {
+          return [];
+        }
+      };
+
       const [
         accountsRes,
         expensesRes,
@@ -149,6 +169,8 @@ export const GET = createApiRoute({
         bullionRes,
         cryptoRes,
         snapshotsRes,
+        realEstateRows,
+        retirementRows,
       ] = await Promise.all([
         supabaseAdmin
           .from("accounts")
@@ -229,6 +251,22 @@ export const GET = createApiRoute({
             return { data: [], error: null };
           }
         })(),
+        safeOptionalQuery<{
+          current_valuation?: number;
+          outstanding_loan?: number;
+          linked_loan_account_id?: string | null;
+        }>(() =>
+          supabaseAdmin
+            .from("real_estate_properties")
+            .select("current_valuation, outstanding_loan, linked_loan_account_id")
+            .eq("user_id", userId!)
+        ),
+        safeOptionalQuery<{ current_balance?: number }>(() =>
+          supabaseAdmin
+            .from("retirement_accounts")
+            .select("current_balance")
+            .eq("user_id", userId!)
+        ),
       ]);
 
       if (accountsRes.error) throw accountsRes.error;
@@ -359,6 +397,20 @@ export const GET = createApiRoute({
         : 0;
       const cryptoAssetsCount = cryptoRes?.data?.length || 0;
 
+      const realEstateValuation = sumMoney(
+        realEstateRows.map((p) => Math.max(0, roundMoney(p.current_valuation || 0)))
+      );
+      const unlinkedPropertyLoans = sumMoney(
+        realEstateRows
+          .filter((p) => !p.linked_loan_account_id)
+          .map((p) => Math.max(0, roundMoney(p.outstanding_loan || 0)))
+      );
+      const retirementCorpus = sumMoney(
+        retirementRows.map((r) => Math.max(0, roundMoney(r.current_balance || 0)))
+      );
+
+      totalLiabilities = addMoney(totalLiabilities, unlinkedPropertyLoans);
+
       const investmentsTotal = sumMoney([
         stocksValuation,
         mfValuation,
@@ -366,8 +418,22 @@ export const GET = createApiRoute({
         bullionValuation,
       ]);
 
-      const totalAssets = addMoney(liquidAssets, investmentsTotal);
+      const totalAssets = addMoney(
+        addMoney(liquidAssets, investmentsTotal),
+        addMoney(realEstateValuation, retirementCorpus)
+      );
       const netWorth = subMoney(totalAssets, totalLiabilities);
+
+      const staleWarnings: string[] = [];
+      if (stocksAnyFallback) {
+        staleWarnings.push("Some stock holdings use cost-basis fallback due to unavailable live quotes.");
+      }
+      if (bullionAnyFallback) {
+        staleWarnings.push("Bullion valuation uses cached or cost-basis fallback.");
+      }
+      if (cryptoAssetsCount > 0 && !fxRateRes.fxAvailable) {
+        staleWarnings.push("USD/INR FX feed unavailable; USD crypto holdings remain strictly separated.");
+      }
 
       const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
       const persistSnapshot = async () => {
@@ -388,6 +454,8 @@ export const GET = createApiRoute({
                   mutual_funds: mfValuation,
                   bonds: bondsValuation,
                   bullion: bullionValuation,
+                  real_estate: realEstateValuation,
+                  retirement: retirementCorpus,
                   liabilities: totalLiabilities,
                   crypto_usd: cryptoUsdTotal,
                 },
@@ -506,8 +574,16 @@ export const GET = createApiRoute({
             mutualFunds: mfValuation,
             bonds: bondsValuation,
             bullion: bullionValuation,
+            ...(realEstateValuation > 0 ? { realEstate: realEstateValuation } : {}),
+            ...(retirementCorpus > 0 ? { retirement: retirementCorpus } : {}),
             totalInvestments: investmentsTotal,
           },
+        },
+        truthMetadata: {
+          methodologyVersion: "AFCE-v2.0",
+          calculationTimestamp: new Date().toISOString(),
+          dataQualityClassification: staleWarnings.length > 0 ? "ESTIMATED" : "VERIFIED",
+          staleWarnings,
         },
         usdPortfolio: {
           cryptoUsd: cryptoUsdTotal,
