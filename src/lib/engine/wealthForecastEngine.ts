@@ -279,6 +279,16 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
   const loanTenureMonths = Math.max(0, Math.trunc(Number(inputs.loan_remaining_months ?? 0)));
   const loanPrepayment = Math.max(0, Number(inputs.loan_prepayment_amount ?? 0) || 0);
 
+  const purchasedAssetInitial = Math.max(0, Number(inputs.purchased_asset_initial_value ?? 0) || 0);
+  const purchasedAssetAnnualChangePct = Math.max(
+    -90,
+    Math.min(50, Number(inputs.purchased_asset_annual_change_pct ?? 0) || 0)
+  );
+  const purchaseTxnCosts = Math.max(0, Number(inputs.purchase_transaction_costs ?? 0) || 0);
+  const addedLoanPrincipal = Math.max(0, Number(inputs.added_loan_principal ?? 0) || 0);
+  const addedLoanRatePct = Math.max(0, Number(inputs.added_loan_rate_pct ?? 9.5) || 0);
+  const addedLoanTenureMonths = Math.max(0, Math.min(480, Math.trunc(Number(inputs.added_loan_tenure_months ?? 0))));
+
   const baselineNw = liquidCash + marketAssets + otherAssets - totalLiabilities;
   const baselineSurplus = monthlyIncome - monthlyExpense;
   const baselineRunway = monthlyExpense > 0 ? liquidCash / monthlyExpense : null;
@@ -299,33 +309,74 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
     monthlyEmiDelta = stressedEmiRem - baseEmiRem;
   }
 
+  const addedLoanEmi =
+    addedLoanPrincipal > 0 && addedLoanTenureMonths > 0
+      ? computeMonthlyEmi(addedLoanPrincipal, Math.max(0, addedLoanRatePct + interestRateDeltaPct), addedLoanTenureMonths)
+      : 0;
+
   const realEstateDelta = realEstateAssets * (realEstateShockPct / 100);
   const fxDelta = fxExposedAssets * (fxUsdInrShockPct / 100);
   const bondRateDelta = Math.max(-bondExposure, -bondExposure * fixedIncomeDurationYears * (interestRateDeltaPct / 100));
 
   const simIncome = Math.max(0, monthlyIncome * (1 + salaryChangePct / 100));
-  const simExpense = Math.max(0, monthlyExpense - monthlySavingsDelta + monthlyEmiDelta);
+  const simExpense = Math.max(0, monthlyExpense - monthlySavingsDelta + monthlyEmiDelta + addedLoanEmi);
   let simMarketAssets = Math.max(0, marketAssets * (1 + marketShockPct / 100));
   const simOtherAssets = Math.max(0, otherAssets + realEstateDelta + fxDelta + bondRateDelta);
 
-  const cashDrain = majorExpense + jobLossMonths * simExpense + loanPrepayment;
+  const cashDrain = majorExpense + purchaseTxnCosts + jobLossMonths * simExpense + loanPrepayment;
   const simLiquidRaw = liquidCash - cashDrain;
   const emergencyDeficit = Math.abs(Math.min(0, simLiquidRaw));
   const effectiveLiquid = Math.max(0, simLiquidRaw);
+  let uncoveredDeficit = 0;
   if (emergencyDeficit > 0) {
-    simMarketAssets = Math.max(0, simMarketAssets - emergencyDeficit);
+    const liquidatedFromInvestments = Math.min(simMarketAssets, emergencyDeficit);
+    simMarketAssets = Math.max(0, simMarketAssets - liquidatedFromInvestments);
+    uncoveredDeficit = Math.max(0, emergencyDeficit - liquidatedFromInvestments);
   }
 
   const simLiabilities = Math.max(0, totalLiabilities - Math.min(totalLiabilities, loanPrepayment));
-  const simMonthlySip = Math.max(0, monthlySip + additionalMonthlyInv + Math.max(0, monthlySavingsDelta));
+  const simMonthlySip = Math.max(
+    0,
+    monthlySip + additionalMonthlyInv + monthlySavingsDelta - addedLoanEmi - monthlyEmiDelta
+  );
   const activeMonths = Math.max(0, horizonYears * 12 - jobLossMonths);
   let simFutureInv = futureValueLumpAndSip(simMarketAssets, simMonthlySip, expectedReturnPct, activeMonths);
   if (jobLossMonths > 0) {
     simFutureInv = simFutureInv * (1 + expectedReturnPct / 100 / 12) ** jobLossMonths;
   }
 
-  const simImmediateNw = effectiveLiquid + simMarketAssets + simOtherAssets - simLiabilities;
-  const simHorizonNw = effectiveLiquid + simOtherAssets + simFutureInv - simLiabilities;
+  const purchasedAssetHorizon = Math.max(
+    0,
+    purchasedAssetInitial * (1 + purchasedAssetAnnualChangePct / 100) ** horizonYears
+  );
+  let remainingAddedLoanHorizon = 0;
+  if (addedLoanPrincipal > 0 && addedLoanTenureMonths > 0) {
+    const elapsedM = Math.min(horizonYears * 12, addedLoanTenureMonths);
+    if (elapsedM < addedLoanTenureMonths) {
+      const effAnnual = Math.max(0, addedLoanRatePct + interestRateDeltaPct);
+      const rM = effAnnual / 100 / 12;
+      if (rM <= 0) {
+        remainingAddedLoanHorizon = addedLoanPrincipal * (1 - elapsedM / addedLoanTenureMonths);
+      } else {
+        const fN = (1 + rM) ** addedLoanTenureMonths;
+        const fE = (1 + rM) ** elapsedM;
+        remainingAddedLoanHorizon = Math.max(0, (addedLoanPrincipal * (fN - fE)) / (fN - 1));
+      }
+    }
+  }
+
+  const simImmediateNw =
+    effectiveLiquid +
+    simMarketAssets +
+    simOtherAssets +
+    purchasedAssetInitial -
+    (simLiabilities + addedLoanPrincipal + uncoveredDeficit);
+  const simHorizonNw =
+    effectiveLiquid +
+    simOtherAssets +
+    simFutureInv +
+    purchasedAssetHorizon -
+    (simLiabilities + remainingAddedLoanHorizon + uncoveredDeficit);
   const stressedInflationPct = Math.max(0, baseInflationPct + inflationDeltaPct);
   const simInflFactor = (1 + stressedInflationPct / 100) ** horizonYears;
   const simRealHorizonNw = simHorizonNw / simInflFactor;

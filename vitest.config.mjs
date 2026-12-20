@@ -8,6 +8,12 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    env: {
+      NODE_ENV: "test",
+      ARTHAX_ENV: "test",
+      NEXT_PUBLIC_ARTHAX_ENV: "test",
+      VERCEL_ENV: "",
+    },
     setupFiles: ["./tests/vitest.setup.ts"],
     exclude: [...configDefaults.exclude, "tests/e2e/**", "playwright.config.ts"],
   },

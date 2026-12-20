@@ -165,6 +165,33 @@ async function main() {
     }
   }
 
+  const optionalTablesToCheck: Array<{ name: string; ownerCol: string }> = [
+    { name: "real_estate_properties", ownerCol: "user_id" },
+    { name: "insurance_policies", ownerCol: "user_id" },
+    { name: "retirement_accounts", ownerCol: "user_id" },
+    { name: "reconciliation_issues", ownerCol: "user_id" },
+    { name: "investment_journal_entries", ownerCol: "user_id" },
+    { name: "financial_life_events", ownerCol: "user_id" },
+    { name: "financial_document_vault", ownerCol: "user_id" },
+  ];
+
+  for (const { name, ownerCol } of optionalTablesToCheck) {
+    const anonProbe = await anonClient.from(name).select("*").limit(5);
+    const errMsg = String(anonProbe.error?.message || "").toLowerCase();
+    if (errMsg.includes("does not exist") || errMsg.includes("could not find the table")) {
+      continue;
+    }
+    if (!anonProbe.error && (anonProbe.data || []).length > 0) {
+      console.error(`[StagingIsolation] FAIL: anon role read ${anonProbe.data!.length} rows from ${name}!`);
+      failed = true;
+    }
+    const aReadsB = await clientA.from(name).select("*").eq(ownerCol, userBId).limit(5);
+    if (!aReadsB.error && (aReadsB.data || []).length > 0) {
+      console.error(`[StagingIsolation] FAIL: User A read rows from ${name} belonging to User B!`);
+      failed = true;
+    }
+  }
+
   // 4. Verify User A cannot invoke mutating SECURITY DEFINER RPC targeting User B
   const crossRpc = await clientA.rpc("fn_record_expense_atomic", {
     p_user_id: userBId,

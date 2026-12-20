@@ -5,6 +5,11 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { generateFinancialAnswer, stripUnsafeHtmlAndNormalizePlainText } from "@/utils/gemini";
 import { buildLiveUserRagContext, retrieveFinancialRagHybridAsync } from "@/utils/financialRag";
 import { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } from "@/lib/backend/nlWhatIfEngine";
+import { computeMonthlyCashflowTotals } from "@/utils/expenseFilter";
+import { getMonthBounds } from "@/lib/backend/queryParams";
+import { getCurrentMonthYear } from "@/utils/monthUtils";
+import { addMoney, mulMoney, roundMoney, sumMoney } from "@/utils/money";
+import { isMissingRelationError } from "@/utils/supabaseErrors";
 
 const AskAiSchema = z.object({
   question: z.string().trim().min(2, "Question must be at least 2 characters").max(1000),
@@ -32,6 +37,147 @@ function buildDeterministicRagFallback(
   );
 }
 
+async function fetchAuthoritativeWhatIfBaseline(userId: string) {
+  const activeMonth = getCurrentMonthYear();
+  const { start: monthStart, nextMonthStart } = getMonthBounds(activeMonth);
+  const missingInformation: string[] = [];
+
+  if (typeof supabaseAdmin?.from !== "function") {
+    return {
+      liquidCash: 0,
+      investedMarketAssets: 0,
+      otherAssets: 0,
+      totalLiabilities: 0,
+      monthlyIncome: 0,
+      monthlyExpense: 0,
+      hasAccountsData: false,
+      hasCashflowData: false,
+      missingInformation: ["Database client unavailable for authoritative baseline lookup."],
+    };
+  }
+
+  const safeTable = async <T,>(
+    fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
+  ): Promise<{ rows: T[]; errored: boolean }> => {
+    try {
+      const res = await fn();
+      if (!res) return { rows: [], errored: false };
+      if (res.error) {
+        return { rows: [], errored: !isMissingRelationError(res.error) };
+      }
+      return { rows: Array.isArray(res.data) ? res.data : [], errored: false };
+    } catch {
+      return { rows: [], errored: true };
+    }
+  };
+
+  const [accRes, incRes, expRes, stocksRes, mfRes, bondsRes, bullionRes, propRes, retRes] = await Promise.all([
+    safeTable<{ balance?: number; type?: string; classification?: string }>(() =>
+      supabaseAdmin.from("accounts").select("balance, type, classification").eq("user_id", userId)
+    ),
+    safeTable<{ amount: number | string; category?: string; transaction_type?: string; transfer_id?: string | null }>(() =>
+      supabaseAdmin
+        .from("income")
+        .select("amount, category, transaction_type, transfer_id")
+        .eq("user_id", userId)
+        .gte("received_date", monthStart)
+        .lt("received_date", nextMonthStart)
+    ),
+    safeTable<{ amount: number | string; category?: string; notes?: string; tags?: string[]; transaction_type?: string; transfer_id?: string | null }>(() =>
+      supabaseAdmin
+        .from("expenses")
+        .select("amount, category, notes, tags, transaction_type, transfer_id")
+        .eq("user_id", userId)
+        .gte("expense_date", monthStart)
+        .lt("expense_date", nextMonthStart)
+    ),
+    safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number }>(() =>
+      supabaseAdmin.from("stock_holdings").select("quantity, current_price, avg_buy_price").eq("user_id", userId)
+    ),
+    safeTable<{ units?: number; current_nav?: number; avg_nav?: number; invested_amount?: number }>(() =>
+      supabaseAdmin
+        .from("mutual_fund_holdings")
+        .select("units, current_nav, avg_nav, invested_amount")
+        .eq("user_id", userId)
+    ),
+    safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number; face_value?: number }>(() =>
+      supabaseAdmin.from("bond_holdings").select("quantity, current_price, avg_buy_price, face_value").eq("user_id", userId)
+    ),
+    safeTable<{ total_buy_price?: number }>(() =>
+      supabaseAdmin.from("bullion_holdings").select("total_buy_price").eq("user_id", userId)
+    ),
+    safeTable<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>(() =>
+      supabaseAdmin
+        .from("real_estate_properties")
+        .select("current_valuation, outstanding_loan, linked_loan_account_id")
+        .eq("user_id", userId)
+    ),
+    safeTable<{ current_balance?: number }>(() =>
+      supabaseAdmin.from("retirement_accounts").select("current_balance").eq("user_id", userId)
+    ),
+  ]);
+
+  if (accRes.errored) missingInformation.push("Accounts query failed.");
+  if (incRes.errored || expRes.errored) missingInformation.push("Monthly income/expense query failed.");
+  if (stocksRes.errored || mfRes.errored || bondsRes.errored || bullionRes.errored) {
+    missingInformation.push("Investment holdings query failed; portfolio assets may be understated.");
+  }
+  if (propRes.errored || retRes.errored) {
+    missingInformation.push("Wealth Vault query failed; property/retirement assets may be understated.");
+  }
+
+  let liquidCash = 0;
+  let totalLiabilities = 0;
+  for (const a of accRes.rows) {
+    const bal = roundMoney(Number(a.balance || 0));
+    const isLiab = a.classification === "liability" || /credit|loan/i.test(String(a.type || ""));
+    if (isLiab) {
+      if (bal >= 0) totalLiabilities = addMoney(totalLiabilities, bal);
+      else liquidCash = addMoney(liquidCash, Math.abs(bal));
+    } else {
+      liquidCash = addMoney(liquidCash, Math.max(0, bal));
+    }
+  }
+
+  const cashflow = computeMonthlyCashflowTotals(
+    expRes.rows.map((r) => ({ ...r, amount: r.amount ?? 0 })),
+    incRes.rows.map((r) => ({ ...r, amount: r.amount ?? 0 }))
+  );
+  const stocksVal = sumMoney(
+    stocksRes.rows.map((s) => mulMoney(Number(s.quantity || 0), Number(s.current_price || s.avg_buy_price || 0)))
+  );
+  const mfVal = sumMoney(
+    mfRes.rows.map((m) => {
+      const units = Number(m.units || 0);
+      const nav = Number(m.current_nav || m.avg_nav || 0);
+      const v = mulMoney(units, nav);
+      return v > 0 ? v : roundMoney(Number(m.invested_amount || 0));
+    })
+  );
+  const bondsVal = sumMoney(
+    bondsRes.rows.map((b) => mulMoney(Number(b.quantity || 0), Number(b.current_price || b.avg_buy_price || b.face_value || 0)))
+  );
+  const bullionVal = sumMoney(bullionRes.rows.map((b) => roundMoney(Number(b.total_buy_price || 0))));
+
+  const propVal = sumMoney(propRes.rows.map((p) => Math.max(0, roundMoney(Number(p.current_valuation || 0)))));
+  const unlinkedLoans = sumMoney(
+    propRes.rows.filter((p) => !p.linked_loan_account_id).map((p) => Math.max(0, roundMoney(Number(p.outstanding_loan || 0))))
+  );
+  const retVal = sumMoney(retRes.rows.map((r) => Math.max(0, roundMoney(Number(r.current_balance || 0)))));
+
+  return {
+    liquidCash,
+    investedMarketAssets: addMoney(stocksVal, mfVal),
+    otherAssets: sumMoney([bondsVal, bullionVal, propVal, retVal]),
+    totalLiabilities: addMoney(totalLiabilities, unlinkedLoans),
+    monthlyIncome: cashflow.totalIncome,
+    monthlyExpense: cashflow.totalExpense,
+    hasAccountsData: !accRes.errored && accRes.rows.length > 0,
+    hasCashflowData: !incRes.errored && !expRes.errored && (incRes.rows.length > 0 || expRes.rows.length > 0),
+    missingInformation,
+  };
+}
+
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 20, windowSeconds: 60, failClosed: true, keyPrefix: "ai_ask" },
@@ -48,7 +194,7 @@ export const POST = createApiRoute({
     const whatIfIntent = detectAndParseWhatIfQuery(question);
 
     if (includeLiveContext) {
-      const [accountsRes, ragData] = await Promise.all([
+      const [accountsRes, ragData, baselineFinancials] = await Promise.all([
         typeof supabaseAdmin?.from === "function"
           ? Promise.resolve(
               supabaseAdmin
@@ -59,6 +205,7 @@ export const POST = createApiRoute({
             ).catch(() => ({ data: null }))
           : Promise.resolve({ data: null }),
         buildLiveUserRagContext(userId!, question),
+        whatIfIntent.isWhatIf ? fetchAuthoritativeWhatIfBaseline(userId!) : Promise.resolve(null),
       ]);
 
       if (Array.isArray(accountsRes?.data)) {
@@ -68,33 +215,12 @@ export const POST = createApiRoute({
           balance: Number(a.balance || 0),
           type: String(a.type || "bank"),
         }));
-
-        if (whatIfIntent.isWhatIf) {
-          let liquidCash = 0;
-          let totalLiabilities = 0;
-          for (const a of accountsRes.data as Array<{ balance?: number; type?: string; classification?: string }>) {
-            const bal = Number(a.balance || 0);
-            const isLiab = a.classification === "liability" || /credit|loan/i.test(String(a.type || ""));
-            if (isLiab) {
-              if (bal >= 0) totalLiabilities += bal;
-              else liquidCash += Math.abs(bal);
-            } else {
-              liquidCash += Math.max(0, bal);
-            }
-          }
-          const summaryIncomeMatch = ragData.liveSummary.match(/Income:\s*₹([\d,]+)/i);
-          const summaryExpMatch = ragData.liveSummary.match(/Expense[s]?:\s*₹([\d,]+)/i);
-          const summaryInvMatch = ragData.liveSummary.match(/Investments:\s*₹([\d,]+)/i);
-          simulationResult = runDeterministicNlWhatIf(whatIfIntent, {
-            liquidCash,
-            investedMarketAssets: summaryInvMatch ? Number(summaryInvMatch[1].replace(/,/g, "")) || 0 : 0,
-            otherAssets: 0,
-            totalLiabilities,
-            monthlyIncome: summaryIncomeMatch ? Number(summaryIncomeMatch[1].replace(/,/g, "")) || 0 : 0,
-            monthlyExpense: summaryExpMatch ? Number(summaryExpMatch[1].replace(/,/g, "")) || 0 : 0,
-          });
-        }
       }
+
+      if (whatIfIntent.isWhatIf && baselineFinancials) {
+        simulationResult = runDeterministicNlWhatIf(whatIfIntent, baselineFinancials);
+      }
+
       liveSummary = simulationResult
         ? `${simulationResult.summaryText}\n\n${ragData.liveSummary}`
         : ragData.liveSummary;
@@ -117,6 +243,9 @@ export const POST = createApiRoute({
           totalLiabilities: 0,
           monthlyIncome: 0,
           monthlyExpense: 0,
+          hasAccountsData: false,
+          hasCashflowData: false,
+          missingInformation: ["Live context disabled (includeLiveContext=false)."],
         });
         liveSummary = simulationResult.summaryText;
       }

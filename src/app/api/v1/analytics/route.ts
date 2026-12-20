@@ -8,6 +8,7 @@ import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backen
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { expandExpenseCategoryAllocations, getSignedNetExpenseAmount, type ExpenseSemanticInput } from "@/utils/transactionSemantics";
 import { isTransferOrExcludedExpense, isTransferOrExcludedIncome } from "@/utils/expenseFilter";
+import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
 import {
   computeBullionHoldingValuation,
@@ -47,7 +48,21 @@ export interface AnalyticsSummary {
   truthMetadata?: {
     methodologyVersion: string;
     calculationTimestamp: string;
-    dataQualityClassification: "VERIFIED" | "ESTIMATED" | "STALE";
+    dataQualityClassification: "VERIFIED" | "ESTIMATED" | "INCOMPLETE" | "STALE";
+    incompleteData: boolean;
+    degradedSources: string[];
+    sourceAvailability: Record<string, "AVAILABLE" | "MISSING_TABLE" | "ERROR" | "UNSPECIFIED">;
+    reconciliation: {
+      verified: boolean;
+      netWorthIdentityDelta: number;
+    };
+    freshness: {
+      computedAt: string;
+      stocksLive: boolean;
+      bullionLive: boolean;
+      fxLive: boolean;
+      fxSource: string;
+    };
     staleWarnings: string[];
   };
   usdPortfolio: {
@@ -135,7 +150,7 @@ export const GET = createApiRoute({
     }
 
     try {
-      const { summary, isCurrentMonth, persistSnapshot } = await coalesceInFlight(
+      const { summary, isCurrentMonth, incompleteData, persistSnapshot } = await coalesceInFlight(
         bypassCache ? `${cacheKey}:refresh` : cacheKey,
         async () => {
           const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
@@ -146,15 +161,32 @@ export const GET = createApiRoute({
       const currentDay = isCurrentMonth ? Number(istToday.slice(8, 10)) : lastDayNum;
 
       // Parallel fetch: Accounts, Monthly Expenses, Monthly Income, Budgets, Investments, Wealth Vault, and Snapshots
-      const safeOptionalQuery = async <T,>(
-        fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null }>
-      ): Promise<T[]> => {
+      type OptionalSourceStatus = "AVAILABLE" | "MISSING_TABLE" | "ERROR" | "UNSPECIFIED";
+      const fetchOptionalSource = async <T,>(
+        fn: () => PromiseLike<{ data?: T[] | null; error?: { code?: string | null; message?: string | null } | null } | undefined>
+      ): Promise<{ rows: T[]; status: OptionalSourceStatus; errorMessage?: string }> => {
         try {
           const res = await fn();
-          if (res?.error || !Array.isArray(res?.data)) return [];
-          return res.data;
-        } catch {
-          return [];
+          if (res === undefined || res === null) {
+            return { rows: [], status: "UNSPECIFIED" };
+          }
+          if (res.error) {
+            if (isMissingRelationError(res.error)) {
+              return { rows: [], status: "MISSING_TABLE" };
+            }
+            return {
+              rows: [],
+              status: "ERROR",
+              errorMessage: res.error.message || "Database source query failed",
+            };
+          }
+          return { rows: Array.isArray(res.data) ? res.data : [], status: "AVAILABLE" };
+        } catch (err: unknown) {
+          return {
+            rows: [],
+            status: "ERROR",
+            errorMessage: err instanceof Error ? err.message : String(err),
+          };
         }
       };
 
@@ -169,8 +201,8 @@ export const GET = createApiRoute({
         bullionRes,
         cryptoRes,
         snapshotsRes,
-        realEstateRows,
-        retirementRows,
+        realEstateResult,
+        retirementResult,
       ] = await Promise.all([
         supabaseAdmin
           .from("accounts")
@@ -247,11 +279,11 @@ export const GET = createApiRoute({
               return { ...res, data: [...res.data].reverse() };
             }
             return res;
-          } catch {
-            return { data: [], error: null };
+          } catch (err: unknown) {
+            return { data: [], error: { message: err instanceof Error ? err.message : String(err) } };
           }
         })(),
-        safeOptionalQuery<{
+        fetchOptionalSource<{
           current_valuation?: number;
           outstanding_loan?: number;
           linked_loan_account_id?: string | null;
@@ -261,7 +293,7 @@ export const GET = createApiRoute({
             .select("current_valuation, outstanding_loan, linked_loan_account_id")
             .eq("user_id", userId!)
         ),
-        safeOptionalQuery<{ current_balance?: number }>(() =>
+        fetchOptionalSource<{ current_balance?: number }>(() =>
           supabaseAdmin
             .from("retirement_accounts")
             .select("current_balance")
@@ -397,6 +429,9 @@ export const GET = createApiRoute({
         : 0;
       const cryptoAssetsCount = cryptoRes?.data?.length || 0;
 
+      const realEstateRows = realEstateResult.rows;
+      const retirementRows = retirementResult.rows;
+
       const realEstateValuation = sumMoney(
         realEstateRows.map((p) => Math.max(0, roundMoney(p.current_valuation || 0)))
       );
@@ -423,8 +458,41 @@ export const GET = createApiRoute({
         addMoney(realEstateValuation, retirementCorpus)
       );
       const netWorth = subMoney(totalAssets, totalLiabilities);
+      const netWorthIdentityDelta = subMoney(netWorth, subMoney(totalAssets, totalLiabilities));
 
       const staleWarnings: string[] = [];
+      const degradedSources: string[] = [];
+
+      if (realEstateResult.status === "ERROR") {
+        degradedSources.push("real_estate_properties");
+        staleWarnings.push(
+          `Real estate holdings could not be loaded (${realEstateResult.errorMessage || "query error"}); property valuation excluded from Net Worth.`
+        );
+      } else if (realEstateResult.status === "MISSING_TABLE") {
+        degradedSources.push("real_estate_properties");
+        staleWarnings.push("Real estate holdings table unavailable; apply pending migrations for complete Wealth Vault net worth.");
+      }
+
+      if (retirementResult.status === "ERROR") {
+        degradedSources.push("retirement_accounts");
+        staleWarnings.push(
+          `Retirement accounts could not be loaded (${retirementResult.errorMessage || "query error"}); EPF/PPF/NPS corpus excluded from Net Worth.`
+        );
+      } else if (retirementResult.status === "MISSING_TABLE") {
+        degradedSources.push("retirement_accounts");
+        staleWarnings.push("Retirement accounts table unavailable; apply pending migrations for complete Wealth Vault net worth.");
+      }
+
+      const snapshotsStatus: OptionalSourceStatus = snapshotsRes?.error
+        ? isMissingRelationError(snapshotsRes.error as { code?: string; message?: string })
+          ? "MISSING_TABLE"
+          : "ERROR"
+        : "AVAILABLE";
+      if (snapshotsStatus === "ERROR") {
+        degradedSources.push("net_worth_snapshots");
+        staleWarnings.push("Historical net worth snapshots temporarily unavailable.");
+      }
+
       if (stocksAnyFallback) {
         staleWarnings.push("Some stock holdings use cost-basis fallback due to unavailable live quotes.");
       }
@@ -434,6 +502,23 @@ export const GET = createApiRoute({
       if (cryptoAssetsCount > 0 && !fxRateRes.fxAvailable) {
         staleWarnings.push("USD/INR FX feed unavailable; USD crypto holdings remain strictly separated.");
       }
+
+      const incompleteData = degradedSources.length > 0;
+      const sourceAvailability: Record<string, OptionalSourceStatus> = {
+        accounts: "AVAILABLE",
+        expenses: "AVAILABLE",
+        income: "AVAILABLE",
+        budgets: "AVAILABLE",
+        stocks: "AVAILABLE",
+        mutualFunds: "AVAILABLE",
+        bonds: "AVAILABLE",
+        bullion: "AVAILABLE",
+        crypto: "AVAILABLE",
+        realEstate: realEstateResult.status,
+        retirement: retirementResult.status,
+        snapshots: snapshotsStatus,
+      };
+      const computedAt = new Date().toISOString();
 
       const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
       const persistSnapshot = async () => {
@@ -581,8 +666,26 @@ export const GET = createApiRoute({
         },
         truthMetadata: {
           methodologyVersion: "AFCE-v2.0",
-          calculationTimestamp: new Date().toISOString(),
-          dataQualityClassification: staleWarnings.length > 0 ? "ESTIMATED" : "VERIFIED",
+          calculationTimestamp: computedAt,
+          dataQualityClassification: incompleteData
+            ? "INCOMPLETE"
+            : staleWarnings.length > 0
+            ? "ESTIMATED"
+            : "VERIFIED",
+          incompleteData,
+          degradedSources,
+          sourceAvailability,
+          reconciliation: {
+            verified: !incompleteData && netWorthIdentityDelta === 0,
+            netWorthIdentityDelta,
+          },
+          freshness: {
+            computedAt,
+            stocksLive: rawStocks.length === 0 ? true : !stocksAnyFallback,
+            bullionLive: rawBullion.length === 0 ? true : !bullionAnyFallback,
+            fxLive: fxRateRes.fxAvailable && !fxRateRes.isFallback,
+            fxSource: fxRateRes.source,
+          },
           staleWarnings,
         },
         usdPortfolio: {
@@ -621,13 +724,13 @@ export const GET = createApiRoute({
         accounts: mappedAccounts,
       };
 
-          return { summary: builtSummary, isCurrentMonth, persistSnapshot };
+          return { summary: builtSummary, isCurrentMonth, incompleteData, persistSnapshot };
         }
       );
 
-      // Persist snapshot ONLY for current month queries (never overwrite historical months), and cache summary (10 min TTL)
+      // Persist snapshot ONLY when current-month authoritative sources succeeded cleanly (never overwrite with incomplete data)
       await Promise.allSettled([
-        ...(isCurrentMonth ? [persistSnapshot()] : []),
+        ...(isCurrentMonth && !incompleteData ? [persistSnapshot()] : []),
         setCachedData(cacheKey, summary, 600),
         ...(cacheVer === 1 ? [setCachedData(legacyCacheKey, summary, 600)] : []),
       ]);

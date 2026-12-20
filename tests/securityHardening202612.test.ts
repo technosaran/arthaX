@@ -20,6 +20,9 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    if (process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview") {
+      delete (process.env as Record<string, string | undefined>).VERCEL_ENV;
+    }
   });
 
   describe("1. MCP HTTP Server & mcpRouteAuth Hardening", () => {
@@ -28,7 +31,9 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
 
       expect(isAllowedMcpOrigin("http://localhost:3000")).toBe(true);
       vi.stubEnv("NODE_ENV", "production");
-      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("ARTHAX_ENV", "test");
+      vi.stubEnv("NEXT_PUBLIC_ARTHAX_ENV", "test");
+      vi.stubEnv("VERCEL_ENV", "");
       expect(isAllowedMcpOrigin("http://localhost:3000")).toBe(false);
       expect(isAllowedMcpOrigin("http://127.0.0.1:8080")).toBe(false);
 
@@ -56,7 +61,9 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
       vi.stubEnv("ARTHAX_USER_ID", "11111111-1111-4111-8111-111111111111");
       vi.stubEnv("NODE_ENV", "production");
-      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv("ARTHAX_ENV", "test");
+      vi.stubEnv("NEXT_PUBLIC_ARTHAX_ENV", "test");
+      vi.stubEnv("VERCEL_ENV", "");
 
       const { startHttpServer } = await import("@/mcp/httpServer");
       const server = startHttpServer(0);
@@ -504,6 +511,8 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
     it("masks errors on VERCEL_ENV=preview and redacts *key* metadata in logger", async () => {
       vi.stubEnv("NODE_ENV", "development");
       vi.stubEnv("VERCEL_ENV", "preview");
+      vi.stubEnv("ARTHAX_ENV", "staging");
+      vi.stubEnv("NEXT_PUBLIC_ARTHAX_ENV", "staging");
 
       const { safeServerErrorMessage } = await import("@/utils/apiResponse");
       expect(safeServerErrorMessage(new Error("raw postgres detail"), "Fallback error")).toBe(
@@ -556,6 +565,9 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
 
     it("fails fast without service role key in non-test env and decouples crypto/logos fallbacks", async () => {
       vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("ARTHAX_ENV", "production");
+      vi.stubEnv("NEXT_PUBLIC_ARTHAX_ENV", "production");
+      vi.stubEnv("VERCEL_ENV", "production");
       vi.stubEnv("VITEST", "");
       vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.supabase.co");
       vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon-key-only");
@@ -571,6 +583,8 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
       expect(() => getMcpConfig()).toThrow(/Supabase configuration missing/);
 
       vi.stubEnv("NODE_ENV", "development");
+      vi.stubEnv("ARTHAX_ENV", "development");
+      vi.stubEnv("NEXT_PUBLIC_ARTHAX_ENV", "development");
       vi.stubEnv("VERCEL_ENV", "");
       vi.stubEnv("ENCRYPTION_MASTER_KEY", "");
       vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "some-db-service-role-key");

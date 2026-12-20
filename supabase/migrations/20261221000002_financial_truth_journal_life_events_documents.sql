@@ -150,6 +150,26 @@ BEGIN
       $b2$;
     END IF;
   END IF;
+
+  IF to_regclass('storage.objects') IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'storage' AND p.proname = 'foldername'
+     ) THEN
+    EXECUTE 'DROP POLICY IF EXISTS "Users read own financial vault objects" ON storage.objects';
+    EXECUTE 'CREATE POLICY "Users read own financial vault objects" ON storage.objects FOR SELECT TO authenticated USING (bucket_id = ''financial-vault'' AND (storage.foldername(name))[1] = (select auth.uid())::text)';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Users upload own financial vault objects" ON storage.objects';
+    EXECUTE 'CREATE POLICY "Users upload own financial vault objects" ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = ''financial-vault'' AND (storage.foldername(name))[1] = (select auth.uid())::text)';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Users update own financial vault objects" ON storage.objects';
+    EXECUTE 'CREATE POLICY "Users update own financial vault objects" ON storage.objects FOR UPDATE TO authenticated USING (bucket_id = ''financial-vault'' AND (storage.foldername(name))[1] = (select auth.uid())::text) WITH CHECK (bucket_id = ''financial-vault'' AND (storage.foldername(name))[1] = (select auth.uid())::text)';
+
+    EXECUTE 'DROP POLICY IF EXISTS "Users delete own financial vault objects" ON storage.objects';
+    EXECUTE 'CREATE POLICY "Users delete own financial vault objects" ON storage.objects FOR DELETE TO authenticated USING (bucket_id = ''financial-vault'' AND (storage.foldername(name))[1] = (select auth.uid())::text)';
+  END IF;
 END $$;
 
 -- 5. Keep fn_wipe_user_data synchronized so master wipe & account deletion purge these tables atomically

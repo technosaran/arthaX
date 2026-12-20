@@ -1,13 +1,14 @@
 # ArthaX — Production Readiness & Evolution Implementation Report
 
 **Report Date:** 2026-12-20  
-**Scope:** End-to-end audit, security hardening, calculation consistency remediation, and Personal Wealth OS feature evolution.
+**Base Commit Audited:** `a7310e3d406d5c46f349fb1eb27b4de82b14cbef` (`main`)  
+**Scope:** Post-implementation P0/P1 critical remediation (CI env isolation, What-If asset/liability accounting & authoritative inputs, Financial Truth Layer fail-closed reliability, durable recursive account deletion, staging/PGlite migration validation) + Personal Wealth OS feature evolution.
 
 ---
 
 ## 1. Executive Verification Summary (Post-Final-Edit)
 
-All automated checks executed after the final code edit exited with status `0`:
+All automated checks executed after the final edit exited with status `0`:
 
 | Verification Check | Command | Observed Result |
 |---|---|---|
@@ -15,12 +16,13 @@ All automated checks executed after the final code edit exited with status `0`:
 | **ESLint Static Analysis** | `npm run lint` (`eslint`) | **0 errors, 0 warnings** |
 | **Mobile TypeScript Typecheck** | `cd mobile && npx tsc --noEmit` | **0 errors** |
 | **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
-| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | Verified clean on branch `feat/wealth-os-audit-remediation` |
-| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | Verified clean on branch `feat/wealth-os-audit-remediation` |
-| **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | Verified clean against mock backend |
-| **Next.js Production Build** | `npm run build` | Compiled cleanly (all App Router routes & pages) |
+| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **148 passed (148 files), 1,085 passed (1,085 tests)** |
+| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **450 passed (450 tests)** |
+| **Staging Two-User RLS & Env Isolation** | `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` | **PASS (0 cross-user rows across 10 core tables on `vpqsjvnfiilxxqpnfbqb`; 7 pending migration tables skipped cleanly until applied)** |
+| **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **Verified clean against mock backend** |
+| **Next.js Production Build** | `npm run build` | **Compiled cleanly (all App Router routes & pages)** |
 
-> **Note:** Live staging/production Supabase migrations, live Render deployments, and external OAuth flows require external secrets/approvals and were NOT executed directly against production (strictly complying with safety and non-deployment constraints).
+> **Note:** Staging `supabase db push` / production Supabase migrations were NOT executed locally (`SUPABASE_ACCESS_TOKEN` and `STAGING_SUPABASE_DB_PASSWORD` are not configured locally; production deployment/migrations remain deferred under strict safety restrictions and GitHub Actions approval controls).
 
 ---
 
@@ -50,10 +52,12 @@ All automated checks executed after the final code edit exited with status `0`:
 8. **Financial Calendar, Recurring Intelligence, Stress Testing, Financial Truth Layer, P2 Wealth Modules & Auditable Account Deletion**
    - `src/app/api/v1/analytics/route.ts`: Unified Real Estate valuation, unlinked property loans, Retirement corpus, and `truthMetadata` provenance + stale valuation warnings into authoritative `AnalyticsSummary` & `net_worth_snapshots`.
    - `src/app/api/v1/investments/journal/route.ts`, `src/app/api/v1/wealth/life-events/route.ts`, `src/app/api/v1/wealth/passive-income/route.ts`, `src/app/api/v1/wealth/documents/route.ts`, `supabase/migrations/20261221000002_financial_truth_journal_life_events_documents.sql`, `src/components/WealthVaultSection.tsx`: Full backend + RLS + private `financial-vault` storage + UI tabs for Investment Decision Journal, Financial Life Events Manager, Confirmed vs Expected Passive Income Tracker, and Document & Estate Nominee Vault.
-   - `src/lib/backend/nlWhatIfEngine.ts`, `src/app/api/v1/ai/ask/route.ts`: Deterministic Natural-Language What-If execution (e.g. financed car/home purchases, market drops) integrated into AI Assistant responses.
+   - `src/lib/backend/nlWhatIfEngine.ts`, `src/lib/engine/wealthForecastEngine.ts`, `calculation_engine/modules/wealth_forecast_engine.py`, `src/app/api/v1/ai/ask/route.ts`: Deterministic Natural-Language What-If accounting modeling owned asset initial values, transaction costs (8% vehicle RTO / 6% stamp duty), asset depreciation/appreciation (-15% p.a. vehicle / +4% p.a. home), loan principal/liability, monthly EMI, cash/investment liquidation, strict invalid/negative/extreme rejection, and authoritative Supabase baseline queries (removing formatted RAG string parsing).
+   - `src/app/api/v1/analytics/route.ts`: Fail-closed Financial Truth Layer tracking `sourceAvailability`, `degradedSources`, `incompleteData`, `reconciliation.netWorthIdentityDelta`, and `freshness`, ensuring missing tables or DB query outages surface `INCOMPLETE` status instead of zero-valued `VERIFIED` assets and skip overwriting `net_worth_snapshots`.
    - `src/app/api/v1/calendar/route.ts` & `src/components/WealthIntelligencePanel.tsx`: Unified Financial Calendar (`CREDIT_CARD_DUE`, `EMI_OR_LOAN`, `SIP_OR_INVESTMENT`, `RECURRING_BILL`, `EXPECTED_INCOME`, `BOND_MATURITY`, `INSURANCE_RENEWAL`, `RETIREMENT_MATURITY`, and statutory Sec 234C/139 `TAX_DEADLINE`) + Recurring Intelligence tab powered by `/api/v1/calculations/analytics/recurring-predict`.
    - `calculation_engine/modules/wealth_forecast_engine.py`, `src/lib/engine/wealthForecastEngine.ts`: Expanded hypothetical stress testing (`interest_rate_delta_pct`, `inflation_delta_pct`, `fx_usd_inr_shock_pct`, `real_estate_shock_pct`) marked explicitly `HYPOTHETICAL_STRESS_TEST_NOT_A_FORECAST`.
-   - `src/app/api/v1/workspace/export/route.ts`, `src/app/api/v1/workspace/wipe/route.ts`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `src/app/api/v1/user/account/route.ts`, `src/components/SettingsSection.tsx`, `src/lib/backend/routeHandler.ts`: Stage-tracked self-service `DELETE /api/v1/user/account` (`DELETE MY ACCOUNT`, failing closed on partial stage errors and cleaning storage objects), Zod `schema` body validation on `DELETE` routes, and full export/wipe coverage across all newly added tables.
+   - `src/app/api/v1/workspace/export/route.ts`, `src/app/api/v1/workspace/wipe/route.ts`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `supabase/migrations/20261221000002_financial_truth_journal_life_events_documents.sql`, `src/app/api/v1/user/account/route.ts`, `src/components/SettingsSection.tsx`, `src/lib/backend/routeHandler.ts`: Durable Redis-checkpointed self-service `DELETE /api/v1/user/account` (`DELETE MY ACCOUNT`) with recursive paginated storage object deletion (never skipping real storage errors), verified MCP token revocation & Redis cache purge before Auth deletion, retryable partial-failure recovery, private `financial-vault` `storage.objects` RLS policies, Zod `schema` body validation on `DELETE` routes, and full export/wipe coverage across all newly added tables.
+   - `vitest.config.mjs` & `tests/securityHardening202612.test.ts`: Test runtime isolation preventing `VERCEL_ENV=production` leaks into Vitest while preserving all real `envIsolation.ts` production checks.
 9. **Security, Consistency & Accessibility Fixes**
    - `src/app/api/webhooks/telegram/route.ts`: Fixed silent 200 drop on Redis outage (now returns HTTP `503` via `checkAndSetIdempotencyStrict`), added `failClosed: true` chat rate limiting, and aligned Telegram portfolio valuation to prefer live `current_price`/`current_rate_per_gram` with `money.ts` precision.
    - `src/app/api/health/route.ts`, `src/app/api/v1/integrations/gmail/callback/route.ts`, `src/app/api/v1/integrations/zerodha/callback/route.ts`: Standardized IP extraction via `getClientIp(req)`.
@@ -76,7 +80,7 @@ All automated checks executed after the final code edit exited with status `0`:
 1. **RBI Account Aggregator (AA) Integration:** Requires an RBI-licensed NBFC-AA / FIU or Sahamati TSP partnership (`BLOCKED BY EXTERNAL DEPENDENCY`).
 2. **Groww / Upstox / Angel One Live OAuth Sync:** Requires registered partner API apps and secrets (`BLOCKED BY EXTERNAL DEPENDENCY`; CSV/CAS import works).
 3. **Production Ops Manual Items (from `docs/PRODUCTION_READINESS_AUDIT_2027.md`):**
-   - Apply pending migrations (`supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `supabase/migrations/20261221000002_financial_truth_journal_life_events_documents.sql`) via the controlled CI pipeline (`supabase_migrations.yml`).
+   - Apply pending migrations (`supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `supabase/migrations/20261221000002_financial_truth_journal_life_events_documents.sql`) via the controlled CI pipeline (`supabase_migrations.yml`) — staging push requires `SUPABASE_ACCESS_TOKEN` and `STAGING_SUPABASE_DB_PASSWORD` in GitHub Actions `staging` environment; production push requires protected `production` approval.
    - Primary domain uses the Vercel-provided domain `https://arthax.vercel.app` (no custom domain dependency required; optional custom domain / Resend DNS verification only if custom email branding is desired).
    - Sync Render `ALLOWED_ORIGINS` (`https://arthax.vercel.app` primary) and secrets (`UPSTASH_REDIS_REST_*`, `SUPABASE_SERVICE_ROLE_KEY`, `SENTRY_DSN`).
    - Supabase leaked-password protection (HaveIBeenPwned) requires Supabase Pro tier.

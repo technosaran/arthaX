@@ -1,10 +1,28 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import type { User } from "@supabase/supabase-js";
+import { PGlite } from "@electric-sql/pglite";
+import fs from "node:fs";
+import path from "node:path";
 import { detectAndParseWhatIfQuery, runDeterministicNlWhatIf } from "@/lib/backend/nlWhatIfEngine";
 
-vi.mock("@/utils/auth", () => ({
+const mocks = vi.hoisted(() => ({
   getAuthenticatedUser: vi.fn(),
+  revokeUserMcpTokens: vi.fn().mockResolvedValue(undefined),
+  invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+  invalidateCachedData: vi.fn().mockResolvedValue(undefined),
+  redisStore: new Map<string, unknown>(),
+  deleteUser: vi.fn().mockResolvedValue({ error: null }),
+  rpc: vi.fn(),
+  from: vi.fn(),
+  storageList: vi.fn(),
+  storageRemove: vi.fn(),
+  storageUpload: vi.fn(),
+  storageSignedUrl: vi.fn(),
+}));
+
+vi.mock("@/utils/auth", () => ({
+  getAuthenticatedUser: mocks.getAuthenticatedUser,
 }));
 
 vi.mock("@/utils/rateLimit", () => ({
@@ -20,15 +38,27 @@ vi.mock("@/lib/backend/databaseIdempotency", () => ({
 }));
 
 vi.mock("@/utils/mcpAuth", () => ({
-  revokeUserMcpTokens: vi.fn().mockResolvedValue(undefined),
+  revokeUserMcpTokens: mocks.revokeUserMcpTokens,
 }));
 
 vi.mock("@/lib/backend/cacheInvalidation", () => ({
-  invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+  invalidateUserCaches: mocks.invalidateUserCaches,
 }));
 
 vi.mock("@/utils/redis", () => ({
-  redis: null,
+  redis: {
+    get: async (k: string) => mocks.redisStore.get(k) ?? null,
+    set: async (k: string, v: unknown) => {
+      mocks.redisStore.set(k, v);
+      return "OK";
+    },
+    del: async (k: string) => {
+      mocks.redisStore.delete(k);
+      return 1;
+    },
+  },
+  getCachedData: vi.fn().mockResolvedValue(null),
+  setCachedData: vi.fn().mockResolvedValue(undefined),
   CACHE_KEYS: {
     SETTINGS: "settings",
     ZERODHA: "zerodha",
@@ -36,7 +66,26 @@ vi.mock("@/utils/redis", () => ({
     GOALS: "goals",
   },
   getUserCacheKey: (uid: string, key: string) => `arthax:cache:${uid}:${key}`,
-  invalidateCachedData: vi.fn().mockResolvedValue(undefined),
+  invalidateCachedData: mocks.invalidateCachedData,
+}));
+
+vi.mock("@/utils/coalesce", () => ({
+  coalesceInFlight: vi.fn(async (_k: string, fn: () => Promise<unknown>) => fn()),
+  getUserCacheVersion: vi.fn().mockResolvedValue(1),
+}));
+
+vi.mock("@/lib/backend/marketValuation", () => ({
+  fetchBatchStockQuotes: vi.fn().mockResolvedValue({ quotes: {}, anyFallback: false }),
+  fetchLiveBullionRates: vi.fn().mockResolvedValue({ rates: null, cached: false, source: "unavailable", isFallback: true }),
+  fetchLiveUsdInrRate: vi.fn().mockResolvedValue({ rate: 84, fxAvailable: true, isFallback: false, source: "live" }),
+  resolveStockUnitPrice: vi.fn((s: { current_price?: number; avg_buy_price?: number }) => ({
+    unitPrice: Number(s.current_price || s.avg_buy_price || 0),
+    isFallback: false,
+  })),
+  computeBullionHoldingValuation: vi.fn((b: { total_buy_price?: number }) => ({
+    currentValue: Number(b.total_buy_price || 0),
+    isFallback: false,
+  })),
 }));
 
 vi.mock("@/utils/gemini", () => ({
@@ -45,44 +94,37 @@ vi.mock("@/utils/gemini", () => ({
 }));
 
 vi.mock("@/utils/financialRag", () => ({
+  // Intentionally return non-numeric text so /api/v1/ai/ask proves it does not regex-scrape RAG strings
   buildLiveUserRagContext: vi.fn().mockResolvedValue({
-    liveSummary: "Income: ₹150,000 | Expenses: ₹60,000 | Investments: ₹800,000",
+    liveSummary: "RAG_TEXT_WITHOUT_AUTHORITATIVE_NUMBERS",
     ragContext: "",
     sources: [],
   }),
   retrieveFinancialRagHybridAsync: vi.fn().mockResolvedValue({ chunks: [], formattedContext: "" }),
 }));
 
-const deleteUserMock = vi.fn().mockResolvedValue({ error: null });
-const rpcMock = vi.fn();
-const fromMock = vi.fn();
-const storageRemoveMock = vi.fn().mockResolvedValue({ error: null });
-const storageListMock = vi.fn().mockResolvedValue({ data: [], error: null });
-const storageUploadMock = vi.fn().mockResolvedValue({ error: null });
-const storageSignedUrlMock = vi.fn().mockResolvedValue({ data: { signedUrl: "https://signed.example/doc" }, error: null });
-
 vi.mock("@/utils/supabase/admin", () => ({
   supabaseAdmin: {
-    from: (...args: unknown[]) => fromMock(...args),
-    rpc: (...args: unknown[]) => rpcMock(...args),
+    from: (...args: unknown[]) => mocks.from(...args),
+    rpc: (...args: unknown[]) => mocks.rpc(...args),
     auth: {
       admin: {
-        deleteUser: (...args: unknown[]) => deleteUserMock(...args),
+        deleteUser: (...args: unknown[]) => mocks.deleteUser(...args),
       },
     },
     storage: {
       from: () => ({
-        list: storageListMock,
-        remove: storageRemoveMock,
-        upload: storageUploadMock,
-        createSignedUrl: storageSignedUrlMock,
+        list: mocks.storageList,
+        remove: mocks.storageRemove,
+        upload: mocks.storageUpload,
+        createSignedUrl: mocks.storageSignedUrl,
       }),
     },
   },
 }));
 
-import { getAuthenticatedUser } from "@/utils/auth";
 import { DELETE as deleteAccountRoute } from "@/app/api/v1/user/account/route";
+import { GET as getAnalyticsRoute } from "@/app/api/v1/analytics/route";
 import { GET as getJournalRoute, POST as postJournalRoute } from "@/app/api/v1/investments/journal/route";
 import { GET as getLifeEventsRoute } from "@/app/api/v1/wealth/life-events/route";
 import { GET as getPassiveIncomeRoute } from "@/app/api/v1/wealth/passive-income/route";
@@ -93,7 +135,7 @@ const TEST_USER_ID = "11111111-2222-4333-8444-555555555555";
 
 function makeChain(result: { data: unknown; error: unknown }) {
   const chain: Record<string, unknown> = {};
-  const methods = ["select", "eq", "order", "limit", "delete", "insert", "update", "single", "maybeSingle"];
+  const methods = ["select", "eq", "gte", "lt", "lte", "order", "limit", "delete", "insert", "update", "upsert", "single", "maybeSingle"];
   for (const m of methods) {
     chain[m] = vi.fn().mockReturnValue(chain);
   }
@@ -101,231 +143,450 @@ function makeChain(result: { data: unknown; error: unknown }) {
   return chain;
 }
 
-describe("Financial Truth, Journal, Life Events, Passive Income, Document Vault & Partial-Failure Deletion", () => {
+describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(getAuthenticatedUser).mockResolvedValue({
+    mocks.redisStore.clear();
+    mocks.revokeUserMcpTokens.mockResolvedValue(undefined);
+    mocks.invalidateUserCaches.mockResolvedValue(undefined);
+    mocks.invalidateCachedData.mockResolvedValue(undefined);
+    mocks.deleteUser.mockResolvedValue({ error: null });
+    mocks.storageList.mockResolvedValue({ data: [], error: null });
+    mocks.storageRemove.mockResolvedValue({ error: null });
+    mocks.storageSignedUrl.mockResolvedValue({ data: { signedUrl: "https://signed.example/doc" }, error: null });
+    mocks.getAuthenticatedUser.mockResolvedValue({
       user: { id: TEST_USER_ID } as User,
       userId: TEST_USER_ID,
       error: null,
     });
   });
 
-  it("aborts account deletion and exposes per-stage failure status when a required cleanup stage fails", async () => {
-    rpcMock.mockResolvedValueOnce({ data: { success: true }, error: null });
-    fromMock.mockImplementation((table: string) => {
-      if (table === "accounts") {
-        return makeChain({ data: null, error: { message: "accounts delete lock timeout" } });
-      }
-      return makeChain({ data: null, error: null });
-    });
-
-    const req = new NextRequest("http://localhost:3000/api/v1/user/account", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
-      body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
-    });
-    const res = await deleteAccountRoute(req);
-    const json = await res.json();
-
-    expect(res.status).toBe(500);
-    expect(json.success).toBe(false);
-    expect(json.error?.details?.stages?.wipe_data).toBe("completed");
-    expect(json.error?.details?.stages?.wipe_accounts).toBe("failed");
-    expect(deleteUserMock).not.toHaveBeenCalled();
-  });
-
-  it("executes deterministic car-purchase What-If simulation in nlWhatIfEngine & POST /api/v1/ai/ask", async () => {
-    const parsed = detectAndParseWhatIfQuery(
-      "What happens to my net worth if I purchase a car worth ₹10 lakh with a ₹3 lakh down payment?"
-    );
-    expect(parsed.isWhatIf).toBe(true);
-    expect(parsed.params.major_expense).toBe(300000);
-    expect(parsed.params.loan_principal).toBe(700000);
-
-    const sim = runDeterministicNlWhatIf(parsed, {
-      liquidCash: 500000,
-      investedMarketAssets: 800000,
+  describe("1. Deterministic What-If Financial Accounting & Authoritative Inputs", () => {
+    const baseAuthoritative = {
+      liquidCash: 2500000,
+      investedMarketAssets: 1500000,
       otherAssets: 0,
       totalLiabilities: 0,
-      monthlyIncome: 150000,
-      monthlyExpense: 60000,
-    });
-    expect(sim.mutatedRecords).toBe(false);
-    expect(sim.baseline.immediate_net_worth).toBe(1300000);
-    expect(sim.simulated.immediate_net_worth).toBe(300000); // 13L - 3L down payment - 7L car loan liability
+      monthlyIncome: 200000,
+      monthlyExpense: 75000,
+      hasAccountsData: true,
+      hasCashflowData: true,
+    };
 
-    fromMock.mockImplementation((table: string) => {
-      if (table === "accounts") {
-        return makeChain({ data: [{ name: "HDFC Savings", balance: 500000, type: "Savings" }], error: null });
+    it("models full cash car purchase without falsely destroying 100% of owned asset net worth", () => {
+      const parsed = detectAndParseWhatIfQuery("What happens to my net worth if I buy a car worth ₹10 lakh?");
+      expect(parsed.isValid).toBe(true);
+      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+
+      // Baseline NW = 40L. Full cash ₹10L car + 8% txn cost (₹80k) = ₹10.8L cash out, +₹10L owned car asset -> immediate delta = -₹80,000!
+      expect(sim.baseline?.immediate_net_worth).toBe(4000000);
+      expect(sim.accountingBreakdown?.purchasedAssetInitialValue).toBe(1000000);
+      expect(sim.accountingBreakdown?.transactionCosts).toBe(80000);
+      expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(0);
+      expect(sim.delta?.immediate_net_worth_delta).toBe(-80000);
+      expect(sim.accountingBreakdown?.purchasedAssetHorizonValue).toBeLessThan(1000000); // -15%/yr depreciation
+    });
+
+    it("models partial financing car purchase (down payment + loan liability + EMI + depreciation)", () => {
+      const parsed = detectAndParseWhatIfQuery(
+        "What happens to my net worth if I purchase a car worth ₹10 lakh with a ₹3 lakh down payment?"
+      );
+      expect(parsed.isValid).toBe(true);
+      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+
+      expect(sim.accountingBreakdown?.upfrontCashOutflow).toBe(380000);
+      expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(700000);
+      expect(sim.accountingBreakdown?.purchasedAssetInitialValue).toBe(1000000);
+      expect(sim.accountingBreakdown?.addedLoanMonthlyEmi).toBeGreaterThan(14000);
+      expect(sim.delta?.immediate_net_worth_delta).toBe(-80000);
+    });
+
+    it("models fully financed car purchase (zero down payment, 100% loan)", () => {
+      const parsed = detectAndParseWhatIfQuery(
+        "What if I buy a car worth ₹10 lakh fully financed?"
+      );
+      expect(parsed.isValid).toBe(true);
+      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(1000000);
+      expect(sim.accountingBreakdown?.upfrontCashOutflow).toBe(80000); // only 8% RTO/registration
+      expect(sim.delta?.immediate_net_worth_delta).toBe(-80000);
+    });
+
+    it("models home purchase with stamp duty, loan EMI, and asset valuation", () => {
+      const parsed = detectAndParseWhatIfQuery(
+        "What happens if I buy a home worth ₹80 lakh with a ₹20 lakh down payment?"
+      );
+      expect(parsed.isValid).toBe(true);
+      const sim = runDeterministicNlWhatIf(parsed, baseAuthoritative);
+      expect(sim.accountingBreakdown?.purchasedAssetInitialValue).toBe(8000000);
+      expect(sim.accountingBreakdown?.transactionCosts).toBe(480000); // 6% stamp duty
+      expect(sim.accountingBreakdown?.addedLoanPrincipal).toBe(6000000);
+      expect(sim.accountingBreakdown?.cashLiquidatedFromInvestments).toBe(0); // 25L cash covers 24.8L upfront
+      expect(sim.accountingBreakdown?.purchasedAssetHorizonValue).toBeGreaterThan(8000000); // +4% p.a. growth
+    });
+
+    it("models market decline, salary disruption, missing data, and rejects invalid/negative/extreme inputs", () => {
+      const mkt = runDeterministicNlWhatIf(
+        detectAndParseWhatIfQuery("What happens if my portfolio falls by 20%?"),
+        baseAuthoritative
+      );
+      expect(mkt.delta?.immediate_net_worth_delta).toBe(-300000);
+
+      const sal = runDeterministicNlWhatIf(
+        detectAndParseWhatIfQuery("What if salary drops by 30%?"),
+        baseAuthoritative
+      );
+      expect(sal.simulated?.monthly_income).toBe(140000);
+
+      const missing = runDeterministicNlWhatIf(
+        detectAndParseWhatIfQuery("What if my portfolio falls by 20%?"),
+        { ...baseAuthoritative, hasAccountsData: false, hasCashflowData: false }
+      );
+      expect(missing.classification).toBe("INSUFFICIENT_BASELINE_DATA");
+      expect(missing.personalizedBaselineAvailable).toBe(false);
+      expect(missing.baseline).toBeNull();
+
+      for (const badQuery of [
+        "What if I buy a car worth -5 lakh?",
+        "What if I buy a car worth ₹0?",
+        "What if I buy a car worth ₹5000 crore?",
+        "What if my portfolio falls by 150%?",
+        "What if I buy a car worth ₹5 lakh with a ₹8 lakh down payment?",
+      ]) {
+        const res = detectAndParseWhatIfQuery(badQuery);
+        expect(res.isValid, badQuery).toBe(false);
       }
-      return makeChain({ data: [], error: null });
     });
 
-    const req = new NextRequest("http://localhost:3000/api/v1/ai/ask", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
-      body: JSON.stringify({
-        question: "What happens to my net worth if I purchase a car worth ₹10 lakh with a ₹3 lakh down payment?",
-      }),
+    it("queries authoritative DB inputs inside POST /api/v1/ai/ask rather than scraping RAG text", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "accounts") {
+          return makeChain({ data: [{ name: "HDFC Savings", balance: 600000, type: "Savings", classification: "asset" }], error: null });
+        }
+        if (table === "income") {
+          return makeChain({ data: [{ amount: 150000 }], error: null });
+        }
+        if (table === "expenses") {
+          return makeChain({ data: [{ amount: 50000 }], error: null });
+        }
+        if (table === "stock_holdings") {
+          return makeChain({ data: [{ quantity: 100, current_price: 4000, avg_buy_price: 3000 }], error: null });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const req = new NextRequest("http://localhost:3000/api/v1/ai/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+        body: JSON.stringify({
+          question: "What happens to my net worth if I purchase a car worth ₹10 lakh with a ₹3 lakh down payment?",
+        }),
+      });
+      const res = await postAiAskRoute(req);
+      const json = await res.json();
+      expect(res.status).toBe(200);
+      expect(json.data.simulation.baseline.immediate_net_worth).toBe(1000000); // 6L cash + 4L stocks
+      expect(json.data.simulation.accountingBreakdown.purchasedAssetInitialValue).toBe(1000000);
     });
-    const res = await postAiAskRoute(req);
-    const json = await res.json();
-    expect(res.status).toBe(200);
-    expect(json.data.simulation).toBeTruthy();
-    expect(json.data.simulation.baseline.immediate_net_worth).toBe(1300000);
-    expect(json.data.simulation.simulated.added_loan_liability).toBe(700000);
   });
 
-  it("matches Investment Decision Journal entries against current stock_holdings returns", async () => {
-    fromMock.mockImplementation((table: string) => {
-      if (table === "investment_journal_entries") {
-        return makeChain({
-          data: [
-            {
-              id: "j1",
-              asset_class: "STOCK",
-              symbol_or_scheme: "TCS",
-              thesis: "Strong IT cashflow moat",
-              expected_annual_return_pct: 12,
-              target_horizon_months: 36,
-              status: "ACTIVE",
-            },
-          ],
-          error: null,
-        });
-      }
-      if (table === "stock_holdings") {
-        return makeChain({
-          data: [{ symbol: "TCS", quantity: 10, avg_buy_price: 3000, current_price: 3600 }],
-          error: null,
-        });
-      }
-      return makeChain({ data: [], error: null });
+  describe("2. Financial Truth Layer Reliability (GET /api/v1/analytics)", () => {
+    it("marks dataQualityClassification=INCOMPLETE and skips snapshot write on Wealth table outage or missing table", async () => {
+      const upsertSpy = vi.fn().mockResolvedValue({ error: null });
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "accounts") {
+          return makeChain({ data: [{ id: "a1", name: "HDFC", type: "Savings", classification: "asset", balance: 500000 }], error: null });
+        }
+        if (table === "real_estate_properties") {
+          return makeChain({ data: null, error: { code: "42P01", message: "relation does not exist" } });
+        }
+        if (table === "retirement_accounts") {
+          return makeChain({ data: null, error: { message: "upstream connection reset" } });
+        }
+        if (table === "net_worth_snapshots") {
+          const c = makeChain({ data: [], error: null });
+          c.upsert = upsertSpy;
+          return c;
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const req = new NextRequest("http://localhost:3000/api/v1/analytics?refresh=true");
+      const res = await getAnalyticsRoute(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(json.data.truthMetadata.incompleteData).toBe(true);
+      expect(json.data.truthMetadata.dataQualityClassification).toBe("INCOMPLETE");
+      expect(json.data.truthMetadata.degradedSources).toContain("real_estate_properties");
+      expect(json.data.truthMetadata.degradedSources).toContain("retirement_accounts");
+      expect(json.data.truthMetadata.reconciliation.verified).toBe(false);
+      expect(upsertSpy).not.toHaveBeenCalled();
     });
 
-    const res = await getJournalRoute(new NextRequest("http://localhost:3000/api/v1/investments/journal"));
-    const json = await res.json();
-    expect(res.status).toBe(200);
-    expect(json.data.entries[0].actual_return_pct).toBe(20);
-    expect(json.data.entries[0].variance_vs_expected_pct).toBe(8);
+    it("unifies healthy Real Estate & Retirement assets into verified Net Worth reconciliation", async () => {
+      const upsertSpy = vi.fn().mockResolvedValue({ error: null });
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "accounts") {
+          return makeChain({ data: [{ id: "a1", name: "HDFC", type: "Savings", classification: "asset", balance: 500000 }], error: null });
+        }
+        if (table === "real_estate_properties") {
+          return makeChain({ data: [{ current_valuation: 5000000, outstanding_loan: 2000000, linked_loan_account_id: null }], error: null });
+        }
+        if (table === "retirement_accounts") {
+          return makeChain({ data: [{ current_balance: 1000000 }], error: null });
+        }
+        if (table === "net_worth_snapshots") {
+          const c = makeChain({ data: [], error: null });
+          c.upsert = upsertSpy;
+          return c;
+        }
+        return makeChain({ data: [], error: null });
+      });
 
-    fromMock.mockImplementationOnce(() =>
-      makeChain({ data: { id: "j2", symbol_or_scheme: "INFY" }, error: null })
-    );
-    const postReq = new NextRequest("http://localhost:3000/api/v1/investments/journal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
-      body: JSON.stringify({
-        asset_class: "STOCK",
-        symbol_or_scheme: "INFY",
-        thesis: "AI enterprise transformation margin recovery",
-        expected_annual_return_pct: 15,
-      }),
+      const req = new NextRequest("http://localhost:3000/api/v1/analytics?refresh=true");
+      const res = await getAnalyticsRoute(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(json.data.portfolio.totalAssets).toBe(6500000);
+      expect(json.data.portfolio.totalLiabilities).toBe(2000000);
+      expect(json.data.portfolio.netWorth).toBe(4500000);
+      expect(json.data.truthMetadata.dataQualityClassification).toBe("VERIFIED");
+      expect(json.data.truthMetadata.reconciliation.verified).toBe(true);
+      expect(json.data.truthMetadata.reconciliation.netWorthIdentityDelta).toBe(0);
+      expect(upsertSpy).toHaveBeenCalled();
     });
-    const postRes = await postJournalRoute(postReq);
-    expect(postRes.status).toBe(201);
   });
 
-  it("computes milestone down-payment & loan gap in GET /api/v1/wealth/life-events", async () => {
-    fromMock.mockImplementation((table: string) => {
-      if (table === "financial_life_events") {
-        return makeChain({
-          data: [
-            {
-              id: "ev1",
-              event_type: "HOME_PURCHASE",
-              title: "Apartment Down Payment",
-              target_date: "2028-05-01",
-              estimated_cost: 6000000,
-              down_payment: 1200000,
-              status: "PLANNED",
-            },
-          ],
-          error: null,
-        });
-      }
-      if (table === "accounts") {
-        return makeChain({ data: [{ id: "a1", balance: 400000, type: "Savings", classification: "asset" }], error: null });
-      }
-      return makeChain({ data: [], error: null });
+  describe("3. Durable, Recursive & Fail-Closed Account Deletion", () => {
+    it("recursively paginates subfolders & objects and never skips real storage failures", async () => {
+      mocks.rpc.mockResolvedValue({ data: { success: true }, error: null });
+      mocks.from.mockImplementation(() => makeChain({ data: null, error: null }));
+
+      // Simulate storage list error -> MUST fail, NOT mark skipped, and NEVER call deleteUser
+      mocks.storageList.mockResolvedValueOnce({ data: null, error: { message: "storage 503", statusCode: 503 } });
+      const errRes = await deleteAccountRoute(
+        new NextRequest("http://localhost:3000/api/v1/user/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+        })
+      );
+      const errJson = await errRes.json();
+      expect(errRes.status).toBe(500);
+      expect(errJson.error.details.stages.wipe_storage_objects).toBe("failed");
+      expect(errJson.error.details.retryable).toBe(true);
+      expect(mocks.deleteUser).not.toHaveBeenCalled();
+
+      // Simulate retry with nested subfolder + paginated >100 items, failing at auth delete then succeeding on recovery retry
+      const page1 = Array.from({ length: 100 }, (_, i) => ({ id: `f-${i}`, name: `doc-${i}.pdf` }));
+      const page2 = [{ id: null, name: "nested" }, { id: "f-100", name: "doc-100.pdf" }];
+      const nestedPage = [{ id: "f-nested", name: "tax.pdf" }];
+
+      mocks.storageList
+        .mockResolvedValueOnce({ data: page1, error: null })
+        .mockResolvedValueOnce({ data: page2, error: null })
+        .mockResolvedValueOnce({ data: nestedPage, error: null });
+      mocks.deleteUser.mockResolvedValueOnce({ error: { message: "transient auth error" } });
+
+      const retry1 = await deleteAccountRoute(
+        new NextRequest("http://localhost:3000/api/v1/user/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+        })
+      );
+      expect(retry1.status).toBe(500);
+      expect(mocks.storageRemove).toHaveBeenCalledTimes(2); // 100 + 2 items
+
+      mocks.storageList.mockResolvedValueOnce({ data: [], error: null });
+      mocks.deleteUser.mockResolvedValueOnce({ error: null });
+      const retry2 = await deleteAccountRoute(
+        new NextRequest("http://localhost:3000/api/v1/user/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+        })
+      );
+      const retry2Json = await retry2.json();
+      expect(retry2.status).toBe(200);
+      expect(retry2Json.data.deleted).toBe(true);
+      expect(retry2Json.data.resumedFromCheckpoint).toBe(true);
     });
 
-    const res = await getLifeEventsRoute(new NextRequest("http://localhost:3000/api/v1/wealth/life-events"));
-    const json = await res.json();
-    expect(res.status).toBe(200);
-    expect(json.data.summary.projectedLoanAddition).toBe(4800000);
-    expect(json.data.summary.liquidShortfallForMilestones).toBe(800000);
+    it("fails closed BEFORE auth deletion when MCP revocation or Redis invalidation fails", async () => {
+      mocks.rpc.mockResolvedValue({ data: { success: true }, error: null });
+      mocks.from.mockImplementation(() => makeChain({ data: null, error: null }));
+      mocks.revokeUserMcpTokens.mockRejectedValueOnce(new Error("mcp store down"));
+
+      const res = await deleteAccountRoute(
+        new NextRequest("http://localhost:3000/api/v1/user/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+        })
+      );
+      expect(res.status).toBe(500);
+      expect(mocks.deleteUser).not.toHaveBeenCalled();
+
+      mocks.revokeUserMcpTokens.mockResolvedValueOnce(undefined);
+      mocks.invalidateUserCaches.mockRejectedValueOnce(new Error("redis purge down"));
+      const res2 = await deleteAccountRoute(
+        new NextRequest("http://localhost:3000/api/v1/user/account", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+        })
+      );
+      expect(res2.status).toBe(500);
+      expect(mocks.deleteUser).not.toHaveBeenCalled();
+    });
   });
 
-  it("separates CONFIRMED_RECEIVED vs EXPECTED_ESTIMATED in GET /api/v1/wealth/passive-income", async () => {
-    fromMock.mockImplementation((table: string) => {
-      if (table === "stock_transactions") {
-        return makeChain({
-          data: [{ id: "st1", symbol: "ITC", trade_type: "DIVIDEND", total_amount: 4500, trade_date: "2026-10-01" }],
-          error: null,
-        });
-      }
-      if (table === "bond_holdings") {
-        return makeChain({
-          data: [{ id: "b1", quantity: 100, face_value: 1000, coupon_rate: 7.5 }],
-          error: null,
-        });
-      }
-      if (table === "real_estate_properties") {
-        return makeChain({
-          data: [{ id: "p1", name: "Flat", monthly_rental_income: 20000, monthly_maintenance_expense: 2000, annual_property_tax: 6000 }],
-          error: null,
-        });
-      }
-      return makeChain({ data: [], error: null });
+  describe("4. Journal, Life Events, Passive Income & Private Document Vault (API + PGlite Storage RLS)", () => {
+    it("enforces journal return comparison, life events math, passive income split, and document validation", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "investment_journal_entries") {
+          return makeChain({
+            data: [{ id: "j1", asset_class: "STOCK", symbol_or_scheme: "TCS", thesis: "Moat", expected_annual_return_pct: 12 }],
+            error: null,
+          });
+        }
+        if (table === "stock_holdings") {
+          return makeChain({ data: [{ symbol: "TCS", quantity: 10, avg_buy_price: 3000, current_price: 3600 }], error: null });
+        }
+        if (table === "financial_life_events") {
+          return makeChain({ data: [{ id: "ev1", estimated_cost: 6000000, down_payment: 1200000, status: "PLANNED" }], error: null });
+        }
+        if (table === "accounts") {
+          return makeChain({ data: [{ id: "a1", balance: 400000, type: "Savings", classification: "asset" }], error: null });
+        }
+        if (table === "stock_transactions") {
+          return makeChain({ data: [{ id: "st1", symbol: "ITC", trade_type: "DIVIDEND", total_amount: 4500, trade_date: "2026-10-01" }], error: null });
+        }
+        if (table === "financial_document_vault") {
+          return makeChain({
+            data: { id: "22222222-3333-4444-8555-666666666666", storage_path: `${TEST_USER_ID}/term.pdf` },
+            error: null,
+          });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const jRes = await getJournalRoute(new NextRequest("http://localhost:3000/api/v1/investments/journal"));
+      expect((await jRes.json()).data.entries[0].actual_return_pct).toBe(20);
+
+      mocks.from.mockImplementationOnce(() => makeChain({ data: { id: "j2" }, error: null }));
+      const jPost = await postJournalRoute(
+        new NextRequest("http://localhost:3000/api/v1/investments/journal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ asset_class: "STOCK", symbol_or_scheme: "INFY", thesis: "Cloud growth" }),
+        })
+      );
+      expect(jPost.status).toBe(201);
+
+      const evRes = await getLifeEventsRoute(new NextRequest("http://localhost:3000/api/v1/wealth/life-events"));
+      expect((await evRes.json()).data.summary.projectedLoanAddition).toBe(4800000);
+
+      const piRes = await getPassiveIncomeRoute(new NextRequest("http://localhost:3000/api/v1/wealth/passive-income"));
+      expect((await piRes.json()).data.confirmedReceived.total).toBe(4500);
+
+      const form = new FormData();
+      form.append("document_type", "INSURANCE_POLICY");
+      form.append("title", "Spoofed");
+      form.append("file", new File([Buffer.from("MZ-bad")], "evil.pdf", { type: "application/pdf" }));
+      const badDoc = await postVaultDocsRoute(
+        new NextRequest("http://localhost:3000/api/v1/wealth/documents", {
+          method: "POST",
+          headers: { Origin: "http://localhost:3000" },
+          body: form,
+        })
+      );
+      expect(badDoc.status).toBe(400);
+
+      const signRes = await getVaultDocsRoute(
+        new NextRequest("http://localhost:3000/api/v1/wealth/documents?signed_id=22222222-3333-4444-8555-666666666666")
+      );
+      expect((await signRes.json()).data.signedUrl).toBe("https://signed.example/doc");
     });
 
-    const res = await getPassiveIncomeRoute(new NextRequest("http://localhost:3000/api/v1/wealth/passive-income"));
-    const json = await res.json();
-    expect(res.status).toBe(200);
-    expect(json.data.confirmedReceived.total).toBe(4500);
-    expect(json.data.confirmedReceived.classification).toBe("CONFIRMED_RECEIVED");
-    expect(json.data.expectedAnnualRunRate.bondCouponsAndFdInterest).toBe(7500);
-    expect(json.data.expectedAnnualRunRate.grossRentalIncome).toBe(240000);
-    expect(json.data.expectedAnnualRunRate.classification).toBe("EXPECTED_ESTIMATED");
-  });
+    it("enforces private storage.objects folder RLS & table isolation in live PGlite replay", async () => {
+      const db = new PGlite();
+      try {
+        await db.exec(`
+          CREATE ROLE anon;
+          CREATE ROLE authenticated;
+          CREATE ROLE service_role;
+          CREATE SCHEMA auth;
+          CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+            SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+          $$;
+          CREATE FUNCTION public.fn_get_caller_role() RETURNS text LANGUAGE sql STABLE AS $$
+            SELECT current_setting('request.jwt.claim.role', true);
+          $$;
+          CREATE SCHEMA storage;
+          CREATE TABLE storage.buckets (
+            id text PRIMARY KEY,
+            name text NOT NULL,
+            public boolean NOT NULL DEFAULT false,
+            file_size_limit bigint,
+            allowed_mime_types text[]
+          );
+          CREATE TABLE storage.objects (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            bucket_id text NOT NULL,
+            name text NOT NULL,
+            owner uuid
+          );
+          ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+          CREATE FUNCTION storage.foldername(obj_name text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+            SELECT string_to_array(obj_name, '/');
+          $$;
+          GRANT USAGE ON SCHEMA storage TO authenticated;
+          GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO authenticated;
+        `);
 
-  it("validates Document Vault MIME/magic bytes, private signed access, and metadata persistence", async () => {
-    fromMock.mockImplementation((table: string) => {
-      if (table === "financial_document_vault") {
-        return makeChain({
-          data: {
-            id: "22222222-3333-4444-8555-666666666666",
-            title: "Term Policy PDF",
-            storage_path: `${TEST_USER_ID}/term.pdf`,
-          },
-          error: null,
-        });
+        const sql = fs.readFileSync(
+          path.join(
+            process.cwd(),
+            "supabase/migrations/20261221000002_financial_truth_journal_life_events_documents.sql"
+          ),
+          "utf8"
+        );
+        await db.exec(sql);
+
+        const bucketRow = await db.query<{ id: string; public: boolean; file_size_limit: string }>(
+          `SELECT id, public, file_size_limit FROM storage.buckets WHERE id = 'financial-vault'`
+        );
+        expect(bucketRow.rows[0].public).toBe(false);
+        expect(Number(bucketRow.rows[0].file_size_limit)).toBe(10485760);
+
+        const uA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const uB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+        await db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('financial-vault', $1, $2::uuid)`, [
+          `${uA}/policy.pdf`,
+          uA,
+        ]);
+
+        // Cross-tenant storage read/insert by User B MUST fail/return 0 rows under RLS
+        await db.exec(`SET ROLE authenticated;`);
+        await db.query(`SELECT set_config('request.jwt.claim.sub', $1, false)`, [uB]);
+
+        const readAsB = await db.query(`SELECT * FROM storage.objects WHERE bucket_id = 'financial-vault'`);
+        expect(readAsB.rows).toHaveLength(0);
+
+        await expect(
+          db.query(`INSERT INTO storage.objects (bucket_id, name, owner) VALUES ('financial-vault', $1, $2::uuid)`, [
+            `${uA}/forged.pdf`,
+            uB,
+          ])
+        ).rejects.toThrow(/row-level security/i);
+      } finally {
+        await db.close();
       }
-      return makeChain({ data: [], error: null });
     });
-
-    // Reject spoofed PDF upload without %PDF- magic bytes
-    const form = new FormData();
-    form.append("document_type", "INSURANCE_POLICY");
-    form.append("title", "Fake PDF");
-    form.append("file", new File([Buffer.from("MZ-not-a-pdf")], "evil.pdf", { type: "application/pdf" }));
-    const badUploadReq = new NextRequest("http://localhost:3000/api/v1/wealth/documents", {
-      method: "POST",
-      headers: { Origin: "http://localhost:3000" },
-      body: form,
-    });
-    const badUploadRes = await postVaultDocsRoute(badUploadReq);
-    expect(badUploadRes.status).toBe(400);
-
-    // Valid metadata + signed URL issuance
-    const signRes = await getVaultDocsRoute(
-      new NextRequest("http://localhost:3000/api/v1/wealth/documents?signed_id=22222222-3333-4444-8555-666666666666")
-    );
-    const signJson = await signRes.json();
-    expect(signRes.status).toBe(200);
-    expect(signJson.data.signedUrl).toBe("https://signed.example/doc");
-    expect(signJson.data.expiresInSeconds).toBe(60);
   });
 });

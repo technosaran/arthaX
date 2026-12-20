@@ -329,6 +329,14 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     loan_tenure_months = max(0, int(inputs.get("loan_remaining_months", 0)))
     loan_prepayment = float(max(Decimal("0"), to_decimal(inputs.get("loan_prepayment_amount", 0))))
 
+    # Optional durable asset purchase + new financing modeling
+    purchased_asset_initial = float(max(Decimal("0"), to_decimal(inputs.get("purchased_asset_initial_value", 0.0))))
+    purchased_asset_annual_change_pct = float(max(Decimal("-90"), min(Decimal("50"), to_decimal(inputs.get("purchased_asset_annual_change_pct", 0.0)))))
+    purchase_txn_costs = float(max(Decimal("0"), to_decimal(inputs.get("purchase_transaction_costs", 0.0))))
+    added_loan_principal = float(max(Decimal("0"), to_decimal(inputs.get("added_loan_principal", 0.0))))
+    added_loan_rate_pct = float(max(Decimal("0"), to_decimal(inputs.get("added_loan_rate_pct", 9.5))))
+    added_loan_tenure_months = max(0, min(480, int(inputs.get("added_loan_tenure_months", 0))))
+
     baseline_net_worth = (liquid_cash + equity_and_mf_value + other_assets_value) - total_liabilities
     baseline_surplus = monthly_income - monthly_expense
     baseline_runway_months = (liquid_cash / monthly_expense) if monthly_expense > 0 else None
@@ -349,26 +357,35 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
         )
         monthly_emi_delta = stressed_emi_rem - base_emi_rem
 
+    added_loan_emi = (
+        _compute_monthly_emi(added_loan_principal, max(0.0, added_loan_rate_pct + interest_rate_delta_pct), added_loan_tenure_months)
+        if added_loan_principal > 0 and added_loan_tenure_months > 0
+        else 0.0
+    )
+
     real_estate_delta = real_estate_assets * (real_estate_shock_pct / 100.0)
     fx_delta = fx_exposed_assets * (fx_usd_inr_shock_pct / 100.0)
     bond_rate_delta = max(-bond_exposure, -bond_exposure * fixed_income_duration_years * (interest_rate_delta_pct / 100.0))
 
     sim_income = max(0.0, monthly_income * (1.0 + salary_change_pct / 100.0))
-    sim_expense = max(0.0, monthly_expense - monthly_savings_delta + monthly_emi_delta)
+    sim_expense = max(0.0, monthly_expense - monthly_savings_delta + monthly_emi_delta + added_loan_emi)
     sim_market_assets = max(0.0, equity_and_mf_value * (1.0 + market_shock_pct / 100.0))
     sim_other_assets = max(0.0, other_assets_value + real_estate_delta + fx_delta + bond_rate_delta)
 
-    cash_drain = major_expense + (job_loss_months * sim_expense) + loan_prepayment
+    cash_drain = major_expense + purchase_txn_costs + (job_loss_months * sim_expense) + loan_prepayment
     sim_liquid_cash = liquid_cash - cash_drain
     emergency_deficit = abs(min(0.0, sim_liquid_cash))
     effective_liquid_after = max(0.0, sim_liquid_cash)
 
-    # If liquid cash is exhausted, shortfall eats into market assets
+    # If liquid cash is exhausted, shortfall liquidates market assets; any remainder stays as uncovered deficit
+    uncovered_deficit = 0.0
     if emergency_deficit > 0:
-        sim_market_assets = max(0.0, sim_market_assets - emergency_deficit)
+        liquidated_from_investments = min(sim_market_assets, emergency_deficit)
+        sim_market_assets = max(0.0, sim_market_assets - liquidated_from_investments)
+        uncovered_deficit = max(0.0, emergency_deficit - liquidated_from_investments)
 
     sim_liabilities = max(0.0, total_liabilities - min(total_liabilities, loan_prepayment))
-    sim_monthly_sip = max(0.0, monthly_sip + additional_monthly_investment + max(0.0, monthly_savings_delta))
+    sim_monthly_sip = max(0.0, monthly_sip + additional_monthly_investment + monthly_savings_delta - added_loan_emi - monthly_emi_delta)
 
     # During job loss months, new SIP pauses
     active_sip_months = max(0, (horizon_years * 12) - job_loss_months)
@@ -379,8 +396,29 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     if job_loss_months > 0:
         sim_future_inv = sim_future_inv * ((1.0 + (expected_return_pct / 100.0) / 12.0) ** job_loss_months)
 
-    sim_immediate_nw = (effective_liquid_after + sim_market_assets + sim_other_assets) - sim_liabilities
-    sim_horizon_nw = effective_liquid_after + sim_other_assets + sim_future_inv - sim_liabilities
+    purchased_asset_horizon = max(
+        0.0,
+        purchased_asset_initial * ((1.0 + purchased_asset_annual_change_pct / 100.0) ** horizon_years),
+    )
+    remaining_added_loan_horizon = 0.0
+    if added_loan_principal > 0 and added_loan_tenure_months > 0:
+        elapsed_m = min(horizon_years * 12, added_loan_tenure_months)
+        if elapsed_m < added_loan_tenure_months:
+            eff_r_annual = max(0.0, added_loan_rate_pct + interest_rate_delta_pct)
+            r_m = (eff_r_annual / 100.0) / 12.0
+            if r_m <= 0:
+                remaining_added_loan_horizon = added_loan_principal * (1.0 - elapsed_m / added_loan_tenure_months)
+            else:
+                f_n = (1.0 + r_m) ** added_loan_tenure_months
+                f_e = (1.0 + r_m) ** elapsed_m
+                remaining_added_loan_horizon = max(0.0, added_loan_principal * (f_n - f_e) / (f_n - 1.0))
+
+    sim_immediate_nw = (effective_liquid_after + sim_market_assets + sim_other_assets + purchased_asset_initial) - (
+        sim_liabilities + added_loan_principal + uncovered_deficit
+    )
+    sim_horizon_nw = (effective_liquid_after + sim_other_assets + sim_future_inv + purchased_asset_horizon) - (
+        sim_liabilities + remaining_added_loan_horizon + uncovered_deficit
+    )
     stressed_inflation_pct = max(0.0, base_inflation_pct + inflation_delta_pct)
     sim_infl_factor = (1.0 + stressed_inflation_pct / 100.0) ** horizon_years
     sim_real_horizon_nw = sim_horizon_nw / sim_infl_factor

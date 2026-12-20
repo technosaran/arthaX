@@ -3,41 +3,69 @@ import { roundMoney } from "@/utils/money";
 
 export interface ParsedWhatIfIntent {
   isWhatIf: boolean;
+  isValid: boolean;
+  validationError?: string;
   scenarioLabel: string;
   assumptions: string[];
   params: Record<string, number>;
 }
 
-function parseIndianAmount(rawNum: string, rawUnit?: string): number {
-  const cleaned = Number(rawNum.replace(/,/g, ""));
-  if (!Number.isFinite(cleaned) || cleaned < 0) return 0;
+const MAX_SUPPORTED_SCENARIO_INR = 10_000_000_000; // ₹1,000 crore extreme cap
+
+function parseIndianAmountStrict(rawNum: string, rawUnit?: string): { ok: boolean; value: number; error?: string } {
+  const normalized = rawNum.replace(/,/g, "").trim();
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, value: 0, error: "Invalid numeric amount in What-If query." };
+  }
+  if (parsed < 0) {
+    return { ok: false, value: 0, error: "Purchase and monetary amounts cannot be negative." };
+  }
   const u = (rawUnit || "").toLowerCase();
-  if (u.startsWith("cr")) return roundMoney(cleaned * 10_000_000);
-  if (u.startsWith("lakh") || u === "lac" || u === "lacs" || u === "l") return roundMoney(cleaned * 100_000);
-  if (u === "k" || u.startsWith("thousand")) return roundMoney(cleaned * 1_000);
-  return roundMoney(cleaned);
+  let mult = 1;
+  if (u.startsWith("cr")) mult = 10_000_000;
+  else if (u.startsWith("lakh") || u === "lac" || u === "lacs" || u === "l") mult = 100_000;
+  else if (u === "k" || u.startsWith("thousand")) mult = 1_000;
+
+  const val = roundMoney(parsed * mult);
+  if (val > MAX_SUPPORTED_SCENARIO_INR) {
+    return { ok: false, value: 0, error: "Amount exceeds the ₹1,000 crore simulation limit." };
+  }
+  return { ok: true, value: val };
 }
 
 export function detectAndParseWhatIfQuery(question: string): ParsedWhatIfIntent {
   const q = question.trim();
   const isWhatIf =
-    /\b(what happens|what if|suppose i|if i buy|if i purchase|if my portfolio|if the market|if i lose|if salary|prepay|extra sip)\b/i.test(
+    /\b(what happens|what if|suppose i|if i buy|if i purchase|if my portfolio|if the market|if i lose|if salary|prepay|extra sip|fully financ|down payment)\b/i.test(
       q
     );
   if (!isWhatIf) {
-    return { isWhatIf: false, scenarioLabel: "", assumptions: [], params: {} };
+    return { isWhatIf: false, isValid: true, scenarioLabel: "", assumptions: [], params: {} };
+  }
+
+  // Reject explicit negative monetary inputs cleanly
+  if (/(?:₹\s*-|-\s*₹|\b(?:worth|cost|prepay|sip|down\s*payment(?:\s*of)?)\s+-\s*\d)/i.test(q)) {
+    return {
+      isWhatIf: true,
+      isValid: false,
+      validationError: "Negative monetary values are invalid in financial scenario simulations.",
+      scenarioLabel: "",
+      assumptions: [],
+      params: {},
+    };
   }
 
   const params: Record<string, number> = { horizon_years: 10 };
   const assumptions: string[] = [
     "Simulation never mutates live ledger, portfolio, or account balances.",
-    "Long-term market assets assume an illustrative 11% p.a. expected return and 6% p.a. inflation.",
+    "Long-term investments assume 11% p.a. expected return and 6% p.a. inflation unless customized.",
   ];
   const labels: string[] = [];
 
-  // 1. Purchase with optional down payment (e.g. "purchase a car worth ₹10 lakh with a ₹3 lakh down payment")
+  // 1. Purchase (Car, Home, Bike, or Pure Consumption Expense) + Down Payment / Full Cash / Full Financing
   const purchaseMatch = q.match(
-    /(?:buy|purchase|spend|car|house|home|bike|wedding|education)[^.\d₹]*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i
+    /(?:buy|purchase|spend|car|vehicle|bike|suv|house|home|flat|apartment|property|wedding|education|vacation|medical)[^.\d₹-]*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i
   );
   const downAfterMatch = q.match(
     /(?:down\s*payment(?:\s*of)?|upfront(?:\s*of)?|cash\s*down(?:\s*of)?)\s*[:=]?\s*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i
@@ -46,41 +74,134 @@ export function detectAndParseWhatIfQuery(question: string): ParsedWhatIfIntent 
     /₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?\s*(?:down\s*payment|downpayment|upfront)/i
   );
   const downMatch = downAfterMatch || downBeforeMatch;
+  const isFullyFinanced = /\b(fully\s*financ(?:ed|ing)?|100%\s*loan|zero\s*down(?:\s*payment)?|no\s*down(?:\s*payment)?|on\s*full\s*loan)\b/i.test(
+    q
+  );
 
-  if (purchaseMatch && /\b(buy|purchase|car|house|home|bike|wedding|education|major expense)\b/i.test(q)) {
-    const totalCost = parseIndianAmount(purchaseMatch[1], purchaseMatch[2]);
-    const downPayment = downMatch ? Math.min(totalCost, parseIndianAmount(downMatch[1], downMatch[2])) : totalCost;
+  if (
+    purchaseMatch &&
+    /\b(buy|purchase|spend|car|vehicle|bike|suv|house|home|flat|apartment|property|wedding|education|vacation|medical|major expense)\b/i.test(
+      q
+    )
+  ) {
+    const costParsed = parseIndianAmountStrict(purchaseMatch[1], purchaseMatch[2]);
+    if (!costParsed.ok || costParsed.value <= 0) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: costParsed.error || "Purchase cost must be strictly greater than ₹0.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+
+    const totalCost = costParsed.value;
+    let downPayment = totalCost;
+    if (isFullyFinanced) {
+      downPayment = 0;
+    } else if (downMatch) {
+      const dpParsed = parseIndianAmountStrict(downMatch[1], downMatch[2]);
+      if (!dpParsed.ok) {
+        return {
+          isWhatIf: true,
+          isValid: false,
+          validationError: dpParsed.error || "Invalid down payment amount.",
+          scenarioLabel: "",
+          assumptions: [],
+          params: {},
+        };
+      }
+      if (dpParsed.value > totalCost) {
+        return {
+          isWhatIf: true,
+          isValid: false,
+          validationError: "Down payment cannot exceed total asset purchase cost.",
+          scenarioLabel: "",
+          assumptions: [],
+          params: {},
+        };
+      }
+      downPayment = dpParsed.value;
+    }
+
     const financedPrincipal = Math.max(0, roundMoney(totalCost - downPayment));
+    const isVehicle = /\b(car|vehicle|bike|suv)\b/i.test(q);
+    const isHome = /\b(home|house|flat|apartment|property)\b/i.test(q);
+
+    let transactionCosts = 0;
+    let assetInitialValue = 0;
+    let assetAnnualChangePct = 0;
+    let loanRatePct = 9.5;
+    let loanMonths = 60;
+
+    if (isHome) {
+      assetInitialValue = totalCost;
+      transactionCosts = roundMoney(totalCost * 0.06);
+      assetAnnualChangePct = 4.0;
+      loanRatePct = 8.5;
+      loanMonths = 180;
+      assumptions.push(
+        `Home modeled as an owned asset valued at ₹${totalCost.toLocaleString("en-IN")} (+4% p.a. illustrative appreciation) with 6% stamp duty/registration sunk cost (₹${transactionCosts.toLocaleString("en-IN")}).`
+      );
+    } else if (isVehicle) {
+      assetInitialValue = totalCost;
+      transactionCosts = roundMoney(totalCost * 0.08);
+      assetAnnualChangePct = -15.0;
+      loanRatePct = 9.5;
+      loanMonths = 60;
+      assumptions.push(
+        `Vehicle modeled as an owned depreciating asset initially valued at ₹${totalCost.toLocaleString("en-IN")} (-15% p.a. depreciation) with 8% RTO/registration/insurance transaction cost (₹${transactionCosts.toLocaleString("en-IN")}).`
+      );
+    } else {
+      assumptions.push(
+        `Pure expense (₹${totalCost.toLocaleString("en-IN")}) modeled with zero retained asset value.`
+      );
+    }
 
     params.major_expense = downPayment;
+    params.purchase_transaction_costs = transactionCosts;
+    params.purchased_asset_initial_value = assetInitialValue;
+    params.purchased_asset_annual_change_pct = assetAnnualChangePct;
+
     if (financedPrincipal > 0) {
-      const isHome = /\b(home|house|flat|property)\b/i.test(q);
-      const loanRatePct = isHome ? 8.5 : 9.5;
-      const loanMonths = isHome ? 180 : 60;
       const r = loanRatePct / 100 / 12;
       const factor = (1 + r) ** loanMonths;
       const emi = roundMoney((financedPrincipal * r * factor) / (factor - 1));
-      params.monthly_savings_delta = -(params.monthly_savings_delta ? -params.monthly_savings_delta + emi : emi);
-      params.loan_principal = financedPrincipal;
-      params.loan_interest_rate_pct = loanRatePct;
-      params.loan_remaining_months = loanMonths;
+      params.added_loan_principal = financedPrincipal;
+      params.added_loan_rate_pct = loanRatePct;
+      params.added_loan_tenure_months = loanMonths;
       assumptions.push(
-        `Upfront purchase outflow: ₹${downPayment.toLocaleString("en-IN")}; financed balance ₹${financedPrincipal.toLocaleString("en-IN")} modeled as a ${loanMonths / 12}-yr loan at ${loanRatePct}% p.a. (~₹${emi.toLocaleString("en-IN")}/mo EMI).`
+        `Down payment: ₹${downPayment.toLocaleString("en-IN")}; financed loan: ₹${financedPrincipal.toLocaleString("en-IN")} over ${loanMonths} months at ${loanRatePct}% p.a. (EMI ~₹${emi.toLocaleString("en-IN")}/mo).`
       );
     } else {
-      assumptions.push(`Full ₹${totalCost.toLocaleString("en-IN")} purchase modeled as an upfront cash outflow.`);
+      assumptions.push(
+        `All-cash purchase: ₹${downPayment.toLocaleString("en-IN")} outflow + ₹${transactionCosts.toLocaleString("en-IN")} transaction cost, ₹0 loan added.`
+      );
     }
-    labels.push(`Major Purchase (₹${totalCost.toLocaleString("en-IN")})`);
+    labels.push(`${isHome ? "Home" : isVehicle ? "Vehicle" : "Major"} Purchase (₹${totalCost.toLocaleString("en-IN")})`);
   }
 
   // 2. Market shock
   const marketDropMatch = q.match(/(?:market|portfolio|stocks?|equity)\s*(?:falls?|drops?|crashes?|corrects?|declines?)(?:\s*by)?\s*([\d.]+)\s*%/i);
   const marketGainMatch = q.match(/(?:market|portfolio|stocks?|equity)\s*(?:rises?|grows?|gains?)(?:\s*by)?\s*([\d.]+)\s*%/i);
   if (marketDropMatch) {
-    params.market_shock_pct = -Math.min(95, Math.abs(Number(marketDropMatch[1]) || 0));
+    const pct = Number(marketDropMatch[1]);
+    if (!Number.isFinite(pct) || pct > 100) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: "Market decline percentage cannot exceed 100%.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+    params.market_shock_pct = -Math.abs(pct);
     labels.push(`Market Correction (${params.market_shock_pct}%)`);
   } else if (marketGainMatch) {
-    params.market_shock_pct = Math.min(200, Math.abs(Number(marketGainMatch[1]) || 0));
+    const pct = Number(marketGainMatch[1]);
+    params.market_shock_pct = Math.min(200, Math.abs(pct));
     labels.push(`Market Rally (+${params.market_shock_pct}%)`);
   }
 
@@ -102,43 +223,130 @@ export function detectAndParseWhatIfQuery(question: string): ParsedWhatIfIntent 
     params.salary_change_pct = Math.abs(Number(salIncMatch[1]) || 0);
     labels.push(`Salary +${params.salary_change_pct}%`);
   } else if (salDecMatch) {
-    params.salary_change_pct = -Math.min(100, Math.abs(Number(salDecMatch[1]) || 0));
+    const cutPct = Number(salDecMatch[1]) || 0;
+    if (cutPct > 100) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: "Salary cut percentage cannot exceed 100%.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+    params.salary_change_pct = -cutPct;
     labels.push(`Salary ${params.salary_change_pct}%`);
   }
 
   // 5. Additional SIP / savings
   const sipMatch = q.match(/(?:extra\s*sip|increase\s*sip|add\s*sip|invest\s*extra)[^.\d₹]*₹?\s*([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|k|thousand)?/i);
   if (sipMatch) {
-    params.additional_monthly_investment = parseIndianAmount(sipMatch[1], sipMatch[2]);
+    const sipParsed = parseIndianAmountStrict(sipMatch[1], sipMatch[2]);
+    if (!sipParsed.ok) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: sipParsed.error || "Invalid extra SIP amount.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+    params.additional_monthly_investment = sipParsed.value;
     labels.push(`Extra SIP (+₹${params.additional_monthly_investment.toLocaleString("en-IN")}/mo)`);
   }
 
   // 6. Loan prepayment
   const prepayMatch = q.match(/prepay(?:\s*loan)?[^.\d₹]*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i);
   if (prepayMatch) {
-    params.loan_prepayment_amount = parseIndianAmount(prepayMatch[1], prepayMatch[2]);
+    const prepayParsed = parseIndianAmountStrict(prepayMatch[1], prepayMatch[2]);
+    if (!prepayParsed.ok) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: prepayParsed.error || "Invalid prepayment amount.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+    params.loan_prepayment_amount = prepayParsed.value;
     labels.push(`Loan Prepayment (₹${params.loan_prepayment_amount.toLocaleString("en-IN")})`);
   }
 
   return {
     isWhatIf: labels.length > 0,
+    isValid: true,
     scenarioLabel: labels.join(" + "),
     assumptions,
     params,
   };
 }
 
+export interface AuthoritativeBaselineInputs {
+  liquidCash: number;
+  investedMarketAssets: number;
+  otherAssets: number;
+  totalLiabilities: number;
+  monthlyIncome: number;
+  monthlyExpense: number;
+  hasAccountsData: boolean;
+  hasCashflowData: boolean;
+  missingInformation?: string[];
+}
+
 export function runDeterministicNlWhatIf(
   parsed: ParsedWhatIfIntent,
-  baselineFinancials: {
-    liquidCash: number;
-    investedMarketAssets: number;
-    otherAssets: number;
-    totalLiabilities: number;
-    monthlyIncome: number;
-    monthlyExpense: number;
-  }
+  baselineFinancials: AuthoritativeBaselineInputs
 ) {
+  if (!parsed.isValid) {
+    return {
+      isValid: false,
+      validationError: parsed.validationError || "Invalid scenario inputs.",
+      scenarioLabel: parsed.scenarioLabel || "Invalid Scenario",
+      classification: "VALIDATION_ERROR",
+      mutatedRecords: false,
+      personalizedBaselineAvailable: false,
+      missingInformation: baselineFinancials.missingInformation || [],
+      assumptions: parsed.assumptions,
+      baseline: null,
+      simulated: null,
+      delta: null,
+      summaryText: `Unable to simulate scenario: ${parsed.validationError || "Invalid input values."}`,
+    };
+  }
+
+  const missingInfo = [...(baselineFinancials.missingInformation || [])];
+  if (!baselineFinancials.hasAccountsData && !missingInfo.some((m) => /account/i.test(m))) {
+    missingInfo.push("No bank/liability account balances found in your profile.");
+  }
+  if (
+    !baselineFinancials.hasCashflowData &&
+    !missingInfo.some((m) => /income|expense|cashflow/i.test(m))
+  ) {
+    missingInfo.push("No current-month income/expense baseline recorded.");
+  }
+
+  const personalizedBaselineAvailable = baselineFinancials.hasAccountsData;
+  if (!personalizedBaselineAvailable) {
+    return {
+      isValid: true,
+      scenarioLabel: parsed.scenarioLabel,
+      classification: "INSUFFICIENT_BASELINE_DATA",
+      mutatedRecords: false,
+      personalizedBaselineAvailable: false,
+      missingInformation: missingInfo,
+      assumptions: parsed.assumptions,
+      baseline: null,
+      simulated: null,
+      delta: null,
+      summaryText:
+        `Insufficient personalized financial baseline to simulate "${parsed.scenarioLabel}". ` +
+        `Missing information: ${missingInfo.join(" ")} ` +
+        `Please add your accounts/balances first so projections are grounded in verified balances.`,
+    };
+  }
+
   const sim = simulateWhatIfScenarioTS({
     currency: "INR",
     liquid_cash: baselineFinancials.liquidCash,
@@ -151,37 +359,50 @@ export function runDeterministicNlWhatIf(
     ...parsed.params,
   });
 
-  // Note: when financing a purchase, the new financed loan balance increases liabilities beyond liquid cash drained
-  const addedLoan = parsed.params.loan_principal || 0;
-  const adjustedImmediateNw = roundMoney(sim.simulated.immediate_net_worth - addedLoan);
-  const adjustedHorizonNw = roundMoney(sim.simulated.projected_horizon_net_worth - addedLoan);
-  const adjustedImmediateDelta = roundMoney(adjustedImmediateNw - sim.baseline.immediate_net_worth);
+  const purchasedAssetInitial = parsed.params.purchased_asset_initial_value || 0;
+  const transactionCosts = parsed.params.purchase_transaction_costs || 0;
+  const addedLoan = parsed.params.added_loan_principal || 0;
+  const horizonYears = sim.baseline.horizon_years;
+  const annualChangePct = parsed.params.purchased_asset_annual_change_pct || 0;
+  const purchasedAssetHorizonValue = roundMoney(
+    purchasedAssetInitial * (1 + annualChangePct / 100) ** horizonYears
+  );
 
   return {
+    isValid: true,
     scenarioLabel: parsed.scenarioLabel,
     classification: sim.scenario_classification,
     mutatedRecords: false,
+    personalizedBaselineAvailable: true,
+    missingInformation: missingInfo,
     assumptions: parsed.assumptions,
+    accountingBreakdown: {
+      purchasedAssetInitialValue: purchasedAssetInitial,
+      purchasedAssetHorizonValue,
+      transactionCosts,
+      upfrontCashOutflow: roundMoney((parsed.params.major_expense || 0) + transactionCosts),
+      addedLoanPrincipal: addedLoan,
+      addedLoanMonthlyEmi: roundMoney(sim.simulated.monthly_expense - baselineFinancials.monthlyExpense),
+      cashLiquidatedFromInvestments: sim.simulated.cash_shortfall_requiring_liquidation,
+    },
     baseline: sim.baseline,
     simulated: {
       ...sim.simulated,
-      immediate_net_worth: adjustedImmediateNw,
-      projected_horizon_net_worth: adjustedHorizonNw,
       added_loan_liability: addedLoan,
+      purchased_asset_value: purchasedAssetInitial,
     },
-    delta: {
-      ...sim.delta,
-      immediate_net_worth_delta: adjustedImmediateDelta,
-      horizon_net_worth_delta: roundMoney(adjustedHorizonNw - sim.baseline.projected_horizon_net_worth),
-    },
+    delta: sim.delta,
     summaryText:
       `[HYPOTHETICAL SIMULATION · ${parsed.scenarioLabel}] ` +
       `Baseline Net Worth: ₹${sim.baseline.immediate_net_worth.toLocaleString("en-IN")} -> ` +
-      `Post-Scenario Immediate Net Worth: ₹${adjustedImmediateNw.toLocaleString("en-IN")} ` +
-      `(Delta: ${adjustedImmediateDelta >= 0 ? "+" : ""}₹${adjustedImmediateDelta.toLocaleString("en-IN")}). ` +
-      `Liquid Cash After Shock: ₹${sim.simulated.liquid_cash_after_shock.toLocaleString("en-IN")} | ` +
+      `Immediate Net Worth: ₹${sim.simulated.immediate_net_worth.toLocaleString("en-IN")} ` +
+      `(Immediate Delta: ${sim.delta.immediate_net_worth_delta >= 0 ? "+" : ""}₹${sim.delta.immediate_net_worth_delta.toLocaleString("en-IN")}` +
+      `${purchasedAssetInitial > 0 ? `, including +₹${purchasedAssetInitial.toLocaleString("en-IN")} owned asset & -₹${transactionCosts.toLocaleString("en-IN")} transaction costs` : ""}). ` +
+      `${horizonYears}-Yr Projected Net Worth Delta: ${sim.delta.horizon_net_worth_delta >= 0 ? "+" : ""}₹${sim.delta.horizon_net_worth_delta.toLocaleString("en-IN")} | ` +
+      `Liquid Cash After Outflow: ₹${sim.simulated.liquid_cash_after_shock.toLocaleString("en-IN")} | ` +
       `Monthly Surplus: ₹${sim.simulated.monthly_surplus.toLocaleString("en-IN")} | ` +
-      `Emergency Runway: ${sim.simulated.emergency_runway_months !== null ? `${sim.simulated.emergency_runway_months} months` : "N/A"}. ` +
+      `Emergency Runway: ${sim.simulated.emergency_runway_months !== null ? `${sim.simulated.emergency_runway_months} months` : "N/A"}.` +
+      `${missingInfo.length > 0 ? ` Caveats (Missing Data): ${missingInfo.join(" ")}` : ""} ` +
       `Assumptions: ${parsed.assumptions.join(" ")}`,
   };
 }
