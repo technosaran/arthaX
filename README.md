@@ -55,15 +55,16 @@ npm install
 ```
 
 ### 3. Environment Configuration
-Copy `.env.example` to `.env.local` and populate your secrets:
+Copy `.env.example` to `.env.local` and populate it with **Staging (`vpqsjvnfiilxxqpnfbqb`)** or local Supabase (`127.0.0.1:54321`) credentials:
 ```bash
 cp .env.example .env.local
 ```
+> **Safety Note:** Keep `ARTHAX_ENV=development` and `NEXT_PUBLIC_ARTHAX_ENV=development` in `.env.local`. Startup guards reject `development` and `test` processes that point to the production Supabase project (`fvpfzbuoizzjwgekuhot`).
 
-### 4. Database Setup
-Apply all database migrations from `supabase/migrations/` using the Supabase CLI:
+### 4. Database Setup (Staging / Local Only)
+Apply all database migrations from `supabase/migrations/` to your **staging** or local database (never push directly from local dev to production):
 ```bash
-supabase link --project-ref <your-supabase-ref>
+supabase link --project-ref vpqsjvnfiilxxqpnfbqb
 supabase db push
 ```
 

@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { reconcileInternalTransfers } from "@/utils/transfers";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
 const CreateTransferSchema = z
@@ -138,6 +139,9 @@ export const POST = createApiRoute({
   schema: CreateTransferSchema,
   handler: async ({ userId, body, req }) => {
     const transferDate = body.transfer_date || getLocalDateString(new Date(), "Asia/Kolkata");
+    if (isBeforeLaunchCutoff(transferDate)) {
+      return apiError("Transfers prior to January 1, 2027 are not permitted (live launch cutoff).", "VALIDATION_ERROR", 400, undefined, req);
+    }
 
     const { data: result, error: rpcErr } = await supabaseAdmin.rpc("fn_record_transfer_atomic", {
       p_user_id: userId!,

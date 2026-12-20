@@ -4,6 +4,7 @@ import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiRespons
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { syncUserGmailStatements } from "@/utils/gmail";
+import { clampDateStringToLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
 export const maxDuration = 120;
@@ -124,7 +125,9 @@ export const POST = createApiRoute({
         ? Math.min(Math.max(requestBody.maxMessages, 1), 50)
         : 30;
     const lookbackDays = requestBody.lookbackDays;
-    const afterDate = requestBody.afterDate || undefined;
+    const afterDate = requestBody.afterDate
+      ? clampDateStringToLaunchCutoff(requestBody.afterDate)
+      : undefined;
     const customQuery = requestBody.customQuery ? requestBody.customQuery : undefined;
     const passwords = requestBody.passwords;
     const bankPasswords = requestBody.bankPasswords;

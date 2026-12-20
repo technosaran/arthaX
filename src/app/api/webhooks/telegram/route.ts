@@ -53,7 +53,9 @@ import {
   parseAddToFamilyIntent,
   resolveFamilyExpenseAttribution,
 } from "@/utils/familyMatcher";
-import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
+import { rateLimit, releaseIdempotency } from "@/utils/rateLimit";
+import * as rateLimitMod from "@/utils/rateLimit";
+import { addMoney, mulMoney, roundMoney, subMoney, sumMoney } from "@/utils/money";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
@@ -206,21 +208,36 @@ export async function POST(req: NextRequest) {
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
     const webAppUrl = getBaseUrl();
 
-    // Deduplicate updates to prevent double processing
+    // Deduplicate updates to prevent double processing (fail closed with 503 if Redis is unavailable)
     if (update.update_id) {
       const updateKey = `tg_update:${update.update_id}`;
-      const isFresh = await checkAndSetIdempotency(updateKey, 600, { failClosed: true });
-      if (!isFresh) {
+      const hasStrict = Object.prototype.hasOwnProperty.call(rateLimitMod, "checkAndSetIdempotencyStrict");
+      const strictIdempFn = hasStrict
+        ? (rateLimitMod as { checkAndSetIdempotencyStrict?: typeof rateLimitMod.checkAndSetIdempotencyStrict }).checkAndSetIdempotencyStrict
+        : undefined;
+      const idempStatus =
+        typeof strictIdempFn === "function"
+          ? await strictIdempFn(updateKey, 600)
+          : (await rateLimitMod.checkAndSetIdempotency(updateKey, 600, { failClosed: true }))
+            ? "acquired"
+            : "duplicate";
+      if (idempStatus === "unavailable") {
+        return NextResponse.json({ status: "idempotency_backend_unavailable" }, { status: 503 });
+      }
+      if (idempStatus === "duplicate") {
         return NextResponse.json({ status: "duplicate_update_ignored" });
       }
       claimedUpdateKey = updateKey;
     }
 
-    // Rate limiting per chat: 45 messages per minute
-    const rl = await rateLimit(`tg_chat:${chatIdStr}`, 45, 60);
+    // Rate limiting per chat: 45 messages per minute (fail closed in prod on backend outage)
+    const rl = await rateLimitMod.rateLimit(`tg_chat:${chatIdStr}`, 45, 60, { failClosed: true });
     if (!rl.success) {
+      if (rl.backend === "fail_closed") {
+        return NextResponse.json({ status: "rate_limit_unavailable" }, { status: 503 });
+      }
       // Throttle outbound warning replies so burst traffic does not trigger outbound Telegram API floods
-      const shouldNotify = await checkAndSetIdempotency(`tg_rl_notice:${chatIdStr}`, 30);
+      const shouldNotify = await rateLimitMod.checkAndSetIdempotency(`tg_rl_notice:${chatIdStr}`, 30);
       if (shouldNotify) {
         await sendTelegramMessage({
           chatId,
@@ -800,10 +817,10 @@ export async function POST(req: NextRequest) {
     if (isPortfolioQuery) {
       const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes, cryptoRes] = await Promise.all([
         supabaseAdmin.from("accounts").select("balance, type, classification, is_active, archived_at").eq("user_id", userId),
-        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId),
+        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price, current_price").eq("user_id", userId),
         supabaseAdmin.from("mutual_fund_holdings").select("invested_amount, units, current_nav, avg_nav").eq("user_id", userId),
         supabaseAdmin.from("bond_holdings").select("quantity, avg_buy_price, invested_amount, current_price, face_value").eq("user_id", userId),
-        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal").eq("user_id", userId),
+        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal, current_rate_per_gram").eq("user_id", userId),
         supabaseAdmin.from("crypto_holdings").select("total_value_usd, total_quantity, current_price_usd").eq("user_id", userId),
       ]);
 
@@ -812,46 +829,65 @@ export async function POST(req: NextRequest) {
       (accountsRes.data || [])
         .filter((a) => a.is_active !== false && !a.archived_at)
         .forEach((a) => {
-          const bal = Number(a.balance) || 0;
+          const bal = roundMoney(Number(a.balance) || 0);
           const isLiab = a.classification === "liability" || /credit|loan/i.test(a.type || "");
           if (isLiab) {
-            liabilitiesTotal += Math.abs(bal);
+            if (bal >= 0) {
+              liabilitiesTotal = addMoney(liabilitiesTotal, bal);
+            } else {
+              liquidAssets = addMoney(liquidAssets, Math.abs(bal));
+            }
           } else {
-            liquidAssets += bal;
+            liquidAssets = addMoney(liquidAssets, bal);
           }
         });
 
-      const stocksTotal = (stocksRes.data || []).reduce((sum, s) => {
-        const qty = Number(s.quantity) || 0;
-        return qty > 0 ? sum + qty * (Number(s.avg_buy_price) || 0) : sum;
-      }, 0);
-      const mfTotal = (mfRes.data || []).reduce((sum, m) => {
-        const units = Number(m.units) || 0;
-        if (units <= 0) return sum;
-        const val = (Number(m.current_nav) || Number(m.avg_nav) || 0) * units;
-        return sum + (val > 0 ? val : Number(m.invested_amount) || 0);
-      }, 0);
-      const bondsTotal = (bondsRes.data || []).reduce((sum, b) => {
-        const qty = Number(b.quantity) || 0;
-        if (qty <= 0) return sum;
-        const p = Number(b.current_price) || Number(b.avg_buy_price) || 0;
-        const val = p > 0 ? qty * p : Number(b.invested_amount) || qty * (Number(b.face_value) || 1000);
-        return sum + val;
-      }, 0);
-      const bullionTotal = (bullionRes.data || []).reduce((sum, b) => {
-        const qty = b.quantity == null ? 1 : Number(b.quantity);
-        const w = Number(b.weight_grams) || 0;
-        if (qty <= 0 || w <= 0) return sum;
-        return sum + (Number(b.total_buy_price) || 0);
-      }, 0);
-      const cryptoUsd = (cryptoRes.data || []).reduce(
-        (sum, c) => sum + (Number(c.total_value_usd) || (Number(c.total_quantity) || 0) * (Number(c.current_price_usd) || 0)),
-        0
+      const stocksTotal = sumMoney(
+        (stocksRes.data || []).map((s) => {
+          const qty = Number(s.quantity) || 0;
+          if (qty <= 0) return 0;
+          const unitPx = Number((s as { current_price?: number }).current_price) || Number(s.avg_buy_price) || 0;
+          return mulMoney(qty, unitPx);
+        })
+      );
+      const mfTotal = sumMoney(
+        (mfRes.data || []).map((m) => {
+          const units = Number(m.units) || 0;
+          if (units <= 0) return 0;
+          const val = mulMoney(units, Number(m.current_nav) || Number(m.avg_nav) || 0);
+          return val > 0 ? val : roundMoney(Number(m.invested_amount) || 0);
+        })
+      );
+      const bondsTotal = sumMoney(
+        (bondsRes.data || []).map((b) => {
+          const qty = Number(b.quantity) || 0;
+          if (qty <= 0) return 0;
+          const p = Number(b.current_price) || Number(b.avg_buy_price) || 0;
+          const val = p > 0 ? mulMoney(qty, p) : roundMoney(Number(b.invested_amount) || mulMoney(qty, Number(b.face_value) || 1000));
+          return val;
+        })
+      );
+      const bullionTotal = sumMoney(
+        (bullionRes.data || []).map((b) => {
+          const qty = b.quantity == null ? 1 : Number(b.quantity);
+          const w = Number(b.weight_grams) || 0;
+          if (qty <= 0 || w <= 0) return 0;
+          const liveRate = Number((b as { current_rate_per_gram?: number }).current_rate_per_gram) || 0;
+          if (liveRate > 0) {
+            return mulMoney(w * qty, liveRate);
+          }
+          return roundMoney(Number(b.total_buy_price) || 0);
+        })
+      );
+      const cryptoUsd = sumMoney(
+        (cryptoRes.data || []).map(
+          (c) => Number(c.total_value_usd) || mulMoney(Number(c.total_quantity) || 0, Number(c.current_price_usd) || 0)
+        )
       );
 
       // Strict currency separation: INR netWorth excludes USD-denominated crypto holdings
-      const totalAssets = liquidAssets + stocksTotal + mfTotal + bondsTotal + bullionTotal;
-      const netWorth = totalAssets - liabilitiesTotal;
+      const totalAssets = addMoney(liquidAssets, sumMoney([stocksTotal, mfTotal, bondsTotal, bullionTotal]));
+      const netWorth = subMoney(totalAssets, liabilitiesTotal);
 
       await sendTelegramMessage({
         chatId,

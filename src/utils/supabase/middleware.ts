@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
 import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
+import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 export const updateSession = async (request: NextRequest) => {
   const url = request.nextUrl.clone();
@@ -47,6 +48,8 @@ export const updateSession = async (request: NextRequest) => {
       headers: request.headers,
     },
   });
+
+  validateEnvironmentIsolation({ context: "middleware" });
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey =

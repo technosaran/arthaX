@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { parseIntParam } from "@/lib/backend/queryParams";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { roundMoney, addMoney, subMoney, mulMoney } from "@/utils/money";
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
@@ -147,6 +148,9 @@ export async function POST(req: NextRequest) {
           : roundMoney(addMoney(addMoney(grossTradeValue, tx.making_charges), tx.tax_gst));
 
     const txDate = tx.transaction_date || getLocalDateString(new Date(), "Asia/Kolkata");
+    if (isBeforeLaunchCutoff(txDate)) {
+      return apiError("Bullion transactions prior to January 1, 2027 are not permitted (live launch cutoff).", "BAD_REQUEST", 400, undefined, req);
+    }
 
     if (tx.type === "SELL") {
       const currentTotalWeight = mulMoney(holding.weight_grams, holding.quantity || 1);

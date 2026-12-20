@@ -8,7 +8,8 @@ import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions
 export const maxDuration = 60;
 
 export const POST = createApiRoute({
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  auth: "required",
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true, keyPrefix: "tx_reclassify" },
   handler: async ({ userId, req }: { userId?: string | null; req: NextRequest }) => {
     const result = await reclassifyUserTransactions(supabaseAdmin, userId!);
 

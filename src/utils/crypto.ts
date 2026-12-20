@@ -29,11 +29,21 @@ const KNOWN_PLACEHOLDER_SECRETS = new Set([
 ]);
 
 export function isProductionOrPreviewEnv(): boolean {
-  return (
+  if (
     process.env.NODE_ENV === "production" ||
     process.env.VERCEL_ENV === "production" ||
     process.env.VERCEL_ENV === "preview"
-  );
+  ) {
+    return true;
+  }
+  const explicit = (
+    process.env.ARTHAX_ENV ||
+    process.env.NEXT_PUBLIC_ARTHAX_ENV ||
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  return explicit === "production" || explicit === "staging";
 }
 
 /**

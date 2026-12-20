@@ -8,6 +8,7 @@ import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } fr
 import { logger } from "@/utils/logger";
 import { getOperationalTelemetrySnapshot } from "@/utils/telemetry";
 import { getDurableOperationalTelemetrySnapshot } from "@/lib/backend/durableTelemetry";
+import { getClientIp } from "@/lib/backend/requestIp";
 
 export const dynamic = "force-dynamic";
 
@@ -64,10 +65,7 @@ const OPTIONAL_SERVICES = ["redis", "telegram", "geminiAi"] as const;
 export async function GET(req: Request) {
   const startTime = Date.now();
   const requestId = extractRequestId(req);
-  const clientIp =
-    req.headers.get("x-real-ip") ||
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`health:${clientIp}`, 60, 60);
   if (!rl.success) {
     return apiRateLimited("Rate limit exceeded", req);

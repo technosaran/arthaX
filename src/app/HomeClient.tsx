@@ -76,6 +76,10 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     title: "Family Vault",
     description: "Coordinate shared family wealth, member portfolios, and emergency contacts.",
   },
+  wealth: {
+    title: "Wealth Vault",
+    description: "Manage real estate properties, insurance adequacy, and EPF/PPF/NPS retirement plans.",
+  },
   tax: {
     title: "Tax Overview",
     description: "Estimate capital gains, tax slabs, deductions, and advance tax obligations.",
@@ -166,6 +170,9 @@ const GoalsSection = dynamic(() => import("@/components/GoalsSection"), {
 const FamilySection = dynamic(() => import("@/components/FamilySection"), {
   loading: TabLoadingFallback,
 });
+const WealthVaultSection = dynamic(() => import("@/components/WealthVaultSection"), {
+  loading: TabLoadingFallback,
+});
 const LedgerSection = dynamic(() => import("@/components/LedgerSection"), {
   loading: TabLoadingFallback,
 });
@@ -190,6 +197,7 @@ const VALID_TABS = new Set([
   "budgets",
   "goals",
   "family",
+  "wealth",
   "ledger",
   "tax",
   "tax-harvesting",
@@ -559,6 +567,11 @@ export default function HomeClient({
           {visitedTabs.family && (
             <div className={`h-full w-full ${activeTab === "family" ? "block tab-content-enter" : "hidden"}`}>
               <FamilySection />
+            </div>
+          )}
+          {visitedTabs.wealth && (
+            <div className={`h-full w-full ${activeTab === "wealth" ? "block tab-content-enter" : "hidden"}`}>
+              <WealthVaultSection />
             </div>
           )}
           {visitedTabs.ledger && (

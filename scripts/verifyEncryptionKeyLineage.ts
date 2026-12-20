@@ -16,6 +16,7 @@ import {
   reEncryptToPrimaryMasterKey,
   type EncryptionKeyLineageSource,
 } from "../src/utils/crypto";
+import { validateEnvironmentIsolation } from "../src/utils/envIsolation";
 
 interface TargetColumn {
   table: string;
@@ -36,6 +37,15 @@ const TARGET_COLUMNS: TargetColumn[] = [
 async function main() {
   const args = new Set(process.argv.slice(2));
   const shouldRotate = args.has("--rotate") && args.has("--confirm-write");
+
+  const envCheck = validateEnvironmentIsolation({
+    context: "server",
+    requireSupabaseConfig: true,
+  });
+  if (shouldRotate && envCheck.arthaxEnv !== "production" && envCheck.arthaxEnv !== "staging") {
+    console.error("Key rotation writes require explicit ARTHAX_ENV=staging or ARTHAX_ENV=production.");
+    process.exit(1);
+  }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;

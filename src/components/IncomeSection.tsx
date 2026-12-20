@@ -1111,8 +1111,16 @@ export default function IncomeSection() {
                       <EntityLogo name={display.displayTitle} category={item.category} size={40} />
                       <div className="min-w-0">
                         <span
+                          role="button"
+                          tabIndex={0}
                           onClick={() => openEditModal(item)}
-                          className="font-bold text-sm tracking-tight truncate hover:text-emerald-400 transition-colors cursor-pointer block text-[var(--app-fg)]"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openEditModal(item);
+                            }
+                          }}
+                          className="font-bold text-sm tracking-tight truncate hover:text-emerald-400 transition-colors cursor-pointer block text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
                           title={display.rawTooltip}
                         >
                           {display.displayTitle}
@@ -1247,8 +1255,16 @@ export default function IncomeSection() {
                         <EntityLogo name={display.displayTitle} category={item.category} size={38} />
                         <div className="min-w-0">
                           <h3
+                            role="button"
+                            tabIndex={0}
                             onClick={() => openEditModal(item)}
-                            className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)]"
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                openEditModal(item);
+                              }
+                            }}
+                            className="font-bold text-sm tracking-tight truncate cursor-pointer text-[var(--app-fg)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded"
                             title={display.rawTooltip}
                           >
                             {display.displayTitle}

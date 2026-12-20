@@ -10,6 +10,8 @@ import {
   getSignedNetExpenseAmount,
   parseExpenseSemantics,
 } from "@/utils/transactionSemantics";
+import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
+import { forecastCashflow306090TS } from "@/lib/engine/wealthForecastEngine";
 
 export interface RagDocumentChunk {
   id: string;
@@ -936,8 +938,138 @@ export async function buildLiveUserRagContext(
       });
     }
 
+    // 7. Deterministic Financial Health Score & 30/60/90 Cash Flow Forecast (Zero LLM Math)
+    let liquidCashTotal = 0;
+    let totalLiabilitiesVal = 0;
+    let totalCreditLimit = 0;
+    let totalCreditUsed = 0;
+    for (const acc of rawAccounts) {
+      const merged = mergeAccountRowWithCreditMeta(
+        acc as Record<string, unknown>,
+        (ccMetaMap as Record<string, Record<string, unknown>>)[String(acc.id)]
+      );
+      const metrics = computeCreditCardMetrics(merged);
+      const bal = Number(acc.balance || 0);
+      const isLiab = acc.classification === "liability" || /credit|loan/i.test(String(acc.type || ""));
+      if (metrics.isCreditCard) {
+        totalCreditUsed += Math.max(0, metrics.outstanding);
+        if (metrics.creditLimit) totalCreditLimit += metrics.creditLimit;
+      }
+      if (isLiab) {
+        if (bal >= 0) totalLiabilitiesVal += bal;
+        else liquidCashTotal += Math.abs(bal);
+      } else {
+        liquidCashTotal += bal;
+      }
+    }
+
+    const stockTotalEst = stocks.reduce(
+      (acc, s) => acc + Number(s.quantity || 0) * Number(s.avg_buy_price || 0),
+      0
+    );
+    const mfTotalEst = mfs.reduce(
+      (acc, m) => acc + (Number(m.invested_amount || 0) || Number(m.units || 0) * (Number(m.current_nav || 0) || Number(m.avg_nav || 0))),
+      0
+    );
+    const bondTotalEst = bonds.reduce(
+      (acc, b) => acc + (Number(b.invested_amount || 0) || Number(b.quantity || 0) * (Number(b.current_price || 0) || Number(b.avg_buy_price || 0) || Number(b.face_value || 1000))),
+      0
+    );
+    const bullionTotalEst = bullion.reduce((acc, b) => acc + Number(b.total_buy_price || 0), 0);
+    const totalAssetsEst = liquidCashTotal + stockTotalEst + mfTotalEst + bondTotalEst + bullionTotalEst;
+    const netWorthEst = totalAssetsEst - totalLiabilitiesVal;
+
+    const monthlyExpenseVals = monthKeys
+      .map((ym) =>
+        cleanExpenses
+          .filter((e) => e.expense_date?.startsWith(ym))
+          .reduce((s, e) => s + Math.max(0, getSignedNetExpenseAmount(e)), 0)
+      )
+      .filter((v) => v > 0);
+    const avgMonthlySpend =
+      monthlyExpenseVals.length > 0
+        ? monthlyExpenseVals.reduce((s, v) => s + v, 0) / monthlyExpenseVals.length
+        : totalExpense;
+
+    const sleeveVals = [stockTotalEst, mfTotalEst, bondTotalEst, bullionTotalEst, liquidCashTotal].filter((v) => v > 0);
+    const sleevesCount = sleeveVals.length;
+    const invSum = sleeveVals.reduce((s, v) => s + v, 0);
+    const hhiApprox =
+      invSum > 0
+        ? sleeveVals.reduce((s, v) => s + ((v / invSum) * 100) ** 2, 0)
+        : null;
+
+    const healthScore = executeHealthScoreTS({
+      monthly_income: totalIncome > 0 ? totalIncome : null,
+      monthly_expense: totalExpense > 0 ? totalExpense : avgMonthlySpend > 0 ? avgMonthlySpend : null,
+      liquid_cash: liquidCashTotal,
+      total_assets: totalAssetsEst > 0 ? totalAssetsEst : null,
+      total_liabilities: totalLiabilitiesVal,
+      hhi_score: hhiApprox !== null ? Math.round(hhiApprox) : null,
+      asset_sleeves_count: sleevesCount > 0 ? sleevesCount : null,
+      monthly_expense_history: monthlyExpenseVals.length >= 3 ? monthlyExpenseVals : null,
+      credit_limit: totalCreditLimit > 0 ? totalCreditLimit : null,
+      credit_used: totalCreditLimit > 0 ? totalCreditUsed : null,
+    });
+
+    const cashflowForecast = forecastCashflow306090TS({
+      liquid_cash: liquidCashTotal,
+      expected_monthly_income: totalIncome,
+      predicted_variable_monthly_spend: avgMonthlySpend,
+      upcoming_bills_30d: totalCreditUsed,
+    });
+
+    const h30 = cashflowForecast.horizons[0];
+    const h60 = cashflowForecast.horizons[1];
+    const h90 = cashflowForecast.horizons[2];
+
+    userChunks.push({
+      id: "user-health-and-forecast",
+      source: "user_query_analytics",
+      title: "Verified Net Worth, Financial Health Score & 30/60/90 Cash Forecast",
+      content:
+        `[FACT] Liquid Cash: ₹${Math.round(liquidCashTotal).toLocaleString("en-IN")}, Total Assets (est. INR ex-crypto): ₹${Math.round(totalAssetsEst).toLocaleString("en-IN")}, Liabilities: ₹${Math.round(totalLiabilitiesVal).toLocaleString("en-IN")}, Net Worth: ₹${Math.round(netWorthEst).toLocaleString("en-IN")}. ` +
+        `[FACT] Financial Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade}, completeness ${healthScore.data_completeness_pct}%). Drivers: ${healthScore.positive_drivers.concat(healthScore.negative_drivers).slice(0, 4).join("; ") || "Insufficient history"}. ` +
+        `[PREDICTION] 30/60/90-day projected cash balance: 30d ₹${Math.round(h30?.projected_cash_balance || 0).toLocaleString("en-IN")}, 60d ₹${Math.round(h60?.projected_cash_balance || 0).toLocaleString("en-IN")}, 90d ₹${Math.round(h90?.projected_cash_balance || 0).toLocaleString("en-IN")}.`,
+      tags: ["net", "worth", "health", "score", "forecast", "runway", "cashflow", "30", "60", "90", "fall", "20%", "shock", "obligations"],
+    });
+
+    // 8. Automated Deterministic Financial Insights (Anomalies, Overruns, Concentration)
+    const automatedInsights: string[] = [];
+    for (const b of budgets) {
+      const limit = Number(b.amount || 0);
+      const spent = catMap.get(String(b.category)) || 0;
+      if (limit > 0 && spent > limit) {
+        automatedInsights.push(`[FACT] Budget overrun in ${b.category}: spent ₹${Math.round(spent).toLocaleString("en-IN")} vs limit ₹${Math.round(limit).toLocaleString("en-IN")}.`);
+      }
+    }
+    if (monthlyExpenseVals.length >= 2) {
+      const prevExp = monthlyExpenseVals[monthlyExpenseVals.length - 2];
+      const curExp = monthlyExpenseVals[monthlyExpenseVals.length - 1];
+      if (prevExp > 0 && curExp > prevExp * 1.2) {
+        automatedInsights.push(`[FACT] Latest month spending increased ${Math.round(((curExp - prevExp) / prevExp) * 100)}% vs prior month.`);
+      }
+    }
+    if (hhiApprox !== null && hhiApprox > 2500) {
+      automatedInsights.push(`[ESTIMATE] Portfolio concentration warning (HHI ${Math.round(hhiApprox)} > 2500).`);
+    }
+    if (cashflowForecast.shortfall_warnings.length > 0) {
+      automatedInsights.push(`[PREDICTION] ${cashflowForecast.shortfall_warnings[0]}`);
+    }
+    if (automatedInsights.length > 0) {
+      userChunks.push({
+        id: "user-automated-insights",
+        source: "user_query_analytics",
+        title: "Automated Deterministic Financial Insights",
+        content: automatedInsights.join(" "),
+        tags: ["why", "increase", "anomaly", "insight", "insights", "warning", "overrun", "concentration", "risk"],
+      });
+    }
+
     const rag = await retrieveFinancialRagHybridAsync(query, userChunks, 5);
     const liveSummary = [
+      `[FACT] Net Worth (INR ex-crypto): ₹${Math.round(netWorthEst).toLocaleString("en-IN")}`,
+      `Health Score: ${healthScore.overall_score ?? "N/A"}/100 (${healthScore.grade})`,
       `Month (${currentMonth}) Income: ₹${Math.round(totalIncome).toLocaleString("en-IN")}`,
       `Net Expense: ₹${Math.round(totalExpense).toLocaleString("en-IN")}`,
       topCats.length > 0 ? `Top Categories: ${topCats.slice(0, 3).join(", ")}` : "",

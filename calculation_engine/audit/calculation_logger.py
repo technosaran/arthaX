@@ -92,8 +92,13 @@ def _get_supabase_audit_creds() -> Optional[Tuple[str, str]]:
     # In automated tests, only hit Supabase REST when explicitly opted in by test suites
     if _is_test_audit_isolated("ARTHAX_AUDIT_TEST_DB_ENABLED"):
         return None
+    from calculation_engine.api.env_isolation import validate_python_environment
+
+    validated = validate_python_environment()
     url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip().rstrip("/")
     key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if validated.is_test_runtime and os.getenv("ARTHAX_AUDIT_TEST_DB_ENABLED") != "1":
+        return None
     if url and key and "dummy" not in url.lower():
         return url, key
     return None

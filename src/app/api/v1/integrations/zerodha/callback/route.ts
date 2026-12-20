@@ -5,6 +5,7 @@ import { exchangeRequestToken } from "@/utils/zerodha";
 import { encryptSensitiveData, decryptSensitiveData, constantTimeCompare } from "@/utils/crypto";
 import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
 
@@ -37,10 +38,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
   }
 
-  const clientIp =
-    req.headers.get("x-real-ip") ||
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`zerodha_cb:${clientIp}`, 30, 60, { failClosed: true });
   if (!rl.success) {
     return NextResponse.redirect(

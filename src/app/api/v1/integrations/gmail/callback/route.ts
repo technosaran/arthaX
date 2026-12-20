@@ -7,6 +7,7 @@ import { getTrustedOrigin, verifySignedOAuthState } from "@/utils/oauthSecurity"
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
+import { getClientIp } from "@/lib/backend/requestIp";
 
 export async function GET(req: NextRequest) {
   let baseOrigin: string;
@@ -15,10 +16,7 @@ export async function GET(req: NextRequest) {
   } catch {
     return NextResponse.json({ success: false, error: "Untrusted request origin." }, { status: 400 });
   }
-  const clientIp =
-    req.headers.get("x-real-ip") ||
-    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`gmail_oauth_cb:${clientIp}`, 30, 60);
   if (!rl.success) {
     return NextResponse.redirect(

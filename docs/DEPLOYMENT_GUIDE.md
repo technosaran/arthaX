@@ -38,7 +38,12 @@ npm run build
 
 ## 3. Environment Variable Provisioning
 
-Ensure the following production secrets are configured in Vercel and GitHub Actions secrets:
+### 3.1 Environment Separation & Safe Local Setup
+- **Local Development (`ARTHAX_ENV=development`)**: `.env.local` MUST point `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` / `ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_JWT_SECRET` to **Staging** (`https://vpqsjvnfiilxxqpnfbqb.supabase.co`) or local Supabase (`http://127.0.0.1:54321`). `src/utils/envIsolation.ts` and `calculation_engine/api/env_isolation.py` fail closed if local dev/test points to Production (`fvpfzbuoizzjwgekuhot`).
+- **Staging Verification**: Run `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` and `npx tsx --env-file=.env.local scripts/verifyAll17SecurityDefinerRpcs.ts` against `vpqsjvnfiilxxqpnfbqb`.
+- **Production Deployment Approval**: Production migrations in `.github/workflows/supabase_migrations.yml` require `verify-migrations-pglite` AND `deploy-staging` (`environment: staging`) to pass before awaiting manual approval in the GitHub `production` environment (`fvpfzbuoizzjwgekuhot`).
+
+Ensure the following production secrets are configured in Vercel and GitHub Actions `production` secrets:
 
 ### Supabase & Auth:
 - `NEXT_PUBLIC_SUPABASE_URL`: Production Supabase Project URL (`https://<project-ref>.supabase.co`).

@@ -1,0 +1,408 @@
+"""
+Financial Calculation Engine - Wealth Forecasting & Scenario Simulator
+Provides deterministic:
+1. 30 / 60 / 90-day cash flow forecasting (separating ACTUAL, ESTIMATED, and PREDICTED values)
+2. Multi-horizon wealth forecasting (nominal + inflation-adjusted across best/base/adverse cases)
+3. Retirement corpus & safe-withdrawal sustainability estimation
+4. Non-mutating Financial Scenario Simulator (salary change, job loss, major expense,
+   additional investment, loan prepayment, market correction, monthly savings delta)
+"""
+
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
+
+from ..core.base_calculator import BaseCalculator
+from ..core.precision import (
+    DEFAULT_CURRENCY,
+    quantize_currency,
+    to_decimal,
+)
+from ..core.validators import validate_currency_code
+
+
+def _round2(val: float) -> float:
+    return float(quantize_currency(to_decimal(val)))
+
+
+def _future_value_lump_and_sip(
+    principal: float,
+    monthly_sip: float,
+    annual_return_pct: float,
+    months: int,
+    step_up_annual_pct: float = 0.0,
+) -> float:
+    bal = max(0.0, principal)
+    r_m = (annual_return_pct / 100.0) / 12.0
+    sip = max(0.0, monthly_sip)
+    for m in range(1, months + 1):
+        if m > 1 and (m - 1) % 12 == 0 and step_up_annual_pct != 0.0:
+            sip = max(0.0, sip * (1.0 + step_up_annual_pct / 100.0))
+        bal = bal * (1.0 + r_m) + sip
+    return bal
+
+
+def _compute_monthly_emi(principal: float, annual_rate_pct: float, tenure_months: int) -> float:
+    if principal <= 0 or tenure_months <= 0:
+        return 0.0
+    r = (annual_rate_pct / 100.0) / 12.0
+    if r <= 0:
+        return principal / tenure_months
+    factor = (1.0 + r) ** tenure_months
+    return principal * r * factor / (factor - 1.0)
+
+
+def _remaining_tenure_after_prepayment(
+    principal: float,
+    annual_rate_pct: float,
+    monthly_emi: float,
+    prepayment: float,
+    orig_tenure_months: int,
+) -> Dict[str, Any]:
+    new_principal = max(0.0, principal - max(0.0, prepayment))
+    if new_principal <= 0:
+        orig_total_paid = monthly_emi * orig_tenure_months
+        return {
+            "new_principal": 0.0,
+            "new_tenure_months": 0,
+            "months_saved": orig_tenure_months,
+            "interest_saved": _round2(max(0.0, orig_total_paid - principal)),
+        }
+    r = (annual_rate_pct / 100.0) / 12.0
+    if r <= 0:
+        new_months = int((new_principal / monthly_emi) + 0.9999) if monthly_emi > 0 else orig_tenure_months
+        return {
+            "new_principal": _round2(new_principal),
+            "new_tenure_months": new_months,
+            "months_saved": max(0, orig_tenure_months - new_months),
+            "interest_saved": 0.0,
+        }
+    bal = new_principal
+    months = 0
+    total_paid_new = 0.0
+    while bal > 0.01 and months < 600:
+        interest = bal * r
+        if monthly_emi <= interest:
+            months = orig_tenure_months
+            break
+        payment = min(monthly_emi, bal + interest)
+        bal = bal + interest - payment
+        total_paid_new += payment
+        months += 1
+    orig_total_interest = max(0.0, monthly_emi * orig_tenure_months - principal)
+    new_total_interest = max(0.0, total_paid_new - new_principal)
+    return {
+        "new_principal": _round2(new_principal),
+        "new_tenure_months": months,
+        "months_saved": max(0, orig_tenure_months - months),
+        "interest_saved": _round2(max(0.0, orig_total_interest - new_total_interest)),
+    }
+
+
+def forecast_cashflow_30_60_90(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Deterministic 30 / 60 / 90-day cash flow forecast explicitly separating:
+    - ACTUAL: current liquid balance
+    - ESTIMATED: scheduled recurring income, recurring expenses, EMIs, upcoming bills, SIPs
+    - PREDICTED: variable discretionary daily/monthly burn
+    """
+    currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
+    starting_cash = float(to_decimal(inputs.get("liquid_cash", 0)))
+    monthly_expected_income = float(max(Decimal("0"), to_decimal(inputs.get("expected_monthly_income", 0))))
+    monthly_recurring_expenses = float(max(Decimal("0"), to_decimal(inputs.get("recurring_monthly_expenses", 0))))
+    monthly_emi = float(max(Decimal("0"), to_decimal(inputs.get("monthly_emi_obligations", 0))))
+    monthly_sip = float(max(Decimal("0"), to_decimal(inputs.get("monthly_sip_obligations", 0))))
+    upcoming_bills_30d = float(max(Decimal("0"), to_decimal(inputs.get("upcoming_bills_30d", 0))))
+    predicted_variable_monthly_spend = float(max(Decimal("0"), to_decimal(inputs.get("predicted_variable_monthly_spend", 0))))
+
+    scheduled_items = inputs.get("scheduled_obligations") or []
+    # Optional itemized obligations with days_until_due (1..90) and amount
+    itemized_30 = 0.0
+    itemized_60 = 0.0
+    itemized_90 = 0.0
+    if isinstance(scheduled_items, list):
+        for item in scheduled_items:
+            if not isinstance(item, dict):
+                continue
+            days_due = int(item.get("days_until_due", 30))
+            amt = float(max(Decimal("0"), to_decimal(item.get("amount", 0))))
+            if 0 <= days_due <= 30:
+                itemized_30 += amt
+            if 0 <= days_due <= 60:
+                itemized_60 += amt
+            if 0 <= days_due <= 90:
+                itemized_90 += amt
+
+    horizons: List[Dict[str, Any]] = []
+    shortfall_warnings: List[str] = []
+
+    for days, mult in ((30, 1.0), (60, 2.0), (90, 3.0)):
+        est_income = monthly_expected_income * mult
+        est_recurring = monthly_recurring_expenses * mult
+        est_emi = monthly_emi * mult
+        est_sip = monthly_sip * mult
+        extra_bills = upcoming_bills_30d if days == 30 else upcoming_bills_30d
+        itemized_extra = itemized_30 if days == 30 else (itemized_60 if days == 60 else itemized_90)
+        est_bills = max(extra_bills, itemized_extra)
+        pred_variable = predicted_variable_monthly_spend * mult
+
+        total_outflow = est_recurring + est_emi + est_sip + est_bills + pred_variable
+        net_change = est_income - total_outflow
+        projected_balance = starting_cash + net_change
+
+        if projected_balance < 0:
+            shortfall_warnings.append(
+                f"{days}-day projected cash balance turns negative ({_round2(projected_balance):,.2f} {currency})."
+            )
+        elif starting_cash > 0 and projected_balance < starting_cash * 0.25:
+            shortfall_warnings.append(
+                f"{days}-day projected cash drops below 25% of current liquid reserves."
+            )
+
+        horizons.append({
+            "horizon_days": days,
+            "starting_liquid_balance": _round2(starting_cash),
+            "expected_income": _round2(est_income),
+            "recurring_expenses": _round2(est_recurring),
+            "emi_obligations": _round2(est_emi),
+            "sip_obligations": _round2(est_sip),
+            "upcoming_bills": _round2(est_bills),
+            "predicted_variable_spend": _round2(pred_variable),
+            "total_projected_outflows": _round2(total_outflow),
+            "projected_net_cashflow": _round2(net_change),
+            "projected_cash_balance": _round2(projected_balance),
+            "status": "DEFICIT" if projected_balance < 0 else ("TIGHT" if projected_balance < est_emi + est_bills else "HEALTHY"),
+        })
+
+    return {
+        "currency": currency,
+        "starting_liquid_balance": _round2(starting_cash),
+        "data_classification": {
+            "starting_liquid_balance": "ACTUAL",
+            "expected_income": "ESTIMATED",
+            "recurring_expenses": "ESTIMATED",
+            "emi_obligations": "ESTIMATED",
+            "sip_obligations": "ESTIMATED",
+            "upcoming_bills": "ESTIMATED",
+            "predicted_variable_spend": "PREDICTED",
+            "projected_cash_balance": "PREDICTED",
+        },
+        "horizons": horizons,
+        "shortfall_warnings": shortfall_warnings,
+    }
+
+
+def forecast_wealth_scenarios(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Deterministic multi-horizon wealth forecast across best_case, base_case, and adverse_case,
+    including inflation-adjusted real wealth and retirement corpus estimation.
+    """
+    currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
+    current_net_worth = float(to_decimal(inputs.get("current_net_worth", 0)))
+    current_investments = float(max(Decimal("0"), to_decimal(inputs.get("current_investments", current_net_worth))))
+    monthly_investment = float(max(Decimal("0"), to_decimal(inputs.get("monthly_investment", 0))))
+    step_up_pct = float(to_decimal(inputs.get("annual_sip_step_up_pct", 5.0)))
+    horizon_years = max(1, min(50, int(inputs.get("horizon_years", 20))))
+    inflation_pct = max(0.0, min(20.0, float(to_decimal(inputs.get("inflation_pct", 6.0)))))
+
+    base_return_pct = float(to_decimal(inputs.get("base_annual_return_pct", 11.0)))
+    best_return_pct = float(to_decimal(inputs.get("best_annual_return_pct", base_return_pct + 3.0)))
+    adverse_return_pct = float(to_decimal(inputs.get("adverse_annual_return_pct", max(2.0, base_return_pct - 4.0))))
+
+    current_age = inputs.get("current_age")
+    retirement_age = inputs.get("retirement_age")
+    monthly_retirement_expense = inputs.get("expected_monthly_retirement_expense")
+    safe_withdrawal_rate_pct = float(to_decimal(inputs.get("safe_withdrawal_rate_pct", 4.0)))
+
+    yearly_trajectory: List[Dict[str, Any]] = []
+    for yr in range(1, horizon_years + 1):
+        months = yr * 12
+        infl_factor = (1.0 + inflation_pct / 100.0) ** yr
+        non_inv_delta = current_net_worth - current_investments
+
+        base_nom = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, base_return_pct, months, step_up_pct)
+        best_nom = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, best_return_pct, months, step_up_pct)
+        adv_nom = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, adverse_return_pct, months, step_up_pct)
+
+        yearly_trajectory.append({
+            "year": yr,
+            "base_nominal": _round2(base_nom),
+            "base_real_inflation_adjusted": _round2(base_nom / infl_factor),
+            "best_nominal": _round2(best_nom),
+            "best_real_inflation_adjusted": _round2(best_nom / infl_factor),
+            "adverse_nominal": _round2(adv_nom),
+            "adverse_real_inflation_adjusted": _round2(adv_nom / infl_factor),
+        })
+
+    final_point = yearly_trajectory[-1]
+
+    retirement_estimate: Optional[Dict[str, Any]] = None
+    if current_age is not None and retirement_age is not None:
+        yrs_to_ret = max(0, int(retirement_age) - int(current_age))
+        ret_months = yrs_to_ret * 12
+        ret_infl = (1.0 + inflation_pct / 100.0) ** yrs_to_ret
+        projected_ret_corpus = _future_value_lump_and_sip(
+            current_investments, monthly_investment, base_return_pct, ret_months, step_up_pct
+        )
+        monthly_exp_today = float(max(Decimal("0"), to_decimal(monthly_retirement_expense or 0)))
+        inflated_monthly_exp = monthly_exp_today * ret_infl
+        annual_ret_exp = inflated_monthly_exp * 12.0
+        required_corpus = (annual_ret_exp / (safe_withdrawal_rate_pct / 100.0)) if safe_withdrawal_rate_pct > 0 else annual_ret_exp * 25.0
+        shortfall = max(0.0, required_corpus - projected_ret_corpus)
+        surplus = max(0.0, projected_ret_corpus - required_corpus)
+        retirement_estimate = {
+            "years_to_retirement": yrs_to_ret,
+            "projected_corpus_nominal": _round2(projected_ret_corpus),
+            "projected_corpus_real_today": _round2(projected_ret_corpus / ret_infl) if ret_infl > 0 else _round2(projected_ret_corpus),
+            "inflated_monthly_expense_at_retirement": _round2(inflated_monthly_exp),
+            "required_corpus_for_swr": _round2(required_corpus),
+            "shortfall": _round2(shortfall),
+            "surplus": _round2(surplus),
+            "on_track": shortfall <= 0.0,
+            "safe_withdrawal_rate_pct": safe_withdrawal_rate_pct,
+        }
+
+    return {
+        "currency": currency,
+        "assumptions": {
+            "horizon_years": horizon_years,
+            "inflation_pct": inflation_pct,
+            "step_up_annual_pct": step_up_pct,
+            "returns_pct": {
+                "best_case": best_return_pct,
+                "base_case": base_return_pct,
+                "adverse_case": adverse_return_pct,
+            },
+        },
+        "summary": {
+            "current_net_worth": _round2(current_net_worth),
+            "base_case_end_nominal": final_point["base_nominal"],
+            "base_case_end_real": final_point["base_real_inflation_adjusted"],
+            "best_case_end_nominal": final_point["best_nominal"],
+            "adverse_case_end_nominal": final_point["adverse_nominal"],
+        },
+        "trajectory": yearly_trajectory,
+        "retirement_estimate": retirement_estimate,
+        "data_classification": "PREDICTED_DETERMINISTIC",
+    }
+
+
+def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Non-mutating Financial Scenario Simulator.
+    Simulates salary change, job loss, major expense, additional SIP, loan prepayment,
+    market correction, and monthly savings delta without mutating any stored records.
+    """
+    currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
+    liquid_cash = float(max(Decimal("0"), to_decimal(inputs.get("liquid_cash", 0))))
+    equity_and_mf_value = float(max(Decimal("0"), to_decimal(inputs.get("invested_market_assets", 0))))
+    other_assets_value = float(max(Decimal("0"), to_decimal(inputs.get("other_assets", 0))))
+    total_liabilities = float(max(Decimal("0"), to_decimal(inputs.get("total_liabilities", 0))))
+
+    monthly_income = float(max(Decimal("0"), to_decimal(inputs.get("monthly_income", 0))))
+    monthly_expense = float(max(Decimal("0"), to_decimal(inputs.get("monthly_expense", 0))))
+    monthly_sip = float(max(Decimal("0"), to_decimal(inputs.get("monthly_investment", 0))))
+    horizon_years = max(1, min(40, int(inputs.get("horizon_years", 10))))
+    expected_return_pct = float(to_decimal(inputs.get("base_annual_return_pct", 11.0)))
+
+    # Scenario shock inputs
+    salary_change_pct = float(to_decimal(inputs.get("salary_change_pct", 0.0)))
+    job_loss_months = max(0, min(36, int(inputs.get("job_loss_months", 0))))
+    major_expense = float(max(Decimal("0"), to_decimal(inputs.get("major_expense", 0))))
+    additional_monthly_investment = float(to_decimal(inputs.get("additional_monthly_investment", 0)))
+    monthly_savings_delta = float(to_decimal(inputs.get("monthly_savings_delta", 0)))
+    market_shock_pct = float(max(Decimal("-95"), min(Decimal("200"), to_decimal(inputs.get("market_shock_pct", 0)))))
+
+    # Optional loan prepayment sub-simulation
+    loan_principal = float(max(Decimal("0"), to_decimal(inputs.get("loan_principal", 0))))
+    loan_rate_pct = float(max(Decimal("0"), to_decimal(inputs.get("loan_interest_rate_pct", 9.0))))
+    loan_tenure_months = max(0, int(inputs.get("loan_remaining_months", 0)))
+    loan_prepayment = float(max(Decimal("0"), to_decimal(inputs.get("loan_prepayment_amount", 0))))
+
+    baseline_net_worth = (liquid_cash + equity_and_mf_value + other_assets_value) - total_liabilities
+    baseline_surplus = monthly_income - monthly_expense
+    baseline_runway_months = (liquid_cash / monthly_expense) if monthly_expense > 0 else None
+    baseline_future_inv = _future_value_lump_and_sip(
+        equity_and_mf_value, monthly_sip, expected_return_pct, horizon_years * 12
+    )
+    baseline_horizon_nw = liquid_cash + other_assets_value + baseline_future_inv - total_liabilities
+
+    # Apply non-mutating scenario shocks
+    sim_income = max(0.0, monthly_income * (1.0 + salary_change_pct / 100.0))
+    sim_expense = max(0.0, monthly_expense - monthly_savings_delta)
+    sim_market_assets = max(0.0, equity_and_mf_value * (1.0 + market_shock_pct / 100.0))
+
+    cash_drain = major_expense + (job_loss_months * sim_expense) + loan_prepayment
+    sim_liquid_cash = liquid_cash - cash_drain
+    emergency_deficit = abs(min(0.0, sim_liquid_cash))
+    effective_liquid_after = max(0.0, sim_liquid_cash)
+
+    # If liquid cash is exhausted, shortfall eats into market assets
+    if emergency_deficit > 0:
+        sim_market_assets = max(0.0, sim_market_assets - emergency_deficit)
+
+    sim_liabilities = max(0.0, total_liabilities - min(total_liabilities, loan_prepayment))
+    sim_monthly_sip = max(0.0, monthly_sip + additional_monthly_investment + max(0.0, monthly_savings_delta))
+
+    # During job loss months, new SIP pauses
+    active_sip_months = max(0, (horizon_years * 12) - job_loss_months)
+    # Grow after job loss window
+    sim_future_inv = _future_value_lump_and_sip(
+        sim_market_assets, sim_monthly_sip, expected_return_pct, active_sip_months
+    )
+    if job_loss_months > 0:
+        sim_future_inv = sim_future_inv * ((1.0 + (expected_return_pct / 100.0) / 12.0) ** job_loss_months)
+
+    sim_immediate_nw = (effective_liquid_after + sim_market_assets + other_assets_value) - sim_liabilities
+    sim_horizon_nw = effective_liquid_after + other_assets_value + sim_future_inv - sim_liabilities
+    sim_runway_months = (effective_liquid_after / sim_expense) if sim_expense > 0 else None
+
+    prepayment_impact = None
+    if loan_principal > 0 and loan_tenure_months > 0 and loan_prepayment > 0:
+        emi = _compute_monthly_emi(loan_principal, loan_rate_pct, loan_tenure_months)
+        prepayment_impact = _remaining_tenure_after_prepayment(
+            loan_principal, loan_rate_pct, emi, loan_prepayment, loan_tenure_months
+        )
+
+    return {
+        "currency": currency,
+        "mutated_records": False,
+        "baseline": {
+            "immediate_net_worth": _round2(baseline_net_worth),
+            "monthly_surplus": _round2(baseline_surplus),
+            "emergency_runway_months": round(baseline_runway_months, 2) if baseline_runway_months is not None else None,
+            "horizon_years": horizon_years,
+            "projected_horizon_net_worth": _round2(baseline_horizon_nw),
+        },
+        "simulated": {
+            "immediate_net_worth": _round2(sim_immediate_nw),
+            "monthly_income": _round2(sim_income),
+            "monthly_expense": _round2(sim_expense),
+            "monthly_surplus": _round2(sim_income - sim_expense),
+            "liquid_cash_after_shock": _round2(effective_liquid_after),
+            "cash_shortfall_requiring_liquidation": _round2(emergency_deficit),
+            "emergency_runway_months": round(sim_runway_months, 2) if sim_runway_months is not None else None,
+            "projected_horizon_net_worth": _round2(sim_horizon_nw),
+        },
+        "delta": {
+            "immediate_net_worth_delta": _round2(sim_immediate_nw - baseline_net_worth),
+            "horizon_net_worth_delta": _round2(sim_horizon_nw - baseline_horizon_nw),
+            "monthly_surplus_delta": _round2((sim_income - sim_expense) - baseline_surplus),
+        },
+        "loan_prepayment_impact": prepayment_impact,
+    }
+
+
+class WealthForecastEngine(BaseCalculator):
+    """Unified entrypoint for Cash Flow 30/60/90, Wealth Forecasting, and What-If Simulation."""
+
+    CALCULATION_TYPE = "WEALTH_FORECAST"
+    ENGINE_VERSION = "1.0.0"
+    FORMULA_VERSION = "1.0.0"
+
+    def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        mode = str(inputs.get("mode") or "wealth_forecast").strip().lower()
+        if mode == "cashflow_30_60_90":
+            return forecast_cashflow_30_60_90(inputs)
+        if mode == "scenario_simulate":
+            return simulate_what_if_scenario(inputs)
+        return forecast_wealth_scenarios(inputs)

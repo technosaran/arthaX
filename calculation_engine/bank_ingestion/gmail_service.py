@@ -25,6 +25,11 @@ from .models import StatementParseResult
 from .pdf_decryptor import compute_file_hash, prioritize_passwords_by_hint
 from ..intelligence import classifier, match_internal_transfers, TransactionClassificationInput
 from ..investment_ingestion import investment_parser_registry
+from ..utils.launch_cutoff import (
+    clamp_after_date,
+    enforce_query_after_cutoff,
+    is_before_launch_cutoff,
+)
 
 
 logger = logging.getLogger("arthax.gmail_ingestion")
@@ -793,8 +798,9 @@ class GmailStatementIngestor:
             clean_date = str(after_date).strip()
             if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
                 raise ValueError("Invalid after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            clean_date = clamp_after_date(clean_date) or clean_date
             q += f" after:{clean_date}"
-        return q
+        return enforce_query_after_cutoff(q)
 
     def build_cas_query(self, after_date: Optional[str] = None) -> str:
         q = DEFAULT_GMAIL_CAS_QUERY
@@ -802,8 +808,9 @@ class GmailStatementIngestor:
             clean_date = str(after_date).strip()
             if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
                 raise ValueError("Invalid cas_after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            clean_date = clamp_after_date(clean_date) or clean_date
             q += f" after:{clean_date}"
-        return q
+        return enforce_query_after_cutoff(q)
 
     def build_alert_query(self, after_date: Optional[str] = None) -> str:
         q = DEFAULT_GMAIL_ALERT_QUERY
@@ -811,8 +818,9 @@ class GmailStatementIngestor:
             clean_date = str(after_date).strip()
             if not re.fullmatch(r"\d{4}[/-]\d{2}[/-]\d{2}", clean_date):
                 raise ValueError("Invalid after_date format; expected YYYY-MM-DD or YYYY/MM/DD.")
+            clean_date = clamp_after_date(clean_date) or clean_date
             q += f" after:{clean_date}"
-        return q
+        return enforce_query_after_cutoff(q)
 
     def _make_api_request(self, endpoint_url: str, max_retries: int = 3) -> Dict[str, Any]:
         """
@@ -1403,6 +1411,8 @@ class GmailStatementIngestor:
                             "city": parsed_alert.get("city"),
                         },
                     }
+                    if is_before_launch_cutoff(parsed_alert_date.isoformat()):
+                        continue
                     alert_transactions.append(alert_dict)
                     total_transactions += 1
                     continue

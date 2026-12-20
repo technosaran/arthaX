@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   TextInput,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -27,7 +28,7 @@ import { COMPACT_HIT_SLOP, getScrollBottomPadding, NUMERIC_KEYBOARD } from '../.
 export const AccountsScreen = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { accounts, isRefreshing, refreshData, createNewAccount } = useFinancial();
+  const { accounts, isLoading, isRefreshing, refreshData, createNewAccount } = useFinancial();
 
   const [filterType, setFilterType] = useState<'ALL' | 'SAVINGS' | 'CREDIT_CARD' | 'INVESTMENT'>('ALL');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(accounts[0]?.id || null);
@@ -214,7 +215,30 @@ export const AccountsScreen = () => {
         </View>
 
         {/* Stacked Cards Deck */}
-        {filteredAccounts.map((account, index) => {
+        {isLoading && filteredAccounts.length === 0 ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center', gap: 10 }}>
+            <ActivityIndicator size="small" color={colors.primary} />
+            <Text style={{ fontSize: 13, color: colors.textMuted }}>Loading accounts...</Text>
+          </View>
+        ) : filteredAccounts.length === 0 ? (
+          <View
+            style={{
+              padding: 28,
+              borderRadius: 20,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.card,
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>No accounts found</Text>
+            <Text style={{ fontSize: 13, color: colors.textMuted, textAlign: 'center' }}>
+              Tap "Link Card" above to add a bank account, credit card, or investment account.
+            </Text>
+          </View>
+        ) : (
+        filteredAccounts.map((account, index) => {
           const isSelected = selectedAccountId === account.id;
           return (
             <View
@@ -290,7 +314,8 @@ export const AccountsScreen = () => {
               )}
             </View>
           );
-        })}
+        })
+        )}
       </ScrollView>
 
       {/* Link Account Modal */}

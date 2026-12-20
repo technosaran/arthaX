@@ -17,6 +17,11 @@ import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import { recordParserTelemetry } from "@/utils/telemetry";
 import { emitDurableParserTelemetry } from "@/lib/backend/durableTelemetry";
+import {
+  filterRowsFromLaunchCutoff,
+  isBeforeLaunchCutoff,
+  isLaunchCutoffActive,
+} from "@/utils/launchCutoff";
 import crypto from "crypto";
 
 export const maxDuration = 120;
@@ -107,7 +112,7 @@ export const POST = createApiRoute({
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const validatedFile = await validateUploadedStatementFile(file);
+      const validatedFile = await validateUploadedStatementFile(file, { allowXlsx: true });
       if (!validatedFile.ok) {
         return apiError(validatedFile.error, validatedFile.code, 400, undefined, req);
       }
@@ -508,7 +513,25 @@ export const POST = createApiRoute({
         raw_metadata?: Record<string, unknown>;
       }
 
-      transactions = await enrichAmbiguousTransactions(transactions as StatementTxInput[]);
+      const enrichedTransactions = await enrichAmbiguousTransactions(transactions as StatementTxInput[]);
+      const { kept: launchFilteredTransactions } = filterRowsFromLaunchCutoff(
+        enrichedTransactions,
+        (t) => t.transaction_date
+      );
+      if (
+        isLaunchCutoffActive() &&
+        ((metadata.statement_period_end && isBeforeLaunchCutoff(metadata.statement_period_end)) ||
+          (enrichedTransactions.length > 0 && launchFilteredTransactions.length === 0))
+      ) {
+        return apiError(
+          "Statements prior to January 1, 2027 cannot be imported (live launch cutoff).",
+          "PRE_LAUNCH_CUTOFF",
+          422,
+          undefined,
+          req
+        );
+      }
+      transactions = launchFilteredTransactions;
 
       const buildLedgerAndCanonicalRows = (resolvedAccountId: string) => {
         const occurrenceCounter = new Map<string, number>();

@@ -19,6 +19,13 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import {
+  PRODUCTION_APP_HOSTS,
+  PRODUCTION_SUPABASE_PROJECT_REF,
+  STAGING_SUPABASE_PROJECT_REF,
+  extractSupabaseProjectRef,
+  inspectSupabaseKeyClaims,
+} from "../src/utils/envIsolation";
 
 function loadLocalEnv(): void {
   for (const fname of [".env.local", ".env"]) {
@@ -464,8 +471,23 @@ async function main() {
   }
 
   const parsedHost = new URL(url).hostname.toLowerCase();
-  if (BLOCKED_PRODUCTION_HOSTS.has(parsedHost)) {
+  const stagingRef = extractSupabaseProjectRef(url);
+  if (
+    BLOCKED_PRODUCTION_HOSTS.has(parsedHost) ||
+    PRODUCTION_APP_HOSTS.has(parsedHost) ||
+    stagingRef === PRODUCTION_SUPABASE_PROJECT_REF
+  ) {
     throw new Error(`Refusing to run against production host: ${parsedHost}`);
+  }
+  if (stagingRef !== STAGING_SUPABASE_PROJECT_REF) {
+    throw new Error(`STAGING_SUPABASE_URL ref "${stagingRef || parsedHost}" must match "${STAGING_SUPABASE_PROJECT_REF}".`);
+  }
+  const keyClaims = inspectSupabaseKeyClaims(anonKey);
+  if (keyClaims.kind === "sb_secret" || keyClaims.role === "service_role") {
+    throw new Error("STAGING_SUPABASE_ANON_KEY must not be a service_role key.");
+  }
+  if (keyClaims.ref && keyClaims.ref !== STAGING_SUPABASE_PROJECT_REF) {
+    throw new Error("STAGING_SUPABASE_ANON_KEY JWT ref mismatch against staging.");
   }
   if (
     process.env.NEXT_PUBLIC_SUPABASE_URL &&

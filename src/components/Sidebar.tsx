@@ -22,6 +22,7 @@ import {
   Trophy,
   ReceiptIndianRupee,
   Scissors,
+  Building2,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
@@ -65,6 +66,7 @@ export const NAV_ITEMS: NavItemDef[] = [
   // Planning
   { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning" },
   { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning" },
+  { id: "wealth", label: "Wealth Vault", icon: Building2, group: "finance", section: "Planning" },
 
   // Tax & Harvesting
   { id: "tax", label: "Tax Overview", icon: ReceiptIndianRupee, group: "tax", section: "Tax & Harvesting" },
@@ -111,7 +113,7 @@ export default function Sidebar({
   const investmentItems = NAV_ITEMS.filter((item) =>
     ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno"].includes(item.id)
   );
-  const planningItems = NAV_ITEMS.filter((item) => ["goals", "family"].includes(item.id));
+  const planningItems = NAV_ITEMS.filter((item) => ["goals", "family", "wealth"].includes(item.id));
   const taxItems = NAV_ITEMS.filter((item) => item.group === "tax");
   const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
 

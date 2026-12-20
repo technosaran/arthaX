@@ -15,6 +15,8 @@ from .kotak_adapter import KotakBankAdapter
 from .indian_bank_adapter import IndianBankAdapter
 from .generic_pdf_adapter import GenericPdfBankAdapter, detect_bank_name_from_text
 from .generic_csv_adapter import GenericCsvBankAdapter
+from .credit_card_adapter import CreditCardStatementAdapter
+from .xlsx_reader import convert_xlsx_to_csv_bytes
 from .models import StatementParseResult
 from .pdf_decryptor import (
     compute_file_hash,
@@ -32,6 +34,7 @@ class StatementParserRegistry:
     def __init__(self):
         # Ordered by specificity: dedicated bank adapters first, generic fallbacks last
         self.adapters: List[BaseBankAdapter] = [
+            CreditCardStatementAdapter(),
             SbiBankAdapter(),
             HdfcBankAdapter(),
             IciciBankAdapter(),
@@ -91,6 +94,23 @@ class StatementParserRegistry:
         """
         file_hash = compute_file_hash(content)
         fn_lower = filename.lower()
+        is_xlsx = fn_lower.endswith(".xlsx")
+        if is_xlsx:
+            try:
+                csv_bytes, xlsx_meta = convert_xlsx_to_csv_bytes(content)
+                content = csv_bytes
+                filename = filename[:-5] + ".csv"
+                fn_lower = filename.lower()
+                if metadata is None:
+                    metadata = {}
+                metadata = {**metadata, "xlsx_converted": True, **xlsx_meta}
+            except Exception as xlsx_err:
+                return GenericCsvBankAdapter()._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"XLSX conversion failed: {xlsx_err}",
+                    error_code="XLSX_PARSE_ERROR",
+                )
         is_pdf = fn_lower.endswith(".pdf") or content.startswith(b"%PDF")
         best_candidate: Optional[StatementParseResult] = None
         diagnostic_failure: Optional[StatementParseResult] = None
@@ -318,7 +338,7 @@ class StatementParserRegistry:
             # skip irrelevant dedicated bank adapters so they don't re-open the PDF via can_parse().
             if (
                 pdf_inspected
-                and adapter_bank not in ("GENERIC_PDF", "GENERIC_CSV")
+                and adapter_bank not in ("GENERIC_PDF", "GENERIC_CSV", "CREDIT_CARD")
                 and detected_pdf_bank
                 and detected_pdf_bank != "BANK"
                 and adapter_bank != detected_pdf_bank

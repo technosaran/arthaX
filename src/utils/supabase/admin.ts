@@ -1,7 +1,9 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 function resolveSupabaseAdminConfig() {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+
   const supabaseUrl =
     process.env.NEXT_PUBLIC_SUPABASE_URL ||
     process.env.SUPABASE_URL ||
@@ -36,6 +38,11 @@ export function getSupabaseAdmin(): SupabaseClient {
         : "[Supabase Admin] NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required in non-test environments."
     );
   }
+
+  validateEnvironmentIsolation({
+    context: "server",
+    requireSupabaseConfig: !isTest,
+  });
 
   const sig = `${supabaseUrl}::${supabaseServiceKey}`;
   if (cachedClient && cachedConfigSignature === sig) {

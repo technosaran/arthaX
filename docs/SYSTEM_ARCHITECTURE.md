@@ -44,3 +44,7 @@ flowchart LR
    - Enforces Row Level Security across all user tables (`relrowsecurity = true`) and executes multi-table mutations inside atomic `SECURITY DEFINER` RPCs with `SET search_path = public, pg_temp`.
 5. **Compiler-AST Dependency Guard (`tests/architectureBoundaries.test.ts`, `test_architecture_boundaries.py`):**
    - Verifies zero circular dependencies across static ESM imports, re-exports, dynamic `import()`, and `require()` in `src/` and Python modules.
+6. **Centralized Environment & Project-Ref Isolation (`src/utils/envIsolation.ts`, `calculation_engine/api/env_isolation.py`, `mobile/src/api/envGuard.ts`):**
+   - Enforces explicit environment modes (`development`, `test`, `staging`, `production`) via `ARTHAX_ENV` / `NEXT_PUBLIC_ARTHAX_ENV` / `EXPO_PUBLIC_ARTHAX_ENV` and runtime signals.
+   - Blocks production Supabase project ref (`fvpfzbuoizzjwgekuhot`) and production app domains in `development`, `test`, and `staging` across Next.js SSR/API/Middleware/Browser, MCP, Python FastAPI, Vitest, Playwright, and Expo mobile.
+   - Blocks staging Supabase project ref (`vpqsjvnfiilxxqpnfbqb`) in `production`, prevents `service_role` / `sb_secret_` exposure in `NEXT_PUBLIC_*` / `EXPO_PUBLIC_*`, and verifies JWT `ref` claims match the configured Supabase URL.

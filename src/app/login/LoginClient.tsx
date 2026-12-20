@@ -157,11 +157,18 @@ export default function LoginClient() {
 
     const supabase = createClient();
     const cleanEmail = email.trim().toLowerCase();
+    const isValidEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
 
     // 1. FORGOT PASSWORD MODE
     if (mode === "forgot") {
       if (!cleanEmail) {
         const msg = "Please enter your registered email address.";
+        setFieldErrors({ email: msg });
+        setErrorMessage(msg);
+        return;
+      }
+      if (!isValidEmail(cleanEmail)) {
+        const msg = "Please enter a valid email address.";
         setFieldErrors({ email: msg });
         setErrorMessage(msg);
         return;
@@ -196,7 +203,7 @@ export default function LoginClient() {
         setErrorMessage(msg);
         return;
       }
-      if (!cleanEmail) {
+      if (!cleanEmail || !isValidEmail(cleanEmail)) {
         const msg = "Please enter a valid email address.";
         setFieldErrors({ email: msg });
         setErrorMessage(msg);
@@ -277,6 +284,12 @@ export default function LoginClient() {
     // 3. SIGN IN MODE
     if (!cleanEmail) {
       const msg = "Please enter your email address.";
+      setFieldErrors({ email: msg });
+      setErrorMessage(msg);
+      return;
+    }
+    if (!isValidEmail(cleanEmail)) {
+      const msg = "Please enter a valid email address.";
       setFieldErrors({ email: msg });
       setErrorMessage(msg);
       return;

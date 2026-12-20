@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { isValidUuid } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
+import { clampDateStringToLaunchCutoff, isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { logger } from "@/utils/logger";
 
@@ -194,8 +195,14 @@ export const POST = createApiRoute({
     }
 
     const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
-    const startDate = body.start_date || todayStr;
-    const nextRunDate = body.next_run_date || startDate;
+    if (body.start_date && isBeforeLaunchCutoff(body.start_date)) {
+      return apiError("Recurring start_date prior to January 1, 2027 is not permitted.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+    if (body.next_run_date && isBeforeLaunchCutoff(body.next_run_date)) {
+      return apiError("Recurring next_run_date prior to January 1, 2027 is not permitted.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+    const startDate = clampDateStringToLaunchCutoff(body.start_date || todayStr);
+    const nextRunDate = clampDateStringToLaunchCutoff(body.next_run_date || startDate);
     const normalizedCategory =
       body.transaction_type === "transfer"
         ? "Transfers"
@@ -308,7 +315,12 @@ export const PATCH = createApiRoute({
     if (body.from_account_id !== undefined) patchPayload.from_account_id = body.from_account_id;
     if (body.to_account_id !== undefined) patchPayload.to_account_id = body.to_account_id;
     if (body.frequency !== undefined) patchPayload.frequency = body.frequency;
-    if (body.next_run_date !== undefined) patchPayload.next_run_date = body.next_run_date;
+    if (body.next_run_date !== undefined) {
+      if (isBeforeLaunchCutoff(body.next_run_date)) {
+        return apiError("Recurring next_run_date prior to January 1, 2027 is not permitted.", "VALIDATION_ERROR", 400, undefined, req);
+      }
+      patchPayload.next_run_date = body.next_run_date;
+    }
     if (body.is_active !== undefined) patchPayload.is_active = body.is_active;
     if (body.notes !== undefined) patchPayload.notes = body.notes;
 

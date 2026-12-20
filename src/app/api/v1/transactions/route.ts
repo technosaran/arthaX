@@ -8,6 +8,7 @@ import { resolveFamilyExpenseAttribution } from "@/utils/familyMatcher";
 import { isFamilyTransfer } from "@/utils/expenseFilter";
 import { buildTagsWithSemantics, ExpenseSplitItem } from "@/utils/transactionSemantics";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -241,6 +242,9 @@ export const POST = createApiRoute({
   schema: TransactionSchema,
   handler: async ({ userId, body, req }) => {
     const data = body;
+    if (isBeforeLaunchCutoff(data.date)) {
+      return apiError("Transactions prior to January 1, 2027 are not permitted (live launch cutoff).", "VALIDATION_ERROR", 400, undefined, req);
+    }
     let rpcResponse: unknown;
 
     let matchedFamilyMember = false;
@@ -486,6 +490,9 @@ export const PATCH = createApiRoute({
   idempotent: true,
   schema: TransactionUpdateSchema,
   handler: async ({ userId, body, req }) => {
+    if (isBeforeLaunchCutoff(body.date)) {
+      return apiError("Transactions prior to January 1, 2027 are not permitted (live launch cutoff).", "VALIDATION_ERROR", 400, undefined, req);
+    }
     let result: unknown;
     let rpcErr: { code?: string; message?: string } | null = null;
     let shouldSyncFamilyAfterPatch = false;

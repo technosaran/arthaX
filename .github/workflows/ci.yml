@@ -68,6 +68,7 @@ jobs:
       - name: Execute Vitest Suite
         env:
           NODE_ENV: test
+          ARTHAX_ENV: test
           SUPABASE_SERVICE_ROLE_KEY: test-service-role-key-for-unit-tests-only-min-32-chars
           ENCRYPTION_MASTER_KEY: test-encryption-master-key-must-be-at-least-32-chars!
         run: npm test
@@ -93,6 +94,8 @@ jobs:
           pip install pytest hypothesis
 
       - name: Execute Pytest Suite
+        env:
+          ARTHAX_ENV: test
         run: python -m pytest --maxfail=5
 
   mobile-checks:
@@ -140,6 +143,9 @@ jobs:
         run: npm ci
 
       - name: Run PGlite Migration & SQL Security Tests
+        env:
+          NODE_ENV: test
+          ARTHAX_ENV: test
         run: |
           npx --no-install vitest run tests/securityRemediationDb.test.ts tests/sqlFunctionSecurity.test.ts tests/postgresMigrationsAndDbBehavior.test.ts
           if [ -f tests/migrationReplay202612.test.ts ]; then
@@ -240,6 +246,7 @@ jobs:
 
       - name: Run Playwright E2E suite
         env:
+          ARTHAX_ENV: test
           NEXT_TELEMETRY_DISABLED: 1
         run: npm run test:e2e
 

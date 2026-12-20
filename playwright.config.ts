@@ -43,6 +43,8 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         E2E_TEST_MODE: "1",
+        ARTHAX_ENV: "test",
+        NEXT_PUBLIC_ARTHAX_ENV: "test",
         NODE_OPTIONS: "--require=./tests/e2e/outbound-fetch-mock.cjs",
         NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${MOCK_PORT}`,
         NEXT_PUBLIC_SUPABASE_ANON_KEY: "e2e-anon-key-placeholder",

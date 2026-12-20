@@ -17,6 +17,8 @@ from .kotak_adapter import KotakBankAdapter
 from .indian_bank_adapter import IndianBankAdapter
 from .generic_pdf_adapter import GenericPdfBankAdapter
 from .generic_csv_adapter import GenericCsvBankAdapter
+from .credit_card_adapter import CreditCardStatementAdapter, validate_credit_card_math
+from .xlsx_reader import convert_xlsx_to_csv_bytes, extract_xlsx_rows
 from .pdf_decryptor import (
     open_pdf_document,
     generate_candidate_passwords,
@@ -43,6 +45,10 @@ __all__ = [
     "IndianBankAdapter",
     "GenericPdfBankAdapter",
     "GenericCsvBankAdapter",
+    "CreditCardStatementAdapter",
+    "validate_credit_card_math",
+    "convert_xlsx_to_csv_bytes",
+    "extract_xlsx_rows",
     "open_pdf_document",
     "generate_candidate_passwords",
     "compute_file_hash",

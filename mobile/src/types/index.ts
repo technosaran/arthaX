@@ -31,6 +31,8 @@ export interface CanonicalTransaction {
   subcategory?: string;
   transaction_reference?: string;
   is_transfer?: boolean;
+  excluded_from_cashflow?: boolean;
+  family_member_id?: string | null;
   notes?: string;
   tags?: string[];
 }

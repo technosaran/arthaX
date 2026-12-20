@@ -22,7 +22,7 @@ import { logger } from "@/utils/logger";
  */
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 20, windowSeconds: 60 },
+  rateLimit: { limit: 20, windowSeconds: 60, failClosed: true, keyPrefix: "family_reconcile" },
   handler: async ({ userId, req }) => {
     const members = await fetchUserFamilyMembers(userId!);
     if (members.length === 0) {

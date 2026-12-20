@@ -23,7 +23,7 @@ services:
       - key: PYTHON_SERVICE_RELOAD
         value: "0"
       - key: ALLOWED_ORIGINS
-        value: https://arthax.vercel.app
+        value: https://arthax.vercel.app,https://arthax.technosaran.me
       - key: NEXT_PUBLIC_APP_URL
         value: https://arthax.vercel.app
       - key: NEXT_PUBLIC_SUPABASE_URL

@@ -40,6 +40,7 @@ class StatementMetadata(BaseModel):
     currency: str = "INR"
     ifsc_code: Optional[str] = None
     branch_name: Optional[str] = None
+    account_holder_name: Optional[str] = None
 
     @model_validator(mode="after")
     def _sync_reported_totals(self) -> "StatementMetadata":

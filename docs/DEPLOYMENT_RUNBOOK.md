@@ -16,7 +16,8 @@
   - Filtered rebuild triggers only on changes under `calculation_engine/**`, `api/**`, `python_service/**`, `requirements.txt`, `Dockerfile`, or `render.yaml`.
   - Health endpoint: `GET /api/py/health` (requires `INTERNAL_SERVICE_KEY` for privileged metadata, safe public heartbeat on `/api/health`).
 - **Database Tier (Supabase PostgreSQL):**
-  - Forward SQL migrations under `supabase/migrations/` deployed via `.github/workflows/deploy_migrations.yml` (Staging `vpqsjvnfiilxxqpnfbqb` + Production `fvpfzbuoizzjwgekuhot`).
+  - Forward SQL migrations under `supabase/migrations/` deployed via `.github/workflows/supabase_migrations.yml`: PGlite replay -> `deploy-staging` (`vpqsjvnfiilxxqpnfbqb` + `verifyStagingIsolation.ts` gate) -> GitHub `production` environment-approved `deploy` (`fvpfzbuoizzjwgekuhot`).
+  - Failed staging verification blocks production promotion, and pull requests never run staging or production migration jobs.
 
 ---
 

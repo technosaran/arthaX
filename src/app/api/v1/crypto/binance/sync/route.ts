@@ -15,6 +15,7 @@ import {
 import { decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
 export async function POST(req: NextRequest) {
@@ -198,6 +199,7 @@ export async function POST(req: NextRequest) {
       if (res.status === "fulfilled" && res.value.success && res.value.data) {
         const parsed = parseBinanceRawTrades(res.value.data);
         for (const t of parsed) {
+          if (isBeforeLaunchCutoff(t.executedAt)) continue;
           allTradesToUpsert.push({
             user_id: userId,
             trade_id: t.tradeId,

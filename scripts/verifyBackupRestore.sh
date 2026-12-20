@@ -56,6 +56,9 @@ if [ -n "${PGPASSWORD:-}" ]; then
   export PGPASSWORD
 fi
 
+# Strictly validate that ephemeral restore drill never targets production or remote Supabase
+node "$REPO_ROOT/scripts/validateRestoreTarget.mjs" --target-env ephemeral --host "$PGHOST"
+
 WORK_DIR="$(mktemp -d)"
 chmod 700 "$WORK_DIR"
 

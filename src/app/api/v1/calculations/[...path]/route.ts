@@ -23,6 +23,10 @@ import {
   executeDebtOptimizationTS,
   executeFnoQuantTS,
   executeGoalPlanningTS,
+  executeHealthScoreFallbackTS,
+  executeCashflow306090TS,
+  executeWealthForecastTS,
+  executeScenarioSimulateTS,
   executeNetWorthTS,
   executePortfolioMetricsTS,
   executeRecurringPredictionTS,
@@ -48,6 +52,8 @@ const PYTHON_ONLY_POST_ROUTES = new Set([
   "reconciliation",
   "investments",
   "tax",
+  "fixed-income",
+  "wealth-modules",
 ]);
 
 const EMBEDDED_FALLBACK_MODULES = [
@@ -62,6 +68,8 @@ const EMBEDDED_FALLBACK_MODULES = [
   "DebtOptimizationEngine",
   "GoalPlanningEngine",
   "FnoQuantEngine",
+  "HealthScoreEngine",
+  "WealthForecastEngine",
 ];
 
 const ALLOWED_CALCULATION_POST_ROUTES = new Set([
@@ -78,6 +86,12 @@ const ALLOWED_CALCULATION_POST_ROUTES = new Set([
   "debt",
   "goals",
   "fno",
+  "health-score",
+  "forecast/cashflow",
+  "wealth-forecast",
+  "scenario-simulate",
+  "fixed-income",
+  "wealth-modules",
   ...DIRECT_PYTHON_ROUTES,
 ]);
 
@@ -155,6 +169,18 @@ function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>)
     case "fno":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeFnoQuantTS(body as any);
+    case "health-score":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeHealthScoreFallbackTS(body as any);
+    case "forecast/cashflow":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeCashflow306090TS(body as any);
+    case "wealth-forecast":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeWealthForecastTS(body as any);
+    case "scenario-simulate":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeScenarioSimulateTS(body as any);
     default:
       return null;
   }

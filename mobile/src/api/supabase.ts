@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import Constants from 'expo-constants';
+import { validateMobileSupabaseConfig } from './envGuard';
 
 const extra = (Constants.expoConfig?.extra as Record<string, string> | undefined) || {};
 
@@ -19,6 +20,11 @@ if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
     '[Supabase Mobile Config] Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_ANON_KEY environment configuration.'
   );
 }
+
+validateMobileSupabaseConfig({
+  supabaseUrl: SUPABASE_URL,
+  supabaseAnonKey: SUPABASE_ANON_KEY,
+});
 
 type SecureStoreModule = {
   getItemAsync: (key: string) => Promise<string | null>;

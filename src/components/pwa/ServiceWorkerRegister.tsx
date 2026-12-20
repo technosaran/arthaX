@@ -8,6 +8,24 @@ export default function ServiceWorkerRegister() {
       return;
     }
 
+    if (process.env.NODE_ENV !== "production") {
+      void navigator.serviceWorker.getRegistrations().then((registrations) => {
+        registrations.forEach((registration) => {
+          void registration.unregister();
+        });
+      });
+      if ("caches" in window) {
+        void caches.keys().then((keys) => {
+          keys
+            .filter((key) => key.startsWith("arthax-pwa-"))
+            .forEach((key) => {
+              void caches.delete(key);
+            });
+        });
+      }
+      return;
+    }
+
     let waitingWorker: ServiceWorker | null = null;
     let refreshing = false;
 

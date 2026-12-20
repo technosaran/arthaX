@@ -10,11 +10,14 @@ import hashlib
 import hmac
 import os
 import ssl
+import sys
 import threading
 import time
 from typing import Any, Dict, FrozenSet, Iterable, Optional, Set
 from fastapi import Depends, Header, HTTPException
 import jwt
+
+from .env_isolation import resolve_arthax_env, validate_python_environment
 
 
 ALLOWED_JWT_ROLES: FrozenSet[str] = frozenset({"authenticated"})
@@ -30,9 +33,8 @@ _JWKS_CLIENTS_LOCK = threading.Lock()
 def is_production_env() -> bool:
     """
     Fail-closed environment classifier:
-    Returns True everywhere except explicit local development (`NODE_ENV=development`,
-    `ARTHAX_ENV=development`) or active pytest execution (`PYTEST_CURRENT_TEST`).
-    Non-Vercel container deployments (Docker/Railway/ECS) without NODE_ENV are treated as production.
+    Returns True for production and staging/preview deployments, and False for
+    local development (`NODE_ENV=development`, `ARTHAX_ENV=development`) or active pytest execution.
     """
     if (
         os.getenv("NODE_ENV") == "production"
@@ -42,9 +44,11 @@ def is_production_env() -> bool:
         return True
     if os.getenv("PYTEST_CURRENT_TEST"):
         return False
-    if os.getenv("ARTHAX_ENV") == "development" or os.getenv("NODE_ENV") in ("development", "test"):
-        return False
-    return True
+    try:
+        resolved = resolve_arthax_env()
+        return resolved in ("production", "staging")
+    except ValueError:
+        return True
 
 
 def _is_dev_bypass_enabled() -> bool:
@@ -547,8 +551,9 @@ def require_admin_or_service(auth: dict = Depends(verify_auth_dependency)) -> di
 
 
 def check_startup_env_alignment() -> list[str]:
-    """Emit non-blocking startup warnings when required production env vars are missing or unseparated."""
-    if not is_production_env() or os.getenv("PYTEST_CURRENT_TEST"):
+    """Enforce centralized environment isolation and emit startup warnings when prod vars are missing."""
+    validate_python_environment()
+    if not is_production_env() or os.getenv("PYTEST_CURRENT_TEST") or "pytest" in sys.modules:
         return []
     import logging
 

@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 _DISABLE_LOCAL_DOTENV = (
     os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
     or bool(os.getenv("PYTEST_CURRENT_TEST"))
+    or "pytest" in sys.modules
     or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
     or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
 )
@@ -49,10 +50,12 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from calculation_engine.api.auth import (  # noqa: E402
+    check_startup_env_alignment,
     is_production_env,
     verify_auth_dependency,
     resolve_authorized_user_id,
 )
+from calculation_engine.api.env_isolation import validate_python_environment  # noqa: E402
 from calculation_engine.api.rate_limit import (  # noqa: E402
     check_preauth_ip_rate_limit_async,
     rate_limit_dependency,
@@ -61,6 +64,8 @@ from calculation_engine.api.rate_limit import (  # noqa: E402
 )
 from calculation_engine.api.sentry_init import init_python_sentry  # noqa: E402
 
+validate_python_environment()
+check_startup_env_alignment()
 IS_PROD = is_production_env()
 SENTRY_ENABLED = init_python_sentry(is_production=IS_PROD)
 

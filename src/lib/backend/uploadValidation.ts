@@ -11,6 +11,13 @@ const ALLOWED_CSV_MIME_TYPES = new Set([
   "application/vnd.ms-excel",
 ]);
 
+const ALLOWED_XLSX_MIME_TYPES = new Set([
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel",
+  "application/zip",
+  "application/octet-stream",
+]);
+
 const WINDOWS_1252_UNDEFINED_BYTES = new Set([0x81, 0x8d, 0x8f, 0x90, 0x9d]);
 
 function hasBinarySignaturePrefix(bytes: Buffer): boolean {
@@ -78,7 +85,7 @@ export type ValidatedStatementFile =
   | {
       ok: true;
       sanitizedFilename: string;
-      extension: ".pdf" | ".csv";
+      extension: ".pdf" | ".csv" | ".xlsx";
       bytes: Buffer;
     }
   | {
@@ -104,27 +111,40 @@ export function sanitizeUploadFilename(rawName: string): string {
 /**
  * Validates extension, MIME type, filename safety, and binary/text signatures for statement uploads.
  */
-export async function validateUploadedStatementFile(file: File): Promise<ValidatedStatementFile> {
+export async function validateUploadedStatementFile(
+  file: File,
+  options?: { allowXlsx?: boolean }
+): Promise<ValidatedStatementFile> {
+  const allowXlsx = Boolean(options?.allowXlsx);
   const rawName = (file.name || "").trim();
   const baseName = (rawName.split(/[/\\]/).pop() || "").trim();
   const lower = baseName.toLowerCase();
 
-  let extension: ".pdf" | ".csv";
+  let extension: ".pdf" | ".csv" | ".xlsx";
   if (lower.endsWith(".pdf")) {
     extension = ".pdf";
   } else if (lower.endsWith(".csv")) {
     extension = ".csv";
+  } else if (allowXlsx && lower.endsWith(".xlsx")) {
+    extension = ".xlsx";
   } else {
     return {
       ok: false,
       code: "BAD_REQUEST",
-      error: "Only PDF and CSV statement files are supported.",
+      error: allowXlsx
+        ? "Only PDF, CSV, and XLSX statement files are supported."
+        : "Only PDF and CSV statement files are supported.",
     };
   }
 
   const mime = (file.type || "").split(";")[0].trim().toLowerCase();
   if (mime) {
-    const allowedSet = extension === ".pdf" ? ALLOWED_PDF_MIME_TYPES : ALLOWED_CSV_MIME_TYPES;
+    const allowedSet =
+      extension === ".pdf"
+        ? ALLOWED_PDF_MIME_TYPES
+        : extension === ".xlsx"
+          ? ALLOWED_XLSX_MIME_TYPES
+          : ALLOWED_CSV_MIME_TYPES;
     if (!allowedSet.has(mime)) {
       return {
         ok: false,
@@ -149,6 +169,20 @@ export async function validateUploadedStatementFile(file: File): Promise<Validat
         ok: false,
         code: "BAD_REQUEST",
         error: "Invalid PDF file: missing %PDF- header signature.",
+      };
+    }
+  } else if (extension === ".xlsx") {
+    if (
+      bytes.byteLength < 4 ||
+      bytes[0] !== 0x50 ||
+      bytes[1] !== 0x4b ||
+      bytes[2] !== 0x03 ||
+      bytes[3] !== 0x04
+    ) {
+      return {
+        ok: false,
+        code: "BAD_REQUEST",
+        error: "Invalid XLSX file: missing ZIP/OpenXML header signature.",
       };
     }
   } else {

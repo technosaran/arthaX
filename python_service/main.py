@@ -20,6 +20,9 @@ _in_container = (
 )
 if (
     not os.getenv("PYTEST_CURRENT_TEST")
+    and "pytest" not in sys.modules
+    and (os.getenv("NODE_ENV") or "").strip().lower() != "test"
+    and (os.getenv("ARTHAX_ENV") or "").strip().lower() != "test"
     and not _in_container
     and not (os.getenv("NODE_ENV") == "production" or os.getenv("VERCEL_ENV") in ("production", "preview") or os.getenv("VERCEL"))
 ):

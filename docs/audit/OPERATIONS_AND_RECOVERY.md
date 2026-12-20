@@ -37,15 +37,17 @@
 
 ### Automated Pre-Upload Restore Drill
 Every nightly dump and PR/manual smoke run executes `scripts/verifyBackupRestore.sh` against an ephemeral `postgres:17-alpine` service container before artifact upload:
-1. Decodes & verifies AES-256-GCM auth tag and gzip checksum.
-2. Bootstraps required platform schemas (`extensions`, `graphql`, `vault`, stub `auth`/`storage`).
-3. Restores roles, schema, and `public.*` data cleanly.
-4. Runs `scripts/backupVerify.sql` confirming expected tables, RLS policies, and `SECURITY DEFINER` RPC counts (`50229108602` verified `RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866`).
+1. Validates destination host via `scripts/validateRestoreTarget.mjs --target-env ephemeral` (refuses any remote Supabase or production host `fvpfzbuoizzjwgekuhot`).
+2. Decodes & verifies AES-256-GCM auth tag and gzip checksum.
+3. Bootstraps required platform schemas (`extensions`, `graphql`, `vault`, stub `auth`/`storage`).
+4. Restores roles, schema, and `public.*` data cleanly.
+5. Runs `scripts/backupVerify.sql` confirming expected tables, RLS policies, and `SECURITY DEFINER` RPC counts (`50229108602` verified `RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866`).
 
 ### Production Restore Drill & Code Rollback Checklist
 1. **Database Restore (Staging First):**
    - Download `supabase-encrypted-backup-<run_id>` artifact from GitHub Actions.
    - Verify checksum & decrypt with `node scripts/backupCrypto.mjs decrypt` using `BACKUP_ENCRYPTION_PASSPHRASE`.
+   - Validate target before any restore write with `node scripts/validateRestoreTarget.mjs`: staging restores require `vpqsjvnfiilxxqpnfbqb` + `CONFIRM_STAGING_RESTORE=YES`; production recovery requires `fvpfzbuoizzjwgekuhot` + `CONFIRM_PRODUCTION_RESTORE=YES` + `PRODUCTION_RESTORE_APPROVAL_ID`.
    - Restore to Staging (`vpqsjvnfiilxxqpnfbqb`) first and run `verifyStagingIsolation.ts` + `verifyAll17SecurityDefinerRpcs.ts` before applying targeted table recovery to Production (`fvpfzbuoizzjwgekuhot`).
 2. **Database Migrations Rollback:**
    - Never rewrite/delete historical migrations (`supabase/migrations/`); deploy a compensating forward migration tested via `migrationReplay202612.test.ts` (PGlite) first.

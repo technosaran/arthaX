@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
+import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -42,6 +43,7 @@ export async function GET(request: Request) {
   }
 
   if (code) {
+    validateEnvironmentIsolation({ context: "server" });
     const cookieStore = await cookies();
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
     const supabaseKey =

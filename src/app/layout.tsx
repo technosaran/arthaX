@@ -181,7 +181,7 @@ export default async function RootLayout({
             </ThemeProvider>
           </AuthProvider>
         </QueryProvider>
-        <Analytics />
+        {Boolean(process.env.VERCEL || process.env.VERCEL_ENV) && <Analytics />}
       </body>
     </html>
   );

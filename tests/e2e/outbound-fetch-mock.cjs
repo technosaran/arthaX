@@ -41,6 +41,14 @@ if (process.env.E2E_TEST_MODE === "1" && typeof globalThis.fetch === "function" 
     if (host === "127.0.0.1" || host === "localhost" || host === "::1") {
       return originalFetch(input, init);
     }
+    if (
+      host.includes("fvpfzbuoizzjwgekuhot") ||
+      host.includes("vpqsjvnfiilxxqpnfbqb") ||
+      host === "arthax.vercel.app" ||
+      host === "arthax.technosaran.me"
+    ) {
+      throw new Error(`[E2E Isolation] Outbound fetch to live Supabase/Production host is forbidden in E2E tests: ${host}`);
+    }
 
     const pathname = parsed.pathname;
 

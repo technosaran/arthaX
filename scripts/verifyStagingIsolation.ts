@@ -12,6 +12,13 @@
  */
 
 import { createClient } from "@supabase/supabase-js";
+import {
+  PRODUCTION_APP_HOSTS,
+  PRODUCTION_SUPABASE_PROJECT_REF,
+  STAGING_SUPABASE_PROJECT_REF,
+  extractSupabaseProjectRef,
+  inspectSupabaseKeyClaims,
+} from "../src/utils/envIsolation";
 
 const BLOCKED_PRODUCTION_HOSTS = ["arthax.vercel.app"];
 
@@ -42,8 +49,30 @@ async function main() {
     process.exit(2);
   }
 
-  if (BLOCKED_PRODUCTION_HOSTS.some((h) => parsedHost.includes(h))) {
+  if (
+    BLOCKED_PRODUCTION_HOSTS.some((h) => parsedHost.includes(h)) ||
+    PRODUCTION_APP_HOSTS.has(parsedHost) ||
+    extractSupabaseProjectRef(url) === PRODUCTION_SUPABASE_PROJECT_REF
+  ) {
     console.error("[StagingIsolation] Refusing to run against production host:", parsedHost);
+    process.exit(2);
+  }
+
+  const stagingRef = extractSupabaseProjectRef(url);
+  if (stagingRef !== STAGING_SUPABASE_PROJECT_REF) {
+    console.error(
+      `[StagingIsolation] STAGING_SUPABASE_URL ref "${stagingRef || parsedHost}" does not match expected staging project "${STAGING_SUPABASE_PROJECT_REF}".`
+    );
+    process.exit(2);
+  }
+
+  const keyClaims = inspectSupabaseKeyClaims(anonKey);
+  if (keyClaims.kind === "sb_secret" || keyClaims.role === "service_role") {
+    console.error("[StagingIsolation] STAGING_SUPABASE_ANON_KEY must not be a service_role key.");
+    process.exit(2);
+  }
+  if (keyClaims.ref && keyClaims.ref !== STAGING_SUPABASE_PROJECT_REF) {
+    console.error("[StagingIsolation] STAGING_SUPABASE_ANON_KEY JWT ref does not match staging project.");
     process.exit(2);
   }
 

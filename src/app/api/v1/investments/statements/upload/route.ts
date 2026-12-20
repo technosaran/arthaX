@@ -77,7 +77,7 @@ export const POST = createApiRoute({
         return apiError("File exceeds maximum allowed size of 10MB.", "BAD_REQUEST", 400, undefined, req);
       }
 
-      const validatedFile = await validateUploadedStatementFile(file);
+      const validatedFile = await validateUploadedStatementFile(file, { allowXlsx: true });
       if (!validatedFile.ok) {
         return apiError(validatedFile.error, validatedFile.code, 400, undefined, req);
       }

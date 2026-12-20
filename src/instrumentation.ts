@@ -1,6 +1,11 @@
 import * as Sentry from "@sentry/nextjs";
+import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 export async function register() {
+  if (process.env.NEXT_PHASE !== "phase-production-build") {
+    validateEnvironmentIsolation({ context: "server" });
+  }
+
   if (process.env.NEXT_RUNTIME === "nodejs") {
     await import("./sentry.server.config");
   }

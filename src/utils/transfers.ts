@@ -16,6 +16,7 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
 import { validateMonetaryAmount } from "@/utils/money";
+import { clampDateStringToLaunchCutoff } from "@/utils/launchCutoff";
 
 export interface TransferReconciliationResult {
   success: boolean;
@@ -351,7 +352,7 @@ export async function reconcileInternalTransfers(
   try {
     const lookbackDate = new Date();
     lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
-    const lookbackDateStr = lookbackDate.toISOString().split("T")[0];
+    const lookbackDateStr = clampDateStringToLaunchCutoff(lookbackDate.toISOString().split("T")[0]);
 
     const ownerNames: string[] = [];
     try {

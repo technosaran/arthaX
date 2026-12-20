@@ -3,6 +3,14 @@
 ## 1. Overview
 The ArthaX persistence tier is hosted on PostgreSQL via **Supabase**. The schema is designed for strong transactional consistency, multi-tenant isolation through Row Level Security (RLS), atomic transfer integrity, and sub-millisecond query performance via indexed access paths.
 
+### Environment & Project Separation
+| Environment | `ARTHAX_ENV` | Supabase Project Ref | Purpose & Data Scope |
+| :--- | :--- | :--- | :--- |
+| **Production** | `production` | `fvpfzbuoizzjwgekuhot` | Live user accounts and permanent financial records (requires explicit `ARTHAX_ENV=production` or `VERCEL_ENV=production`) |
+| **Staging** | `staging` | `vpqsjvnfiilxxqpnfbqb` | Synthetic test users (`STAGING_USER_A_*`, `STAGING_USER_B_*`), RLS/RPC verification, migration staging gate, restore drills |
+| **Local Development** | `development` | `vpqsjvnfiilxxqpnfbqb` (Staging) or `127.0.0.1:54321` | Local coding; production project ref `fvpfzbuoizzjwgekuhot` is rejected at startup |
+| **Automated Tests** | `test` | Ephemeral PGlite / Mock (`127.0.0.1`) / Staging | Vitest, Playwright E2E, and Pytest suites; production credentials are strictly blocked |
+
 ---
 
 ## 2. Entity Relationship Model & Table Topology

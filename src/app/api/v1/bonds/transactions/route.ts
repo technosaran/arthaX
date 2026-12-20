@@ -11,6 +11,7 @@ import { isValidUuid } from "@/lib/backend/queryParams";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { executeOptimisticHoldingWrite, rollbackTransactionRow } from "@/lib/backend/optimisticWrite";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { addMoney, mulMoney, divMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
@@ -121,6 +122,10 @@ export async function POST(req: NextRequest) {
       notes,
       auto_advance_next_coupon,
     } = parsed.data;
+
+    if (isBeforeLaunchCutoff(transaction_date)) {
+      return apiError("Bond transactions prior to January 1, 2027 are not permitted (live launch cutoff).", "BAD_REQUEST", 400, undefined, req);
+    }
 
     if (demat_account_id) {
       const own = await verifyUserAccountOwnership(userId, demat_account_id);

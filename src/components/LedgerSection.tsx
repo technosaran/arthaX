@@ -972,8 +972,16 @@ export default function LedgerSection() {
                   return (
                     <tr
                       key={entry.id}
+                      tabIndex={0}
+                      role="button"
                       onClick={() => setSelectedVoucher(entry)}
-                      className="group transition-colors cursor-pointer hover:bg-[var(--app-card-hover)]"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedVoucher(entry);
+                        }
+                      }}
+                      className="group transition-colors cursor-pointer hover:bg-[var(--app-card-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                       style={{ borderColor: "var(--app-border-subtle)" }}
                     >
                       {/* Date */}

@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { type JWK, User } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
+import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 export interface AuthResult {
   user: User | null;
@@ -101,6 +102,7 @@ function claimsToUser(claims: Record<string, unknown> | undefined | null): User 
 }
 
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {
+  validateEnvironmentIsolation({ context: "server" });
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey =
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||

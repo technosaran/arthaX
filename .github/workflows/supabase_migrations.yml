@@ -75,12 +75,117 @@ jobs:
             npx --no-install vitest run tests/securityAudit20261214.test.ts
           fi
 
-  deploy:
-    name: Apply Database Migrations
+  deploy-staging:
+    name: Deploy & Verify Staging Database Migrations
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: verify-migrations-pglite
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    environment: staging
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 2. Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: 'npm'
+
+      - name: 3. Install Node dependencies
+        run: npm ci
+
+      - name: 4. Validate Staging Target & Ref Isolation
+        env:
+          STAGING_SUPABASE_PROJECT_ID: ${{ secrets.STAGING_SUPABASE_PROJECT_ID }}
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          STAGING_REF="${STAGING_SUPABASE_PROJECT_ID:-}"
+          if [ -z "$STAGING_REF" ] && [ -n "${STAGING_SUPABASE_URL:-}" ]; then
+            STAGING_REF="$(python - <<'EOF'
+          import os
+          from urllib.parse import urlparse
+          host = (urlparse(os.environ["STAGING_SUPABASE_URL"]).hostname or "").lower()
+          print(host[:-len(".supabase.co")] if host.endswith(".supabase.co") else "")
+          EOF
+          )"
+          fi
+          if [ "$STAGING_REF" = "fvpfzbuoizzjwgekuhot" ]; then
+            echo "::error::Staging job refused: project ref resolved to PRODUCTION (fvpfzbuoizzjwgekuhot)."
+            exit 1
+          fi
+          if [ "$STAGING_REF" != "vpqsjvnfiilxxqpnfbqb" ]; then
+            echo "::error::Missing or mismatched staging project ref (expected vpqsjvnfiilxxqpnfbqb). Configure STAGING_SUPABASE_PROJECT_ID or STAGING_SUPABASE_URL in the staging GitHub environment."
+            exit 1
+          fi
+          if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
+            echo "::error::SUPABASE_ACCESS_TOKEN is missing in staging environment."
+            exit 1
+          fi
+          echo "STAGING_REF=$STAGING_REF" >> "$GITHUB_ENV"
+
+      - name: 5. Set Up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: v2.116.0
+
+      - name: 6. Push Migrations to Staging & Verify Parity
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          STAGING_SUPABASE_DB_PASSWORD: ${{ secrets.STAGING_SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${STAGING_SUPABASE_DB_PASSWORD:-}" ]; then
+            supabase link --project-ref "$STAGING_REF" --password "$STAGING_SUPABASE_DB_PASSWORD" --yes
+            supabase db push --linked --password "$STAGING_SUPABASE_DB_PASSWORD" --yes
+            MIG_OUT="$(supabase migration list --linked --password "$STAGING_SUPABASE_DB_PASSWORD")"
+          else
+            supabase link --project-ref "$STAGING_REF" --yes
+            supabase db push --linked --yes
+            MIG_OUT="$(supabase migration list --linked)"
+          fi
+          echo "$MIG_OUT"
+          python - <<'EOF' "$MIG_OUT"
+          import re, sys
+          pending = []
+          for line in sys.argv[1].splitlines():
+              if "|" not in line:
+                  continue
+              parts = [p.strip() for p in line.split("|")]
+              if len(parts) >= 2 and re.fullmatch(r"\d{14}", parts[0]) and not parts[1]:
+                  pending.append(parts[0])
+          if pending:
+              print(f"::error::Unapplied staging migrations remain: {pending}", file=sys.stderr)
+              sys.exit(1)
+          print("Verified: 0 pending migrations on Staging.")
+          EOF
+
+      - name: 7. Verify Staging Two-User RLS Isolation
+        env:
+          ARTHAX_ENV: staging
+          STAGING_SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          STAGING_SUPABASE_ANON_KEY: ${{ secrets.STAGING_SUPABASE_ANON_KEY }}
+          STAGING_USER_A_EMAIL: ${{ secrets.STAGING_USER_A_EMAIL }}
+          STAGING_USER_A_PASSWORD: ${{ secrets.STAGING_USER_A_PASSWORD }}
+          STAGING_USER_B_EMAIL: ${{ secrets.STAGING_USER_B_EMAIL }}
+          STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
+        run: |
+          set -euo pipefail
+          npx tsx scripts/verifyStagingIsolation.ts
+
+  deploy:
+    name: Apply Database Migrations to Production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - verify-migrations-pglite
+      - deploy-staging
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
     environment: production
 
     steps:
@@ -102,6 +207,14 @@ jobs:
 
           if [ -z "$SUPABASE_PROJECT_ID" ]; then
             echo "::error::SUPABASE_PROJECT_ID is missing! Please configure it in the 'production' Environment Secrets or Repository Secrets."
+            exit 1
+          fi
+          if [ "$SUPABASE_PROJECT_ID" = "vpqsjvnfiilxxqpnfbqb" ]; then
+            echo "::error::Production migration job refused: SUPABASE_PROJECT_ID points to staging (vpqsjvnfiilxxqpnfbqb)."
+            exit 1
+          fi
+          if [ "$SUPABASE_PROJECT_ID" != "fvpfzbuoizzjwgekuhot" ]; then
+            echo "::error::Production migration job refused: SUPABASE_PROJECT_ID ($SUPABASE_PROJECT_ID) does not match expected production ref (fvpfzbuoizzjwgekuhot)."
             exit 1
           fi
 

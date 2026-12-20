@@ -20,6 +20,13 @@ import { fetchUserClassificationContext } from "@/lib/backend/classificationCont
 import { enrichAmbiguousTransactions, type EnrichableTransaction } from "@/utils/statementEnricher";
 import { enrichAndIngestInvestmentStatement } from "@/utils/investmentIngestor";
 import { reclassifyUserTransactions } from "@/lib/backend/reclassifyTransactions";
+import {
+  clampDateStringToLaunchCutoff,
+  clampDateToLaunchCutoff,
+  filterRowsFromLaunchCutoff,
+  isBeforeLaunchCutoff,
+  isLaunchCutoffActive,
+} from "@/utils/launchCutoff";
 import crypto from "crypto";
 
 interface GoogleTokenRefreshDetailed {
@@ -850,8 +857,10 @@ async function executeSyncUserGmailStatements(
   // Determine bounded batch size (min 5, max 50, default 20) to respect Gmail API minute quota
   const batchLimit = Math.min(Math.max(options?.maxMessages ?? 20, 5), 50);
 
-  // Determine checkpoint after_date in IST (Asia/Kolkata), honoring last_sync_at when available
-  let afterDateStr: string | undefined = options?.afterDate;
+  // Determine checkpoint after_date in IST (Asia/Kolkata), honoring last_sync_at and 2027-01-01 launch cutoff
+  let afterDateStr: string | undefined = options?.afterDate
+    ? clampDateStringToLaunchCutoff(options.afterDate)
+    : undefined;
   if (!afterDateStr) {
     let checkpointDate: Date;
     const lastSyncMs = integration.last_sync_at ? Date.parse(integration.last_sync_at) : NaN;
@@ -862,6 +871,7 @@ async function executeSyncUserGmailStatements(
       const lookbackDays = options?.lookbackDays ?? 30;
       checkpointDate = new Date(Date.now() - lookbackDays * 86400000);
     }
+    checkpointDate = clampDateToLaunchCutoff(checkpointDate);
     afterDateStr = new Intl.DateTimeFormat("en-CA", {
       timeZone: "Asia/Kolkata",
       year: "numeric",
@@ -872,12 +882,13 @@ async function executeSyncUserGmailStatements(
       .replace(/-/g, "/");
   }
 
-  // CAS checkpoint: 365-day one-time backfill when last_cas_sync_at is null, else 1-day overlap
+  // CAS checkpoint: 365-day one-time backfill when last_cas_sync_at is null, clamped to 2027-01-01 launch cutoff
   const lastCasSyncMs = integration.last_cas_sync_at ? Date.parse(integration.last_cas_sync_at) : NaN;
-  const casCheckpointDate =
+  const casCheckpointDate = clampDateToLaunchCutoff(
     Number.isFinite(lastCasSyncMs) && lastCasSyncMs > 86400000
       ? new Date(lastCasSyncMs - 86400000)
-      : new Date(Date.now() - 365 * 86400000);
+      : new Date(Date.now() - 365 * 86400000)
+  );
   const casAfterDateStr = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata",
     year: "numeric",
@@ -1935,7 +1946,7 @@ async function executeSyncUserGmailStatements(
       }
 
       // Attempt atomic SQL ingestion via fn_ingest_bank_statement_atomic first (single-txn account + statement + canonical + ledger + balance)
-      const enrichedTxs = await enrichAmbiguousTransactions(
+      const allEnrichedTxs = await enrichAmbiguousTransactions(
         txs.map((t) => ({
           ...t,
           amount: t.amount ?? 0,
@@ -1943,6 +1954,32 @@ async function executeSyncUserGmailStatements(
           direction: t.direction || "DEBIT",
         }))
       );
+      const { kept: enrichedTxs } = filterRowsFromLaunchCutoff(allEnrichedTxs, (t) => t.transaction_date);
+      if (
+        isLaunchCutoffActive() &&
+        ((meta.statement_period_end && isBeforeLaunchCutoff(meta.statement_period_end)) ||
+          (allEnrichedTxs.length > 0 && enrichedTxs.length === 0))
+      ) {
+        await supabaseAdmin.from("statement_attachment_jobs").upsert(
+          {
+            user_id: userId,
+            message_id: messageId,
+            attachment_id: attachmentId,
+            filename: fileName,
+            file_hash: fileHash,
+            bank_name: bankName,
+            status: "RECONCILED",
+            metadata: {
+              ...(stmt.email_metadata || {}),
+              skipped_reason: "PRE_LAUNCH_CUTOFF_2027_01_01",
+            },
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "user_id,message_id,attachment_id" }
+        );
+        totalDuplicates += allEnrichedTxs.length;
+        continue;
+      }
       const isProdRuntime =
         process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
       const rpcTxPayload = enrichedTxs.map((t) => {
@@ -2493,8 +2530,13 @@ async function executeSyncUserGmailStatements(
         }
       }
 
-      // Update account balance only if this statement represents the latest verified period
-      if (validation.is_valid && targetAccountId && meta.closing_balance !== undefined) {
+      // Update account balance only if this statement represents the latest verified period (and not pre-launch)
+      if (
+        validation.is_valid &&
+        targetAccountId &&
+        meta.closing_balance !== undefined &&
+        !isBeforeLaunchCutoff(meta.statement_period_end)
+      ) {
         const stmtPeriodEnd = meta.statement_period_end;
         let isLatestStatement = true;
 
@@ -2660,6 +2702,7 @@ async function executeSyncUserGmailStatements(
           if (tx.is_transfer) continue;
           const txDate = String(tx.transaction_date || "").slice(0, 10);
           if (!/^\d{4}-\d{2}-\d{2}$/.test(txDate)) continue;
+          if (isBeforeLaunchCutoff(txDate)) continue;
 
           const parsedAmount = validateMonetaryAmount(tx.amount, {
             fieldName: "Gmail alert amount",

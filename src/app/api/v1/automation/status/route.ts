@@ -368,7 +368,7 @@ export const GET = createApiRoute({
 
 export const POST = createApiRoute({
   auth: "required",
-  rateLimit: { limit: 60, windowSeconds: 60 },
+  rateLimit: { limit: 60, windowSeconds: 60, failClosed: true, keyPrefix: "automation_status_mut" },
   handler: async ({ userId, req }) => {
     try {
       const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;

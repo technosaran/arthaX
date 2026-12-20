@@ -65,8 +65,17 @@ if (isWin && isPytestInvocation(rawArgs) && !hasBasetempArg(rawArgs)) {
 }
 
 const pythonExe = resolvePythonExecutable();
+const childEnv = isPytestInvocation(rawArgs)
+  ? {
+      ...process.env,
+      ARTHAX_DISABLE_DOTENV: process.env.ARTHAX_DISABLE_DOTENV || "1",
+      ARTHAX_ENV: process.env.ARTHAX_ENV || "test",
+      NODE_ENV: process.env.NODE_ENV || "test",
+    }
+  : process.env;
 const child = spawn(pythonExe, args, {
   cwd: rootDir,
+  env: childEnv,
   stdio: "inherit",
   shell: needsShellOnWindows(pythonExe),
 });

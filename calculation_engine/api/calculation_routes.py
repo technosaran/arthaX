@@ -33,6 +33,10 @@ from ..modules.risk_allocation_engine import RiskAllocationEngine
 from ..modules.debt_engine import DebtOptimizationEngine
 from ..modules.goal_engine import GoalPlanningEngine
 from ..modules.fno_engine import FnoQuantEngine
+from ..modules.health_score_engine import HealthScoreEngine
+from ..modules.wealth_forecast_engine import WealthForecastEngine
+from ..modules.fixed_income_engine import FixedIncomeEngine
+from ..modules.wealth_modules_engine import WealthModulesEngine
 from ..bank_ingestion import parser_registry
 from ..bank_ingestion.gmail_service import GmailStatementIngestor
 from ..investment_ingestion import investment_parser_registry
@@ -57,6 +61,10 @@ risk_allocation_engine = RiskAllocationEngine()
 debt_optimization_engine = DebtOptimizationEngine()
 goal_planning_engine = GoalPlanningEngine()
 fno_quant_engine = FnoQuantEngine()
+health_score_engine = HealthScoreEngine()
+wealth_forecast_engine = WealthForecastEngine()
+fixed_income_engine = FixedIncomeEngine()
+wealth_modules_engine = WealthModulesEngine()
 
 
 # ---------------------------------------------------------------------------
@@ -242,6 +250,39 @@ class FnoQuantRequest(CalculationBaseRequest):
         if self.legs is not None and self.spot is None:
             raise ValueError("spot is required when analyzing F&O strategy legs")
         return self
+
+
+class HealthScoreRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    monthly_income: Optional[Union[int, float, str]] = None
+    monthly_expense: Optional[Union[int, float, str]] = None
+    monthly_emi_obligations: Optional[Union[int, float, str]] = None
+    liquid_cash: Optional[Union[int, float, str]] = None
+    total_assets: Optional[Union[int, float, str]] = None
+    total_liabilities: Optional[Union[int, float, str]] = None
+    hhi_score: Optional[Union[int, float, str]] = None
+    asset_sleeves_count: Optional[int] = None
+    monthly_expense_history: Optional[List[Union[int, float, str]]] = None
+    credit_limit: Optional[Union[int, float, str]] = None
+    credit_used: Optional[Union[int, float, str]] = None
+    upcoming_obligations_30d: Optional[Union[int, float, str]] = None
+    previous_score: Optional[float] = None
+
+
+class WealthForecastRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    mode: Optional[str] = "wealth_forecast"
+
+
+class FixedIncomeRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    as_of_date: Optional[str] = None
+    instruments: List[Dict[str, Any]] = Field(default_factory=list, max_length=1000)
+
+
+class WealthModulesRequest(CalculationBaseRequest):
+    model_config = ConfigDict(extra="allow")
+    module: Optional[str] = "retirement"
 
 
 class StatementParseRequest(CalculationBaseRequest):
@@ -535,6 +576,96 @@ def calculate_fno_quant(
         raise HTTPException(status_code=422, detail=str(err))
 
 
+@router.post("/calculations/health-score", dependencies=[Depends(rate_limit_dependency)])
+def calculate_health_score(
+    payload: HealthScoreRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return health_score_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/forecast/cashflow", dependencies=[Depends(rate_limit_dependency)])
+def calculate_cashflow_30_60_90(
+    payload: WealthForecastRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = {**payload.model_dump(exclude_none=True), "mode": "cashflow_30_60_90"}
+    try:
+        return wealth_forecast_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/wealth-forecast", dependencies=[Depends(rate_limit_dependency)])
+def calculate_wealth_forecast(
+    payload: WealthForecastRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = {**payload.model_dump(exclude_none=True), "mode": "wealth_forecast"}
+    try:
+        return wealth_forecast_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/scenario-simulate", dependencies=[Depends(rate_limit_dependency)])
+def calculate_scenario_simulation(
+    payload: WealthForecastRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = {**payload.model_dump(exclude_none=True), "mode": "scenario_simulate"}
+    try:
+        return wealth_forecast_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/fixed-income", dependencies=[Depends(rate_limit_dependency)])
+def calculate_fixed_income(
+    payload: FixedIncomeRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return fixed_income_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
+@router.post("/calculations/wealth-modules", dependencies=[Depends(rate_limit_dependency)])
+def calculate_wealth_modules(
+    payload: WealthModulesRequest,
+    x_user_id: Optional[str] = Header(None),
+    auth: dict = Depends(verify_auth_dependency),
+):
+    from ..core.exceptions import CalculationEngineException
+    user_id = resolve_user_id(payload.user_id, x_user_id, auth)
+    inputs = payload.model_dump(exclude_none=True)
+    try:
+        return wealth_modules_engine.execute(inputs, user_id=user_id)
+    except (ValueError, CalculationEngineException) as err:
+        raise HTTPException(status_code=422, detail=str(err))
+
+
 @router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def calculation_engine_health():
     engines = [
@@ -550,6 +681,10 @@ def calculation_engine_health():
         ("DebtOptimizationEngine", debt_optimization_engine),
         ("GoalPlanningEngine", goal_planning_engine),
         ("FnoQuantEngine", fno_quant_engine),
+        ("HealthScoreEngine", health_score_engine),
+        ("WealthForecastEngine", wealth_forecast_engine),
+        ("FixedIncomeEngine", fixed_income_engine),
+        ("WealthModulesEngine", wealth_modules_engine),
     ]
     loaded_modules = [name for name, inst in engines if inst is not None]
     fx_ready = True

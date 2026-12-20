@@ -286,7 +286,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     assetsCount: 0,
     totalPortfolioUsd: 0,
   });
-  const [loadingBinance, setLoadingBinance] = useState(false);
+  const [loadingBinance, setLoadingBinance] = useState(true);
   const [binanceApiKey, setBinanceApiKey] = useState("");
   const [binanceApiSecret, setBinanceApiSecret] = useState("");
   const [savingBinance, setSavingBinance] = useState(false);
@@ -337,7 +337,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     passwordHintsCount: 0,
     latestJob: null,
   });
-  const [loadingGmail, setLoadingGmail] = useState(false);
+  const [loadingGmail, setLoadingGmail] = useState(true);
   const [syncingGmail, setSyncingGmail] = useState(false);
   const [gmailLookbackDays, setGmailLookbackDays] = useState<number>(30);
   const [automationStatus, setAutomationStatus] = useState<{
@@ -2119,7 +2119,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         </div>
 
         <Badge variant="rose" className="self-start sm:self-auto font-mono">
-          {counts.total} Total Records
+          {loadingCounts ? "..." : counts.total} Total Records
         </Badge>
       </div>
 
@@ -2205,7 +2205,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   <FileText size={14} />
                   <span>Statements & Data</span>
                   <Badge variant="neutral" className="ml-1">
-                    {counts.total}
+                    {loadingCounts ? "..." : counts.total}
                   </Badge>
                 </span>
               ),
@@ -3394,10 +3394,10 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                           disabled={syncingGmail}
                           className="text-xs bg-[var(--app-card)] border border-[var(--app-border)] text-[var(--app-fg)] rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-emerald-500/40 cursor-pointer"
                         >
-                          <option value={7}>Last 7 days</option>
-                          <option value={30}>Last 30 days</option>
-                          <option value={90}>Last 90 days</option>
-                          <option value={365}>Last 1 year</option>
+                          <option value={7}>Last 7 days (from Jan 1, 2027)</option>
+                          <option value={30}>Last 30 days (from Jan 1, 2027)</option>
+                          <option value={90}>Last 90 days (from Jan 1, 2027)</option>
+                          <option value={365}>Since Jan 1, 2027 (up to 1 yr)</option>
                         </select>
                         {gmailStatus.syncStatus === "EXPIRED" && (
                           <Button
@@ -3903,7 +3903,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                     <ol className="list-decimal list-inside space-y-1 text-[var(--app-fg-muted)] text-[11px] leading-relaxed">
                       <li>Sign in to the <strong>Kite Connect Developer Portal</strong> and create an app.</li>
                       <li>Set the app Redirect URL to the callback URL shown above, then copy your <strong>API Key</strong> and <strong>API Secret</strong>.</li>
-                      <li>Save your credentials here and click <strong>Connect with Zerodha Kite</strong> to authorize daily portfolio sync.</li>
+                      <li>Save your credentials here and click <strong>Login with Kite</strong> to authorize daily portfolio sync.</li>
                     </ol>
                   </div>
                 </div>

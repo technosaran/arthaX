@@ -11,7 +11,8 @@
 
 - All `72` migrations apply sequentially from scratch in a clean PostgreSQL (`PGlite` and ephemeral `postgres:17-alpine`) instance with zero SQL errors.
 - Historical migrations are strictly append-only (never rewritten or deleted). Reconciliation fixes (`20261218000001`–`000005`) were applied via forward migrations.
-- Both Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) are confirmed synced at `20261218000005` (`Deploy Supabase Migrations` CI run `50291467043`).
+- Both Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) are synced to `supabase/migrations/` through `.github/workflows/supabase_migrations.yml`: PGlite replay -> `deploy-staging` (with `verifyStagingIsolation.ts` gate) -> GitHub `production` environment-approved `deploy`.
+- Runtime env guards (`src/utils/envIsolation.ts` and `calculation_engine/api/env_isolation.py`) block `development`, `test`, and `staging` processes from connecting to `fvpfzbuoizzjwgekuhot`.
 
 ---
 

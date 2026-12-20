@@ -65,6 +65,26 @@ class InvestmentParserRegistry:
     ) -> InvestmentStatementParseResult:
         file_hash = compute_file_hash(content or b"")
         fn_lower = (filename or "").lower()
+        if fn_lower.endswith(".xlsx"):
+            try:
+                from ..bank_ingestion.xlsx_reader import convert_xlsx_to_csv_bytes
+                content, _xlsx_meta = convert_xlsx_to_csv_bytes(content)
+                filename = filename[:-5] + ".csv"
+                fn_lower = filename.lower()
+            except Exception as xlsx_err:
+                return InvestmentStatementParseResult(
+                    parsing_success=False,
+                    status=IngestionStatus.FAILED,
+                    parsing_status=ParsingStatus.FAILED,
+                    completeness_status=CompletenessStatus.INCOMPLETE,
+                    import_status=ImportStatus.BLOCKED,
+                    reconciliation_status=ReconciliationStatus.PENDING_REVIEW,
+                    source_type=StatementSource.UNKNOWN,
+                    file_name=filename,
+                    file_hash=file_hash,
+                    error_code="XLSX_PARSE_ERROR",
+                    errors=[f"Failed to parse Excel (.xlsx) investment statement: {xlsx_err}"],
+                )
         is_pdf = fn_lower.endswith(".pdf") or (content or b"").startswith(b"%PDF")
 
         text = ""

@@ -791,7 +791,7 @@ class PortfolioEngine(BaseCalculator):
         backed_holding_keys: set = set()
         anonymous_buy_total = Decimal("0.00")
 
-        buy_types = ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN")
+        buy_types = ("BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN", "DIVIDEND_REINVEST", "DRIP")
         contribution_types = ("CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN")
         sell_types = ("SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT")
         withdrawal_types = ("WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT")
@@ -800,6 +800,7 @@ class PortfolioEngine(BaseCalculator):
 
         zero_amt_sell_incomplete = False
         negative_qty_incomplete = False
+        undated_capital_tx_count = 0
         dated_tx_rows: List[Tuple[date, int, int, str, Dict[str, Any], Decimal, Decimal, Decimal]] = []
         for idx, tx in enumerate(transactions):
             t_type = str(tx.get("type") or tx.get("tx_type") or "").upper()
@@ -838,6 +839,8 @@ class PortfolioEngine(BaseCalculator):
             if not d_val:
                 if t_type in income_types and amt > Decimal("0"):
                     dividends_interest += amt
+                elif t_type in buy_types or t_type in sell_types or t_type in ("SPLIT", "BONUS"):
+                    undated_capital_tx_count += 1
                 continue
 
             tx_keys = {
@@ -907,7 +910,9 @@ class PortfolioEngine(BaseCalculator):
         alias_to_bucket: Dict[str, str] = {}
         realized_pnl = Decimal("0.00")
         matched_fifo_charges = Decimal("0.00")
-        realized_pnl_incomplete = zero_amt_sell_incomplete or negative_qty_incomplete
+        realized_pnl_incomplete = (
+            zero_amt_sell_incomplete or negative_qty_incomplete or undated_capital_tx_count > 0
+        )
         sell_exceeded_lots = False
         dated_tx_rows.sort(key=lambda r: (r[0], r[1], r[2]))
 
@@ -1216,6 +1221,8 @@ class PortfolioEngine(BaseCalculator):
             "unrealized_pnl": str(quantize_currency(unrealized_pnl)),
             "realized_pnl": str(quantize_currency(realized_pnl)),
             "realized_pnl_incomplete": realized_pnl_incomplete,
+            "undated_transactions_count": undated_capital_tx_count,
+            "review_required": realized_pnl_incomplete or unpriced_holdings_count > 0,
             "dividends_interest": str(quantize_currency(dividends_interest)),
             "total_charges": str(quantize_currency(total_charges)),
             "total_withdrawals": str(quantize_currency(total_withdrawals)),

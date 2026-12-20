@@ -24,6 +24,12 @@ import {
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
 import { resolveUsdInrFxTS } from "./fxPolicy";
+import { executeHealthScoreTS, type HealthScoreInput } from "./healthScoreEngine";
+import {
+  forecastCashflow306090TS,
+  forecastWealthScenariosTS,
+  simulateWhatIfScenarioTS,
+} from "./wealthForecastEngine";
 import {
   analyzeFnoStrategy,
   calculateIcaiFnoTurnover,
@@ -1404,6 +1410,42 @@ export function executeFnoQuantTS(inputs: FnoQuantInputs): EmbeddedEngineResult<
   return {
     success: true,
     data,
+    _engine: "ts_embedded_engine",
+    calculated_at: new Date().toISOString(),
+  };
+}
+
+export function executeHealthScoreFallbackTS(inputs: HealthScoreInput) {
+  return {
+    success: true,
+    data: executeHealthScoreTS(inputs),
+    _engine: "ts_embedded_engine",
+    calculated_at: new Date().toISOString(),
+  };
+}
+
+export function executeCashflow306090TS(inputs: Record<string, unknown>) {
+  return {
+    success: true,
+    data: forecastCashflow306090TS(inputs),
+    _engine: "ts_embedded_engine",
+    calculated_at: new Date().toISOString(),
+  };
+}
+
+export function executeWealthForecastTS(inputs: Record<string, unknown>) {
+  return {
+    success: true,
+    data: forecastWealthScenariosTS(inputs),
+    _engine: "ts_embedded_engine",
+    calculated_at: new Date().toISOString(),
+  };
+}
+
+export function executeScenarioSimulateTS(inputs: Record<string, unknown>) {
+  return {
+    success: true,
+    data: simulateWhatIfScenarioTS(inputs),
     _engine: "ts_embedded_engine",
     calculated_at: new Date().toISOString(),
   };

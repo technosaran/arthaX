@@ -392,26 +392,30 @@ def extract_client_ip(request: Request) -> str:
             first = v_xff.split(",")[0].strip()
             if first:
                 return first[:64]
+    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                # Walk right-to-left skipping Render's internal RFC1918 proxy hops
+                for hop in reversed(parts):
+                    if not _is_internal_proxy_ip(hop):
+                        return hop[:64]
+                return parts[-1][:64]
     if (
         os.getenv("VERCEL")
         or os.getenv("RENDER")
         or os.getenv("RENDER_SERVICE_ID")
         or os.getenv("TRUST_PROXY_HEADERS") == "1"
     ):
-        real_ip = (request.headers.get("x-real-ip") or "").strip()
-        if real_ip:
-            return real_ip[:64]
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
             if parts:
-                if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
-                    # Walk right-to-left skipping Render's internal RFC1918 proxy hops
-                    for hop in reversed(parts):
-                        if not _is_internal_proxy_ip(hop):
-                            return hop[:64]
-                    return parts[-1][:64]
                 return parts[0][:64]
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip[:64]
     if request.client and request.client.host:
         return str(request.client.host)[:64]
     return "unknown"

@@ -58,8 +58,9 @@ export const POST = createApiRoute({
       ]);
 
       if (Array.isArray(accountsRes?.data)) {
-        accountsSummary = accountsRes.data.map((a) => ({
-          name: String(a.name || "Account"),
+        // Data minimization: redact raw account identifiers/last-four numbers before passing context to LLM
+        accountsSummary = accountsRes.data.map((a, idx) => ({
+          name: String(a.name || `Account ${idx + 1}`).replace(/\b\d{4,}\b/g, "XXXX"),
           balance: Number(a.balance || 0),
           type: String(a.type || "bank"),
         }));

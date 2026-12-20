@@ -1158,8 +1158,17 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                 return (
                   <div
                     key={opp.id}
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    tabIndex={0}
                     onClick={() => toggleSelect(opp.id)}
-                    className={`p-4 sm:p-5 rounded-2xl border transition-all duration-200 cursor-pointer space-y-3.5 ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        toggleSelect(opp.id);
+                      }
+                    }}
+                    className={`p-4 sm:p-5 rounded-2xl border transition-all duration-200 cursor-pointer space-y-3.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
                       isSelected
                         ? "border-emerald-500/40 bg-[var(--app-card)] shadow-xs"
                         : "border-[var(--app-border)] bg-[var(--app-card-subtle)] opacity-85 hover:opacity-100"

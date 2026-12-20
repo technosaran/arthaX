@@ -129,6 +129,36 @@ def normalize_sleeve(raw_sleeve: Any) -> str:
     return "equity"
 
 
+def _resolve_holding_sleeve(holding: Dict[str, Any]) -> str:
+    """
+    Resolves canonical sleeve for a holding, inspecting fund/scheme metadata when
+    asset_class or type is generic ('mutual_fund', 'mf', 'etf') so debt/liquid/gold
+    funds are not blindly bucketed into equity.
+    """
+    explicit_sleeve = holding.get("sleeve")
+    if explicit_sleeve is not None and str(explicit_sleeve).strip():
+        return normalize_sleeve(explicit_sleeve)
+
+    raw_ac = str(holding.get("asset_class") or holding.get("type") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    generic_wrappers = {"", "mutual_fund", "mf", "etf", "fund", "investment", "holding"}
+    if raw_ac not in generic_wrappers:
+        return normalize_sleeve(raw_ac)
+
+    hint_text = " ".join(
+        str(holding.get(k) or "").strip().lower()
+        for k in ("fund_category", "category", "sub_category", "scheme_name", "name", "symbol")
+    )
+    if any(k in hint_text for k in ("gold", "silver", "bullion", "sgb", "sovereign gold")):
+        return "bullion"
+    if any(k in hint_text for k in ("liquid", "overnight", "money market", "arbitrage cash")):
+        return "cash"
+    if any(k in hint_text for k in ("debt", "gilt", "bond", "corporate bond", "banking & psu", "short duration", "medium duration", "dynamic bond", "credit risk", "floater", "target maturity", "fixed deposit", "fd", "ppf", "epf", "ncd")):
+        return "debt_bonds"
+    if any(k in hint_text for k in ("crypto", "bitcoin", "btc", "eth", "vda")):
+        return "crypto"
+    return normalize_sleeve(raw_ac or "equity")
+
+
 def _to_paise(val: Any) -> int:
     """Converts a numeric/Decimal value into exact integer paise (ROUND_HALF_UP)."""
     dec = quantize_currency(to_decimal(val))
@@ -229,7 +259,7 @@ def _compute_concentration_risk(holdings: List[Dict[str, Any]]) -> Tuple[Dict[st
 
     for h in holdings:
         val_paise = _resolve_holding_value_paise(h)
-        sleeve = normalize_sleeve(h.get("asset_class") or h.get("sleeve") or h.get("type"))
+        sleeve = _resolve_holding_sleeve(h)
         if val_paise <= 0:
             continue
         total_paise += val_paise

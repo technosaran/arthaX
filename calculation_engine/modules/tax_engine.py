@@ -1519,11 +1519,11 @@ class TaxEngine(BaseCalculator):
         if gross_salary is not None and to_decimal(gross_salary) > Decimal("0.00"):
             special_rate_income_for_87a = (
                 max(Decimal("0.00"), adjusted_equity_stcg)
-                + max(Decimal("0.00"), equity_ltcg_gain)
-                + max(Decimal("0.00"), non_equity_ltcg_gain)
-                + max(Decimal("0.00"), bullion_ltcg_gain)
-                + max(Decimal("0.00"), bonds_ltcg_gain)
-                + max(Decimal("0.00"), crypto_gain)
+                + max(Decimal("0.00"), adjusted_equity_ltcg)
+                + max(Decimal("0.00"), adjusted_non_equity_ltcg_12_5 + adjusted_non_equity_ltcg_indexed)
+                + max(Decimal("0.00"), adjusted_bullion_ltcg)
+                + max(Decimal("0.00"), adjusted_bonds_ltcg)
+                + max(Decimal("0.00"), crypto_taxable)
             )
             regime_comparison = self.compare_regimes(
                 gross_income=to_decimal(gross_salary),

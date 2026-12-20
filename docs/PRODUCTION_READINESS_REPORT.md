@@ -1,0 +1,75 @@
+# ArthaX — Production Readiness & Evolution Implementation Report
+
+**Report Date:** 2026-12-20  
+**Scope:** End-to-end audit, security hardening, calculation consistency remediation, and Personal Wealth OS feature evolution.
+
+---
+
+## 1. Executive Verification Summary (Post-Final-Edit)
+
+All automated checks executed after the final code edit exited with status `0`:
+
+| Verification Check | Command | Observed Result |
+|---|---|---|
+| **Web TypeScript Typecheck** | `npm run typecheck` (`tsc --noEmit`) | **0 errors** |
+| **ESLint Static Analysis** | `npm run lint` (`eslint`) | **0 errors, 0 warnings** |
+| **Mobile TypeScript Typecheck** | `cd mobile && npx tsc --noEmit` | **0 errors** |
+| **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
+| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **146 files passed, 1,069 tests passed** |
+| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **449 tests passed** (3 third-party deprecation warnings) |
+| **Next.js Production Build** | `npm run build` | **Compiled cleanly, 79 routes/pages built** |
+
+> **Note:** Live Playwright browser E2E (`npm run test:e2e`), live staging/production Supabase push, and live Render deployment were not triggered in this local offline pass (per restriction against automatic deploys, git pushes, and production data modifications).
+
+---
+
+## 2. Features Already Present, Improved & Newly Implemented
+
+### A. Completed and Tested
+1. **Financial Health Score Engine (`HealthScoreEngine` + TS parity + Dashboard UI)**
+   - Files: `calculation_engine/modules/health_score_engine.py`, `src/lib/engine/healthScoreEngine.ts`, `calculation_engine/api/calculation_routes.py` (`POST /calculations/health-score`), `src/components/WealthIntelligencePanel.tsx`.
+   - Deterministic 7-component scoring (`savings_rate`, `debt_to_income`, `emergency_fund`, `liquidity`, `diversification`, `expense_stability`, `obligations_utilization`) with explicit `OBSERVED`/`MISSING` completeness tracking and score change explanation.
+2. **30 / 60 / 90-Day Cash Flow Forecasting & Wealth/Scenario Simulator (`WealthForecastEngine` + TS parity + Dashboard UI)**
+   - Files: `calculation_engine/modules/wealth_forecast_engine.py`, `src/lib/engine/wealthForecastEngine.ts`, `calculation_engine/api/calculation_routes.py` (`POST /calculations/forecast/cashflow`, `/calculations/wealth-forecast`, `/calculations/scenario-simulate`), `src/components/WealthIntelligencePanel.tsx`.
+   - Separates `ACTUAL`, `ESTIMATED`, and `PREDICTED` values; computes `best_case`/`base_case`/`adverse_case` nominal & inflation-adjusted trajectories; runs non-mutating what-if simulations (salary %, job loss months, major expense, extra SIP, loan prepayment, market shock).
+3. **Fixed Income Analytics (`FixedIncomeEngine` + UI Card)**
+   - Files: `calculation_engine/modules/fixed_income_engine.py`, `calculation_engine/api/calculation_routes.py` (`POST /calculations/fixed-income`), `src/components/FixedIncomeAnalyticsCard.tsx` (rendered in `src/components/BondsSection.tsx`).
+   - Safeguarded Newton-Raphson/bisection YTM solver, Macaulay/Modified duration, 30/360 & Actual/Actual accrued interest, coupon/maturity calendar, and FD maturity/reinvestment projections.
+4. **Wealth Management Expansion (`WealthModulesEngine` + DB + API + `WealthVaultSection` UI)**
+   - Files: `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql` (`real_estate_properties`, `insurance_policies`, `retirement_accounts`), `calculation_engine/modules/wealth_modules_engine.py`, `src/app/api/v1/wealth/route.ts`, `calculation_engine/api/calculation_routes.py` (`POST /calculations/wealth-modules`), `src/components/WealthVaultSection.tsx`, `src/components/Sidebar.tsx`, `src/app/HomeClient.tsx`.
+   - Enforces non-double-counting for property loans linked to `accounts`, insurance HLV/health adequacy & 60-day renewal/nominee checks, and EPF/PPF/NPS retirement corpus & SWR drawdown modeling.
+5. **Centralized Reconciliation Centre (`reconciliation_issues` + API + Dashboard UI)**
+   - Files: `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `src/app/api/v1/reconciliation/issues/route.ts`, `src/components/WealthIntelligencePanel.tsx`.
+   - Scans statements, missing stock/MF market prices, and potential duplicate expenses; tracks `OPEN`/`APPROVED`/`RESOLVED`/`DISMISSED` states without silent overwrites.
+6. **Excel `.xlsx` Reader, Credit Card Statement Adapter, Multi-Broker CSV/XLSX (Zerodha/Groww/Upstox/Angel One) & Web Upload UI**
+   - Files: `calculation_engine/bank_ingestion/xlsx_reader.py`, `calculation_engine/bank_ingestion/credit_card_adapter.py`, `calculation_engine/bank_ingestion/parser_registry.py`, `calculation_engine/investment_ingestion/broker_csv_adapter.py`, `calculation_engine/investment_ingestion/parser_registry.py`, `calculation_engine/investment_ingestion/models.py`, `src/lib/backend/uploadValidation.ts`, `src/app/api/v1/statements/upload/route.ts`, `src/app/api/v1/investments/statements/upload/route.ts`, `src/components/StatementUploadModal.tsx`.
+7. **AI Financial Assistant Grounding & PII Minimization**
+   - Files: `src/utils/financialRag.ts`, `src/app/api/v1/ai/ask/route.ts`.
+   - Injects deterministic Health Score, 30/60/90 Cash Flow Forecast, and Automated Insights with `[FACT]`/`[ESTIMATE]`/`[PREDICTION]` tags and masks raw account digits.
+8. **Security, Consistency & Accessibility Fixes**
+   - `src/app/api/webhooks/telegram/route.ts`: Fixed silent 200 drop on Redis outage (now returns HTTP `503` via `checkAndSetIdempotencyStrict`), added `failClosed: true` chat rate limiting, and aligned Telegram portfolio valuation to prefer live `current_price`/`current_rate_per_gram` with `money.ts` precision.
+   - `src/app/api/health/route.ts`, `src/app/api/v1/integrations/gmail/callback/route.ts`, `src/app/api/v1/integrations/zerodha/callback/route.ts`: Standardized IP extraction via `getClientIp(req)`.
+   - `calculation_engine/api/rate_limit.py`: Hardened `extract_client_ip` on Render to prioritize `x-forwarded-for` public hops over `x-real-ip`.
+   - `src/app/api/v1/automation/status/route.ts`, `src/app/api/v1/family/reconcile/route.ts`, `src/app/api/v1/transactions/reclassify/route.ts`: Added `failClosed: true` on POST rate limiting.
+   - `src/app/api/v1/jobs/recurring/route.ts`: Exported `GET` + `POST` using shared `verifyCronRequestAuth`.
+   - `calculation_engine/modules/portfolio_engine.py`: Included `DRIP`/`DIVIDEND_REINVEST` in `buy_types` and flagged `undated_transactions_count` + `review_required` instead of silently ignoring undated trades.
+   - `calculation_engine/modules/risk_allocation_engine.py`: Added `_resolve_holding_sleeve` to classify debt/liquid/gold MFs and ETFs accurately instead of defaulting all MFs/ETFs to equity.
+   - `calculation_engine/modules/tax_engine.py`: Used post-setoff capital gains in `special_rate_income_for_87a`.
+   - `calculation_engine/bank_ingestion/models.py`: Added `account_holder_name` to `StatementMetadata` (fixing dead lookup in `gmail_service.py:1625`).
+   - `mobile/src/engine/afceCore.ts` & `mobile/src/screens/*`: Aligned cashflow exclusions (`family_member_id`, `excluded_from_cashflow`) and added loading/empty states on `AccountsScreen` and `TransactionsScreen`.
+   - `src/components/{ExpensesSection,IncomeSection,LedgerSection,TaxSection,SettingsSection}.tsx`: Added keyboard/ARIA accessibility on interactive elements and fixed initial loading/copy issues.
+   - `render.yaml` & `scripts/qaFullFlowCheck.ts`: Added `https://arthax.technosaran.me` to `ALLOWED_ORIGINS` and fixed stale `"statements"` -> `"bank_statements"` table name.
+
+### B. Free-Tier Architecture & Planned / Deferred Items
+- See `docs/FREE_TIER_ARCHITECTURE_PLAN.md` for the full ₹0/month architecture replacing paid RBI Account Aggregators and paid broker feeds with free Gmail OAuth, CAS (CAMS/KFintech/NSDL/CDSL), CSV/XLSX broker exports (Zerodha, Groww, Upstox, Angel One), and public market feeds.
+- **Planned / Deferred:** Splitting remaining >1,000-line monolithic React sections (`SettingsSection.tsx`, `FamilySection.tsx`, `BudgetsSection.tsx`), migrating remaining manual `useEffect` fetch sections to `@tanstack/react-query`, adding a standalone test runner inside `mobile/package.json`, and regenerating `src/types/database.types.ts` via `npm run db:types` against linked Supabase.
+
+### D. Blocked by External Dependencies / Manual Configuration
+1. **RBI Account Aggregator (AA) Integration:** Requires an RBI-licensed NBFC-AA / FIU or Sahamati TSP partnership (`BLOCKED BY EXTERNAL DEPENDENCY`).
+2. **Groww / Upstox / Angel One Live OAuth Sync:** Requires registered partner API apps and secrets (`BLOCKED BY EXTERNAL DEPENDENCY`; CSV/CAS import works).
+3. **Production Ops Manual Items (from `docs/PRODUCTION_READINESS_AUDIT_2027.md`):**
+   - Apply `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql` via the controlled CI pipeline (`supabase_migrations.yml`).
+   - Verify Resend custom domain `technosaran.me` SPF/DKIM/DMARC records and Namecheap domain auto-renew.
+   - Sync Render `ALLOWED_ORIGINS` (`https://arthax.vercel.app,https://arthax.technosaran.me`) and secrets (`UPSTASH_REDIS_REST_*`, `SUPABASE_SERVICE_ROLE_KEY`, `SENTRY_DSN`).
+   - Supabase leaked-password protection (HaveIBeenPwned) requires Supabase Pro tier.
+   - `render.yaml` uses free plan (512 MB RAM); heavy OCR on large multi-page PDFs should be monitored or upgraded if OOM occurs.

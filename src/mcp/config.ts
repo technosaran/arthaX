@@ -3,6 +3,8 @@
  * Loads environment variables and ensures required database and multi-tenant credentials exist.
  */
 
+import { validateEnvironmentIsolation } from "../utils/envIsolation";
+
 export interface McpConfig {
   supabaseUrl: string;
   supabaseKey: string;
@@ -31,6 +33,8 @@ export function getMcpConfig(): McpConfig {
       "Supabase configuration missing: NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured in environment or .env.local"
     );
   }
+
+  validateEnvironmentIsolation({ context: "server", requireSupabaseConfig: true });
 
   const userId =
     process.env.ARTHAX_USER_ID ||

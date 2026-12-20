@@ -204,6 +204,14 @@ jobs:
             echo "::error::SUPABASE_PROJECT_ID is missing."
             exit 1
           fi
+          if [ "$SUPABASE_PROJECT_ID" = "vpqsjvnfiilxxqpnfbqb" ]; then
+            echo "::error::Production backup job refused: SUPABASE_PROJECT_ID points to staging (vpqsjvnfiilxxqpnfbqb)."
+            exit 1
+          fi
+          if [ "$SUPABASE_PROJECT_ID" != "fvpfzbuoizzjwgekuhot" ]; then
+            echo "::error::Production backup job refused: unexpected SUPABASE_PROJECT_ID ($SUPABASE_PROJECT_ID)."
+            exit 1
+          fi
           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
             echo "::error::SUPABASE_ACCESS_TOKEN is missing."
             exit 1

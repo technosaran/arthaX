@@ -41,6 +41,7 @@ import { Input } from "@/components/ui/Input";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import InteractiveDonutChart, { DonutSegment } from "@/components/charts/InteractiveDonutChart";
 import { ensureDistinctSegmentColors, getCategoryColor } from "@/utils/chartColors";
+import FixedIncomeAnalyticsCard from "@/components/FixedIncomeAnalyticsCard";
 
 function formatBondCustodyLabel(platform?: string | null, dematBroker?: string | null): string {
   const p = String(platform || "ZERODHA").toUpperCase();
@@ -1406,6 +1407,7 @@ export default function BondsSection() {
               })}
             </div>
           )}
+          <FixedIncomeAnalyticsCard holdings={holdings} />
         </div>
       )}
 

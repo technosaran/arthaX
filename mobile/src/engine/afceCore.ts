@@ -211,14 +211,24 @@ export function calculateGenuineCashFlow(transactions: CanonicalTransaction[]): 
     const normalizedLower = (tx.normalized_narration || '').toLowerCase();
     const catLower = (tx.category || '').toLowerCase();
     const subCatLower = (tx.subcategory || '').toLowerCase();
-    const hasTransferTag = (tx.tags || []).some((t) => t.toLowerCase() === 'transfer' || t.toLowerCase() === 'internal_transfer');
+    const tagsLower = (tx.tags || []).map((t) => t.toLowerCase());
+    const hasTransferTag = tagsLower.some(
+      (t) => t === 'transfer' || t === 'internal_transfer' || t === 'family_transfer' || t.startsWith('family_member:')
+    );
     const isExplicitSelfTransferCue =
       /\b(?:self[\s\-]*transfer|transfer\s*(?:to|from)\s*self|own\s*account|internal\s*transfer|inter[\s\-]?account|credit\s*card\s*(?:bill\s*)?pay(?:ment)?)\b/i.test(
         normalizedLower
       );
+    const isFamilyTx =
+      Boolean(tx.family_member_id) ||
+      catLower === 'family' ||
+      catLower === 'family transfer' ||
+      tagsLower.includes('family');
 
     const isTransfer =
       Boolean(tx.is_transfer) ||
+      Boolean(tx.excluded_from_cashflow) ||
+      isFamilyTx ||
       catLower === 'transfer' ||
       subCatLower === 'transfer' ||
       hasTransferTag ||

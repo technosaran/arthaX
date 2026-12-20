@@ -3,6 +3,11 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
 import { POPULAR_BONDS } from "@/utils/bondDirectory";
 import { logger } from "@/utils/logger";
+import {
+  filterRowsFromLaunchCutoff,
+  isBeforeLaunchCutoff,
+  isLaunchCutoffActive,
+} from "@/utils/launchCutoff";
 
 const AMFI_GENERIC_TOKENS = new Set([
   "direct",
@@ -370,7 +375,39 @@ export async function enrichAndIngestInvestmentStatement(
   const bondByIsin = new Map(POPULAR_BONDS.map((b) => [b.isin.toUpperCase(), b]));
 
   const rawHoldings = Array.isArray(parsed.holdings) ? parsed.holdings : [];
-  const rawTxs = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+  const allRawTxs = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+  if (
+    isLaunchCutoffActive() &&
+    ((parsed.statement_date && isBeforeLaunchCutoff(parsed.statement_date)) ||
+      (parsed.period_end && isBeforeLaunchCutoff(parsed.period_end)))
+  ) {
+    return {
+      success: false,
+      status: "PRE_LAUNCH_BLOCKED",
+      parsingStatus: parsed.parsing_status || parsed.status || "SUCCESS",
+      completenessStatus: "COMPLETE",
+      identityVerificationStatus:
+        parsed.identity_verification_status || parsed.pan_verification_status || "UNVERIFIED",
+      importStatus: "FAILED",
+      reconciliationStatus: "NONE",
+      blocked: true,
+      alreadyIngested: false,
+      statementId: null,
+      sourceType,
+      holdingsAdded: 0,
+      holdingsUpdated: 0,
+      transactionsImported: 0,
+      duplicatesSkipped: 0,
+      rejectedCount: Number(parsed.rejected_count || 0),
+      rejectedRows: Array.isArray(parsed.rejected_rows) ? parsed.rejected_rows : [],
+      warnings: Array.isArray(parsed.warnings) ? parsed.warnings : [],
+      error: "Investment statements prior to January 1, 2027 cannot be imported (live launch cutoff).",
+    };
+  }
+  const { kept: rawTxs } = filterRowsFromLaunchCutoff(
+    allRawTxs,
+    (t) => (t.transaction_date || t.trade_date || t.date || null) as string | null
+  );
   const resolvedSchemeByIsin = new Map<string, string>();
   const classificationDate = (parsed.statement_date || parsed.period_end || new Date().toISOString().slice(0, 10)).slice(0, 10);
 

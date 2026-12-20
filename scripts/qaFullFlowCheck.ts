@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { assertNonProductionTarget, validateEnvironmentIsolation } from "@/utils/envIsolation";
 import { setAccountCreditMetaFallback } from "@/lib/backend/accountCreditMeta";
 import { buildTagsWithSemantics } from "@/utils/transactionSemantics";
 import { computePrevMonth, getCurrentMonthYear, getLocalDateString } from "@/utils/monthUtils";
@@ -44,7 +45,7 @@ async function cleanupQaUser(userId: string): Promise<void> {
     "fno_positions",
     "user_classification_rules",
     "canonical_transactions",
-    "statements",
+    "bank_statements",
     "accounts",
   ];
   for (const tbl of tables) {
@@ -299,6 +300,10 @@ async function seedRealisticWorkspace(userId: string) {
 }
 
 async function main() {
+  validateEnvironmentIsolation({ context: "server", requireSupabaseConfig: true });
+  assertNonProductionTarget(process.env.NEXT_PUBLIC_SUPABASE_URL, "QA Supabase URL");
+  assertNonProductionTarget(BASE_URL, "QA_BASE_URL");
+
   const args = process.argv.slice(2);
   const cleanupIdx = args.indexOf("--cleanup-user");
   if (cleanupIdx !== -1 && args[cleanupIdx + 1]) {

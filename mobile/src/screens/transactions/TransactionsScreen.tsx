@@ -8,6 +8,7 @@ import {
   RefreshControl,
   Alert,
   Share,
+  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
@@ -64,7 +65,7 @@ export function getMerchantIcon(name: string, category?: string) {
 export const TransactionsScreen = () => {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const { transactions, isRefreshing, refreshData } = useFinancial();
+  const { transactions, isLoading, isRefreshing, refreshData } = useFinancial();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [directionFilter, setDirectionFilter] = useState<'ALL' | 'DEBIT' | 'CREDIT'>('ALL');
@@ -203,6 +204,21 @@ export const TransactionsScreen = () => {
         stickySectionHeadersEnabled
         contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: getScrollBottomPadding(insets.bottom) }}
         refreshControl={<RefreshControl refreshing={isRefreshing} onRefresh={refreshData} tintColor={colors.primary} />}
+        ListEmptyComponent={
+          isLoading ? (
+            <View style={{ paddingVertical: 48, alignItems: 'center', gap: 10 }}>
+              <ActivityIndicator size="small" color={colors.primary} />
+              <Text style={{ fontSize: 13, color: colors.textMuted }}>Loading transactions...</Text>
+            </View>
+          ) : (
+            <View style={{ paddingVertical: 48, alignItems: 'center', gap: 6 }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }}>No matching transactions</Text>
+              <Text style={{ fontSize: 13, color: colors.textMuted, textAlign: 'center' }}>
+                Try adjusting your search filter or pull down to refresh.
+              </Text>
+            </View>
+          )
+        }
         renderSectionHeader={({ section: { title } }) => (
           <View style={{ paddingVertical: 10, backgroundColor: colors.background }}>
             <Text style={{ fontSize: 13, fontWeight: '800', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.8 }}>

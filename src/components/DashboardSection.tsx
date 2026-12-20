@@ -30,6 +30,7 @@ import InteractiveDonutChart, { DonutSegment } from "@/components/charts/Interac
 import type { LinePoint } from "@/components/charts/InteractiveLineChart";
 
 const InteractiveLineChart = dynamic(() => import("@/components/charts/InteractiveLineChart"));
+import WealthIntelligencePanel from "@/components/WealthIntelligencePanel";
 import { DISTINCT_CHART_PALETTE, ensureDistinctSegmentColors } from "@/utils/chartColors";
 import EntityLogo from "@/components/EntityLogo";
 import BankLogo from "@/components/BankLogo";
@@ -1832,6 +1833,17 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
             )}
           </div>
         </div>
+
+        {/* WEALTH INTELLIGENCE & RECONCILIATION PANEL */}
+        <WealthIntelligencePanel
+          liquidCash={accountBalanceSummary.liquidAssets}
+          totalAssets={totalAssets}
+          totalLiabilities={totalLiabilities}
+          monthlyIncome={totalMonthIncome}
+          monthlyExpense={totalMonthExpense}
+          investmentsTotal={investmentsBreakdown?.total || 0}
+          onRefreshDashboard={() => void fetchDashboardData()}
+        />
 
         {/* RECENT FINANCIAL ACTIVITY FEED */}
         <div

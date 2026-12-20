@@ -79,6 +79,10 @@ _INVESTMENT_HEADER_MARKERS = (
     "qty.",
     "asset_class",
     "stock name",
+    "scrip name",
+    "company name",
+    "net qty",
+    "buy avg",
 )
 
 
@@ -134,6 +138,8 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
         is_zerodha_tradebook = "trade_date" in hdrs and "trade_type" in hdrs and ("symbol" in hdrs or "isin" in hdrs)
         is_groww_mf = "scheme name" in hdrs and ("units" in hdrs or "folio number" in hdrs)
         is_groww_stocks = "stock name" in hdrs and "isin" in hdrs
+        is_upstox = "upstox" in fn_lower or (("company name" in hdrs or "scrip name" in hdrs) and ("net qty" in hdrs or "available qty" in hdrs) and ("avg price" in hdrs or "buy avg" in hdrs))
+        is_angel_one = "angel" in fn_lower or (("scrip name" in hdrs or "symbol" in hdrs) and ("buy avg" in hdrs or "avg buy price" in hdrs) and ("dp qty" in hdrs or "net qty" in hdrs or "total qty" in hdrs))
 
         def _check_csv_isin(raw_isin: Optional[str], row_idx: int, label: str) -> Optional[str]:
             if not raw_isin:
@@ -385,6 +391,83 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
                             scheme_code=isin if asset_class == AssetClass.MUTUAL_FUND else None,
                         )
                     )
+
+        elif is_upstox or is_angel_one:
+            broker_label = "ANGEL_ONE" if is_angel_one else "UPSTOX"
+            source_type = StatementSource.ANGEL_ONE_CSV if is_angel_one else StatementSource.UPSTOX_CSV
+            for idx, row in enumerate(reader, start=start_row_num):
+                if _is_blank_csv_row(row):
+                    continue
+                sym = _sanitize_cell(
+                    row.get(
+                        hdrs.get("symbol")
+                        or hdrs.get("scrip name")
+                        or hdrs.get("company name")
+                        or hdrs.get("instrument")
+                        or ""
+                    )
+                )
+                if not sym:
+                    rejected_rows.append({"row": idx, "field": "symbol", "reason": "MISSING_SYMBOL"})
+                    continue
+                raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
+                isin = _check_csv_isin(raw_isin, idx, sym)
+                if raw_isin and isin is None:
+                    continue
+                qty = _parse_num_field(
+                    row.get(
+                        hdrs.get("net qty")
+                        or hdrs.get("total qty")
+                        or hdrs.get("available qty")
+                        or hdrs.get("dp qty")
+                        or hdrs.get("qty")
+                        or hdrs.get("quantity")
+                        or ""
+                    ),
+                    idx, sym, "quantity", required=True, allow_negative=False, min_value=Decimal("0"),
+                )
+                avg_cost = _parse_num_field(
+                    row.get(
+                        hdrs.get("buy avg")
+                        or hdrs.get("avg buy price")
+                        or hdrs.get("avg price")
+                        or hdrs.get("avg. cost")
+                        or hdrs.get("average price")
+                        or ""
+                    ),
+                    idx, sym, "avg_cost", required=True, allow_negative=False, min_value=Decimal("0"),
+                )
+                ltp = _parse_num_field(
+                    row.get(hdrs.get("ltp") or hdrs.get("cmp") or hdrs.get("close price") or ""),
+                    idx, sym, "ltp", required=False, allow_negative=False, min_value=Decimal("0"),
+                )
+                if qty is None or avg_cost is None or ltp is None:
+                    continue
+                cur_px = ltp if ltp > 0 else avg_cost
+                cur_val = (qty * cur_px).quantize(Decimal("0.01"))
+                asset_class = _infer_asset_from_isin_or_label(isin, sym)
+                h_key = (asset_class.value, isin or sym.upper(), broker_label)
+                if h_key in seen_holding_keys:
+                    warnings.append(f"Duplicate holding row {idx} for {sym} in CSV.")
+                    review_reasons.append("DUPLICATE_HOLDING_ROW")
+                    continue
+                seen_holding_keys.add(h_key)
+                holdings.append(
+                    ParsedInvestmentHolding(
+                        asset_class=asset_class,
+                        isin=isin,
+                        name=sym,
+                        symbol=sym if asset_class == AssetClass.STOCK else None,
+                        exchange="NSE",
+                        quantity=qty,
+                        avg_cost=avg_cost,
+                        invested_amount=(qty * avg_cost).quantize(Decimal("0.01")),
+                        current_price=cur_px,
+                        current_value=cur_val,
+                        broker_or_rta=broker_label,
+                        demat_account=broker_label,
+                    )
+                )
 
         else:
             # Generic Investment CSV fallback

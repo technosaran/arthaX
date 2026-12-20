@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import { createClient } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
+import { resolveDisplayName } from "@/utils/userProfile";
 
 export type ThemeMode = "light" | "dark";
 
@@ -94,6 +95,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [theme, profile?.theme]);
 
+  const profileName = profile?.name;
   const setTheme = useCallback(
     async (newTheme: ThemeMode) => {
       setManualTheme(newTheme);
@@ -106,17 +108,36 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       if (user) {
         try {
           const supabase = createClient();
-          await supabase.from("user_settings").upsert({
-            id: user.id,
-            theme: newTheme,
-            updated_at: new Date().toISOString(),
-          });
+          const nowIso = new Date().toISOString();
+          const { data: updatedRow, error: updateError } = await supabase
+            .from("user_settings")
+            .update({
+              theme: newTheme,
+              updated_at: nowIso,
+            })
+            .eq("id", user.id)
+            .select("id")
+            .maybeSingle();
+
+          if (updateError) {
+            console.warn("Failed to update theme in Supabase:", updateError);
+          } else if (!updatedRow) {
+            const { error: upsertError } = await supabase.from("user_settings").upsert({
+              id: user.id,
+              name: resolveDisplayName(profileName, user.user_metadata, user.email),
+              theme: newTheme,
+              updated_at: nowIso,
+            });
+            if (upsertError) {
+              console.warn("Failed to save theme to Supabase:", upsertError);
+            }
+          }
         } catch (err) {
           console.warn("Failed to save theme to Supabase:", err);
         }
       }
     },
-    [user, updateProfileLocally]
+    [user, profileName, updateProfileLocally]
   );
 
   const contextValue = useMemo(
