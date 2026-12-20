@@ -77,7 +77,7 @@ export const POST = createApiRoute({
     if (insertErr) {
       logger.error("Failed to save classification rule", "ClassificationRulesAPI", insertErr);
       return apiError(
-        process.env.NODE_ENV === "production" ? "Failed to save classification rule." : insertErr.message,
+        safeServerErrorMessage(insertErr, "Failed to save classification rule."),
         "DATABASE_ERROR",
         500,
         undefined,

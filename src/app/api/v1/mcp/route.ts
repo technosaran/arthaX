@@ -236,107 +236,118 @@ export async function POST(req: NextRequest) {
       : "");
 
   if (!supabaseUrl || !supabaseKey) {
-    throw new Error(
-      "[arthaX MCP] NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required."
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32603,
+          message: "MCP server configuration unavailable.",
+        },
+      },
+      { status: 500, headers: corsHeaders }
     );
   }
 
   // 3. Initialize scoped McpServer for this user
-  const server = createMcpServer({
-    supabaseUrl,
-    supabaseKey,
-    userId: auth.userId,
-  });
-
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await server.connect(serverTransport);
-
-  // Single multiplexed dispatcher so concurrent JSON-RPC batch calls match their exact IDs
+  let server: ReturnType<typeof createMcpServer> | null = null;
+  let clientTransport: InMemoryTransport | null = null;
   const pendingResponses = new Map<
     string | number,
     { resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }
   >();
 
-  clientTransport.onmessage = (responseMsg: unknown) => {
-    if (responseMsg && typeof responseMsg === "object" && "id" in responseMsg) {
-      const msgId = (responseMsg as { id?: string | number | null }).id;
-      if (msgId !== undefined && msgId !== null) {
-        const entry = pendingResponses.get(msgId);
-        if (entry) {
-          clearTimeout(entry.timer);
-          pendingResponses.delete(msgId);
-          entry.resolve(responseMsg);
+  try {
+    server = createMcpServer({
+      supabaseUrl,
+      supabaseKey,
+      userId: auth.userId,
+    });
+
+    const [linkedClientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    clientTransport = linkedClientTransport;
+    await server.connect(serverTransport);
+
+    // Single multiplexed dispatcher so concurrent JSON-RPC batch calls match their exact IDs
+    clientTransport.onmessage = (responseMsg: unknown) => {
+      if (responseMsg && typeof responseMsg === "object" && "id" in responseMsg) {
+        const msgId = (responseMsg as { id?: string | number | null }).id;
+        if (msgId !== undefined && msgId !== null) {
+          const entry = pendingResponses.get(msgId);
+          if (entry) {
+            clearTimeout(entry.timer);
+            pendingResponses.delete(msgId);
+            entry.resolve(responseMsg);
+          }
         }
       }
-    }
-  };
+    };
 
-  const executeCall = (rpcMsg: unknown): Promise<unknown> => {
-    if (!rpcMsg || typeof rpcMsg !== "object" || Array.isArray(rpcMsg)) {
-      return Promise.resolve({
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32600, message: "Invalid Request" },
-      });
-    }
+    const executeCall = (rpcMsg: unknown): Promise<unknown> => {
+      if (!rpcMsg || typeof rpcMsg !== "object" || Array.isArray(rpcMsg)) {
+        return Promise.resolve({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid Request" },
+        });
+      }
 
-    const msgObj = rpcMsg as Record<string, unknown>;
-    const msgId = msgObj.id;
+      const msgObj = rpcMsg as Record<string, unknown>;
+      const msgId = msgObj.id;
 
-    if (msgId === undefined || msgId === null) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return clientTransport.send(msgObj as any).then(() => null);
-    }
+      if (msgId === undefined || msgId === null) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return clientTransport!.send(msgObj as any).then(() => null);
+      }
 
-    if (typeof msgId !== "string" && typeof msgId !== "number") {
-      return Promise.resolve({
-        jsonrpc: "2.0",
-        id: null,
-        error: { code: -32600, message: "Invalid JSON-RPC id" },
-      });
-    }
+      if (typeof msgId !== "string" && typeof msgId !== "number") {
+        return Promise.resolve({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: "Invalid JSON-RPC id" },
+        });
+      }
 
-    if (pendingResponses.has(msgId)) {
-      return Promise.resolve({
-        jsonrpc: "2.0",
-        id: msgId,
-        error: { code: -32600, message: "Duplicate JSON-RPC id in batch" },
-      });
-    }
-
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        pendingResponses.delete(msgId);
-        resolve({
+      if (pendingResponses.has(msgId)) {
+        return Promise.resolve({
           jsonrpc: "2.0",
           id: msgId,
-          error: {
-            code: -32603,
-            message: "Internal error: MCP request timed out after 15 seconds",
-          },
+          error: { code: -32600, message: "Duplicate JSON-RPC id in batch" },
         });
-      }, 15000);
+      }
 
-      pendingResponses.set(msgId, { resolve, timer });
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          pendingResponses.delete(msgId);
+          resolve({
+            jsonrpc: "2.0",
+            id: msgId,
+            error: {
+              code: -32603,
+              message: "Internal error: MCP request timed out after 15 seconds",
+            },
+          });
+        }, 15000);
 
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      clientTransport.send(msgObj as any).catch((err: unknown) => {
-        clearTimeout(timer);
-        pendingResponses.delete(msgId);
-        const errMsg = safeServerErrorMessage(err, "Failed to process MCP request");
-        resolve({
-          jsonrpc: "2.0",
-          id: msgId,
-          error: {
-            code: -32603,
-            message: errMsg,
-          },
+        pendingResponses.set(msgId, { resolve, timer });
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        clientTransport!.send(msgObj as any).catch((err: unknown) => {
+          clearTimeout(timer);
+          pendingResponses.delete(msgId);
+          const errMsg = safeServerErrorMessage(err, "Failed to process MCP request");
+          resolve({
+            jsonrpc: "2.0",
+            id: msgId,
+            error: {
+              code: -32603,
+              message: errMsg,
+            },
+          });
         });
       });
-    });
-  };
+    };
 
-  try {
     if (isBatch) {
       const responses = await Promise.all((body as unknown[]).map(executeCall));
       return NextResponse.json(responses.filter(Boolean), { headers: corsHeaders });
@@ -348,12 +359,24 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json(response, { headers: corsHeaders });
+  } catch (err: unknown) {
+    return NextResponse.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32603,
+          message: safeServerErrorMessage(err, "Failed to initialize or execute MCP request"),
+        },
+      },
+      { status: 500, headers: corsHeaders }
+    );
   } finally {
     for (const entry of pendingResponses.values()) {
       clearTimeout(entry.timer);
     }
     pendingResponses.clear();
-    await clientTransport.close().catch(() => {});
-    await server.close().catch(() => {});
+    await clientTransport?.close().catch(() => {});
+    await server?.close().catch(() => {});
   }
 }

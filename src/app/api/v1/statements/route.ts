@@ -3,6 +3,7 @@ import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { isValidUuid, parseIntParam } from "@/lib/backend/queryParams";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 
 export const GET = createApiRoute({
@@ -97,6 +98,15 @@ export const DELETE = createApiRoute({
     }
 
     if (!deletedAtomically) {
+      if (isProductionOrPreviewEnv()) {
+        return apiError(
+          "Atomic statement deletion service is currently unavailable. Please retry.",
+          "SERVICE_UNAVAILABLE",
+          503,
+          undefined,
+          req
+        );
+      }
       if (purgeTransactions) {
         const [expRes, incRes] = await Promise.all([
           supabaseAdmin

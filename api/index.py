@@ -128,10 +128,6 @@ app.add_middleware(
     allow_headers=[
         "Authorization",
         "Content-Type",
-        "X-Admin-Key",
-        "X-Cron-Secret",
-        "X-Internal-Service-Key",
-        "X-Service-Delegation-Token",
         "X-User-Id",
         "X-Request-Id",
     ],
@@ -208,36 +204,36 @@ class RecurringPredictRequest(BaseModel):
 
 class RealizedTradeInput(BaseModel):
     model_config = ConfigDict(extra="allow")
-    id: Optional[str] = None
-    symbol: str
-    asset_class: str = "equity"  # equity, mutual_fund, debt_fund, bullion, fno
-    buy_date: str
-    sell_date: str
-    buy_amount: float
-    sell_amount: float
-    quantity: Optional[float] = 1.0
-    gain: Optional[float] = None
-    holding_days: Optional[int] = None
-    classification_source: Optional[str] = None
-    amfi_code: Optional[str] = None
-    scheme_code: Optional[str] = None
-    classification_date: Optional[str] = None
-    equity_allocation_pct: Optional[float] = None
+    id: Optional[str] = Field(None, max_length=128)
+    symbol: str = Field(..., min_length=1, max_length=128)
+    asset_class: str = Field("equity", max_length=64)  # equity, mutual_fund, debt_fund, bullion, fno
+    buy_date: str = Field(..., min_length=4, max_length=32)
+    sell_date: str = Field(..., min_length=4, max_length=32)
+    buy_amount: float = Field(..., ge=0, le=1e13, allow_inf_nan=False)
+    sell_amount: float = Field(..., ge=0, le=1e13, allow_inf_nan=False)
+    quantity: Optional[float] = Field(1.0, gt=0, le=1e12, allow_inf_nan=False)
+    gain: Optional[float] = Field(None, ge=-1e13, le=1e13, allow_inf_nan=False)
+    holding_days: Optional[int] = Field(None, ge=0, le=50000)
+    classification_source: Optional[str] = Field(None, max_length=64)
+    amfi_code: Optional[str] = Field(None, max_length=64)
+    scheme_code: Optional[str] = Field(None, max_length=64)
+    classification_date: Optional[str] = Field(None, max_length=32)
+    equity_allocation_pct: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
 
 class UnrealizedHoldingInput(BaseModel):
     model_config = ConfigDict(extra="allow")
-    id: Optional[str] = None
-    symbol: str
-    asset_class: str = "equity"  # equity, mutual_fund, debt_fund, bullion
-    buy_date: str
-    invested_amount: float
-    current_value: float
-    quantity: Optional[float] = 1.0
-    classification_source: Optional[str] = None
-    amfi_code: Optional[str] = None
-    scheme_code: Optional[str] = None
-    classification_date: Optional[str] = None
-    equity_allocation_pct: Optional[float] = None
+    id: Optional[str] = Field(None, max_length=128)
+    symbol: str = Field(..., min_length=1, max_length=128)
+    asset_class: str = Field("equity", max_length=64)  # equity, mutual_fund, debt_fund, bullion
+    buy_date: str = Field(..., min_length=4, max_length=32)
+    invested_amount: float = Field(..., ge=0, le=1e13, allow_inf_nan=False)
+    current_value: float = Field(..., ge=0, le=1e13, allow_inf_nan=False)
+    quantity: Optional[float] = Field(1.0, gt=0, le=1e12, allow_inf_nan=False)
+    classification_source: Optional[str] = Field(None, max_length=64)
+    amfi_code: Optional[str] = Field(None, max_length=64)
+    scheme_code: Optional[str] = Field(None, max_length=64)
+    classification_date: Optional[str] = Field(None, max_length=32)
+    equity_allocation_pct: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
 
 class TaxAnalysisRequest(BaseModel):
     assessment_year: Optional[str] = None

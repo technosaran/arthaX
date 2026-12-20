@@ -214,8 +214,16 @@ export function resolveMonthsRemaining(
     if (targetTs === null) {
       throw new Error(`Invalid target_date: ${targetDate}`);
     }
-    const now = new Date();
-    const todayIso = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-${String(now.getUTCDate()).padStart(2, "0")}T00:00:00Z`;
+    const nowParts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = nowParts.find((p) => p.type === "year")?.value ?? String(new Date().getUTCFullYear());
+    const m = nowParts.find((p) => p.type === "month")?.value ?? String(new Date().getUTCMonth() + 1).padStart(2, "0");
+    const d = nowParts.find((p) => p.type === "day")?.value ?? String(new Date().getUTCDate()).padStart(2, "0");
+    const todayIso = `${y}-${m}-${d}T00:00:00Z`;
     const refTs = (referenceDate ? parseDateUTC(referenceDate) : null) ?? Date.parse(todayIso);
     const diffDays = Math.round((targetTs - refTs) / (1000 * 60 * 60 * 24));
     if (diffDays <= 0) return 0;

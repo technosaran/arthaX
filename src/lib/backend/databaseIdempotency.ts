@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
+import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
 import crypto from "crypto";
 
@@ -84,7 +85,7 @@ export async function claimDatabaseIdempotency(
         error.code === "42883" ||
         msg.includes("does not exist") ||
         msg.includes("could not find the function");
-      const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+      const isProd = isProductionOrPreviewEnv();
 
       if (!isMissingRpc && isProd) {
         logger.error("Database idempotency RPC failed in production (failing closed)", "IdempotencyGuard", error);
@@ -133,7 +134,7 @@ export async function claimDatabaseIdempotency(
     if (err instanceof Error && err.name === "DatabaseIdempotencyUnavailableError") {
       throw err;
     }
-    const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+    const isProd = isProductionOrPreviewEnv();
     if (isProd) {
       logger.error("Database idempotency exception in production (failing closed)", "IdempotencyGuard", {
         error: err instanceof Error ? err.message : String(err),

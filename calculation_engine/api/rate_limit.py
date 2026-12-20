@@ -365,7 +365,33 @@ def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
     )
 
 
+def _is_internal_proxy_ip(candidate: str) -> bool:
+    import ipaddress
+    internal_nets = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("100.64.0.0/10"),
+        ipaddress.ip_network("127.0.0.0/8"),
+        ipaddress.ip_network("169.254.0.0/16"),
+        ipaddress.ip_network("::1/128"),
+        ipaddress.ip_network("fc00::/7"),
+        ipaddress.ip_network("fe80::/10"),
+    )
+    try:
+        ip_obj = ipaddress.ip_address(candidate)
+        return any(ip_obj in net for net in internal_nets)
+    except ValueError:
+        return True
+
+
 def extract_client_ip(request: Request) -> str:
+    if os.getenv("VERCEL"):
+        v_xff = (request.headers.get("x-vercel-forwarded-for") or "").strip()
+        if v_xff:
+            first = v_xff.split(",")[0].strip()
+            if first:
+                return first[:64]
     if (
         os.getenv("VERCEL")
         or os.getenv("RENDER")
@@ -377,9 +403,15 @@ def extract_client_ip(request: Request) -> str:
             return real_ip[:64]
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
-            first = xff.split(",")[0].strip()
-            if first:
-                return first[:64]
+            parts = [p.strip() for p in xff.split(",") if p.strip()]
+            if parts:
+                if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+                    # Walk right-to-left skipping Render's internal RFC1918 proxy hops
+                    for hop in reversed(parts):
+                        if not _is_internal_proxy_ip(hop):
+                            return hop[:64]
+                    return parts[-1][:64]
+                return parts[0][:64]
     if request.client and request.client.host:
         return str(request.client.host)[:64]
     return "unknown"

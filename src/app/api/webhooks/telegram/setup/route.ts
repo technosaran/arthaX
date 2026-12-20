@@ -3,6 +3,7 @@ import { setTelegramWebhook, getTelegramWebhookInfo, deleteTelegramWebhook, setT
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
+import { getClientIp } from "@/lib/backend/requestIp";
 import { logger } from "@/utils/logger";
 
 /**
@@ -32,7 +33,7 @@ function verifyAdminAuth(req: NextRequest): boolean {
  */
 
 export async function GET(req: NextRequest) {
-  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
   if (!rl.success) {
     return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
@@ -46,7 +47,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
   if (!rl.success) {
     return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });
@@ -74,7 +75,7 @@ export async function POST(req: NextRequest) {
       if (
         parsedCustom.origin !== trustedOrigin ||
         parsedCustom.pathname !== "/api/webhooks/telegram" ||
-        (process.env.NODE_ENV === "production" && parsedCustom.protocol !== "https:")
+        (isProductionOrPreviewEnv() && parsedCustom.protocol !== "https:")
       ) {
         return NextResponse.json(
           { error: "Forbidden: webhook_url must match trusted application origin and Telegram webhook path." },
@@ -119,7 +120,7 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
-  const clientIp = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "anonymous";
+  const clientIp = getClientIp(req);
   const rl = await rateLimit(`tg_setup:${clientIp}`, 20, 60);
   if (!rl.success) {
     return NextResponse.json({ error: "Rate limit exceeded." }, { status: 429 });

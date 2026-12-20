@@ -1241,17 +1241,32 @@ def extract_pdf_text_with_ocr_fallback(
     if len(full_text.strip()) >= 30 or doc.page_count <= 0:
         return full_text, False, 0.0
 
+    import math
+    import time
     from .pdf_decryptor import release_pdf_memory
 
     if page_confidences_out is not None:
         page_confidences_out.clear()
 
+    max_ocr_pixels = 16_000_000  # ~64 MB RGBA cap per rendered page to prevent MediaBox OOM
+    ocr_deadline = time.monotonic() + 30.0
     ocr_text = ""
     capped_pages = min(doc.page_count, max_ocr_pages)
     page_confs: List[float] = []
     for i in range(capped_pages):
+        if time.monotonic() >= ocr_deadline:
+            break
         page = doc[i]
-        tp = page.get_textpage_ocr(language="eng", dpi=dpi)
+        page_dpi = dpi
+        rect = getattr(page, "rect", None)
+        if rect is not None:
+            w_in = max(1.0, float(getattr(rect, "width", 595.0)) / 72.0)
+            h_in = max(1.0, float(getattr(rect, "height", 842.0)) / 72.0)
+            est_pixels = (w_in * page_dpi) * (h_in * page_dpi)
+            if est_pixels > max_ocr_pixels:
+                scale = math.sqrt(max_ocr_pixels / est_pixels)
+                page_dpi = max(72, int(page_dpi * scale))
+        tp = page.get_textpage_ocr(language="eng", dpi=page_dpi)
         page_ocr_txt = page.get_text(textpage=tp) or ""
         ocr_text += page_ocr_txt + "\n"
         non_empty_lines = len([ln for ln in page_ocr_txt.splitlines() if ln.strip()])

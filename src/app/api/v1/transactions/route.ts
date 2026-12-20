@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiSuccess, apiError, apiNotFound } from "@/utils/apiResponse";
+import { apiSuccess, apiError, apiNotFound, safeServerErrorMessage } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { fetchUserFamilyMembers } from "@/lib/backend/classificationContext";
@@ -37,6 +37,20 @@ async function fetchExistingExpenseFamilyFlag(expenseId: string, userId: string)
   } catch {
     return false;
   }
+}
+
+async function validateRefundIncomeOwnership(
+  refundIncomeId: string | null | undefined,
+  userId: string
+): Promise<boolean> {
+  if (!refundIncomeId) return true;
+  const { data, error } = await supabaseAdmin
+    .from("income")
+    .select("id")
+    .eq("id", refundIncomeId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  return !error && Boolean(data);
 }
 
 const ExpenseSplitSchema = z.object({
@@ -231,6 +245,12 @@ export const POST = createApiRoute({
 
     let matchedFamilyMember = false;
     if (data.type === "expense") {
+      if (data.refund_income_id) {
+        const ownsRefundIncome = await validateRefundIncomeOwnership(data.refund_income_id, userId!);
+        if (!ownsRefundIncome) {
+          return apiError("Referenced refund_income_id does not belong to your workspace.", "VALIDATION_ERROR", 422, undefined, req);
+        }
+      }
       const familyMembers = await fetchUserFamilyMembers(userId!).catch(() => []);
       const semanticTags =
         data.exclude_from_cashflow !== undefined ||
@@ -275,7 +295,7 @@ export const POST = createApiRoute({
         data.refund_income_id !== undefined ||
         data.splits !== undefined;
       if (createdExpenseId && hasSemanticColumns) {
-        await supabaseAdmin
+        const { error: semanticErr } = await supabaseAdmin
           .from("expenses")
           .update({
             excluded_from_cashflow: Boolean(data.exclude_from_cashflow),
@@ -285,6 +305,13 @@ export const POST = createApiRoute({
           })
           .eq("id", createdExpenseId)
           .eq("user_id", userId!);
+        if (semanticErr) {
+          logger.error("Failed persisting expense semantic attributes", "TransactionsAPI", semanticErr, {
+            userId,
+            expenseId: createdExpenseId,
+          });
+          return apiError("Failed to persist expense metadata.", "DATABASE_ERROR", 500, undefined, req);
+        }
       }
       rpcResponse = result;
     } else {
@@ -325,7 +352,10 @@ export const POST = createApiRoute({
           userId,
           error: syncResult.error.message,
         });
-        spendingSync = { status: "failed", error: syncResult.error.message };
+        spendingSync = {
+          status: "failed",
+          error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+        };
       } else {
         spendingSync = { status: "synced", month: syncResult.month };
       }
@@ -418,7 +448,10 @@ export const DELETE = createApiRoute({
           userId,
           error: syncResult.error.message,
         });
-        spendingSync = { status: "failed", error: syncResult.error.message };
+        spendingSync = {
+          status: "failed",
+          error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+        };
       } else {
         spendingSync = { status: "synced", month: syncResult.month };
       }
@@ -458,6 +491,12 @@ export const PATCH = createApiRoute({
     let shouldSyncFamilyAfterPatch = false;
 
     if (body.type === "expense") {
+      if (body.refund_income_id) {
+        const ownsRefundIncome = await validateRefundIncomeOwnership(body.refund_income_id, userId!);
+        if (!ownsRefundIncome) {
+          return apiError("Referenced refund_income_id does not belong to your workspace.", "VALIDATION_ERROR", 422, undefined, req);
+        }
+      }
       const semanticTags =
         body.exclude_from_cashflow !== undefined ||
         body.refund_amount !== undefined ||
@@ -512,11 +551,18 @@ export const PATCH = createApiRoute({
         if (body.splits !== undefined) {
           semanticPatch.splits = body.splits ?? null;
         }
-        await supabaseAdmin
+        const { error: semanticErr } = await supabaseAdmin
           .from("expenses")
           .update(semanticPatch)
           .eq("id", body.id)
           .eq("user_id", userId!);
+        if (semanticErr) {
+          logger.error("Failed updating expense semantic attributes", "TransactionsAPI", semanticErr, {
+            userId,
+            expenseId: body.id,
+          });
+          return apiError("Failed to update expense metadata.", "DATABASE_ERROR", 500, undefined, req);
+        }
       }
     } else {
       const res = await supabaseAdmin.rpc("fn_update_income_atomic", {
@@ -533,31 +579,6 @@ export const PATCH = createApiRoute({
       });
       result = res.data;
       rpcErr = res.error;
-      const hasSemanticColumns =
-        body.exclude_from_cashflow !== undefined ||
-        body.refund_amount !== undefined ||
-        body.refund_income_id !== undefined ||
-        body.splits !== undefined;
-      if (!rpcErr && hasSemanticColumns) {
-        const semanticPatch: Record<string, unknown> = {};
-        if (body.exclude_from_cashflow !== undefined) {
-          semanticPatch.excluded_from_cashflow = Boolean(body.exclude_from_cashflow);
-        }
-        if (body.refund_amount !== undefined) {
-          semanticPatch.refund_amount = body.refund_amount ?? 0;
-        }
-        if (body.refund_income_id !== undefined) {
-          semanticPatch.refund_income_id = body.refund_income_id ?? null;
-        }
-        if (body.splits !== undefined) {
-          semanticPatch.splits = body.splits ?? null;
-        }
-        await supabaseAdmin
-          .from("expenses")
-          .update(semanticPatch)
-          .eq("id", body.id)
-          .eq("user_id", userId!);
-      }
     }
 
     if (rpcErr) {
@@ -585,7 +606,10 @@ export const PATCH = createApiRoute({
           userId,
           error: syncResult.error.message,
         });
-        spendingSync = { status: "failed", error: syncResult.error.message };
+        spendingSync = {
+          status: "failed",
+          error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+        };
       } else {
         spendingSync = { status: "synced", month: syncResult.month };
       }

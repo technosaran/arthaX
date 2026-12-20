@@ -13,9 +13,14 @@ if BASE_DIR not in sys.path:
 
 import uvicorn
 
-# Explicitly mark local runner as development unless production env vars or pytest are active
+# Explicitly mark local runner as development unless production, container, or pytest env vars are active
+_in_container = (
+    os.path.exists("/.dockerenv")
+    or bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID") or os.getenv("FLY_APP_NAME") or os.getenv("RAILWAY_ENVIRONMENT"))
+)
 if (
     not os.getenv("PYTEST_CURRENT_TEST")
+    and not _in_container
     and not (os.getenv("NODE_ENV") == "production" or os.getenv("VERCEL_ENV") in ("production", "preview") or os.getenv("VERCEL"))
 ):
     os.environ.setdefault("ARTHAX_ENV", "development")

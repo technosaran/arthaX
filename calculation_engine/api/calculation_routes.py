@@ -68,49 +68,49 @@ class CalculationBaseRequest(BaseModel):
 
 
 class ExpensesCalculationRequest(CalculationBaseRequest):
-    transactions: List[Dict[str, Any]] = Field(default_factory=list)
-    target_month: Optional[str] = None
+    transactions: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    target_month: Optional[str] = Field(None, max_length=16)
     target_year: Optional[int] = None
 
 
 class IncomeCalculationRequest(CalculationBaseRequest):
-    income_records: List[Dict[str, Any]] = Field(default_factory=list)
-    expense_records: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    target_month: Optional[str] = None
+    income_records: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    expense_records: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=10000)
+    target_month: Optional[str] = Field(None, max_length=16)
     target_year: Optional[int] = None
 
 
 class BudgetCalculationRequest(CalculationBaseRequest):
-    budgets: List[Dict[str, Any]] = Field(default_factory=list)
-    expenses: List[Dict[str, Any]] = Field(default_factory=list)
-    target_month: Optional[str] = None
+    budgets: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    expenses: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    target_month: Optional[str] = Field(None, max_length=16)
     rollover_enabled: bool = False
 
 
 class NetWorthCalculationRequest(CalculationBaseRequest):
-    accounts: List[Dict[str, Any]] = Field(default_factory=list)
-    stocks: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    mutual_funds: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    bonds: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    bullion: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    crypto: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    accounts: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    stocks: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
+    mutual_funds: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
+    bonds: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
+    bullion: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
+    crypto: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
     usd_inr_rate: Optional[float] = None
-    usd_inr_rate_source: Optional[str] = None
-    usd_inr_rate_timestamp: Optional[str] = None
+    usd_inr_rate_source: Optional[str] = Field(None, max_length=64)
+    usd_inr_rate_timestamp: Optional[str] = Field(None, max_length=64)
 
 
 class InvestmentCalculationRequest(CalculationBaseRequest):
-    holdings: List[Dict[str, Any]] = Field(default_factory=list)
-    transactions: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    holdings: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    transactions: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=10000)
 
 
 class PortfolioCalculationRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
-    holdings: List[Dict[str, Any]] = Field(default_factory=list)
-    transactions: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    holdings: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    transactions: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=10000)
     current_valuation: Optional[float] = None
-    valuation_date: Optional[str] = None
-    sub_periods: Optional[List[Dict[str, Any]]] = None
+    valuation_date: Optional[str] = Field(None, max_length=32)
+    sub_periods: Optional[List[Dict[str, Any]]] = Field(None, max_length=1000)
     annualize_twr: Optional[bool] = False
     twr_years: Optional[float] = None
     modified_dietz_inputs: Optional[Dict[str, Any]] = None
@@ -118,25 +118,25 @@ class PortfolioCalculationRequest(CalculationBaseRequest):
 
 class ReconciliationCalculationRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
-    accounts: List[Dict[str, Any]] = Field(default_factory=list)
-    expenses: List[Dict[str, Any]] = Field(default_factory=list)
-    income: List[Dict[str, Any]] = Field(default_factory=list)
-    transfers: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    accounts: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    expenses: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    income: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    transfers: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=10000)
+    holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
     reported_net_worth: Optional[float] = None
-    canonical_transactions: Optional[List[Dict[str, Any]]] = None
-    statements: Optional[List[Dict[str, Any]]] = None
-    account_periods: Optional[List[Dict[str, Any]]] = None
-    lots: Optional[List[Dict[str, Any]]] = None
+    canonical_transactions: Optional[List[Dict[str, Any]]] = Field(None, max_length=10000)
+    statements: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
+    account_periods: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
+    lots: Optional[List[Dict[str, Any]]] = Field(None, max_length=10000)
 
 
 class TaxCalculationRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
-    transactions: List[Dict[str, Any]] = Field(default_factory=list)
-    realized_trades: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    unrealized_holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    buy_lots: Optional[List[Dict[str, Any]]] = None
-    sell_orders: Optional[List[Dict[str, Any]]] = None
+    transactions: List[Dict[str, Any]] = Field(default_factory=list, max_length=10000)
+    realized_trades: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=10000)
+    unrealized_holdings: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=5000)
+    buy_lots: Optional[List[Dict[str, Any]]] = Field(None, max_length=10000)
+    sell_orders: Optional[List[Dict[str, Any]]] = Field(None, max_length=10000)
     assessment_year: Optional[str] = None
     tax_slab_rate: Optional[float] = Field(0.30, ge=0.0, le=0.45)
     filter_by_fy: Optional[bool] = False
@@ -248,9 +248,9 @@ class StatementParseRequest(CalculationBaseRequest):
     filename: str = Field(max_length=255)
     content_base64: str = Field(..., max_length=14 * 1024 * 1024)
     passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
-    account_id: Optional[str] = None
-    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    account_id: Optional[str] = Field(None, max_length=128)
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=200)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
 
 
@@ -258,31 +258,31 @@ class InvestmentStatementParseRequest(CalculationBaseRequest):
     filename: str = Field(max_length=255)
     content_base64: str = Field(..., max_length=14 * 1024 * 1024)
     passwords: Optional[List[str]] = Field(default_factory=list, max_length=25)
-    source_hint: Optional[str] = None
+    source_hint: Optional[str] = Field(None, max_length=128)
 
 
 class GmailSyncRequest(CalculationBaseRequest):
-    access_token: str
-    password_candidates: Optional[List[str]] = Field(default_factory=list)
-    after_date: Optional[str] = None
+    access_token: str = Field(..., max_length=4096)
+    password_candidates: Optional[List[str]] = Field(default_factory=list, max_length=50)
+    after_date: Optional[str] = Field(None, max_length=32)
     max_messages: Optional[int] = Field(10, ge=1, le=50)
-    custom_query: Optional[str] = None
-    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    custom_query: Optional[str] = Field(None, max_length=500)
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=200)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     include_cas: bool = True
-    cas_after_date: Optional[str] = None
+    cas_after_date: Optional[str] = Field(None, max_length=32)
     include_alerts: bool = True
-    saved_pan: Optional[str] = None
+    saved_pan: Optional[str] = Field(None, max_length=32)
     skip_message_ids: Optional[List[str]] = Field(default_factory=list, max_length=500)
     skip_attachment_keys: Optional[List[str]] = Field(default_factory=list, max_length=1000)
     time_budget_seconds: Optional[float] = Field(None, ge=5.0, le=300.0)
 
 
 class TransactionClassifyBatchRequest(CalculationBaseRequest):
-    transactions: List[Dict[str, Any]] = Field(default_factory=list)
-    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
-    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list)
+    transactions: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
+    family_members: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=200)
+    user_rules: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
     labeled_examples: Optional[List[Dict[str, Any]]] = Field(default_factory=list, max_length=500)
 
 
@@ -754,6 +754,8 @@ def classify_batch_transactions(
         res_item["category"] = c_res.category
         res_item["transaction_type"] = c_res.transaction_type
         res_item["confidence"] = float(c_res.confidence)
+        res_item["confidence_tier"] = c_res.confidence_tier
+        res_item["needs_review"] = c_res.needs_review
         res_item["reason"] = c_res.reason
         res_item["merchant_name"] = c_res.merchant_name
         res_item["merchant_category"] = c_res.merchant_category

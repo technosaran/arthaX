@@ -143,12 +143,14 @@ export const POST = createApiRoute({
 
     const syncResult = await syncUserGmailStatements(userId!, syncOptions);
 
-    if (
+    const hasDataChanges =
       syncResult.statementsCount > 0 ||
       (syncResult.casStatementsCount ?? 0) > 0 ||
       (syncResult.transactionsImported ?? 0) > 0 ||
-      (syncResult.reclassifiedCount ?? 0) > 0
-    ) {
+      (syncResult.alertTransactionsImported ?? 0) > 0 ||
+      (syncResult.reclassifiedCount ?? 0) > 0;
+
+    if (hasDataChanges) {
       await invalidateUserCaches(userId, [
         "ACCOUNTS",
         "EXPENSES",
@@ -189,21 +191,6 @@ export const POST = createApiRoute({
         syncResult,
         req
       );
-    }
-
-    if (syncResult.statementsCount === 0 && (syncResult.casStatementsCount ?? 0) === 0) {
-      await invalidateUserCaches(userId, [
-        "ACCOUNTS",
-        "EXPENSES",
-        "INCOME",
-        "PORTFOLIO",
-        "STOCKS",
-        "MUTUAL_FUNDS",
-        "BONDS",
-        "LEDGER",
-        "TRANSFERS",
-        "ANALYTICS",
-      ]);
     }
 
     const totalStatementsProcessed = syncResult.statementsCount + (syncResult.casStatementsCount ?? 0);

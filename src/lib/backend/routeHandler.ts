@@ -228,7 +228,10 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
     }
 
     // 5. Database-First Idempotency with Redis/Memory Fallback (supports cached replay + prevents invalid-body lockouts)
-    const idempotencyKey = req.headers.get("idempotency-key")?.trim() || null;
+    const idempotencyKey =
+      req.headers.get("idempotency-key")?.trim() ||
+      req.headers.get("x-idempotency-key")?.trim() ||
+      null;
     const anonClientIp = getClientIp(req) === "anonymous" ? "anon" : getClientIp(req);
     const idempScope = userId || `anon:${anonClientIp}`;
     let fallbackRedisLockKey: string | null = null;

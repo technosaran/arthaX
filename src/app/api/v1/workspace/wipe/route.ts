@@ -6,6 +6,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
+import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
@@ -30,6 +31,7 @@ const VERIFICATION_TABLES = [
   "recurring_rules",
   "stock_transactions",
   "stock_holdings",
+  "fno_executions",
   "fno_trades",
   "fno_positions",
   "mutual_fund_transactions",
@@ -289,7 +291,7 @@ async function handleWipe(req: NextRequest) {
     });
   } catch (err: unknown) {
     const msg =
-      process.env.NODE_ENV === "production"
+      isProductionOrPreviewEnv()
         ? "Failed to wipe workspace data"
         : err instanceof Error
           ? err.message

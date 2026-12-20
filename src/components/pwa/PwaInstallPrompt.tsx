@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useSyncExternalStore } from "react";
+import { useState, useEffect, useCallback, useId, useSyncExternalStore } from "react";
 import { Download, X, Share, PlusSquare, MonitorSmartphone } from "lucide-react";
 import Logo from "@/components/Logo";
 import {
@@ -22,6 +22,18 @@ export default function PwaInstallPrompt() {
   const [showUpdateBanner, setShowUpdateBanner] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [installedViaEvent, setInstalledViaEvent] = useState(false);
+  const installModalTitleId = useId();
+
+  useEffect(() => {
+    if (!showInstallModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowInstallModal(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showInstallModal]);
 
   const isInstalled = isStandalone || installedViaEvent;
 
@@ -201,7 +213,15 @@ export default function PwaInstallPrompt() {
 
       {/* 2. Manual Step-by-Step Install Instructions Modal (iOS Safari or browser fallback) */}
       {showInstallModal && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-200">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={installModalTitleId}
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-xs animate-in fade-in duration-200"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowInstallModal(false);
+          }}
+        >
           <div
             className="w-full max-w-sm rounded-3xl border p-5 shadow-2xl relative select-none animate-in slide-in-from-bottom duration-200"
             style={{
@@ -224,7 +244,7 @@ export default function PwaInstallPrompt() {
                 <Logo size={28} showText={false} />
               </div>
               <div>
-                <h3 className="text-base font-bold tracking-tight">
+                <h3 id={installModalTitleId} className="text-base font-bold tracking-tight">
                   {isIos ? "Install ArthaX on iOS" : "Install ArthaX Web App"}
                 </h3>
                 <p className="text-xs text-[var(--app-muted)]">

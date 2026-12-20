@@ -247,6 +247,9 @@ def _verify_service_delegation_token(token: str, delegation_secret: Optional[str
         raise ValueError("Delegation token TTL exceeds maximum allowed window")
     if payload.get("scope") != "service:tenant_act":
         raise ValueError("Invalid delegation token scope")
+    jti = str(payload.get("jti") or "").strip()
+    if not jti:
+        raise ValueError("Delegation token missing jti claim")
 
     sub = str(payload.get("sub") or "").strip()
     if not sub or sub in ("internal_service", "admin_service", "cron_service", "*"):

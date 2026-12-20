@@ -314,6 +314,7 @@ class SbiBankAdapter(BaseBankAdapter):
         header = None
         transactions: List[ParsedTransactionItem] = []
         raw_row_idx = 0
+        max_csv_rows = 50_000
         parsing_errors: List[str] = []
 
         for row in reader:
@@ -324,6 +325,13 @@ class SbiBankAdapter(BaseBankAdapter):
                 continue
 
             raw_row_idx += 1
+            if raw_row_idx > max_csv_rows:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {max_csv_rows} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
             row_dict = {header[idx]: (row[idx].strip() if idx < len(row) else "") for idx in range(len(header))}
 
             txn_date_str = (

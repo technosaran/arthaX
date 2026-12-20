@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
+import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
 import { roundMoney, subMoney } from "@/utils/money";
@@ -257,7 +258,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
         });
         const status = rpcError.code === "23503" ? 409 : rpcError.code === "22023" ? 400 : 500;
         return apiError(
-          process.env.NODE_ENV === "production" ? "Failed to remove account card." : rpcError.message || "Failed to remove account card.",
+          isProductionOrPreviewEnv() ? "Failed to remove account card." : rpcError.message || "Failed to remove account card.",
           "DATABASE_ERROR",
           status,
           undefined,
@@ -275,7 +276,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
 
     // 5. Fallback deletion path when atomic RPC migration is not yet applied (non-prod only)
     if (!deletedViaRpc) {
-      const isProd = process.env.NODE_ENV === "production" || process.env.VERCEL_ENV === "production";
+      const isProd = isProductionOrPreviewEnv();
       if (isProd) {
         return apiError(
           "Atomic account deletion service is currently unavailable. Please retry.",
@@ -299,7 +300,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
             requestId,
           });
           return apiError(
-            process.env.NODE_ENV === "production" ? "Failed to clear linked transfer records." : trDelErr.message || "Failed to clear linked transfer records.",
+            isProductionOrPreviewEnv() ? "Failed to clear linked transfer records." : trDelErr.message || "Failed to clear linked transfer records.",
             "DATABASE_ERROR",
             500,
             undefined,
@@ -324,7 +325,7 @@ export const DELETE = createApiRoute<unknown, { id: string }>({
         });
         const status = accDelErr.code === "23503" ? 409 : 500;
         return apiError(
-          process.env.NODE_ENV === "production" ? "Could not remove the card." : accDelErr.message || "Could not remove the card.",
+          isProductionOrPreviewEnv() ? "Could not remove the card." : accDelErr.message || "Could not remove the card.",
           "DATABASE_ERROR",
           status,
           undefined,

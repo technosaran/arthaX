@@ -290,6 +290,8 @@ export async function POST(req: NextRequest) {
           .eq("id", holding.id)
           .eq("user_id", userId)
           .eq("weight_grams", holding.weight_grams)
+          .eq("quantity", holding.quantity)
+          .eq("total_buy_price", holding.total_buy_price)
       );
       if (buyConflict) {
         await rollbackTransactionRow("bullion_transactions", createdTx.id, userId);

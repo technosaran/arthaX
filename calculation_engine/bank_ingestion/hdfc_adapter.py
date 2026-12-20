@@ -132,10 +132,20 @@ class HdfcBankAdapter(BaseBankAdapter):
 
         transactions: List[ParsedTransactionItem] = []
         parsing_errors: List[str] = []
+        max_csv_rows = 50_000
+        processed_rows = 0
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
             if not row or all(not cell.strip() for cell in row):
                 continue
+            processed_rows += 1
+            if processed_rows > max_csv_rows:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {max_csv_rows} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
             first_cell = row[0].strip().upper() if len(row) > 0 else ""
             if "STATEMENT SUMMARY" in first_cell or "TOTAL" in first_cell or "CLOSING BALANCE" in first_cell:
                 break

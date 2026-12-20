@@ -688,7 +688,7 @@ class GoalPlanningEngine(BaseCalculator):
             if planned_sip is not None
             else (required_step_up_initial_sip if annual_step_up_pct > 0 else required_monthly_sip)
         )
-        num_simulations = int(inputs.get("num_simulations", DEFAULT_SIMULATIONS))
+        num_simulations = int(inputs.get("num_simulations") or DEFAULT_SIMULATIONS)
         random_seed = inputs.get("random_seed")
         if random_seed is not None:
             random_seed = int(random_seed)

@@ -154,7 +154,10 @@ export const POST = createApiRoute({
         return apiNotFound("Source or destination account not found.", req);
       }
       if (msg.includes("insufficient") || msg.includes("same account")) {
-        return apiError(rpcErr.message, "VALIDATION_ERROR", 422, undefined, req);
+        const safeValidationMsg = msg.includes("same account")
+          ? "Source and destination accounts must be distinct."
+          : "Insufficient account balance for this transfer.";
+        return apiError(safeValidationMsg, "VALIDATION_ERROR", 422, undefined, req);
       }
       logger.error("Failed to record transfer RPC", "TransfersAPI", { error: rpcErr.message });
       return apiError("Failed to record transfer.", "DATABASE_ERROR", 500, undefined, req);

@@ -10,8 +10,8 @@ function sanitizeCsvField(val: unknown): string {
   if (val === null || val === undefined) return '""';
   let str = String(val);
   // Mitigate CSV Formula Injection (CWE-1236):
-  // Disarm executable formula triggers: =, +, -, @, tab, or carriage return
-  if (/^[=+\-@\t\r]/.test(str)) {
+  // Disarm executable formula triggers: =, +, -, @, tab, or carriage return (even with leading whitespace)
+  if (/^\s*[=+\-@\t\r]/.test(str)) {
     str = `'${str}`;
   }
   return `"${str.replace(/"/g, '""')}"`;

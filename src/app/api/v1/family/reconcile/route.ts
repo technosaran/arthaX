@@ -1,6 +1,6 @@
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiSuccess, apiError } from "@/utils/apiResponse";
+import { apiSuccess, apiError, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { syncFamilyMemberCurrentSpending } from "@/lib/backend/familySpending";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
@@ -246,7 +246,10 @@ export const POST = createApiRoute({
       const syncResult = await syncFamilyMemberCurrentSpending(userId!);
       spendingSync = syncResult.ok
         ? { status: "synced" }
-        : { status: "failed", error: syncResult.error.message };
+        : {
+            status: "failed",
+            error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+          };
       await invalidateUserCaches(userId!, ["EXPENSES", "LEDGER", "BUDGETS", "ANALYTICS"]);
       await invalidateCachedData([getUserCacheKey(userId!, CACHE_KEYS.FAMILY_MEMBERS)]);
     }

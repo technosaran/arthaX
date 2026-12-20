@@ -192,7 +192,10 @@ export const POST = createApiRoute({
             ...ingested,
             success: false,
             code: "INGESTION_BLOCKED",
-            error: ingested.error || "Statement failed critical parsing or identity checks and was blocked from import.",
+            error: safeServerErrorMessage(
+              ingested.error,
+              "Statement failed critical parsing or identity checks and was blocked from import."
+            ),
           },
           { status: 422 }
         );
@@ -204,9 +207,10 @@ export const POST = createApiRoute({
             ...ingested,
             success: false,
             code: "HOLDING_RECONCILIATION_CONFLICT",
-            error:
-              ingested.error ||
-              "Multiple matching holdings exist for one or more instruments. Statement has been quarantined to prevent ambiguous overwrite.",
+            error: safeServerErrorMessage(
+              ingested.error,
+              "Multiple matching holdings exist for one or more instruments. Statement has been quarantined to prevent ambiguous overwrite."
+            ),
             panMasked: parsedResult.pan_masked || null,
             statementDate: parsedResult.statement_date || null,
           },

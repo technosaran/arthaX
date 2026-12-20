@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
+import { apiError, apiNotFound, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { fetchAllPagedRows, isValidUuid } from "@/lib/backend/queryParams";
@@ -227,7 +227,10 @@ export const POST = createApiRoute({
             expense: rpcResult,
             member_id: member.id,
             current_spending: null,
-            spending_sync: { status: "failed", error: syncResult.error.message },
+            spending_sync: {
+              status: "failed",
+              error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+            },
           },
           undefined,
           201,
@@ -399,7 +402,10 @@ export const DELETE = createApiRoute({
           type: "transfer",
           spending_sync: syncResult.ok
             ? { status: "synced", month: syncResult.month, totals: syncResult.totals }
-            : { status: "failed", error: syncResult.error.message },
+            : {
+                status: "failed",
+                error: safeServerErrorMessage(syncResult.error, "Family spending sync failed."),
+              },
         },
         undefined,
         200,
