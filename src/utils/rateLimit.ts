@@ -1,4 +1,5 @@
 import { redis, isRedisConfigured } from "@/utils/redis";
+import { recordRedisCommandTelemetry } from "@/utils/telemetry";
 
 export interface RateLimitResult {
   success: boolean;
@@ -71,6 +72,7 @@ export async function rateLimit(
       };
 
       if (typeof redisAny.eval === "function") {
+        recordRedisCommandTelemetry("ratelimit_eval", 1);
         const script = `
           local c = redis.call('INCR', KEYS[1])
           local t = redis.call('TTL', KEYS[1])
@@ -84,6 +86,7 @@ export async function rateLimit(
         current = Number(res?.[0]) || 1;
         ttl = Number(res?.[1]);
       } else {
+        recordRedisCommandTelemetry("ratelimit_pipeline", 2);
         const pipeline = redis.pipeline();
         pipeline.incr(key);
         pipeline.ttl(key);

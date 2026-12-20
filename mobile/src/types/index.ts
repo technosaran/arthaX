@@ -178,6 +178,5 @@ export interface UserProfile {
   currency: string;
   avatar_url?: string;
   telegram_connected?: boolean;
-  whatsapp_connected?: boolean;
   created_at: string;
 }

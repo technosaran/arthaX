@@ -39,8 +39,4 @@ All environment variables used across Next.js, FastAPI, database migrations, and
 | `ZERODHA_API_SECRET` | Optional | Zerodha Kite Connect API Secret |
 | `ZERODHA_AUTHORIZED_USER_ID` | Optional | Supabase User UUID permitted to run automated portfolio sync |
 | `TELEGRAM_BOT_TOKEN` | Optional | Telegram Bot Father API token for financial assistant |
-| `WHATSAPP_PHONE_NUMBER_ID` | Optional | Meta Cloud API Phone Number ID for WhatsApp logging |
-| `WHATSAPP_ACCESS_TOKEN` | Optional | Meta Graph API access token |
-| `WHATSAPP_APP_SECRET` | Optional | Secret used to verify incoming webhook HMAC-SHA256 signatures |
-| `WHATSAPP_VERIFY_TOKEN` | Optional | Challenge verification token for Meta webhook subscription |
 | `SENTRY_DSN` | Optional | Sentry telemetry and error tracking DSN |

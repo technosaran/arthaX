@@ -18,7 +18,7 @@ describe("Production Audit Fixes Regression Suite", () => {
     vi.unstubAllGlobals();
   });
 
-  it("saveToCache skips remote POST /api/cache for payloads > 240 KB to avoid HTTP 413 while preserving local cache", async () => {
+  it("saveToCache stays local-only by default and skips remote POST /api/cache when syncRemote payloads exceed 240 KB", async () => {
     const storageMap = new Map<string, string>();
     vi.stubGlobal("window", {
       localStorage: {
@@ -46,18 +46,23 @@ describe("Production Audit Fixes Regression Suite", () => {
     const { saveToCache, getFromLocalCache, clearLocalFinancialCache } = await import("../src/utils/cacheClient");
     clearLocalFinancialCache();
 
-    // Large payload (> 256 KB server limit)
+    // Default behavior: local-only, zero /api/cache writes even for small payloads
+    await saveToCache("arthax:cache:u1:accounts", [{ id: "acc_1", balance: 1000 }], 3600);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getFromLocalCache("arthax:cache:u1:accounts")).toHaveLength(1);
+
+    // Large payload (> 256 KB server limit) with opt-in syncRemote skips POST /api/cache
     const largeItems = Array.from({ length: 2500 }, (_, i) => ({
       id: `tx_${i}`,
       title: `Transaction description number ${i} with extra padding text for realistic size`,
       amount: 100 + i,
     }));
-    await saveToCache("arthax:cache:u1:ledger", largeItems, 3600);
+    await saveToCache("arthax:cache:u1:ledger", largeItems, 3600, { syncRemote: true });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(getFromLocalCache("arthax:cache:u1:ledger")).toHaveLength(2500);
 
-    // Small payload (< 240 KB)
-    await saveToCache("arthax:cache:u1:accounts", [{ id: "acc_1", balance: 1000 }], 3600);
+    // Small payload (< 240 KB) with explicit opt-in syncRemote posts to /api/cache
+    await saveToCache("arthax:cache:u1:accounts", [{ id: "acc_1", balance: 1000 }], 3600, { syncRemote: true });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith("/api/cache", expect.objectContaining({ method: "POST" }));
 

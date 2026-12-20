@@ -144,8 +144,6 @@ export async function resolveMcpUser(
     .filter((k): k is string => Boolean(k && k.length > 0 && (!isProd || !isPlaceholderSecret(k))));
 
   const ownerUserId =
-    process.env.SHORTCUTS_AUTHORIZED_USER_ID ||
-    process.env.WHATSAPP_AUTHORIZED_USER_ID ||
     process.env.TELEGRAM_AUTHORIZED_USER_ID ||
     process.env.ZERODHA_AUTHORIZED_USER_ID?.split(",")[0]?.trim() ||
     null;

@@ -419,18 +419,6 @@ describe("ArthaX Enterprise Security Audit Test Suite (Phases 1-10)", () => {
   });
 
   // -------------------------------------------------------------------------
-  // Criterion 21: WhatsApp Impersonation Prevention
-  // -------------------------------------------------------------------------
-  describe("Criterion 21: WhatsApp Authorized Phone Guard", () => {
-    it("ensures whatsapp route does not map callers when WHATSAPP_AUTHORIZED_PHONE is empty", () => {
-      const whatsappRoutePath = path.resolve(process.cwd(), "src/app/api/webhooks/whatsapp/route.ts");
-      const content = fs.readFileSync(whatsappRoutePath, "utf-8");
-
-      expect(content).not.toContain("!authorizedPhone || senderPhone === authorizedPhone");
-    });
-  });
-
-  // -------------------------------------------------------------------------
   // Criterion 22: Hardened Content Security Policy Script Restrictions
   // -------------------------------------------------------------------------
   describe("Criterion 22: Hardened Content Security Policy Script Restrictions", () => {

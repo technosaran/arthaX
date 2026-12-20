@@ -99,7 +99,6 @@ import { GET as healthGet } from "@/app/api/health/route";
 import { POST as cronPost } from "@/app/api/v1/automation/cron/route";
 import { POST as outboxPost } from "@/app/api/v1/jobs/outbox/route";
 import { POST as recurringJobsPost } from "@/app/api/v1/jobs/recurring/route";
-import { POST as shortcutsPost } from "@/app/api/shortcuts/expense/route";
 import { GET as transactionsGet } from "@/app/api/v1/transactions/route";
 import { POST as mcpPost } from "@/app/api/v1/mcp/route";
 
@@ -307,12 +306,10 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
       expect(body.services?.database?.latencyMs).toBeUndefined();
     });
 
-    it("rejects placeholder secrets in cron, outbox, recurring jobs, and shortcuts routes in production", async () => {
+    it("rejects placeholder secrets in cron, outbox, and recurring jobs routes in production", async () => {
       (process.env as Record<string, string | undefined>).NODE_ENV = "production";
       delete (process.env as Record<string, string | undefined>).VITEST;
       process.env.CRON_SECRET = "placeholder";
-      process.env.SHORTCUTS_API_KEY = "your-secret-here";
-      process.env.SHORTCUTS_AUTHORIZED_USER_ID = "user_shortcut_1";
 
       const cronRes = await cronPost(
         new NextRequest("https://arthax.app/api/v1/automation/cron", {
@@ -337,18 +334,6 @@ describe("2026-12-14 Security, Auth & DB Audit Regressions", () => {
         })
       );
       expect(recurringRes.status).toBe(500);
-
-      const shortcutRes = await shortcutsPost(
-        new NextRequest("https://arthax.app/api/shortcuts/expense", {
-          method: "POST",
-          headers: {
-            "x-api-key": "your-secret-here",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ text: "Coffee 100" }),
-        })
-      );
-      expect(shortcutRes.status).toBe(401);
     });
   });
 

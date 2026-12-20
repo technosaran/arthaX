@@ -65,7 +65,14 @@ async function handleOutboxCron(req: NextRequest) {
     }
 
     const batchFailed = summary.status === "failed";
-    await emitDurableWorkerBatchTelemetry(summary);
+    if (
+      summary.claimed > 0 ||
+      summary.completed > 0 ||
+      summary.failed > 0 ||
+      summary.recovered > 0
+    ) {
+      await emitDurableWorkerBatchTelemetry(summary);
+    }
     await finishCronExecution(claim, {
       status: batchFailed ? "FAILED" : "COMPLETED",
       summary: {

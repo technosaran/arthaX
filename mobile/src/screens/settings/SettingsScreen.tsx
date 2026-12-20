@@ -6,9 +6,7 @@ import {
   Moon,
   Sun,
   Globe,
-  MessageSquare,
   Bot,
-  Zap,
   LogOut,
   Shield,
   Mail,
@@ -316,7 +314,7 @@ export const SettingsScreen = () => {
             </View>
           </View>
 
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
               <Bot size={20} color="#22c55e" />
               <View>
@@ -325,28 +323,6 @@ export const SettingsScreen = () => {
               </View>
             </View>
             <Badge label="Web Sync" variant="primary" size="sm" />
-          </View>
-
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <MessageSquare size={20} color="#25D366" />
-              <View>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>WhatsApp Cloud API</Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted }}>Instant bank alert ingestion</Text>
-              </View>
-            </View>
-            <Badge label="Web Webhook" variant="neutral" size="sm" />
-          </View>
-
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-              <Zap size={20} color="#38bdf8" />
-              <View>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>Apple Shortcuts / Siri</Text>
-                <Text style={{ fontSize: 12, color: colors.textMuted }}>One-tap voice expenses</Text>
-              </View>
-            </View>
-            <Badge label="Shortcut API" variant="primary" size="sm" />
           </View>
         </Card>
 

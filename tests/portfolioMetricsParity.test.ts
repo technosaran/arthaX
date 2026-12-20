@@ -197,6 +197,17 @@ print(json.dumps(out))
       input: JSON.stringify(cases[0]),
       encoding: "utf8",
       timeout: 15000,
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        ARTHAX_ENV: "test",
+        ARTHAX_DISABLE_DOTENV: "1",
+        NEXT_PUBLIC_SUPABASE_URL: "",
+        SUPABASE_SERVICE_ROLE_KEY: "",
+        UPSTASH_REDIS_REST_URL: "",
+        UPSTASH_REDIS_REST_TOKEN: "",
+        SENTRY_DSN: "",
+      },
     });
     const pyOut = JSON.parse(stdout) as {
       portfolio: Record<string, unknown>;
@@ -310,6 +321,17 @@ print(json.dumps(out))
         input: JSON.stringify(scenarios),
         encoding: "utf8",
         timeout: 15000,
+        env: {
+          ...process.env,
+          NODE_ENV: "test",
+          ARTHAX_ENV: "test",
+          ARTHAX_DISABLE_DOTENV: "1",
+          NEXT_PUBLIC_SUPABASE_URL: "",
+          SUPABASE_SERVICE_ROLE_KEY: "",
+          UPSTASH_REDIS_REST_URL: "",
+          UPSTASH_REDIS_REST_TOKEN: "",
+          SENTRY_DSN: "",
+        },
       })
     ) as Array<Record<string, unknown>>;
 

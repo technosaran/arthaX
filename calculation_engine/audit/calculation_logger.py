@@ -76,9 +76,21 @@ def _get_spool_file_path() -> str:
     return os.path.join(_default_spool_dir(), "arthax_calc_audit_spool.jsonl")
 
 
+def _is_test_audit_isolated(opt_in_env: str) -> bool:
+    if os.getenv(opt_in_env) == "1":
+        return False
+    return bool(
+        os.getenv("PYTEST_CURRENT_TEST")
+        or os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
+        or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
+        or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
+        or os.getenv("VITEST")
+    )
+
+
 def _get_supabase_audit_creds() -> Optional[Tuple[str, str]]:
-    # In pytest, only hit Supabase REST when explicitly opted in by test suites
-    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_AUDIT_TEST_DB_ENABLED") != "1":
+    # In automated tests, only hit Supabase REST when explicitly opted in by test suites
+    if _is_test_audit_isolated("ARTHAX_AUDIT_TEST_DB_ENABLED"):
         return None
     url = (os.getenv("NEXT_PUBLIC_SUPABASE_URL") or "").strip().rstrip("/")
     key = (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
@@ -122,7 +134,7 @@ def _read_spool_records() -> List[Dict[str, Any]]:
 
 
 def _get_redis_dlq_creds() -> Optional[Tuple[str, str]]:
-    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_AUDIT_TEST_REDIS_ENABLED") != "1":
+    if _is_test_audit_isolated("ARTHAX_AUDIT_TEST_REDIS_ENABLED"):
         return None
     url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
     token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()

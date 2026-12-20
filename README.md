@@ -16,8 +16,7 @@
   - **Budgets & Family Finance**: Dynamic budget velocity, category limits, family member ledger splits, and milestone goal tracking.
 - **Automated Integrations**:
   - **Zerodha Kite Connect**: Automated multi-factor TOTP login and scheduled portfolio synchronization (`scripts/zerodhaAutoSync.ts`).
-  - **Telegram & WhatsApp Bots**: Conversational transaction logging, instant receipt parsing, and portfolio queries via webhooks.
-  - **Apple Shortcuts**: High-speed iOS expense logging with bearer API authentication.
+  - **Telegram Bot**: Conversational transaction logging, instant receipt parsing, and portfolio queries via webhooks.
 - **Python Financial Analytics Engine**:
   - FastAPI microservice providing spending anomaly detection (z-score analysis), runway forecasting, and heuristic merchant categorization.
 - **Zero-Trust Security & Observability**:

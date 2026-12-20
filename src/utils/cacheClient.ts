@@ -110,15 +110,17 @@ function getUtf8ByteLength(text: string): number {
 export async function saveToCache<T>(
   key: string,
   value: T,
-  ttl: number = 120
+  ttl: number = 120,
+  options?: { syncRemote?: boolean }
 ): Promise<void> {
   if (!key || value === undefined) return;
 
   // Instant local save
   saveToLocalCache(key, value, ttl);
 
-  // Asynchronous background cloud sync (fire & forget) when within server payload limit
-  if (typeof window !== "undefined") {
+  // Remote cloud sync via /api/cache is opt-in because browser reads stay local-only;
+  // keeping sync off by default avoids millions of write-only Upstash commands.
+  if (options?.syncRemote && typeof window !== "undefined") {
     try {
       const serializedValue = JSON.stringify(value ?? null);
       if (getUtf8ByteLength(serializedValue) > MAX_REMOTE_CACHE_VALUE_BYTES) {
@@ -158,7 +160,10 @@ function debouncedBroadcastDataUpdated(keys: string[]) {
  * Invalidate cache keys across Tier 1, Tier 2, and cloud Redis.
  * Also broadcasts an internal browser event to trigger real-time UI synchronization across mounted tabs.
  */
-export async function invalidateCacheKeys(keys: string | string[]): Promise<void> {
+export async function invalidateCacheKeys(
+  keys: string | string[],
+  options?: { syncRemote?: boolean }
+): Promise<void> {
   const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
   if (list.length === 0) return;
 
@@ -174,10 +179,12 @@ export async function invalidateCacheKeys(keys: string | string[]): Promise<void
     // Debounced broadcast event so active tabs refresh in a single coordinated pass
     debouncedBroadcastDataUpdated(list);
 
-    // Async background purge in Redis
-    fetch(`/api/cache?keys=${encodeURIComponent(list.join(","))}`, {
-      method: "DELETE",
-    }).catch(() => {});
+    // Optional async background purge in Redis only when explicitly requested
+    if (options?.syncRemote) {
+      fetch(`/api/cache?keys=${encodeURIComponent(list.join(","))}`, {
+        method: "DELETE",
+      }).catch(() => {});
+    }
   }
 }
 

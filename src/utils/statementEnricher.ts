@@ -444,28 +444,51 @@ interface SafeRedisAdapter {
   getCachedDataStrict:
     | (<T>(key: string) => Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>)
     | null;
+  mgetCachedData:
+    | (<T>(keys: string[]) => Promise<Array<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>>)
+    | null;
   setCachedData: (<T>(key: string, value: T, ttlSeconds?: number) => Promise<void>) | null;
+  setCachedDataBatch:
+    | ((entries: Array<{ key: string; value: unknown; ttlSeconds: number }>) => Promise<void>)
+    | null;
+}
+
+function getOptionalExportedFn<T>(mod: object, prop: string): T | null {
+  try {
+    if (!(prop in mod)) return null;
+    const val = (mod as Record<string, unknown>)[prop];
+    return typeof val === "function" ? (val as T) : null;
+  } catch {
+    return null;
+  }
 }
 
 function getRedisAdapter(): SafeRedisAdapter | null {
   try {
-    const mod = redisModule as unknown as {
-      isRedisConfigured?: boolean;
-      getCachedData?: <T>(key: string) => Promise<T | null>;
-      getCachedDataStrict?: <T>(
-        key: string
-      ) => Promise<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>;
-      setCachedData?: <T>(key: string, value: T, ttlSeconds?: number) => Promise<void>;
-    };
+    const mod = redisModule as unknown as Record<string, unknown>;
+    const getCachedData = getOptionalExportedFn<SafeRedisAdapter["getCachedData"]>(mod, "getCachedData");
+    const getCachedDataStrict = getOptionalExportedFn<SafeRedisAdapter["getCachedDataStrict"]>(
+      mod,
+      "getCachedDataStrict"
+    );
+    const mgetCachedData = getOptionalExportedFn<SafeRedisAdapter["mgetCachedData"]>(mod, "mgetCachedData");
+    const setCachedData = getOptionalExportedFn<SafeRedisAdapter["setCachedData"]>(mod, "setCachedData");
+    const setCachedDataBatch = getOptionalExportedFn<SafeRedisAdapter["setCachedDataBatch"]>(
+      mod,
+      "setCachedDataBatch"
+    );
+
     const configured =
       "isRedisConfigured" in mod
         ? Boolean(mod.isRedisConfigured)
-        : typeof mod.getCachedData === "function" || typeof mod.getCachedDataStrict === "function";
+        : Boolean(getCachedData || getCachedDataStrict || mgetCachedData);
     if (!configured) return null;
     return {
-      getCachedData: typeof mod.getCachedData === "function" ? mod.getCachedData : null,
-      getCachedDataStrict: typeof mod.getCachedDataStrict === "function" ? mod.getCachedDataStrict : null,
-      setCachedData: typeof mod.setCachedData === "function" ? mod.setCachedData : null,
+      getCachedData,
+      getCachedDataStrict,
+      mgetCachedData,
+      setCachedData,
+      setCachedDataBatch,
     };
   } catch {
     return null;
@@ -1062,23 +1085,74 @@ function buildCacheEntry(params: {
   };
 }
 
+interface PendingRedisWrite {
+  key: string;
+  value: EnrichmentCacheEntry;
+  ttlSeconds: number;
+}
+
 function writeCacheEntry(
   sig: string,
   entry: EnrichmentCacheEntry,
   redisAdapter: SafeRedisAdapter | null,
-  redisWrites: Promise<void>[]
+  redisWrites: PendingRedisWrite[]
 ): void {
   const now = Date.now();
   setCachedEnrichmentEntry(sig, entry, now);
-  if (redisAdapter?.setCachedData) {
+  if (redisAdapter && (redisAdapter.setCachedDataBatch || redisAdapter.setCachedData)) {
     const ttlSeconds = Math.max(1, Math.ceil((entry.expiresAt - now) / 1000));
-    redisWrites.push(
-      Promise.resolve(redisAdapter.setCachedData(getRedisEnrichmentKey(sig), entry, ttlSeconds)).catch((err) => {
-        logger.warn("Non-blocking Redis enrichment write skipped", "StatementEnricher", {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      })
+    redisWrites.push({
+      key: getRedisEnrichmentKey(sig),
+      value: entry,
+      ttlSeconds,
+    });
+  }
+}
+
+function applyHydratedRedisEntry<T extends EnrichableTransaction>(
+  entry: EnrichmentCacheEntry,
+  group: PendingSignatureGroup,
+  cloned: T[],
+  pendingGroups: Map<string, PendingSignatureGroup>,
+  enableWebSearch: boolean
+): void {
+  const rep = cloned[group.indices[0]];
+
+  if (entry.status === "confirmed_merchant" && entry.category) {
+    setCachedEnrichmentEntry(group.sig, entry);
+    applyMerchantEnrichmentToIndices(
+      cloned,
+      group.indices,
+      entry.category,
+      entry.merchant_name,
+      entry.confidence,
+      entry.reason || "AI_ENRICHMENT:REDIS_CACHE"
     );
+    pendingGroups.delete(group.groupKey);
+    return;
+  }
+
+  if (entry.status === "confirmed_p2p") {
+    const evidenceChanged = Boolean(entry.evidenceHash && entry.evidenceHash !== group.evidenceHash);
+    if (!hasStrongMerchantSignals(rep) && !evidenceChanged) {
+      setCachedEnrichmentEntry(group.sig, entry);
+      applyConfirmedP2pToIndices(
+        cloned,
+        group.indices,
+        entry.confidence,
+        entry.reason || "AI_ENRICHMENT:CONFIRMED_P2P"
+      );
+      pendingGroups.delete(group.groupKey);
+    }
+    return;
+  }
+
+  if (entry.status === "unresolved") {
+    if (!shouldBypassUnresolvedEntry(entry, group, rep, enableWebSearch)) {
+      setCachedEnrichmentEntry(group.sig, entry);
+      applyUnresolvedToIndices(cloned, group.indices, entry.reason || "AI_ENRICHMENT:UNRESOLVED");
+      pendingGroups.delete(group.groupKey);
+    }
   }
 }
 
@@ -1219,56 +1293,35 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
 
   const redisAdapter = getRedisAdapter();
 
-  // Tier 0.5: Hydrate persistent L2 Redis cache if configured
+  // Tier 0.5: Hydrate persistent L2 Redis cache in batched MGET calls when available
   if (redisAdapter) {
     const cacheableGroups = Array.from(pendingGroups.values()).filter((g) => !g.forceRefresh);
     const chunkSize = 50;
     for (let offset = 0; offset < cacheableGroups.length; offset += chunkSize) {
       const chunk = cacheableGroups.slice(offset, offset + chunkSize);
+      if (redisAdapter.mgetCachedData) {
+        try {
+          const results = await redisAdapter.mgetCachedData<unknown>(
+            chunk.map((group) => getRedisEnrichmentKey(group.sig))
+          );
+          for (let i = 0; i < chunk.length; i++) {
+            const res = results[i];
+            if (!res || res.status !== "hit") continue;
+            const parsed = parseCachedEnrichmentEntry(res.data);
+            if (!parsed) continue;
+            applyHydratedRedisEntry(parsed, chunk[i], cloned, pendingGroups, enableWebSearch);
+          }
+          continue;
+        } catch {
+          // Fall back cleanly to single-key reads if mget fails
+        }
+      }
+
       await Promise.allSettled(
         chunk.map(async (group) => {
           const redisRes = await readRedisCacheEntry(group.sig, redisAdapter);
           if (redisRes.state !== "hit") return;
-
-          const entry = redisRes.entry;
-          const rep = cloned[group.indices[0]];
-
-          if (entry.status === "confirmed_merchant" && entry.category) {
-            setCachedEnrichmentEntry(group.sig, entry);
-            applyMerchantEnrichmentToIndices(
-              cloned,
-              group.indices,
-              entry.category,
-              entry.merchant_name,
-              entry.confidence,
-              entry.reason || "AI_ENRICHMENT:REDIS_CACHE"
-            );
-            pendingGroups.delete(group.groupKey);
-            return;
-          }
-
-          if (entry.status === "confirmed_p2p") {
-            const evidenceChanged = Boolean(entry.evidenceHash && entry.evidenceHash !== group.evidenceHash);
-            if (!hasStrongMerchantSignals(rep) && !evidenceChanged) {
-              setCachedEnrichmentEntry(group.sig, entry);
-              applyConfirmedP2pToIndices(
-                cloned,
-                group.indices,
-                entry.confidence,
-                entry.reason || "AI_ENRICHMENT:CONFIRMED_P2P"
-              );
-              pendingGroups.delete(group.groupKey);
-            }
-            return;
-          }
-
-          if (entry.status === "unresolved") {
-            if (!shouldBypassUnresolvedEntry(entry, group, rep, enableWebSearch)) {
-              setCachedEnrichmentEntry(group.sig, entry);
-              applyUnresolvedToIndices(cloned, group.indices, entry.reason || "AI_ENRICHMENT:UNRESOLVED");
-              pendingGroups.delete(group.groupKey);
-            }
-          }
+          applyHydratedRedisEntry(redisRes.entry, group, cloned, pendingGroups, enableWebSearch);
         })
       );
     }
@@ -1288,7 +1341,7 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
   const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 3));
   const groupsToProcess = Array.from(pendingGroups.values()).slice(0, batchSize * maxBatches);
   const unresolvedForSearch: PendingSignatureGroup[] = [];
-  const redisWrites: Promise<void>[] = [];
+  const redisWrites: PendingRedisWrite[] = [];
 
   const slices: PendingSignatureGroup[][] = [];
   for (let offset = 0; offset < groupsToProcess.length; offset += batchSize) {
@@ -1535,8 +1588,25 @@ export async function enrichAmbiguousTransactions<T extends EnrichableTransactio
     );
   }
 
-  if (redisWrites.length > 0) {
-    await Promise.allSettled(redisWrites);
+  if (redisWrites.length > 0 && redisAdapter) {
+    if (redisAdapter.setCachedDataBatch) {
+      await redisAdapter.setCachedDataBatch(redisWrites).catch((err) => {
+        logger.warn("Non-blocking batched Redis enrichment write skipped", "StatementEnricher", {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    } else if (redisAdapter.setCachedData) {
+      const setFn = redisAdapter.setCachedData;
+      await Promise.allSettled(
+        redisWrites.map((item) =>
+          Promise.resolve(setFn(item.key, item.value, item.ttlSeconds)).catch((err) => {
+            logger.warn("Non-blocking Redis enrichment write skipped", "StatementEnricher", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          })
+        )
+      );
+    }
   }
 
   return cloned;

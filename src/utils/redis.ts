@@ -1,5 +1,6 @@
 import { Redis } from "@upstash/redis";
 import { logger } from "@/utils/logger";
+import { recordRedisCommandTelemetry } from "@/utils/telemetry";
 
 export * from "./cacheKeys";
 
@@ -33,6 +34,7 @@ export async function getCachedDataStrict<T>(
   key: string
 ): Promise<{ status: "hit"; data: T } | { status: "miss" } | { status: "unavailable" }> {
   if (!key || !redis) return { status: "unavailable" };
+  recordRedisCommandTelemetry("get", 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   try {
@@ -66,6 +68,44 @@ export async function getCachedData<T>(key: string): Promise<T | null> {
 }
 
 /**
+ * Batch-read cached items from Upstash Redis via a single MGET command (with timeout fallback).
+ */
+export async function mgetCachedData<T>(
+  keys: string[]
+): Promise<Array<{ status: "hit"; data: T } | { status: "miss" | "unavailable" }>> {
+  if (keys.length === 0) return [];
+  if (!redis) return keys.map(() => ({ status: "unavailable" as const }));
+  recordRedisCommandTelemetry("mget", 1);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    const fetchPromise = redis.mget<T[]>(...keys);
+    fetchPromise.catch(() => {});
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, 1200);
+    });
+    const rows = await Promise.race([fetchPromise, timeoutPromise]);
+    if (timedOut || !Array.isArray(rows)) {
+      return keys.map(() => ({ status: "unavailable" as const }));
+    }
+    return keys.map((_, idx) => {
+      const val = rows[idx];
+      return val !== null && val !== undefined
+        ? { status: "hit" as const, data: val }
+        : { status: "miss" as const };
+    });
+  } catch (err) {
+    logger.warn("Failed to mget batch keys", "RedisCache", undefined, err);
+    return keys.map(() => ({ status: "unavailable" as const }));
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Set cached item in Upstash Redis with TTL (default 1 hour = 3600s) with timeout safeguard
  */
 export async function setCachedData<T>(
@@ -74,6 +114,7 @@ export async function setCachedData<T>(
   ttlSeconds: number = 3600
 ): Promise<void> {
   if (!key || value === undefined || !redis) return;
+  recordRedisCommandTelemetry("set", 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const setPromise = redis.set(key, value, { ex: ttlSeconds });
@@ -90,12 +131,41 @@ export async function setCachedData<T>(
 }
 
 /**
+ * Write multiple cached items in a single Upstash pipeline round-trip with timeout safeguard.
+ */
+export async function setCachedDataBatch(
+  entries: Array<{ key: string; value: unknown; ttlSeconds: number }>
+): Promise<void> {
+  const valid = entries.filter((e) => e.key && e.value !== undefined);
+  if (valid.length === 0 || !redis) return;
+  recordRedisCommandTelemetry("pipeline_set", valid.length);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const pipeline = redis.pipeline();
+    for (const entry of valid) {
+      pipeline.set(entry.key, entry.value, { ex: entry.ttlSeconds });
+    }
+    const execPromise = pipeline.exec();
+    execPromise.catch(() => {});
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timer = setTimeout(() => resolve(), 1500);
+    });
+    await Promise.race([execPromise, timeoutPromise]);
+  } catch (err) {
+    logger.warn("Failed to pipeline-set batch keys", "RedisCache", undefined, err);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Invalidate one or multiple cached items in Upstash Redis with timeout safeguard
  */
 export async function invalidateCachedData(keys: string | string[]): Promise<void> {
   if (!redis) return;
   const keyList = Array.from(new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean)));
   if (keyList.length === 0) return;
+  recordRedisCommandTelemetry("del", 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const delPromise = redis.del(...keyList);

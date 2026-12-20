@@ -96,7 +96,7 @@ describe("Remote MCP HTTP API Route (/api/v1/mcp)", () => {
 
   it("rejects query-string apiKey authentication", async () => {
     vi.stubEnv("MCP_API_KEY", "super-secret-env-mcp-key");
-    vi.stubEnv("SHORTCUTS_AUTHORIZED_USER_ID", "640cb47d-abe8-4182-85d5-347f5ccd4aa2");
+    vi.stubEnv("TELEGRAM_AUTHORIZED_USER_ID", "640cb47d-abe8-4182-85d5-347f5ccd4aa2");
 
     const req = new NextRequest("http://localhost:3000/api/v1/mcp?apiKey=super-secret-env-mcp-key", {
       method: "POST",
@@ -192,7 +192,7 @@ describe("Remote MCP HTTP API Route (/api/v1/mcp)", () => {
 
   it("authenticates via configured environment MCP_API_KEY header", async () => {
     vi.stubEnv("MCP_API_KEY", "env-configured-mcp-key-xyz");
-    vi.stubEnv("SHORTCUTS_AUTHORIZED_USER_ID", "640cb47d-abe8-4182-85d5-347f5ccd4aa2");
+    vi.stubEnv("TELEGRAM_AUTHORIZED_USER_ID", "640cb47d-abe8-4182-85d5-347f5ccd4aa2");
 
     const req = new NextRequest("http://localhost:3000/api/v1/mcp", {
       method: "POST",

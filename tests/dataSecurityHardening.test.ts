@@ -226,20 +226,6 @@ describe("Data Security & Multi-Tenant Isolation Hardening", () => {
     const candidates = normalizeLinkTokenCandidates("ax-1234abcd5678");
     expect(candidates).toContain("AX-1234ABCD5678");
     expect(candidates).toContain("1234ABCD5678");
-
-    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
-    delete process.env.VITEST;
-    delete process.env.WHATSAPP_APP_SECRET;
-
-    const { POST: whatsappPost } = await import("@/app/api/webhooks/whatsapp/route");
-    const waRes = await whatsappPost(
-      new NextRequest("https://arthax.vercel.app/api/webhooks/whatsapp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "Dinner 500 HDFC", user_id: TEST_USER_ID }),
-      })
-    );
-    expect(waRes.status).toBe(500);
   });
 
   it("apiResponse sanitizes X-Request-Id against header/log injection and prevents proxy caching", () => {

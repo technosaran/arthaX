@@ -54,22 +54,26 @@ export const GET = createApiRoute({
     const result = await coalesceInFlight(
       bypassCache ? `${cacheKey}:refresh` : cacheKey,
       async () => {
-        const [accRes, metaMap] = await Promise.all([
-          supabaseAdmin
-            .from("accounts")
-            .select("*")
-            .eq("user_id", userId!)
-            .order("created_at", { ascending: true }),
-          getUserAccountCreditMetaMap(userId!),
-        ]);
+        const accRes = await supabaseAdmin
+          .from("accounts")
+          .select("*")
+          .eq("user_id", userId!)
+          .order("created_at", { ascending: true });
 
         if (accRes.error) {
           logger.error("Failed to load accounts", "AccountsAPI", accRes.error, { userId });
           return { error: true as const };
         }
 
-        const merged = (accRes.data || []).map((row) =>
-          mergeAccountRowWithCreditMeta(row as Record<string, unknown>, metaMap[String(row.id)])
+        const rows = (accRes.data || []) as Array<Record<string, unknown>>;
+        // Skip Redis fallback GET when accounts table already returns the DB credit_limit column
+        const needsCreditMetaFallback = rows.some(
+          (row) => !Object.prototype.hasOwnProperty.call(row, "credit_limit")
+        );
+        const metaMap = needsCreditMetaFallback ? await getUserAccountCreditMetaMap(userId!) : {};
+
+        const merged = rows.map((row) =>
+          mergeAccountRowWithCreditMeta(row, metaMap[String(row.id)])
         );
         return { error: false as const, merged };
       }

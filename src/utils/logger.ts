@@ -84,7 +84,7 @@ function isSensitiveKeyName(key: string): boolean {
  * Redacts sensitive fields (passwords, tokens, keys, PII) from structured logs
  * with circular-reference protection.
  */
-function sanitizeMetadata(obj: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+export function sanitizeMetadata(obj: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
   if (obj === null || obj === undefined) return obj;
   if (typeof obj === "string") return scrubSensitiveString(obj);
   if (typeof obj === "bigint") return obj.toString();
@@ -116,7 +116,7 @@ function sanitizeMetadata(obj: unknown, depth = 0, seen = new WeakSet<object>())
 /**
  * Scrub sensitive secrets, tokens, JWTs, PANs, and passwords from raw log strings.
  */
-function scrubSensitiveString(text: string): string {
+export function scrubSensitiveString(text: string): string {
   if (!text || typeof text !== "string") return text;
   return text
     .replace(/Bearer\s+[A-Za-z0-9_\-\.]+/gi, "Bearer [REDACTED]")

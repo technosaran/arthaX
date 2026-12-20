@@ -233,7 +233,7 @@ export function getBullionMarketStatus(): {
  */
 async function fetchYahooChartMeta(
   ticker: string,
-  options?: { allowNetworkInTest?: boolean }
+  options?: { allowNetworkInTest?: boolean; skipDurableTelemetry?: boolean }
 ): Promise<YahooChartMeta | null> {
   if (isTestEnvironment() && !options?.allowNetworkInTest) {
     return null;
@@ -261,7 +261,7 @@ async function fetchYahooChartMeta(
 
     if (!res.ok) {
       recordMarketDataTelemetry({ provider: "yahoo_finance", freshness: "unavailable", providerLatencyMs });
-      emitDurableMarketDataTelemetry("unavailable");
+      if (!options?.skipDurableTelemetry) emitDurableMarketDataTelemetry("unavailable");
       return null;
     }
     const json = await res.json();
@@ -272,7 +272,7 @@ async function fetchYahooChartMeta(
       freshness,
       providerLatencyMs,
     });
-    emitDurableMarketDataTelemetry(freshness);
+    if (!options?.skipDurableTelemetry) emitDurableMarketDataTelemetry(freshness);
     return meta;
   } catch {
     clearTimeout(timeout);
@@ -281,7 +281,7 @@ async function fetchYahooChartMeta(
       freshness: "unavailable",
       providerLatencyMs: Date.now() - providerStart,
     });
-    emitDurableMarketDataTelemetry("unavailable");
+    if (!options?.skipDurableTelemetry) emitDurableMarketDataTelemetry("unavailable");
     return null;
   }
 }
@@ -441,8 +441,8 @@ export async function fetchBatchStockQuotes(
 
     const cachedCount = parsedItems.length - symbolsToFetch.length;
     if (cachedCount > 0) {
+      // Skip durable Redis telemetry on cached hits to conserve Upstash command quota
       recordMarketDataTelemetry({ provider: "quote_cache", freshness: "cached" });
-      emitDurableMarketDataTelemetry("cached");
     }
     if (anyFallback) {
       recordMarketDataTelemetry({ provider: "quote_fallback", freshness: "stale" });
@@ -540,11 +540,11 @@ export async function fetchLiveBullionRates(options?: {
 
   if (!forceRefresh && bullionMemoryCache && bullionMemoryCache.expiry > now) {
     const freshness = bullionMemoryCache.data.isStale ? "stale" : "cached";
+    // Skip durable Redis telemetry on pure in-memory cache hits
     recordMarketDataTelemetry({
       provider: "bullion_memory",
       freshness,
     });
-    emitDurableMarketDataTelemetry(freshness);
     return {
       rates: bullionMemoryCache.data,
       cached: true,
@@ -578,18 +578,20 @@ export async function fetchLiveBullionRates(options?: {
 
   return coalesceInFlight(forceRefresh ? "bullion:rates:force" : "bullion:rates", async () => {
     try {
+      const subFetchOpts = { ...options, skipDurableTelemetry: true };
       const [goldComex, silverComex, inrForex, goldBees, silverBees] = await Promise.all([
-        fetchYahooChartMeta("GC=F", options),
-        fetchYahooChartMeta("SI=F", options),
-        fetchYahooChartMeta("INR=X", options),
-        fetchYahooChartMeta("GOLDBEES.NS", options),
-        fetchYahooChartMeta("SILVERBEES.NS", options),
+        fetchYahooChartMeta("GC=F", subFetchOpts),
+        fetchYahooChartMeta("SI=F", subFetchOpts),
+        fetchYahooChartMeta("INR=X", subFetchOpts),
+        fetchYahooChartMeta("GOLDBEES.NS", subFetchOpts),
+        fetchYahooChartMeta("SILVERBEES.NS", subFetchOpts),
       ]);
 
       const hasLiveGold = Boolean(goldComex?.regularMarketPrice || goldBees?.regularMarketPrice);
       const hasLiveSilver = Boolean(silverComex?.regularMarketPrice || silverBees?.regularMarketPrice);
 
       if (!hasLiveGold && !hasLiveSilver) {
+        emitDurableMarketDataTelemetry("unavailable");
         if (bullionMemoryCache) {
           return {
             rates: { ...bullionMemoryCache.data, isStale: true },
@@ -721,6 +723,7 @@ export async function fetchLiveBullionRates(options?: {
     if (activeRedis) {
       activeRedis.set(BULLION_REDIS_KEY, rates, { ex: 90 }).catch(() => {});
     }
+    emitDurableMarketDataTelemetry(rates.isStale ? "stale" : "live");
 
     return {
       rates,

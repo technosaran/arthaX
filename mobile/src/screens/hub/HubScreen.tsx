@@ -3,7 +3,6 @@ import { View, Text, ScrollView, TouchableOpacity, TextInput, Alert, ActivityInd
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   PieChart,
-  Receipt,
   Bot,
   Zap,
   Target,
@@ -588,17 +587,6 @@ export const HubScreen = () => {
                 </View>
               </View>
               <Badge label="Web Config" variant="neutral" size="sm" />
-            </View>
-
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <Receipt size={18} color="#38bdf8" />
-                <View>
-                  <Text style={{ fontSize: 14, fontWeight: '700', color: colors.text }}>Apple Siri Shortcuts</Text>
-                  <Text style={{ fontSize: 11, color: colors.textMuted }}>"Hey Siri, log 350 for lunch"</Text>
-                </View>
-              </View>
-              <Badge label="Synced" variant="primary" size="sm" />
             </View>
           </View>
         </Card>

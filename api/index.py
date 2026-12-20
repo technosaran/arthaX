@@ -15,14 +15,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-# Load local environment files if available
-try:
-    from dotenv import load_dotenv
-    _base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    load_dotenv(os.path.join(_base_dir, ".env.local"))
-    load_dotenv(os.path.join(_base_dir, ".env"))
-except ImportError:
-    pass
+# Load local environment files only outside isolated test/dotenv-disabled runs
+_DISABLE_LOCAL_DOTENV = (
+    os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
+    or bool(os.getenv("PYTEST_CURRENT_TEST"))
+    or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
+    or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
+)
+if not _DISABLE_LOCAL_DOTENV:
+    try:
+        from dotenv import load_dotenv
+        _base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        load_dotenv(os.path.join(_base_dir, ".env.local"))
+        load_dotenv(os.path.join(_base_dir, ".env"))
+    except ImportError:
+        pass
 
 # Ensure stdlib urllib HTTPS requests have a valid CA bundle on macOS Python builds
 if not os.getenv("SSL_CERT_FILE"):
@@ -49,6 +56,7 @@ from calculation_engine.api.auth import (  # noqa: E402
 from calculation_engine.api.rate_limit import (  # noqa: E402
     check_preauth_ip_rate_limit_async,
     rate_limit_dependency,
+    rate_limit_health_memory_dependency,
     rate_limit_ip_dependency,
 )
 from calculation_engine.api.sentry_init import init_python_sentry  # noqa: E402
@@ -363,8 +371,8 @@ def resolve_runtime_platform() -> str:
     return "local-python"
 
 
-@app.get("/api/py/health", dependencies=[Depends(rate_limit_ip_dependency)])
-@app.get("/health", dependencies=[Depends(rate_limit_ip_dependency)])
+@app.get("/api/py/health", dependencies=[Depends(rate_limit_health_memory_dependency)])
+@app.get("/health", dependencies=[Depends(rate_limit_health_memory_dependency)])
 def health_check():
     afce_ready = True
     try:

@@ -145,6 +145,17 @@ describe("Risk & Asset Allocation Engine (TS & Python Parity)", () => {
     const rawPy = execFileSync("node", [path.resolve(process.cwd(), "scripts/runPython.mjs"), "-"], {
       input: pyScript,
       encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        ARTHAX_ENV: "test",
+        ARTHAX_DISABLE_DOTENV: "1",
+        NEXT_PUBLIC_SUPABASE_URL: "",
+        SUPABASE_SERVICE_ROLE_KEY: "",
+        UPSTASH_REDIS_REST_URL: "",
+        UPSTASH_REDIS_REST_TOKEN: "",
+        SENTRY_DSN: "",
+      },
     });
     const pyResult = JSON.parse(rawPy.trim());
 

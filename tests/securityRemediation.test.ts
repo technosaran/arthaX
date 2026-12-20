@@ -285,17 +285,17 @@ describe("ArthaX Audit Remediation Regression Suite", () => {
   });
 
   describe("7. MCP API Key Isolation", () => {
-    it("rejects SHORTCUTS_API_KEY and INTERNAL_SERVICE_KEY on /api/v1/mcp", async () => {
+    it("rejects TELEGRAM_WEBHOOK_SECRET and INTERNAL_SERVICE_KEY on /api/v1/mcp", async () => {
       vi.doMock("@/utils/auth", () => ({
         getAuthenticatedUser: vi.fn().mockResolvedValue({ user: null, userId: null, error: "Unauthorized" }),
       }));
 
-      vi.stubEnv("SHORTCUTS_API_KEY", "shortcuts-secret-123");
+      vi.stubEnv("TELEGRAM_WEBHOOK_SECRET", "telegram-secret-123");
       vi.stubEnv("INTERNAL_SERVICE_KEY", "internal-secret-123");
-      vi.stubEnv("SHORTCUTS_AUTHORIZED_USER_ID", "11111111-1111-4111-8111-111111111111");
+      vi.stubEnv("TELEGRAM_AUTHORIZED_USER_ID", "11111111-1111-4111-8111-111111111111");
 
       const { POST } = await import("@/app/api/v1/mcp/route");
-      for (const badKey of ["shortcuts-secret-123", "internal-secret-123"]) {
+      for (const badKey of ["telegram-secret-123", "internal-secret-123"]) {
         const req = new NextRequest("http://localhost:3000/api/v1/mcp", {
           method: "POST",
           headers: {

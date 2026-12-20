@@ -28,6 +28,7 @@ import {
   recordDurableDeliveryDropped,
   recordDurableDeliveryFailure,
   recordDurableDeliverySuccess,
+  recordRedisCommandTelemetry,
   type CalculationOutcomeStatus,
   type MarketDataFreshness,
   type ParserOutcomeStatus,
@@ -113,6 +114,7 @@ async function executeAtomicIncrement(
   const nowIso = new Date().toISOString();
 
   if (typeof client.eval === "function") {
+    recordRedisCommandTelemetry("durable_telemetry_eval", 1);
     const args: (string | number)[] = [DURABLE_TTL_SECONDS, nowIso];
     for (const [field, delta] of sanitizedPairs) {
       args.push(field, delta);
@@ -129,6 +131,7 @@ async function executeAtomicIncrement(
         : null;
 
   if (chainFactory) {
+    recordRedisCommandTelemetry("durable_telemetry_pipe", sanitizedPairs.length + 2);
     const chain = chainFactory();
     for (const [field, delta] of sanitizedPairs) {
       chain.hincrby(DURABLE_TELEMETRY_KEY, field, delta);
@@ -142,6 +145,8 @@ async function executeAtomicIncrement(
   if (typeof client.hincrby !== "function") {
     throw new Error("redis_missing_hincrby");
   }
+
+  recordRedisCommandTelemetry("durable_telemetry_seq", sanitizedPairs.length + 2);
 
   // Fallback for minimal clients without Lua or pipelines: strictly create/increment
   // fields first, update timestamp, then guarantee EXPIRE is applied on existing key.

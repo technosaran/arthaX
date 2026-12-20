@@ -103,7 +103,35 @@ const state = {
     lastFailureReason: null as string | null,
     lastFailureAt: null as string | null,
   },
+  redisBudget: {
+    commandsTotal: 0,
+    warnedThreshold: false,
+    criticalThreshold: false,
+    byOperation: {} as Record<string, number>,
+  },
 };
+
+const REDIS_MONTHLY_FREE_TIER_LIMIT = 500_000;
+const REDIS_WARN_MONTHLY_PACE = 300_000;
+const REDIS_CRITICAL_MONTHLY_PACE = 400_000;
+
+export function recordRedisCommandTelemetry(operation: string, estimatedCommands: number = 1): void {
+  const safeCount = Number.isFinite(estimatedCommands) && estimatedCommands > 0 ? Math.round(estimatedCommands) : 1;
+  state.redisBudget.commandsTotal += safeCount;
+  const key = (operation || 'unknown').toLowerCase().slice(0, 32);
+  state.redisBudget.byOperation[key] = (state.redisBudget.byOperation[key] || 0) + safeCount;
+
+  const elapsedMs = Math.max(60_000, Date.now() - Date.parse(state.startedAt));
+  const projectedMonthlyCommands = Math.round(
+    (state.redisBudget.commandsTotal / elapsedMs) * (30 * 24 * 60 * 60 * 1000)
+  );
+  if (projectedMonthlyCommands >= REDIS_CRITICAL_MONTHLY_PACE) {
+    state.redisBudget.criticalThreshold = true;
+    state.redisBudget.warnedThreshold = true;
+  } else if (projectedMonthlyCommands >= REDIS_WARN_MONTHLY_PACE) {
+    state.redisBudget.warnedThreshold = true;
+  }
+}
 
 export function recordDurableDeliveryAttempt(): void {
   state.durableDelivery.attempted += 1;
@@ -268,6 +296,14 @@ export interface OperationalTelemetrySnapshot {
     lastFailureReason: string | null;
     lastFailureAt: string | null;
   };
+  redisBudget: {
+    commandsTotal: number;
+    monthlyFreeTierLimit: number;
+    projectedMonthlyCommands: number;
+    projectedPercentOfFreeTier: number;
+    status: 'ok' | 'warning' | 'critical';
+    byOperation: Record<string, number>;
+  };
 }
 
 export function getOperationalTelemetrySnapshot(): OperationalTelemetrySnapshot {
@@ -339,6 +375,29 @@ export function getOperationalTelemetrySnapshot(): OperationalTelemetrySnapshot 
       ),
     },
     durableDelivery: { ...state.durableDelivery },
+    redisBudget: (() => {
+      const elapsedMs = Math.max(60_000, Date.now() - Date.parse(state.startedAt));
+      const projectedMonthlyCommands =
+        state.redisBudget.commandsTotal === 0
+          ? 0
+          : Math.round((state.redisBudget.commandsTotal / elapsedMs) * (30 * 24 * 60 * 60 * 1000));
+      const projectedPercentOfFreeTier =
+        Math.round((projectedMonthlyCommands / REDIS_MONTHLY_FREE_TIER_LIMIT) * 10000) / 100;
+      const status: 'ok' | 'warning' | 'critical' =
+        projectedMonthlyCommands >= REDIS_CRITICAL_MONTHLY_PACE
+          ? 'critical'
+          : projectedMonthlyCommands >= REDIS_WARN_MONTHLY_PACE
+          ? 'warning'
+          : 'ok';
+      return {
+        commandsTotal: state.redisBudget.commandsTotal,
+        monthlyFreeTierLimit: REDIS_MONTHLY_FREE_TIER_LIMIT,
+        projectedMonthlyCommands,
+        projectedPercentOfFreeTier,
+        status,
+        byOperation: { ...state.redisBudget.byOperation },
+      };
+    })(),
   };
 }
 
@@ -386,5 +445,11 @@ export function resetOperationalTelemetryForTests(): void {
     dropped: 0,
     lastFailureReason: null,
     lastFailureAt: null,
+  };
+  state.redisBudget = {
+    commandsTotal: 0,
+    warnedThreshold: false,
+    criticalThreshold: false,
+    byOperation: {},
   };
 }

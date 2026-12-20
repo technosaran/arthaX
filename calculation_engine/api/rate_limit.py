@@ -90,8 +90,19 @@ def is_rate_limiting_enabled() -> bool:
     return True
 
 
+def _is_test_runtime_isolated() -> bool:
+    if os.getenv("ARTHAX_RATE_LIMIT_TEST_REDIS_ENABLED") == "1":
+        return False
+    return bool(
+        os.getenv("PYTEST_CURRENT_TEST")
+        or os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
+        or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
+        or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
+    )
+
+
 def _get_upstash_redis_creds() -> Optional[Tuple[str, str]]:
-    if os.getenv("PYTEST_CURRENT_TEST") and os.getenv("ARTHAX_RATE_LIMIT_TEST_REDIS_ENABLED") != "1":
+    if _is_test_runtime_isolated():
         return None
     url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
     token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
@@ -551,3 +562,32 @@ async def rate_limit_ip_dependency(
 ) -> None:
     """FastAPI dependency enforcing per-IP sliding-window limits for unauthenticated endpoints."""
     await enforce_request_rate_limit_async(request, response=response, auth=None)
+
+
+async def rate_limit_health_memory_dependency(
+    request: Request,
+    response: Response,
+) -> None:
+    """In-memory per-IP rate limiter for health checks so Render/keepalive probes never burn Upstash quota."""
+    if not is_rate_limiting_enabled():
+        return
+    if getattr(request.state, "_rate_limit_checked", False):
+        return
+    request.state._rate_limit_checked = True
+
+    policy = resolve_rate_limit_policy(request.url.path)
+    client_ip = extract_client_ip(request)
+    decision = _MEMORY_STORE.consume(
+        f"ip:{policy.bucket}:{client_ip}",
+        limit=policy.limit,
+        window_seconds=policy.window_seconds,
+    )
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded for client IP. Please retry after a short cooldown.",
+            headers=_rate_limit_headers(decision, include_retry=True),
+        )
+    if response is not None:
+        for k, v in _rate_limit_headers(decision, include_retry=False).items():
+            response.headers[k] = v

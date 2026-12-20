@@ -84,7 +84,6 @@ import { POST as rulesPost } from "@/app/api/v1/transactions/rules/route";
 import { POST as mfHoldingsPost } from "@/app/api/v1/mutual-funds/holdings/route";
 import { DELETE as zerodhaDelete } from "@/app/api/v1/integrations/zerodha/route";
 import { POST as telegramLinkPost } from "@/app/api/v1/integrations/telegram/link/route";
-import { POST as shortcutsExpensePost } from "@/app/api/shortcuts/expense/route";
 
 describe("Audit Remediation 2026-12 Regressions", () => {
   const userId = "11111111-1111-4111-8111-111111111111";
@@ -538,19 +537,6 @@ describe("Audit Remediation 2026-12 Regressions", () => {
       const res = await zerodhaDelete(req);
       expect(res.status).toBe(503);
       expect(mockRateLimit).toHaveBeenCalledWith(`api_zerodha_delete:${userId}`, 20, 60, { failClosed: true });
-    });
-
-    it("enforces failClosed rate limiting on POST /api/shortcuts/expense", async () => {
-      mockRateLimit.mockResolvedValueOnce({ success: false, remaining: 0, backend: "fail_closed" });
-
-      const req = new NextRequest("https://arthax.vercel.app/api/shortcuts/expense", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.5" },
-        body: JSON.stringify({ text: "Coffee 120" }),
-      });
-      const res = await shortcutsExpensePost(req);
-      expect(res.status).toBe(429);
-      expect(mockRateLimit).toHaveBeenCalledWith("shortcuts_ip:203.0.113.5", 30, 60, { failClosed: true });
     });
 
     it("does not log plaintext Telegram link tokens when generating a new link code", async () => {

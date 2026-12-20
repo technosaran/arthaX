@@ -135,7 +135,14 @@ async function handleAutomationCron(req: NextRequest) {
 
       if (outboxOutcome.status === "fulfilled") {
         outboxSummary = outboxOutcome.value;
-        await emitDurableWorkerBatchTelemetry(outboxSummary);
+        if (
+          outboxSummary.claimed > 0 ||
+          outboxSummary.completed > 0 ||
+          outboxSummary.failed > 0 ||
+          outboxSummary.recovered > 0
+        ) {
+          await emitDurableWorkerBatchTelemetry(outboxSummary);
+        }
       } else {
         const msg = outboxOutcome.reason instanceof Error ? outboxOutcome.reason.message : String(outboxOutcome.reason);
         logger.error("Outbox batch processing failed inside unified cron", "AutomationCron", outboxOutcome.reason);

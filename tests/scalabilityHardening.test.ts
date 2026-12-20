@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { NextRequest } from "next/server";
 import fs from "fs";
 import path from "path";
 import { PGlite } from "@electric-sql/pglite";
@@ -69,100 +68,6 @@ describe("Backend Scalability Hardening Suite", () => {
       enforceInTest: true,
     });
     expect(blocked).toBe(false);
-  });
-
-  it("processes all messages in batched Meta WhatsApp payloads instead of truncating at index 0", async () => {
-    const rpcMock = vi.fn().mockResolvedValue({
-      data: { expense_id: "exp-1", new_balance: 9500, account_name: "HDFC" },
-      error: null,
-    });
-
-    vi.doMock("@/utils/supabase/admin", () => ({
-      supabaseAdmin: {
-        from: vi.fn((table: string) => {
-          if (table === "family_members") {
-            return {
-              select: vi.fn().mockReturnValue({
-                eq: vi.fn().mockReturnValue({
-                  limit: vi.fn().mockReturnValue({
-                    maybeSingle: vi.fn().mockResolvedValue({ data: { user_id: "11111111-1111-4111-8111-111111111111" }, error: null }),
-                  }),
-                }),
-              }),
-            };
-          }
-          if (table === "accounts") {
-            return {
-              select: vi.fn().mockReturnValue({
-                eq: vi.fn().mockResolvedValue({
-                  data: [{ id: "acc-1", name: "HDFC", type: "Bank", balance: 10000, last_four: "1234", classification: "asset", is_active: true }],
-                  error: null,
-                }),
-              }),
-            };
-          }
-          return {
-            select: vi.fn().mockReturnValue({
-              ilike: vi.fn().mockReturnValue({
-                eq: vi.fn().mockReturnValue({
-                  limit: vi.fn().mockReturnValue({
-                    maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
-                  }),
-                }),
-              }),
-              eq: vi.fn().mockResolvedValue({ data: [], error: null }),
-            }),
-          };
-        }),
-        rpc: rpcMock,
-      },
-    }));
-
-    vi.doMock("@/utils/rateLimit", () => ({
-      rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 10 }),
-      checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
-      releaseIdempotency: vi.fn().mockResolvedValue(undefined),
-    }));
-    vi.doMock("@/lib/backend/cacheInvalidation", () => ({
-      invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
-    }));
-    vi.doMock("@/utils/whatsapp", () => ({
-      sendWhatsAppTextMessage: vi.fn().mockResolvedValue(true),
-    }));
-
-    delete process.env.WHATSAPP_APP_SECRET;
-    (process.env as Record<string, string | undefined>).NODE_ENV = "test";
-    process.env.VITEST = "true";
-
-    const { POST } = await import("@/app/api/webhooks/whatsapp/route");
-    const req = new NextRequest("https://arthax.vercel.app/api/webhooks/whatsapp", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        entry: [
-          {
-            changes: [
-              {
-                value: {
-                  metadata: { phone_number_id: "pn-1" },
-                  messages: [
-                    { id: "wamid.1", from: "919876543210", type: "text", text: { body: "Coffee 250 HDFC" } },
-                    { id: "wamid.2", from: "919876543210", type: "text", text: { body: "Lunch 500 HDFC" } },
-                  ],
-                },
-              },
-            ],
-          },
-        ],
-      }),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    const json = await res.json();
-    expect(json.status).toBe("batch_processed");
-    expect(json.count).toBe(2);
-    expect(rpcMock).toHaveBeenCalledTimes(2);
   });
 
   it("applies 20261207120000 scalability migration in live PGlite, enqueues deduplicated outbox jobs, prunes stale rows, and updates expenses atomically", async () => {
