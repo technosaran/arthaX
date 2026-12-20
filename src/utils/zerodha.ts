@@ -50,6 +50,17 @@ export function isTokenValidToday(tokenGeneratedAt: string | null): boolean {
 }
 
 /**
+ * Distinguishes confirmed Supabase "user not found" errors from transient Auth outages.
+ */
+export function isAuthUserNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (e.status === 404 || e.code === "user_not_found") return true;
+  const msg = typeof e.message === "string" ? e.message.toLowerCase() : "";
+  return msg.includes("user not found") || msg.includes("not found");
+}
+
+/**
  * Fetch integration status for a given user.
  */
 export async function getZerodhaIntegration(userId: string): Promise<{
@@ -79,12 +90,51 @@ export async function getZerodhaIntegration(userId: string): Promise<{
 
     if (!record && envApiKey && envApiSecret && isAuthorizedOwner) {
       let userExists = true;
+      let authServiceUnavailable = false;
       const authAdmin = (supabaseAdmin as unknown as {
-        auth?: { admin?: { getUserById?: (id: string) => Promise<{ data?: { user?: unknown } | null; error?: unknown }> } };
+        auth?: {
+          admin?: {
+            getUserById?: (
+              id: string
+            ) => Promise<{ data?: { user?: unknown } | null; error?: unknown }>;
+          };
+        };
       }).auth?.admin;
       if (typeof authAdmin?.getUserById === "function" && userId !== "default_user") {
-        const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(userId);
-        userExists = Boolean(!userLookupErr && userLookup?.user);
+        try {
+          const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(userId);
+          if (userLookupErr) {
+            if (isAuthUserNotFoundError(userLookupErr)) {
+              userExists = false;
+            } else {
+              authServiceUnavailable = true;
+              logger.warn(
+                `Supabase Auth unavailable while verifying user ${userId} for Zerodha provisioning`,
+                "Zerodha",
+                undefined,
+                userLookupErr
+              );
+            }
+          } else {
+            userExists = Boolean(userLookup?.user);
+          }
+        } catch (authErr) {
+          authServiceUnavailable = true;
+          logger.warn(
+            `Supabase Auth exception while verifying user ${userId} for Zerodha provisioning`,
+            "Zerodha",
+            undefined,
+            authErr
+          );
+        }
+      }
+      if (authServiceUnavailable) {
+        return {
+          configured: false,
+          connected: false,
+          integration: null,
+          isTokenExpired: true,
+        };
       }
       if (userExists) {
         const encryptedSecret = encryptSensitiveData(envApiSecret, "broker-credentials");

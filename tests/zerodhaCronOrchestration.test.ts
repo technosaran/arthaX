@@ -293,4 +293,81 @@ describe("Zerodha Multi-Owner Session Deduplication & Unified Automation Cron", 
     expect(getUserByIdMock).toHaveBeenCalledWith("deleted-user-1");
     expect(upsertMock).not.toHaveBeenCalled();
   });
+
+  it("distinguishes transient Auth service outage from user-not-found: avoids provisioning orphans while continuing sync for already-persisted users", async () => {
+    process.env.ZERODHA_AUTHORIZED_USER_ID = "valid-user-1,unprovisioned-user-2";
+    process.env.ZERODHA_API_KEY = "kite_key_1";
+    process.env.ZERODHA_API_SECRET = "kite_secret_1";
+    process.env.ZERODHA_USER_ID = "AB1234";
+    process.env.ZERODHA_PASSWORD = "pw";
+    process.env.ZERODHA_TOTP_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    const upsertMock = vi.fn().mockResolvedValue({ error: null });
+    const getUserByIdMock = vi.fn().mockResolvedValue({
+      data: { user: null },
+      error: { status: 503, message: "Auth upstream temporarily unavailable" },
+    });
+
+    vi.doMock("@/utils/supabase/admin", () => ({
+      supabaseAdmin: {
+        auth: {
+          admin: {
+            getUserById: getUserByIdMock,
+          },
+        },
+        from: vi.fn().mockImplementation((table: string) => ({
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockImplementation((_col: string, val: unknown) => ({
+            maybeSingle: vi.fn().mockResolvedValue({
+              data:
+                table === "zerodha_integrations" && val === "valid-user-1"
+                  ? {
+                      id: "int-existing",
+                      user_id: "valid-user-1",
+                      api_key: "kite_key_1",
+                      api_secret: "kite_secret_1",
+                      access_token: "token-today",
+                      token_generated_at: new Date().toISOString(),
+                    }
+                  : null,
+              error: null,
+            }),
+          })),
+          upsert: upsertMock,
+          update: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ error: null }),
+          }),
+        })),
+      },
+    }));
+
+    vi.doMock("@/utils/crypto", async (importOriginal) => {
+      const orig = await importOriginal<typeof import("@/utils/crypto")>();
+      return {
+        ...orig,
+        decryptSensitiveData: (v: string | null) => v,
+        encryptSensitiveData: (v: string) => v,
+      };
+    });
+
+    // Spy fetch inside syncAllZerodhaSections to fail cleanly without external HTTP while still proving valid-user-1 reached sync path
+    const fetchSpy = vi.fn().mockRejectedValue(new Error("Offline test stub"));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { runZerodhaCronSync } = await import("@/utils/zerodhaCron");
+    const cronSummary = await runZerodhaCronSync({ skipLock: true });
+
+    // Valid existing user reached sync flow despite 503 Auth outage (was NOT misclassified as deleted user);
+    // Unprovisioned user refused to auto-create an orphan DB row and explicitly reported Auth outage.
+    expect(upsertMock).not.toHaveBeenCalled();
+    expect(cronSummary.results).toHaveLength(2);
+    expect(cronSummary.results[0].userId).toBe("valid-user-1");
+    expect(cronSummary.results[0].error).not.toContain("does not exist in auth.users");
+    expect(cronSummary.results[1]).toEqual({
+      userId: "unprovisioned-user-2",
+      autoLoginSuccess: false,
+      syncSuccess: false,
+      error: "Auth service unavailable; skipped provisioning new integration",
+    });
+  });
 });

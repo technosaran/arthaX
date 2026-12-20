@@ -1,6 +1,10 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
-import { getZerodhaIntegration, syncAllZerodhaSections } from "@/utils/zerodha";
+import {
+  getZerodhaIntegration,
+  isAuthUserNotFoundError,
+  syncAllZerodhaSections,
+} from "@/utils/zerodha";
 import {
   performZerodhaAutoLogin,
   getAutoLoginCredentials,
@@ -129,23 +133,61 @@ export async function runZerodhaCronSync(options?: {
 
   for (const targetUserId of targetUserIds) {
     try {
+      let authServiceUnavailable = false;
       const authAdmin = (supabaseAdmin as unknown as {
-        auth?: { admin?: { getUserById?: (id: string) => Promise<{ data?: { user?: unknown } | null; error?: unknown }> } };
+        auth?: {
+          admin?: {
+            getUserById?: (
+              id: string
+            ) => Promise<{ data?: { user?: unknown } | null; error?: unknown }>;
+          };
+        };
       }).auth?.admin;
       if (typeof authAdmin?.getUserById === "function") {
-        const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(targetUserId);
-        if (userLookupErr || !userLookup?.user) {
-          logger.info(
-            `[Zerodha Cron] Skipping nonexistent/deleted auth user: ${targetUserId}`,
-            "ZerodhaCron"
+        try {
+          const { data: userLookup, error: userLookupErr } = await authAdmin.getUserById(targetUserId);
+          if (userLookupErr) {
+            if (isAuthUserNotFoundError(userLookupErr)) {
+              logger.info(
+                `[Zerodha Cron] Skipping nonexistent/deleted auth user: ${targetUserId}`,
+                "ZerodhaCron"
+              );
+              results.push({
+                userId: targetUserId,
+                autoLoginSuccess: false,
+                syncSuccess: false,
+                error: "Authorized user does not exist in auth.users",
+              });
+              continue;
+            }
+            authServiceUnavailable = true;
+            logger.warn(
+              `[Zerodha Cron] Auth service unavailable while verifying user ${targetUserId}; checking persisted DB integration`,
+              "ZerodhaCron",
+              undefined,
+              userLookupErr
+            );
+          } else if (!userLookup?.user) {
+            logger.info(
+              `[Zerodha Cron] Skipping nonexistent/deleted auth user: ${targetUserId}`,
+              "ZerodhaCron"
+            );
+            results.push({
+              userId: targetUserId,
+              autoLoginSuccess: false,
+              syncSuccess: false,
+              error: "Authorized user does not exist in auth.users",
+            });
+            continue;
+          }
+        } catch (authErr) {
+          authServiceUnavailable = true;
+          logger.warn(
+            `[Zerodha Cron] Auth service threw while verifying user ${targetUserId}; checking persisted DB integration`,
+            "ZerodhaCron",
+            undefined,
+            authErr
           );
-          results.push({
-            userId: targetUserId,
-            autoLoginSuccess: false,
-            syncSuccess: false,
-            error: "Authorized user does not exist in auth.users",
-          });
-          continue;
         }
       }
 
@@ -153,6 +195,15 @@ export async function runZerodhaCronSync(options?: {
         await getZerodhaIntegration(targetUserId);
 
       if (!configured || !integration) {
+        if (authServiceUnavailable) {
+          results.push({
+            userId: targetUserId,
+            autoLoginSuccess: false,
+            syncSuccess: false,
+            error: "Auth service unavailable; skipped provisioning new integration",
+          });
+          continue;
+        }
         logger.info(
           `[Zerodha Cron] Integration not configured for user: ${targetUserId}`,
           "ZerodhaCron"
