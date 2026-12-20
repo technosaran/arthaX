@@ -28,6 +28,7 @@ const ALLOWED_EXPORT_ENTITIES = new Set([
   "canonical_transactions",
   "transactions",
   "portfolio",
+  "wealth",
 ]);
 
 export const GET = createApiRoute({
@@ -62,6 +63,11 @@ export const GET = createApiRoute({
         bullionRes,
         cryptoRes,
         fnoRes,
+        realEstateRes,
+        insuranceRes,
+        retirementRes,
+        reconciliationRes,
+        recurringRes,
       ] = await Promise.all([
         supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
         supabaseAdmin.from("expenses").select("*").eq("user_id", userId!).order("expense_date", { ascending: false }).limit(EXPORT_ROW_CAP),
@@ -76,6 +82,11 @@ export const GET = createApiRoute({
         supabaseAdmin.from("bullion_holdings").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("crypto_holdings").select("*").eq("user_id", userId!).limit(5000),
         supabaseAdmin.from("fno_positions").select("*").eq("user_id", userId!).limit(5000),
+        supabaseAdmin.from("real_estate_properties").select("*").eq("user_id", userId!).limit(1000),
+        supabaseAdmin.from("insurance_policies").select("*").eq("user_id", userId!).limit(1000),
+        supabaseAdmin.from("retirement_accounts").select("*").eq("user_id", userId!).limit(1000),
+        supabaseAdmin.from("reconciliation_issues").select("*").eq("user_id", userId!).limit(2000),
+        supabaseAdmin.from("recurring_rules").select("*").eq("user_id", userId!).limit(1000),
       ]);
 
       const requiredError =
@@ -93,6 +104,11 @@ export const GET = createApiRoute({
         bullionRes.error,
         cryptoRes.error,
         fnoRes.error,
+        realEstateRes.error,
+        insuranceRes.error,
+        retirementRes.error,
+        reconciliationRes.error,
+        recurringRes.error,
       ].find((err) => err && !isMissingRelationError(err));
       const queryError = requiredError || optionalErrors;
       if (queryError) {
@@ -127,6 +143,13 @@ export const GET = createApiRoute({
           crypto: cryptoRes.data || [],
           fno_positions: fnoRes.data || [],
         },
+        wealth_vault: {
+          real_estate_properties: realEstateRes.data || [],
+          insurance_policies: insuranceRes.data || [],
+          retirement_accounts: retirementRes.data || [],
+        },
+        reconciliation_issues: reconciliationRes.data || [],
+        recurring_rules: recurringRes.data || [],
         audit_trail: auditRes.data || [],
       };
 
@@ -194,6 +217,20 @@ export const GET = createApiRoute({
           }
           for (const f of exportBundle.portfolio.fno_positions) {
             csvContent += `${sanitizeCsvField("FNO")},${sanitizeCsvField(f.symbol)},${sanitizeCsvField(f.quantity)},${sanitizeCsvField(f.avg_price ?? f.entry_price)},${sanitizeCsvField(f.ltp ?? f.exit_price)},${sanitizeCsvField(f.status)}\n`;
+          }
+        }
+
+        if (entity === "wealth" || entity === "all") {
+          csvContent += "\n=== WEALTH VAULT (REAL ESTATE, INSURANCE, RETIREMENT) ===\n";
+          csvContent += "Module,Name,Type_Or_Scheme,Valuation_Or_Coverage_Or_Balance,Loan_Or_Premium,Notes_Or_Renewal\n";
+          for (const p of exportBundle.wealth_vault.real_estate_properties) {
+            csvContent += `${sanitizeCsvField("REAL_ESTATE")},${sanitizeCsvField(p.name)},${sanitizeCsvField(p.property_type)},${sanitizeCsvField(p.current_valuation)},${sanitizeCsvField(p.outstanding_loan)},${sanitizeCsvField(p.notes)}\n`;
+          }
+          for (const ins of exportBundle.wealth_vault.insurance_policies) {
+            csvContent += `${sanitizeCsvField("INSURANCE")},${sanitizeCsvField(ins.policy_name)},${sanitizeCsvField(ins.policy_type)},${sanitizeCsvField(ins.coverage_amount)},${sanitizeCsvField(ins.premium_amount)},${sanitizeCsvField(ins.renewal_date)}\n`;
+          }
+          for (const ret of exportBundle.wealth_vault.retirement_accounts) {
+            csvContent += `${sanitizeCsvField("RETIREMENT")},${sanitizeCsvField(ret.account_name)},${sanitizeCsvField(ret.scheme_type)},${sanitizeCsvField(ret.current_balance)},${sanitizeCsvField(ret.monthly_contribution)},${sanitizeCsvField(ret.maturity_date)}\n`;
           }
         }
 

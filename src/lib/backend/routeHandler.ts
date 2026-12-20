@@ -179,7 +179,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
 
     // 4. Parse and Validate Request Body before claiming idempotency
     let body: TBody = undefined as unknown as TBody;
-    if (["POST", "PUT", "PATCH"].includes(req.method)) {
+    if (["POST", "PUT", "PATCH"].includes(req.method) || (req.method === "DELETE" && Boolean(config.schema))) {
       const contentLength = parseInt(req.headers.get("content-length") || "0", 10);
       if (Number.isFinite(contentLength) && contentLength > maxBytes) {
         return apiError(`Payload too large. Maximum size is ${maxBytes} bytes.`, "BAD_REQUEST", 413, undefined, req);

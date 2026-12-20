@@ -264,6 +264,16 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
   const monthlySavingsDelta = Number(inputs.monthly_savings_delta ?? 0) || 0;
   const marketShockPct = Math.max(-95, Math.min(200, Number(inputs.market_shock_pct ?? 0) || 0));
 
+  const baseInflationPct = Math.max(0, Math.min(20, Number(inputs.inflation_pct ?? 6.0) || 0));
+  const inflationDeltaPct = Math.max(-5, Math.min(15, Number(inputs.inflation_delta_pct ?? 0) || 0));
+  const interestRateDeltaPct = Math.max(-5, Math.min(10, Number(inputs.interest_rate_delta_pct ?? 0) || 0));
+  const fxUsdInrShockPct = Math.max(-50, Math.min(100, Number(inputs.fx_usd_inr_shock_pct ?? 0) || 0));
+  const realEstateShockPct = Math.max(-70, Math.min(100, Number(inputs.real_estate_shock_pct ?? 0) || 0));
+  const realEstateAssets = Math.max(0, Number(inputs.real_estate_assets ?? 0) || 0);
+  const fxExposedAssets = Math.max(0, Number(inputs.fx_exposed_assets ?? 0) || 0);
+  const bondExposure = Math.max(0, Number(inputs.bond_exposure ?? 0) || 0);
+  const fixedIncomeDurationYears = Math.max(0, Math.min(30, Number(inputs.fixed_income_duration_years ?? 4.0) || 0));
+
   const loanPrincipal = Math.max(0, Number(inputs.loan_principal ?? 0) || 0);
   const loanRatePct = Math.max(0, Number(inputs.loan_interest_rate_pct ?? 9.0) || 0);
   const loanTenureMonths = Math.max(0, Math.trunc(Number(inputs.loan_remaining_months ?? 0)));
@@ -274,10 +284,29 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
   const baselineRunway = monthlyExpense > 0 ? liquidCash / monthlyExpense : null;
   const baselineFutureInv = futureValueLumpAndSip(marketAssets, monthlySip, expectedReturnPct, horizonYears * 12);
   const baselineHorizonNw = liquidCash + otherAssets + baselineFutureInv - totalLiabilities;
+  const baselineInflFactor = (1 + baseInflationPct / 100) ** horizonYears;
+  const baselineRealHorizonNw = baselineHorizonNw / baselineInflFactor;
+
+  let monthlyEmiDelta = 0;
+  if (loanPrincipal > 0 && loanTenureMonths > 0 && interestRateDeltaPct !== 0) {
+    const remainingPrincipal = Math.max(0, loanPrincipal - loanPrepayment);
+    const baseEmiRem = computeMonthlyEmi(remainingPrincipal, loanRatePct, loanTenureMonths);
+    const stressedEmiRem = computeMonthlyEmi(
+      remainingPrincipal,
+      Math.max(0, loanRatePct + interestRateDeltaPct),
+      loanTenureMonths
+    );
+    monthlyEmiDelta = stressedEmiRem - baseEmiRem;
+  }
+
+  const realEstateDelta = realEstateAssets * (realEstateShockPct / 100);
+  const fxDelta = fxExposedAssets * (fxUsdInrShockPct / 100);
+  const bondRateDelta = Math.max(-bondExposure, -bondExposure * fixedIncomeDurationYears * (interestRateDeltaPct / 100));
 
   const simIncome = Math.max(0, monthlyIncome * (1 + salaryChangePct / 100));
-  const simExpense = Math.max(0, monthlyExpense - monthlySavingsDelta);
+  const simExpense = Math.max(0, monthlyExpense - monthlySavingsDelta + monthlyEmiDelta);
   let simMarketAssets = Math.max(0, marketAssets * (1 + marketShockPct / 100));
+  const simOtherAssets = Math.max(0, otherAssets + realEstateDelta + fxDelta + bondRateDelta);
 
   const cashDrain = majorExpense + jobLossMonths * simExpense + loanPrepayment;
   const simLiquidRaw = liquidCash - cashDrain;
@@ -295,8 +324,11 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
     simFutureInv = simFutureInv * (1 + expectedReturnPct / 100 / 12) ** jobLossMonths;
   }
 
-  const simImmediateNw = effectiveLiquid + simMarketAssets + otherAssets - simLiabilities;
-  const simHorizonNw = effectiveLiquid + otherAssets + simFutureInv - simLiabilities;
+  const simImmediateNw = effectiveLiquid + simMarketAssets + simOtherAssets - simLiabilities;
+  const simHorizonNw = effectiveLiquid + simOtherAssets + simFutureInv - simLiabilities;
+  const stressedInflationPct = Math.max(0, baseInflationPct + inflationDeltaPct);
+  const simInflFactor = (1 + stressedInflationPct / 100) ** horizonYears;
+  const simRealHorizonNw = simHorizonNw / simInflFactor;
   const simRunway = simExpense > 0 ? effectiveLiquid / simExpense : null;
 
   let prepaymentImpact = null;
@@ -308,12 +340,14 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
   return {
     currency,
     mutated_records: false,
+    scenario_classification: "HYPOTHETICAL_STRESS_TEST_NOT_A_FORECAST",
     baseline: {
       immediate_net_worth: round2(baselineNw),
       monthly_surplus: round2(baselineSurplus),
       emergency_runway_months: baselineRunway !== null ? round2(baselineRunway) : null,
       horizon_years: horizonYears,
       projected_horizon_net_worth: round2(baselineHorizonNw),
+      real_horizon_net_worth: round2(baselineRealHorizonNw),
     },
     simulated: {
       immediate_net_worth: round2(simImmediateNw),
@@ -324,11 +358,20 @@ export function simulateWhatIfScenarioTS(inputs: Record<string, unknown>) {
       cash_shortfall_requiring_liquidation: round2(emergencyDeficit),
       emergency_runway_months: simRunway !== null ? round2(simRunway) : null,
       projected_horizon_net_worth: round2(simHorizonNw),
+      real_horizon_net_worth: round2(simRealHorizonNw),
+      stressed_inflation_pct: round2(stressedInflationPct),
     },
     delta: {
       immediate_net_worth_delta: round2(simImmediateNw - baselineNw),
       horizon_net_worth_delta: round2(simHorizonNw - baselineHorizonNw),
+      real_horizon_net_worth_delta: round2(simRealHorizonNw - baselineRealHorizonNw),
       monthly_surplus_delta: round2(simIncome - simExpense - baselineSurplus),
+    },
+    stress_impacts: {
+      real_estate_delta: round2(realEstateDelta),
+      fx_delta: round2(fxDelta),
+      bond_rate_delta: round2(bondRateDelta),
+      monthly_emi_delta: round2(monthlyEmiDelta),
     },
     loan_prepayment_impact: prepaymentImpact,
   };

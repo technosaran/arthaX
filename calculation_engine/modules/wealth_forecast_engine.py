@@ -312,6 +312,17 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     monthly_savings_delta = float(to_decimal(inputs.get("monthly_savings_delta", 0)))
     market_shock_pct = float(max(Decimal("-95"), min(Decimal("200"), to_decimal(inputs.get("market_shock_pct", 0)))))
 
+    # Hypothetical portfolio stress testing inputs (interest rates, inflation, FX, real estate)
+    base_inflation_pct = float(max(Decimal("0"), min(Decimal("20"), to_decimal(inputs.get("inflation_pct", 6.0)))))
+    inflation_delta_pct = float(max(Decimal("-5"), min(Decimal("15"), to_decimal(inputs.get("inflation_delta_pct", 0.0)))))
+    interest_rate_delta_pct = float(max(Decimal("-5"), min(Decimal("10"), to_decimal(inputs.get("interest_rate_delta_pct", 0.0)))))
+    fx_usd_inr_shock_pct = float(max(Decimal("-50"), min(Decimal("100"), to_decimal(inputs.get("fx_usd_inr_shock_pct", 0.0)))))
+    real_estate_shock_pct = float(max(Decimal("-70"), min(Decimal("100"), to_decimal(inputs.get("real_estate_shock_pct", 0.0)))))
+    real_estate_assets = float(max(Decimal("0"), to_decimal(inputs.get("real_estate_assets", 0.0))))
+    fx_exposed_assets = float(max(Decimal("0"), to_decimal(inputs.get("fx_exposed_assets", 0.0))))
+    bond_exposure = float(max(Decimal("0"), to_decimal(inputs.get("bond_exposure", 0.0))))
+    fixed_income_duration_years = float(max(Decimal("0"), min(Decimal("30"), to_decimal(inputs.get("fixed_income_duration_years", 4.0)))))
+
     # Optional loan prepayment sub-simulation
     loan_principal = float(max(Decimal("0"), to_decimal(inputs.get("loan_principal", 0))))
     loan_rate_pct = float(max(Decimal("0"), to_decimal(inputs.get("loan_interest_rate_pct", 9.0))))
@@ -325,11 +336,27 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
         equity_and_mf_value, monthly_sip, expected_return_pct, horizon_years * 12
     )
     baseline_horizon_nw = liquid_cash + other_assets_value + baseline_future_inv - total_liabilities
+    baseline_infl_factor = (1.0 + base_inflation_pct / 100.0) ** horizon_years
+    baseline_real_horizon_nw = baseline_horizon_nw / baseline_infl_factor
 
     # Apply non-mutating scenario shocks
+    monthly_emi_delta = 0.0
+    if loan_principal > 0 and loan_tenure_months > 0 and interest_rate_delta_pct != 0.0:
+        remaining_principal = max(0.0, loan_principal - loan_prepayment)
+        base_emi_rem = _compute_monthly_emi(remaining_principal, loan_rate_pct, loan_tenure_months)
+        stressed_emi_rem = _compute_monthly_emi(
+            remaining_principal, max(0.0, loan_rate_pct + interest_rate_delta_pct), loan_tenure_months
+        )
+        monthly_emi_delta = stressed_emi_rem - base_emi_rem
+
+    real_estate_delta = real_estate_assets * (real_estate_shock_pct / 100.0)
+    fx_delta = fx_exposed_assets * (fx_usd_inr_shock_pct / 100.0)
+    bond_rate_delta = max(-bond_exposure, -bond_exposure * fixed_income_duration_years * (interest_rate_delta_pct / 100.0))
+
     sim_income = max(0.0, monthly_income * (1.0 + salary_change_pct / 100.0))
-    sim_expense = max(0.0, monthly_expense - monthly_savings_delta)
+    sim_expense = max(0.0, monthly_expense - monthly_savings_delta + monthly_emi_delta)
     sim_market_assets = max(0.0, equity_and_mf_value * (1.0 + market_shock_pct / 100.0))
+    sim_other_assets = max(0.0, other_assets_value + real_estate_delta + fx_delta + bond_rate_delta)
 
     cash_drain = major_expense + (job_loss_months * sim_expense) + loan_prepayment
     sim_liquid_cash = liquid_cash - cash_drain
@@ -352,8 +379,11 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     if job_loss_months > 0:
         sim_future_inv = sim_future_inv * ((1.0 + (expected_return_pct / 100.0) / 12.0) ** job_loss_months)
 
-    sim_immediate_nw = (effective_liquid_after + sim_market_assets + other_assets_value) - sim_liabilities
-    sim_horizon_nw = effective_liquid_after + other_assets_value + sim_future_inv - sim_liabilities
+    sim_immediate_nw = (effective_liquid_after + sim_market_assets + sim_other_assets) - sim_liabilities
+    sim_horizon_nw = effective_liquid_after + sim_other_assets + sim_future_inv - sim_liabilities
+    stressed_inflation_pct = max(0.0, base_inflation_pct + inflation_delta_pct)
+    sim_infl_factor = (1.0 + stressed_inflation_pct / 100.0) ** horizon_years
+    sim_real_horizon_nw = sim_horizon_nw / sim_infl_factor
     sim_runway_months = (effective_liquid_after / sim_expense) if sim_expense > 0 else None
 
     prepayment_impact = None
@@ -366,12 +396,14 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "currency": currency,
         "mutated_records": False,
+        "scenario_classification": "HYPOTHETICAL_STRESS_TEST_NOT_A_FORECAST",
         "baseline": {
             "immediate_net_worth": _round2(baseline_net_worth),
             "monthly_surplus": _round2(baseline_surplus),
             "emergency_runway_months": round(baseline_runway_months, 2) if baseline_runway_months is not None else None,
             "horizon_years": horizon_years,
             "projected_horizon_net_worth": _round2(baseline_horizon_nw),
+            "real_horizon_net_worth": _round2(baseline_real_horizon_nw),
         },
         "simulated": {
             "immediate_net_worth": _round2(sim_immediate_nw),
@@ -382,11 +414,20 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
             "cash_shortfall_requiring_liquidation": _round2(emergency_deficit),
             "emergency_runway_months": round(sim_runway_months, 2) if sim_runway_months is not None else None,
             "projected_horizon_net_worth": _round2(sim_horizon_nw),
+            "real_horizon_net_worth": _round2(sim_real_horizon_nw),
+            "stressed_inflation_pct": _round2(stressed_inflation_pct),
         },
         "delta": {
             "immediate_net_worth_delta": _round2(sim_immediate_nw - baseline_net_worth),
             "horizon_net_worth_delta": _round2(sim_horizon_nw - baseline_horizon_nw),
+            "real_horizon_net_worth_delta": _round2(sim_real_horizon_nw - baseline_real_horizon_nw),
             "monthly_surplus_delta": _round2((sim_income - sim_expense) - baseline_surplus),
+        },
+        "stress_impacts": {
+            "real_estate_delta": _round2(real_estate_delta),
+            "fx_delta": _round2(fx_delta),
+            "bond_rate_delta": _round2(bond_rate_delta),
+            "monthly_emi_delta": _round2(monthly_emi_delta),
         },
         "loan_prepayment_impact": prepayment_impact,
     }

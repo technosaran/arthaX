@@ -15,11 +15,12 @@ All automated checks executed after the final code edit exited with status `0`:
 | **ESLint Static Analysis** | `npm run lint` (`eslint`) | **0 errors, 0 warnings** |
 | **Mobile TypeScript Typecheck** | `cd mobile && npx tsc --noEmit` | **0 errors** |
 | **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
-| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **146 files passed, 1,069 tests passed** |
-| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **449 tests passed** (3 third-party deprecation warnings) |
-| **Next.js Production Build** | `npm run build` | **Compiled cleanly, 79 routes/pages built** |
+| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **147 files passed, 1,073 tests passed** |
+| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **450 tests passed** (3 third-party deprecation warnings) |
+| **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **4/4 specs passed** |
+| **Next.js Production Build** | `npm run build` | **Compiled cleanly, 81 routes/pages built** |
 
-> **Note:** Live Playwright browser E2E (`npm run test:e2e`), live staging/production Supabase push, and live Render deployment were not triggered in this local offline pass (per restriction against automatic deploys, git pushes, and production data modifications).
+> **Note:** Live staging/production Supabase migrations, live Render deployments, and external OAuth flows require external secrets/approvals and were NOT executed directly against production (strictly complying with safety and non-deployment constraints).
 
 ---
 
@@ -46,7 +47,11 @@ All automated checks executed after the final code edit exited with status `0`:
 7. **AI Financial Assistant Grounding & PII Minimization**
    - Files: `src/utils/financialRag.ts`, `src/app/api/v1/ai/ask/route.ts`.
    - Injects deterministic Health Score, 30/60/90 Cash Flow Forecast, and Automated Insights with `[FACT]`/`[ESTIMATE]`/`[PREDICTION]` tags and masks raw account digits.
-8. **Security, Consistency & Accessibility Fixes**
+8. **Financial Calendar, Recurring Payment Intelligence, Stress Testing, & Self-Service Account Deletion**
+   - `src/app/api/v1/calendar/route.ts` & `src/components/WealthIntelligencePanel.tsx`: Unified Financial Calendar (`CREDIT_CARD_DUE`, `EMI_OR_LOAN`, `SIP_OR_INVESTMENT`, `RECURRING_BILL`, `EXPECTED_INCOME`, `BOND_MATURITY`, `INSURANCE_RENEWAL`, `RETIREMENT_MATURITY`, and statutory Sec 234C/139 `TAX_DEADLINE`) + Recurring Intelligence tab powered by `/api/v1/calculations/analytics/recurring-predict`.
+   - `calculation_engine/modules/wealth_forecast_engine.py`, `src/lib/engine/wealthForecastEngine.ts`: Expanded hypothetical stress testing (`interest_rate_delta_pct`, `inflation_delta_pct`, `fx_usd_inr_shock_pct`, `real_estate_shock_pct`) marked explicitly `HYPOTHETICAL_STRESS_TEST_NOT_A_FORECAST`.
+   - `src/app/api/v1/workspace/export/route.ts`, `src/app/api/v1/workspace/wipe/route.ts`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`, `src/app/api/v1/user/account/route.ts`, `src/components/SettingsSection.tsx`, `src/lib/backend/routeHandler.ts`: Added wealth/reconciliation tables to JSON/CSV export and atomic wipe, enabled Zod body validation for `DELETE` routes defining `schema`, and added self-service `DELETE /api/v1/user/account` (`DELETE MY ACCOUNT`).
+9. **Security, Consistency & Accessibility Fixes**
    - `src/app/api/webhooks/telegram/route.ts`: Fixed silent 200 drop on Redis outage (now returns HTTP `503` via `checkAndSetIdempotencyStrict`), added `failClosed: true` chat rate limiting, and aligned Telegram portfolio valuation to prefer live `current_price`/`current_rate_per_gram` with `money.ts` precision.
    - `src/app/api/health/route.ts`, `src/app/api/v1/integrations/gmail/callback/route.ts`, `src/app/api/v1/integrations/zerodha/callback/route.ts`: Standardized IP extraction via `getClientIp(req)`.
    - `calculation_engine/api/rate_limit.py`: Hardened `extract_client_ip` on Render to prioritize `x-forwarded-for` public hops over `x-real-ip`.
@@ -68,8 +73,8 @@ All automated checks executed after the final code edit exited with status `0`:
 1. **RBI Account Aggregator (AA) Integration:** Requires an RBI-licensed NBFC-AA / FIU or Sahamati TSP partnership (`BLOCKED BY EXTERNAL DEPENDENCY`).
 2. **Groww / Upstox / Angel One Live OAuth Sync:** Requires registered partner API apps and secrets (`BLOCKED BY EXTERNAL DEPENDENCY`; CSV/CAS import works).
 3. **Production Ops Manual Items (from `docs/PRODUCTION_READINESS_AUDIT_2027.md`):**
-   - Apply `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql` via the controlled CI pipeline (`supabase_migrations.yml`).
-   - Verify Resend custom domain `technosaran.me` SPF/DKIM/DMARC records and Namecheap domain auto-renew.
-   - Sync Render `ALLOWED_ORIGINS` (`https://arthax.vercel.app,https://arthax.technosaran.me`) and secrets (`UPSTASH_REDIS_REST_*`, `SUPABASE_SERVICE_ROLE_KEY`, `SENTRY_DSN`).
+   - Apply pending migrations (`supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `supabase/migrations/20261221000001_wipe_wealth_tables.sql`) via the controlled CI pipeline (`supabase_migrations.yml`).
+   - Primary domain uses the Vercel-provided domain `https://arthax.vercel.app` (no custom domain dependency required; optional custom domain / Resend DNS verification only if custom email branding is desired).
+   - Sync Render `ALLOWED_ORIGINS` (`https://arthax.vercel.app` primary) and secrets (`UPSTASH_REDIS_REST_*`, `SUPABASE_SERVICE_ROLE_KEY`, `SENTRY_DSN`).
    - Supabase leaked-password protection (HaveIBeenPwned) requires Supabase Pro tier.
    - `render.yaml` uses free plan (512 MB RAM); heavy OCR on large multi-page PDFs should be monitored or upgraded if OOM occurs.

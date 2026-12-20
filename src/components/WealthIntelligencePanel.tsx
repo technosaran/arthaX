@@ -10,6 +10,8 @@ import {
   CheckCircle2,
   XCircle,
   RefreshCw,
+  CalendarDays,
+  Repeat,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { formatINRClean } from "@/utils/money";
@@ -26,7 +28,39 @@ interface WealthIntelligencePanelProps {
   onRefreshDashboard?: () => void;
 }
 
-type PanelTab = "health" | "cashflow" | "simulator" | "reconciliation";
+type PanelTab = "health" | "cashflow" | "simulator" | "reconciliation" | "calendar" | "recurring";
+
+interface CalendarEventItem {
+  id: string;
+  date: string;
+  category: string;
+  title: string;
+  amount: number | null;
+  classification: string;
+  source: string;
+  frequency?: string;
+}
+
+interface RecurringPredictItem {
+  merchant_key: string;
+  title: string;
+  category: string;
+  cadence: string;
+  typical_amount: number;
+  monthly_equivalent_burn: number;
+  next_expected_date: string;
+  due_within_horizon: boolean;
+  is_already_tracked: boolean;
+  confidence: number;
+}
+
+interface RecurringPredictData {
+  subscriptions_detected: number;
+  untracked_count: number;
+  estimated_monthly_recurring_burn: number;
+  upcoming_horizon_total: number;
+  items: RecurringPredictItem[];
+}
 
 interface HealthData {
   overall_score: number | null;
@@ -60,23 +94,34 @@ interface CashflowData {
 }
 
 interface ScenarioData {
+  scenario_classification?: string;
   baseline: {
     immediate_net_worth: number;
     monthly_surplus: number;
     emergency_runway_months: number | null;
     projected_horizon_net_worth: number;
+    real_horizon_net_worth?: number;
   };
   simulated: {
     immediate_net_worth: number;
     monthly_surplus: number;
     emergency_runway_months: number | null;
     projected_horizon_net_worth: number;
+    real_horizon_net_worth?: number;
+    stressed_inflation_pct?: number;
     cash_shortfall_requiring_liquidation: number;
   };
   delta: {
     immediate_net_worth_delta: number;
     horizon_net_worth_delta: number;
+    real_horizon_net_worth_delta?: number;
     monthly_surplus_delta: number;
+  };
+  stress_impacts?: {
+    real_estate_delta: number;
+    fx_delta: number;
+    bond_rate_delta: number;
+    monthly_emi_delta: number;
   };
 }
 
@@ -108,14 +153,27 @@ export default function WealthIntelligencePanel({
   const [issues, setIssues] = useState<ReconciliationIssue[]>([]);
   const [loadingPanel, setLoadingPanel] = useState(false);
 
-  // Simulator controls (non-mutating)
+  // Simulator controls (non-mutating hypothetical stress tests)
   const [salaryDeltaPct, setSalaryDeltaPct] = useState(0);
   const [jobLossMonths, setJobLossMonths] = useState(0);
   const [marketShockPct, setMarketShockPct] = useState(0);
   const [extraMonthlySip, setExtraMonthlySip] = useState(0);
   const [majorExpense, setMajorExpense] = useState(0);
+  const [interestRateDeltaPct, setInterestRateDeltaPct] = useState(0);
+  const [inflationDeltaPct, setInflationDeltaPct] = useState(0);
+  const [fxUsdInrShockPct, setFxUsdInrShockPct] = useState(0);
+  const [realEstateShockPct, setRealEstateShockPct] = useState(0);
+  const [realEstateExposure, setRealEstateExposure] = useState(0);
   const [simResult, setSimResult] = useState<ScenarioData | null>(null);
   const [simLoading, setSimLoading] = useState(false);
+
+  // Calendar & Recurring Intelligence state
+  const [calendarDays, setCalendarDays] = useState<30 | 90 | 180>(90);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([]);
+  const [calendarOutflowTotal, setCalendarOutflowTotal] = useState(0);
+  const [calendarLoading, setCalendarLoading] = useState(false);
+  const [recurringData, setRecurringData] = useState<RecurringPredictData | null>(null);
+  const [recurringLoading, setRecurringLoading] = useState(false);
 
   const loadReconciliationIssues = useCallback(async () => {
     try {
@@ -177,24 +235,102 @@ export default function WealthIntelligencePanel({
   }, [liquidCash, monthlyExpense, monthlyIncome, totalAssets, totalLiabilities]);
 
   useEffect(() => {
-    if (activeTab !== "reconciliation") return;
-    let active = true;
-    const run = async () => {
-      try {
-        const res = await fetch("/api/v1/reconciliation/issues?refresh=true");
-        const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
-        if (active && res.ok && json?.data?.issues) {
-          setIssues(json.data.issues);
+    if (activeTab === "reconciliation") {
+      let active = true;
+      const run = async () => {
+        try {
+          const res = await fetch("/api/v1/reconciliation/issues?refresh=true");
+          const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
+          if (active && res.ok && json?.data?.issues) {
+            setIssues(json.data.issues);
+          }
+        } catch {
+          // Non-fatal
         }
-      } catch {
-        // Non-fatal
-      }
-    };
-    void run();
-    return () => {
-      active = false;
-    };
-  }, [activeTab]);
+      };
+      void run();
+      return () => {
+        active = false;
+      };
+    }
+
+    if (activeTab === "simulator") {
+      let active = true;
+      const loadExposure = async () => {
+        try {
+          const res = await fetch("/api/v1/wealth");
+          const json = (await readJsonSafe(res)) as { data?: { summary?: { totalPropertyValuation?: number } } } | null;
+          if (active && res.ok && json?.data?.summary) {
+            setRealEstateExposure(Number(json.data.summary.totalPropertyValuation) || 0);
+          }
+        } catch {
+          // Non-fatal
+        }
+      };
+      void loadExposure();
+      return () => {
+        active = false;
+      };
+    }
+
+    if (activeTab === "calendar") {
+      let active = true;
+      const loadCal = async () => {
+        await Promise.resolve();
+        if (!active) return;
+        setCalendarLoading(true);
+        try {
+          const res = await fetch(`/api/v1/calendar?days=${calendarDays}`);
+          const json = (await readJsonSafe(res)) as {
+            data?: { events?: CalendarEventItem[]; upcomingOutflowTotal?: number };
+          } | null;
+          if (active && res.ok && json?.data) {
+            setCalendarEvents(json.data.events || []);
+            setCalendarOutflowTotal(Number(json.data.upcomingOutflowTotal) || 0);
+          }
+        } catch {
+          // Non-fatal
+        } finally {
+          if (active) setCalendarLoading(false);
+        }
+      };
+      void loadCal();
+      return () => {
+        active = false;
+      };
+    }
+
+    if (activeTab === "recurring") {
+      let active = true;
+      const loadRecurring = async () => {
+        await Promise.resolve();
+        if (!active) return;
+        setRecurringLoading(true);
+        try {
+          const txRes = await fetch("/api/v1/transactions?type=expense&limit=150");
+          const txJson = (await readJsonSafe(txRes)) as { data?: Array<Record<string, unknown>> } | null;
+          if (!active || !txRes.ok || !Array.isArray(txJson?.data)) return;
+          const predRes = await fetch("/api/v1/calculations/analytics/recurring-predict", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ transactions: txJson.data.slice(0, 500), horizon_days: 30 }),
+          });
+          const predJson = (await readJsonSafe(predRes)) as { data?: RecurringPredictData } | null;
+          if (active && predRes.ok && predJson) {
+            setRecurringData((predJson.data || (predJson as unknown as RecurringPredictData)) ?? null);
+          }
+        } catch {
+          // Non-fatal
+        } finally {
+          if (active) setRecurringLoading(false);
+        }
+      };
+      void loadRecurring();
+      return () => {
+        active = false;
+      };
+    }
+  }, [activeTab, calendarDays]);
 
   const runSimulation = async () => {
     setSimLoading(true);
@@ -215,6 +351,11 @@ export default function WealthIntelligencePanel({
           market_shock_pct: marketShockPct,
           additional_monthly_investment: extraMonthlySip,
           major_expense: majorExpense,
+          interest_rate_delta_pct: interestRateDeltaPct,
+          inflation_delta_pct: inflationDeltaPct,
+          fx_usd_inr_shock_pct: fxUsdInrShockPct,
+          real_estate_shock_pct: realEstateShockPct,
+          real_estate_assets: realEstateExposure,
           horizon_years: 10,
         }),
       });
@@ -268,7 +409,9 @@ export default function WealthIntelligencePanel({
           [
             { id: "health", label: "Health Score", icon: Activity },
             { id: "cashflow", label: "30/60/90 Cash Flow", icon: CalendarClock },
-            { id: "simulator", label: "What-If Simulator", icon: SlidersHorizontal },
+            { id: "simulator", label: "Stress Test & What-If", icon: SlidersHorizontal },
+            { id: "calendar", label: "Financial Calendar", icon: CalendarDays },
+            { id: "recurring", label: "Recurring Intelligence", icon: Repeat },
             { id: "reconciliation", label: "Reconciliation Centre", icon: ShieldAlert },
           ] as const
         ).map((tab) => {
@@ -439,42 +582,210 @@ export default function WealthIntelligencePanel({
                 className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono text-xs"
               />
             </label>
+            <label className="text-xs space-y-1">
+              <span className="text-[var(--app-muted)]">Interest Rate Δ (%)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={-5}
+                max={10}
+                value={interestRateDeltaPct}
+                onChange={(e) => setInterestRateDeltaPct(Number(e.target.value) || 0)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono text-xs"
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="text-[var(--app-muted)]">Inflation Δ (%)</span>
+              <input
+                type="number"
+                step="0.5"
+                min={-5}
+                max={15}
+                value={inflationDeltaPct}
+                onChange={(e) => setInflationDeltaPct(Number(e.target.value) || 0)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono text-xs"
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="text-[var(--app-muted)]">USD/INR FX Shock (%)</span>
+              <input
+                type="number"
+                min={-50}
+                max={100}
+                value={fxUsdInrShockPct}
+                onChange={(e) => setFxUsdInrShockPct(Number(e.target.value) || 0)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono text-xs"
+              />
+            </label>
+            <label className="text-xs space-y-1">
+              <span className="text-[var(--app-muted)]">Real Estate Shock (%)</span>
+              <input
+                type="number"
+                min={-70}
+                max={100}
+                value={realEstateShockPct}
+                onChange={(e) => setRealEstateShockPct(Number(e.target.value) || 0)}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono text-xs"
+              />
+            </label>
           </div>
 
           <Button size="xs" variant="primary" loading={simLoading} onClick={runSimulation}>
-            Run Scenario Simulation
+            Run Hypothetical Stress Test
           </Button>
 
           {simResult && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                <div className="text-[11px] text-[var(--app-muted)]">Immediate Net Worth</div>
-                <div className="text-sm font-bold font-mono">{formatINRClean(simResult.simulated.immediate_net_worth)}</div>
-                <div className="text-[11px] font-mono text-[var(--app-muted)]">
-                  Delta: {simResult.delta.immediate_net_worth_delta >= 0 ? "+" : ""}
-                  {formatINRClean(simResult.delta.immediate_net_worth_delta)}
-                </div>
+            <div className="space-y-3">
+              <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                HYPOTHETICAL STRESS TEST · NOT A FORECAST · Inflation Stressed Rate: {simResult.simulated.stressed_inflation_pct ?? 6}% p.a.
               </div>
-              <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                <div className="text-[11px] text-[var(--app-muted)]">10-Year Projected Net Worth</div>
-                <div className="text-sm font-bold font-mono">{formatINRClean(simResult.simulated.projected_horizon_net_worth)}</div>
-                <div className="text-[11px] font-mono text-[var(--app-muted)]">
-                  Delta: {simResult.delta.horizon_net_worth_delta >= 0 ? "+" : ""}
-                  {formatINRClean(simResult.delta.horizon_net_worth_delta)}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Immediate Net Worth</div>
+                  <div className="text-sm font-bold font-mono">{formatINRClean(simResult.simulated.immediate_net_worth)}</div>
+                  <div className="text-[11px] font-mono text-[var(--app-muted)]">
+                    Delta: {simResult.delta.immediate_net_worth_delta >= 0 ? "+" : ""}
+                    {formatINRClean(simResult.delta.immediate_net_worth_delta)}
+                  </div>
                 </div>
-              </div>
-              <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                <div className="text-[11px] text-[var(--app-muted)]">Simulated Runway</div>
-                <div className="text-sm font-bold font-mono">
-                  {simResult.simulated.emergency_runway_months !== null
-                    ? `${simResult.simulated.emergency_runway_months} months`
-                    : "N/A"}
+                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">10-Yr Real Net Worth (Inflation-Adjusted)</div>
+                  <div className="text-sm font-bold font-mono">
+                    {formatINRClean(simResult.simulated.real_horizon_net_worth ?? simResult.simulated.projected_horizon_net_worth)}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--app-muted)]">
+                    Nominal: {formatINRClean(simResult.simulated.projected_horizon_net_worth)}
+                  </div>
                 </div>
-                <div className="text-[11px] font-mono text-[var(--app-muted)]">
-                  Monthly Surplus: {formatINRClean(simResult.simulated.monthly_surplus)}
+                <div className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Simulated Runway</div>
+                  <div className="text-sm font-bold font-mono">
+                    {simResult.simulated.emergency_runway_months !== null
+                      ? `${simResult.simulated.emergency_runway_months} months`
+                      : "N/A"}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--app-muted)]">
+                    Monthly Surplus: {formatINRClean(simResult.simulated.monthly_surplus)}
+                  </div>
                 </div>
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 4: Financial Calendar */}
+      {activeTab === "calendar" && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-[var(--app-muted)]">
+              Scheduled EMIs, card dues, recurring SIPs/bills, maturities, renewals, and Sec 234C tax dates.
+              {calendarOutflowTotal > 0 ? ` Scheduled Outflows: ${formatINRClean(calendarOutflowTotal)}` : ""}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {([30, 90, 180] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setCalendarDays(d)}
+                  className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${
+                    calendarDays === d
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                      : "border-[var(--app-border)] text-[var(--app-muted)]"
+                  }`}
+                >
+                  {d}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {calendarLoading ? (
+            <div className="text-xs text-[var(--app-muted)]">Loading upcoming obligations...</div>
+          ) : calendarEvents.length === 0 ? (
+            <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-xs text-[var(--app-muted)]">
+              No scheduled obligations found in this lookahead window.
+            </div>
+          ) : (
+            <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+              {calendarEvents.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-[var(--app-fg)]">
+                      <span className="font-mono text-emerald-600 dark:text-emerald-400">{ev.date}</span>
+                      <span className="truncate">{ev.title}</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--app-muted)] flex items-center gap-2">
+                      <span>{ev.source}</span>
+                      <span>·</span>
+                      <span className="font-mono">{ev.classification}</span>
+                    </div>
+                  </div>
+                  <div className="text-xs font-mono font-bold text-[var(--app-fg)] shrink-0">
+                    {ev.amount !== null ? formatINRClean(ev.amount) : "Statutory"}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 5: Recurring Payment Intelligence */}
+      {activeTab === "recurring" && (
+        <div className="space-y-3">
+          {recurringLoading ? (
+            <div className="text-xs text-[var(--app-muted)]">Scanning expense ledger for recurring cadences...</div>
+          ) : !recurringData || recurringData.items.length === 0 ? (
+            <div className="p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-xs text-[var(--app-muted)]">
+              Not enough repeated merchant cycles detected yet to establish recurring commitments.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Detected Commitments</div>
+                  <div className="text-base font-bold font-mono">{recurringData.subscriptions_detected}</div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Est. Monthly Burn</div>
+                  <div className="text-base font-bold font-mono">
+                    {formatINRClean(recurringData.estimated_monthly_recurring_burn)}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Untracked by Rules</div>
+                  <div className="text-base font-bold font-mono text-amber-600 dark:text-amber-400">
+                    {recurringData.untracked_count}
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                {recurringData.items.map((item) => (
+                  <div
+                    key={item.merchant_key}
+                    className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--app-fg)]">
+                        {item.title}{" "}
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-500">
+                          {item.cadence}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[var(--app-muted)] font-mono">
+                        Next Est: {item.next_expected_date} · Confidence: {Math.round(item.confidence * 100)}%
+                        {!item.is_already_tracked ? " · Untracked" : ""}
+                      </div>
+                    </div>
+                    <div className="text-xs font-mono font-bold">{formatINRClean(item.typical_amount)}</div>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </div>
       )}

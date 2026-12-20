@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import {
@@ -124,7 +125,8 @@ interface ZerodhaStatus {
 }
 
 export default function SettingsSection({ initialTab, navigationSeq = 0 }: SettingsSectionProps = {}) {
-  const { user, profile, refreshProfile, updateProfileLocally } = useAuth();
+  const router = useRouter();
+  const { user, profile, refreshProfile, updateProfileLocally, signOut } = useAuth();
   const { theme } = useTheme();
   const { showToast } = useToast();
 
@@ -440,6 +442,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const [wipeModalOpen, setWipeModalOpen] = useState(false);
   const [wipeConfirmationInput, setWipeConfirmationInput] = useState("");
   const [isWiping, setIsWiping] = useState(false);
+
+  // Full Account Deletion State
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [deleteAccountConfirmationInput, setDeleteAccountConfirmationInput] = useState("");
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   const [counts, setCounts] = useState<DataCounts>({
     accounts: 0,
@@ -1958,6 +1965,44 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
   };
 
+  const handleDeleteAccount = async () => {
+    if (isDeletingAccount) return;
+    if (deleteAccountConfirmationInput.trim().toUpperCase() !== "DELETE MY ACCOUNT") {
+      showToast("Confirmation Required", 'Please type "DELETE MY ACCOUNT" exactly to confirm.', "warning");
+      return;
+    }
+
+    setIsDeletingAccount(true);
+    try {
+      const res = await fetch("/api/v1/user/account", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmation: "DELETE MY ACCOUNT" }),
+      });
+      const result = await readJsonSafe<{ success?: boolean; error?: unknown }>(res);
+      if (!res.ok || !result?.success) {
+        throw new Error(extractApiErrorMessage(result, "Failed to permanently delete account"));
+      }
+
+      if (userId) {
+        await invalidateAllFinancialCache(userId);
+      }
+      clearLocalFinancialCache();
+      setDeleteAccountModalOpen(false);
+      setDeleteAccountConfirmationInput("");
+      showToast("Account Deleted", "Your account and all financial records have been deleted.", "success");
+      if (signOut) {
+        await signOut();
+      }
+      router.push("/login");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Could not permanently delete account.";
+      showToast("Deletion Failed", msg, "error");
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
+
   // Helper to fetch full records for exports via authenticated BFF routes
   const fetchAllData = async () => {
     if (!user?.id) {
@@ -2151,6 +2196,31 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
           }}
         >
           Wipe Entire Data
+        </Button>
+      </div>
+
+      <div
+        className="p-4 sm:p-5 rounded-xl border border-rose-500/30 bg-[var(--app-bg)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="space-y-1 max-w-xl">
+          <div className="font-bold text-xs text-rose-700 dark:text-rose-300">
+            Close &amp; Delete ArthaX Account Permanently
+          </div>
+          <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
+            Wipes all ledger, portfolio, wealth vault, and integration token records, revokes MCP keys, and deletes your ArthaX authentication profile.
+          </p>
+        </div>
+
+        <Button
+          variant="danger"
+          size="md"
+          icon={<AlertTriangle size={14} />}
+          onClick={() => {
+            setDeleteAccountConfirmationInput("");
+            setDeleteAccountModalOpen(true);
+          }}
+        >
+          Delete Account
         </Button>
       </div>
     </Card>
@@ -4195,6 +4265,61 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
               onClick={handleMasterWipe}
             >
               Permanently Wipe Everything
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* POPUP CONFIRMATION MODAL: FULL ACCOUNT DELETION */}
+      <Modal
+        isOpen={deleteAccountModalOpen}
+        onClose={() => !isDeletingAccount && setDeleteAccountModalOpen(false)}
+        title="Permanently Delete Account"
+        description="This removes all your data, connected tokens, and login identity permanently."
+        size="lg"
+      >
+        <div className="space-y-5">
+          <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-2 text-xs">
+            <div className="font-bold text-rose-700 dark:text-rose-300">
+              Irreversible Account Termination
+            </div>
+            <p className="leading-relaxed text-rose-950 dark:text-rose-200">
+              Please download a JSON or PDF backup before proceeding. Your workspace records, OAuth integrations, MCP tokens, and login identity will be deleted immediately.
+            </p>
+          </div>
+
+          <Input
+            label={
+              <span>
+                Type <span className="font-mono text-rose-700 dark:text-rose-400 font-extrabold select-all">DELETE MY ACCOUNT</span> to confirm:
+              </span>
+            }
+            value={deleteAccountConfirmationInput}
+            onChange={(e) => setDeleteAccountConfirmationInput(e.target.value)}
+            disabled={isDeletingAccount}
+            placeholder='Type "DELETE MY ACCOUNT"'
+          />
+
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              disabled={isDeletingAccount}
+              onClick={() => setDeleteAccountModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              size="md"
+              loading={isDeletingAccount}
+              disabled={deleteAccountConfirmationInput.trim().toUpperCase() !== "DELETE MY ACCOUNT" || isDeletingAccount}
+              icon={<Trash2 size={14} />}
+              onClick={handleDeleteAccount}
+            >
+              Permanently Delete Account
             </Button>
           </div>
         </div>
