@@ -71,6 +71,24 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(midFut.exchangeCharges).toBe(20.76);
     expect(midFut.stt).toBe(240);
 
+    // Round-trip contract-note parity: NIFTY 100 qty CE BUY @ 150 + SELL @ 200 on 2025-06-15
+    const buyOpt = calculateZerodhaCharges("CE", "BUY", 100, 150, { tradeDate: "2025-06-15" });
+    expect(buyOpt.brokerage).toBe(4.5);
+    expect(buyOpt.stt).toBe(0);
+    expect(buyOpt.exchangeCharges).toBe(5.25);
+    expect(buyOpt.sebiCharges).toBe(0.02);
+    expect(buyOpt.stampDuty).toBe(0.45);
+    expect(buyOpt.gst).toBe(1.76);
+    expect(buyOpt.totalCharges).toBe(11.98);
+
+    const sellOpt = calculateZerodhaCharges("CE", "SELL", 100, 200, { tradeDate: "2025-06-15" });
+    expect(sellOpt.brokerage).toBe(6);
+    expect(sellOpt.totalCharges).toBe(35.38);
+    expect(Math.round((buyOpt.totalCharges + sellOpt.totalCharges) * 100) / 100).toBe(47.36);
+
+    const cappedOpt = calculateZerodhaCharges("CE", "BUY", 400, 200, { tradeDate: "2025-06-15" });
+    expect(cappedOpt.brokerage).toBe(20);
+
     // Apr 1, 2026+ (Finance Act 2026 STT + SEBI True-to-Label exchange charges)
     const curFut = calculateZerodhaCharges("FUT", "SELL", 50, 24000, { tradeDate: "2026-06-15" });
     expect(curFut.exchangeCharges).toBe(20.76);

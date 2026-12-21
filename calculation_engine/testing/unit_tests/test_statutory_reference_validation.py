@@ -8,11 +8,19 @@ Covers real-world reference calculations across:
 4. Date-effective NSE/Zerodha F&O statutory charges (Pre-Oct 2024, Oct 1 2024 SEBI True-to-Label, Apr 1 2026 Finance Act 2026)
 """
 
+from datetime import date
 from decimal import Decimal
 from calculation_engine.modules.fixed_income_engine import (
+    calculate_accrued_interest,
     calculate_fd_maturity,
     calculate_fd_premature_withdrawal,
 )
+from calculation_engine.modules.wealth_modules_engine import (
+    analyze_insurance,
+    analyze_real_estate,
+    analyze_retirement,
+)
+from calculation_engine.modules.wealth_forecast_engine import forecast_wealth_scenarios
 from calculation_engine.modules.fno_engine import (
     calculate_icai_fno_turnover,
     calculate_zerodha_charges,
@@ -208,3 +216,114 @@ def test_fno_date_effective_statutory_and_exchange_charge_validation():
         ],
     )
     assert port["reconciliation"]["duplicate_executions_skipped"] == 1
+
+
+def test_zerodha_round_trip_contract_note_parity_and_brokerage_caps():
+    # Contract note verification: NIFTY 100 qty CE BUY @ 150, SELL @ 200 on 2025-06-15
+    # BUY turnover = 15,000:
+    #   Brokerage = min(20, 0.03% of 15,000) = 4.50
+    #   STT = 0.00
+    #   Exchange = 15,000 * 0.0003503 = 5.25
+    #   SEBI = 15,000 * 0.000001 = 0.02
+    #   Stamp duty (BUY 0.003% Options) = 15,000 * 0.00003 = 0.45
+    #   GST = 18% * (4.50 + 5.25 + 0.02 = 9.77) = 1.76
+    #   BUY Total Charges = 11.98
+    buy_leg = calculate_zerodha_charges("CE", "BUY", 100, 150, trade_date="2025-06-15")
+    assert buy_leg["brokerage"] == Decimal("4.50")
+    assert buy_leg["stt"] == Decimal("0.00")
+    assert buy_leg["exchange_charges"] == Decimal("5.25")
+    assert buy_leg["sebi_charges"] == Decimal("0.02")
+    assert buy_leg["stamp_duty"] == Decimal("0.45")
+    assert buy_leg["gst"] == Decimal("1.76")
+    assert buy_leg["total_charges"] == Decimal("11.98")
+
+    # SELL turnover = 20,000: brokerage = 6.00, STT = 20.00, exchange = 7.01, SEBI = 0.02, GST = 18%*(13.03)=2.35 => 35.38
+    sell_leg = calculate_zerodha_charges("CE", "SELL", 100, 200, trade_date="2025-06-15")
+    assert sell_leg["brokerage"] == Decimal("6.00")
+    assert sell_leg["stt"] == Decimal("20.00")
+    assert sell_leg["exchange_charges"] == Decimal("7.01")
+    assert sell_leg["sebi_charges"] == Decimal("0.02")
+    assert sell_leg["stamp_duty"] == Decimal("0.00")
+    assert sell_leg["gst"] == Decimal("2.35")
+    assert sell_leg["total_charges"] == Decimal("35.38")
+
+    # Large order (turnover 80,000 -> 0.03% = 24, capped at flat Rs 20)
+    capped_leg = calculate_zerodha_charges("CE", "BUY", 400, 200, trade_date="2025-06-15")
+    assert capped_leg["brokerage"] == Decimal("20.00")
+
+    turn = calculate_icai_fno_turnover(
+        [
+            {"instrument_type": "CE", "side": "BUY", "quantity": 100, "entry_price": 150, "exit_price": 200, "trade_date": "2025-06-15"},
+        ]
+    )
+    assert Decimal(turn["gross_pnl"]) == Decimal("5000.00")
+    assert Decimal(turn["total_charges"]) == Decimal("47.36")
+    assert Decimal(turn["net_pnl"]) == Decimal("4952.64")
+    assert Decimal(turn["total_turnover"]) == Decimal("5000.00")
+
+
+def test_income_tax_slabs_87a_marginal_relief_and_surcharge_reference():
+    engine = TaxEngine()
+    # Case 1: AY 2026-27 (FY 2025-26) Budget 2025 New Regime:
+    # Gross salary 12,75,000 - 75,000 std ded = 12,00,000 taxable -> 0 tax u/s 87A
+    res_12l = engine.compare_regimes(Decimal("1275000"), assessment_year="2026-27")
+    assert res_12l["newRegime"]["taxableIncome"] == 1200000.0
+    assert res_12l["newRegime"]["taxAfterRebate"] == 0.0
+    assert res_12l["newRegime"]["totalTax"] == 0.0
+
+    # Case 2: Sec 87A marginal relief cliff: Gross 12,85,000 -> taxable 12,10,000
+    # Slab tax on 12.1L = 4L@0 + 4L@5%(20k) + 4L@10%(40k) + 10k@15%(1.5k) = 61,500
+    # Marginal relief caps normal tax to excess over 12L = 10,000 (+4% cess = 10,400)
+    res_cliff = engine.compare_regimes(Decimal("1285000"), assessment_year="2026-27")
+    assert res_cliff["newRegime"]["baseIncomeTax"] == 61500.0
+    assert res_cliff["newRegime"]["section87aMarginalRelief"] == 51500.0
+    assert res_cliff["newRegime"]["taxAfterRebate"] == 10000.0
+    assert res_cliff["newRegime"]["cess"] == 400.0
+    assert res_cliff["newRegime"]["totalTax"] == 10400.0
+
+    # Case 3: Surcharge > 50L marginal relief + 15% cap on Equity Sec 112A/111A
+    # Normal income 50,00,000 + Equity STCG 2,00,000 (total 52,00,000 > 50L -> 10% surcharge)
+    sur = engine.calculate_surcharge_with_marginal_relief(
+        taxable_income=Decimal("5200000"),
+        normal_income=Decimal("5000000"),
+        equity_stcg_income=Decimal("200000"),
+        is_new_regime=True,
+        assessment_year="2026-27",
+    )
+    assert sur["normalSurchargeRate"] == 0.1
+    assert sur["equitySurchargeRate"] == 0.1
+    assert sur["surcharge"] > 0.0
+    assert sur["totalTaxWithSurchargeAndCess"] > sur["normalTax"] + sur["equitySpecialTax"]
+
+
+def test_decimal_precision_across_fixed_income_and_wealth_engines():
+    # Sub-cent precision test (avoids 0.1 + 0.2 binary float drift on large aggregates)
+    accrued = calculate_accrued_interest(100000.0, 8.25, date(2026, 1, 1), date(2026, 4, 1), 2, day_count="30_360")
+    assert accrued["accrued_interest"] == 2062.5
+
+    re = analyze_real_estate({
+        "properties": [
+            {"name": "P1", "purchase_cost": "10000000.10", "current_valuation": "12500000.20", "outstanding_loan": "2500000.05", "monthly_rental_income": "35000.05", "monthly_maintenance_expense": "2500.02"},
+            {"name": "P2", "purchase_cost": "5000000.20", "current_valuation": "6000000.10", "outstanding_loan": "0", "monthly_rental_income": "15000.05", "monthly_maintenance_expense": "1000.01"},
+        ]
+    })
+    assert re["total_purchase_cost"] == 15000000.30
+    assert re["total_current_valuation"] == 18500000.30
+    assert re["total_outstanding_loan"] == 2500000.05
+    assert re["net_real_estate_equity"] == 16000000.25
+
+    ins = analyze_insurance({
+        "annual_income": 2400000,
+        "dependents_count": 2,
+        "policies": [
+            {"policy_name": "Term", "policy_type": "TERM", "coverage_amount": "20000000.10", "annual_premium": "1500.10", "premium_frequency": "MONTHLY"},
+            {"policy_name": "Health", "policy_type": "HEALTH", "coverage_amount": "1500000.20", "annual_premium": "18000.10", "premium_frequency": "ANNUAL"},
+        ],
+    })
+    assert ins["total_annual_premium"] == 36001.30
+
+    ret = analyze_retirement({"current_age": 30, "retirement_age": 60, "epf_balance": 500000, "monthly_epf_contribution": 15000})
+    assert ret["projected_total_corpus_at_retirement"] > 500000
+
+    wf = forecast_wealth_scenarios({"current_net_worth": 1000000, "current_investments": 800000, "monthly_investment": 25000, "horizon_years": 10})
+    assert wf["summary"]["base_case_end_nominal"] > 1000000

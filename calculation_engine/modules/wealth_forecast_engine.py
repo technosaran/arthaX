@@ -41,19 +41,22 @@ def _round2(val: Any) -> float:
 
 
 def _future_value_lump_and_sip(
-    principal: float,
-    monthly_sip: float,
-    annual_return_pct: float,
+    principal: Any,
+    monthly_sip: Any,
+    annual_return_pct: Any,
     months: int,
-    step_up_annual_pct: float = 0.0,
-) -> float:
-    bal = max(0.0, principal)
-    r_m = (annual_return_pct / 100.0) / 12.0
-    sip = max(0.0, monthly_sip)
+    step_up_annual_pct: Any = 0,
+) -> Decimal:
+    bal = max(_ZERO, to_decimal(principal))
+    r_m = (to_decimal(annual_return_pct) / _HUNDRED) / _TWELVE
+    one_plus_rm = Decimal("1") + r_m
+    sip = max(_ZERO, to_decimal(monthly_sip))
+    step_up = to_decimal(step_up_annual_pct)
+    step_mult = Decimal("1") + (step_up / _HUNDRED)
     for m in range(1, months + 1):
-        if m > 1 and (m - 1) % 12 == 0 and step_up_annual_pct != 0.0:
-            sip = max(0.0, sip * (1.0 + step_up_annual_pct / 100.0))
-        bal = bal * (1.0 + r_m) + sip
+        if m > 1 and (m - 1) % 12 == 0 and step_up != _ZERO:
+            sip = max(_ZERO, sip * step_mult)
+        bal = bal * one_plus_rm + sip
     return bal
 
 
@@ -212,30 +215,32 @@ def forecast_cashflow_30_60_90(inputs: Dict[str, Any]) -> Dict[str, Any]:
 def forecast_wealth_scenarios(inputs: Dict[str, Any]) -> Dict[str, Any]:
     """
     Deterministic multi-horizon wealth forecast across best_case, base_case, and adverse_case,
-    including inflation-adjusted real wealth and retirement corpus estimation.
+    including inflation-adjusted real wealth and retirement corpus estimation using Decimal arithmetic.
     """
     currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
-    current_net_worth = float(to_decimal(inputs.get("current_net_worth", 0)))
-    current_investments = float(max(Decimal("0"), to_decimal(inputs.get("current_investments", current_net_worth))))
-    monthly_investment = float(max(Decimal("0"), to_decimal(inputs.get("monthly_investment", 0))))
-    step_up_pct = float(to_decimal(inputs.get("annual_sip_step_up_pct", 5.0)))
+    current_net_worth = _q2(inputs.get("current_net_worth", 0))
+    current_investments = _d0(inputs.get("current_investments", current_net_worth))
+    monthly_investment = _d0(inputs.get("monthly_investment", 0))
+    step_up_pct = to_decimal(inputs.get("annual_sip_step_up_pct", 5.0))
     horizon_years = max(1, min(50, int(inputs.get("horizon_years", 20))))
-    inflation_pct = max(0.0, min(20.0, float(to_decimal(inputs.get("inflation_pct", 6.0)))))
+    inflation_pct = max(_ZERO, min(Decimal("20"), to_decimal(inputs.get("inflation_pct", 6.0))))
 
-    base_return_pct = float(to_decimal(inputs.get("base_annual_return_pct", 11.0)))
-    best_return_pct = float(to_decimal(inputs.get("best_annual_return_pct", base_return_pct + 3.0)))
-    adverse_return_pct = float(to_decimal(inputs.get("adverse_annual_return_pct", max(2.0, base_return_pct - 4.0))))
+    base_return_pct = to_decimal(inputs.get("base_annual_return_pct", 11.0))
+    best_return_pct = to_decimal(inputs.get("best_annual_return_pct", base_return_pct + Decimal("3")))
+    adverse_return_pct = to_decimal(inputs.get("adverse_annual_return_pct", max(Decimal("2"), base_return_pct - Decimal("4"))))
 
     current_age = inputs.get("current_age")
     retirement_age = inputs.get("retirement_age")
     monthly_retirement_expense = inputs.get("expected_monthly_retirement_expense")
-    safe_withdrawal_rate_pct = float(to_decimal(inputs.get("safe_withdrawal_rate_pct", 4.0)))
+    safe_withdrawal_rate_pct = to_decimal(inputs.get("safe_withdrawal_rate_pct", 4.0))
+
+    infl_base = Decimal("1") + (inflation_pct / _HUNDRED)
+    non_inv_delta = current_net_worth - current_investments
 
     yearly_trajectory: List[Dict[str, Any]] = []
     for yr in range(1, horizon_years + 1):
         months = yr * 12
-        infl_factor = (1.0 + inflation_pct / 100.0) ** yr
-        non_inv_delta = current_net_worth - current_investments
+        infl_factor = infl_base ** yr
 
         base_nom = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, base_return_pct, months, step_up_pct)
         best_nom = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, best_return_pct, months, step_up_pct)
@@ -257,38 +262,38 @@ def forecast_wealth_scenarios(inputs: Dict[str, Any]) -> Dict[str, Any]:
     if current_age is not None and retirement_age is not None:
         yrs_to_ret = max(0, int(retirement_age) - int(current_age))
         ret_months = yrs_to_ret * 12
-        ret_infl = (1.0 + inflation_pct / 100.0) ** yrs_to_ret
+        ret_infl = infl_base ** yrs_to_ret
         projected_ret_corpus = _future_value_lump_and_sip(
             current_investments, monthly_investment, base_return_pct, ret_months, step_up_pct
         )
-        monthly_exp_today = float(max(Decimal("0"), to_decimal(monthly_retirement_expense or 0)))
+        monthly_exp_today = _d0(monthly_retirement_expense or 0)
         inflated_monthly_exp = monthly_exp_today * ret_infl
-        annual_ret_exp = inflated_monthly_exp * 12.0
-        required_corpus = (annual_ret_exp / (safe_withdrawal_rate_pct / 100.0)) if safe_withdrawal_rate_pct > 0 else annual_ret_exp * 25.0
-        shortfall = max(0.0, required_corpus - projected_ret_corpus)
-        surplus = max(0.0, projected_ret_corpus - required_corpus)
+        annual_ret_exp = inflated_monthly_exp * _TWELVE
+        required_corpus = (annual_ret_exp / (safe_withdrawal_rate_pct / _HUNDRED)) if safe_withdrawal_rate_pct > _ZERO else annual_ret_exp * Decimal("25")
+        shortfall = max(_ZERO, required_corpus - projected_ret_corpus)
+        surplus = max(_ZERO, projected_ret_corpus - required_corpus)
         retirement_estimate = {
             "years_to_retirement": yrs_to_ret,
             "projected_corpus_nominal": _round2(projected_ret_corpus),
-            "projected_corpus_real_today": _round2(projected_ret_corpus / ret_infl) if ret_infl > 0 else _round2(projected_ret_corpus),
+            "projected_corpus_real_today": _round2(projected_ret_corpus / ret_infl) if ret_infl > _ZERO else _round2(projected_ret_corpus),
             "inflated_monthly_expense_at_retirement": _round2(inflated_monthly_exp),
             "required_corpus_for_swr": _round2(required_corpus),
             "shortfall": _round2(shortfall),
             "surplus": _round2(surplus),
-            "on_track": shortfall <= 0.0,
-            "safe_withdrawal_rate_pct": safe_withdrawal_rate_pct,
+            "on_track": shortfall <= _ZERO,
+            "safe_withdrawal_rate_pct": float(_q2(safe_withdrawal_rate_pct)),
         }
 
     return {
         "currency": currency,
         "assumptions": {
             "horizon_years": horizon_years,
-            "inflation_pct": inflation_pct,
-            "step_up_annual_pct": step_up_pct,
+            "inflation_pct": float(_q2(inflation_pct)),
+            "step_up_annual_pct": float(_q2(step_up_pct)),
             "returns_pct": {
-                "best_case": best_return_pct,
-                "base_case": base_return_pct,
-                "adverse_case": adverse_return_pct,
+                "best_case": float(_q2(best_return_pct)),
+                "base_case": float(_q2(base_return_pct)),
+                "adverse_case": float(_q2(adverse_return_pct)),
             },
         },
         "summary": {
