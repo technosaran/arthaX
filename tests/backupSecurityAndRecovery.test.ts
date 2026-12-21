@@ -591,6 +591,13 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
         // Negative check 2: dropping a critical SECURITY DEFINER function fails verification loudly
         await db.exec("DROP FUNCTION public.fn_wipe_user_data(text);");
         await expect(db.exec(verifySql)).rejects.toThrow(/missing critical functions:.*fn_wipe_user_data/i);
+
+        // Negative check 3: dropping an expansion table in strict mode fails; partial batch fails even in pre-migration mode
+        await db.exec("DROP TABLE public.fixed_deposits CASCADE;");
+        await expect(db.exec(verifySql)).rejects.toThrow(/missing critical public tables:.*fixed_deposits/i);
+        await expect(
+          db.exec(`BEGIN; SET LOCAL arthax.verify_strict_all = '0'; ${verifySql} COMMIT;`)
+        ).rejects.toThrow(/partial migration batch 20261223_expansion missing tables:.*fixed_deposits/i);
       } finally {
         await db.close();
       }

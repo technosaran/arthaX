@@ -49,6 +49,8 @@ export function resolveFnoSttSchedule(tradeDate?: string | null): FnoSttSchedule
       futSellSttRate: 0.0005,
       optSellSttRate: 0.0015,
       optExerciseSttRate: 0.0015,
+      futExchangeRate: 0.0000173,
+      optExchangeRate: 0.0003503,
     };
   }
   if (effDate >= "2024-10-01") {
@@ -59,6 +61,8 @@ export function resolveFnoSttSchedule(tradeDate?: string | null): FnoSttSchedule
       futSellSttRate: 0.0002,
       optSellSttRate: 0.001,
       optExerciseSttRate: 0.00125,
+      futExchangeRate: 0.0000173,
+      optExchangeRate: 0.0003503,
     };
   }
   return {
@@ -68,6 +72,8 @@ export function resolveFnoSttSchedule(tradeDate?: string | null): FnoSttSchedule
     futSellSttRate: 0.000125,
     optSellSttRate: 0.000625,
     optExerciseSttRate: 0.00125,
+    futExchangeRate: 0.000019,
+    optExchangeRate: 0.000495,
   };
 }
 
@@ -110,11 +116,13 @@ export function calculateZerodhaCharges(
     stt = roundMoney(turnover * sttRate);
   }
 
-  // Exchange transaction charges (NSE)
+  // Exchange transaction charges (NSE date-effective SEBI True-to-Label rates)
+  const futExchRate = sched.futExchangeRate ?? 0.0000173;
+  const optExchRate = sched.optExchangeRate ?? 0.0003503;
   const exchangeCharges =
     instrumentType === "FUT"
-      ? roundMoney(turnover * 0.000019)
-      : roundMoney(turnover * 0.000495);
+      ? roundMoney(turnover * futExchRate)
+      : roundMoney(turnover * optExchRate);
 
   // SEBI turnover charges: ₹10 / crore (0.000001)
   const sebiCharges = roundMoney(turnover * 0.000001);

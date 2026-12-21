@@ -277,7 +277,7 @@ export const GET = createApiRoute({
           .eq("month_year", targetMonth),
         supabaseAdmin
           .from("stock_holdings")
-          .select("id, symbol, exchange, quantity, avg_buy_price, current_price, updated_at")
+          .select("id, symbol, exchange, quantity, avg_buy_price, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("mutual_fund_holdings")
@@ -289,7 +289,7 @@ export const GET = createApiRoute({
           .eq("user_id", userId!),
         supabaseAdmin
           .from("bullion_holdings")
-          .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, current_rate_per_gram, updated_at")
+          .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("crypto_holdings")

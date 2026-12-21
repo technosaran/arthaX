@@ -14,6 +14,12 @@ on:
       - 'supabase/migrations/**'
       - '.github/workflows/supabase_migrations.yml'
   workflow_dispatch:
+    inputs:
+      apply_production:
+        description: "Explicitly authorize deploying verified migrations to PRODUCTION"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -124,11 +130,21 @@ jobs:
             exit 1
           fi
           if [ "$STAGING_REF" != "vpqsjvnfiilxxqpnfbqb" ]; then
-            echo "::error::Missing or mismatched staging project ref (expected vpqsjvnfiilxxqpnfbqb). Configure STAGING_SUPABASE_PROJECT_ID or STAGING_SUPABASE_URL in the staging GitHub environment."
+            URL_REF=""
+            if [ -n "${STAGING_SUPABASE_URL:-}" ]; then
+              URL_REF="$(python - <<'EOF'
+          import os
+          from urllib.parse import urlparse
+          host = (urlparse(os.environ["STAGING_SUPABASE_URL"]).hostname or "").lower()
+          print(host[:-len(".supabase.co")] if host.endswith(".supabase.co") else "")
+          EOF
+          )"
+            fi
+            echo "::error::Staging ref check failed (expected vpqsjvnfiilxxqpnfbqb; STAGING_SUPABASE_PROJECT_ID length=${#STAGING_SUPABASE_PROJECT_ID}, URL_REF='${URL_REF}'). Configure exact STAGING_SUPABASE_PROJECT_ID=vpqsjvnfiilxxqpnfbqb in the GitHub 'staging' environment."
             exit 1
           fi
           if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ]; then
-            echo "::error::SUPABASE_ACCESS_TOKEN is missing in staging environment."
+            echo "::error::SUPABASE_ACCESS_TOKEN is missing in the GitHub 'staging' environment (currently only present in 'production'). Add SUPABASE_ACCESS_TOKEN to Settings -> Environments -> staging."
             exit 1
           fi
           echo "STAGING_REF=$STAGING_REF" >> "$GITHUB_ENV"
@@ -180,7 +196,7 @@ jobs:
           STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
         run: |
           set -euo pipefail
-          npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts
+          npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts --require-all-migrations
 
   deploy:
     name: Apply Database Migrations to Production
@@ -189,7 +205,7 @@ jobs:
     needs:
       - verify-migrations-pglite
       - deploy-staging
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+    if: github.event_name == 'workflow_dispatch' && inputs.apply_production == true
     environment: production
 
     steps:

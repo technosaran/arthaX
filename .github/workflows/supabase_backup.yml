@@ -22,7 +22,7 @@ concurrency:
 jobs:
   backup-restore-drill-smoke:
     name: Backup Crypto & Ephemeral Restore Smoke Drill
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -63,6 +63,7 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: ephemeral-restore-only-password
           BACKUP_ENCRYPTION_PASSPHRASE: ci-smoke-drill-passphrase-not-for-prod-2026!
+          BACKUP_VERIFY_STRICT_ALL: "1"
         run: |
           set -euo pipefail
           WORK_DIR="$(mktemp -d)"
@@ -321,6 +322,7 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: ephemeral-restore-only-password
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          BACKUP_VERIFY_STRICT_ALL: "0"
         run: |
           set -euo pipefail
           bash scripts/verifyBackupRestore.sh "${{ steps.dump_encrypt.outputs.enc_file }}" "${{ steps.dump_encrypt.outputs.enc_file }}.sha256"

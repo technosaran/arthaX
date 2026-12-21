@@ -101,6 +101,8 @@ def resolve_fno_stt_schedule(
             "fut_sell_stt_rate": Decimal("0.0005"),
             "opt_sell_stt_rate": Decimal("0.0015"),
             "opt_exercise_stt_rate": Decimal("0.0015"),
+            "fut_exchange_rate": Decimal("0.0000173"),
+            "opt_exchange_rate": Decimal("0.0003503"),
             "is_exercise": bool(is_exercise),
         }
     if eff_date >= "2024-10-01":
@@ -111,6 +113,8 @@ def resolve_fno_stt_schedule(
             "fut_sell_stt_rate": Decimal("0.0002"),
             "opt_sell_stt_rate": Decimal("0.0010"),
             "opt_exercise_stt_rate": Decimal("0.00125"),
+            "fut_exchange_rate": Decimal("0.0000173"),
+            "opt_exchange_rate": Decimal("0.0003503"),
             "is_exercise": bool(is_exercise),
         }
     return {
@@ -120,6 +124,8 @@ def resolve_fno_stt_schedule(
         "fut_sell_stt_rate": Decimal("0.000125"),
         "opt_sell_stt_rate": Decimal("0.000625"),
         "opt_exercise_stt_rate": Decimal("0.00125"),
+        "fut_exchange_rate": Decimal("0.000019"),
+        "opt_exchange_rate": Decimal("0.000495"),
         "is_exercise": bool(is_exercise),
     }
 
@@ -168,7 +174,7 @@ def calculate_zerodha_charges(
             stt_rate = sched["opt_sell_stt_rate"]
         stt = quantize_currency(turnover * stt_rate)
 
-    exch_rate = Decimal("0.000019") if inst == "FUT" else Decimal("0.000495")
+    exch_rate = sched["fut_exchange_rate"] if inst == "FUT" else sched["opt_exchange_rate"]
     exchange_charges = quantize_currency(turnover * exch_rate)
 
     sebi_charges = quantize_currency(turnover * Decimal("0.000001"))

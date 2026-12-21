@@ -316,7 +316,8 @@ EONODE_DATA
 fi
 
 echo "4. Executing schema, RLS, SECURITY DEFINER, and integrity verification queries..."
-psql -v ON_ERROR_STOP=1 -d "$TARGET_DB" -f "$VERIFY_SQL"
+VERIFY_STRICT_FLAG="${BACKUP_VERIFY_STRICT_ALL:-1}"
+PGOPTIONS="-c arthax.verify_strict_all=${VERIFY_STRICT_FLAG}" psql -v ON_ERROR_STOP=1 -d "$TARGET_DB" -f "$VERIFY_SQL"
 
 EXPECTED_COUNTS="$WORK_DIR/expected_copy_counts.tsv"
 if [ -s "$DATA_SQL" ]; then

@@ -173,6 +173,13 @@ async function main() {
     { name: "investment_journal_entries", ownerCol: "user_id" },
     { name: "financial_life_events", ownerCol: "user_id" },
     { name: "financial_document_vault", ownerCol: "user_id" },
+    { name: "loans", ownerCol: "user_id" },
+    { name: "fixed_deposits", ownerCol: "user_id" },
+    { name: "vehicles", ownerCol: "user_id" },
+    { name: "in_app_notifications", ownerCol: "user_id" },
+    { name: "notification_preferences", ownerCol: "user_id" },
+    { name: "ai_copilot_threads", ownerCol: "user_id" },
+    { name: "ai_copilot_messages", ownerCol: "user_id" },
     { name: "transaction_revisions", ownerCol: "user_id" },
     { name: "family_members", ownerCol: "user_id" },
     { name: "family_goals", ownerCol: "user_id" },
@@ -206,12 +213,18 @@ async function main() {
     { name: "oauth_state_nonces", ownerCol: "user_id" },
   ];
 
+  const requireAllMigrations = process.argv.includes("--require-all-migrations");
+  const pendingMigrationTables: string[] = [];
+  let verifiedOptionalCount = 0;
+
   for (const { name, ownerCol } of optionalTablesToCheck) {
     const anonProbe = await anonClient.from(name).select("*").limit(5);
     const errMsg = String(anonProbe.error?.message || "").toLowerCase();
     if (errMsg.includes("does not exist") || errMsg.includes("could not find the table")) {
+      pendingMigrationTables.push(name);
       continue;
     }
+    verifiedOptionalCount += 1;
     if (!anonProbe.error && (anonProbe.data || []).length > 0) {
       console.error(`[StagingIsolation] FAIL: anon role read ${anonProbe.data!.length} rows from ${name}!`);
       failed = true;
@@ -220,6 +233,16 @@ async function main() {
     if (!aReadsB.error && (aReadsB.data || []).length > 0) {
       console.error(`[StagingIsolation] FAIL: User A read rows from ${name} belonging to User B!`);
       failed = true;
+    }
+  }
+
+  if (pendingMigrationTables.length > 0) {
+    const msg = `[StagingIsolation] ${pendingMigrationTables.length} migration table(s) not yet present on staging: ${pendingMigrationTables.join(", ")}`;
+    if (requireAllMigrations) {
+      console.error(`FAIL ${msg}`);
+      failed = true;
+    } else {
+      console.warn(`WARN ${msg}`);
     }
   }
 
@@ -245,7 +268,7 @@ async function main() {
   }
 
   console.log(
-    `[StagingIsolation] PASS: Verified anon isolation, RPC authorization, and 0 cross-user rows visible across ${tablesToCheck.length} tables using real staging JWTs.`
+    `[StagingIsolation] PASS: Verified anon isolation, RPC authorization, and 0 cross-user rows visible across ${tablesToCheck.length} core + ${verifiedOptionalCount} optional tables using real staging JWTs.`
   );
 }
 

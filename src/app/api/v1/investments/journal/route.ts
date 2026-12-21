@@ -41,7 +41,7 @@ export const GET = createApiRoute({
         .limit(200),
       supabaseAdmin
         .from("stock_holdings")
-        .select("symbol, quantity, avg_buy_price, current_price")
+        .select("symbol, quantity, avg_buy_price")
         .eq("user_id", userId!),
       supabaseAdmin
         .from("mutual_fund_holdings")
@@ -59,7 +59,8 @@ export const GET = createApiRoute({
       if (!key) continue;
       const qty = Number(s.quantity) || 0;
       const inv = qty * (Number(s.avg_buy_price) || 0);
-      const cur = qty * (Number(s.current_price) || Number(s.avg_buy_price) || 0);
+      const rawCur = Number((s as Record<string, unknown>).current_price);
+      const cur = qty * (Number.isFinite(rawCur) && rawCur > 0 ? rawCur : Number(s.avg_buy_price) || 0);
       stocksMap.set(key, { invested: roundMoney(inv), current: roundMoney(cur) });
     }
 

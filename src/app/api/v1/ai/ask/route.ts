@@ -156,7 +156,7 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
         .lt("expense_date", nextMonthStart)
     ),
     safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number }>(() =>
-      supabaseAdmin.from("stock_holdings").select("quantity, current_price, avg_buy_price").eq("user_id", userId)
+      supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId)
     ),
     safeTable<{ units?: number; current_nav?: number; avg_nav?: number; invested_amount?: number; sip_amount?: number }>(() =>
       supabaseAdmin
@@ -168,7 +168,7 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
       supabaseAdmin.from("bond_holdings").select("quantity, current_price, avg_buy_price, face_value").eq("user_id", userId)
     ),
     safeTable<{ total_buy_price?: number; weight_grams?: number; quantity?: number; current_rate_per_gram?: number }>(() =>
-      supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, current_rate_per_gram").eq("user_id", userId)
+      supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity").eq("user_id", userId)
     ),
     safeTable<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>(() =>
       supabaseAdmin

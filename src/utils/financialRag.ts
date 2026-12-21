@@ -692,7 +692,7 @@ export async function buildLiveUserRagContext(
         .eq("month_year", currentMonth),
       supabaseAdmin
         .from("accounts")
-        .select("id, name, type, classification, balance, last_four")
+        .select("id, name, type, classification, balance, last_four, credit_limit, billing_cycle_day, payment_due_day, reward_points")
         .eq("user_id", userId),
       getUserAccountCreditMetaMap(userId).catch(() => ({})),
       supabaseAdmin

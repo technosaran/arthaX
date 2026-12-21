@@ -10,6 +10,8 @@ export interface FnoSttSchedule {
   futSellSttRate: number;
   optSellSttRate: number;
   optExerciseSttRate: number;
+  futExchangeRate?: number;
+  optExchangeRate?: number;
 }
 
 export interface ZerodhaChargesOptions {

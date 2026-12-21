@@ -335,7 +335,7 @@ export function executePortfolioMetricsTS(inputs: {
       ? roundMoney(Number(inputs.current_valuation))
       : computedValuation;
 
-  const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "ALLOTMENT", "MERGER_IN", "DRIP", "DIVIDEND_REINVEST"]);
+  const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "ALLOTMENT", "MERGER_IN", "DEMERGER_IN", "DRIP", "DIVIDEND_REINVEST"]);
   const CONTRIBUTION_TYPES = new Set(["CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN"]);
   const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "BUYBACK"]);
   const WITHDRAWAL_TYPES = new Set(["WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT"]);

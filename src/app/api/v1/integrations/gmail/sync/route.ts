@@ -43,7 +43,7 @@ export const GET = createApiRoute({
     // Fetch latest automation job for this user
     const { data: latestJob } = await supabaseAdmin
       .from("automation_jobs")
-      .select("id, status, started_at, completed_at, error_message, metadata, created_at")
+      .select("id, status, started_at, completed_at, error_message, stats, checkpoint, created_at")
       .eq("user_id", userId!)
       .eq("job_type", "GMAIL_SYNC")
       .order("created_at", { ascending: false })

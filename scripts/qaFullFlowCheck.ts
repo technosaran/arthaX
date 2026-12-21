@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { assertNonProductionTarget, validateEnvironmentIsolation } from "@/utils/envIsolation";
-import { setAccountCreditMetaFallback } from "@/lib/backend/accountCreditMeta";
+import { isMissingColumnError, setAccountCreditMetaFallback } from "@/lib/backend/accountCreditMeta";
 import { buildTagsWithSemantics } from "@/utils/transactionSemantics";
 import { computePrevMonth, getCurrentMonthYear, getLocalDateString } from "@/utils/monthUtils";
 import assert from "node:assert/strict";
@@ -140,13 +140,24 @@ async function seedRealisticWorkspace(userId: string) {
   const ccAcc = insertedAccounts.find((a) => a.name.includes("Credit Card"))!;
   const dueSoonDay = getDueDaySoonIST();
 
-  // Save CC limit/due/rewards safely (works both before/after SQL migration)
-  await setAccountCreditMetaFallback(userId, ccAcc.id, {
+  // Save CC limit/due/rewards to DB columns when present, or Redis fallback before SQL migration
+  const ccMetaPatch = {
     credit_limit: 200000,
     billing_cycle_day: 20,
     payment_due_day: dueSoonDay,
     reward_points: 6450,
-  });
+  };
+  const { error: ccUpdateErr } = await supabaseAdmin
+    .from("accounts")
+    .update(ccMetaPatch)
+    .eq("id", ccAcc.id);
+  if (ccUpdateErr) {
+    if (isMissingColumnError(ccUpdateErr)) {
+      await setAccountCreditMetaFallback(userId, ccAcc.id, ccMetaPatch);
+    } else {
+      throw new Error(`Failed updating CC metadata: ${ccUpdateErr.message}`);
+    }
+  }
 
   // 2. Seed Income
   const { error: incErr } = await supabaseAdmin.from("income").insert([

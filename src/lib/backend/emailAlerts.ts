@@ -137,7 +137,7 @@ export async function collectUserFinancialAlerts(userId: string): Promise<Financ
   const [accountsRes, ccMetaMap, expensesRes, incomeRes, budgetsRes, settingsRes] = await Promise.all([
     supabaseAdmin
       .from("accounts")
-      .select("id, name, type, classification, balance, last_four")
+      .select("id, name, type, classification, balance, last_four, credit_limit, billing_cycle_day, payment_due_day, reward_points")
       .eq("user_id", userId),
     getUserAccountCreditMetaMap(userId).catch(() => ({})),
     supabaseAdmin

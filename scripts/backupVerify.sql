@@ -35,20 +35,6 @@ DECLARE
     'bullion_transactions',
     'crypto_holdings',
     'crypto_trades',
-    'real_estate_properties',
-    'insurance_policies',
-    'retirement_accounts',
-    'reconciliation_issues',
-    'investment_journal_entries',
-    'financial_life_events',
-    'financial_document_vault',
-    'loans',
-    'fixed_deposits',
-    'vehicles',
-    'in_app_notifications',
-    'notification_preferences',
-    'ai_copilot_threads',
-    'ai_copilot_messages',
     'investment_statements',
     'bank_statements',
     'canonical_transactions',
@@ -68,6 +54,29 @@ DECLARE
     'idempotency_keys',
     'oauth_state_nonces'
   ];
+  v_batch_20261220 text[] := ARRAY[
+    'real_estate_properties',
+    'insurance_policies',
+    'retirement_accounts',
+    'reconciliation_issues'
+  ];
+  v_batch_20261221 text[] := ARRAY[
+    'investment_journal_entries',
+    'financial_life_events',
+    'financial_document_vault'
+  ];
+  v_batch_20261223 text[] := ARRAY[
+    'loans',
+    'fixed_deposits',
+    'vehicles',
+    'in_app_notifications',
+    'notification_preferences',
+    'ai_copilot_threads',
+    'ai_copilot_messages'
+  ];
+  v_strict_all boolean := COALESCE(NULLIF(current_setting('arthax.verify_strict_all', true), ''), '1') = '1';
+  v_batch_present integer;
+  v_batch_missing text[];
   v_required_functions text[] := ARRAY[
     'fn_ingest_bank_statement_atomic',
     'fn_ingest_investment_statement_atomic',
@@ -120,6 +129,49 @@ BEGIN
     RAISE EXCEPTION 'Restore verification failed: missing critical public tables: %',
       array_to_string(v_missing_tables, ', ');
   END IF;
+
+  -- 1b. Versioned expansion migration batches:
+  --     - Strict mode (default '1'): ALL expansion batch tables must be present.
+  --     - Live pre-migration backup mode ('0'): partial batch presence fails loudly;
+  --       entire un-deployed future batches emit a warning instead of aborting backup upload.
+  FOREACH v_tbl IN ARRAY ARRAY['20261220_wealth', '20261221_truth_vault', '20261223_expansion'] LOOP
+    DECLARE
+      v_batch_tables text[];
+    BEGIN
+      IF v_tbl = '20261220_wealth' THEN
+        v_batch_tables := v_batch_20261220;
+      ELSIF v_tbl = '20261221_truth_vault' THEN
+        v_batch_tables := v_batch_20261221;
+      ELSE
+        v_batch_tables := v_batch_20261223;
+      END IF;
+
+      SELECT
+        count(*) FILTER (WHERE EXISTS (
+          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname = req
+        )),
+        array_agg(req ORDER BY req) FILTER (WHERE NOT EXISTS (
+          SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname = req
+        ))
+      INTO v_batch_present, v_batch_missing
+      FROM unnest(v_batch_tables) AS req;
+
+      IF coalesce(array_length(v_batch_missing, 1), 0) > 0 THEN
+        IF v_strict_all THEN
+          RAISE EXCEPTION 'Restore verification failed: missing critical public tables: %',
+            array_to_string(v_batch_missing, ', ');
+        ELSIF coalesce(v_batch_present, 0) > 0 THEN
+          RAISE EXCEPTION 'Restore verification failed: partial migration batch % missing tables: %',
+            v_tbl, array_to_string(v_batch_missing, ', ');
+        ELSE
+          RAISE WARNING 'RESTORE_VERIFY_PENDING_MIGRATION_BATCH batch=% missing_tables=%',
+            v_tbl, array_to_string(v_batch_missing, ', ');
+        END IF;
+      END IF;
+    END;
+  END LOOP;
 
   -- 2. Every public table must have Row Level Security enabled
   SELECT array_agg(c.relname ORDER BY c.relname)

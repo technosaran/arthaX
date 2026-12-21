@@ -215,6 +215,50 @@ def calculate_fd_maturity(
     }
 
 
+def calculate_fd_premature_withdrawal(
+    principal: float,
+    contracted_rate_pct: float,
+    penalty_pct: float,
+    elapsed_days: int,
+    total_tenure_days: int,
+    compounding_frequency: int = 4,
+    payout_method: str = "CUMULATIVE",
+) -> Dict[str, Any]:
+    """Calculates FD premature closure proceeds with penalty rate and foregone interest (1:1 TS parity)."""
+    n = max(1, int(compounding_frequency))
+    method = str(payout_method or "CUMULATIVE").strip().upper()
+    elapsed = max(0, int(elapsed_days))
+    eff_rate = max(0.0, float(contracted_rate_pct) - max(0.0, float(penalty_pct)))
+
+    premature_res = (
+        calculate_fd_maturity(principal, eff_rate, elapsed, n, payout_method=method)
+        if elapsed > 0
+        else {"maturity_value": _round2(principal), "interest_earned": 0.0, "total_payout_received": _round2(principal)}
+    )
+    contracted_to_date = (
+        calculate_fd_maturity(principal, contracted_rate_pct, elapsed, n, payout_method=method)
+        if elapsed > 0
+        else {"maturity_value": _round2(principal), "interest_earned": 0.0, "total_payout_received": _round2(principal)}
+    )
+    full_mat = calculate_fd_maturity(
+        principal,
+        contracted_rate_pct,
+        max(1, int(total_tenure_days)),
+        n,
+        payout_method=method,
+    )
+    prem_total = premature_res.get("total_payout_received", premature_res["maturity_value"])
+    contracted_total = contracted_to_date.get("total_payout_received", contracted_to_date["maturity_value"])
+
+    return {
+        "effective_rate_pct": round(eff_rate, 3),
+        "premature_value": premature_res["maturity_value"],
+        "interest_earned": premature_res["interest_earned"],
+        "full_maturity_value": full_mat["maturity_value"],
+        "penalty_foregone_interest": _round2(max(0.0, contracted_total - prem_total)),
+    }
+
+
 class FixedIncomeEngine(BaseCalculator):
     """Computes portfolio-level bond YTM, accrued interest, coupon calendar, and FD maturities."""
 

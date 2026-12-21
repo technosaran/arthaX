@@ -757,7 +757,14 @@ class TaxEngine(BaseCalculator):
             )
             if not sym or qty <= Decimal("0") or price < Decimal("0") or (price == Decimal("0") and not is_zero_cost_allotment):
                 continue
-            b_date = parse_iso_date(b.get("buy_date") or b.get("transaction_date") or b.get("date") or b.get("created_at"))
+            is_tacked_corp_action = str(b.get("type") or "").strip().upper() in ("MERGER_IN", "DEMERGER_IN")
+            b_date = parse_iso_date(
+                (b.get("original_acquisition_date") or b.get("acquisition_date") if is_tacked_corp_action else None)
+                or b.get("buy_date")
+                or b.get("transaction_date")
+                or b.get("date")
+                or b.get("created_at")
+            )
             if b_date is None:
                 realized_trades.append({
                     "symbol": sym,
@@ -1017,7 +1024,7 @@ class TaxEngine(BaseCalculator):
                 t for t in txs
                 if str(t.get("type", "")).upper() in (
                     "BUY", "SIP", "PURCHASE", "SWITCH_IN", "BONUS",
-                    "RIGHTS", "MERGER_IN", "ALLOTMENT", "DRIP", "DIVIDEND_REINVEST",
+                    "RIGHTS", "MERGER_IN", "DEMERGER_IN", "ALLOTMENT", "DRIP", "DIVIDEND_REINVEST",
                 )
             ]
             sell_orders = [

@@ -641,7 +641,7 @@ async function computeTaxAnalysis(
   ] = await Promise.all([
     supabaseAdmin
       .from("stock_holdings")
-      .select("id, symbol, exchange, quantity, avg_buy_price, current_price, purchase_date, created_at")
+      .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("mutual_fund_holdings")
@@ -649,7 +649,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("bond_holdings")
-      .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, purchase_date, created_at")
+      .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, issue_date, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("bullion_holdings")
@@ -657,17 +657,17 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("stock_transactions")
-      .select("symbol, type, quantity, price, split_ratio, charges, brokerage, taxes, transaction_date, created_at")
+      .select("symbol, type, quantity, price, split_ratio, brokerage_charges, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
       .from("mutual_fund_transactions")
-      .select("scheme_code, scheme_name, type, units, nav, split_ratio, charges, brokerage, taxes, transaction_date, created_at")
+      .select("scheme_code, scheme_name, type, units, nav, stamp_duty, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
       .from("bond_transactions")
-      .select("isin, type, quantity, price, charges, brokerage, taxes, transaction_date, created_at")
+      .select("isin, type, quantity, price, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
@@ -779,7 +779,7 @@ async function computeTaxAnalysis(
     },
     getQty: (tx) => Number(tx.quantity || 0),
     getPrice: (tx) => Number(tx.price || 0),
-    getCharges: (tx) => Number((tx as Record<string, unknown>).charges ?? (tx as Record<string, unknown>).brokerage ?? 0) + Number((tx as Record<string, unknown>).taxes ?? 0),
+    getCharges: (tx) => Number((tx as Record<string, unknown>).brokerage_charges ?? (tx as Record<string, unknown>).charges ?? 0),
     getSplitRatio: (tx) => Number(tx.split_ratio || 1),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
     onRealized: (_sym, gain, days) => {
@@ -806,7 +806,7 @@ async function computeTaxAnalysis(
     },
     getQty: (tx) => Number(tx.units || 0),
     getPrice: (tx) => Number(tx.nav || 0),
-    getCharges: (tx) => Number((tx as Record<string, unknown>).charges ?? (tx as Record<string, unknown>).brokerage ?? 0) + Number((tx as Record<string, unknown>).taxes ?? 0),
+    getCharges: (tx) => Number((tx as Record<string, unknown>).stamp_duty ?? (tx as Record<string, unknown>).charges ?? 0),
     getSplitRatio: (tx) => Number((tx as Record<string, unknown>).split_ratio || 1),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
     onRealized: (code, gain, days, buyDateStr, sellDateStr) => {
@@ -934,12 +934,13 @@ async function computeTaxAnalysis(
   for (const s of stockHoldingsList) {
     const qty = Number(s.quantity || 0);
     const sym = String(s.symbol || "").trim().toUpperCase();
-    const verifiedBuy = (s.purchase_date as string | undefined) || openStockBuyDate.get(sym) || null;
+    const verifiedBuy =
+      ((s as Record<string, unknown>).purchase_date as string | undefined) || openStockBuyDate.get(sym) || null;
     const priceInfo = resolveStockUnitPrice(
       {
         symbol: String(s.symbol || ""),
         exchange: (s.exchange as string | undefined) || "NSE",
-        current_price: s.current_price as number | undefined,
+        current_price: (s as Record<string, unknown>).current_price as number | undefined,
         avg_buy_price: s.avg_buy_price as number | undefined,
       },
       taxStockQuotesRes.quotes
@@ -1137,7 +1138,11 @@ async function computeTaxAnalysis(
     const avgPrice = Number(bond.avg_buy_price || 1000);
     const curPrice = Number(bond.current_price) > 0 ? Number(bond.current_price) : avgPrice;
     const isinKey = String(bond.isin || "").trim().toUpperCase();
-    const verifiedBuy = (bond.purchase_date as string | undefined) || (isinKey ? openBondBuyDate.get(isinKey) : null) || null;
+    const verifiedBuy =
+      (bond.issue_date as string | undefined) ||
+      ((bond as Record<string, unknown>).purchase_date as string | undefined) ||
+      (isinKey ? openBondBuyDate.get(isinKey) : null) ||
+      null;
     pushResult(
       buildHarvestingOpportunity({
         id: String(bond.id),

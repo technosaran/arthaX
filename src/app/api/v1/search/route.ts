@@ -92,19 +92,19 @@ export const GET = createApiRoute({
       docs,
     ] = await Promise.all([
       safeSelect("accounts", "accounts", "id, name, type, balance, classification"),
-      safeSelect("expenses", "expenses", "id, title, category, amount, expense_date, merchant_name"),
+      safeSelect("expenses", "expenses", "id, title, category, amount, expense_date"),
       safeSelect("income", "income", "id, title, category, amount, received_date"),
       safeSelect("loans", "loans", "id, name, loan_type, lender, outstanding_principal"),
       safeSelect("fixed_deposits", "fixed_deposits", "id, bank_name, deposit_name, principal_amount, maturity_date"),
       safeSelect("vehicles", "vehicles", "id, name, vehicle_type, current_estimated_value"),
-      safeSelect("stock_holdings", "stock_holdings", "id, symbol, company_name, sector, quantity, current_price"),
-      safeSelect("mutual_fund_holdings", "mutual_fund_holdings", "id, scheme_name, amc_name, category, invested_amount"),
-      safeSelect("bond_holdings", "bond_holdings", "id, name, bond_name, isin, issuer_name, bond_type, face_value, quantity"),
+      safeSelect("stock_holdings", "stock_holdings", "id, symbol, company_name, sector, quantity, avg_buy_price"),
+      safeSelect("mutual_fund_holdings", "mutual_fund_holdings", "id, scheme_name, fund_house, category, invested_amount"),
+      safeSelect("bond_holdings", "bond_holdings", "id, name, isin, issuer_name, bond_type, face_value, quantity"),
       safeSelect("bullion_holdings", "bullion_holdings", "id, metal, purity, weight_grams, storage_location"),
       safeSelect("crypto_holdings", "crypto_holdings", "id, asset, name, total_value_usd"),
       safeSelect("fno_positions", "fno_positions", "id, symbol, instrument_type, status, quantity"),
       safeSelect("family_goals", "family_goals", "id, title, category, target_amount, current_amount"),
-      safeSelect("family_members", "family_members", "id, name, relation, role"),
+      safeSelect("family_members", "family_members", "id, name, relationship, role"),
       safeSelect("insurance_policies", "insurance_policies", "id, policy_name, provider, policy_type, coverage_amount, nominee_name"),
       safeSelect("real_estate_properties", "real_estate_properties", "id, name, property_type, current_valuation"),
       safeSelect("retirement_accounts", "retirement_accounts", "id, account_name, scheme_type, current_balance"),
@@ -168,7 +168,7 @@ export const GET = createApiRoute({
       }
     }
     for (const e of expenses.data) {
-      if (matches([e.title, e.category, e.merchant_name, e.expense_date])) {
+      if (matches([e.title, e.category, e.expense_date])) {
         results.push({
           id: `exp_${e.id}`,
           entityType: "transaction",
@@ -236,29 +236,29 @@ export const GET = createApiRoute({
           entityType: "stock",
           title: String(s.symbol || s.company_name || "Stock"),
           subtitle: `${s.company_name || "Equity"} · ${s.sector || ""}`,
-          amountOrValue: Number(s.quantity || 0) * Number(s.current_price || 0),
+          amountOrValue: Number(s.quantity || 0) * Number(s.avg_buy_price || 0),
           targetTab: "stocks",
         });
       }
     }
     for (const m of mfs.data) {
-      if (matches([m.scheme_name, m.amc_name, m.category])) {
+      if (matches([m.scheme_name, m.fund_house, m.category])) {
         results.push({
           id: `mf_${m.id}`,
           entityType: "mutual_fund",
           title: String(m.scheme_name || "Mutual Fund"),
-          subtitle: `${m.amc_name || "MF"} · ${m.category || ""}`,
+          subtitle: `${m.fund_house || "MF"} · ${m.category || ""}`,
           amountOrValue: Number(m.invested_amount || 0),
           targetTab: "mutual-funds",
         });
       }
     }
     for (const b of bonds.data) {
-      if (matches([b.name, b.bond_name, b.isin, b.issuer_name, b.bond_type])) {
+      if (matches([b.name, b.isin, b.issuer_name, b.bond_type])) {
         results.push({
           id: `bnd_${b.id}`,
           entityType: "bond",
-          title: String(b.name || b.bond_name || b.isin || "Bond"),
+          title: String(b.name || b.isin || "Bond"),
           subtitle: `${b.bond_type || "BOND"} · ${b.issuer_name || ""}`,
           amountOrValue: Number(b.face_value || 0) * Number(b.quantity || 1),
           targetTab: "bonds",
@@ -314,12 +314,12 @@ export const GET = createApiRoute({
       }
     }
     for (const fm of family.data) {
-      if (matches([fm.name, fm.relation, fm.role])) {
+      if (matches([fm.name, fm.relationship, fm.role])) {
         results.push({
           id: `fam_${fm.id}`,
           entityType: "family_member",
           title: String(fm.name || "Member"),
-          subtitle: `Family · ${fm.relation || fm.role || "Member"}`,
+          subtitle: `Family · ${fm.relationship || fm.role || "Member"}`,
           amountOrValue: null,
           targetTab: "family",
         });

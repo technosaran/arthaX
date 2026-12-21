@@ -44,6 +44,7 @@ BUY_TYPES = {
     "RIGHTS",
     "ALLOTMENT",
     "MERGER_IN",
+    "DEMERGER_IN",
     "DIVIDEND_REINVEST",
     "DRIP",
 }

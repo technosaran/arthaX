@@ -26,7 +26,7 @@ export const GET = createApiRoute({
         .limit(100),
       supabaseAdmin
         .from("transaction_revisions")
-        .select("id, table_name, record_id, revision_type, field_changes, created_at")
+        .select("id, entity_type, entity_id, event_type, delta_amount, previous_amount, new_amount, created_at")
         .eq("user_id", userId!)
         .order("created_at", { ascending: false })
         .limit(30),

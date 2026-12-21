@@ -817,10 +817,10 @@ export async function POST(req: NextRequest) {
     if (isPortfolioQuery) {
       const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes, cryptoRes] = await Promise.all([
         supabaseAdmin.from("accounts").select("balance, type, classification, is_active, archived_at").eq("user_id", userId),
-        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price, current_price").eq("user_id", userId),
+        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId),
         supabaseAdmin.from("mutual_fund_holdings").select("invested_amount, units, current_nav, avg_nav").eq("user_id", userId),
         supabaseAdmin.from("bond_holdings").select("quantity, avg_buy_price, invested_amount, current_price, face_value").eq("user_id", userId),
-        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal, current_rate_per_gram").eq("user_id", userId),
+        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal").eq("user_id", userId),
         supabaseAdmin.from("crypto_holdings").select("total_value_usd, total_quantity, current_price_usd").eq("user_id", userId),
       ]);
 
