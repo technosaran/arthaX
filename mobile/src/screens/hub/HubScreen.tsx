@@ -52,6 +52,13 @@ export const HubScreen = () => {
   // AI Financial Advisor state
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiAnswer, setAiAnswer] = useState<string | null>(null);
+  const [aiSources, setAiSources] = useState<Array<{ id: string; title: string; source: string }>>([]);
+  const [aiSimulation, setAiSimulation] = useState<{
+    scenarioLabel?: string;
+    baseline?: { immediate_net_worth?: number };
+    simulated?: { immediate_net_worth?: number; monthly_surplus?: number };
+    delta?: { immediate_net_worth_delta?: number; horizon_net_worth_delta?: number };
+  } | null>(null);
   const [aiMode, setAiMode] = useState<string | null>(null);
   const [isAskingAi, setIsAskingAi] = useState(false);
   const [syncingTarget, setSyncingTarget] = useState<'gmail' | 'zerodha' | null>(null);
@@ -109,6 +116,8 @@ export const HubScreen = () => {
       return;
     }
     setAiAnswer(res.data.answer);
+    setAiSources(Array.isArray(res.data.sources) ? res.data.sources : []);
+    setAiSimulation((res.data.simulation as typeof aiSimulation) || null);
     setAiMode(res.data.mode);
   };
 
@@ -500,6 +509,30 @@ export const HubScreen = () => {
               <Text style={{ fontSize: 13, lineHeight: 19, color: colors.text }}>
                 {aiAnswer}
               </Text>
+              {aiSimulation?.baseline && aiSimulation?.simulated && (
+                <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: colors.border }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: colors.primary, marginBottom: 4 }}>
+                    Deterministic What-If: {aiSimulation.scenarioLabel || 'Scenario'}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: colors.textSecondary }}>
+                    Baseline NW: ₹{Number(aiSimulation.baseline.immediate_net_worth || 0).toLocaleString('en-IN')} | Simulated NW: ₹
+                    {Number(aiSimulation.simulated.immediate_net_worth || 0).toLocaleString('en-IN')} | Surplus: ₹
+                    {Number(aiSimulation.simulated.monthly_surplus || 0).toLocaleString('en-IN')}/mo
+                  </Text>
+                </View>
+              )}
+              {aiSources.length > 0 && (
+                <View style={{ marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border }}>
+                  <Text style={{ fontSize: 10, fontWeight: '700', color: colors.textMuted, marginBottom: 2 }}>
+                    Sources ({aiSources.length})
+                  </Text>
+                  {aiSources.slice(0, 4).map((src, idx) => (
+                    <Text key={src.id || String(idx)} style={{ fontSize: 10, color: colors.textSecondary }}>
+                      • {src.title} [{src.source}]
+                    </Text>
+                  ))}
+                </View>
+              )}
             </View>
           )}
         </Card>

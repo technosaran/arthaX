@@ -19,6 +19,8 @@ const WealthCreateSchema = z.discriminatedUnion("kind", [
     monthly_maintenance_expense: z.number().finite().nonnegative().default(0),
     annual_property_tax: z.number().finite().nonnegative().default(0),
     purchase_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
     notes: z.string().max(500).nullable().optional(),
   }),
   z.object({
@@ -32,6 +34,9 @@ const WealthCreateSchema = z.discriminatedUnion("kind", [
     premium_frequency: z.enum(["MONTHLY", "QUARTERLY", "HALF_YEARLY", "ANNUAL", "SINGLE"]).default("ANNUAL"),
     renewal_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
     nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
+    nominee_share_pct: z.number().finite().min(1).max(100).nullable().optional(),
+    document_url: z.string().trim().max(500).nullable().optional(),
     is_active: z.boolean().default(true),
   }),
   z.object({
@@ -42,6 +47,59 @@ const WealthCreateSchema = z.discriminatedUnion("kind", [
     monthly_contribution: z.number().finite().nonnegative().default(0),
     expected_return_pct: z.number().finite().min(0).max(30).default(8.25),
     maturity_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
+    nominee_share_pct: z.number().finite().min(1).max(100).nullable().optional(),
+  }),
+]);
+
+const WealthUpdateSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("real_estate"),
+    id: z.string().uuid(),
+    name: z.string().trim().min(1).max(160).optional(),
+    property_type: z.enum(["RESIDENTIAL", "COMMERCIAL", "LAND", "REIT_PHYSICAL", "OTHER"]).optional(),
+    purchase_cost: z.number().finite().nonnegative().optional(),
+    current_valuation: z.number().finite().nonnegative().optional(),
+    outstanding_loan: z.number().finite().nonnegative().optional(),
+    linked_loan_account_id: z.string().uuid().nullable().optional(),
+    monthly_rental_income: z.number().finite().nonnegative().optional(),
+    monthly_maintenance_expense: z.number().finite().nonnegative().optional(),
+    annual_property_tax: z.number().finite().nonnegative().optional(),
+    purchase_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
+    notes: z.string().max(500).nullable().optional(),
+  }),
+  z.object({
+    kind: z.literal("insurance"),
+    id: z.string().uuid(),
+    policy_name: z.string().trim().min(1).max(160).optional(),
+    provider: z.string().trim().max(120).optional(),
+    policy_type: z.enum(["LIFE", "TERM", "HEALTH", "CRITICAL_ILLNESS", "MOTOR", "HOME", "OTHER"]).optional(),
+    policy_number_masked: z.string().trim().max(40).nullable().optional(),
+    coverage_amount: z.number().finite().nonnegative().optional(),
+    premium_amount: z.number().finite().nonnegative().optional(),
+    premium_frequency: z.enum(["MONTHLY", "QUARTERLY", "HALF_YEARLY", "ANNUAL", "SINGLE"]).optional(),
+    renewal_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
+    nominee_share_pct: z.number().finite().min(1).max(100).nullable().optional(),
+    document_url: z.string().trim().max(500).nullable().optional(),
+    is_active: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("retirement"),
+    id: z.string().uuid(),
+    account_name: z.string().trim().min(1).max(160).optional(),
+    scheme_type: z.enum(["EPF", "PPF", "NPS", "VPF", "SUPERANNUATION", "OTHER"]).optional(),
+    current_balance: z.number().finite().nonnegative().optional(),
+    monthly_contribution: z.number().finite().nonnegative().optional(),
+    expected_return_pct: z.number().finite().min(0).max(30).optional(),
+    maturity_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    nominee_name: z.string().trim().max(120).nullable().optional(),
+    nominee_relation: z.string().trim().max(60).nullable().optional(),
+    nominee_share_pct: z.number().finite().min(1).max(100).nullable().optional(),
   }),
 ]);
 
@@ -157,6 +215,50 @@ export const POST = createApiRoute({
     if (error) return apiError("Failed to create retirement account.", "DATABASE_ERROR", 500, undefined, req);
     await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
     return apiSuccess({ item: data }, undefined, 201, req);
+  },
+});
+
+export const PATCH = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "wealth_patch" },
+  schema: WealthUpdateSchema,
+  handler: async ({ userId, body, req }) => {
+    const tableMap = {
+      real_estate: "real_estate_properties",
+      insurance: "insurance_policies",
+      retirement: "retirement_accounts",
+    } as const;
+
+    if (body.kind === "real_estate" && body.linked_loan_account_id) {
+      const { data: acc } = await supabaseAdmin
+        .from("accounts")
+        .select("id")
+        .eq("id", body.linked_loan_account_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!acc) {
+        return apiError("Linked loan account not found.", "NOT_FOUND", 404, undefined, req);
+      }
+    }
+
+    const table = tableMap[body.kind];
+    const { kind: _kind, id, ...updates } = body;
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("user_id", userId!)
+      .select("*")
+      .maybeSingle();
+
+    if (error) {
+      return apiError("Failed to update wealth record.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (!data) {
+      return apiError("Record not found or unauthorized.", "NOT_FOUND", 404, undefined, req);
+    }
+    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    return apiSuccess({ item: data }, undefined, 200, req);
   },
 });
 

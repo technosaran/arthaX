@@ -370,6 +370,10 @@ export function analyzeFnoStrategy(
     rightTailSlope > 1e-9 ? "UNLIMITED" : roundMoney(finiteMax);
   const maxLoss: number | "UNLIMITED" =
     rightTailSlope < -1e-9 ? "UNLIMITED" : roundMoney(Math.abs(Math.min(0, finiteMin)));
+  const netMaxProfit: number | "UNLIMITED" =
+    maxProfit === "UNLIMITED" ? "UNLIMITED" : subMoney(finiteMax, totalCharges);
+  const netMaxLoss: number | "UNLIMITED" =
+    maxLoss === "UNLIMITED" ? "UNLIMITED" : roundMoney(Math.abs(Math.min(0, subMoney(finiteMin, totalCharges))));
 
   const riskRewardRatio =
     typeof maxProfit === "number" && typeof maxLoss === "number" && maxProfit >= 0 && maxLoss > 0
@@ -546,6 +550,8 @@ export function analyzeFnoStrategy(
     breakevens,
     maxProfit,
     maxLoss,
+    netMaxProfit,
+    netMaxLoss,
     riskRewardRatio,
     payoffCurve,
     portfolioGreeks: {

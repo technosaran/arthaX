@@ -260,7 +260,7 @@ jobs:
           STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
         run: |
           if [ -n "$STAGING_SUPABASE_URL" ] && [ -n "$STAGING_SUPABASE_ANON_KEY" ]; then
-            npx tsx scripts/verifyStagingIsolation.ts
+            npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts
           else
             echo "Staging Supabase secrets are not configured; skipping live staging RLS check."
           fi

@@ -783,13 +783,16 @@ export async function buildLiveUserRagContext(
       const recentList = currentMonthExpenses
         .slice(0, 15)
         .map((e) => {
-          const disp = formatTransactionDisplay({
+          const rawDisp = formatTransactionDisplay({
             title: e.title,
             notes: e.notes,
             category: e.category,
             tags: e.tags,
             direction: "DEBIT",
           }).displayTitle;
+          const disp = rawDisp
+            .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, "[PAN_MASKED]")
+            .replace(/\b\d{6,16}\b/g, (m) => `****${m.slice(-4)}`);
           return `${e.expense_date}: ${disp} (${e.category}) ₹${Math.round(Math.max(0, getSignedNetExpenseAmount(e)))}`;
         })
         .join("; ");

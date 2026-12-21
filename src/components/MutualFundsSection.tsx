@@ -18,7 +18,13 @@ import {
   Pencil,
   Trash2,
   TrendingUp,
+  Plus,
 } from "lucide-react";
+import {
+  analyzeMutualFundOverlap,
+  comparePortfolioAgainstBenchmark,
+  REFERENCE_BENCHMARKS,
+} from "@/lib/engine/portfolioInsights";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { getFreshAccessToken } from "@/utils/supabase/client";
 import { useAuth } from "@/context/AuthContext";
@@ -180,6 +186,14 @@ export default function MutualFundsSection() {
   const holdingsRef = useRef<MutualFundHolding[]>(holdings);
   const [deleteConfirmMf, setDeleteConfirmMf] = useState<MutualFundHolding | null>(null);
   const [deletingMf, setDeletingMf] = useState(false);
+  const [selectedBenchmark, setSelectedBenchmark] = useState<(typeof REFERENCE_BENCHMARKS)[number]["id"]>("NIFTY_50_TRI");
+  const [mfTradeModalOpen, setMfTradeModalOpen] = useState(false);
+  const [mfTradeScheme, setMfTradeScheme] = useState("");
+  const [mfTradeType, setMfTradeType] = useState<"BUY" | "SELL" | "DIVIDEND" | "SWITCH_IN" | "SWITCH_OUT">("BUY");
+  const [mfTradeUnits, setMfTradeUnits] = useState("");
+  const [mfTradeNav, setMfTradeNav] = useState("");
+  const [mfTradeDate, setMfTradeDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
+  const [savingMfTrade, setSavingMfTrade] = useState(false);
 
   useEffect(() => {
     holdingsRef.current = holdings;
@@ -848,6 +862,15 @@ export default function MutualFundsSection() {
         icon={<Coins className="text-[#387ED1]" size={26} />}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={() => setMfTradeModalOpen(true)}
+              title="Record manual MF Purchase, Redemption, Switch or Dividend"
+            >
+              Record Order
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -1604,6 +1627,106 @@ export default function MutualFundsSection() {
             />
           </div>
           </div>
+
+          {(() => {
+            const activeMfs = holdings.filter((h) => Number(h.units) > 0);
+            if (activeMfs.length === 0) return null;
+            const overlap = analyzeMutualFundOverlap(
+              activeMfs.map((h) => {
+                const live = quotes[h.scheme_code]?.currentNav || Number(h.current_nav) || Number(h.avg_nav) || 0;
+                return {
+                  id: h.id,
+                  scheme_name: h.scheme_name,
+                  scheme_code: h.scheme_code,
+                  amc_name: h.fund_house,
+                  category: h.category,
+                  invested_amount: Number(h.invested_amount || 0),
+                  current_value: Number(h.units || 0) * live,
+                };
+              })
+            );
+            const portReturnPct =
+              quantMetrics?.xirr_percent !== undefined && quantMetrics?.xirr_percent !== null
+                ? Number(quantMetrics.xirr_percent)
+                : Number(portfolioStats.totalPnLPercentDefined || 0);
+            const benchRes = comparePortfolioAgainstBenchmark(portReturnPct, selectedBenchmark);
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div
+                  className="rounded-2xl border border-[var(--app-border)] p-5 shadow-xs space-y-3"
+                  style={{ backgroundColor: "var(--app-card)" }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--app-fg)]">Strategy &amp; Category Overlap Matrix</h3>
+                      <p className="text-xs text-[var(--app-muted)]">Detects overlapping schemes, shared benchmarks &amp; AMC crowding</p>
+                    </div>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-[var(--app-card-elevated)] border border-[var(--app-border)]">
+                      {overlap.redundantPairCount} high-overlap pairs
+                    </span>
+                  </div>
+                  {overlap.pairs.length === 0 ? (
+                    <div className="text-xs text-emerald-400 py-2">
+                      Minimal scheme overlap detected across your {overlap.fundCount} active fund(s).
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto">
+                      {overlap.pairs.map((p, idx) => (
+                        <div key={idx} className="p-2.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 font-semibold">
+                            <span className="truncate">{p.schemeA} ↔ {p.schemeB}</span>
+                            <span className={p.overlapScorePct >= 70 ? "text-amber-400 font-mono shrink-0" : "text-sky-400 font-mono shrink-0"}>
+                              {p.overlapScorePct}% overlap
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[var(--app-muted)]">{p.reason}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  className="rounded-2xl border border-[var(--app-border)] p-5 shadow-xs space-y-3"
+                  style={{ backgroundColor: "var(--app-card)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[var(--app-fg)]">Reference Benchmark Comparison</h3>
+                      <p className="text-xs text-[var(--app-muted)]">Compares your XIRR / return against Indian reference benchmarks</p>
+                    </div>
+                    <select
+                      aria-label="Select benchmark"
+                      value={selectedBenchmark}
+                      onChange={(e) => setSelectedBenchmark(e.target.value as typeof selectedBenchmark)}
+                      className="px-2.5 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)]"
+                    >
+                      {REFERENCE_BENCHMARKS.map((b) => (
+                        <option key={b.id} value={b.id}>{b.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 text-xs pt-1">
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <span className="text-[10px] text-[var(--app-muted)] block">Your Return</span>
+                      <span className="font-mono font-bold text-sm">{benchRes.portfolioReturnPct}%</span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <span className="text-[10px] text-[var(--app-muted)] block">Reference CAGR</span>
+                      <span className="font-mono font-bold text-sm">{benchRes.benchmarkReferenceAnnualPct}%</span>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <span className="text-[10px] text-[var(--app-muted)] block">Alpha / Excess</span>
+                      <span className={`font-mono font-bold text-sm ${benchRes.outperforming ? "text-emerald-400" : "text-rose-400"}`}>
+                        {benchRes.excessReturnPct >= 0 ? "+" : ""}{benchRes.excessReturnPct}%
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-[var(--app-muted)]">{benchRes.disclaimer}</p>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1953,6 +2076,81 @@ export default function MutualFundsSection() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Record Manual MF Order Modal */}
+      <Modal
+        isOpen={mfTradeModalOpen}
+        onClose={() => !savingMfTrade && setMfTradeModalOpen(false)}
+        title="Record Mutual Fund Order"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!mfTradeScheme.trim()) return;
+            setSavingMfTrade(true);
+            try {
+              const token = await getFreshAccessToken();
+              const res = await fetch("/api/v1/investments/transactions", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  assetClass: "MUTUAL_FUND",
+                  symbolOrCode: mfTradeScheme.trim(),
+                  type: mfTradeType,
+                  quantity: Number(mfTradeUnits || 0),
+                  priceOrNav: Number(mfTradeNav || 0),
+                  transactionDate: mfTradeDate,
+                }),
+              });
+              const j = await readJsonSafe<{ success?: boolean }>(res);
+              if (!res.ok || !j?.success) {
+                showToast("Order Failed", extractApiErrorMessage(j, "Could not record MF order."), "error");
+                return;
+              }
+              showToast("Order Recorded", `${mfTradeType} recorded for ${mfTradeScheme.trim()}.`, "success");
+              setMfTradeModalOpen(false);
+              setMfTradeScheme("");
+              setMfTradeUnits("");
+              setMfTradeNav("");
+              if (user?.id) await invalidateAllFinancialCache(user.id);
+            } catch (err: unknown) {
+              showToast("Order Failed", err instanceof Error ? err.message : "Could not record MF order.", "error");
+            } finally {
+              setSavingMfTrade(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <Input label="Scheme Code or Name *" placeholder="e.g. 122639 or Parag Parikh Flexi Cap" value={mfTradeScheme} onChange={(e) => setMfTradeScheme(e.target.value)} required />
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-[var(--app-muted)] mb-1">Type</label>
+              <select
+                value={mfTradeType}
+                onChange={(e) => setMfTradeType(e.target.value as typeof mfTradeType)}
+                className="w-full px-2.5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+              >
+                <option value="BUY">BUY</option>
+                <option value="SELL">SELL</option>
+                <option value="DIVIDEND">DIVIDEND (IDCW)</option>
+                <option value="SWITCH_IN">SWITCH IN</option>
+                <option value="SWITCH_OUT">SWITCH OUT</option>
+              </select>
+            </div>
+            <Input label="Units *" type="number" min="0" step="0.0001" value={mfTradeUnits} onChange={(e) => setMfTradeUnits(e.target.value)} required />
+            <Input label="NAV (₹) *" type="number" min="0" step="0.0001" value={mfTradeNav} onChange={(e) => setMfTradeNav(e.target.value)} required />
+            <Input label="Date" type="date" value={mfTradeDate} onChange={(e) => setMfTradeDate(e.target.value)} required />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border)]">
+            <Button variant="ghost" size="sm" type="button" onClick={() => setMfTradeModalOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" type="submit" loading={savingMfTrade}>Record Order</Button>
+          </div>
+        </form>
       </Modal>
 
     </div>

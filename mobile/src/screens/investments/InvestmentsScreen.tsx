@@ -160,6 +160,7 @@ export const InvestmentsScreen = () => {
                   onPress={() => setActiveTab(tab)}
                   hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   accessibilityRole="button"
+                  accessibilityLabel={label}
                   accessibilityState={{ selected: isSelected }}
                   style={{
                     paddingHorizontal: 12,

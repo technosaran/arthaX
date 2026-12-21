@@ -25,6 +25,7 @@ import {
   RotateCw,
   Pencil,
   Trash2,
+  Plus,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { getFreshAccessToken } from "@/utils/supabase/client";
@@ -764,6 +765,37 @@ export default function BondsSection() {
         description="Corporate Bonds, NCDs, SGBs & Sovereign G-Secs synced from your Zerodha Demat account."
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setEditingBond(null);
+                setBondIsin("");
+                setBondName("");
+                setBondIssuer("");
+                setBondType("CORPORATE");
+                setBondPlatform("INDIABONDS");
+                setBondBroker("ZERODHA");
+                setBondFaceValue("1000");
+                setBondQuantity("");
+                setBondAvgPrice("");
+                setBondCurPrice("");
+                setBondCouponRate("");
+                setBondYtm("");
+                setBondFrequency("ANNUAL");
+                setBondNextDate("");
+                setBondMaturityDate("");
+                setBondRating("CRISIL AAA");
+                setBondSeniority("SENIOR_SECURED");
+                setBondTaxStatus("TAXABLE");
+                setBondNotes("");
+                setIsBondModalOpen(true);
+              }}
+              leftIcon={<Plus size={13} />}
+              className="text-xs font-semibold"
+            >
+              Add Bond / SGB
+            </Button>
             <Button
               variant="outline"
               size="sm"

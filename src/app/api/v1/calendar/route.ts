@@ -15,8 +15,11 @@ export interface FinancialCalendarEvent {
     | "SIP_OR_INVESTMENT"
     | "EXPECTED_INCOME"
     | "BOND_MATURITY"
+    | "BOND_COUPON"
+    | "FD_MATURITY"
     | "INSURANCE_RENEWAL"
     | "RETIREMENT_MATURITY"
+    | "DOCUMENT_EXPIRY"
     | "TAX_DEADLINE";
   title: string;
   amount: number | null;
@@ -107,31 +110,43 @@ export const GET = createApiRoute({
     const todayIso = getLocalDateString(new Date(), "Asia/Kolkata");
     const endIso = addDaysIso(todayIso, horizonDays);
 
-    const [accRes, ccMetaMap, recurringRes, bondsRes, insuranceRes, retirementRes] = await Promise.all([
-      supabaseAdmin
-        .from("accounts")
-        .select("*")
-        .eq("user_id", userId!),
-      getUserAccountCreditMetaMap(userId!).catch(() => ({})),
-      supabaseAdmin
-        .from("recurring_rules")
-        .select("id, title, amount, transaction_type, category, frequency, next_run_date, is_active")
-        .eq("user_id", userId!)
-        .eq("is_active", true),
-      supabaseAdmin
-        .from("bond_holdings")
-        .select("*")
-        .eq("user_id", userId!),
-      supabaseAdmin
-        .from("insurance_policies")
-        .select("id, policy_name, provider, policy_type, premium_amount, premium_frequency, renewal_date, is_active")
-        .eq("user_id", userId!)
-        .eq("is_active", true),
-      supabaseAdmin
-        .from("retirement_accounts")
-        .select("id, account_name, scheme_type, current_balance, maturity_date")
-        .eq("user_id", userId!),
-    ]);
+    const [accRes, ccMetaMap, recurringRes, bondsRes, insuranceRes, retirementRes, loansRes, fdRes, docsRes, mfSipRes] =
+      await Promise.all([
+        supabaseAdmin.from("accounts").select("*").eq("user_id", userId!),
+        getUserAccountCreditMetaMap(userId!).catch(() => ({})),
+        supabaseAdmin
+          .from("recurring_rules")
+          .select("id, title, amount, transaction_type, category, frequency, next_run_date, is_active")
+          .eq("user_id", userId!)
+          .eq("is_active", true),
+        supabaseAdmin.from("bond_holdings").select("*").eq("user_id", userId!),
+        supabaseAdmin
+          .from("insurance_policies")
+          .select("id, policy_name, provider, policy_type, premium_amount, premium_frequency, renewal_date, is_active")
+          .eq("user_id", userId!)
+          .eq("is_active", true),
+        supabaseAdmin
+          .from("retirement_accounts")
+          .select("id, account_name, scheme_type, current_balance, maturity_date")
+          .eq("user_id", userId!),
+        supabaseAdmin
+          .from("loans")
+          .select("id, name, emi_amount, emi_due_day, status")
+          .eq("user_id", userId!),
+        supabaseAdmin
+          .from("fixed_deposits")
+          .select("id, bank_name, deposit_name, principal_amount, maturity_amount, maturity_date, status")
+          .eq("user_id", userId!),
+        supabaseAdmin
+          .from("financial_document_vault")
+          .select("id, title, document_type, expiry_date")
+          .eq("user_id", userId!),
+        supabaseAdmin
+          .from("mutual_fund_holdings")
+          .select("id, scheme_name, sip_amount, sip_frequency, sip_day, is_sip_active")
+          .eq("user_id", userId!)
+          .eq("is_sip_active", true),
+      ]);
 
     const firstFatalError = [accRes.error].find(Boolean);
     if (firstFatalError) {
@@ -143,6 +158,10 @@ export const GET = createApiRoute({
       bondsRes.error,
       insuranceRes.error,
       retirementRes.error,
+      loansRes.error,
+      fdRes.error,
+      docsRes.error,
+      mfSipRes.error,
     ].find((err) => err && !isMissingRelationError(err));
     if (optionalErrors) {
       return apiError("Failed to load financial calendar events.", "DATABASE_ERROR", 500, undefined, req);
@@ -189,13 +208,13 @@ export const GET = createApiRoute({
       }
     }
 
-    // 3. Bond & Sovereign FD maturity dates
+    // 3. Bond & Sovereign maturity + coupon dates
     for (const bond of bondsRes.data || []) {
       const mat = typeof bond.maturity_date === "string" ? bond.maturity_date.slice(0, 10) : "";
+      const units = Number(bond.units ?? bond.quantity ?? 1) || 1;
+      const faceVal = Number(bond.face_value ?? bond.current_price ?? 0) || 0;
       if (mat && mat >= todayIso && mat <= endIso) {
-        const units = Number(bond.units ?? bond.quantity ?? 1) || 1;
-        const unitVal = Number(bond.face_value ?? bond.current_price ?? 0) || 0;
-        const total = units * unitVal;
+        const total = units * faceVal;
         events.push({
           id: `bond_${bond.id}_${mat}`,
           date: mat,
@@ -204,6 +223,96 @@ export const GET = createApiRoute({
           amount: total > 0 ? Math.round(total * 100) / 100 : null,
           classification: "ACTUAL_SCHEDULED",
           source: "Fixed Income / Bonds",
+        });
+      }
+      const nextCpn = typeof bond.next_coupon_date === "string" ? bond.next_coupon_date.slice(0, 10) : "";
+      if (nextCpn && nextCpn >= todayIso && nextCpn <= endIso) {
+        const cpnPct = Number(bond.coupon_rate ?? 0) || 0;
+        const freqStr = String(bond.coupon_frequency || "ANNUAL").toUpperCase();
+        const divFactor = freqStr === "MONTHLY" ? 12 : freqStr === "QUARTERLY" ? 4 : freqStr === "SEMI_ANNUAL" || freqStr === "HALF_YEARLY" ? 2 : 1;
+        const cpnAmt = units > 0 && faceVal > 0 && cpnPct > 0 ? Math.round(((units * faceVal * (cpnPct / 100)) / divFactor) * 100) / 100 : null;
+        events.push({
+          id: `bond_cpn_${bond.id}_${nextCpn}`,
+          date: nextCpn,
+          category: "BOND_COUPON",
+          title: `${bond.bond_name || bond.name || bond.isin || "Bond"} Coupon Payout`,
+          amount: cpnAmt,
+          classification: "ESTIMATED",
+          source: "Fixed Income / Bonds",
+          frequency: freqStr.toLowerCase(),
+        });
+      }
+    }
+
+    // 3b. Active Fixed Deposit maturities
+    for (const fd of fdRes.data || []) {
+      if (String(fd.status || "ACTIVE").toUpperCase() !== "ACTIVE") continue;
+      const mat = typeof fd.maturity_date === "string" ? fd.maturity_date.slice(0, 10) : "";
+      if (mat && mat >= todayIso && mat <= endIso) {
+        const amt = Number(fd.maturity_amount ?? fd.principal_amount ?? 0) || null;
+        events.push({
+          id: `fd_${fd.id}_${mat}`,
+          date: mat,
+          category: "FD_MATURITY",
+          title: `${fd.deposit_name || fd.bank_name} FD Maturity`,
+          amount: amt,
+          classification: "ACTUAL_SCHEDULED",
+          source: "Fixed Deposits",
+        });
+      }
+    }
+
+    // 3c. Active Loan EMIs
+    for (const loan of loansRes.data || []) {
+      if (String(loan.status || "ACTIVE").toUpperCase() !== "ACTIVE") continue;
+      if (loan.emi_due_day && Number.isFinite(Number(loan.emi_due_day))) {
+        const emiIso = nextMonthlyDate(todayIso, Number(loan.emi_due_day));
+        if (emiIso >= todayIso && emiIso <= endIso) {
+          events.push({
+            id: `loan_${loan.id}_${emiIso}`,
+            date: emiIso,
+            category: "EMI_OR_LOAN",
+            title: `${loan.name} EMI Due`,
+            amount: Number(loan.emi_amount) > 0 ? Number(loan.emi_amount) : null,
+            classification: "ACTUAL_SCHEDULED",
+            source: "Loans",
+            frequency: "monthly",
+          });
+        }
+      }
+    }
+
+    // 3d. Active Mutual Fund SIPs
+    for (const mf of mfSipRes.data || []) {
+      if (mf.sip_day && Number.isFinite(Number(mf.sip_day))) {
+        const sipIso = nextMonthlyDate(todayIso, Number(mf.sip_day));
+        if (sipIso >= todayIso && sipIso <= endIso) {
+          events.push({
+            id: `mf_sip_${mf.id}_${sipIso}`,
+            date: sipIso,
+            category: "SIP_OR_INVESTMENT",
+            title: `${mf.scheme_name || "Mutual Fund"} SIP`,
+            amount: Number(mf.sip_amount) > 0 ? Number(mf.sip_amount) : null,
+            classification: "ACTUAL_SCHEDULED",
+            source: "Mutual Funds",
+            frequency: String(mf.sip_frequency || "monthly").toLowerCase(),
+          });
+        }
+      }
+    }
+
+    // 3e. Vault document expiry dates
+    for (const doc of docsRes.data || []) {
+      const exp = typeof doc.expiry_date === "string" ? doc.expiry_date.slice(0, 10) : "";
+      if (exp && exp >= todayIso && exp <= endIso) {
+        events.push({
+          id: `doc_exp_${doc.id}_${exp}`,
+          date: exp,
+          category: "DOCUMENT_EXPIRY",
+          title: `${doc.title} (${doc.document_type}) Expires`,
+          amount: null,
+          classification: "ACTUAL_SCHEDULED",
+          source: "Financial Document Vault",
         });
       }
     }
@@ -248,7 +357,7 @@ export const GET = createApiRoute({
 
     const upcomingOutflowTotal = Math.round(
       events
-        .filter((e) => e.amount !== null && e.category !== "EXPECTED_INCOME" && e.category !== "BOND_MATURITY" && e.category !== "RETIREMENT_MATURITY")
+        .filter((e) => e.amount !== null && e.category !== "EXPECTED_INCOME" && e.category !== "BOND_MATURITY" && e.category !== "BOND_COUPON" && e.category !== "FD_MATURITY" && e.category !== "RETIREMENT_MATURITY")
         .reduce((acc, e) => acc + (e.amount || 0), 0) * 100
     ) / 100;
 

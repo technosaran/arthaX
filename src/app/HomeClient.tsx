@@ -15,6 +15,7 @@ const Sidebar = dynamic(() => import("@/components/Sidebar"));
 const TopNav = dynamic(() => import("@/components/TopNav"));
 const MobileBottomNav = dynamic(() => import("@/components/MobileBottomNav"));
 const CommandPalette = dynamic(() => import("@/components/CommandPalette"));
+const OfflineBanner = dynamic(() => import("@/components/OfflineBanner"));
 const DashboardSection = dynamic(() => import("@/components/DashboardSection"), {
   loading: () => <TabLoadingFallback />,
 });
@@ -167,6 +168,9 @@ const BudgetsSection = dynamic(() => import("@/components/BudgetsSection"), {
 const GoalsSection = dynamic(() => import("@/components/GoalsSection"), {
   loading: TabLoadingFallback,
 });
+const LoansSection = dynamic(() => import("@/components/LoansSection"), {
+  loading: TabLoadingFallback,
+});
 const FamilySection = dynamic(() => import("@/components/FamilySection"), {
   loading: TabLoadingFallback,
 });
@@ -196,6 +200,7 @@ const VALID_TABS = new Set([
   "expenses",
   "budgets",
   "goals",
+  "loans",
   "family",
   "wealth",
   "ledger",
@@ -498,7 +503,9 @@ export default function HomeClient({
           setActiveTab={handleTabChange}
           collapsed={collapsed}
           setCollapsed={updateCollapsed}
+          onOpenSearch={() => setCommandPaletteOpen(true)}
         />
+        <OfflineBanner />
 
         {/* Content Viewport Landmark */}
         <main
@@ -562,6 +569,11 @@ export default function HomeClient({
           {visitedTabs.goals && (
             <div className={`h-full w-full ${activeTab === "goals" ? "block tab-content-enter" : "hidden"}`}>
               <GoalsSection />
+            </div>
+          )}
+          {visitedTabs.loans && (
+            <div className={`h-full w-full ${activeTab === "loans" ? "block tab-content-enter" : "hidden"}`}>
+              <LoansSection />
             </div>
           )}
           {visitedTabs.family && (

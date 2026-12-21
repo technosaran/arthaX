@@ -105,7 +105,11 @@ jobs:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
-          STAGING_REF="${STAGING_SUPABASE_PROJECT_ID:-}"
+          STAGING_REF="$(printf '%s' "${STAGING_SUPABASE_PROJECT_ID:-}" | tr -d '[:space:]')"
+          if [[ "$STAGING_REF" == https://* ]]; then
+            STAGING_REF="${STAGING_REF#https://}"
+            STAGING_REF="${STAGING_REF%%.supabase.co*}"
+          fi
           if [ -z "$STAGING_REF" ] && [ -n "${STAGING_SUPABASE_URL:-}" ]; then
             STAGING_REF="$(python - <<'EOF'
           import os
@@ -176,7 +180,7 @@ jobs:
           STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
         run: |
           set -euo pipefail
-          npx tsx scripts/verifyStagingIsolation.ts
+          npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts
 
   deploy:
     name: Apply Database Migrations to Production

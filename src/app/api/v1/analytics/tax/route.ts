@@ -1,4 +1,6 @@
+import { NextResponse } from "next/server";
 import { z } from "zod";
+import { buildXlsxWorkbook, type XlsxSheetSpec } from "@/utils/xlsxExport";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
@@ -100,6 +102,8 @@ export interface TaxAnalysisPayload {
     fnoTax: number;
     totalRealizedGains: number;
     totalEstimatedTax: number;
+    healthEducationCess?: number;
+    totalEstimatedTaxWithCess?: number;
   };
   harvestingOpportunities: TaxHarvestingOpportunity[];
   potentialUnverifiedOpportunities?: TaxHarvestingOpportunity[];
@@ -131,6 +135,31 @@ export interface TaxAnalysisPayload {
     | "proposedOverride"
   >;
   regimeComparison?: Record<string, unknown>;
+  dividendAndInterestSummary?: {
+    dividendIncomeFy: number;
+    interestAndCouponIncomeFy: number;
+    fdEstimatedAnnualInterest: number;
+    totalOtherSourcesTaxableIncome: number;
+    estimatedSlabTaxOnOtherSources: number;
+  };
+  suggestedDeductions?: {
+    epfPpf80c: number;
+    insurance80c: number;
+    health80d: number;
+    nps80ccd1b: number;
+    homeLoan24bEstimate: number;
+  };
+  openTaxLots?: Array<{
+    assetClass: "STOCK" | "MUTUAL_FUND";
+    symbolOrName: string;
+    buyDate: string;
+    quantity: number;
+    buyPrice: number;
+    daysHeld: number;
+    ltcgThresholdDays: number;
+    daysUntilLtcg: number;
+    classification: "LONG_TERM" | "SHORT_TERM";
+  }>;
   advice: string[];
 }
 
@@ -340,12 +369,14 @@ interface FifoProcessorConfig<T> {
   getSide: (row: T) => "BUY" | "BONUS" | "SPLIT" | "SELL" | "SKIP";
   getQty: (row: T) => number;
   getPrice: (row: T) => number;
+  getCharges?: (row: T) => number;
   getSplitRatio?: (row: T) => number;
   getRawDate: (row: T) => string | null | undefined;
   requirePositivePrice?: boolean;
   onRealized: (key: string, gain: number, holdingDays: number, buyDateStr?: string, sellDateStr?: string) => void;
   onUnmatchedSell?: (key: string, unmatchedQty: number, salePrice: number, saleDateStr: string) => void;
   onMissingDate?: (key: string, side: "BUY" | "SELL", qty: number) => void;
+  openLotsOut?: Map<string, FifoLot[]>;
 }
 
 /**
@@ -368,6 +399,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
     side: "BUY" | "BONUS" | "SPLIT" | "SELL";
     qty: number;
     price: number;
+    charges: number;
     splitRatio: number;
     txDateStr: string;
   }> = [];
@@ -378,6 +410,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
     const side = cfg.getSide(row);
     const qty = cfg.getQty(row);
     const price = cfg.getPrice(row);
+    const charges = Math.max(0, Number(cfg.getCharges ? cfg.getCharges(row) : 0) || 0);
     const splitRatio = cfg.getSplitRatio ? cfg.getSplitRatio(row) : 1;
     if (!key || side === "SKIP") continue;
     if (side === "SPLIT") {
@@ -396,7 +429,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
       continue;
     }
     if (txDateStr > cfg.fyEnd) continue;
-    validRows.push({ idx, key, side, qty, price: side === "BONUS" ? 0 : price, splitRatio, txDateStr });
+    validRows.push({ idx, key, side, qty, price: side === "BONUS" ? 0 : price, charges, splitRatio, txDateStr });
   }
 
   const sideOrder: Record<"BUY" | "BONUS" | "SPLIT" | "SELL", number> = {
@@ -414,10 +447,11 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
 
   const seenSplits = new Set<string>();
   for (const row of validRows) {
-    const { key, side, qty, price, splitRatio, txDateStr } = row;
+    const { key, side, qty, price, charges, splitRatio, txDateStr } = row;
     if (side === "BUY" || side === "BONUS") {
+      const effectiveUnitCost = side === "BONUS" ? 0 : +(price + charges / qty).toFixed(6);
       const lots = inventory.get(key) || [];
-      lots.push({ quantity: qty, price, timestampMs: Date.parse(`${txDateStr}T00:00:00Z`), dateStr: txDateStr });
+      lots.push({ quantity: qty, price: effectiveUnitCost, timestampMs: Date.parse(`${txDateStr}T00:00:00Z`), dateStr: txDateStr });
       inventory.set(key, lots);
       continue;
     }
@@ -435,6 +469,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
 
     const inSelectedFy = txDateStr >= cfg.fyStart;
     const sellMs = Date.parse(`${txDateStr}T00:00:00Z`);
+    const effectiveSalePrice = Math.max(0, price - charges / qty);
     const lots = inventory.get(key) || [];
     let unfilled = qty;
 
@@ -442,7 +477,7 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
       const lot = lots[0];
       const matched = Math.min(unfilled, lot.quantity);
       if (inSelectedFy) {
-        const gain = subMoney(mulMoney(matched, price), mulMoney(matched, lot.price));
+        const gain = subMoney(mulMoney(matched, effectiveSalePrice), mulMoney(matched, lot.price));
         const holdingDays = Math.max(0, Math.floor((sellMs - lot.timestampMs) / MS_PER_DAY));
         cfg.onRealized(key, gain, holdingDays, lot.dateStr, txDateStr);
       }
@@ -459,6 +494,9 @@ function processFifoRealized<T>(cfg: FifoProcessorConfig<T>): Map<string, string
   for (const [k, lots] of inventory.entries()) {
     if (lots.length > 0) {
       openBuyDateByKey.set(k, lots[0].dateStr);
+      if (cfg.openLotsOut) {
+        cfg.openLotsOut.set(k, lots);
+      }
     }
   }
   return openBuyDateByKey;
@@ -603,7 +641,7 @@ async function computeTaxAnalysis(
   ] = await Promise.all([
     supabaseAdmin
       .from("stock_holdings")
-      .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
+      .select("id, symbol, exchange, quantity, avg_buy_price, current_price, purchase_date, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("mutual_fund_holdings")
@@ -611,7 +649,7 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("bond_holdings")
-      .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, created_at")
+      .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, purchase_date, created_at")
       .eq("user_id", userId),
     supabaseAdmin
       .from("bullion_holdings")
@@ -619,17 +657,17 @@ async function computeTaxAnalysis(
       .eq("user_id", userId),
     supabaseAdmin
       .from("stock_transactions")
-      .select("symbol, type, quantity, price, split_ratio, transaction_date, created_at")
+      .select("symbol, type, quantity, price, split_ratio, charges, brokerage, taxes, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
       .from("mutual_fund_transactions")
-      .select("scheme_code, scheme_name, type, units, nav, transaction_date, created_at")
+      .select("scheme_code, scheme_name, type, units, nav, split_ratio, charges, brokerage, taxes, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
       .from("bond_transactions")
-      .select("isin, type, quantity, price, transaction_date, created_at")
+      .select("isin, type, quantity, price, charges, brokerage, taxes, transaction_date, created_at")
       .eq("user_id", userId)
       .order("transaction_date", { ascending: true }),
     supabaseAdmin
@@ -722,21 +760,26 @@ async function computeTaxAnalysis(
     });
   };
 
+  const stockQueues = new Map<string, FifoLot[]>();
+  const mfQueues = new Map<string, FifoLot[]>();
+
   const openStockBuyDate = processFifoRealized({
     rows: stockTxRes.data,
     fyStart,
     fyEnd,
+    openLotsOut: stockQueues,
     getKey: (tx) => (tx.symbol || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
-      if (t === "BUY") return "BUY";
+      if (t === "BUY" || t === "RIGHTS" || t === "ALLOTMENT" || t === "MERGER_IN" || t === "DRIP" || t === "DIVIDEND_REINVEST") return "BUY";
       if (t === "BONUS") return "BONUS";
       if (t === "SPLIT") return "SPLIT";
-      if (t === "SELL") return "SELL";
+      if (t === "SELL" || t === "MERGER_OUT" || t === "BUYBACK") return "SELL";
       return "SKIP";
     },
     getQty: (tx) => Number(tx.quantity || 0),
     getPrice: (tx) => Number(tx.price || 0),
+    getCharges: (tx) => Number((tx as Record<string, unknown>).charges ?? (tx as Record<string, unknown>).brokerage ?? 0) + Number((tx as Record<string, unknown>).taxes ?? 0),
     getSplitRatio: (tx) => Number(tx.split_ratio || 1),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
     onRealized: (_sym, gain, days) => {
@@ -751,16 +794,20 @@ async function computeTaxAnalysis(
     rows: mfTxRes.data,
     fyStart,
     fyEnd,
+    openLotsOut: mfQueues,
     getKey: (tx) => (tx.scheme_code || tx.scheme_name || "").trim().toUpperCase(),
     getSide: (tx) => {
       const t = (tx.type || "").toUpperCase();
-      if (t === "BUY" || t === "SIP" || t === "PURCHASE" || t === "SWITCH_IN") return "BUY";
+      if (t === "BUY" || t === "SIP" || t === "PURCHASE" || t === "SWITCH_IN" || t === "ALLOTMENT" || t === "MERGER_IN" || t === "DRIP" || t === "DIVIDEND_REINVEST") return "BUY";
       if (t === "BONUS") return "BONUS";
-      if (t === "SELL" || t === "REDEEM" || t === "SWP" || t === "SWITCH_OUT") return "SELL";
+      if (t === "SPLIT") return "SPLIT";
+      if (t === "SELL" || t === "REDEEM" || t === "SWP" || t === "SWITCH_OUT" || t === "MERGER_OUT") return "SELL";
       return "SKIP";
     },
     getQty: (tx) => Number(tx.units || 0),
     getPrice: (tx) => Number(tx.nav || 0),
+    getCharges: (tx) => Number((tx as Record<string, unknown>).charges ?? (tx as Record<string, unknown>).brokerage ?? 0) + Number((tx as Record<string, unknown>).taxes ?? 0),
+    getSplitRatio: (tx) => Number((tx as Record<string, unknown>).split_ratio || 1),
     getRawDate: (tx) => tx.transaction_date || tx.created_at,
     onRealized: (code, gain, days, buyDateStr, sellDateStr) => {
       const prov = mfProvenanceByCode.get(code);
@@ -1267,6 +1314,9 @@ async function computeTaxAnalysis(
     ])
   );
 
+  const healthEducationCess = roundMoney(mulMoney(totalEstimatedTax, 0.04));
+  const totalEstimatedTaxWithCess = addMoney(totalEstimatedTax, healthEducationCess);
+
   const ltcgPct = +(rules.equity.ltcgRate * 100).toFixed(2);
   const stcgPct = +(rules.equity.stcgRate * 100).toFixed(2);
   const advice: string[] = [];
@@ -1342,6 +1392,8 @@ async function computeTaxAnalysis(
       fnoTax,
       totalRealizedGains,
       totalEstimatedTax,
+      healthEducationCess,
+      totalEstimatedTaxWithCess,
     },
     harvestingOpportunities,
     potentialUnverifiedOpportunities,
@@ -1368,6 +1420,178 @@ async function computeTaxAnalysis(
           },
         }
       : {}),
+    openTaxLots: (() => {
+      const lots: NonNullable<TaxAnalysisPayload["openTaxLots"]> = [];
+      for (const [sym, q] of stockQueues.entries()) {
+        for (const lot of q) {
+          if (lot.quantity <= 0.0001) continue;
+          const daysHeld = Math.max(0, Math.floor((nowMs - lot.timestampMs) / 86_400_000));
+          const threshold = 365;
+          lots.push({
+            assetClass: "STOCK",
+            symbolOrName: sym,
+            buyDate: lot.dateStr,
+            quantity: roundMoney(lot.quantity),
+            buyPrice: roundMoney(lot.price),
+            daysHeld,
+            ltcgThresholdDays: threshold,
+            daysUntilLtcg: Math.max(0, threshold - daysHeld),
+            classification: daysHeld >= threshold ? "LONG_TERM" : "SHORT_TERM",
+          });
+        }
+      }
+      for (const [code, q] of mfQueues.entries()) {
+        const prov = mfProvenanceByCode.get(code);
+        const mfRow = ((mfRes.data || []) as Array<Record<string, unknown>>).find(
+          (f) => String(f.scheme_code || "").trim().toUpperCase() === code
+        );
+        const isEqMf =
+          prov?.mappedCategory === "EQUITY_MF" ||
+          (prov?.mappedCategory === "HYBRID_MF" && Number(prov?.equityAllocationPct || 0) >= 65);
+        const threshold = isEqMf ? rules.equity.ltcgThresholdDays : 1095;
+        const mfName = String(mfRow?.scheme_name || code);
+        for (const lot of q) {
+          if (lot.quantity <= 0.0001) continue;
+          const daysHeld = Math.max(0, Math.floor((nowMs - lot.timestampMs) / 86_400_000));
+          lots.push({
+            assetClass: "MUTUAL_FUND",
+            symbolOrName: mfName,
+            buyDate: lot.dateStr,
+            quantity: Math.round(lot.quantity * 10000) / 10000,
+            buyPrice: roundMoney(lot.price),
+            daysHeld,
+            ltcgThresholdDays: threshold,
+            daysUntilLtcg: Math.max(0, threshold - daysHeld),
+            classification: daysHeld >= threshold ? "LONG_TERM" : "SHORT_TERM",
+          });
+        }
+      }
+      lots.sort((a, b) => a.daysUntilLtcg - b.daysUntilLtcg);
+      return lots.slice(0, 120);
+    })(),
+    dividendAndInterestSummary: await (async () => {
+      const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
+        try {
+          const r = await fn();
+          return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
+        } catch {
+          return [];
+        }
+      };
+      const [fyInc, fyFds] = await Promise.all([
+        safeOpt(() =>
+          supabaseAdmin
+            .from("income")
+            .select("amount, category, title, received_date")
+            .eq("user_id", userId)
+            .gte("received_date", fyStart)
+            .lte("received_date", fyEnd)
+        ),
+        safeOpt(() =>
+          supabaseAdmin
+            .from("fixed_deposits")
+            .select("principal_amount, interest_rate_pct, status")
+            .eq("user_id", userId)
+        ),
+      ]);
+      let divInc = 0;
+      let intInc = 0;
+      for (const st of stockTxRes.data || []) {
+        const dt = String(st.transaction_date || st.created_at || "").slice(0, 10);
+        if (String(st.type || "").toUpperCase() === "DIVIDEND" && dt >= fyStart && dt <= fyEnd) {
+          divInc = addMoney(divInc, roundMoney(Number(st.quantity || 0) * Number(st.price || 0)));
+        }
+      }
+      for (const mf of mfTxRes.data || []) {
+        const dt = String(mf.transaction_date || mf.created_at || "").slice(0, 10);
+        if (String(mf.type || "").toUpperCase().includes("DIVIDEND") && dt >= fyStart && dt <= fyEnd) {
+          divInc = addMoney(divInc, roundMoney(Number(mf.units || 0) * Number(mf.nav || 0)));
+        }
+      }
+      for (const bt of bondTxRes.data || []) {
+        const dt = String(bt.transaction_date || bt.created_at || "").slice(0, 10);
+        if (String(bt.type || "").toUpperCase() === "COUPON_PAYOUT" && dt >= fyStart && dt <= fyEnd) {
+          intInc = addMoney(intInc, roundMoney(Number(bt.quantity || 0) * Number(bt.price || 0)));
+        }
+      }
+      for (const inc of fyInc) {
+        const txt = `${inc.category || ""} ${inc.title || ""}`.toLowerCase();
+        const amt = Math.max(0, roundMoney(Number(inc.amount || 0)));
+        if (/\b(dividend|div)\b/.test(txt)) divInc = addMoney(divInc, amt);
+        else if (/\b(interest|coupon|fd|rd)\b/.test(txt)) intInc = addMoney(intInc, amt);
+      }
+      const fdEst = roundMoney(
+        fyFds
+          .filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE")
+          .reduce((acc, f) => acc + ((Number(f.principal_amount) || 0) * (Number(f.interest_rate_pct) || 0)) / 100, 0)
+      );
+      const totalOther = addMoney(divInc, intInc);
+      return {
+        dividendIncomeFy: divInc,
+        interestAndCouponIncomeFy: intInc,
+        fdEstimatedAnnualInterest: fdEst,
+        totalOtherSourcesTaxableIncome: totalOther,
+        estimatedSlabTaxOnOtherSources: roundMoney(totalOther * slabRate * 1.04),
+      };
+    })(),
+    suggestedDeductions: await (async () => {
+      const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
+        try {
+          const r = await fn();
+          return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
+        } catch {
+          return [];
+        }
+      };
+      const [retRows, insRows, loanRows] = await Promise.all([
+        safeOpt(() =>
+          supabaseAdmin.from("retirement_accounts").select("scheme_type, monthly_contribution").eq("user_id", userId)
+        ),
+        safeOpt(() =>
+          supabaseAdmin.from("insurance_policies").select("policy_type, premium_amount, premium_frequency, is_active").eq("user_id", userId)
+        ),
+        safeOpt(() =>
+          supabaseAdmin.from("loans").select("loan_type, outstanding_principal, annual_interest_rate, status").eq("user_id", userId)
+        ),
+      ]);
+      const epfPpf80c = Math.min(
+        150000,
+        roundMoney(
+          retRows
+            .filter((r) => ["EPF", "PPF", "VPF"].includes(String(r.scheme_type || "").toUpperCase()))
+            .reduce((acc, r) => acc + (Number(r.monthly_contribution) || 0) * 12, 0)
+        )
+      );
+      const nps80ccd1b = Math.min(
+        50000,
+        roundMoney(
+          retRows
+            .filter((r) => String(r.scheme_type || "").toUpperCase() === "NPS")
+            .reduce((acc, r) => acc + (Number(r.monthly_contribution) || 0) * 12, 0)
+        )
+      );
+      const annFactor = (freq: unknown) =>
+        freq === "MONTHLY" ? 12 : freq === "QUARTERLY" ? 4 : freq === "HALF_YEARLY" ? 2 : 1;
+      const insurance80c = roundMoney(
+        insRows
+          .filter((i) => i.is_active !== false && ["LIFE", "TERM"].includes(String(i.policy_type || "").toUpperCase()))
+          .reduce((acc, i) => acc + (Number(i.premium_amount) || 0) * annFactor(i.premium_frequency), 0)
+      );
+      const health80d = roundMoney(
+        insRows
+          .filter((i) => i.is_active !== false && ["HEALTH", "CRITICAL_ILLNESS"].includes(String(i.policy_type || "").toUpperCase()))
+          .reduce((acc, i) => acc + (Number(i.premium_amount) || 0) * annFactor(i.premium_frequency), 0)
+      );
+      const homeLoan24bEstimate = Math.min(
+        200000,
+        roundMoney(
+          loanRows
+            .filter((l) => String(l.status || "ACTIVE") === "ACTIVE" && String(l.loan_type || "") === "HOME")
+            .reduce((acc, l) => acc + ((Number(l.outstanding_principal) || 0) * (Number(l.annual_interest_rate) || 0)) / 100, 0)
+        )
+      );
+      return { epfPpf80c, insurance80c, health80d, nps80ccd1b, homeLoan24bEstimate };
+    })(),
     advice,
   };
 }
@@ -1384,10 +1608,12 @@ export const GET = createApiRoute({
       }
     }
     const ay = normalizeAssessmentYear(query.get("ay") || getCurrentIndianAssessmentYear());
+    const exportFormat = (query.get("format") || "").trim().toLowerCase();
     const ver = await getUserCacheVersion(userId!, "tax");
     const cacheKey = safeBuildUserCacheKey(userId!, `tax:v${ver}:${ay}:${parsedSlab}`);
-    const bypassCache = query.get("refresh") === "true";
+    const bypassCache = query.get("refresh") === "true" || exportFormat === "xlsx";
 
+    let result: TaxAnalysisPayload | null = null;
     if (!bypassCache) {
       const cached = await safeGetCachedData<TaxAnalysisPayload>(cacheKey);
       if (
@@ -1398,12 +1624,99 @@ export const GET = createApiRoute({
         typeof cached.realized === "object" &&
         Array.isArray(cached.harvestingOpportunities)
       ) {
-        return cached;
+        result = cached;
       }
     }
 
-    const result = await coalesceInFlight(cacheKey, () => computeTaxAnalysis(userId!, ay, parsedSlab));
-    void safeSetCachedData(cacheKey, result, 300);
+    if (!result) {
+      result = await coalesceInFlight(cacheKey, () => computeTaxAnalysis(userId!, ay, parsedSlab));
+      void safeSetCachedData(cacheKey, result, 300);
+    }
+
+    if (exportFormat === "xlsx") {
+      const r = result.realized;
+      const sheets: XlsxSheetSpec[] = [
+        {
+          name: "Tax Summary",
+          columns: ["Metric", "Value"],
+          rows: [
+            ["Assessment Year", result.assessmentYear],
+            ["Financial Year", result.financialYear],
+            ["Tax Rules Version", result.taxRulesVersion],
+            ["Equity LTCG Gain", r.equityLtcgGain],
+            ["Equity LTCG Taxable", r.equityLtcgTaxable],
+            ["Equity LTCG Tax", r.equityLtcgTax],
+            ["Equity STCG Gain", r.equityStcgGain],
+            ["Equity STCG Tax", r.equityStcgTax],
+            ["Debt / Slab Gain", r.debtGain],
+            ["Debt / Slab Tax", r.debtTax],
+            ["Bullion LTCG Gain", r.bullionLtcgGain],
+            ["Bullion STCG Gain", r.bullionStcgGain],
+            ["Bonds LTCG Gain", r.bondsLtcgGain],
+            ["Bonds STCG Gain", r.bondsStcgGain],
+            ["Crypto VDA Gain", r.cryptoGain],
+            ["Crypto Tax (Sec 115BBH)", r.cryptoTax],
+            ["F&O Business P&L", r.fnoIncome],
+            ["F&O Tax", r.fnoTax],
+            ["Total Realized Gains", r.totalRealizedGains],
+            ["Total Base Tax", r.totalEstimatedTax],
+            ["Health & Education Cess (4%)", r.healthEducationCess ?? 0],
+            ["Total Estimated Tax With Cess", r.totalEstimatedTaxWithCess ?? r.totalEstimatedTax],
+          ],
+        },
+        {
+          name: "Open Tax Lots",
+          columns: ["Asset Class", "Instrument", "Buy Date", "Qty/Units", "Buy Price", "Days Held", "LTCG Threshold", "Days Until LTCG", "Classification"],
+          rows: (result.openTaxLots || []).map((l) => [
+            l.assetClass,
+            l.symbolOrName,
+            l.buyDate,
+            l.quantity,
+            l.buyPrice,
+            l.daysHeld,
+            l.ltcgThresholdDays,
+            l.daysUntilLtcg,
+            l.classification,
+          ]),
+        },
+        {
+          name: "Dividend & Interest",
+          columns: ["Source", "Amount (INR)"],
+          rows: [
+            ["Dividends (FY Confirmed)", result.dividendAndInterestSummary?.dividendIncomeFy ?? 0],
+            ["Interest & Coupons (FY Confirmed)", result.dividendAndInterestSummary?.interestAndCouponIncomeFy ?? 0],
+            ["FD Estimated Annual Interest", result.dividendAndInterestSummary?.fdEstimatedAnnualInterest ?? 0],
+            ["Total Other Sources Taxable Income", result.dividendAndInterestSummary?.totalOtherSourcesTaxableIncome ?? 0],
+            ["Estimated Slab Tax (+4% Cess)", result.dividendAndInterestSummary?.estimatedSlabTaxOnOtherSources ?? 0],
+          ],
+        },
+        {
+          name: "Harvesting Opportunities",
+          columns: ["Symbol", "Asset Class", "Buy Date", "Invested", "Current Value", "Unrealized Loss", "Gain Type", "Potential Tax Savings"],
+          rows: result.harvestingOpportunities.map((h) => [
+            h.symbol,
+            h.assetClass,
+            h.buyDate,
+            h.investedAmount,
+            h.currentValue,
+            h.unrealizedLoss,
+            h.gainType,
+            h.potentialTaxSavings,
+          ]),
+        },
+      ];
+      const bytes = buildXlsxWorkbook(sheets);
+      const today = getLocalDateString(new Date(), "Asia/Kolkata");
+      return new NextResponse(Buffer.from(bytes), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": `attachment; filename="arthax-tax-workbook-AY-${result.assessmentYear}-${today}.xlsx"`,
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+
     return result;
   },
 });

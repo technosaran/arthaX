@@ -12,6 +12,7 @@ import {
   RefreshCw,
   CalendarDays,
   Repeat,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { formatINRClean } from "@/utils/money";
@@ -28,7 +29,7 @@ interface WealthIntelligencePanelProps {
   onRefreshDashboard?: () => void;
 }
 
-type PanelTab = "health" | "cashflow" | "simulator" | "reconciliation" | "calendar" | "recurring";
+type PanelTab = "health" | "cashflow" | "simulator" | "calendar" | "recurring" | "reconciliation" | "ai";
 
 interface CalendarEventItem {
   id: string;
@@ -66,6 +67,8 @@ interface HealthData {
   overall_score: number | null;
   grade: string;
   data_completeness_pct: number;
+  passive_income_ratio_pct?: number | null;
+  methodology?: string;
   components: Array<{
     key: string;
     label: string;
@@ -123,6 +126,11 @@ interface ScenarioData {
     bond_rate_delta: number;
     monthly_emi_delta: number;
   };
+  scenario_bands?: {
+    optimistic: { annual_return_pct: number; inflation_pct: number; projected_horizon_net_worth: number; real_horizon_net_worth: number };
+    base: { annual_return_pct: number; inflation_pct: number; projected_horizon_net_worth: number; real_horizon_net_worth: number };
+    pessimistic: { annual_return_pct: number; inflation_pct: number; projected_horizon_net_worth: number; real_horizon_net_worth: number };
+  };
 }
 
 interface ReconciliationIssue {
@@ -147,6 +155,101 @@ export default function WealthIntelligencePanel({
 }: WealthIntelligencePanelProps) {
   const [activeTab, setActiveTab] = useState<PanelTab>("health");
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [aiQuestion, setAiQuestion] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiThreadId, setAiThreadId] = useState<string | null>(null);
+  const [aiThreads, setAiThreads] = useState<Array<{ id: string; title: string; updated_at: string }>>([]);
+  const [aiThreadMessages, setAiThreadMessages] = useState<Array<{ id: string; role: string; content: string; created_at: string }>>([]);
+  const [aiResult, setAiResult] = useState<{
+    answer: string;
+    threadId?: string | null;
+    sources?: Array<{ id: string; title: string; source: string }>;
+    simulation?: {
+      scenarioLabel?: string;
+      classification?: string;
+      assumptions?: string[];
+      missingInformation?: string[];
+      baseline?: { immediate_net_worth?: number };
+      simulated?: { immediate_net_worth?: number; monthly_surplus?: number };
+      delta?: { immediate_net_worth_delta?: number; horizon_net_worth_delta?: number };
+    } | null;
+  } | null>(null);
+
+  const loadAiThreads = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/ai/history");
+      const json = (await readJsonSafe(res)) as { data?: { threads?: Array<{ id: string; title: string; updated_at: string }> } } | null;
+      if (res.ok && json?.data?.threads) {
+        setAiThreads(json.data.threads);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const selectAiThread = useCallback(async (id: string) => {
+    setAiThreadId(id);
+    try {
+      const res = await fetch(`/api/v1/ai/history?threadId=${encodeURIComponent(id)}`);
+      const json = (await readJsonSafe(res)) as { data?: { messages?: Array<{ id: string; role: string; content: string; created_at: string }> } } | null;
+      if (res.ok && json?.data?.messages) {
+        setAiThreadMessages(json.data.messages);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const deleteAiThread = useCallback(async (id: string) => {
+    try {
+      await fetch(`/api/v1/ai/history?threadId=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (aiThreadId === id) {
+        setAiThreadId(null);
+        setAiThreadMessages([]);
+      }
+      await loadAiThreads();
+    } catch {
+      // Non-fatal
+    }
+  }, [aiThreadId, loadAiThreads]);
+
+  const askFinancialAssistant = async () => {
+    const trimmed = aiQuestion.trim();
+    if (!trimmed) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const res = await fetch("/api/v1/ai/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: trimmed,
+          includeLiveContext: true,
+          ...(aiThreadId ? { threadId: aiThreadId } : {}),
+        }),
+      });
+      const json = await readJsonSafe<{
+        success?: boolean;
+        data?: NonNullable<typeof aiResult>;
+        error?: string;
+      }>(res);
+      if (res.ok && json?.success && json.data) {
+        setAiResult(json.data);
+        if (json.data.threadId) {
+          setAiThreadId(json.data.threadId);
+          void selectAiThread(json.data.threadId);
+          void loadAiThreads();
+        }
+      } else {
+        setAiError(json?.error || "Unable to complete AI analysis right now.");
+      }
+    } catch {
+      setAiError("Network error while contacting AI Assistant.");
+    } finally {
+      setAiLoading(false);
+    }
+  };
 
   const [health, setHealth] = useState<HealthData | null>(null);
   const [cashflow, setCashflow] = useState<CashflowData | null>(null);
@@ -191,6 +294,17 @@ export default function WealthIntelligencePanel({
     let active = true;
     const run = async () => {
       try {
+        const [analyticsRes, passiveRes] = await Promise.all([
+          fetch("/api/v1/analytics").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch("/api/v1/wealth/passive-income").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]);
+        const analyticsData = analyticsRes?.data;
+        const debtSummary = analyticsData?.debtAndCreditSummary;
+        const expenseHistory = Array.isArray(analyticsData?.monthlyCashFlowHistory)
+          ? (analyticsData.monthlyCashFlowHistory as Array<{ expenses?: number }>).map((m) => Number(m.expenses || 0)).filter((v) => v > 0)
+          : [];
+        const passiveMonthly = Number(passiveRes?.data?.monthlyEquivalent || 0);
+
         const [hRes, cfRes] = await Promise.all([
           fetch("/api/v1/calculations/health-score", {
             method: "POST",
@@ -201,6 +315,13 @@ export default function WealthIntelligencePanel({
               liquid_cash: liquidCash,
               total_assets: totalAssets > 0 ? totalAssets : null,
               total_liabilities: totalLiabilities,
+              ...(debtSummary ? {
+                monthly_emi_obligations: Number(debtSummary.monthlyEmiObligations || 0),
+                credit_limit: Number(debtSummary.creditLimit || 0),
+                credit_used: Number(debtSummary.creditUsed || 0),
+              } : {}),
+              ...(expenseHistory.length >= 2 ? { monthly_expense_history: expenseHistory } : {}),
+              ...(passiveMonthly > 0 ? { passive_income_monthly: passiveMonthly } : {}),
             }),
           }),
           fetch("/api/v1/calculations/forecast/cashflow", {
@@ -330,7 +451,13 @@ export default function WealthIntelligencePanel({
         active = false;
       };
     }
-  }, [activeTab, calendarDays]);
+    if (activeTab === "ai") {
+      const t = setTimeout(() => {
+        void loadAiThreads();
+      }, 0);
+      return () => clearTimeout(t);
+    }
+  }, [activeTab, calendarDays, loadAiThreads]);
 
   const runSimulation = async () => {
     setSimLoading(true);
@@ -413,6 +540,7 @@ export default function WealthIntelligencePanel({
             { id: "calendar", label: "Financial Calendar", icon: CalendarDays },
             { id: "recurring", label: "Recurring Intelligence", icon: Repeat },
             { id: "reconciliation", label: "Reconciliation Centre", icon: ShieldAlert },
+            { id: "ai", label: "Ask AI & What-If", icon: Sparkles },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -452,7 +580,15 @@ export default function WealthIntelligencePanel({
                     <span className="text-xs font-semibold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
                       {health.grade}
                     </span>
+                    {health.passive_income_ratio_pct !== undefined && health.passive_income_ratio_pct !== null && (
+                      <span className="ml-2 text-xs font-normal text-sky-400">
+                        Passive Income Coverage: {health.passive_income_ratio_pct.toFixed(1)}%
+                      </span>
+                    )}
                   </div>
+                  {health.methodology && (
+                    <p className="text-[11px] text-[var(--app-muted)] mt-1 max-w-2xl">{health.methodology}</p>
+                  )}
                 </div>
                 {health.action_items.length > 0 && (
                   <div className="text-xs text-[var(--app-muted)] max-w-md">
@@ -669,6 +805,27 @@ export default function WealthIntelligencePanel({
                   </div>
                 </div>
               </div>
+              {simResult.scenario_bands && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                  {(["optimistic", "base", "pessimistic"] as const).map((bandKey) => {
+                    const b = simResult.scenario_bands?.[bandKey];
+                    if (!b) return null;
+                    return (
+                      <div key={bandKey} className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-xs">
+                        <div className="font-bold uppercase text-[10px] tracking-wider text-[var(--app-muted)]">
+                          {bandKey} Case ({b.annual_return_pct}% ret / {b.inflation_pct}% infl)
+                        </div>
+                        <div className="font-mono font-bold text-[var(--app-fg)] mt-1">
+                          Real: {formatINRClean(b.real_horizon_net_worth)}
+                        </div>
+                        <div className="font-mono text-[11px] text-[var(--app-muted)]">
+                          Nominal: {formatINRClean(b.projected_horizon_net_worth)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -846,6 +1003,136 @@ export default function WealthIntelligencePanel({
                   )}
                 </div>
               ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Tab 7: Grounded AI Assistant & NL What-If */}
+      {activeTab === "ai" && (
+        <div className="space-y-4">
+          {aiThreads.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAiThreadId(null);
+                  setAiThreadMessages([]);
+                  setAiResult(null);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] border transition-colors ${
+                  !aiThreadId ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-400 font-semibold" : "border-[var(--app-border)] text-[var(--app-muted)]"
+                }`}
+              >
+                + New Thread
+              </button>
+              {aiThreads.slice(0, 6).map((t) => (
+                <div key={t.id} className="inline-flex items-center rounded-lg border border-[var(--app-border)] overflow-hidden text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => void selectAiThread(t.id)}
+                    className={`px-2.5 py-1 truncate max-w-[160px] ${
+                      aiThreadId === t.id ? "bg-sky-500/15 text-sky-300 font-semibold" : "text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                    }`}
+                  >
+                    {t.title}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Delete thread"
+                    onClick={() => void deleteAiThread(t.id)}
+                    className="px-1.5 py-1 text-[var(--app-muted)] hover:text-rose-400 border-l border-[var(--app-border)]"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              aria-label="Ask AI financial assistant question"
+              value={aiQuestion}
+              onChange={(e) => setAiQuestion(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !aiLoading) {
+                  void askFinancialAssistant();
+                }
+              }}
+              placeholder="e.g. What happens if I buy a car worth ₹10 lakh with ₹3 lakh down payment?"
+              className="flex-1 px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs text-[var(--app-fg)] focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Sparkles size={13} />}
+              disabled={aiLoading || !aiQuestion.trim()}
+              onClick={() => void askFinancialAssistant()}
+            >
+              {aiLoading ? "Analyzing..." : "Ask AI"}
+            </Button>
+          </div>
+          {aiError && (
+            <div className="p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-500">
+              {aiError}
+            </div>
+          )}
+          {aiResult && (
+            <div className="space-y-3 p-4 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+              <p className="text-xs leading-relaxed text-[var(--app-fg)] whitespace-pre-wrap">
+                {aiResult.answer}
+              </p>
+              {aiResult.simulation?.baseline && aiResult.simulation?.simulated && (
+                <div className="p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 text-xs space-y-1.5">
+                  <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    Deterministic What-If: {aiResult.simulation.scenarioLabel}
+                  </div>
+                  <div className="text-[11px] text-[var(--app-muted)]">
+                    Baseline NW: {formatINRClean(aiResult.simulation.baseline.immediate_net_worth || 0)} | Simulated NW:{" "}
+                    {formatINRClean(aiResult.simulation.simulated.immediate_net_worth || 0)} | Surplus:{" "}
+                    {formatINRClean(aiResult.simulation.simulated.monthly_surplus || 0)}/mo
+                  </div>
+                  {Array.isArray(aiResult.simulation.assumptions) && aiResult.simulation.assumptions.length > 0 && (
+                    <div className="text-[10px] text-[var(--app-muted)]">
+                      Assumptions: {aiResult.simulation.assumptions.join(" • ")}
+                    </div>
+                  )}
+                  {Array.isArray(aiResult.simulation.missingInformation) && aiResult.simulation.missingInformation.length > 0 && (
+                    <div className="text-[10px] text-amber-400">
+                      Missing Info: {aiResult.simulation.missingInformation.join(" • ")}
+                    </div>
+                  )}
+                </div>
+              )}
+              {aiThreadMessages.length > 1 && (
+                <div className="pt-2 border-t border-[var(--app-border-subtle)] space-y-1.5 max-h-48 overflow-y-auto">
+                  <div className="text-[10px] font-mono uppercase text-[var(--app-muted)]">Thread History</div>
+                  {aiThreadMessages.map((m) => (
+                    <div key={m.id} className="text-[11px] text-[var(--app-muted)]">
+                      <span className="font-bold uppercase text-[10px] mr-1.5 text-[var(--app-fg)]">{m.role}:</span>
+                      <span>{m.content.slice(0, 220)}{m.content.length > 220 ? "..." : ""}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {aiResult.sources && aiResult.sources.length > 0 && (
+                <div className="pt-2 border-t border-[var(--app-border-subtle)]">
+                  <div className="text-[10px] font-mono uppercase text-[var(--app-muted)] mb-1">
+                    Grounded Sources ({aiResult.sources.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {aiResult.sources.map((src, i) => (
+                      <span
+                        key={src.id || String(i)}
+                        className="px-2 py-0.5 rounded-md border border-[var(--app-border)] text-[10px] text-[var(--app-muted)]"
+                      >
+                        {src.title} [{src.source}]
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

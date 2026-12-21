@@ -257,6 +257,22 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
   const [loading, setLoading] = useState<boolean>(!initialCache);
   const [analyticsPending, setAnalyticsPending] = useState<boolean>(false);
   const [valuationPartialFallback, setValuationPartialFallback] = useState<boolean>(false);
+  const [truthMeta, setTruthMeta] = useState<{
+    dataQualityClassification?: string;
+    staleWarnings?: string[];
+    degradedSources?: string[];
+  } | null>(null);
+  const [timelineAttr, setTimelineAttr] = useState<{
+    periodComparison: {
+      startDate: string;
+      endDate: string;
+      netWorthDelta: number;
+      assetsDelta: number;
+      liabilitiesDelta: number;
+      explanation: string;
+    } | null;
+    milestones: Array<{ title: string; date: string }>;
+  } | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(initialCacheMeta?.timestamp ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const { showToast } = useToast();
@@ -606,6 +622,19 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
       ]);
 
       // Progressive hydration when live-valuation /api/v1/analytics completes (never blocks initial render)
+      void fetch("/api/v1/analytics/timeline")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((tj) => {
+          if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+          if (tj?.success && tj?.data) {
+            setTimelineAttr({
+              periodComparison: tj.data.periodComparison || null,
+              milestones: Array.isArray(tj.data.milestones) ? tj.data.milestones.slice(0, 3) : [],
+            });
+          }
+        })
+        .catch(() => null);
+
       void analyticsPromise.then((analyticsRes) => {
         if (!isMountedRef.current || activeUserIdRef.current !== reqUserId || fetchSeqRef.current !== reqSeq) {
           return;
@@ -616,6 +645,45 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
         let resolvedLiveAssets: number | null = null;
         if (analyticsPayload) {
           setValuationPartialFallback(Boolean(analyticsPayload.valuationMetadata?.isPartialFallback));
+          if (analyticsPayload.truthMetadata) {
+            setTruthMeta({
+              dataQualityClassification: analyticsPayload.truthMetadata.dataQualityClassification,
+              staleWarnings: Array.isArray(analyticsPayload.truthMetadata.staleWarnings)
+                ? analyticsPayload.truthMetadata.staleWarnings
+                : [],
+              degradedSources: Array.isArray(analyticsPayload.truthMetadata.degradedSources)
+                ? analyticsPayload.truthMetadata.degradedSources
+                : [],
+            });
+          }
+          const cashHist = Array.isArray(analyticsPayload.monthlyCashFlowHistory)
+            ? (analyticsPayload.monthlyCashFlowHistory as Array<{ month: string; income: number; expenses: number }>)
+            : [];
+          if (cashHist.length > 0) {
+            void fetch("/api/v1/calculations/forecast/runway", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                liquid_cash: liquidBalance,
+                monthly_expenses: cashHist.map((h) => Math.max(0, Number(h.expenses || 0))),
+                monthly_income: cashHist.map((h) => Math.max(0, Number(h.income || 0))),
+              }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((j) => {
+                if (!isMountedRef.current || activeUserIdRef.current !== reqUserId) return;
+                const rData = j?.result || j;
+                if (rData && rData.runway_months !== undefined) {
+                  setRunwaySummary({
+                    runway_months: Number(rData.runway_months || 0),
+                    average_monthly_burn: Number(rData.average_monthly_burn || 0),
+                    status: String(rData.status || "healthy"),
+                    burn_trend: String(rData.burn_trend || "stable"),
+                  });
+                }
+              })
+              .catch(() => null);
+          }
           if (typeof analyticsPayload.portfolio?.totalAssets === "number") {
             resolvedLiveAssets = analyticsPayload.portfolio.totalAssets;
             setLivePortfolioAssets(resolvedLiveAssets);
@@ -1504,6 +1572,61 @@ export default function DashboardSection({ onNavigate }: DashboardSectionProps =
                   subtitle={`Snapshot trend across last ${netWorthHistory.length} recorded days`}
                   formatter={(v) => formatCurrency(v)}
                 />
+              </div>
+            )}
+
+            {truthMeta && (truthMeta.staleWarnings?.length || truthMeta.degradedSources?.length || truthMeta.dataQualityClassification) && (
+              <div
+                className="rounded-xl px-4 py-2.5 border border-[var(--app-border)] flex flex-wrap items-center justify-between gap-2 text-xs"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="flex items-center gap-2">
+                  <Badge
+                    variant={truthMeta.degradedSources && truthMeta.degradedSources.length > 0 ? "warning" : "success"}
+                    size="xs"
+                  >
+                    {truthMeta.dataQualityClassification || "Verified"}
+                  </Badge>
+                  <span className="text-[var(--app-muted)]">
+                    {truthMeta.staleWarnings && truthMeta.staleWarnings.length > 0
+                      ? truthMeta.staleWarnings[0]
+                      : truthMeta.degradedSources && truthMeta.degradedSources.length > 0
+                      ? `Degraded sources: ${truthMeta.degradedSources.join(", ")}`
+                      : "All financial truth sources reconciled"}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {timelineAttr && (timelineAttr.periodComparison || timelineAttr.milestones.length > 0) && (
+              <div
+                className="rounded-2xl p-4 sm:p-5 border border-[var(--app-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                style={{ backgroundColor: "var(--app-card)" }}
+              >
+                <div className="space-y-1">
+                  <div className="font-bold text-[var(--app-fg)]">Financial Timeline &amp; Net Worth Attribution</div>
+                  <div className="text-[var(--app-muted)]">
+                    {timelineAttr.periodComparison
+                      ? timelineAttr.periodComparison.explanation
+                      : "Track multi-period asset vs liability drivers."}
+                  </div>
+                </div>
+                {timelineAttr.periodComparison && (
+                  <div className="flex items-center gap-4 shrink-0 font-mono">
+                    <div>
+                      <span className="text-[10px] text-[var(--app-muted)] block">Assets Δ</span>
+                      <span className={timelineAttr.periodComparison.assetsDelta >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {formatCurrency(timelineAttr.periodComparison.assetsDelta)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-[var(--app-muted)] block">Liabilities Δ</span>
+                      <span className={timelineAttr.periodComparison.liabilitiesDelta <= 0 ? "text-emerald-400" : "text-rose-400"}>
+                        {formatCurrency(timelineAttr.periodComparison.liabilitiesDelta)}
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

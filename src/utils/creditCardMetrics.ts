@@ -9,6 +9,14 @@ export interface CreditCardAccountLike {
   billing_cycle_day?: number | string | null;
   payment_due_day?: number | string | null;
   reward_points?: number | string | null;
+  apr_pct?: number | string | null;
+  min_due_pct?: number | string | null;
+  min_due_floor?: number | string | null;
+  annual_fee?: number | string | null;
+  late_fee?: number | string | null;
+  fee_waiver_spend?: number | string | null;
+  reward_point_value_inr?: number | string | null;
+  utilization_alert_pct?: number | string | null;
 }
 
 export interface CreditCardMetrics {
@@ -21,6 +29,14 @@ export interface CreditCardMetrics {
   billingCycleDay: number | null;
   paymentDueDay: number | null;
   rewardPoints: number | null;
+  rewardValueInr: number | null;
+  aprPct: number;
+  minimumAmountDue: number;
+  annualFee: number | null;
+  lateFee: number | null;
+  feeWaiverSpend: number | null;
+  utilizationAlertPct: number;
+  utilizationAlertTriggered: boolean;
   nextStatementDate: string | null;
   nextDueDate: string | null;
   daysUntilDue: number | null;
@@ -137,6 +153,24 @@ export function computeCreditCardMetrics(
     else dueStatus = "upcoming";
   }
 
+  const rawApr = Number(account.apr_pct);
+  const aprPct = Number.isFinite(rawApr) && rawApr >= 0 ? rawApr : 42;
+  const rawMinDuePct = Number(account.min_due_pct);
+  const minDuePct = Number.isFinite(rawMinDuePct) && rawMinDuePct > 0 ? rawMinDuePct : 5;
+  const rawMinDueFloor = Number(account.min_due_floor);
+  const minDueFloor = Number.isFinite(rawMinDueFloor) && rawMinDueFloor >= 0 ? rawMinDueFloor : 200;
+  const minimumAmountDue =
+    outstanding > 0
+      ? Math.min(outstanding, Math.max(minDueFloor, roundMoney((outstanding * minDuePct) / 100)))
+      : 0;
+  const rawPointVal = Number(account.reward_point_value_inr);
+  const rewardPointVal = Number.isFinite(rawPointVal) && rawPointVal >= 0 ? rawPointVal : 0.25;
+  const rewardValueInr = rewardPoints !== null ? roundMoney(rewardPoints * rewardPointVal) : null;
+  const rawAlertPct = Number(account.utilization_alert_pct);
+  const utilizationAlertPct = Number.isFinite(rawAlertPct) && rawAlertPct >= 1 ? rawAlertPct : 30;
+  const utilizationAlertTriggered =
+    utilizationPercent !== null && utilizationPercent >= utilizationAlertPct;
+
   return {
     isCreditCard,
     outstanding,
@@ -147,6 +181,25 @@ export function computeCreditCardMetrics(
     billingCycleDay,
     paymentDueDay,
     rewardPoints,
+    rewardValueInr,
+    aprPct,
+    minimumAmountDue,
+    annualFee:
+      account.annual_fee !== null && account.annual_fee !== undefined && Number.isFinite(Number(account.annual_fee))
+        ? roundMoney(Number(account.annual_fee))
+        : null,
+    lateFee:
+      account.late_fee !== null && account.late_fee !== undefined && Number.isFinite(Number(account.late_fee))
+        ? roundMoney(Number(account.late_fee))
+        : null,
+    feeWaiverSpend:
+      account.fee_waiver_spend !== null &&
+      account.fee_waiver_spend !== undefined &&
+      Number.isFinite(Number(account.fee_waiver_spend))
+        ? roundMoney(Number(account.fee_waiver_spend))
+        : null,
+    utilizationAlertPct,
+    utilizationAlertTriggered,
     nextStatementDate: nextStatement?.isoDate ?? null,
     nextDueDate: nextDue?.isoDate ?? null,
     daysUntilDue: nextDue?.daysAway ?? null,

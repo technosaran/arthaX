@@ -36,6 +36,16 @@ const AccountPatchSchema = z
     billing_cycle_day: z.number().int().min(1).max(31).optional().nullable(),
     payment_due_day: z.number().int().min(1).max(31).optional().nullable(),
     reward_points: z.number().int().min(0).max(100_000_000).optional().nullable(),
+    apr_pct: z.number().finite().min(0).max(100).optional().nullable(),
+    min_due_pct: z.number().finite().min(0).max(100).optional().nullable(),
+    min_due_floor: z.number().finite().min(0).max(1_000_000).optional().nullable(),
+    annual_fee: z.number().finite().min(0).max(1_000_000).optional().nullable(),
+    late_fee: z.number().finite().min(0).max(1_000_000).optional().nullable(),
+    fee_waiver_spend: z.number().finite().min(0).max(100_000_000).optional().nullable(),
+    reward_point_value_inr: z.number().finite().min(0).max(1000).optional().nullable(),
+    utilization_alert_pct: z.number().finite().min(1).max(100).optional().nullable(),
+    nominee_name: z.string().trim().max(120).optional().nullable(),
+    nominee_relation: z.string().trim().max(60).optional().nullable(),
     balance_adjustment: z
       .object({
         operation: z.enum(["credit", "debit", "set"]),
@@ -451,6 +461,16 @@ export const PATCH = createApiRoute<z.infer<typeof AccountPatchSchema>, { id: st
       ...(body.billing_cycle_day !== undefined ? { billing_cycle_day: body.billing_cycle_day } : {}),
       ...(body.payment_due_day !== undefined ? { payment_due_day: body.payment_due_day } : {}),
       ...(body.reward_points !== undefined ? { reward_points: body.reward_points } : {}),
+      ...(body.apr_pct !== undefined ? { apr_pct: body.apr_pct } : {}),
+      ...(body.min_due_pct !== undefined ? { min_due_pct: body.min_due_pct } : {}),
+      ...(body.min_due_floor !== undefined ? { min_due_floor: body.min_due_floor } : {}),
+      ...(body.annual_fee !== undefined ? { annual_fee: body.annual_fee } : {}),
+      ...(body.late_fee !== undefined ? { late_fee: body.late_fee } : {}),
+      ...(body.fee_waiver_spend !== undefined ? { fee_waiver_spend: body.fee_waiver_spend } : {}),
+      ...(body.reward_point_value_inr !== undefined ? { reward_point_value_inr: body.reward_point_value_inr } : {}),
+      ...(body.utilization_alert_pct !== undefined ? { utilization_alert_pct: body.utilization_alert_pct } : {}),
+      ...(body.nominee_name !== undefined ? { nominee_name: body.nominee_name } : {}),
+      ...(body.nominee_relation !== undefined ? { nominee_relation: body.nominee_relation } : {}),
     };
     const hasCcPatch = Object.keys(ccPatch).length > 0;
 

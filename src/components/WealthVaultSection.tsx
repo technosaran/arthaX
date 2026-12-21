@@ -13,6 +13,11 @@ import {
   BookMarked,
   Coins,
   FileLock2,
+  Car,
+  Landmark,
+  Users,
+  Pencil,
+  Search,
 } from "lucide-react";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
@@ -25,12 +30,69 @@ import { readJsonSafe } from "@/utils/apiClient";
 
 type WealthTab =
   | "real_estate"
+  | "fixed_deposits"
+  | "vehicles"
   | "insurance"
   | "retirement"
   | "life_events"
   | "journal"
   | "passive_income"
-  | "documents";
+  | "documents"
+  | "nominees";
+
+interface FixedDepositRow {
+  id: string;
+  bank_name: string;
+  deposit_name: string;
+  principal_amount: number;
+  interest_rate_pct: number;
+  compounding_frequency: string;
+  payout_method: string;
+  start_date: string;
+  maturity_date: string;
+  maturity_amount: number | null;
+  premature_penalty_pct: number;
+  auto_renew: boolean;
+  status: string;
+  computed_maturity_amount?: number;
+  current_accrued_value?: number;
+  days_to_maturity?: number | null;
+  premature_withdrawal_estimate?: {
+    premature_value: number;
+    penalty_foregone_interest: number;
+  };
+}
+
+interface VehicleRow {
+  id: string;
+  name: string;
+  vehicle_type: string;
+  registration_masked: string | null;
+  purchase_cost: number;
+  current_estimated_value: number;
+  annual_depreciation_pct: number;
+  purchase_date: string | null;
+  modeled_depreciated_value?: number;
+}
+
+interface NomineeCoveragePayload {
+  summary: {
+    totalAssetsTracked: number;
+    coveredCount: number;
+    missingCount: number;
+    coveragePct: number;
+    estateDocumentsCount: number;
+  };
+  items: Array<{
+    assetClass: string;
+    id: string;
+    name: string;
+    nomineeName: string | null;
+    nomineeRelation: string | null;
+    nomineeSharePct: number | null;
+    hasNominee: boolean;
+  }>;
+}
 
 interface LifeEventRow {
   id: string;
@@ -66,20 +128,28 @@ interface PassiveIncomeData {
     total: number;
     classification: string;
   };
+  declaredIncome?: {
+    dividends: number;
+    classification: string;
+  };
   expectedAnnualRunRate: {
     bondCouponsAndFdInterest: number;
+    bondCouponsAnnual?: number;
+    fdInterestAnnual?: number;
     grossRentalIncome: number;
     netRentalAfterMaintenanceAndTax: number;
     totalGrossAnnual: number;
     estimatedMonthlyAverage: number;
     classification: string;
   };
+  dividendYieldPct?: number | null;
   recentConfirmed: Array<{
     id: string;
     date: string;
     kind: string;
     title: string;
     amount: number;
+    status?: string;
   }>;
 }
 
@@ -91,6 +161,10 @@ interface DocumentVaultRow {
   document_date: string | null;
   expiry_date: string | null;
   nominee_or_beneficiary: string | null;
+  financial_year?: string | null;
+  tags?: string[] | null;
+  version?: number | null;
+  parent_document_id?: string | null;
   storage_path: string | null;
   file_name: string | null;
 }
@@ -112,11 +186,15 @@ interface PolicyRow {
   policy_name: string;
   provider: string;
   policy_type: string;
+  policy_number_masked?: string | null;
   coverage_amount: number;
   premium_amount: number;
   premium_frequency: string;
   renewal_date: string | null;
   nominee_name: string | null;
+  nominee_relation?: string | null;
+  nominee_share_pct?: number | null;
+  document_url?: string | null;
 }
 
 interface RetirementRow {
@@ -153,6 +231,8 @@ export default function WealthVaultSection() {
     health_coverage_gap?: number;
     recommended_life_coverage?: number;
     recommended_health_coverage?: number;
+    total_annual_premium?: number;
+    upcoming_renewals_60d?: Array<{ policy_name?: string; renewal_date?: string }>;
     policies_missing_nominee?: string[];
   } | null>(null);
   const [retirementAnalysis, setRetirementAnalysis] = useState<{
@@ -161,7 +241,37 @@ export default function WealthVaultSection() {
     shortfall?: number;
     additional_monthly_sip_needed?: number;
     on_track?: boolean;
+    corpus_depletion_age?: number | null;
+    drawdown_schedule?: Array<{ age: number; annual_withdrawal: number; ending_balance: number }>;
   } | null>(null);
+  const [retirementForecastBands, setRetirementForecastBands] = useState<{
+    best_case?: { nominal_wealth?: number; real_wealth?: number };
+    base_case?: { nominal_wealth?: number; real_wealth?: number };
+    adverse_case?: { nominal_wealth?: number; real_wealth?: number };
+    earlyMinus5?: number;
+    delayedPlus5?: number;
+  } | null>(null);
+
+  const [fixedDeposits, setFixedDeposits] = useState<FixedDepositRow[]>([]);
+  const [fdSummary, setFdSummary] = useState<{ totalPrincipal?: number; totalMaturityValue?: number; maturingWithin60d?: number }>({});
+  const [fdBank, setFdBank] = useState("");
+  const [fdName, setFdName] = useState("");
+  const [fdPrincipal, setFdPrincipal] = useState("");
+  const [fdRate, setFdRate] = useState("7.1");
+  const [fdStart, setFdStart] = useState("2025-01-01");
+  const [fdMat, setFdMat] = useState("2027-01-01");
+  const [fdComp, setFdComp] = useState("QUARTERLY");
+
+  const [vehicles, setVehicles] = useState<VehicleRow[]>([]);
+  const [vehName, setVehName] = useState("");
+  const [vehType, setVehType] = useState("CAR");
+  const [vehCost, setVehCost] = useState("");
+  const [vehVal, setVehVal] = useState("");
+  const [vehDep, setVehDep] = useState("15");
+  const [vehDate, setVehDate] = useState("");
+
+  const [nomineesData, setNomineesData] = useState<NomineeCoveragePayload | null>(null);
+  const [dependentsCount, setDependentsCount] = useState(1);
 
   // Forms
   const [propName, setPropName] = useState("");
@@ -171,11 +281,14 @@ export default function WealthVaultSection() {
   const [propLinkedLoanId, setPropLinkedLoanId] = useState("");
   const [propRent, setPropRent] = useState("");
 
+  const [editingPolicyId, setEditingPolicyId] = useState<string | null>(null);
   const [polName, setPolName] = useState("");
   const [polProvider, setPolProvider] = useState("");
-  const [polType, setPolType] = useState<"LIFE" | "TERM" | "HEALTH" | "CRITICAL_ILLNESS">("TERM");
+  const [polType, setPolType] = useState<"LIFE" | "TERM" | "HEALTH" | "CRITICAL_ILLNESS" | "MOTOR" | "HOME" | "OTHER">("TERM");
+  const [polNumberMasked, setPolNumberMasked] = useState("");
   const [polCover, setPolCover] = useState("");
   const [polPremium, setPolPremium] = useState("");
+  const [polFreq, setPolFreq] = useState<"MONTHLY" | "QUARTERLY" | "HALF_YEARLY" | "ANNUAL" | "SINGLE">("ANNUAL");
   const [polRenewal, setPolRenewal] = useState("");
   const [polNominee, setPolNominee] = useState("");
 
@@ -214,13 +327,22 @@ export default function WealthVaultSection() {
   const [docIssuer, setDocIssuer] = useState("");
   const [docNominee, setDocNominee] = useState("");
   const [docExpiry, setDocExpiry] = useState("");
+  const [docFy, setDocFy] = useState("");
+  const [docTags, setDocTags] = useState("");
+  const [docParentId, setDocParentId] = useState("");
+  const [docSearchQ, setDocSearchQ] = useState("");
+  const [docFilterFy, setDocFilterFy] = useState("");
   const [docFile, setDocFile] = useState<File | null>(null);
 
   const reloadAll = useCallback(async () => {
     try {
-      const [wRes, aRes] = await Promise.all([
+      const [wRes, aRes, fdRes, vehRes, famRes, assumpRes] = await Promise.all([
         fetch("/api/v1/wealth"),
         fetch("/api/v1/accounts"),
+        fetch("/api/v1/fixed-deposits"),
+        fetch("/api/v1/vehicles"),
+        fetch("/api/v1/family"),
+        fetch("/api/v1/settings/assumptions"),
       ]);
       const wJson = (await readJsonSafe(wRes)) as {
         data?: {
@@ -231,6 +353,14 @@ export default function WealthVaultSection() {
         };
       } | null;
       const aJson = (await readJsonSafe(aRes)) as { data?: LoanAccountOption[] } | null;
+      const fdJson = (await readJsonSafe(fdRes)) as {
+        data?: { fixedDeposits?: FixedDepositRow[]; summary?: { totalPrincipal?: number; totalMaturityValue?: number; maturingWithin60d?: number } };
+      } | null;
+      const vehJson = (await readJsonSafe(vehRes)) as { data?: { vehicles?: VehicleRow[] } } | null;
+      const famJson = (await readJsonSafe(famRes)) as { data?: { members?: unknown[] } } | null;
+      const assumpJson = (await readJsonSafe(assumpRes)) as {
+        data?: { retirement_assumptions?: { currentAge?: number; retirementAge?: number; monthlyRetExpense?: number } };
+      } | null;
 
       if (wRes.ok && wJson?.data) {
         setProperties(wJson.data.properties || []);
@@ -244,6 +374,22 @@ export default function WealthVaultSection() {
             (a) => a.classification === "liability" || /loan|mortgage/i.test(String(a.type || ""))
           )
         );
+      }
+      if (fdRes.ok && fdJson?.data) {
+        setFixedDeposits(fdJson.data.fixedDeposits || []);
+        setFdSummary(fdJson.data.summary || {});
+      }
+      if (vehRes.ok && vehJson?.data?.vehicles) {
+        setVehicles(vehJson.data.vehicles);
+      }
+      if (famRes.ok && Array.isArray(famJson?.data?.members)) {
+        setDependentsCount(Math.max(1, famJson.data.members.length));
+      }
+      if (assumpRes.ok && assumpJson?.data?.retirement_assumptions) {
+        const ra = assumpJson.data.retirement_assumptions;
+        if (ra.currentAge) setCurrentAge(ra.currentAge);
+        if (ra.retirementAge) setRetirementAge(ra.retirementAge);
+        if (ra.monthlyRetExpense) setMonthlyRetExpense(ra.monthlyRetExpense);
       }
     } finally {
       setLoading(false);
@@ -267,14 +413,17 @@ export default function WealthVaultSection() {
     const runAnalytics = async () => {
       try {
         if (tab === "insurance") {
+          const totalLiab =
+            (summary.totalPropertyLoans || 0) +
+            loanAccounts.reduce((s, l) => s + Math.max(0, Number(l.balance) || 0), 0);
           const res = await fetch("/api/v1/calculations/wealth-modules", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               module: "insurance",
               annual_income: annualIncomeForHlv,
-              total_liabilities: summary.totalPropertyLoans || 0,
-              dependents_count: 2,
+              total_liabilities: totalLiab,
+              dependents_count: dependentsCount,
               policies,
             }),
           });
@@ -285,24 +434,90 @@ export default function WealthVaultSection() {
             retirementAccounts.filter((r) => r.scheme_type === t).reduce((s, r) => s + Number(r.current_balance || 0), 0);
           const contribByType = (t: string) =>
             retirementAccounts.filter((r) => r.scheme_type === t).reduce((s, r) => s + Number(r.monthly_contribution || 0), 0);
-          const res = await fetch("/api/v1/calculations/wealth-modules", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              module: "retirement",
-              current_age: currentAge,
-              retirement_age: retirementAge,
-              epf_balance: sumByType("EPF") + sumByType("VPF"),
-              ppf_balance: sumByType("PPF"),
-              nps_balance: sumByType("NPS"),
-              monthly_epf_contribution: contribByType("EPF") + contribByType("VPF"),
-              monthly_ppf_contribution: contribByType("PPF"),
-              monthly_nps_contribution: contribByType("NPS"),
-              expected_monthly_retirement_expense: monthlyRetExpense,
+          const totalCorpus = retirementAccounts.reduce((s, r) => s + Number(r.current_balance || 0), 0);
+          const totalMonthly = retirementAccounts.reduce((s, r) => s + Number(r.monthly_contribution || 0), 0);
+          const yrsToRet = Math.max(1, retirementAge - currentAge);
+
+          const [retRes, wfRes, earlyRes, delayedRes] = await Promise.all([
+            fetch("/api/v1/calculations/wealth-modules", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                module: "retirement",
+                current_age: currentAge,
+                retirement_age: retirementAge,
+                epf_balance: sumByType("EPF") + sumByType("VPF"),
+                ppf_balance: sumByType("PPF"),
+                nps_balance: sumByType("NPS"),
+                monthly_epf_contribution: contribByType("EPF") + contribByType("VPF"),
+                monthly_ppf_contribution: contribByType("PPF"),
+                monthly_nps_contribution: contribByType("NPS"),
+                expected_monthly_retirement_expense: monthlyRetExpense,
+              }),
             }),
-          });
-          const json = (await readJsonSafe(res)) as { data?: typeof retirementAnalysis } | null;
-          if (active && res.ok && json?.data) setRetirementAnalysis(json.data);
+            fetch("/api/v1/calculations/wealth-forecast", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                current_net_worth: totalCorpus,
+                invested_assets: totalCorpus,
+                monthly_sip: totalMonthly,
+                horizon_years: yrsToRet,
+                inflation_rate_pct: 6,
+                expected_monthly_retirement_expense: monthlyRetExpense,
+              }),
+            }),
+            fetch("/api/v1/calculations/wealth-modules", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                module: "retirement",
+                current_age: currentAge,
+                retirement_age: Math.max(currentAge + 1, retirementAge - 5),
+                epf_balance: sumByType("EPF") + sumByType("VPF"),
+                ppf_balance: sumByType("PPF"),
+                nps_balance: sumByType("NPS"),
+                monthly_epf_contribution: contribByType("EPF") + contribByType("VPF"),
+                monthly_ppf_contribution: contribByType("PPF"),
+                monthly_nps_contribution: contribByType("NPS"),
+                expected_monthly_retirement_expense: monthlyRetExpense,
+              }),
+            }),
+            fetch("/api/v1/calculations/wealth-modules", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                module: "retirement",
+                current_age: currentAge,
+                retirement_age: Math.min(85, retirementAge + 5),
+                epf_balance: sumByType("EPF") + sumByType("VPF"),
+                ppf_balance: sumByType("PPF"),
+                nps_balance: sumByType("NPS"),
+                monthly_epf_contribution: contribByType("EPF") + contribByType("VPF"),
+                monthly_ppf_contribution: contribByType("PPF"),
+                monthly_nps_contribution: contribByType("NPS"),
+                expected_monthly_retirement_expense: monthlyRetExpense,
+              }),
+            }),
+          ]);
+          const json = (await readJsonSafe(retRes)) as { data?: typeof retirementAnalysis } | null;
+          if (active && retRes.ok && json?.data) setRetirementAnalysis(json.data);
+          const wfJson = (await readJsonSafe(wfRes)) as {
+            scenarios?: {
+              best_case?: { nominal_wealth?: number; real_wealth?: number };
+              base_case?: { nominal_wealth?: number; real_wealth?: number };
+              adverse_case?: { nominal_wealth?: number; real_wealth?: number };
+            };
+          } | null;
+          const eJson = (await readJsonSafe(earlyRes)) as { data?: { projected_total_corpus_at_retirement?: number } } | null;
+          const dJson = (await readJsonSafe(delayedRes)) as { data?: { projected_total_corpus_at_retirement?: number } } | null;
+          if (active) {
+            setRetirementForecastBands({
+              ...(wfJson?.scenarios || {}),
+              earlyMinus5: eJson?.data?.projected_total_corpus_at_retirement,
+              delayedPlus5: dJson?.data?.projected_total_corpus_at_retirement,
+            });
+          }
         } else if (tab === "life_events") {
           const res = await fetch("/api/v1/wealth/life-events");
           const json = (await readJsonSafe(res)) as { data?: { events?: LifeEventRow[] } } | null;
@@ -316,9 +531,17 @@ export default function WealthVaultSection() {
           const json = (await readJsonSafe(res)) as { data?: PassiveIncomeData } | null;
           if (active && res.ok && json?.data) setPassiveIncome(json.data);
         } else if (tab === "documents") {
-          const res = await fetch("/api/v1/wealth/documents");
+          const params = new URLSearchParams();
+          if (docSearchQ.trim()) params.set("q", docSearchQ.trim());
+          if (docFilterFy.trim()) params.set("financial_year", docFilterFy.trim());
+          const qs = params.toString();
+          const res = await fetch(`/api/v1/wealth/documents${qs ? `?${qs}` : ""}`);
           const json = (await readJsonSafe(res)) as { data?: { documents?: DocumentVaultRow[] } } | null;
           if (active && res.ok && json?.data?.documents) setDocuments(json.data.documents);
+        } else if (tab === "nominees") {
+          const res = await fetch("/api/v1/wealth/nominees");
+          const json = (await readJsonSafe(res)) as { data?: NomineeCoveragePayload } | null;
+          if (active && res.ok && json?.data) setNomineesData(json.data);
         }
       } catch {
         // Non-fatal
@@ -328,7 +551,7 @@ export default function WealthVaultSection() {
     return () => {
       active = false;
     };
-  }, [tab, policies, retirementAccounts, annualIncomeForHlv, currentAge, retirementAge, monthlyRetExpense, summary.totalPropertyLoans]);
+  }, [tab, policies, retirementAccounts, annualIncomeForHlv, currentAge, retirementAge, monthlyRetExpense, summary.totalPropertyLoans, loanAccounts, dependentsCount, docSearchQ, docFilterFy]);
 
   const handleAddProperty = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -371,15 +594,18 @@ export default function WealthVaultSection() {
     setSaving(true);
     try {
       const res = await fetch("/api/v1/wealth", {
-        method: "POST",
+        method: editingPolicyId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(editingPolicyId ? { id: editingPolicyId } : {}),
           kind: "insurance",
           policy_name: polName.trim(),
           provider: polProvider.trim(),
           policy_type: polType,
+          policy_number_masked: polNumberMasked.trim() || null,
           coverage_amount: Number(polCover) || 0,
           premium_amount: Number(polPremium) || 0,
+          premium_frequency: polFreq,
           renewal_date: polRenewal || null,
           nominee_name: polNominee.trim() || null,
         }),
@@ -388,16 +614,101 @@ export default function WealthVaultSection() {
         showToast("Failed to save insurance policy.", "error");
         return;
       }
+      setEditingPolicyId(null);
       setPolName("");
       setPolProvider("");
+      setPolNumberMasked("");
       setPolCover("");
       setPolPremium("");
+      setPolFreq("ANNUAL");
       setPolRenewal("");
       setPolNominee("");
-      showToast("Insurance policy saved!", "success");
+      showToast(editingPolicyId ? "Insurance policy updated!" : "Insurance policy saved!", "success");
       await reloadAll();
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddFd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fdBank.trim() || !fdPrincipal) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/v1/fixed-deposits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bank_name: fdBank.trim(),
+          deposit_name: fdName.trim() || `${fdBank.trim()} FD`,
+          principal_amount: Number(fdPrincipal) || 0,
+          interest_rate_pct: Number(fdRate) || 7,
+          compounding_frequency: fdComp,
+          start_date: fdStart,
+          maturity_date: fdMat,
+        }),
+      });
+      if (!res.ok) {
+        const j = (await readJsonSafe(res)) as { error?: string } | null;
+        showToast(j?.error || "Failed to save Fixed Deposit.", "error");
+        return;
+      }
+      setFdBank("");
+      setFdName("");
+      setFdPrincipal("");
+      showToast("Fixed deposit recorded!", "success");
+      await reloadAll();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vehName.trim() || !vehCost) return;
+    setSaving(true);
+    try {
+      const res = await fetch("/api/v1/vehicles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: vehName.trim(),
+          vehicle_type: vehType,
+          purchase_cost: Number(vehCost) || 0,
+          current_estimated_value: Number(vehVal || vehCost) || 0,
+          annual_depreciation_pct: Number(vehDep) || 15,
+          purchase_date: vehDate || null,
+        }),
+      });
+      if (!res.ok) {
+        showToast("Failed to save vehicle.", "error");
+        return;
+      }
+      setVehName("");
+      setVehCost("");
+      setVehVal("");
+      setVehDate("");
+      showToast("Vehicle asset saved!", "success");
+      await reloadAll();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveRetirementAssumptions = async () => {
+    const res = await fetch("/api/v1/settings/assumptions", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        retirement_assumptions: {
+          currentAge,
+          retirementAge,
+          monthlyRetExpense,
+        },
+      }),
+    });
+    if (res.ok) {
+      showToast("Retirement assumptions saved to profile.", "success");
     }
   };
 
@@ -440,6 +751,10 @@ export default function WealthVaultSection() {
         ? `/api/v1/investments/journal?id=${id}`
         : kind === "documents"
         ? `/api/v1/wealth/documents?id=${id}`
+        : kind === "fixed_deposits"
+        ? `/api/v1/fixed-deposits?id=${id}`
+        : kind === "vehicles"
+        ? `/api/v1/vehicles?id=${id}`
         : `/api/v1/wealth?kind=${kind}&id=${id}`;
     const res = await fetch(endpoint, { method: "DELETE" });
     if (res.ok) {
@@ -525,18 +840,22 @@ export default function WealthVaultSection() {
     if (!docTitle.trim()) return;
     setSaving(true);
     try {
-      let res: Response;
-      if (docFile) {
-        const form = new FormData();
-        form.append("document_type", docType);
-        form.append("title", docTitle.trim());
-        form.append("issuer_or_counterparty", docIssuer.trim());
-        if (docNominee.trim()) form.append("nominee_or_beneficiary", docNominee.trim());
-        if (docExpiry) form.append("expiry_date", docExpiry);
-        form.append("file", docFile);
-        res = await fetch("/api/v1/wealth/documents", { method: "POST", body: form });
-      } else {
-        res = await fetch("/api/v1/wealth/documents", {
+      const submitDoc = async (allowDup: boolean) => {
+        if (docFile) {
+          const form = new FormData();
+          form.append("document_type", docType);
+          form.append("title", docTitle.trim());
+          form.append("issuer_or_counterparty", docIssuer.trim());
+          if (docNominee.trim()) form.append("nominee_or_beneficiary", docNominee.trim());
+          if (docExpiry) form.append("expiry_date", docExpiry);
+          if (docFy.trim()) form.append("financial_year", docFy.trim());
+          if (docTags.trim()) form.append("tags", docTags.trim());
+          if (docParentId) form.append("parent_document_id", docParentId);
+          if (allowDup) form.append("allow_duplicate", "true");
+          form.append("file", docFile);
+          return fetch("/api/v1/wealth/documents", { method: "POST", body: form });
+        }
+        return fetch("/api/v1/wealth/documents", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -545,8 +864,22 @@ export default function WealthVaultSection() {
             issuer_or_counterparty: docIssuer.trim(),
             nominee_or_beneficiary: docNominee.trim() || null,
             expiry_date: docExpiry || null,
+            financial_year: docFy.trim() || null,
+            tags: docTags.split(",").map((t) => t.trim()).filter(Boolean),
+            parent_document_id: docParentId || null,
+            allow_duplicate: allowDup,
           }),
         });
+      };
+
+      let res = await submitDoc(false);
+      if (res.status === 409) {
+        const dupJson = (await readJsonSafe(res)) as { error?: string } | null;
+        if (typeof window !== "undefined" && window.confirm(`${dupJson?.error || "Duplicate file detected."} Upload anyway?`)) {
+          res = await submitDoc(true);
+        } else {
+          return;
+        }
       }
       if (!res.ok) {
         showToast("Failed to store document record.", "error");
@@ -556,6 +889,9 @@ export default function WealthVaultSection() {
       setDocIssuer("");
       setDocNominee("");
       setDocExpiry("");
+      setDocFy("");
+      setDocTags("");
+      setDocParentId("");
       setDocFile(null);
       showToast("Document added to vault!", "success");
       const refresh = await fetch("/api/v1/wealth/documents");
@@ -612,12 +948,15 @@ export default function WealthVaultSection() {
           {(
             [
               { id: "real_estate", label: "Real Estate", icon: Building2 },
+              { id: "fixed_deposits", label: "Fixed Deposits", icon: Landmark },
+              { id: "vehicles", label: "Vehicles", icon: Car },
               { id: "insurance", label: "Insurance", icon: Shield },
               { id: "retirement", label: "Retirement (EPF/PPF/NPS)", icon: PiggyBank },
               { id: "life_events", label: "Life Events", icon: Compass },
               { id: "journal", label: "Decision Journal", icon: BookMarked },
               { id: "passive_income", label: "Passive Income", icon: Coins },
-              { id: "documents", label: "Documents & Nominees", icon: FileLock2 },
+              { id: "documents", label: "Document Vault", icon: FileLock2 },
+              { id: "nominees", label: "Nominee Matrix", icon: Users },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -742,6 +1081,92 @@ export default function WealthVaultSection() {
           </div>
         )}
 
+        {/* FIXED DEPOSITS */}
+        {tab === "fixed_deposits" && (
+          <div className="space-y-4">
+            <Card className="p-4 flex flex-wrap gap-4 text-xs font-mono">
+              <div>Active Principal: <strong>{formatINRClean(fdSummary.totalPrincipal || 0)}</strong></div>
+              <div>Projected Maturity: <strong className="text-emerald-400">{formatINRClean(fdSummary.totalMaturityValue || 0)}</strong></div>
+              <div>Maturing in 60d: <strong>{fdSummary.maturingWithin60d || 0}</strong></div>
+            </Card>
+            <Card className="p-5">
+              <form onSubmit={handleAddFd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <input required placeholder="Bank (e.g. SBI, HDFC)" value={fdBank} onChange={(e) => setFdBank(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs" />
+                <input placeholder="FD Name / Receipt Ref" value={fdName} onChange={(e) => setFdName(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs" />
+                <input required type="number" min={1} placeholder="Principal (₹)" value={fdPrincipal} onChange={(e) => setFdPrincipal(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <input required type="number" step="0.05" min={0} placeholder="Rate % p.a." value={fdRate} onChange={(e) => setFdRate(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <select value={fdComp} onChange={(e) => setFdComp(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs">
+                  <option value="QUARTERLY">Quarterly Compounding</option>
+                  <option value="MONTHLY">Monthly Compounding</option>
+                  <option value="HALF_YEARLY">Half-Yearly Compounding</option>
+                  <option value="ANNUAL">Annual Compounding</option>
+                </select>
+                <input type="date" required value={fdStart} onChange={(e) => setFdStart(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <input type="date" required value={fdMat} onChange={(e) => setFdMat(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>Add FD</Button>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {fixedDeposits.map((fd) => (
+                <Card key={fd.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">
+                      {fd.deposit_name || fd.bank_name} <Badge variant="neutral">{fd.interest_rate_pct}%</Badge>
+                    </div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Principal: {formatINRClean(fd.principal_amount)} · Maturity: {formatINRClean(fd.computed_maturity_amount || fd.maturity_amount || 0)} ({fd.maturity_date})
+                    </div>
+                    {fd.premature_withdrawal_estimate && (
+                      <div className="text-[11px] text-amber-400 font-mono">
+                        Premature Withdrawal Est: {formatINRClean(fd.premature_withdrawal_estimate.premature_value)} (Penalty {fd.premature_penalty_pct}%)
+                      </div>
+                    )}
+                  </div>
+                  <button type="button" aria-label={`Delete ${fd.deposit_name || fd.bank_name}`} onClick={() => void handleDelete("fixed_deposits", fd.id)} className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer">
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* VEHICLES */}
+        {tab === "vehicles" && (
+          <div className="space-y-4">
+            <Card className="p-5">
+              <form onSubmit={handleAddVehicle} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <input required placeholder="Vehicle Name (e.g. Creta SX)" value={vehName} onChange={(e) => setVehName(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs" />
+                <select value={vehType} onChange={(e) => setVehType(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs">
+                  <option value="CAR">Car</option>
+                  <option value="TWO_WHEELER">Two Wheeler</option>
+                  <option value="EV">Electric Vehicle</option>
+                  <option value="OTHER">Other</option>
+                </select>
+                <input required type="number" min={0} placeholder="Purchase Cost (₹)" value={vehCost} onChange={(e) => setVehCost(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <input type="number" min={0} placeholder="Current Value (₹)" value={vehVal} onChange={(e) => setVehVal(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <input type="number" min={0} max={100} placeholder="Dep %/yr" value={vehDep} onChange={(e) => setVehDep(e.target.value)} className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono" />
+                <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>Add Vehicle</Button>
+              </form>
+            </Card>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {vehicles.map((v) => (
+                <Card key={v.id} className="p-4 flex items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm">{v.name} <Badge variant="neutral">{v.vehicle_type}</Badge></div>
+                    <div className="text-xs font-mono text-[var(--app-muted)]">
+                      Current Valuation: {formatINRClean(v.current_estimated_value)} · Cost: {formatINRClean(v.purchase_cost)}
+                    </div>
+                  </div>
+                  <button type="button" aria-label={`Delete ${v.name}`} onClick={() => void handleDelete("vehicles", v.id)} className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer">
+                    <Trash2 size={14} />
+                  </button>
+                </Card>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* INSURANCE */}
         {tab === "insurance" && (
           <div className="space-y-4">
@@ -775,10 +1200,26 @@ export default function WealthVaultSection() {
                     Missing nominee on: {insuranceAnalysis.policies_missing_nominee?.join(", ")}
                   </div>
                 )}
+                <div className="flex flex-wrap gap-4 text-[11px] font-mono text-[var(--app-muted)]">
+                  {insuranceAnalysis.total_annual_premium !== undefined && (
+                    <span>Normalized Annual Premium: <strong className="text-[var(--app-fg)]">{formatINRClean(insuranceAnalysis.total_annual_premium)}</strong></span>
+                  )}
+                  {(insuranceAnalysis.upcoming_renewals_60d?.length || 0) > 0 && (
+                    <span className="text-amber-400">
+                      Renewals in 60d: {insuranceAnalysis.upcoming_renewals_60d!.map((r) => `${r.policy_name} (${r.renewal_date})`).join(", ")}
+                    </span>
+                  )}
+                </div>
               </Card>
             )}
 
             <Card className="p-5">
+              {editingPolicyId && (
+                <div className="mb-2 flex items-center justify-between text-xs text-emerald-400">
+                  <span>Editing existing policy</span>
+                  <button type="button" onClick={() => setEditingPolicyId(null)} className="hover:underline cursor-pointer">Cancel</button>
+                </div>
+              )}
               <form onSubmit={handleAddPolicy} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <input
                   required
@@ -802,7 +1243,16 @@ export default function WealthVaultSection() {
                   <option value="LIFE">Life / Endowment</option>
                   <option value="HEALTH">Health Insurance</option>
                   <option value="CRITICAL_ILLNESS">Critical Illness</option>
+                  <option value="MOTOR">Motor Insurance</option>
+                  <option value="HOME">Home Insurance</option>
+                  <option value="OTHER">Other Insurance</option>
                 </select>
+                <input
+                  placeholder="Policy Number (Masked e.g. XXXX8921)"
+                  value={polNumberMasked}
+                  onChange={(e) => setPolNumberMasked(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                />
                 <input
                   type="number"
                   min={0}
@@ -811,29 +1261,40 @@ export default function WealthVaultSection() {
                   onChange={(e) => setPolCover(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
                 />
-                <input
-                  type="number"
-                  min={0}
-                  placeholder="Annual Premium (₹)"
-                  value={polPremium}
-                  onChange={(e) => setPolPremium(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                />
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Premium (₹)"
+                    value={polPremium}
+                    onChange={(e) => setPolPremium(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
+                  />
+                  <select value={polFreq} onChange={(e) => setPolFreq(e.target.value as typeof polFreq)} className="px-2 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs">
+                    <option value="ANNUAL">Annual</option>
+                    <option value="HALF_YEARLY">Half-Yearly</option>
+                    <option value="QUARTERLY">Quarterly</option>
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="SINGLE">Single</option>
+                  </select>
+                </div>
                 <input
                   type="date"
                   value={polRenewal}
                   onChange={(e) => setPolRenewal(e.target.value)}
                   className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
                 />
-                <input
-                  placeholder="Nominee Name"
-                  value={polNominee}
-                  onChange={(e) => setPolNominee(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
-                  Add Policy
-                </Button>
+                <div className="flex gap-2">
+                  <input
+                    placeholder="Nominee Name"
+                    value={polNominee}
+                    onChange={(e) => setPolNominee(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  />
+                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
+                    {editingPolicyId ? "Save" : "Add"}
+                  </Button>
+                </div>
               </form>
             </Card>
 
@@ -853,14 +1314,35 @@ export default function WealthVaultSection() {
                       {pol.renewal_date ? ` · Renewal: ${pol.renewal_date}` : ""}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${pol.policy_name}`}
-                    onClick={() => void handleDelete("insurance", pol.id)}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Edit ${pol.policy_name}`}
+                      onClick={() => {
+                        setEditingPolicyId(pol.id);
+                        setPolName(pol.policy_name);
+                        setPolProvider(pol.provider || "");
+                        setPolType(pol.policy_type as typeof polType);
+                        setPolNumberMasked(pol.policy_number_masked || "");
+                        setPolCover(String(pol.coverage_amount));
+                        setPolPremium(String(pol.premium_amount));
+                        setPolFreq((pol.premium_frequency as typeof polFreq) || "ANNUAL");
+                        setPolRenewal(pol.renewal_date || "");
+                        setPolNominee(pol.nominee_name || "");
+                      }}
+                      className="p-2 rounded-lg text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${pol.policy_name}`}
+                      onClick={() => void handleDelete("insurance", pol.id)}
+                      className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </Card>
               ))}
             </div>
@@ -1101,6 +1583,8 @@ export default function WealthVaultSection() {
                   <option value="LOAN_DOCUMENT">Loan Agreement</option>
                   <option value="TAX_DOCUMENT">Tax / ITR Document</option>
                   <option value="BANK_STATEMENT">Bank Statement</option>
+                  <option value="INVESTMENT_STATEMENT">Investment / CAS Statement</option>
+                  <option value="RECEIPT">Financial Receipt</option>
                 </select>
                 <input
                   required
@@ -1133,6 +1617,32 @@ export default function WealthVaultSection() {
                     Save
                   </Button>
                 </div>
+                <div className="sm:col-span-2 lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                  <input
+                    placeholder="Financial Year (e.g. FY2026-27)"
+                    value={docFy}
+                    onChange={(e) => setDocFy(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  />
+                  <input
+                    placeholder="Tags (comma-separated, e.g. 80D, health)"
+                    value={docTags}
+                    onChange={(e) => setDocTags(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  />
+                  <select
+                    value={docParentId}
+                    onChange={(e) => setDocParentId(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
+                  >
+                    <option value="">New Document (v1)</option>
+                    {documents.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        New version of: {d.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="sm:col-span-2 lg:col-span-5 flex items-center justify-between gap-3 pt-1">
                   <input
                     type="file"
@@ -1146,6 +1656,23 @@ export default function WealthVaultSection() {
                 </div>
               </form>
             </Card>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--app-muted)]" />
+                <input
+                  placeholder="Search vault documents by title, issuer, or tag..."
+                  value={docSearchQ}
+                  onChange={(e) => setDocSearchQ(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs"
+                />
+              </div>
+              <input
+                placeholder="Filter FY (e.g. FY2026-27)"
+                value={docFilterFy}
+                onChange={(e) => setDocFilterFy(e.target.value)}
+                className="w-44 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-mono"
+              />
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {documents.map((doc) => (
                 <Card key={doc.id} className="p-4 flex items-start justify-between gap-3">
@@ -1221,27 +1748,67 @@ export default function WealthVaultSection() {
                 </label>
               </div>
               {retirementAnalysis && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 text-xs font-mono">
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                    <div className="text-[var(--app-muted)]">Projected Corpus</div>
-                    <div className="text-base font-bold">
-                      {formatINRClean(retirementAnalysis.projected_total_corpus_at_retirement || 0)}
+                <div className="space-y-3 pt-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs font-mono">
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <div className="text-[var(--app-muted)]">Projected Corpus</div>
+                      <div className="text-base font-bold">
+                        {formatINRClean(retirementAnalysis.projected_total_corpus_at_retirement || 0)}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <div className="text-[var(--app-muted)]">Required Corpus</div>
+                      <div className="text-base font-bold">{formatINRClean(retirementAnalysis.required_corpus || 0)}</div>
+                    </div>
+                    <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                      <div className="text-[var(--app-muted)]">Shortfall / Extra Monthly SIP</div>
+                      <div className="text-base font-bold">
+                        {retirementAnalysis.on_track
+                          ? "On Track"
+                          : `${formatINRClean(retirementAnalysis.shortfall || 0)} (+${formatINRClean(
+                              retirementAnalysis.additional_monthly_sip_needed || 0
+                            )}/mo)`}
+                      </div>
                     </div>
                   </div>
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                    <div className="text-[var(--app-muted)]">Required Corpus</div>
-                    <div className="text-base font-bold">{formatINRClean(retirementAnalysis.required_corpus || 0)}</div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                    <span className="text-[var(--app-muted)]">
+                      {retirementAnalysis.corpus_depletion_age
+                        ? `Estimated corpus depletion age: ${retirementAnalysis.corpus_depletion_age} (post-retirement withdrawal schedule active)`
+                        : "Corpus sustains withdrawals past age 90 under base return/inflation assumptions"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveRetirementAssumptions()}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                    >
+                      Save Retirement Plan
+                    </button>
                   </div>
-                  <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
-                    <div className="text-[var(--app-muted)]">Shortfall / Extra Monthly SIP</div>
-                    <div className="text-base font-bold">
-                      {retirementAnalysis.on_track
-                        ? "On Track"
-                        : `${formatINRClean(retirementAnalysis.shortfall || 0)} (+${formatINRClean(
-                            retirementAnalysis.additional_monthly_sip_needed || 0
-                          )}/mo)`}
+                  {retirementForecastBands && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-[11px] font-mono">
+                      <div className="p-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)]">
+                        <div className="text-[var(--app-muted)]">Pessimistic Corpus</div>
+                        <div className="font-bold text-rose-400">{formatINRClean(retirementForecastBands.adverse_case?.nominal_wealth || 0)}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)]">
+                        <div className="text-[var(--app-muted)]">Base Case Corpus</div>
+                        <div className="font-bold">{formatINRClean(retirementForecastBands.base_case?.nominal_wealth || 0)}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)]">
+                        <div className="text-[var(--app-muted)]">Optimistic Corpus</div>
+                        <div className="font-bold text-emerald-400">{formatINRClean(retirementForecastBands.best_case?.nominal_wealth || 0)}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)]">
+                        <div className="text-[var(--app-muted)]">Early Retire (-5y, age {Math.max(currentAge + 1, retirementAge - 5)})</div>
+                        <div className="font-bold">{formatINRClean(retirementForecastBands.earlyMinus5 || 0)}</div>
+                      </div>
+                      <div className="p-2.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-card-subtle)]">
+                        <div className="text-[var(--app-muted)]">Delayed Retire (+5y, age {Math.min(85, retirementAge + 5)})</div>
+                        <div className="font-bold text-sky-400">{formatINRClean(retirementForecastBands.delayedPlus5 || 0)}</div>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
               )}
             </Card>
@@ -1322,318 +1889,61 @@ export default function WealthVaultSection() {
           </div>
         )}
 
-        {/* LIFE EVENTS MANAGER */}
-        {tab === "life_events" && (
+        {/* NOMINEE & ESTATE COVERAGE MATRIX */}
+        {tab === "nominees" && (
           <div className="space-y-4">
-            <Card className="p-5">
-              <form onSubmit={handleAddLifeEvent} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <input
-                  required
-                  placeholder="Milestone Title (e.g. Home Down Payment)"
-                  value={evTitle}
-                  onChange={(e) => setEvTitle(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <select
-                  value={evType}
-                  onChange={(e) => setEvType(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                >
-                  <option value="HOME_PURCHASE">Home Purchase</option>
-                  <option value="VEHICLE_PURCHASE">Vehicle Purchase</option>
-                  <option value="EDUCATION">Education</option>
-                  <option value="MARRIAGE">Marriage</option>
-                  <option value="EMERGENCY_RESERVE">Emergency Reserve</option>
-                  <option value="RETIREMENT">Retirement</option>
-                </select>
-                <input
-                  type="date"
-                  required
-                  value={evDate}
-                  onChange={(e) => setEvDate(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                />
-                <input
-                  type="number"
-                  min={0}
-                  required
-                  placeholder="Estimated Cost (₹)"
-                  value={evCost}
-                  onChange={(e) => setEvCost(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                />
-                <div className="flex gap-2">
-                  <input
-                    type="number"
-                    min={0}
-                    placeholder="Down Payment (₹)"
-                    value={evDown}
-                    onChange={(e) => setEvDown(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                  />
-                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
-                    Add
-                  </Button>
-                </div>
-              </form>
-            </Card>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {lifeEvents.map((ev) => (
-                <Card key={ev.id} className="p-4 flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="font-bold text-sm">
-                      {ev.title} <Badge variant="neutral">{ev.event_type}</Badge>
-                    </div>
-                    <div className="text-xs font-mono text-[var(--app-muted)]">
-                      Target: {ev.target_date} · Cost: {formatINRClean(ev.estimated_cost)} · Loan Gap:{" "}
-                      {formatINRClean(ev.loan_requirement)}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${ev.title}`}
-                    onClick={() => void handleDelete("life_events", ev.id)}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </Card>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* INVESTMENT DECISION JOURNAL */}
-        {tab === "journal" && (
-          <div className="space-y-4">
-            <Card className="p-5">
-              <form onSubmit={handleAddJournalEntry} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <select
-                  value={jAssetClass}
-                  onChange={(e) => setJAssetClass(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                >
-                  <option value="STOCK">Stock</option>
-                  <option value="MUTUAL_FUND">Mutual Fund</option>
-                  <option value="BOND">Bond</option>
-                  <option value="BULLION">Bullion / Gold</option>
-                </select>
-                <input
-                  required
-                  placeholder="Symbol / Scheme (e.g. TCS)"
-                  value={jSymbol}
-                  onChange={(e) => setJSymbol(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <input
-                  required
-                  placeholder="Investment Thesis"
-                  value={jThesis}
-                  onChange={(e) => setJThesis(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <input
-                  type="number"
-                  step="0.5"
-                  placeholder="Expected Return % p.a."
-                  value={jExpectedRet}
-                  onChange={(e) => setJExpectedRet(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                />
-                <div className="flex gap-2">
-                  <input
-                    placeholder="Exit Conditions"
-                    value={jExitCond}
-                    onChange={(e) => setJExitCond(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                  />
-                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
-                    Log
-                  </Button>
-                </div>
-              </form>
-            </Card>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {journalEntries.map((entry) => (
-                <Card key={entry.id} className="p-4 flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="font-bold text-sm">
-                      {entry.symbol_or_scheme} <Badge variant="neutral">{entry.asset_class}</Badge>
-                    </div>
-                    <p className="text-xs text-[var(--app-muted)]">{entry.thesis}</p>
-                    <div className="text-[11px] font-mono text-[var(--app-muted)]">
-                      Target: {entry.expected_annual_return_pct}% p.a.
-                      {entry.actual_return_pct !== null
-                        ? ` · Matched Holding Return: ${entry.actual_return_pct}% (Variance: ${
-                            (entry.variance_vs_expected_pct || 0) >= 0 ? "+" : ""
-                          }${entry.variance_vs_expected_pct}%)`
-                        : " · No matched active holding yet"}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${entry.symbol_or_scheme}`}
-                    onClick={() => void handleDelete("journal", entry.id)}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </Card>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* PASSIVE INCOME TRACKER */}
-        {tab === "passive_income" && (
-          <div className="space-y-4">
-            {passiveIncome ? (
+            {nomineesData ? (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <Card className="p-5 space-y-2">
-                    <div className="text-[11px] font-mono uppercase text-emerald-600 dark:text-emerald-400">
-                      Confirmed Received Passive Income
-                    </div>
-                    <div className="text-2xl font-extrabold font-mono">
-                      {formatINRClean(passiveIncome.confirmedReceived.total)}
-                    </div>
-                    <div className="text-xs font-mono text-[var(--app-muted)]">
-                      Dividends: {formatINRClean(passiveIncome.confirmedReceived.dividends)} · Interest/Coupons:{" "}
-                      {formatINRClean(passiveIncome.confirmedReceived.interestAndCoupons)} · Rental:{" "}
-                      {formatINRClean(passiveIncome.confirmedReceived.rentalIncome)}
-                    </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+                  <Card className="p-4">
+                    <div className="text-[var(--app-muted)]">Tracked Assets</div>
+                    <div className="text-lg font-bold">{nomineesData.summary.totalAssetsTracked}</div>
                   </Card>
-                  <Card className="p-5 space-y-2">
-                    <div className="text-[11px] font-mono uppercase text-sky-500">
-                      Expected Annual Passive Run-Rate (Estimated)
-                    </div>
-                    <div className="text-2xl font-extrabold font-mono">
-                      {formatINRClean(passiveIncome.expectedAnnualRunRate.totalGrossAnnual)}
-                    </div>
-                    <div className="text-xs font-mono text-[var(--app-muted)]">
-                      Bond Coupons: {formatINRClean(passiveIncome.expectedAnnualRunRate.bondCouponsAndFdInterest)} · Gross Rent:{" "}
-                      {formatINRClean(passiveIncome.expectedAnnualRunRate.grossRentalIncome)} (~
-                      {formatINRClean(passiveIncome.expectedAnnualRunRate.estimatedMonthlyAverage)}/mo)
-                    </div>
+                  <Card className="p-4">
+                    <div className="text-[var(--app-muted)]">Nominee Coverage</div>
+                    <div className="text-lg font-bold text-emerald-400">{nomineesData.summary.coveragePct}%</div>
+                  </Card>
+                  <Card className="p-4">
+                    <div className="text-[var(--app-muted)]">Missing Nominees</div>
+                    <div className="text-lg font-bold text-amber-400">{nomineesData.summary.missingCount}</div>
+                  </Card>
+                  <Card className="p-4">
+                    <div className="text-[var(--app-muted)]">Estate Vault Records</div>
+                    <div className="text-lg font-bold">{nomineesData.summary.estateDocumentsCount}</div>
                   </Card>
                 </div>
-                <Card className="p-4 space-y-2">
-                  <div className="text-xs font-bold">Recent Confirmed Passive Receipts</div>
-                  {passiveIncome.recentConfirmed.length === 0 ? (
-                    <div className="text-xs text-[var(--app-muted)]">No confirmed passive income entries recorded yet.</div>
-                  ) : (
-                    passiveIncome.recentConfirmed.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between text-xs py-1 border-b border-[var(--app-border-subtle)] last:border-0">
-                        <span>
-                          <span className="font-mono text-[var(--app-muted)] mr-2">{item.date}</span>
-                          {item.title}
-                        </span>
-                        <span className="font-mono font-bold text-emerald-500">+{formatINRClean(item.amount)}</span>
-                      </div>
-                    ))
-                  )}
+                <Card className="p-4 overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="text-[var(--app-muted)] border-b border-[var(--app-border)]">
+                      <tr>
+                        <th className="py-2 px-2 text-left">Asset Class</th>
+                        <th className="py-2 px-2 text-left">Asset / Policy</th>
+                        <th className="py-2 px-2 text-left">Nominee</th>
+                        <th className="py-2 px-2 text-left">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--app-border-subtle)]">
+                      {nomineesData.items.map((item) => (
+                        <tr key={`${item.assetClass}-${item.id}`}>
+                          <td className="py-2 px-2 font-mono text-[11px]">{item.assetClass}</td>
+                          <td className="py-2 px-2 font-semibold">{item.name}</td>
+                          <td className="py-2 px-2 text-[var(--app-muted)]">
+                            {item.nomineeName ? `${item.nomineeName}${item.nomineeRelation ? ` (${item.nomineeRelation})` : ""}` : "—"}
+                          </td>
+                          <td className="py-2 px-2">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${item.hasNominee ? "bg-emerald-500/15 text-emerald-400" : "bg-amber-500/15 text-amber-400"}`}>
+                              {item.hasNominee ? "Nominated" : "Missing"}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </Card>
               </>
             ) : (
-              <div className="text-xs text-[var(--app-muted)]">Aggregating passive income streams...</div>
+              <div className="text-xs text-[var(--app-muted)]">Loading consolidated nominee registry...</div>
             )}
-          </div>
-        )}
-
-        {/* FINANCIAL DOCUMENT & ESTATE NOMINEE VAULT */}
-        {tab === "documents" && (
-          <div className="space-y-4">
-            <Card className="p-5">
-              <form onSubmit={handleAddDocument} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                <select
-                  value={docType}
-                  onChange={(e) => setDocType(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                >
-                  <option value="INSURANCE_POLICY">Insurance Policy</option>
-                  <option value="ESTATE_NOMINEE">Estate &amp; Nominee Record</option>
-                  <option value="PROPERTY_DOCUMENT">Property Deed / Record</option>
-                  <option value="LOAN_DOCUMENT">Loan Agreement</option>
-                  <option value="TAX_DOCUMENT">Tax / ITR Document</option>
-                  <option value="BANK_STATEMENT">Bank Statement</option>
-                </select>
-                <input
-                  required
-                  placeholder="Document / Asset Title"
-                  value={docTitle}
-                  onChange={(e) => setDocTitle(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <input
-                  placeholder="Issuer / Custodian (e.g. HDFC)"
-                  value={docIssuer}
-                  onChange={(e) => setDocIssuer(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <input
-                  placeholder="Registered Nominee / Beneficiary"
-                  value={docNominee}
-                  onChange={(e) => setDocNominee(e.target.value)}
-                  className="px-3 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs"
-                />
-                <div className="flex gap-2 items-center">
-                  <input
-                    type="date"
-                    title="Expiry / Renewal Date"
-                    value={docExpiry}
-                    onChange={(e) => setDocExpiry(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono"
-                  />
-                  <Button type="submit" size="sm" variant="primary" loading={saving} icon={<Plus size={14} />}>
-                    Save
-                  </Button>
-                </div>
-                <div className="sm:col-span-2 lg:col-span-5 flex items-center justify-between gap-3 pt-1">
-                  <input
-                    type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.csv,.xlsx"
-                    onChange={(e) => setDocFile(e.target.files?.[0] || null)}
-                    className="text-xs text-[var(--app-muted)]"
-                  />
-                  <span className="text-[11px] font-mono text-[var(--app-muted)]">
-                    Private encrypted vault (`financial-vault`, max 10 MB, short-lived signed access only)
-                  </span>
-                </div>
-              </form>
-            </Card>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {documents.map((doc) => (
-                <Card key={doc.id} className="p-4 flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="font-bold text-sm">
-                      {doc.title} <Badge variant="neutral">{doc.document_type}</Badge>
-                    </div>
-                    <div className="text-xs text-[var(--app-muted)]">
-                      {doc.issuer_or_counterparty || "User Record"}
-                      {doc.nominee_or_beneficiary ? ` · Nominee: ${doc.nominee_or_beneficiary}` : ""}
-                      {doc.expiry_date ? ` · Expires: ${doc.expiry_date}` : ""}
-                    </div>
-                    {doc.storage_path && (
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenSignedDoc(doc.id)}
-                        className="text-[11px] font-mono text-emerald-500 hover:underline cursor-pointer"
-                      >
-                        Open Private Document ({doc.file_name || "file"})
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Delete ${doc.title}`}
-                    onClick={() => void handleDelete("documents", doc.id)}
-                    className="p-2 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </Card>
-              ))}
-            </div>
           </div>
         )}
       </div>

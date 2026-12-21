@@ -458,6 +458,102 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   });
   const [loadingCounts, setLoadingCounts] = useState(true);
   const [exportingTarget, setExportingTarget] = useState<string | null>(null);
+  const [importedStatements, setImportedStatements] = useState<Array<{
+    id: string;
+    bank_name?: string;
+    account_number_last4?: string | null;
+    file_name?: string | null;
+    status?: string;
+    transactions_count?: number;
+    imported_at?: string;
+  }>>([]);
+  const [rollingBackStmtId, setRollingBackStmtId] = useState<string | null>(null);
+  const [notifPrefs, setNotifPrefs] = useState<{
+    in_app_enabled: boolean;
+    email_enabled: boolean;
+    cc_due_days_before: number;
+    cc_utilization_threshold_pct: number;
+    emi_due_days_before: number;
+    insurance_renewal_days_before: number;
+    fd_maturity_days_before: number;
+    document_expiry_days_before: number;
+    missed_payment_alerts: boolean;
+    weekly_digest: boolean;
+  }>({
+    in_app_enabled: true,
+    email_enabled: false,
+    cc_due_days_before: 5,
+    cc_utilization_threshold_pct: 30,
+    emi_due_days_before: 3,
+    insurance_renewal_days_before: 30,
+    fd_maturity_days_before: 14,
+    document_expiry_days_before: 30,
+    missed_payment_alerts: true,
+    weekly_digest: true,
+  });
+  const [savingNotifPrefs, setSavingNotifPrefs] = useState(false);
+
+  const loadImportedStatements = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/statements");
+      const j = await readJsonSafe<{ success?: boolean; data?: { statements?: typeof importedStatements } }>(res);
+      if (res.ok && j?.success && Array.isArray(j.data?.statements)) {
+        setImportedStatements(j.data.statements);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const handleRollbackStatement = async (stmtId: string) => {
+    setRollingBackStmtId(stmtId);
+    try {
+      const res = await fetch(`/api/v1/statements?id=${encodeURIComponent(stmtId)}&purge_transactions=true`, {
+        method: "DELETE",
+      });
+      const j = await readJsonSafe<{ success?: boolean }>(res);
+      if (!res.ok || !j?.success) {
+        showToast("Rollback Failed", "Could not roll back imported statement.", "error");
+        return;
+      }
+      showToast("Statement Rolled Back", "Imported statement and linked transactions were safely removed.", "success");
+      await loadImportedStatements();
+    } catch {
+      showToast("Rollback Failed", "Network error rolling back statement.", "error");
+    } finally {
+      setRollingBackStmtId(null);
+    }
+  };
+
+  const loadNotificationPrefs = useCallback(async () => {
+    try {
+      const res = await fetch("/api/v1/notifications");
+      const j = await readJsonSafe<{ success?: boolean; data?: { preferences?: typeof notifPrefs } }>(res);
+      if (res.ok && j?.success && j.data?.preferences) {
+        setNotifPrefs((prev) => ({ ...prev, ...j.data!.preferences }));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const saveNotificationPrefs = async () => {
+    setSavingNotifPrefs(true);
+    try {
+      const res = await fetch("/api/v1/notifications", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(notifPrefs),
+      });
+      if (res.ok) {
+        showToast("Preferences Saved", "In-app alert thresholds and reminder windows updated.", "success");
+      }
+    } catch {
+      showToast("Save Failed", "Could not update notification preferences.", "error");
+    } finally {
+      setSavingNotifPrefs(false);
+    }
+  };
   const inFlightTelegramRef = useRef<boolean>(false);
   const inFlightZerodhaRef = useRef<boolean>(false);
 
@@ -900,6 +996,12 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   }, [telegramData.is_linked]);
 
   useEffect(() => {
+    if (activeTab === "statements") {
+      const t = setTimeout(() => {
+        void loadImportedStatements();
+      }, 0);
+      return () => clearTimeout(t);
+    }
     if (activeTab === "integrations") {
       const initTimer = setTimeout(() => {
         void fetchTelegramStatus(false);
@@ -908,6 +1010,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         void fetchGmailStatus(false);
         void fetchStoredBankPasswords();
         void fetchAutomationStatus();
+        void loadNotificationPrefs();
       }, 0);
 
       const onFocus = () => {
@@ -932,7 +1035,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         clearInterval(interval);
       };
     }
-  }, [activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus]);
+  }, [activeTab, fetchTelegramStatus, fetchZerodhaStatus, fetchBinanceStatus, fetchGmailStatus, fetchStoredBankPasswords, fetchAutomationStatus, loadImportedStatements, loadNotificationPrefs]);
 
   // Handle Zerodha URL Redirects / Callbacks and section deep links
   useEffect(() => {
@@ -3095,6 +3198,19 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                   >
                     Backup JSON
                   </Button>
+
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
+                    icon={<FileSpreadsheet size={11} className="text-emerald-400" />}
+                    onClick={() => {
+                      window.open("/api/v1/workspace/export?format=xlsx&entity=all", "_blank", "noopener,noreferrer");
+                    }}
+                    title="Export complete multi-sheet Excel Workbook (.xlsx)"
+                  >
+                    Excel (.xlsx)
+                  </Button>
                 </div>
               </div>
 
@@ -3157,12 +3273,144 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                 })}
               </div>
             </Card>
+
+            <Card className="p-4 sm:p-5 space-y-3 mt-4">
+              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
+                <div>
+                  <h3 className="text-xs font-bold text-[var(--app-fg)]">Imported Statements History &amp; Rollback</h3>
+                  <p className="text-[11px] text-[var(--app-muted)]">Audit ingested bank statements or roll back an import safely</p>
+                </div>
+                <Badge variant="neutral" size="xs">{importedStatements.length} files</Badge>
+              </div>
+              {importedStatements.length === 0 ? (
+                <div className="text-xs text-[var(--app-muted)] py-2">No imported statements recorded yet.</div>
+              ) : (
+                <div className="divide-y divide-[var(--app-border-subtle)]">
+                  {importedStatements.slice(0, 12).map((st) => (
+                    <div key={st.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--app-fg)] truncate">{st.file_name || st.bank_name || "Statement"}</div>
+                        <div className="text-[11px] text-[var(--app-muted)] font-mono">
+                          {st.bank_name || "Bank"} {st.account_number_last4 ? `••••${st.account_number_last4}` : ""} • {st.transactions_count ?? 0} txns • {st.status || "IMPORTED"}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        loading={rollingBackStmtId === st.id}
+                        onClick={() => void handleRollbackStatement(st.id)}
+                      >
+                        Rollback
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
           </div>
         )}
 
         {/* TAB 3: INTEGRATIONS & BOTS */}
         {activeTab === "integrations" && (
           <div className="space-y-6 animate-in fade-in duration-200">
+            {/* UNIFIED INTEGRATION HEALTH CENTRE */}
+            <Card className="p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--app-border-subtle)]">
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--app-fg)]">Integration Health Centre</h2>
+                  <p className="text-xs text-[var(--app-muted)]">
+                    Read-only permission posture, token health, recent sync jobs, and notification schedules. Never exposes raw tokens.
+                  </p>
+                </div>
+                <Badge variant="emerald" size="xs">READ-ONLY SCOPE VERIFIED</Badge>
+              </div>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Gmail OAuth</div>
+                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
+                    {gmailStatus.connected ? "Connected (Read-Only)" : "Not Connected"}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Zerodha Kite</div>
+                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
+                    {zerodhaStatus.connected ? "Connected (Daily 6 AM IST Expiry)" : zerodhaStatus.configured ? "Credentials Saved" : "Disconnected"}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Binance Spot</div>
+                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
+                    {binanceStatus.connected ? `Connected (${binanceStatus.assetsCount} assets)` : "Disconnected"}
+                  </div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Telegram Bot</div>
+                  <div className="font-bold mt-0.5 text-[var(--app-fg)]">
+                    {telegramData.is_linked ? "Linked" : "Not Linked"}
+                  </div>
+                </div>
+              </div>
+              {Array.isArray(automationStatus?.recentJobs) && automationStatus.recentJobs.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[10px] font-mono uppercase text-[var(--app-muted)]">Recent Automation &amp; Sync Runs</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {automationStatus.recentJobs.slice(0, 6).map((j) => (
+                      <div key={j.id} className="px-3 py-2 rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] text-[11px] flex items-center justify-between gap-2">
+                        <span className="font-mono truncate">{j.job_type}</span>
+                        <Badge variant={j.status === "COMPLETED" || j.status === "SUCCESS" ? "emerald" : "warning"} size="xs">{j.status}</Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </Card>
+
+            {/* IN-APP NOTIFICATION PREFERENCES */}
+            <Card className="p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--app-border-subtle)]">
+                <div>
+                  <h2 className="text-sm font-bold text-[var(--app-fg)]">Alert &amp; Reminder Preferences</h2>
+                  <p className="text-xs text-[var(--app-muted)]">Configure lead days and thresholds for CC due, EMI, FD maturity, insurance renewal, and vault expiry alerts.</p>
+                </div>
+                <Button type="button" variant="primary" size="xs" loading={savingNotifPrefs} onClick={() => void saveNotificationPrefs()}>
+                  Save Alert Rules
+                </Button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[var(--app-muted)] block">CC Due Lead (Days)</span>
+                  <input type="number" min={1} max={30} value={notifPrefs.cc_due_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, cc_due_days_before: Number(e.target.value) || 5 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[var(--app-muted)] block">CC Util Alert (%)</span>
+                  <input type="number" min={5} max={100} value={notifPrefs.cc_utilization_threshold_pct} onChange={(e) => setNotifPrefs((p) => ({ ...p, cc_utilization_threshold_pct: Number(e.target.value) || 30 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[var(--app-muted)] block">EMI Lead (Days)</span>
+                  <input type="number" min={1} max={30} value={notifPrefs.emi_due_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, emi_due_days_before: Number(e.target.value) || 3 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[var(--app-muted)] block">FD Maturity (Days)</span>
+                  <input type="number" min={1} max={90} value={notifPrefs.fd_maturity_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, fd_maturity_days_before: Number(e.target.value) || 14 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-[var(--app-muted)] block">Insurance/Doc (Days)</span>
+                  <input type="number" min={1} max={90} value={notifPrefs.insurance_renewal_days_before} onChange={(e) => setNotifPrefs((p) => ({ ...p, insurance_renewal_days_before: Number(e.target.value) || 30 }))} className="w-full px-2.5 py-1.5 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] font-mono" />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-4 text-xs pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={notifPrefs.in_app_enabled} onChange={(e) => setNotifPrefs((p) => ({ ...p, in_app_enabled: e.target.checked }))} />
+                  <span>In-App Bell Alerts</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={notifPrefs.missed_payment_alerts} onChange={(e) => setNotifPrefs((p) => ({ ...p, missed_payment_alerts: e.target.checked }))} />
+                  <span>Missed Payment &amp; Overdue Alerts</span>
+                </label>
+              </div>
+            </Card>
+
             {/* MODEL CONTEXT PROTOCOL (MCP) CARD */}
             <McpIntegrationCard userId={userId} />
 

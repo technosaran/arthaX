@@ -17,7 +17,8 @@ export type CronJobName =
   | "zerodha-post-market-sync"
   | "outbox-worker"
   | "gmail-periodic-sync"
-  | "render-keepalive";
+  | "render-keepalive"
+  | "recurring-rules-job";
 
 export interface VercelScheduleEntry {
   schedule: string;
@@ -111,6 +112,7 @@ const SLOT_TTL_SECONDS: Record<CronJobName, number> = {
   "gmail-periodic-sync": 3_600,
   "outbox-worker": 1_800,
   "render-keepalive": 600,
+  "recurring-rules-job": 86_400,
 };
 
 const SAFE_SLOT_PATTERN = /^[a-zA-Z0-9:_-]{4,64}$/;
@@ -433,6 +435,10 @@ export function computeCronScheduleSlot(
     case "render-keepalive": {
       const bucketMin = Math.floor(minute / 5) * 5;
       slot = `${dateStr}T${hh}:${String(bucketMin).padStart(2, "0")}`;
+      break;
+    }
+    case "recurring-rules-job": {
+      slot = dateStr;
       break;
     }
   }

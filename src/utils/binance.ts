@@ -338,6 +338,54 @@ export async function fetchBinanceSpotAccount(
   }
 }
 
+export interface BinanceApiRestrictions {
+  ipRestrict?: boolean;
+  enableWithdrawals?: boolean;
+  enableInternalTransfer?: boolean;
+  enableSpotAndMarginTrading?: boolean;
+  enableFutures?: boolean;
+  enableReading?: boolean;
+}
+
+/**
+ * Inspect Binance API Key permission flags (/sapi/v1/account/apiRestrictions)
+ * so ArthaX rejects trading/withdrawal-enabled keys at onboarding time.
+ */
+export async function fetchBinanceApiRestrictions(
+  apiKey: string,
+  apiSecret: string,
+  baseUrl: string = "https://api.binance.com"
+): Promise<{ success: boolean; data?: BinanceApiRestrictions; error?: string }> {
+  try {
+    const safeOrigin = assertSafeBinanceBaseUrl(baseUrl);
+    const timestamp = Date.now();
+    const queryString = `timestamp=${timestamp}&recvWindow=5000`;
+    const signature = generateBinanceSignature(queryString, apiSecret);
+    const url = `${safeOrigin}/sapi/v1/account/apiRestrictions?${queryString}&signature=${signature}`;
+
+    const res = await fetch(url, {
+      method: "GET",
+      headers: {
+        "X-MBX-APIKEY": apiKey,
+        "User-Agent": "arthaX-Portfolio/1.0",
+      },
+      next: { revalidate: 0 },
+      signal: AbortSignal.timeout(8_000),
+    });
+
+    if (!res.ok) {
+      return { success: false, error: `Binance restrictions HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as BinanceApiRestrictions;
+    return { success: true, data };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to check Binance API restrictions",
+    };
+  }
+}
+
 /**
  * Fetch 24-hour ticker price change statistics for all or specified symbols.
  */

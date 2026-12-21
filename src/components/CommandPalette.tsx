@@ -85,100 +85,55 @@ export default function CommandPalette({
     const timer = setTimeout(async () => {
       setSearchingRemote(true);
       try {
-        const needle = trimmed.toLowerCase();
-
-        const [txRes, accRes, goalsRes, stocksRes] = await Promise.all([
-          fetchWithNetworkRetry(`/api/v1/transactions?search=${encodeURIComponent(trimmed)}&limit=6`, {
-            signal: controller.signal,
-          })
-            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
-            .catch(() => null),
-          fetchWithNetworkRetry("/api/v1/accounts", { signal: controller.signal })
-            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
-            .catch(() => null),
-          fetchWithNetworkRetry(`/api/v1/goals?search=${encodeURIComponent(trimmed)}&limit=4`, {
-            signal: controller.signal,
-          })
-            .then((r) => (r.ok ? readJsonSafe<{ data?: Array<Record<string, unknown>> }>(r) : null))
-            .catch(() => null),
-          fetchWithNetworkRetry("/api/v1/stocks/holdings", { signal: controller.signal })
-            .then((r) =>
-              r.ok
-                ? readJsonSafe<{ data?: { holdings?: Array<Record<string, unknown>> } }>(r)
-                : null
-            )
-            .catch(() => null),
-        ]);
+        const searchRes = await fetchWithNetworkRetry(
+          `/api/v1/search?q=${encodeURIComponent(trimmed)}&limit=24`,
+          { signal: controller.signal }
+        )
+          .then((r) =>
+            r.ok
+              ? readJsonSafe<{
+                  data?: {
+                    results?: Array<{
+                      id: string;
+                      entityType: string;
+                      title: string;
+                      subtitle: string;
+                      amountOrValue?: number | string | null;
+                      targetTab: string;
+                    }>;
+                  };
+                }>(r)
+              : null
+          )
+          .catch(() => null);
 
         if (controller.signal.aborted) return;
 
         const dynamic: PaletteEntry[] = [];
+        for (const item of searchRes?.data?.results || []) {
+          const valLabel =
+            typeof item.amountOrValue === "number" && Number.isFinite(item.amountOrValue)
+              ? ` (${item.entityType === "crypto" ? `$${item.amountOrValue.toFixed(2)}` : formatINR(item.amountOrValue)})`
+              : "";
+          const icon =
+            item.entityType === "goal" ? (
+              <Target size={15} className="text-amber-400" />
+            ) : item.entityType === "transaction" ? (
+              <Receipt size={15} className="text-rose-400" />
+            ) : item.entityType === "account" || item.entityType === "loan" || item.entityType === "fixed_deposit" ? (
+              <Landmark size={15} className="text-sky-400" />
+            ) : (
+              <TrendingUp size={15} className="text-emerald-400" />
+            );
 
-        const txs = Array.isArray(txRes?.data) ? txRes.data : [];
-        for (const tx of txs.slice(0, 6)) {
-          const isInc = tx.entryType === "income";
           dynamic.push({
-            id: `tx:${tx.entryType}:${tx.id}`,
-            label: `${tx.title || "Transaction"} (${formatINR(Number(tx.amount) || 0)})`,
-            subtitle: `${tx.category || "General"} · ${String(tx.date || "").slice(0, 10)}`,
-            section: isInc ? "Income Match" : "Expense Match",
-            icon: <Receipt size={15} className={isInc ? "text-emerald-400" : "text-rose-400"} />,
+            id: item.id,
+            label: `${item.title}${valLabel}`,
+            subtitle: item.subtitle,
+            section: item.entityType.replace(/_/g, " ").toUpperCase(),
+            icon,
             onExecute: () => {
-              onSelectTab(isInc ? "income" : "expenses");
-              closePalette();
-            },
-          });
-        }
-
-        const matchedAccounts = (Array.isArray(accRes?.data) ? accRes.data : [])
-          .filter((acc) => String(acc.name || "").toLowerCase().includes(needle))
-          .slice(0, 4);
-        for (const acc of matchedAccounts) {
-          dynamic.push({
-            id: `acc:${acc.id}`,
-            label: `${acc.name} (${formatINR(Number(acc.balance || 0))})`,
-            subtitle: String(acc.type || "Account"),
-            section: "Account",
-            icon: <Landmark size={15} className="text-sky-400" />,
-            onExecute: () => {
-              onSelectTab("accounts");
-              closePalette();
-            },
-          });
-        }
-
-        const matchedGoals = Array.isArray(goalsRes?.data) ? goalsRes.data : [];
-        for (const g of matchedGoals.slice(0, 4)) {
-          dynamic.push({
-            id: `goal:${g.id}`,
-            label: String(g.title || "Goal"),
-            subtitle: `${formatINR(Number(g.current_amount || 0))} / ${formatINR(Number(g.target_amount || 0))}`,
-            section: "Goal",
-            icon: <Target size={15} className="text-amber-400" />,
-            onExecute: () => {
-              onSelectTab("goals");
-              closePalette();
-            },
-          });
-        }
-
-        const stockHoldings = Array.isArray(stocksRes?.data?.holdings) ? stocksRes.data.holdings : [];
-        const matchedStocks = stockHoldings
-          .filter(
-            (s) =>
-              String(s.symbol || "").toLowerCase().includes(needle) ||
-              String(s.company_name || "").toLowerCase().includes(needle)
-          )
-          .slice(0, 4);
-        for (const s of matchedStocks) {
-          dynamic.push({
-            id: `stock:${s.id}`,
-            label: `${s.symbol}${s.company_name ? ` — ${s.company_name}` : ""}`,
-            subtitle: `${Number(s.quantity || 0)} shares`,
-            section: "Stock Holding",
-            icon: <TrendingUp size={15} className="text-emerald-400" />,
-            onExecute: () => {
-              onSelectTab("stocks");
+              onSelectTab(item.targetTab || "dashboard");
               closePalette();
             },
           });

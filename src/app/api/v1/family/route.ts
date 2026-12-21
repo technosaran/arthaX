@@ -16,6 +16,7 @@ import { logger } from "@/utils/logger";
 const MemberFieldsSchema = z.object({
   name: z.string().trim().min(1, "Member name is required").max(100),
   relationship: z.string().trim().min(1).max(60).default("Family"),
+  role: z.enum(["admin", "member", "dependent", "viewer"]).default("member"),
   monthly_allowance: z.number().finite().min(0).max(100_000_000).default(0),
   avatar_color: z.string().trim().max(30).default("#10B981"),
   phone: z.string().trim().max(30).optional().nullable(),
@@ -47,6 +48,7 @@ const UpdateFamilyMemberSchema = z
     id: z.string().uuid("Invalid member UUID"),
     name: z.string().trim().min(1).max(100).optional(),
     relationship: z.string().trim().min(1).max(60).optional(),
+    role: z.enum(["admin", "member", "dependent", "viewer"]).optional(),
     monthly_allowance: z.number().finite().min(0).max(100_000_000).optional(),
     current_spending: z.number().finite().min(0).max(100_000_000).optional(),
     avatar_color: z.string().trim().max(30).optional(),
@@ -60,6 +62,7 @@ const UpdateFamilyMemberSchema = z
     (d) =>
       d.name !== undefined ||
       d.relationship !== undefined ||
+      d.role !== undefined ||
       d.monthly_allowance !== undefined ||
       d.current_spending !== undefined ||
       d.avatar_color !== undefined ||
@@ -255,7 +258,7 @@ export const POST = createApiRoute({
       user_id: userId!,
       name: body.name,
       relationship: body.relationship,
-      role: "member",
+      role: body.role ?? "member",
       monthly_allowance: roundMoney(body.monthly_allowance),
       current_spending: 0,
       avatar_color: body.avatar_color,
@@ -297,6 +300,7 @@ export const PATCH = createApiRoute({
     const basePatch: Record<string, unknown> = {};
     if (body.name !== undefined) basePatch.name = body.name;
     if (body.relationship !== undefined) basePatch.relationship = body.relationship;
+    if (body.role !== undefined) basePatch.role = body.role;
     if (body.monthly_allowance !== undefined) basePatch.monthly_allowance = roundMoney(body.monthly_allowance);
     if (body.current_spending !== undefined) basePatch.current_spending = roundMoney(body.current_spending);
     if (body.avatar_color !== undefined) basePatch.avatar_color = body.avatar_color;

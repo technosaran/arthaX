@@ -14,7 +14,71 @@ import { isMissingRelationError } from "@/utils/supabaseErrors";
 const AskAiSchema = z.object({
   question: z.string().trim().min(2, "Question must be at least 2 characters").max(1000),
   includeLiveContext: z.boolean().optional().default(true),
+  threadId: z.string().uuid().optional().nullable(),
 });
+
+async function persistAiTurn(params: {
+  userId: string;
+  threadId?: string | null;
+  question: string;
+  answer: string;
+  mode: string;
+  sources: Array<{ id: string; title: string; source: string; score: number }>;
+  simulation: unknown;
+}): Promise<string | null> {
+  if (typeof supabaseAdmin?.from !== "function") return params.threadId ?? null;
+  try {
+    let activeThreadId = params.threadId || null;
+    if (activeThreadId) {
+      const { data: existing } = await supabaseAdmin
+        .from("ai_copilot_threads")
+        .select("id")
+        .eq("id", activeThreadId)
+        .eq("user_id", params.userId)
+        .maybeSingle();
+      if (!existing) activeThreadId = null;
+    }
+    if (!activeThreadId) {
+      const { data: created, error: tErr } = await supabaseAdmin
+        .from("ai_copilot_threads")
+        .insert({
+          user_id: params.userId,
+          title: params.question.slice(0, 80),
+        })
+        .select("id")
+        .maybeSingle();
+      if (tErr || !created?.id) return null;
+      activeThreadId = String(created.id);
+    } else {
+      await supabaseAdmin
+        .from("ai_copilot_threads")
+        .update({ updated_at: new Date().toISOString() })
+        .eq("id", activeThreadId)
+        .eq("user_id", params.userId);
+    }
+
+    await supabaseAdmin.from("ai_copilot_messages").insert([
+      {
+        thread_id: activeThreadId,
+        user_id: params.userId,
+        role: "user",
+        content: params.question,
+      },
+      {
+        thread_id: activeThreadId,
+        user_id: params.userId,
+        role: "assistant",
+        content: params.answer,
+        mode: params.mode,
+        sources: params.sources,
+        simulation: params.simulation ?? null,
+      },
+    ]);
+    return activeThreadId;
+  } catch {
+    return params.threadId ?? null;
+  }
+}
 
 function buildDeterministicRagFallback(
   liveSummary: string,
@@ -94,17 +158,17 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number }>(() =>
       supabaseAdmin.from("stock_holdings").select("quantity, current_price, avg_buy_price").eq("user_id", userId)
     ),
-    safeTable<{ units?: number; current_nav?: number; avg_nav?: number; invested_amount?: number }>(() =>
+    safeTable<{ units?: number; current_nav?: number; avg_nav?: number; invested_amount?: number; sip_amount?: number }>(() =>
       supabaseAdmin
         .from("mutual_fund_holdings")
-        .select("units, current_nav, avg_nav, invested_amount")
+        .select("units, current_nav, avg_nav, invested_amount, sip_amount")
         .eq("user_id", userId)
     ),
     safeTable<{ quantity?: number; current_price?: number; avg_buy_price?: number; face_value?: number }>(() =>
       supabaseAdmin.from("bond_holdings").select("quantity, current_price, avg_buy_price, face_value").eq("user_id", userId)
     ),
-    safeTable<{ total_buy_price?: number }>(() =>
-      supabaseAdmin.from("bullion_holdings").select("total_buy_price").eq("user_id", userId)
+    safeTable<{ total_buy_price?: number; weight_grams?: number; quantity?: number; current_rate_per_gram?: number }>(() =>
+      supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, current_rate_per_gram").eq("user_id", userId)
     ),
     safeTable<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>(() =>
       supabaseAdmin
@@ -112,8 +176,8 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
         .select("current_valuation, outstanding_loan, linked_loan_account_id")
         .eq("user_id", userId)
     ),
-    safeTable<{ current_balance?: number }>(() =>
-      supabaseAdmin.from("retirement_accounts").select("current_balance").eq("user_id", userId)
+    safeTable<{ current_balance?: number; monthly_contribution?: number }>(() =>
+      supabaseAdmin.from("retirement_accounts").select("current_balance, monthly_contribution").eq("user_id", userId)
     ),
   ]);
 
@@ -157,21 +221,35 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
   const bondsVal = sumMoney(
     bondsRes.rows.map((b) => mulMoney(Number(b.quantity || 0), Number(b.current_price || b.avg_buy_price || b.face_value || 0)))
   );
-  const bullionVal = sumMoney(bullionRes.rows.map((b) => roundMoney(Number(b.total_buy_price || 0))));
+  const bullionVal = sumMoney(
+    bullionRes.rows.map((b) => {
+      const rate = Number(b.current_rate_per_gram || 0);
+      const grams = Number(b.weight_grams || b.quantity || 0);
+      const mv = rate > 0 && grams > 0 ? mulMoney(grams, rate) : 0;
+      return mv > 0 ? mv : roundMoney(Number(b.total_buy_price || 0));
+    })
+  );
 
   const propVal = sumMoney(propRes.rows.map((p) => Math.max(0, roundMoney(Number(p.current_valuation || 0)))));
   const unlinkedLoans = sumMoney(
     propRes.rows.filter((p) => !p.linked_loan_account_id).map((p) => Math.max(0, roundMoney(Number(p.outstanding_loan || 0))))
   );
   const retVal = sumMoney(retRes.rows.map((r) => Math.max(0, roundMoney(Number(r.current_balance || 0)))));
+  const combinedLiabilities = addMoney(totalLiabilities, unlinkedLoans);
+  const explicitSips = addMoney(
+    sumMoney(mfRes.rows.map((m) => Math.max(0, roundMoney(Number(m.sip_amount || 0))))),
+    sumMoney(retRes.rows.map((r) => Math.max(0, roundMoney(Number(r.monthly_contribution || 0)))))
+  );
 
   return {
     liquidCash,
     investedMarketAssets: addMoney(stocksVal, mfVal),
     otherAssets: sumMoney([bondsVal, bullionVal, propVal, retVal]),
-    totalLiabilities: addMoney(totalLiabilities, unlinkedLoans),
+    totalLiabilities: combinedLiabilities,
     monthlyIncome: cashflow.totalIncome,
     monthlyExpense: cashflow.totalExpense,
+    ...(explicitSips > 0 ? { monthlyPlannedSip: explicitSips } : {}),
+    ...(combinedLiabilities > 0 ? { loanPrincipal: combinedLiabilities, loanInterestRatePct: 9.0, loanRemainingMonths: 120 } : {}),
     hasAccountsData: !accRes.errored && accRes.rows.length > 0,
     hasCashflowData: !incRes.errored && !expRes.errored && (incRes.rows.length > 0 || expRes.rows.length > 0),
     missingInformation,
@@ -259,13 +337,24 @@ export const POST = createApiRoute({
     });
 
     if (geminiRes.success && geminiRes.answer) {
+      const cleanAnswer = stripUnsafeHtmlAndNormalizePlainText(geminiRes.answer);
+      const savedThreadId = await persistAiTurn({
+        userId: userId!,
+        threadId: body.threadId,
+        question,
+        answer: cleanAnswer,
+        mode: "gemini_rag",
+        sources,
+        simulation: simulationResult,
+      });
       return apiSuccess(
         {
-          answer: stripUnsafeHtmlAndNormalizePlainText(geminiRes.answer),
+          answer: cleanAnswer,
           mode: "gemini_rag",
           liveSummary: liveSummary || null,
           simulation: simulationResult,
           sources,
+          threadId: savedThreadId,
         },
         undefined,
         200,
@@ -277,15 +366,27 @@ export const POST = createApiRoute({
       .map((a) => `${a.name} (${a.type}: ₹${Math.round(a.balance).toLocaleString("en-IN")})`)
       .join(", ");
 
+    const cleanFallback = stripUnsafeHtmlAndNormalizePlainText(
+      buildDeterministicRagFallback(liveSummary, ragContext, accountsText)
+    );
+    const savedThreadId = await persistAiTurn({
+      userId: userId!,
+      threadId: body.threadId,
+      question,
+      answer: cleanFallback,
+      mode: "rag_fallback",
+      sources,
+      simulation: simulationResult,
+    });
+
     return apiSuccess(
       {
-        answer: stripUnsafeHtmlAndNormalizePlainText(
-          buildDeterministicRagFallback(liveSummary, ragContext, accountsText)
-        ),
+        answer: cleanFallback,
         mode: "rag_fallback",
         liveSummary: liveSummary || null,
         simulation: simulationResult,
         sources,
+        threadId: savedThreadId,
       },
       undefined,
       200,

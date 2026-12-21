@@ -299,8 +299,22 @@ export function executePortfolioMetricsTS(inputs: {
       }
     }
     const assetClass = String(h.asset_class || h.type || "equity").trim().toLowerCase();
-    const ltcgThreshold = /bullion|gold|silver|debt/.test(assetClass) ? 730 : 365;
-    const taxHoldingStatus = buyStr ? (daysHeld >= ltcgThreshold ? "LTCG" : "STCG") : "UNKNOWN";
+    const isFa24Post = !buyStr || buyStr >= "2024-07-23";
+    let taxHoldingStatus: "LTCG" | "STCG" | "DEEMED_STCG_SLAB" | "UNKNOWN" = "UNKNOWN";
+    if (!buyStr) {
+      taxHoldingStatus = "UNKNOWN";
+    } else if (/debt_mf|liquid_mf|debt_mutual/.test(assetClass) && isFa24Post) {
+      // Section 50AA deemed short-term (slab rate regardless of holding period)
+      taxHoldingStatus = "DEEMED_STCG_SLAB";
+    } else {
+      let ltcgThreshold = 365;
+      if (/bullion|gold|silver|physical/.test(assetClass)) {
+        ltcgThreshold = isFa24Post ? 730 : 1095;
+      } else if (/unlisted|real_estate|property|debt/.test(assetClass) && !/bond_listed|listed/.test(assetClass)) {
+        ltcgThreshold = isFa24Post ? 730 : 1095;
+      }
+      taxHoldingStatus = daysHeld >= ltcgThreshold ? "LTCG" : "STCG";
+    }
 
     return {
       symbol: String(h.symbol || h.scheme_name || h.name || "Asset"),
@@ -321,9 +335,9 @@ export function executePortfolioMetricsTS(inputs: {
       ? roundMoney(Number(inputs.current_valuation))
       : computedValuation;
 
-  const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "MERGER_IN"]);
+  const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "ALLOTMENT", "MERGER_IN", "DRIP", "DIVIDEND_REINVEST"]);
   const CONTRIBUTION_TYPES = new Set(["CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN"]);
-  const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT"]);
+  const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT", "BUYBACK"]);
   const WITHDRAWAL_TYPES = new Set(["WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT"]);
   const INCOME_TYPES = new Set(["DIVIDEND", "COUPON_PAYOUT", "INTEREST"]);
   const CHARGE_TYPES = new Set(["CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE"]);
@@ -350,6 +364,7 @@ export function executePortfolioMetricsTS(inputs: {
   let anonymousBuyTotal = 0;
   let zeroAmtSellIncomplete = false;
   let negativeQtyIncomplete = false;
+  let undatedTxCount = 0;
   const backedHoldingKeys = new Set<string>();
 
   transactions.forEach((tx, idx) => {
@@ -384,6 +399,9 @@ export function executePortfolioMetricsTS(inputs: {
 
     totalCharges = addMoney(totalCharges, charges);
     if (!Number.isFinite(ms)) {
+      if (BUY_TYPES.has(tType) || SELL_TYPES.has(tType) || tType === "SPLIT" || tType === "BONUS" || tType === "DEMERGER") {
+        undatedTxCount += 1;
+      }
       if (INCOME_TYPES.has(tType) && amt > 0) {
         dividendsInterest = addMoney(dividendsInterest, amt);
       }
@@ -491,7 +509,7 @@ export function executePortfolioMetricsTS(inputs: {
   const aliasToBucket = new Map<string, string>();
   let realizedPnl = 0;
   let matchedFifoCharges = 0;
-  let realizedPnlIncomplete = zeroAmtSellIncomplete || negativeQtyIncomplete;
+  let realizedPnlIncomplete = zeroAmtSellIncomplete || negativeQtyIncomplete || undatedTxCount > 0;
   let sellExceededLots = false;
   fifoEvents.sort((a, b) => a.ms - b.ms || a.order - b.order || a.idx - b.idx);
   for (const ev of fifoEvents) {
@@ -762,6 +780,8 @@ export function executePortfolioMetricsTS(inputs: {
     unrealized_pnl: unrealizedPnl.toFixed(2),
     realized_pnl: realizedPnl.toFixed(2),
     realized_pnl_incomplete: realizedPnlIncomplete,
+    undated_transactions_count: undatedTxCount,
+    review_required: realizedPnlIncomplete || unpricedCount > 0,
     dividends_interest: dividendsInterest.toFixed(2),
     total_charges: totalCharges.toFixed(2),
     total_withdrawals: totalWithdrawals.toFixed(2),

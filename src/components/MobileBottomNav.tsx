@@ -63,6 +63,7 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "tax":
     case "tax-harvesting":
     case "goals":
+    case "wealth":
     case "family":
     case "settings":
     case "profile":
@@ -319,6 +320,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     onClick={() => handleSelectModule("goals")}
                   />
                   <ModuleItem
+                    icon={ShieldCheck}
+                    label="Wealth Vault"
+                    active={activeTab === "wealth"}
+                    onClick={() => handleSelectModule("wealth")}
+                  />
+                  <ModuleItem
                     icon={Users}
                     label="Family"
                     active={activeTab === "family"}
@@ -338,6 +345,7 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                 <div className="pt-2 border-t border-[var(--app-border-subtle)]">
                   <button
                     type="button"
+                    aria-label="Install ArthaX Mobile App"
                     onClick={() => {
                       setSheetOpen(false);
                       window.dispatchEvent(new CustomEvent("arthax:open-pwa-install"));

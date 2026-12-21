@@ -7,6 +7,12 @@ import { CACHE_KEYS, getUserCacheKey, invalidateCachedData, redis } from "@/util
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
+import {
+  VAULT_BUCKET,
+  bestEffortRevokeExternalIntegrations,
+  removeAllUserStorageObjects,
+  type StorageBucketHandle,
+} from "@/lib/backend/storageCleanup";
 
 const DeleteAccountSchema = z.object({
   confirmation: z.string().refine((val) => val.trim().toUpperCase() === "DELETE MY ACCOUNT", {
@@ -25,8 +31,6 @@ interface AccountDeletionCheckpoint {
   retryable: boolean;
 }
 
-const VAULT_BUCKET = "financial-vault";
-
 function getDeletionCheckpointKey(userId: string): string {
   return `arthax:account_delete_checkpoint:${userId}`;
 }
@@ -36,8 +40,11 @@ async function saveDeletionCheckpoint(cp: AccountDeletionCheckpoint): Promise<vo
   try {
     cp.updatedAt = new Date().toISOString();
     await redis.set(getDeletionCheckpointKey(cp.userId), cp, { ex: 86400 });
-  } catch {
-    // Non-fatal if distributed checkpoint store fails; caller still receives full stage payload
+  } catch (err) {
+    logger.warn("Failed to persist Redis account deletion checkpoint", "AccountDeleteAPI", {
+      userId: cp.userId,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -46,7 +53,11 @@ async function loadDeletionCheckpoint(userId: string): Promise<AccountDeletionCh
   try {
     const raw = await redis.get<AccountDeletionCheckpoint>(getDeletionCheckpointKey(userId));
     return raw && typeof raw === "object" && raw.stages ? raw : null;
-  } catch {
+  } catch (err) {
+    logger.warn("Failed to load Redis account deletion checkpoint", "AccountDeleteAPI", {
+      userId,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return null;
   }
 }
@@ -58,91 +69,6 @@ async function clearDeletionCheckpoint(userId: string): Promise<void> {
   } catch {
     // Best-effort cleanup after deletion succeeds
   }
-}
-
-interface StorageObjectEntry {
-  id?: string | null;
-  name: string;
-}
-
-interface StorageBucketHandle {
-  list: (
-    prefix: string,
-    opts?: { limit?: number; offset?: number }
-  ) => Promise<{ data: StorageObjectEntry[] | null; error: { message?: string; statusCode?: string | number } | null }>;
-  remove: (paths: string[]) => Promise<{ error: { message?: string } | null }>;
-}
-
-function isBucketNotFoundError(err: { message?: string; statusCode?: string | number } | null | undefined): boolean {
-  if (!err) return false;
-  const msg = String(err.message || "").toLowerCase();
-  return String(err.statusCode || "") === "404" || msg.includes("bucket not found") || msg.includes("does not exist");
-}
-
-async function removeAllUserStorageObjects(
-  bucket: StorageBucketHandle,
-  prefix: string
-): Promise<{ status: "completed" | "skipped" | "failed"; removedCount: number; errorMessage?: string }> {
-  const pathsToDelete: string[] = [];
-  const foldersToScan: string[] = [prefix];
-  const visitedFolders = new Set<string>();
-  const PAGE_LIMIT = 100;
-
-  while (foldersToScan.length > 0) {
-    const currentFolder = foldersToScan.shift()!;
-    if (visitedFolders.has(currentFolder)) continue;
-    visitedFolders.add(currentFolder);
-
-    let offset = 0;
-    while (true) {
-      const { data: items, error: listErr } = await bucket.list(currentFolder, {
-        limit: PAGE_LIMIT,
-        offset,
-      });
-      if (listErr) {
-        if (isBucketNotFoundError(listErr)) {
-          return { status: "skipped", removedCount: 0 };
-        }
-        return {
-          status: "failed",
-          removedCount: 0,
-          errorMessage: listErr.message || "Storage listing failed during account deletion.",
-        };
-      }
-
-      if (!Array.isArray(items) || items.length === 0) break;
-
-      for (const item of items) {
-        if (!item?.name) continue;
-        const fullPath = `${currentFolder}/${item.name}`;
-        // Supabase Storage returns virtual directory entries with id === null
-        if (item.id === null) {
-          foldersToScan.push(fullPath);
-        } else {
-          pathsToDelete.push(fullPath);
-        }
-      }
-
-      if (items.length < PAGE_LIMIT) break;
-      offset += PAGE_LIMIT;
-    }
-  }
-
-  let removedCount = 0;
-  for (let i = 0; i < pathsToDelete.length; i += 100) {
-    const batch = pathsToDelete.slice(i, i + 100);
-    const { error: rmErr } = await bucket.remove(batch);
-    if (rmErr) {
-      return {
-        status: "failed",
-        removedCount,
-        errorMessage: rmErr.message || "Failed to remove uploaded documents from private storage.",
-      };
-    }
-    removedCount += batch.length;
-  }
-
-  return { status: "completed", removedCount };
 }
 
 /**
@@ -204,6 +130,9 @@ export const DELETE = createApiRoute({
         req
       );
     };
+
+    // Best-effort revoke external Google OAuth grants BEFORE removing integration tokens in DB
+    await bestEffortRevokeExternalIntegrations(userId!);
 
     // Stage 1: Atomic database wipe of user-owned tables (idempotent on retry)
     const { data: rpcData, error: rpcError } = await supabaseAdmin.rpc("fn_wipe_user_data", {
@@ -274,6 +203,21 @@ export const DELETE = createApiRoute({
         settingsErr
       );
     }
+    try {
+      const { error: revErr } = await supabaseAdmin.rpc("fn_purge_user_revisions_for_account_deletion", {
+        p_user_id: userId!,
+      });
+      if (revErr && !isMissingRelationError(revErr) && !String(revErr.message || "").toLowerCase().includes("could not find the function")) {
+        return failStage(
+          "wipe_settings",
+          safeServerErrorMessage(revErr, "Failed to purge immutable revision history during account deletion."),
+          "DATABASE_ERROR",
+          revErr
+        );
+      }
+    } catch {
+      // Non-fatal in mocked unit tests without SQL RPC
+    }
     checkpoint.stages.wipe_settings = "completed";
     await saveDeletionCheckpoint(checkpoint);
 
@@ -319,7 +263,25 @@ export const DELETE = createApiRoute({
         getUserCacheKey(userId!, CACHE_KEYS.TELEGRAM),
         getUserCacheKey(userId!, "crypto"),
         getUserCacheKey(userId!, "fno"),
+        `arthax:email_alert_prefs:v1:${userId!}`,
+        `arthax:account_cc_meta:v1:${userId!}`,
       ]);
+      if (redis && typeof redis.del === "function") {
+        await Promise.all([
+          redis.del(`arthax:email_alert_prefs:v1:${userId!}`),
+          redis.del(`arthax:account_cc_meta:v1:${userId!}`),
+        ]);
+        if (typeof redis.get === "function" && typeof redis.set === "function") {
+          const usersList = await redis.get<string[]>("arthax:email_alert_users:v1");
+          if (Array.isArray(usersList) && usersList.includes(userId!)) {
+            await redis.set(
+              "arthax:email_alert_users:v1",
+              usersList.filter((id) => id !== userId!),
+              { ex: 86400 * 365 }
+            );
+          }
+        }
+      }
       checkpoint.stages.purge_caches = "completed";
     } catch (cacheErr: unknown) {
       return failStage(

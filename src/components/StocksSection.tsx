@@ -21,6 +21,7 @@ import {
   RefreshCw,
   Pencil,
   Trash2,
+  Plus,
 } from "lucide-react";
 import { EmailStatementStatusBanner, useEmailStatementSync } from "@/components/EmailStatementStatusBanner";
 import { getFreshAccessToken } from "@/utils/supabase/client";
@@ -187,6 +188,44 @@ export default function StocksSection() {
   const [formAccountId, setFormAccountId] = useState("");
   const [formTransactionDate, setFormTransactionDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
   const [formNotes, setFormNotes] = useState("");
+
+  // Record Trade / Corporate Action Modal + Cross-Asset Ledger
+  const [tradeActionOpen, setTradeActionOpen] = useState(false);
+  const [taSymbol, setTaSymbol] = useState("");
+  const [taExchange, setTaExchange] = useState<"NSE" | "BSE">("NSE");
+  const [taType, setTaType] = useState<string>("BUY");
+  const [taQty, setTaQty] = useState("");
+  const [taPrice, setTaPrice] = useState("");
+  const [taAmount, setTaAmount] = useState("");
+  const [taSplitRatio, setTaSplitRatio] = useState("");
+  const [taCharges, setTaCharges] = useState("");
+  const [taDate, setTaDate] = useState(() => getLocalDateString(new Date(), "Asia/Kolkata"));
+  const [taNotes, setTaNotes] = useState("");
+  const [savingTradeAction, setSavingTradeAction] = useState(false);
+  const [crossLedger, setCrossLedger] = useState<Array<{
+    id: string;
+    assetClass: string;
+    instrument: string;
+    type: string;
+    quantity: number;
+    unitPrice: number;
+    amount: number;
+    date: string;
+    notes?: string | null;
+  }>>([]);
+
+  const loadCrossLedger = useCallback(async () => {
+    try {
+      const headers = await getFreshAccessToken().then((t) => (t ? { Authorization: `Bearer ${t}` } : ({} as Record<string, string>)));
+      const res = await fetch("/api/v1/investments/ledger?limit=40", { headers });
+      const j = await readJsonSafe<{ success?: boolean; data?: { entries?: typeof crossLedger } }>(res);
+      if (res.ok && j?.success && Array.isArray(j.data?.entries)) {
+        setCrossLedger(j.data.entries);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
 
   // Formatters
 
@@ -603,6 +642,58 @@ export default function StocksSection() {
     };
   }, [holdings, quotes]);
 
+  const [portfolioRiskMetrics, setPortfolioRiskMetrics] = useState<{
+    hhi?: number;
+    effective_n?: number;
+    concentration_tier?: string;
+    top_1_concentration_pct?: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const active = portfolioStats.enrichedHoldings.filter((h) => h.qty > 0 && h.currentValue > 0);
+    if (active.length === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    fetch("/api/v1/calculations/portfolio-risk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        holdings: active.map((h) => ({
+          symbol: h.symbol,
+          asset_class: "equity",
+          current_value: h.currentValue,
+          invested: h.invested,
+        })),
+      }),
+    })
+      .then((res) =>
+        res.ok
+          ? readJsonSafe<{
+              success?: boolean;
+              data?: {
+                concentration_risk?: {
+                  hhi?: number;
+                  effective_n?: number;
+                  concentration_tier?: string;
+                  top_1_concentration_pct?: number;
+                };
+              };
+            }>(res)
+          : null
+      )
+      .then((json) => {
+        if (json?.success && json.data?.concentration_risk) {
+          setPortfolioRiskMetrics(json.data.concentration_risk);
+        }
+      })
+      .catch(() => {
+        // Ignore transient offline errors
+      });
+    return () => controller.abort();
+  }, [portfolioStats.enrichedHoldings]);
+
   // Filtered & Sorted Holdings
   const displayedHoldings = useMemo(() => {
     let list = [...portfolioStats.enrichedHoldings];
@@ -687,6 +778,15 @@ export default function StocksSection() {
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              icon={<Plus size={13} />}
+              onClick={() => setTradeActionOpen(true)}
+              title="Record Buy, Sell, Dividend, Split, Bonus, Rights, Demerger or Buyback"
+            >
+              Record Trade / Action
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -835,7 +935,10 @@ export default function StocksSection() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[var(--app-border)]">
         <SegmentedControl
           value={viewTab}
-          onChange={(val) => setViewTab(val)}
+          onChange={(val) => {
+            setViewTab(val);
+            if (val === "transactions") void loadCrossLedger();
+          }}
           options={[
             {
               value: "holdings",
@@ -1299,6 +1402,20 @@ export default function StocksSection() {
       {/* VIEW 2: SECTOR & ALLOCATION TAB */}
       {viewTab === "allocation" && (
         <div className="space-y-6 animate-in fade-in duration-200">
+          {portfolioRiskMetrics && (
+            <div className="p-4 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="font-semibold text-[var(--app-fg)]">
+                Portfolio Concentration & Risk Diagnostics (HHI: {portfolioRiskMetrics.hhi ?? 0})
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--app-muted)]">
+                <span>Effective Positions: {portfolioRiskMetrics.effective_n ?? "-"}</span>
+                <span>Top-1 Weight: {portfolioRiskMetrics.top_1_concentration_pct ?? 0}%</span>
+                <Badge variant="neutral" size="xs">
+                  {portfolioRiskMetrics.concentration_tier || "EVALUATED"}
+                </Badge>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Sector Breakdown Chart */}
             <div className="p-6 rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] space-y-4">
@@ -1436,6 +1553,44 @@ export default function StocksSection() {
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {crossLedger.length > 0 && (
+            <div className="rounded-2xl border border-[var(--app-border)] bg-[var(--app-card)] overflow-hidden shadow-xs">
+              <div className="p-4 border-b border-[var(--app-border)] flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--app-fg)]">Unified Cross-Asset Ledger</h3>
+                  <p className="text-xs text-[var(--app-muted)]">Combined Stocks, Mutual Funds &amp; Bonds journal</p>
+                </div>
+                <Badge variant="sky">{crossLedger.length} Entries</Badge>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--app-border)] bg-[var(--app-card-elevated)]/60 text-[var(--app-muted)] uppercase">
+                    <tr>
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3">Asset Class</th>
+                      <th className="py-2.5 px-3">Instrument</th>
+                      <th className="py-2.5 px-3">Type</th>
+                      <th className="py-2.5 px-3 text-right">Qty</th>
+                      <th className="py-2.5 px-3 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border)]">
+                    {crossLedger.slice(0, 25).map((e) => (
+                      <tr key={e.id}>
+                        <td className="py-2.5 px-3 font-mono text-[var(--app-muted)]">{e.date}</td>
+                        <td className="py-2.5 px-3 font-mono text-[10px]">{e.assetClass}</td>
+                        <td className="py-2.5 px-3 font-semibold">{e.instrument}</td>
+                        <td className="py-2.5 px-3"><Badge variant="neutral" size="xs">{e.type}</Badge></td>
+                        <td className="py-2.5 px-3 font-mono text-right">{e.quantity}</td>
+                        <td className="py-2.5 px-3 font-mono text-right font-semibold">{formatINR(e.amount)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1627,6 +1782,118 @@ export default function StocksSection() {
             from your equity portfolio? This removes the holding record and recalculates your Dashboard net worth.
           </p>
         )}
+      </Modal>
+
+      {/* Record Trade / Corporate Action Modal */}
+      <Modal
+        isOpen={tradeActionOpen}
+        onClose={() => !savingTradeAction && setTradeActionOpen(false)}
+        title="Record Trade or Corporate Action"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!taSymbol.trim()) {
+              showToast("Symbol Required", "Enter a stock symbol (e.g. RELIANCE).", "warning");
+              return;
+            }
+            setSavingTradeAction(true);
+            try {
+              const token = await getFreshAccessToken();
+              const res = await fetch("/api/v1/investments/transactions", {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                  assetClass: "STOCK",
+                  symbolOrCode: taSymbol.trim().toUpperCase(),
+                  exchange: taExchange,
+                  type: taType,
+                  quantity: Number(taQty || 0),
+                  priceOrNav: Number(taPrice || 0),
+                  amount: taAmount.trim() ? Number(taAmount) : undefined,
+                  splitRatio: taSplitRatio.trim() ? Number(taSplitRatio) : undefined,
+                  charges: taCharges.trim() ? Number(taCharges) : undefined,
+                  transactionDate: taDate,
+                  notes: taNotes.trim() || undefined,
+                }),
+              });
+              const j = await readJsonSafe<{ success?: boolean }>(res);
+              if (!res.ok || !j?.success) {
+                showToast("Action Failed", extractApiErrorMessage(j, "Could not record transaction."), "error");
+                return;
+              }
+              showToast("Recorded", `${taType} logged for ${taSymbol.trim().toUpperCase()}.`, "success");
+              setTradeActionOpen(false);
+              setTaSymbol("");
+              setTaQty("");
+              setTaPrice("");
+              setTaAmount("");
+              setTaSplitRatio("");
+              setTaCharges("");
+              setTaNotes("");
+              if (user?.id) await invalidateAllFinancialCache(user.id);
+              await loadCrossLedger();
+            } catch (err: unknown) {
+              showToast("Action Failed", err instanceof Error ? err.message : "Failed to save transaction.", "error");
+            } finally {
+              setSavingTradeAction(false);
+            }
+          }}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Stock Symbol *"
+              placeholder="e.g. TCS"
+              value={taSymbol}
+              onChange={(e) => setTaSymbol(e.target.value.toUpperCase())}
+              required
+            />
+            <Select
+              label="Exchange"
+              value={taExchange}
+              onChange={(e) => setTaExchange(e.target.value === "BSE" ? "BSE" : "NSE")}
+              options={[
+                { value: "NSE", label: "NSE" },
+                { value: "BSE", label: "BSE" },
+              ]}
+            />
+            <Select
+              label="Action Type"
+              value={taType}
+              onChange={(e) => setTaType(e.target.value)}
+              options={[
+                { value: "BUY", label: "BUY" },
+                { value: "SELL", label: "SELL" },
+                { value: "DIVIDEND", label: "DIVIDEND" },
+                { value: "SPLIT", label: "STOCK SPLIT" },
+                { value: "BONUS", label: "BONUS ISSUE" },
+                { value: "RIGHTS", label: "RIGHTS ISSUE" },
+                { value: "DEMERGER", label: "DEMERGER" },
+                { value: "BUYBACK", label: "BUYBACK" },
+              ]}
+            />
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <Input label="Quantity" type="number" min="0" step="0.0001" value={taQty} onChange={(e) => setTaQty(e.target.value)} />
+            <Input label="Price (₹)" type="number" min="0" step="0.01" value={taPrice} onChange={(e) => setTaPrice(e.target.value)} />
+            <Input label="Total Amount (₹)" type="number" min="0" step="0.01" placeholder="Auto" value={taAmount} onChange={(e) => setTaAmount(e.target.value)} />
+            <Input label="Date" type="date" value={taDate} onChange={(e) => setTaDate(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <Input label="Split Ratio (if Split, e.g. 5 for 1:5)" type="number" min="0" step="0.01" value={taSplitRatio} onChange={(e) => setTaSplitRatio(e.target.value)} />
+            <Input label="Brokerage / Charges (₹)" type="number" min="0" step="0.01" value={taCharges} onChange={(e) => setTaCharges(e.target.value)} />
+          </div>
+          <Input label="Notes" placeholder="Ex-date / Corporate action remark" value={taNotes} onChange={(e) => setTaNotes(e.target.value)} />
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--app-border)]">
+            <Button variant="ghost" size="sm" type="button" onClick={() => setTradeActionOpen(false)}>Cancel</Button>
+            <Button variant="primary" size="sm" type="submit" loading={savingTradeAction}>Record Entry</Button>
+          </div>
+        </form>
       </Modal>
 
     </div>

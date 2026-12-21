@@ -324,9 +324,13 @@ export function toCents(val: MoneyInput): number {
 
 /**
  * Converts integer cents/paise back to a 2-decimal number.
+ * Fails closed on unsafe integer overflow matching mobile/src/engine/money.ts.
  */
 export function fromCents(cents: number): number {
   if (isNaN(cents) || !isFinite(cents)) return 0;
+  if (!Number.isSafeInteger(cents)) {
+    throw new InvalidMoneyError("Monetary result exceeds IEEE-754 safe integer precision");
+  }
   const res = cents / 100;
   return Object.is(res, -0) ? 0 : res;
 }
@@ -419,6 +423,25 @@ export function percentMoney(part: MoneyInput, total: MoneyInput, options?: { cl
     return rounded;
   }
   return Math.max(0, Math.min(100, rounded));
+}
+
+/**
+ * Computes percentage of an amount: amount * (percent / 100)
+ * Explicit symmetric companion to mobile/src/engine/money.ts applyPercentageMoney().
+ */
+export function applyPercentageMoney(amount: MoneyInput, percent: MoneyInput): number {
+  const strA = cleanInputToDecimalString(amount);
+  const strPct = cleanInputToDecimalString(percent);
+  if (strA === null || strPct === null) return 0;
+  const SCALE_DIGITS = 8;
+  const scaledA = parseDecimalToScaledBigInt(strA, 2);
+  const scaledPct = parseDecimalToScaledBigInt(strPct, SCALE_DIGITS);
+  if (scaledA === null || scaledPct === null) return 0;
+  const prodCents = roundHalfAwayFromZeroDivBigInt(
+    scaledA * scaledPct,
+    BigInt(10) ** BigInt(SCALE_DIGITS) * BigInt(100)
+  );
+  return fromCents(Number(prodCents));
 }
 
 const INR_FORMATTER_2DP = new Intl.NumberFormat("en-IN", {

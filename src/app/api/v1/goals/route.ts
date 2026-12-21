@@ -21,6 +21,8 @@ const TargetDateSchema = z
   .optional()
   .nullable();
 
+const GOAL_PRIORITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
+
 const CreateGoalSchema = z.object({
   title: z.string().trim().min(1, "Goal title is required").max(150),
   target_amount: z.number().finite().positive("Target amount must be greater than 0").max(10_000_000_000),
@@ -29,6 +31,9 @@ const CreateGoalSchema = z.object({
   category: z.string().trim().min(1).max(80).default("General"),
   icon: z.string().trim().min(1).max(50).default("Target"),
   assigned_members: z.array(z.string().trim().min(1).max(80)).max(30).optional().nullable(),
+  priority: z.enum(GOAL_PRIORITIES).default("MEDIUM"),
+  monthly_sip: z.number().finite().min(0).max(1_000_000_000).default(0),
+  linked_account_ids: z.array(z.string().uuid()).max(20).optional(),
   status: z.enum(GOAL_STATUSES).default("active"),
   notes: z.string().max(1000).optional().nullable(),
 });
@@ -49,6 +54,9 @@ const UpdateGoalSchema = z
     category: z.string().trim().min(1).max(80).optional(),
     icon: z.string().trim().min(1).max(50).optional(),
     assigned_members: z.array(z.string().trim().min(1).max(80)).max(30).optional().nullable(),
+    priority: z.enum(GOAL_PRIORITIES).optional(),
+    monthly_sip: z.number().finite().min(0).max(1_000_000_000).optional(),
+    linked_account_ids: z.array(z.string().uuid()).max(20).optional(),
     status: z.enum(GOAL_STATUSES).optional(),
     notes: z.string().max(1000).optional().nullable(),
     deposit: DepositAdjustmentSchema.optional(),
@@ -62,6 +70,9 @@ const UpdateGoalSchema = z
       data.category !== undefined ||
       data.icon !== undefined ||
       data.assigned_members !== undefined ||
+      data.priority !== undefined ||
+      data.monthly_sip !== undefined ||
+      data.linked_account_ids !== undefined ||
       data.status !== undefined ||
       data.notes !== undefined ||
       data.deposit !== undefined,
@@ -87,6 +98,11 @@ function normalizeGoalRow(row: Record<string, unknown>) {
       ? row.status
       : "active";
 
+  const rawPriority = String(row.priority || "MEDIUM").toUpperCase();
+  const priority = GOAL_PRIORITIES.includes(rawPriority as (typeof GOAL_PRIORITIES)[number])
+    ? (rawPriority as (typeof GOAL_PRIORITIES)[number])
+    : "MEDIUM";
+
   return {
     id: String(row.id),
     user_id: String(row.user_id),
@@ -99,6 +115,11 @@ function normalizeGoalRow(row: Record<string, unknown>) {
     assigned_members: Array.isArray(row.assigned_members)
       ? row.assigned_members.map((m) => String(m))
       : null,
+    priority,
+    monthly_sip: Number(row.monthly_sip) || 0,
+    linked_account_ids: Array.isArray(row.linked_account_ids)
+      ? row.linked_account_ids.map((id) => String(id))
+      : [],
     status: resolveGoalStatus(currentAmount, targetAmount, rawStatus),
     notes: typeof row.notes === "string" ? row.notes : null,
     created_at: typeof row.created_at === "string" ? row.created_at : undefined,
@@ -123,9 +144,7 @@ export const GET = createApiRoute({
 
     let dbQuery = supabaseAdmin
       .from("family_goals")
-      .select(
-        "id, user_id, title, target_amount, current_amount, target_date, category, icon, assigned_members, status, notes, created_at"
-      )
+      .select("*")
       .eq("user_id", userId!)
       .order("created_at", { ascending: false });
 
@@ -161,6 +180,37 @@ export const POST = createApiRoute({
         ? Array.from(new Set(body.assigned_members.map((m) => m.trim()).filter(Boolean)))
         : null;
 
+    const linkedIds = Array.from(new Set(body.linked_account_ids || []));
+    if (linkedIds.length > 0) {
+      const { data: ownedAccs } = await supabaseAdmin
+        .from("accounts")
+        .select("id")
+        .eq("user_id", userId!)
+        .in("id", linkedIds);
+      if ((ownedAccs || []).length !== linkedIds.length) {
+        return apiError("One or more linked accounts were not found.", "NOT_FOUND", 404, undefined, req);
+      }
+      const { data: existingGoals } = await supabaseAdmin
+        .from("family_goals")
+        .select("id, title, linked_account_ids")
+        .eq("user_id", userId!)
+        .neq("status", "completed");
+      for (const eg of existingGoals || []) {
+        const overlap = (Array.isArray(eg.linked_account_ids) ? eg.linked_account_ids : []).filter((aid) =>
+          linkedIds.includes(String(aid))
+        );
+        if (overlap.length > 0) {
+          return apiError(
+            `Account is already earmarked for active goal "${eg.title}". Unlink it first to avoid double-counting savings.`,
+            "VALIDATION_ERROR",
+            422,
+            undefined,
+            req
+          );
+        }
+      }
+    }
+
     const { data, error } = await supabaseAdmin
       .from("family_goals")
       .insert([
@@ -172,14 +222,15 @@ export const POST = createApiRoute({
           target_amount: roundMoney(body.target_amount),
           current_amount: roundMoney(body.current_amount),
           target_date: body.target_date ?? null,
+          priority: body.priority,
+          monthly_sip: roundMoney(body.monthly_sip),
+          linked_account_ids: linkedIds,
           status: computedStatus,
           notes: body.notes?.trim() || null,
           assigned_members: assignedMembers,
         },
       ])
-      .select(
-        "id, user_id, title, target_amount, current_amount, target_date, category, icon, assigned_members, status, notes, created_at"
-      )
+      .select("*")
       .single();
 
     if (error) {
@@ -201,9 +252,7 @@ export const PATCH = createApiRoute({
   handler: async ({ userId, body, req }) => {
     const { data: existingRow, error: fetchError } = await supabaseAdmin
       .from("family_goals")
-      .select(
-        "id, user_id, title, target_amount, current_amount, target_date, category, icon, assigned_members, status, notes, created_at"
-      )
+      .select("*")
       .eq("id", body.id)
       .eq("user_id", userId!)
       .maybeSingle();
@@ -259,6 +308,42 @@ export const PATCH = createApiRoute({
       if (body.category !== undefined) patch.category = body.category;
       if (body.icon !== undefined) patch.icon = body.icon;
       if (body.target_date !== undefined) patch.target_date = body.target_date;
+      if (body.priority !== undefined) patch.priority = body.priority;
+      if (body.monthly_sip !== undefined) patch.monthly_sip = roundMoney(body.monthly_sip);
+      if (body.linked_account_ids !== undefined) {
+        const linkedIds = Array.from(new Set(body.linked_account_ids));
+        if (linkedIds.length > 0) {
+          const { data: ownedAccs } = await supabaseAdmin
+            .from("accounts")
+            .select("id")
+            .eq("user_id", userId!)
+            .in("id", linkedIds);
+          if ((ownedAccs || []).length !== linkedIds.length) {
+            return apiError("One or more linked accounts were not found.", "NOT_FOUND", 404, undefined, req);
+          }
+          const { data: otherGoals } = await supabaseAdmin
+            .from("family_goals")
+            .select("id, title, linked_account_ids")
+            .eq("user_id", userId!)
+            .neq("id", body.id)
+            .neq("status", "completed");
+          for (const og of otherGoals || []) {
+            const overlap = (Array.isArray(og.linked_account_ids) ? og.linked_account_ids : []).filter((aid) =>
+              linkedIds.includes(String(aid))
+            );
+            if (overlap.length > 0) {
+              return apiError(
+                `Account is already earmarked for active goal "${og.title}". Unlink it first to avoid double-counting savings.`,
+                "VALIDATION_ERROR",
+                422,
+                undefined,
+                req
+              );
+            }
+          }
+        }
+        patch.linked_account_ids = linkedIds;
+      }
       if (body.notes !== undefined) patch.notes = body.notes?.trim() || null;
       if (body.assigned_members !== undefined) {
         patch.assigned_members =
@@ -281,9 +366,7 @@ export const PATCH = createApiRoute({
       .update(patch)
       .eq("id", body.id)
       .eq("user_id", userId!)
-      .select(
-        "id, user_id, title, target_amount, current_amount, target_date, category, icon, assigned_members, status, notes, created_at"
-      )
+      .select("*")
       .maybeSingle();
 
     if (error) {

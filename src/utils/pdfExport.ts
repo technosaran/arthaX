@@ -828,3 +828,94 @@ export async function exportMasterPortfolioPDF(
   addFooter(doc);
   doc.save(`arthaX_full_financial_report_${dateFileStr}.pdf`);
 }
+
+export interface PdfTaxSummaryInput {
+  assessmentYear: string;
+  financialYear: string;
+  rulesVersion: string;
+  statuteReference: string;
+  slabRate: number;
+  realized: {
+    equityLtcgGain: number;
+    equityLtcgTaxable: number;
+    equityLtcgTax: number;
+    equityStcgGain: number;
+    equityStcgTax: number;
+    debtGain: number;
+    debtTax: number;
+    nonEquityLtcgGain?: number;
+    nonEquityLtcgTax?: number;
+    bullionLtcgGain: number;
+    bullionLtcgTax: number;
+    bullionStcgGain: number;
+    bullionStcgTax: number;
+    bondsLtcgGain: number;
+    bondsLtcgTax: number;
+    bondsStcgGain: number;
+    bondsStcgTax: number;
+    cryptoGain: number;
+    cryptoTax: number;
+    fnoIncome: number;
+    fnoTax: number;
+    totalRealizedGains: number;
+    totalEstimatedTax: number;
+    healthEducationCess?: number;
+    totalEstimatedTaxWithCess?: number;
+  };
+  disclaimer?: string;
+}
+
+export async function exportTaxReportPDF(taxSummary: PdfTaxSummaryInput) {
+  const { jsPDF, autoTable } = await initPdf();
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const dateFileStr = new Date().toISOString().split("T")[0];
+
+  addHeader(
+    doc,
+    `Capital Gains & Tax Summary (AY ${taxSummary.assessmentYear})`,
+    `FY ${taxSummary.financialYear} • ${taxSummary.rulesVersion}`,
+    10
+  );
+
+  const r = taxSummary.realized;
+  const nonEqGain = r.nonEquityLtcgGain ?? 0;
+  const nonEqTax = r.nonEquityLtcgTax ?? 0;
+  const rows = [
+    ["Equity LTCG (Sec 112A)", `INR ${formatCurrency(r.equityLtcgGain)}`, `INR ${formatCurrency(r.equityLtcgTaxable)}`, `INR ${formatCurrency(r.equityLtcgTax)}`],
+    ["Equity STCG (Sec 111A)", `INR ${formatCurrency(r.equityStcgGain)}`, `INR ${formatCurrency(r.equityStcgGain)}`, `INR ${formatCurrency(r.equityStcgTax)}`],
+    ["Debt MF & Slab Assets", `INR ${formatCurrency(r.debtGain)}`, `INR ${formatCurrency(r.debtGain)}`, `INR ${formatCurrency(r.debtTax)}`],
+    ["Non-Equity LTCG", `INR ${formatCurrency(nonEqGain)}`, `INR ${formatCurrency(nonEqGain)}`, `INR ${formatCurrency(nonEqTax)}`],
+    ["Bullion (LTCG + STCG)", `INR ${formatCurrency(r.bullionLtcgGain + r.bullionStcgGain)}`, `INR ${formatCurrency(r.bullionLtcgGain + r.bullionStcgGain)}`, `INR ${formatCurrency(r.bullionLtcgTax + r.bullionStcgTax)}`],
+    ["Listed Bonds (LTCG + STCG)", `INR ${formatCurrency(r.bondsLtcgGain + r.bondsStcgGain)}`, `INR ${formatCurrency(r.bondsLtcgGain + r.bondsStcgGain)}`, `INR ${formatCurrency(r.bondsLtcgTax + r.bondsStcgTax)}`],
+    ["Crypto / VDA (Sec 115BBH)", `INR ${formatCurrency(r.cryptoGain)}`, `INR ${formatCurrency(r.cryptoGain)}`, `INR ${formatCurrency(r.cryptoTax)}`],
+    ["F&O Trading Income", `INR ${formatCurrency(r.fnoIncome)}`, `INR ${formatCurrency(r.fnoIncome)}`, `INR ${formatCurrency(r.fnoTax)}`],
+  ];
+
+  autoTable(doc, {
+    startY: 46,
+    head: [["Tax Head", "Realized Gains (INR)", "Taxable Base (INR)", "Estimated Base Tax (INR)"]],
+    body: rows,
+    foot: [
+      ["Total Realized Gains & Base Tax", `INR ${formatCurrency(r.totalRealizedGains)}`, "", `INR ${formatCurrency(r.totalEstimatedTax)}`],
+      ["Health & Education Cess (4%)", "", "", `INR ${formatCurrency(r.healthEducationCess ?? Math.round(r.totalEstimatedTax * 4) / 100)}`],
+      ["Total Estimated Tax incl. Cess", "", "", `INR ${formatCurrency(r.totalEstimatedTaxWithCess ?? r.totalEstimatedTax)}`],
+    ],
+    theme: "striped",
+    headStyles: { fillColor: [21, 24, 31], fontSize: 8, fontStyle: "bold" },
+    bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
+    footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: "bold", fontSize: 8 },
+    margin: { left: 14, right: 14, bottom: 24 },
+  });
+
+  if (taxSummary.disclaimer) {
+    const finalY = (doc as JsPdfWithAutoTable).lastAutoTable?.finalY || 140;
+    doc.setFont("helvetica", "italic");
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    const wrapped = doc.splitTextToSize(taxSummary.disclaimer, 180);
+    doc.text(wrapped, 14, finalY + 8);
+  }
+
+  addFooter(doc);
+  doc.save(`arthaX_tax_report_AY_${taxSummary.assessmentYear}_${dateFileStr}.pdf`);
+}

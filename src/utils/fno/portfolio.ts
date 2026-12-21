@@ -587,7 +587,7 @@ export function calculateNextExitExecutionMetrics(params: {
     stamp_duty: exitCharges.stampDuty,
     gst: exitCharges.gst,
     stt: exitCharges.stt,
-    executed_at: new Date(Date.now() + 1000).toISOString(),
+    executed_at: executedAt || new Date(Date.now() + 1000).toISOString(),
   };
 
   const afterState = reconcilePositionExecutions({

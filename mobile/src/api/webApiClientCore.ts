@@ -15,9 +15,10 @@ export interface WebApiResult<T> {
 
 export interface AiAskResponse {
   answer: string;
-  mode: 'gemini_rag' | 'rag_fallback';
+  mode: 'gemini_rag' | 'rag_fallback' | 'deterministic_what_if';
   liveSummary: string | null;
   sources: Array<{ id: string; title: string; source: string; score: number }>;
+  simulation?: Record<string, unknown> | null;
 }
 
 export interface GmailSyncStatus {

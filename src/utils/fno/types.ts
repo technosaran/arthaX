@@ -188,6 +188,8 @@ export interface StrategyAnalysisResult {
   breakevens: number[];
   maxProfit: number | "UNLIMITED";
   maxLoss: number | "UNLIMITED";
+  netMaxProfit?: number | "UNLIMITED";
+  netMaxLoss?: number | "UNLIMITED";
   riskRewardRatio: number | null;
   payoffCurve: StrategyPayoffPoint[];
   portfolioGreeks: PortfolioGreeksSummary;

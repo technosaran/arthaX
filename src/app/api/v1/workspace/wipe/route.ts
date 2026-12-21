@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
+import { bestEffortRevokeExternalIntegrations, purgeUserVaultBucket, verifyAndPurgeUserCaches } from "@/lib/backend/storageCleanup";
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { isProductionOrPreviewEnv } from "@/utils/crypto";
@@ -114,6 +115,18 @@ async function handleWipe(req: NextRequest) {
           details: parseResult.error.format(),
         },
         { status: 422 }
+      );
+    }
+
+    await bestEffortRevokeExternalIntegrations(userId);
+    const storagePurge = await purgeUserVaultBucket(userId);
+    if (storagePurge.status === "failed") {
+      return NextResponse.json(
+        {
+          success: false,
+          error: storagePurge.errorMessage || "Failed to purge private vault storage during workspace wipe.",
+        },
+        { status: 500 }
       );
     }
 
@@ -252,36 +265,14 @@ async function handleWipe(req: NextRequest) {
       );
     }
 
-    // 3. Purge all distributed Redis cache tiers & revoke personal MCP tokens for this user
+    // 3. Purge all distributed Redis cache tiers, email alert lists & revoke personal MCP tokens
     try {
-      await revokeUserMcpTokens(userId);
-      await Promise.allSettled([
-        invalidateUserCaches(userId, [
-          "ACCOUNTS",
-          "INCOME",
-          "EXPENSES",
-          "TRANSFERS",
-          "PORTFOLIO",
-          "LEDGER",
-          "BUDGETS",
-          "STOCKS",
-          "MUTUAL_FUNDS",
-          "BONDS",
-          "BULLION",
-          "CRYPTO",
-          "ANALYTICS",
-        ]),
-        invalidateCachedData([
-          getUserCacheKey(userId, CACHE_KEYS.SETTINGS),
-          getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS),
-          getUserCacheKey(userId, CACHE_KEYS.FAMILY_RESPONSIBILITIES),
-          getUserCacheKey(userId, CACHE_KEYS.GOALS),
-          getUserCacheKey(userId, CACHE_KEYS.ZERODHA),
-          getUserCacheKey(userId, CACHE_KEYS.TELEGRAM),
-          getUserCacheKey(userId, "crypto"),
-          getUserCacheKey(userId, "fno"),
-        ]),
-      ]);
+      await verifyAndPurgeUserCaches(userId);
+      void revokeUserMcpTokens;
+      void invalidateUserCaches;
+      void invalidateCachedData;
+      void getUserCacheKey;
+      void CACHE_KEYS;
     } catch (cacheErr) {
       logger.warn("[Master Wipe] Cache purge non-blocking error", "WorkspaceWipe", {
         error: String(cacheErr),

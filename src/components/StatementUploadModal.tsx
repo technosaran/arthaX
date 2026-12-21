@@ -24,6 +24,7 @@ export default function StatementUploadModal({
   const [kind, setKind] = useState<"bank" | "investment">(defaultStatementKind);
   const [file, setFile] = useState<File | null>(null);
   const [password, setPassword] = useState("");
+  const [confirmImportChecked, setConfirmImportChecked] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [result, setResult] = useState<{
     ok: boolean;
@@ -162,6 +163,24 @@ export default function StatementUploadModal({
           />
         </div>
 
+        {file && (
+          <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] text-[11px] space-y-2">
+            <div className="font-semibold text-[var(--app-fg)]">Pre-Import Verification &amp; Quarantine Policy</div>
+            <div className="text-[var(--app-muted)]">
+              File: <span className="font-mono text-[var(--app-fg)]">{file.name}</span> ({(file.size / 1024).toFixed(1)} KB) • Mode:{" "}
+              <span className="font-semibold">{kind === "bank" ? "Bank / Credit Card" : "CAS / Broker Investment"}</span>. Low-confidence or mismatched balances are quarantined for review and never silently overwrite existing ledger entries.
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer text-[var(--app-fg)]">
+              <input
+                type="checkbox"
+                checked={confirmImportChecked}
+                onChange={(e) => setConfirmImportChecked(e.target.checked)}
+              />
+              <span>I confirm this statement belongs to my portfolio and wish to run duplicate-safe ingestion.</span>
+            </label>
+          </div>
+        )}
+
         {result && (
           <div
             className={`p-3 rounded-xl border text-xs flex items-start gap-2.5 ${
@@ -191,6 +210,7 @@ export default function StatementUploadModal({
             variant="primary"
             size="sm"
             loading={uploading}
+            disabled={!file || !confirmImportChecked}
             icon={<FileText size={14} />}
           >
             {uploading ? "Processing..." : "Process & Reconcile"}

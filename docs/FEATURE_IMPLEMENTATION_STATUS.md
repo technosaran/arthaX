@@ -1,6 +1,6 @@
 # ArthaX — Feature Implementation Status Matrix
 
-**Audit Baseline:** 2026-12-20  
+**Audit & Verification Date:** 2026-12-21  
 **Allowed Statuses:** `ALREADY IMPLEMENTED` | `NEEDS IMPROVEMENT` | `PARTIALLY IMPLEMENTED` | `MISSING` | `BLOCKED BY EXTERNAL DEPENDENCY` | `NOT RECOMMENDED`
 
 ---
@@ -9,12 +9,12 @@
 
 | Feature | Status | Evidence / File Paths | Gaps / Notes |
 |---|---|---|---|
-| **Core Net Worth & Asset/Liability Aggregation** | `NEEDS IMPROVEMENT` | `calculation_engine/modules/networth_engine.py`, `src/lib/engine/embeddedEngine.ts`, `src/app/api/v1/analytics/route.ts`, `src/mcp/tools/netWorth.ts`, `src/app/api/webhooks/telegram/route.ts` | Core engine works, but 4 codepaths disagree on USD crypto inclusion and Telegram uses cost basis instead of live quotes. |
+| **Core Net Worth & Asset/Liability Aggregation** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/networth_engine.py`, `src/lib/engine/embeddedEngine.ts`, `src/app/api/v1/analytics/route.ts`, `src/mcp/tools/netWorth.ts`, `src/app/api/webhooks/telegram/route.ts` | Independent holding-vs-ledger parity checks, snapshot drift tracking, strict USD crypto separation, and stale/incomplete Truth Layer propagation verified. |
 | **Financial Health Score (7-Factor Explainable)** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/health_score_engine.py`, `src/lib/engine/healthScoreEngine.ts`, `src/components/WealthIntelligencePanel.tsx` | Deterministic 7-component scoring with `OBSERVED`/`MISSING` completeness tracking and drivers. |
 | **Monthly Burn & Cash Runway** | `ALREADY IMPLEMENTED` | `calculation_engine/intelligence/forecast_anomaly_engine.py`, `src/lib/engine/forecastAnomalyEngine.ts`, `src/components/DashboardSection.tsx` | Holt damped-trend + EWMA + 500-path MC implemented and tested. |
 | **30 / 60 / 90-Day Cash Flow Forecasting** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/wealth_forecast_engine.py`, `src/lib/engine/wealthForecastEngine.ts`, `src/components/WealthIntelligencePanel.tsx` | Separates `ACTUAL`, `ESTIMATED`, and `PREDICTED` values across 30/60/90 horizons. |
 | **Wealth Forecasting (Best/Base/Adverse, Inflation-Adjusted)** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/wealth_forecast_engine.py`, `src/lib/engine/wealthForecastEngine.ts` | Multi-horizon nominal & inflation-adjusted trajectories + retirement SWR corpus model. |
-| **Non-Mutating Scenario Simulator & Stress Testing** | `ALREADY IMPLEMENTED` | `wealth_forecast_engine.py`, `wealthForecastEngine.ts`, `src/components/WealthIntelligencePanel.tsx` | Simulates salary, job loss, expenses, SIP, prepayment, equity shock, interest rate, inflation, FX & real estate shocks (strictly non-mutating & marked hypothetical). |
+| **Non-Mutating Scenario Simulator & Stress Testing** | `ALREADY IMPLEMENTED` | `wealth_forecast_engine.py`, `wealthForecastEngine.ts`, `nlWhatIfEngine.ts`, `WealthIntelligencePanel.tsx` | Models asset acquisition, EMI deficit burn, salary SIP coupling, `scenario_bands`, and `sensitivity_matrix` using authoritative Supabase data. |
 
 ---
 
@@ -23,11 +23,11 @@
 | Feature | Status | Evidence / File Paths | Gaps / Notes |
 |---|---|---|---|
 | **Stocks, MF, Bullion, Crypto, Bonds, F&O Modules** | `ALREADY IMPLEMENTED` | `src/components/{Stocks,MutualFunds,GoldSilver,Crypto,Bonds,Fno}Section.tsx`, `src/app/api/v1/{stocks,mutual-funds,bullion,crypto,bonds,fno}/*` | All wired to Supabase + live quote/NAV/market APIs. |
-| **FIFO Cost Basis, Realised/Unrealised P&L, XIRR, TWR** | `NEEDS IMPROVEMENT` | `calculation_engine/modules/investment_engine.py`, `portfolio_engine.py`, `tax_engine.py` | `PortfolioEngine` silently skips undated trades and omits `DRIP`/`DIVIDEND_REINVEST` in `buy_types`; `TaxEngine` split lot cost divides `buy_price / ratio`. |
-| **Concentration (HHI), Sharpe, Sortino, VaR, CVaR, Rebalancing** | `NEEDS IMPROVEMENT` | `calculation_engine/modules/risk_allocation_engine.py`, `src/lib/engine/riskAllocationEngine.ts` | Strong quant engine, but maps `"etf"` / `"mutual_fund"` / `"mf"` blindly to `"equity"` sleeve regardless of debt/gold subtype. |
-| **Corporate Actions (Split, Bonus, Rights, Merger, Demerger)** | `PARTIALLY IMPLEMENTED` | `investment_engine.py`, `tax_engine.py`, `cas_depository_adapter.py` | `SPLIT`/`BONUS`/`RIGHTS`/`MERGER_IN`/`MERGER_OUT` exist; `DEMERGER` cost-ratio allocation and UI audit visibility need completion. |
-| **Dividend Management & Yield Forecasting** | `PARTIALLY IMPLEMENTED` | `portfolio_engine.py`, `tax_engine.py` | Aggregates historical `DIVIDEND` cashflows, but lacks `DECLARED` vs `EXPECTED` vs `RECEIVED` status separation, dividend yield, and upcoming payment schedule. |
-| **Fixed-Income Analytics (YTM, Accrued Interest, Maturity Calendar)** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/fixed_income_engine.py`, `src/components/FixedIncomeAnalyticsCard.tsx`, `src/components/BondsSection.tsx` | Computes YTM, Macaulay/Modified duration, accrued interest, and upcoming coupon/maturity schedule. |
+| **FIFO Cost Basis, Realised/Unrealised P&L, XIRR, TWR** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/investment_engine.py`, `src/lib/engine/portfolioEngine.ts`, `src/app/api/v1/analytics/tax/route.ts` | Flags undated transactions, includes `DRIP`/`DIVIDEND_REINVEST`, fetches lot charges, and applies Sec 112A/111A/cess rules. |
+| **Concentration (HHI), Sharpe, Sortino, VaR, CVaR, Rebalancing** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/risk_allocation_engine.py`, `src/lib/engine/riskAllocationEngine.ts`, `src/components/StocksSection.tsx` | Classifies Debt/Liquid MFs & Gold ETFs accurately and surfaces portfolio HHI diagnostics in the Allocation UI. |
+| **Corporate Actions (Split, Bonus, Rights, Merger, Demerger)** | `ALREADY IMPLEMENTED` | `supabase/migrations/20261222000001_*.sql`, `investment_engine.py`, `portfolioEngine.ts`, `analytics/tax/route.ts` | DB CHECK constraints and FIFO engines support splits, bonuses, rights, tax-neutral `MERGER_OUT`/`MERGER_IN`, and Sec 49(2C) `DEMERGER` cost splits. |
+| **Dividend Management & Yield Forecasting** | `ALREADY IMPLEMENTED` | `src/app/api/v1/wealth/passive-income/route.ts`, `src/components/WealthVaultSection.tsx` | Separates `CONFIRMED_RECEIVED` vs `DECLARED_UPCOMING` dividends, reconciles `bond_transactions` coupons + FD interest, and computes `dividendYieldPct`. |
+| **Fixed-Income Analytics (YTM, Accrued Interest, FD Maturity, Maturity Calendar)** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/fixed_income_engine.py`, `src/lib/engine/fixedIncomeEngine.ts`, `src/app/api/v1/fixed-deposits/route.ts`, `src/components/FixedIncomeAnalyticsCard.tsx`, `src/components/BondsSection.tsx`, `WealthVaultSection.tsx` | Full Python & TS parity for YTM, duration, accrued interest, FD maturity/premature withdrawal calculator, and manual Add Bond button. |
 | **Automated Real-Money Trade Execution** | `NOT RECOMMENDED` | Explicitly prohibited by product & safety requirements | Platform remains strictly non-custodial / read & suggest only. |
 
 ---
@@ -67,7 +67,7 @@
 | **Real Estate / Property Module** | `ALREADY IMPLEMENTED` | `20261220000001_*`, `wealth_modules_engine.py`, `/api/v1/wealth`, `WealthVaultSection.tsx` | Full CRUD, rental yield, equity & linked-loan double-count prevention. |
 | **Insurance Policy Management & Adequacy** | `ALREADY IMPLEMENTED` | `20261220000001_*`, `wealth_modules_engine.py`, `/api/v1/wealth`, `WealthVaultSection.tsx` | Term/life/health CRUD, HLV adequacy gap, 60-day renewal & nominee audit. |
 | **Retirement Planning (EPF/PPF/NPS, Corpus & SWR)** | `ALREADY IMPLEMENTED` | `20261220000001_*`, `wealth_modules_engine.py`, `/api/v1/wealth`, `WealthVaultSection.tsx` | EPF/PPF/NPS tracking, corpus projection & shortfall SIP calculation. |
-| **Liability & Debt Management** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/debt_engine.py`, `src/lib/engine/debtEngine.ts`, `src/utils/creditCardMetrics.ts`, `AccountsSection.tsx` | Amortization, Avalanche/Snowball, prepay vs invest, CC trap, FOIR. |
+| **Liability, Loans & Credit Card Intelligence** | `ALREADY IMPLEMENTED` | `public.loans` (`20261223000001`), `/api/v1/loans`, `LoansSection.tsx`, `debt_engine.py`, `debtEngine.ts`, `creditCardMetrics.ts`, `AccountsSection.tsx` | Full Loan CRUD, amortisation/prepayment simulator, APR/min-due/fee tracking, and interactive Min vs Full CC Payoff calculator. |
 | **Investment Decision Journal** | `ALREADY IMPLEMENTED` | `20261221000002_*`, `/api/v1/investments/journal`, `WealthVaultSection.tsx` | Thesis, expected vs matched return comparison, exit conditions, & review status. |
 | **Financial Life Events Manager** | `ALREADY IMPLEMENTED` | `20261221000002_*`, `/api/v1/wealth/life-events`, `WealthVaultSection.tsx` | Tracks Education/Marriage/Home/Vehicle milestones with down-payment & loan gap analysis. |
 | **Passive Income Tracker** | `ALREADY IMPLEMENTED` | `/api/v1/wealth/passive-income`, `WealthVaultSection.tsx` | Separates `CONFIRMED_RECEIVED` dividends/interest/rental receipts vs `EXPECTED_ESTIMATED` coupon & rental run-rates. |
@@ -82,7 +82,7 @@
 | **Forensic Reconciliation Engine (9 Checks)** | `ALREADY IMPLEMENTED` | `calculation_engine/modules/reconciliation_engine.py`, `tests/balanceReconciliation.test.ts` | Checks duplicates, ledger/canonical parity, transfers, balance flow, Benford, lot parity. |
 | **Statement Quarantine & Approval Queue** | `ALREADY IMPLEMENTED` | `src/app/api/v1/investments/statements/[id]/approve/route.ts`, `EmailStatementStatusBanner.tsx` | Works for Gmail-ingested investment statements. |
 | **Centralized Reconciliation Centre (Persistence + Resolution UI)** | `ALREADY IMPLEMENTED` | `supabase/migrations/20261220000001_wealth_expansion_and_reconciliation.sql`, `src/app/api/v1/reconciliation/issues/route.ts`, `src/components/WealthIntelligencePanel.tsx` | Persistent issue queue with severity, suggested resolution, user approval/dismissal, and audit history. |
-| **Centralized Financial Calendar & Recurring UI** | `ALREADY IMPLEMENTED` | `src/app/api/v1/calendar/route.ts`, `src/components/WealthIntelligencePanel.tsx` | Aggregates credit card dues, EMIs, SIPs, bills, bond maturities, insurance renewals, and Sec 234C tax dates + recurring commitment predictor. |
+| **Centralized Financial Calendar, In-App Notifications & Preferences** | `ALREADY IMPLEMENTED` | `in_app_notifications`, `notification_preferences`, `/api/v1/calendar/route.ts`, `/api/v1/notifications/route.ts`, `TopNav.tsx`, `SettingsSection.tsx` | Covers CC dues, EMIs, SIPs, FD maturities, bond coupons, insurance renewals, document expiries, Sec 234C tax dates, and configurable in-app alerts. |
 | **Data Export, Workspace Wipe & Account Deletion** | `ALREADY IMPLEMENTED` | `src/app/api/v1/workspace/{export,wipe}/route.ts`, `src/app/api/v1/user/account/route.ts`, `20261221000002_*`, `src/components/SettingsSection.tsx` | Stage-tracked atomic deletion failing closed on partial errors, storage cleanup, and complete wealth/journal/vault export & wipe coverage. |
 | **Immutable Transaction Audit Trail** | `ALREADY IMPLEMENTED` | `supabase/migrations/20261218000003_immutable_transaction_revisions.sql`, `20261218000004_*` | Append-only `transaction_revisions` serialized with advisory locks. |
 
@@ -92,9 +92,9 @@
 
 | Feature | Status | Evidence / File Paths | Gaps / Notes |
 |---|---|---|---|
-| **Cron Execution Locks, Outbox & Retries** | `NEEDS IMPROVEMENT` | `vercel.json`, `src/utils/{cronExecution,outboxWorker,recurringJobs}.ts`, `src/app/api/v1/jobs/recurring/route.ts` | Outbox & automation crons are hardened; `jobs/recurring` lacks `GET`, cron lock, and Vercel schedule. |
-| **Telegram & Email Alerts (Resend)** | `NEEDS IMPROVEMENT` | `src/app/api/webhooks/telegram/route.ts`, `src/utils/resendMailer.ts`, `src/lib/backend/emailAlerts.ts` | Telegram webhook drops updates on Redis outage (`checkAndSetIdempotency` vs `Strict`); Resend domain verification is external. |
-| **Sentry & Structured Telemetry** | `ALREADY IMPLEMENTED` | `src/sentry.*.config.ts`, `src/utils/sentryScrub.ts`, `calculation_engine/api/sentry_init.py`, `calculation_engine/audit/calculation_logger.py` | PII scrubbing + 3-tier Postgres/Redis-DLQ/JSONL audit logging. |
+| **Cron Execution Locks, Outbox & Retries** | `ALREADY IMPLEMENTED` | `vercel.json`, `src/utils/{cronExecution,outboxWorker,recurringJobs}.ts`, `src/app/api/v1/jobs/recurring/route.ts` | All scheduled and recurring routes use constant-time `CRON_SECRET`, `claimCronExecution` locks, and transactional `job_outbox` retries. |
+| **Telegram & Email Alerts (Resend)** | `ALREADY IMPLEMENTED` | `src/app/api/webhooks/telegram/route.ts`, `src/utils/resendMailer.ts`, `src/lib/backend/emailAlerts.ts` | Telegram webhook enforces `checkAndSetIdempotencyStrict` (`503` on Redis outage) + fail-closed rate limits; alert lists are purged on user deletion/wipe. |
+| **Sentry & Structured Telemetry** | `ALREADY IMPLEMENTED` | `src/sentry.*.config.ts`, `src/utils/sentryScrub.ts`, `calculation_engine/api/sentry_init.py`, `src/utils/logger.ts` | `beforeSend` + `beforeSendTransaction` scrubbing, logger PAN/Aadhaar/email/OAuth/narration redaction, and 3-tier audit logging. |
 
 ---
 
@@ -102,7 +102,7 @@
 
 | Feature | Status | Evidence / File Paths | Gaps / Notes |
 |---|---|---|---|
-| **Supabase Schema, RLS & Security Definer Hardening** | `NEEDS IMPROVEMENT` | `supabase/migrations/*` (72 migrations, 43 tables, 140 policies, 39 secdef RPCs) | Runtime schema is hardened; `src/types/database.types.ts`, `supabase_schema.sql`, `backupVerify.sql`, and `qaFullFlowCheck.ts` have drifted. |
-| **API Auth, CSRF, Encryption & Env Isolation** | `NEEDS IMPROVEMENT` | `src/lib/backend/routeHandler.ts`, `src/utils/crypto.ts`, `calculation_engine/api/auth.py` | Strong overall; needs `jti` replay cache, `getClientIp` unification, `failClosed` on remaining mutations. |
-| **Web UI Accessibility & Component Modularity** | `NEEDS IMPROVEMENT` | `src/components/*.tsx` | 18 components >1,000 lines; clickable `span`/`h3`/`tr`/`div` lack keyboard/ARIA attributes; 15 sections bypass TanStack Query. |
-| **Expo Mobile App & Offline Engine** | `NEEDS IMPROVEMENT` | `mobile/src/**`, `mobile/src/engine/afceCore.ts` | Works offline & online; cashflow/budget/investment-account parity gaps vs Web, missing loading/empty states, and no `mobile/package.json` test script. |
+| **Supabase Schema, RLS & Security Definer Hardening** | `ALREADY IMPLEMENTED` | `supabase/migrations/*` (`20261223000001_master_feature_expansion.sql` added `loans`, `fixed_deposits`, `vehicles`, `in_app_notifications`, `notification_preferences`, `ai_copilot_threads`, `ai_copilot_messages`), `scripts/backupVerify.sql` | 100% PGlite migration replay pass, strict authenticated-only RLS across all tables including all 7 new tables, `fn_wipe_user_data` coverage verified. |
+| **API Auth, CSRF, Encryption & Env Isolation** | `ALREADY IMPLEMENTED` | `src/lib/backend/routeHandler.ts`, `src/utils/crypto.ts`, `src/utils/envIsolation.ts`, `src/app/api/v1/crypto/binance/connect/route.ts` | Full CSRF/Content-Type/rate-limit enforcement, read-only Binance `/apiRestrictions` verification, Vault upload pre-validation & SHA-256 duplicate guard. |
+| **Web UI Feature Wiring, Search, `.xlsx` Export & Degraded Mode** | `ALREADY IMPLEMENTED` | `WealthIntelligencePanel.tsx`, `TaxSection.tsx`, `GoalsSection.tsx`, `LoansSection.tsx`, `StocksSection.tsx`, `MutualFundsSection.tsx`, `CommandPalette.tsx`, `OfflineBanner.tsx`, `src/utils/xlsxExport.ts` | Persistent AI threads, Tax dividends/lots/`.xlsx`, Goal priority/allocator, Mutual Fund overlap/benchmark, 17-entity search, and `OfflineBanner`. |
+| **Expo Mobile App & Offline Engine** | `NEEDS IMPROVEMENT` | `mobile/src/**`, `mobile/src/engine/afceCore.ts`, `mobile/src/engine/money.ts` | Integer-paise math & `applyPercentageMoney`/`percentMoney` aligned with Web; Hub renders AI citations & simulation; offline crypto FX & Vault parity documented in `KNOWN_LIMITATIONS.md`. |

@@ -1,0 +1,634 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { NextRequest } from "next/server";
+import type { User } from "@supabase/supabase-js";
+import { PGlite } from "@electric-sql/pglite";
+
+import {
+  calculateAccruedInterestTS,
+  solveBondYtmTS,
+  calculateFdMaturityTS,
+  calculateFdPrematureWithdrawalTS,
+  executeFixedIncomeTS,
+} from "@/lib/engine/fixedIncomeEngine";
+import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
+import {
+  analyzeMutualFundOverlap,
+  comparePortfolioAgainstBenchmark,
+} from "@/lib/engine/portfolioInsights";
+import { buildXlsxWorkbook } from "@/utils/xlsxExport";
+import { resolvePythonExecutable } from "@/utils/pythonService";
+
+const mocks = vi.hoisted(() => ({
+  getAuthenticatedUser: vi.fn(),
+  invalidateUserCaches: vi.fn().mockResolvedValue(undefined),
+  from: vi.fn(),
+  rpc: vi.fn(),
+  storageList: vi.fn(),
+  storageUpload: vi.fn(),
+  storageRemove: vi.fn(),
+  storageSignedUrl: vi.fn(),
+}));
+
+vi.mock("@/utils/auth", () => ({
+  getAuthenticatedUser: mocks.getAuthenticatedUser,
+}));
+
+vi.mock("@/utils/rateLimit", () => ({
+  rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 59, limit: 60, reset: 12345 }),
+  checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+  releaseIdempotency: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/lib/backend/databaseIdempotency", () => ({
+  claimDatabaseIdempotency: vi.fn().mockResolvedValue({ action: "FALLBACK", isFirstAttempt: true }),
+  completeDatabaseIdempotency: vi.fn().mockResolvedValue(undefined),
+  releaseDatabaseIdempotency: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/lib/backend/cacheInvalidation", () => ({
+  invalidateUserCaches: mocks.invalidateUserCaches,
+}));
+
+vi.mock("@/utils/coalesce", () => ({
+  coalesceInFlight: vi.fn(async (_k: string, fn: () => Promise<unknown>) => fn()),
+  getUserCacheVersion: vi.fn().mockResolvedValue(1),
+}));
+
+vi.mock("@/utils/redis", () => ({
+  redis: null,
+  getCachedData: vi.fn().mockResolvedValue(null),
+  setCachedData: vi.fn().mockResolvedValue(undefined),
+  CACHE_KEYS: { SETTINGS: "settings", ZERODHA: "zerodha", TELEGRAM: "telegram", GOALS: "goals" },
+  getUserCacheKey: (uid: string, key: string) => `arthax:cache:${uid}:${key}`,
+  invalidateCachedData: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock("@/utils/supabase/admin", () => ({
+  supabaseAdmin: {
+    from: mocks.from,
+    rpc: mocks.rpc,
+    storage: {
+      from: () => ({
+        list: mocks.storageList,
+        upload: mocks.storageUpload,
+        remove: mocks.storageRemove,
+        createSignedUrl: mocks.storageSignedUrl,
+      }),
+    },
+  },
+}));
+
+import { GET as getLoans, POST as postLoan } from "@/app/api/v1/loans/route";
+import { GET as getFds, POST as postFd } from "@/app/api/v1/fixed-deposits/route";
+import { GET as getVehicles, POST as postVehicle } from "@/app/api/v1/vehicles/route";
+import { GET as getPassiveIncome } from "@/app/api/v1/wealth/passive-income/route";
+import { GET as getNotifications, PUT as putNotifPrefs, PATCH as patchNotifications } from "@/app/api/v1/notifications/route";
+import { GET as getSearch } from "@/app/api/v1/search/route";
+import { GET as getNominees } from "@/app/api/v1/wealth/nominees/route";
+import { POST as postInvestmentTx } from "@/app/api/v1/investments/transactions/route";
+import { GET as getInvestmentLedger } from "@/app/api/v1/investments/ledger/route";
+import { GET as getAiHistory, DELETE as deleteAiHistory } from "@/app/api/v1/ai/history/route";
+import { GET as getTimeline } from "@/app/api/v1/analytics/timeline/route";
+import { POST as postVaultDocs } from "@/app/api/v1/wealth/documents/route";
+
+const USER_ID = "11111111-1111-4111-8111-111111111111";
+
+function makeChain(result: unknown) {
+  const chain: Record<string, unknown> = {};
+  const methods = [
+    "select",
+    "insert",
+    "update",
+    "upsert",
+    "delete",
+    "eq",
+    "neq",
+    "in",
+    "ilike",
+    "contains",
+    "order",
+    "limit",
+    "range",
+    "gte",
+    "lte",
+    "is",
+  ];
+  for (const m of methods) {
+    chain[m] = vi.fn().mockReturnValue(chain);
+  }
+  chain.maybeSingle = vi.fn().mockResolvedValue(result);
+  chain.single = vi.fn().mockResolvedValue(result);
+  chain.then = (resolve: (val: unknown) => void, reject?: (err: unknown) => void) =>
+    Promise.resolve(result).then(resolve, reject);
+  return chain;
+}
+
+describe("ArthaX Master Feature Expansion Suite", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getAuthenticatedUser.mockResolvedValue({
+      user: {
+        id: USER_ID,
+        email: "user@example.com",
+      } as unknown as User,
+      userId: USER_ID,
+      error: null,
+    });
+  });
+
+  describe("1. Fixed Income Cross-Language Parity & Health Passive Ratio", () => {
+    it("matches Python FixedIncomeEngine and HealthScoreEngine passive income ratio", () => {
+      const pyExe = resolvePythonExecutable();
+      expect(pyExe).toBeTruthy();
+
+      const fiPayload = {
+        currency: "INR",
+        as_of_date: "2026-10-01",
+        instruments: [
+          {
+            name: "SBI Bond 2030",
+            instrument_type: "BOND",
+            quantity: 10,
+            face_value: 1000,
+            current_price: 960,
+            coupon_rate: 8.5,
+            coupon_frequency: 2,
+            last_coupon_date: "2026-07-01",
+            maturity_date: "2030-07-01",
+          },
+          {
+            name: "HDFC FD 2Y",
+            instrument_type: "FD",
+            quantity: 1,
+            face_value: 100000,
+            current_price: 100000,
+            coupon_rate: 7.25,
+            maturity_date: "2028-10-01",
+          },
+        ],
+      };
+
+      const healthPayload = {
+        monthly_income: 150000,
+        monthly_expense: 75000,
+        liquid_cash: 450000,
+        total_assets: 2500000,
+        total_liabilities: 300000,
+        passive_income_monthly: 15000,
+      };
+
+      const pyScript = `
+import json, sys
+from calculation_engine.modules.fixed_income_engine import FixedIncomeEngine
+from calculation_engine.modules.health_score_engine import HealthScoreEngine
+fi = FixedIncomeEngine().calculate(${JSON.stringify(fiPayload)})
+hs = HealthScoreEngine().calculate(${JSON.stringify(healthPayload)})
+print(json.dumps({"fi": fi, "hs": hs}))
+`;
+      const rawOut = execFileSync(pyExe!, ["-c", pyScript], {
+        cwd: process.cwd(),
+        encoding: "utf-8",
+      });
+      const pyRes = JSON.parse(rawOut.trim());
+
+      const tsFi = executeFixedIncomeTS(fiPayload);
+      expect(tsFi.total_face_value).toBe(pyRes.fi.total_face_value);
+      expect(tsFi.total_market_value).toBe(pyRes.fi.total_market_value);
+      expect(Math.abs(tsFi.total_accrued_interest - pyRes.fi.total_accrued_interest)).toBeLessThanOrEqual(0.05);
+      expect(Math.abs((tsFi.weighted_average_ytm_pct || 0) - (pyRes.fi.weighted_average_ytm_pct || 0))).toBeLessThanOrEqual(0.02);
+      const fdProj = tsFi.instruments[1].fd_projection as { maturity_value?: number } | null;
+      expect(fdProj?.maturity_value).toBeCloseTo(
+        pyRes.fi.instruments[1].fd_projection.maturity_value,
+        1
+      );
+
+      const tsHealth = executeHealthScoreTS(healthPayload);
+      expect(tsHealth.passive_income_ratio_pct).toBe(20);
+      expect(pyRes.hs.passive_income_ratio_pct).toBe(20);
+      expect(tsHealth.overall_score).toBe(pyRes.hs.overall_score);
+      expect(tsHealth.methodology.length).toBeGreaterThan(20);
+      expect(pyRes.hs.methodology.length).toBeGreaterThan(20);
+
+      // Direct unit checks
+      const accrued = calculateAccruedInterestTS(1000, 8.0, new Date("2026-07-01"), new Date("2026-10-01"), 2, "30_360");
+      expect(accrued.days_accrued).toBe(90);
+      expect(accrued.accrued_interest).toBe(20);
+      const ytm = solveBondYtmTS(1000, 1000, 8.0, 5, 2);
+      expect(Math.abs((ytm.ytm_pct || 0) - 8.0)).toBeLessThan(0.05);
+      const fdMat = calculateFdMaturityTS(100000, 7.0, 365, 4);
+      expect(fdMat.maturity_value).toBeGreaterThan(107000);
+      const prem = calculateFdPrematureWithdrawalTS({
+        principal: 100000,
+        contractedRatePct: 7.5,
+        penaltyPct: 1.0,
+        elapsedDays: 180,
+        totalTenureDays: 365,
+      });
+      expect(prem.effective_rate_pct).toBe(6.5);
+      expect(prem.premature_value).toBeGreaterThan(100000);
+    });
+  });
+
+  describe("2. Zero-Dependency XLSX Generator & Portfolio Insights", () => {
+    it("produces valid OOXML zip archive and neutralizes formula injection", () => {
+      const buf = buildXlsxWorkbook([
+        {
+          name: "Transactions",
+          columns: ["Date", "Title", "Amount"],
+          rows: [
+            ["2026-10-01", "=cmd|' /C calc'!A0", 1250.5],
+            ["2026-10-02", "@SUM(1,2)", 300],
+          ],
+        },
+        {
+          name: "Summary",
+          columns: ["Metric", "Value"],
+          rows: [["Total", 1550.5]],
+        },
+      ]);
+
+      expect(buf[0]).toBe(0x50); // 'P'
+      expect(buf[1]).toBe(0x4b); // 'K'
+      expect(buf.length).toBeGreaterThan(500);
+      const ascii = Buffer.from(buf).toString("latin1");
+      expect(ascii).toContain("xl/worksheets/sheet1.xml");
+      expect(ascii).toContain("xl/worksheets/sheet2.xml");
+    });
+
+    it("detects mutual fund index overlap and compares against benchmark", () => {
+      const report = analyzeMutualFundOverlap([
+        { id: "1", scheme_name: "UTI Nifty 50 Index Direct Growth", amc_name: "UTI", category: "Index", current_value: 200000 },
+        { id: "2", scheme_name: "HDFC Nifty 50 Index Direct Growth", amc_name: "HDFC", category: "Index", current_value: 150000 },
+      ]);
+      expect(report.redundantPairCount).toBe(1);
+      expect(report.pairs[0].overlapScorePct).toBeGreaterThanOrEqual(95);
+
+      const bench = comparePortfolioAgainstBenchmark(14.5, "NIFTY_50_TRI");
+      expect(bench.outperforming).toBe(true);
+      expect(bench.excessReturnPct).toBe(2);
+    });
+  });
+
+  describe("3. PGlite Two-User RLS Isolation, Wipe & BackupVerify for All 7 New Tables", () => {
+    it("isolates loans, FDs, vehicles, notifications, prefs, and copilot threads between two users", async () => {
+      const db = new PGlite();
+      try {
+        await db.exec(`
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role; END IF;
+          END $$;
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+              CREATE PUBLICATION supabase_realtime;
+            END IF;
+          END $$;
+          CREATE SCHEMA IF NOT EXISTS auth;
+          CREATE TABLE IF NOT EXISTS auth.users (
+            id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            email text,
+            raw_user_meta_data jsonb DEFAULT '{}'::jsonb,
+            email_confirmed_at timestamptz,
+            created_at timestamptz DEFAULT now(),
+            updated_at timestamptz DEFAULT now()
+          );
+          CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+            SELECT nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
+          $$;
+          CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS $$
+            SELECT coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), '');
+          $$;
+          CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+            SELECT coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
+          $$;
+          CREATE SCHEMA IF NOT EXISTS storage;
+          CREATE TABLE IF NOT EXISTS storage.buckets (id text PRIMARY KEY, name text NOT NULL, public boolean NOT NULL DEFAULT false, file_size_limit bigint, allowed_mime_types text[]);
+          CREATE TABLE IF NOT EXISTS storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text NOT NULL, name text NOT NULL, owner uuid, metadata jsonb);
+        `);
+
+        const migDir = path.join(process.cwd(), "supabase", "migrations");
+        const migFiles = fs.readdirSync(migDir).filter((f) => f.endsWith(".sql")).sort();
+        for (const file of migFiles) {
+          const sql = fs.readFileSync(path.join(migDir, file), "utf-8");
+          await db.exec(sql);
+        }
+
+        const userA = "11111111-1111-4111-8111-111111111111";
+        const userB = "22222222-2222-4222-8222-222222222222";
+        const threadA = "33333333-3333-4333-8333-333333333333";
+
+        // Seed rows for User A & User B via owner/service role
+        await db.query(
+          `INSERT INTO public.loans (user_id, name, loan_type, original_principal, outstanding_principal, annual_interest_rate, tenure_months)
+           VALUES ($1, 'UserA Home Loan', 'HOME', 5000000, 4200000, 8.5, 240),
+                  ($2, 'UserB Car Loan', 'VEHICLE', 800000, 600000, 9.2, 60)`,
+          [userA, userB]
+        );
+        await db.query(
+          `INSERT INTO public.fixed_deposits (user_id, bank_name, principal_amount, interest_rate_pct, start_date, maturity_date)
+           VALUES ($1, 'SBI', 100000, 7.1, '2026-01-01', '2027-01-01'),
+                  ($2, 'HDFC', 200000, 7.4, '2026-01-01', '2027-01-01')`,
+          [userA, userB]
+        );
+        await db.query(
+          `INSERT INTO public.vehicles (user_id, name, purchase_cost, current_estimated_value)
+           VALUES ($1, 'City', 1400000, 1100000), ($2, 'Creta', 1800000, 1500000)`,
+          [userA, userB]
+        );
+        await db.query(
+          `INSERT INTO public.in_app_notifications (user_id, category, severity, title, message, dedup_key)
+           VALUES ($1, 'CC_DUE', 'WARNING', 'CC Due', 'Due soon', 'k_a'),
+                  ($2, 'CC_DUE', 'WARNING', 'CC Due B', 'Due soon', 'k_b')`,
+          [userA, userB]
+        );
+        await db.query(
+          `INSERT INTO public.notification_preferences (user_id) VALUES ($1), ($2)`,
+          [userA, userB]
+        );
+        await db.query(
+          `INSERT INTO public.ai_copilot_threads (id, user_id, title) VALUES ($1, $2, 'Thread A')`,
+          [threadA, userA]
+        );
+        await db.query(
+          `INSERT INTO public.ai_copilot_messages (thread_id, user_id, role, content) VALUES ($1, $2, 'user', 'My net worth?')`,
+          [threadA, userA]
+        );
+
+        // Verify User B as authenticated sees zero of User A's rows
+        await db.exec(`SET ROLE authenticated; SELECT set_config('request.jwt.claim.sub', '${userB}', false);`);
+        const loanRowsB = await db.query<{ name: string }>(`SELECT name FROM public.loans`);
+        expect(loanRowsB.rows.map((r) => r.name)).toEqual(["UserB Car Loan"]);
+        const threadsSeenByB = await db.query(`SELECT id FROM public.ai_copilot_threads`);
+        expect(threadsSeenByB.rows).toEqual([]);
+        const msgsSeenByB = await db.query(`SELECT id FROM public.ai_copilot_messages`);
+        expect(msgsSeenByB.rows).toEqual([]);
+
+        // Verify wipe User A clears all 7 new tables for User A while keeping User B intact
+        await db.exec(`RESET ROLE; SELECT set_config('request.jwt.claim.role', 'service_role', false);`);
+        await db.query(`SELECT public.fn_wipe_user_data($1)`, [userA]);
+
+        for (const tbl of [
+          "loans",
+          "fixed_deposits",
+          "vehicles",
+          "in_app_notifications",
+          "notification_preferences",
+          "ai_copilot_threads",
+          "ai_copilot_messages",
+        ]) {
+          const leftA = await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM public.${tbl} WHERE user_id = $1`, [userA]);
+          expect(Number(leftA.rows[0].c)).toBe(0);
+        }
+        const leftB = await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM public.loans WHERE user_id = $1`, [userB]);
+        expect(Number(leftB.rows[0].c)).toBe(1);
+
+        // Run backupVerify.sql cleanly
+        const verifySql = fs.readFileSync(path.join(process.cwd(), "scripts", "backupVerify.sql"), "utf-8");
+        await db.exec(verifySql);
+      } finally {
+        await db.close();
+      }
+    });
+  });
+
+  describe("4. API Route Integration Checks (Loans, FDs, Vehicles, Passive Income, Notifications, Search, Nominees, Ledger, Timeline, Vault Versioning)", () => {
+    it("handles Loans, FDs, Vehicles GET/POST and summaries", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "loans") {
+          return makeChain({
+            data: [{ id: "l1", name: "Home Loan", loan_type: "HOME", original_principal: 4000000, outstanding_principal: 3000000, annual_interest_rate: 8.5, tenure_months: 180, status: "ACTIVE" }],
+            error: null,
+          });
+        }
+        if (table === "fixed_deposits") {
+          return makeChain({
+            data: [{ id: "fd1", bank_name: "SBI", deposit_name: "Tax Saver", principal_amount: 100000, interest_rate_pct: 7.0, compounding_frequency: "QUARTERLY", start_date: "2026-01-01", maturity_date: "2027-01-01", status: "ACTIVE" }],
+            error: null,
+          });
+        }
+        if (table === "vehicles") {
+          return makeChain({
+            data: [{ id: "v1", name: "Honda City", vehicle_type: "CAR", purchase_cost: 1200000, current_estimated_value: 900000, annual_depreciation_pct: 15, purchase_date: "2024-01-01" }],
+            error: null,
+          });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const loansRes = await getLoans(new NextRequest("http://localhost:3000/api/v1/loans"));
+      expect(loansRes.status).toBe(200);
+      expect((await loansRes.json()).data.summary.totalOutstanding).toBe(3000000);
+
+      const fdsRes = await getFds(new NextRequest("http://localhost:3000/api/v1/fixed-deposits"));
+      expect(fdsRes.status).toBe(200);
+      expect((await fdsRes.json()).data.summary.totalPrincipal).toBe(100000);
+
+      const vehRes = await getVehicles(new NextRequest("http://localhost:3000/api/v1/vehicles"));
+      expect(vehRes.status).toBe(200);
+      expect((await vehRes.json()).data.summary.totalValuation).toBe(900000);
+
+      mocks.from.mockImplementationOnce(() => makeChain({ data: { id: "l2" }, error: null }));
+      const postLoanRes = await postLoan(
+        new NextRequest("http://localhost:3000/api/v1/loans", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({
+            name: "Car Loan",
+            loan_type: "VEHICLE",
+            original_principal: 800000,
+            outstanding_principal: 750000,
+            annual_interest_rate: 9,
+            tenure_months: 60,
+          }),
+        })
+      );
+      expect(postLoanRes.status).toBe(201);
+
+      mocks.from.mockImplementationOnce(() => makeChain({ data: { id: "fd2" }, error: null }));
+      const postFdRes = await postFd(
+        new NextRequest("http://localhost:3000/api/v1/fixed-deposits", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({
+            bank_name: "HDFC",
+            principal_amount: 50000,
+            interest_rate_pct: 7.25,
+            start_date: "2026-01-01",
+            maturity_date: "2027-01-01",
+          }),
+        })
+      );
+      expect(postFdRes.status).toBe(201);
+
+      mocks.from.mockImplementationOnce(() => makeChain({ data: { id: "v2" }, error: null }));
+      const postVehRes = await postVehicle(
+        new NextRequest("http://localhost:3000/api/v1/vehicles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ name: "Bike", vehicle_type: "TWO_WHEELER", purchase_cost: 150000, current_estimated_value: 120000 }),
+        })
+      );
+      expect(postVehRes.status).toBe(201);
+    });
+
+    it("computes Passive Income declared vs confirmed, FD interest, and dividend yield", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "stock_transactions") {
+          return makeChain({
+            data: [
+              { id: "d1", symbol: "ITC", type: "DIVIDEND", amount: 5000, transaction_date: "2026-08-01", notes: "" },
+              { id: "d2", symbol: "INFY", type: "DIVIDEND", amount: 3000, transaction_date: "2099-01-01", notes: "Declared" },
+            ],
+            error: null,
+          });
+        }
+        if (table === "fixed_deposits") {
+          return makeChain({
+            data: [{ id: "fd1", principal_amount: 100000, interest_rate_pct: 7.5, status: "ACTIVE" }],
+            error: null,
+          });
+        }
+        if (table === "stock_holdings") {
+          return makeChain({ data: [{ symbol: "ITC", quantity: 500, avg_buy_price: 400 }], error: null });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const res = await getPassiveIncome(new NextRequest("http://localhost:3000/api/v1/wealth/passive-income"));
+      expect(res.status).toBe(200);
+      const j = (await res.json()).data;
+      expect(j.confirmedReceived.dividends).toBe(5000);
+      expect(j.declaredIncome.dividends).toBe(3000);
+      expect(j.expectedAnnualRunRate.fdInterestAnnual).toBe(7500);
+      expect(j.dividendYieldPct).toBe(2.5);
+    });
+
+    it("serves Notifications, Global Search, Nominees, Timeline, AI History, and Ledger routes", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "in_app_notifications") {
+          return makeChain({ data: [{ id: "n1", title: "CC Due", is_read: false, is_dismissed: false }], error: null });
+        }
+        if (table === "notification_preferences") {
+          return makeChain({ data: { cc_due_days_before: 5, cc_utilization_threshold_pct: 30 }, error: null });
+        }
+        if (table === "accounts") {
+          return makeChain({ data: [{ id: "a1", name: "HDFC Regalia", type: "Credit Card", balance: 15000, nominee_name: "Spouse" }], error: null });
+        }
+        if (table === "stock_holdings") {
+          return makeChain({ data: [{ id: "s1", symbol: "TCS", company_name: "TCS Ltd", quantity: 10, avg_buy_price: 3500 }], error: null });
+        }
+        if (table === "stock_transactions") {
+          return makeChain({ data: [{ id: "st1", symbol: "TCS", type: "BUY", quantity: 10, price: 3500, amount: 35000, transaction_date: "2026-09-01" }], error: null });
+        }
+        if (table === "net_worth_snapshots") {
+          return makeChain({
+            data: [
+              { snapshot_date: "2026-09-01", net_worth: 1000000, total_assets: 1200000, total_liabilities: 200000 },
+              { snapshot_date: "2026-10-01", net_worth: 1150000, total_assets: 1300000, total_liabilities: 150000 },
+            ],
+            error: null,
+          });
+        }
+        if (table === "ai_copilot_threads") {
+          return makeChain({ data: [{ id: "33333333-3333-4333-8333-333333333333", title: "NW Question", updated_at: "2026-10-01" }], error: null });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const nRes = await getNotifications(new NextRequest("http://localhost:3000/api/v1/notifications"));
+      expect(nRes.status).toBe(200);
+      expect((await nRes.json()).data.unreadCount).toBe(1);
+
+      const prefRes = await putNotifPrefs(
+        new NextRequest("http://localhost:3000/api/v1/notifications", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ cc_due_days_before: 7, cc_utilization_threshold_pct: 25 }),
+        })
+      );
+      expect(prefRes.status).toBe(200);
+
+      const markRes = await patchNotifications(
+        new NextRequest("http://localhost:3000/api/v1/notifications", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({ markAllRead: true }),
+        })
+      );
+      expect(markRes.status).toBe(200);
+
+      const sRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
+      expect(sRes.status).toBe(200);
+      expect((await sRes.json()).data.results.some((r: { title: string }) => r.title.includes("HDFC"))).toBe(true);
+
+      const nomRes = await getNominees(new NextRequest("http://localhost:3000/api/v1/wealth/nominees"));
+      expect(nomRes.status).toBe(200);
+      const nomJson = (await nomRes.json()).data;
+      expect(nomJson.summary.coveredCount).toBeGreaterThanOrEqual(1);
+
+      const tlRes = await getTimeline(new NextRequest("http://localhost:3000/api/v1/analytics/timeline"));
+      expect(tlRes.status).toBe(200);
+      expect((await tlRes.json()).data.periodComparison.netWorthDelta).toBe(150000);
+
+      const ledgerRes = await getInvestmentLedger(new NextRequest("http://localhost:3000/api/v1/investments/ledger"));
+      expect(ledgerRes.status).toBe(200);
+      expect((await ledgerRes.json()).data.entries.length).toBeGreaterThanOrEqual(1);
+
+      const txRes = await postInvestmentTx(
+        new NextRequest("http://localhost:3000/api/v1/investments/transactions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+          body: JSON.stringify({
+            assetClass: "STOCK",
+            symbolOrCode: "TCS",
+            type: "DIVIDEND",
+            quantity: 10,
+            priceOrNav: 25,
+            transactionDate: "2026-10-05",
+          }),
+        })
+      );
+      expect(txRes.status).toBe(201);
+
+      const histRes = await getAiHistory(new NextRequest("http://localhost:3000/api/v1/ai/history"));
+      expect(histRes.status).toBe(200);
+      const delHistRes = await deleteAiHistory(
+        new NextRequest("http://localhost:3000/api/v1/ai/history?threadId=33333333-3333-4333-8333-333333333333", {
+          method: "DELETE",
+          headers: { Origin: "http://localhost:3000" },
+        })
+      );
+      expect(delHistRes.status).toBe(200);
+    });
+
+    it("rejects duplicate document SHA-256 uploads unless allow_duplicate=true", async () => {
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "financial_document_vault") {
+          return makeChain({
+            data: { id: "99999999-9999-4999-8999-999999999999", title: "Existing Policy" },
+            error: null,
+          });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const form = new FormData();
+      form.append("document_type", "INSURANCE_POLICY");
+      form.append("title", "Duplicate Policy");
+      form.append("file", new File([Buffer.from("%PDF-1.4\ntest")], "policy.pdf", { type: "application/pdf" }));
+
+      const dupRes = await postVaultDocs(
+        new NextRequest("http://localhost:3000/api/v1/wealth/documents", {
+          method: "POST",
+          headers: { Origin: "http://localhost:3000" },
+          body: form,
+        })
+      );
+      expect(dupRes.status).toBe(409);
+    });
+  });
+});

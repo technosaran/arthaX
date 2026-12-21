@@ -62,6 +62,15 @@ interface Account {
   billing_cycle_day?: number | null;
   payment_due_day?: number | null;
   reward_points?: number | null;
+  apr_pct?: number | null;
+  min_due_pct?: number | null;
+  min_due_floor?: number | null;
+  annual_fee?: number | null;
+  late_fee?: number | null;
+  fee_waiver_spend?: number | null;
+  reward_point_value_inr?: number | null;
+  utilization_alert_pct?: number | null;
+  nominee_name?: string | null;
   created_at?: string;
 }
 
@@ -165,6 +174,11 @@ export default function AccountsSection() {
   const [billingCycleDayInput, setBillingCycleDayInput] = useState("");
   const [paymentDueDayInput, setPaymentDueDayInput] = useState("");
   const [rewardPointsInput, setRewardPointsInput] = useState("");
+  const [aprPctInput, setAprPctInput] = useState("42");
+  const [annualFeeInput, setAnnualFeeInput] = useState("");
+  const [rewardPointValueInput, setRewardPointValueInput] = useState("0.25");
+  const [utilAlertInput, setUtilAlertInput] = useState("30");
+  const [nomineeNameInput, setNomineeNameInput] = useState("");
 
   // Edit Card / Credit Cycle Details Modal
   const [editingCardAccount, setEditingCardAccount] = useState<Account | null>(null);
@@ -174,7 +188,34 @@ export default function AccountsSection() {
   const [editCardCycleDay, setEditCardCycleDay] = useState("");
   const [editCardDueDay, setEditCardDueDay] = useState("");
   const [editCardPoints, setEditCardPoints] = useState("");
+  const [editCardAprPct, setEditCardAprPct] = useState("");
+  const [editCardMinDuePct, setEditCardMinDuePct] = useState("");
+  const [editCardMinDueFloor, setEditCardMinDueFloor] = useState("");
+  const [editCardAnnualFee, setEditCardAnnualFee] = useState("");
+  const [editCardLateFee, setEditCardLateFee] = useState("");
+  const [editCardFeeWaiverSpend, setEditCardFeeWaiverSpend] = useState("");
+  const [editCardRewardValue, setEditCardRewardValue] = useState("");
+  const [editCardUtilAlertPct, setEditCardUtilAlertPct] = useState("");
+  const [editCardNomineeName, setEditCardNomineeName] = useState("");
   const [savingCardEdit, setSavingCardEdit] = useState(false);
+
+  // Credit Card Payoff Simulator state
+  const [ccSimLoading, setCcSimLoading] = useState(false);
+  const [ccSimResult, setCcSimResult] = useState<{
+    aggregate_utilization_pct: number;
+    total_paydown_for_30_pct: string;
+    total_revolving_finance_cost: string;
+    cards: Array<{
+      id: string;
+      name: string;
+      outstanding: string;
+      utilization_pct: number;
+      min_due_payoff_months: number;
+      min_due_total_finance_cost: string;
+      min_due_total_paid: string;
+      effective_apr_with_gst_pct: number;
+    }>;
+  } | null>(null);
 
   // Internal Transfer State
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
@@ -293,6 +334,15 @@ export default function AccountsSection() {
             acc.payment_due_day !== undefined && acc.payment_due_day !== null ? Number(acc.payment_due_day) : null,
           reward_points:
             acc.reward_points !== undefined && acc.reward_points !== null ? Number(acc.reward_points) : null,
+          apr_pct: acc.apr_pct !== undefined && acc.apr_pct !== null ? Number(acc.apr_pct) : null,
+          min_due_pct: acc.min_due_pct !== undefined && acc.min_due_pct !== null ? Number(acc.min_due_pct) : null,
+          min_due_floor: acc.min_due_floor !== undefined && acc.min_due_floor !== null ? Number(acc.min_due_floor) : null,
+          annual_fee: acc.annual_fee !== undefined && acc.annual_fee !== null ? Number(acc.annual_fee) : null,
+          late_fee: acc.late_fee !== undefined && acc.late_fee !== null ? Number(acc.late_fee) : null,
+          fee_waiver_spend: acc.fee_waiver_spend !== undefined && acc.fee_waiver_spend !== null ? Number(acc.fee_waiver_spend) : null,
+          reward_point_value_inr: acc.reward_point_value_inr !== undefined && acc.reward_point_value_inr !== null ? Number(acc.reward_point_value_inr) : null,
+          utilization_alert_pct: acc.utilization_alert_pct !== undefined && acc.utilization_alert_pct !== null ? Number(acc.utilization_alert_pct) : null,
+          nominee_name: acc.nominee_name ? String(acc.nominee_name) : null,
           created_at: acc.created_at ? String(acc.created_at) : undefined,
         }));
 
@@ -512,6 +562,11 @@ export default function AccountsSection() {
           billing_cycle_day: parsedCycleDay,
           payment_due_day: parsedDueDay,
           reward_points: parsedPoints,
+          apr_pct: aprPctInput.trim() ? Number(aprPctInput) : null,
+          annual_fee: annualFeeInput.trim() ? Number(annualFeeInput) : null,
+          reward_point_value_inr: rewardPointValueInput.trim() ? Number(rewardPointValueInput) : null,
+          utilization_alert_pct: utilAlertInput.trim() ? Number(utilAlertInput) : null,
+          nominee_name: nomineeNameInput.trim() || null,
         }),
       });
       const json = await readJsonSafe(res);
@@ -530,6 +585,11 @@ export default function AccountsSection() {
         setBillingCycleDayInput("");
         setPaymentDueDayInput("");
         setRewardPointsInput("");
+        setAprPctInput("42");
+        setAnnualFeeInput("");
+        setRewardPointValueInput("0.25");
+        setUtilAlertInput("30");
+        setNomineeNameInput("");
         setIsModalOpen(false);
         showToast("Account Linked", `"${addedName}" has been successfully added to your portfolio.`, "success");
 
@@ -555,6 +615,15 @@ export default function AccountsSection() {
     setEditCardCycleDay(full.billing_cycle_day !== undefined && full.billing_cycle_day !== null ? String(full.billing_cycle_day) : "");
     setEditCardDueDay(full.payment_due_day !== undefined && full.payment_due_day !== null ? String(full.payment_due_day) : "");
     setEditCardPoints(full.reward_points !== undefined && full.reward_points !== null ? String(full.reward_points) : "");
+    setEditCardAprPct(full.apr_pct !== undefined && full.apr_pct !== null ? String(full.apr_pct) : "42");
+    setEditCardMinDuePct(full.min_due_pct !== undefined && full.min_due_pct !== null ? String(full.min_due_pct) : "5");
+    setEditCardMinDueFloor(full.min_due_floor !== undefined && full.min_due_floor !== null ? String(full.min_due_floor) : "200");
+    setEditCardAnnualFee(full.annual_fee !== undefined && full.annual_fee !== null ? String(full.annual_fee) : "");
+    setEditCardLateFee(full.late_fee !== undefined && full.late_fee !== null ? String(full.late_fee) : "");
+    setEditCardFeeWaiverSpend(full.fee_waiver_spend !== undefined && full.fee_waiver_spend !== null ? String(full.fee_waiver_spend) : "");
+    setEditCardRewardValue(full.reward_point_value_inr !== undefined && full.reward_point_value_inr !== null ? String(full.reward_point_value_inr) : "0.25");
+    setEditCardUtilAlertPct(full.utilization_alert_pct !== undefined && full.utilization_alert_pct !== null ? String(full.utilization_alert_pct) : "30");
+    setEditCardNomineeName(full.nominee_name || "");
   };
 
   const handleSaveCardEdit = async (e: React.FormEvent) => {
@@ -607,6 +676,15 @@ export default function AccountsSection() {
           billing_cycle_day: cycleDay,
           payment_due_day: dueDay,
           reward_points: pts !== null && Number.isFinite(pts) ? pts : null,
+          apr_pct: editCardAprPct.trim() ? Number(editCardAprPct) : null,
+          min_due_pct: editCardMinDuePct.trim() ? Number(editCardMinDuePct) : null,
+          min_due_floor: editCardMinDueFloor.trim() ? Number(editCardMinDueFloor) : null,
+          annual_fee: editCardAnnualFee.trim() ? Number(editCardAnnualFee) : null,
+          late_fee: editCardLateFee.trim() ? Number(editCardLateFee) : null,
+          fee_waiver_spend: editCardFeeWaiverSpend.trim() ? Number(editCardFeeWaiverSpend) : null,
+          reward_point_value_inr: editCardRewardValue.trim() ? Number(editCardRewardValue) : null,
+          utilization_alert_pct: editCardUtilAlertPct.trim() ? Number(editCardUtilAlertPct) : null,
+          nominee_name: editCardNomineeName.trim() || null,
         }),
       });
       const json = await readJsonSafe(res);
@@ -1146,22 +1224,156 @@ export default function AccountsSection() {
               />
             ) : (
               /* Apple Wallet Grid View */
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-                {accounts.map((acc) => (
-                  <AppleWalletCard
-                    key={acc.id}
-                    account={acc}
-                    isCash={isCashAccount(acc)}
-                    isDemat={isDematAccount(acc)}
-                    isZerodha={isZerodhaAccount(acc)}
-                    onEditCash={handleOpenEditCash}
-                    onEditCard={handleOpenEditCard}
-                    onAdjust={handleOpenAdjust}
-                    onDelete={handleRequestDeleteAccount}
-                    isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
-                    formatCurrency={formatINR}
-                  />
-                ))}
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                  {accounts.map((acc) => (
+                    <AppleWalletCard
+                      key={acc.id}
+                      account={acc}
+                      isCash={isCashAccount(acc)}
+                      isDemat={isDematAccount(acc)}
+                      isZerodha={isZerodhaAccount(acc)}
+                      onEditCash={handleOpenEditCash}
+                      onEditCard={handleOpenEditCard}
+                      onAdjust={handleOpenAdjust}
+                      onDelete={handleRequestDeleteAccount}
+                      isDeleting={confirmDeleting && deleteConfirmState?.account.id === acc.id}
+                      formatCurrency={formatINR}
+                    />
+                  ))}
+                </div>
+
+                {(() => {
+                  const creditCards = accounts.filter(
+                    (a) =>
+                      a.type.toLowerCase().includes("credit") ||
+                      a.name.toLowerCase().includes("credit") ||
+                      (a.credit_limit ?? 0) > 0
+                  );
+                  if (creditCards.length === 0) return null;
+                  const runCcPayoffSim = async () => {
+                    setCcSimLoading(true);
+                    try {
+                      const payload = {
+                        credit_cards: creditCards.map((c) => ({
+                          id: c.id,
+                          name: c.name,
+                          credit_limit: Number(c.credit_limit || 0),
+                          outstanding: Math.max(0, Math.abs(Number(c.balance || 0))),
+                          apr_pct: Number(c.apr_pct ?? 42),
+                          min_due_pct: Number(c.min_due_pct ?? 5),
+                          min_due_floor: Number(c.min_due_floor ?? 200),
+                        })),
+                      };
+                      const res = await fetch("/api/v1/calculations/debt", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                      });
+                      const json = await readJsonSafe(res);
+                      const container = (json?.result || json?.data || json) as {
+                        credit_card_analysis?: typeof ccSimResult;
+                      } | null;
+                      const data = container?.credit_card_analysis ?? null;
+                      if (res.ok && data) {
+                        setCcSimResult(data);
+                      } else {
+                        showToast("Simulation Unavailable", "Could not simulate credit card payoff.", "warning");
+                      }
+                    } catch {
+                      showToast("Simulation Error", "Failed to run payoff simulator.", "error");
+                    } finally {
+                      setCcSimLoading(false);
+                    }
+                  };
+                  return (
+                    <div
+                      className="rounded-2xl border border-[var(--app-border)] p-4 sm:p-5 space-y-4"
+                      style={{ backgroundColor: "var(--app-card)" }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-[var(--app-fg)]">
+                            Credit Card Intelligence &amp; Minimum vs Full Payoff
+                          </h3>
+                          <p className="text-xs text-[var(--app-muted)] mt-0.5">
+                            Utilization alerts, reward INR estimate, fees, and revolving interest trap cost (with 18% GST). Available credit is excluded from net worth.
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="xs"
+                          loading={ccSimLoading}
+                          onClick={() => void runCcPayoffSim()}
+                        >
+                          Run Min vs Full Payoff
+                        </Button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {creditCards.map((c) => {
+                          const outstanding = Math.max(0, Math.abs(Number(c.balance || 0)));
+                          const limit = Number(c.credit_limit || 0);
+                          const utilPct = limit > 0 ? Math.min(100, (outstanding / limit) * 100) : 0;
+                          const alertThresh = Number(c.utilization_alert_pct ?? 30);
+                          const rewardVal = Number(c.reward_points || 0) * Number(c.reward_point_value_inr ?? 0.25);
+                          return (
+                            <div
+                              key={c.id}
+                              className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)] space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-[var(--app-fg)] truncate">{c.name}</span>
+                                <Badge
+                                  variant={utilPct >= alertThresh ? "danger" : "success"}
+                                  size="xs"
+                                >
+                                  {utilPct.toFixed(1)}% util
+                                </Badge>
+                              </div>
+                              <div className="grid grid-cols-3 gap-2 text-[11px]">
+                                <div>
+                                  <span className="text-[var(--app-muted)] block">Outstanding</span>
+                                  <span className="font-mono font-semibold">{formatINR(outstanding)}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[var(--app-muted)] block">APR / Fee</span>
+                                  <span className="font-mono">{c.apr_pct ?? 42}% / ₹{Number(c.annual_fee || 0).toLocaleString("en-IN")}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[var(--app-muted)] block">Reward Value</span>
+                                  <span className="font-mono text-emerald-400">{formatINR(rewardVal)}</span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {ccSimResult && (
+                        <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-semibold text-amber-300">
+                              Revolving Minimum-Due Cost: ₹{Number(ccSimResult.total_revolving_finance_cost || 0).toLocaleString("en-IN")}
+                            </span>
+                            <span className="text-[var(--app-muted)]">
+                              Paydown to 30% util: ₹{Number(ccSimResult.total_paydown_for_30_pct || 0).toLocaleString("en-IN")} • Full payment avoids 100% interest
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {ccSimResult.cards.map((sc) => (
+                              <div key={sc.id} className="text-[11px] text-[var(--app-muted)] flex justify-between border-t border-[var(--app-border-subtle)] pt-1.5">
+                                <span className="font-semibold text-[var(--app-fg)]">{sc.name}</span>
+                                <span className="font-mono">
+                                  Min-due: {sc.min_due_payoff_months} mo (₹{Number(sc.min_due_total_finance_cost).toLocaleString("en-IN")} interest)
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </section>
@@ -1495,8 +1707,53 @@ export default function AccountsSection() {
                   onChange={(e) => setPaymentDueDayInput(e.target.value)}
                 />
               </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <Input
+                  label="APR (% p.a.)"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  placeholder="42"
+                  value={aprPctInput}
+                  onChange={(e) => setAprPctInput(e.target.value)}
+                />
+                <Input
+                  label="Annual Fee (₹)"
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  value={annualFeeInput}
+                  onChange={(e) => setAnnualFeeInput(e.target.value)}
+                />
+                <Input
+                  label="Alert Util (%)"
+                  type="number"
+                  min="1"
+                  max="100"
+                  placeholder="30"
+                  value={utilAlertInput}
+                  onChange={(e) => setUtilAlertInput(e.target.value)}
+                />
+              </div>
             </div>
           )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Reward Point Value (₹)"
+              type="number"
+              min="0"
+              step="0.01"
+              placeholder="0.25"
+              value={rewardPointValueInput}
+              onChange={(e) => setRewardPointValueInput(e.target.value)}
+            />
+            <Input
+              label="Account Nominee"
+              placeholder="Optional nominee name"
+              value={nomineeNameInput}
+              onChange={(e) => setNomineeNameInput(e.target.value)}
+            />
+          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button
@@ -1598,8 +1855,78 @@ export default function AccountsSection() {
                   onChange={(e) => setEditCardDueDay(e.target.value)}
                 />
               </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <Input
+                  label="APR (% p.a.)"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={editCardAprPct}
+                  onChange={(e) => setEditCardAprPct(e.target.value)}
+                />
+                <Input
+                  label="Min Due (%)"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={editCardMinDuePct}
+                  onChange={(e) => setEditCardMinDuePct(e.target.value)}
+                />
+                <Input
+                  label="Min Due Floor (₹)"
+                  type="number"
+                  min="0"
+                  value={editCardMinDueFloor}
+                  onChange={(e) => setEditCardMinDueFloor(e.target.value)}
+                />
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <Input
+                  label="Annual Fee (₹)"
+                  type="number"
+                  min="0"
+                  value={editCardAnnualFee}
+                  onChange={(e) => setEditCardAnnualFee(e.target.value)}
+                />
+                <Input
+                  label="Late Fee (₹)"
+                  type="number"
+                  min="0"
+                  value={editCardLateFee}
+                  onChange={(e) => setEditCardLateFee(e.target.value)}
+                />
+                <Input
+                  label="Waiver Spend (₹)"
+                  type="number"
+                  min="0"
+                  value={editCardFeeWaiverSpend}
+                  onChange={(e) => setEditCardFeeWaiverSpend(e.target.value)}
+                />
+                <Input
+                  label="Point Value (₹)"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editCardRewardValue}
+                  onChange={(e) => setEditCardRewardValue(e.target.value)}
+                />
+              </div>
+              <Input
+                label="Utilization Alert Threshold (%)"
+                type="number"
+                min="1"
+                max="100"
+                value={editCardUtilAlertPct}
+                onChange={(e) => setEditCardUtilAlertPct(e.target.value)}
+              />
             </div>
           )}
+          <Input
+            label="Account Nominee"
+            placeholder="Optional nominee name"
+            value={editCardNomineeName}
+            onChange={(e) => setEditCardNomineeName(e.target.value)}
+          />
 
           <div className="flex items-center justify-end gap-2 pt-2.5 border-t border-[var(--app-border-subtle)]">
             <Button

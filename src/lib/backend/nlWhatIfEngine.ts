@@ -256,7 +256,27 @@ export function detectAndParseWhatIfQuery(question: string): ParsedWhatIfIntent 
     labels.push(`Extra SIP (+₹${params.additional_monthly_investment.toLocaleString("en-IN")}/mo)`);
   }
 
-  // 6. Loan prepayment
+  // 6. Expense reduction / monthly savings delta
+  const expenseCutMatch = q.match(
+    /(?:reduce|cut|save|trim)\s*(?:monthly\s*)?(?:expenses?|spending)(?:\s*by)?[^.\d₹]*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i
+  );
+  if (expenseCutMatch) {
+    const cutParsed = parseIndianAmountStrict(expenseCutMatch[1], expenseCutMatch[2]);
+    if (!cutParsed.ok) {
+      return {
+        isWhatIf: true,
+        isValid: false,
+        validationError: cutParsed.error || "Invalid monthly savings delta amount.",
+        scenarioLabel: "",
+        assumptions: [],
+        params: {},
+      };
+    }
+    params.monthly_savings_delta = cutParsed.value;
+    labels.push(`Monthly Expense Reduction (-₹${cutParsed.value.toLocaleString("en-IN")}/mo)`);
+  }
+
+  // 7. Loan prepayment
   const prepayMatch = q.match(/prepay(?:\s*loan)?[^.\d₹]*₹?\s*([\d,]+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|k|thousand)?/i);
   if (prepayMatch) {
     const prepayParsed = parseIndianAmountStrict(prepayMatch[1], prepayMatch[2]);
@@ -290,6 +310,10 @@ export interface AuthoritativeBaselineInputs {
   totalLiabilities: number;
   monthlyIncome: number;
   monthlyExpense: number;
+  monthlyPlannedSip?: number;
+  loanPrincipal?: number;
+  loanInterestRatePct?: number;
+  loanRemainingMonths?: number;
   hasAccountsData: boolean;
   hasCashflowData: boolean;
   missingInformation?: string[];
@@ -347,6 +371,11 @@ export function runDeterministicNlWhatIf(
     };
   }
 
+  const inferredMonthlySip =
+    baselineFinancials.monthlyPlannedSip !== undefined
+      ? Math.max(0, baselineFinancials.monthlyPlannedSip)
+      : Math.max(0, baselineFinancials.monthlyIncome - baselineFinancials.monthlyExpense);
+
   const sim = simulateWhatIfScenarioTS({
     currency: "INR",
     liquid_cash: baselineFinancials.liquidCash,
@@ -355,7 +384,10 @@ export function runDeterministicNlWhatIf(
     total_liabilities: baselineFinancials.totalLiabilities,
     monthly_income: baselineFinancials.monthlyIncome,
     monthly_expense: baselineFinancials.monthlyExpense,
-    monthly_investment: Math.max(0, baselineFinancials.monthlyIncome - baselineFinancials.monthlyExpense),
+    monthly_investment: inferredMonthlySip,
+    ...(baselineFinancials.loanPrincipal ? { loan_principal: baselineFinancials.loanPrincipal } : {}),
+    ...(baselineFinancials.loanInterestRatePct ? { loan_interest_rate_pct: baselineFinancials.loanInterestRatePct } : {}),
+    ...(baselineFinancials.loanRemainingMonths ? { loan_remaining_months: baselineFinancials.loanRemainingMonths } : {}),
     ...parsed.params,
   });
 
@@ -392,6 +424,9 @@ export function runDeterministicNlWhatIf(
       purchased_asset_value: purchasedAssetInitial,
     },
     delta: sim.delta,
+    scenario_bands: sim.scenario_bands,
+    sensitivity_matrix: sim.sensitivity_matrix,
+    loan_prepayment_impact: sim.loan_prepayment_impact,
     summaryText:
       `[HYPOTHETICAL SIMULATION · ${parsed.scenarioLabel}] ` +
       `Baseline Net Worth: ₹${sim.baseline.immediate_net_worth.toLocaleString("en-IN")} -> ` +

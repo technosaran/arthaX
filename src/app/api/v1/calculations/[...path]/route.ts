@@ -33,6 +33,7 @@ import {
   executeRiskAllocationTS,
   executeTaxRegimesTS,
 } from "@/lib/engine/embeddedEngine";
+import { executeFixedIncomeTS } from "@/lib/engine/fixedIncomeEngine";
 
 const ALLOWED_CALCULATION_GET_ROUTES = new Set([
   "health",
@@ -52,7 +53,6 @@ const PYTHON_ONLY_POST_ROUTES = new Set([
   "reconciliation",
   "investments",
   "tax",
-  "fixed-income",
   "wealth-modules",
 ]);
 
@@ -70,6 +70,7 @@ const EMBEDDED_FALLBACK_MODULES = [
   "FnoQuantEngine",
   "HealthScoreEngine",
   "WealthForecastEngine",
+  "FixedIncomeEngine",
 ];
 
 const ALLOWED_CALCULATION_POST_ROUTES = new Set([
@@ -181,6 +182,9 @@ function executeEmbeddedFallback(subPath: string, body: Record<string, unknown>)
     case "scenario-simulate":
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return executeScenarioSimulateTS(body as any);
+    case "fixed-income":
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return executeFixedIncomeTS(body as any);
     default:
       return null;
   }

@@ -871,16 +871,22 @@ export async function fetchLiveUsdInrRate(options?: {
   const redis = getConfiguredRedis();
   if (!options?.forceRefresh && redis) {
     try {
-      const cachedFx = await redis.get<number>(FX_REDIS_KEY);
-      if (typeof cachedFx === "number" && cachedFx > 0) {
-        const ts = new Date(now).toISOString();
-        fxMemoryCache = { rate: cachedFx, timestamp: ts, expiry: now + FX_CACHE_TTL_MS };
+      const cachedFx = await redis.get<number | { rate?: number; timestamp?: string }>(FX_REDIS_KEY);
+      const cachedRate = typeof cachedFx === "number" ? cachedFx : Number(cachedFx?.rate || 0);
+      const cachedTs =
+        typeof cachedFx === "object" && cachedFx && typeof cachedFx.timestamp === "string"
+          ? cachedFx.timestamp
+          : null;
+      if (Number.isFinite(cachedRate) && cachedRate > 0) {
+        const ageMs = cachedTs ? Math.max(0, now - new Date(cachedTs).getTime()) : Infinity;
+        const isStaleAge = !cachedTs || ageMs > 24 * 60 * 60 * 1000;
+        fxMemoryCache = { rate: cachedRate, timestamp: cachedTs || new Date(now).toISOString(), expiry: now + FX_CACHE_TTL_MS };
         return {
-          rate: cachedFx,
+          rate: cachedRate,
           fxAvailable: true,
-          isFallback: false,
+          isFallback: isStaleAge,
           source: "redis",
-          timestamp: ts,
+          timestamp: cachedTs,
         };
       }
     } catch {
@@ -894,7 +900,7 @@ export async function fetchLiveUsdInrRate(options?: {
     const ts = new Date().toISOString();
     fxMemoryCache = { rate, timestamp: ts, expiry: Date.now() + FX_CACHE_TTL_MS };
     if (redis) {
-      redis.set(FX_REDIS_KEY, rate, { ex: 300 }).catch(() => {});
+      redis.set(FX_REDIS_KEY, { rate, timestamp: ts }, { ex: 300 }).catch(() => {});
     }
     return {
       rate,

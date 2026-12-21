@@ -69,6 +69,7 @@ class HealthScoreEngine(BaseCalculator):
         credit_limit = inputs.get("credit_limit")
         credit_used = inputs.get("credit_used")
         upcoming_obligations_30d = inputs.get("upcoming_obligations_30d")
+        passive_income_monthly = inputs.get("passive_income_monthly")
 
         previous_score = inputs.get("previous_score")
 
@@ -404,6 +405,13 @@ class HealthScoreEngine(BaseCalculator):
                 f"Score {direction} by {abs(score_delta):.1f} points vs previous reading ({prev_f:.1f} -> {overall_score:.1f})."
             )
 
+        passive_income_ratio_pct: Optional[float] = None
+        if passive_income_monthly is not None and exp_dec is not None and exp_dec > Decimal("0"):
+            pas_val = max(Decimal("0"), to_decimal(passive_income_monthly))
+            passive_income_ratio_pct = round(float((pas_val / exp_dec) * Decimal("100")), 2)
+            if passive_income_ratio_pct >= 25.0:
+                positive_drivers.append(f"Passive income covers {passive_income_ratio_pct:.1f}% of monthly expenses")
+
         return {
             "currency": currency,
             "overall_score": overall_score,
@@ -414,6 +422,7 @@ class HealthScoreEngine(BaseCalculator):
             "previous_score": float(previous_score) if previous_score is not None else None,
             "score_delta": score_delta,
             "change_explanation": change_explanation,
+            "passive_income_ratio_pct": passive_income_ratio_pct,
             "components": components,
             "positive_drivers": positive_drivers,
             "negative_drivers": negative_drivers,

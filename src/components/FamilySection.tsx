@@ -166,6 +166,7 @@ export default function FamilySection() {
   const [familyExpenses, setFamilyExpenses] = useState<FamilyExpenseItem[]>([]);
   const [chartMode, setChartMode] = useState<"spending" | "allowance">("spending");
   const [activeTab, setActiveTab] = useState<"members" | "history">("members");
+  const [familyScope, setFamilyScope] = useState<"household" | "individual">("household");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
   const [loading, setLoading] = useState<boolean>(() => members.length === 0);
   const [submitting, setSubmitting] = useState(false);
@@ -705,6 +706,7 @@ export default function FamilySection() {
     const formData = new FormData(e.currentTarget);
     const name = formData.get("name")?.toString().trim() || "";
     const relationship = formData.get("relationship")?.toString() || "Parent";
+    const role = formData.get("role")?.toString() || "member";
     const monthly_allowance = parseFloat(formData.get("monthly_allowance")?.toString() || "0") || 0;
     if (!Number.isFinite(monthly_allowance) || monthly_allowance < 0) {
       showToast("Invalid Allowance", "Monthly allowance must be ₹0 or greater.", "warning");
@@ -779,6 +781,7 @@ export default function FamilySection() {
             id: editingMember.id,
             name,
             relationship,
+            role,
             monthly_allowance,
             avatar_color,
             phone,
@@ -801,6 +804,7 @@ export default function FamilySection() {
             action: "create_member",
             name,
             relationship,
+            role,
             monthly_allowance,
             avatar_color,
             phone,
@@ -1101,6 +1105,15 @@ export default function FamilySection() {
                 Sync UPI
               </Button>
             )}
+
+            <Button
+              variant={familyScope === "household" ? "primary" : "outline"}
+              size="sm"
+              onClick={() => setFamilyScope(familyScope === "household" ? "individual" : "household")}
+              title="Toggle Household Consolidated vs Individual Allowance View"
+            >
+              {familyScope === "household" ? "Household Mode" : "Individual Mode"}
+            </Button>
 
             <Button
               variant="primary"
@@ -1704,9 +1717,14 @@ export default function FamilySection() {
                             </td>
 
                             <td className="py-3 px-4">
-                              <Badge variant={relBadge.variant} dot>
-                                {relBadge.label}
-                              </Badge>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <Badge variant={relBadge.variant} dot>
+                                  {relBadge.label}
+                                </Badge>
+                                <Badge variant="neutral" size="xs">
+                                  {(member.role || "member").toUpperCase()}
+                                </Badge>
+                              </div>
                             </td>
 
                             <td className="py-3 px-4 text-right font-mono font-semibold">
@@ -2047,6 +2065,18 @@ export default function FamilySection() {
               options={RELATIONSHIPS.map((rel) => ({ value: rel, label: rel }))}
             />
           </div>
+
+          <Select
+            label="Household Role"
+            name="role"
+            defaultValue={editingMember?.role || "member"}
+            options={[
+              { value: "admin", label: "Admin (Full Household Control)" },
+              { value: "member", label: "Member (Standard Tracker)" },
+              { value: "dependent", label: "Dependent (Allowance Tracking)" },
+              { value: "viewer", label: "Viewer (Read-Only)" },
+            ]}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <Input

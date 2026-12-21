@@ -27,6 +27,7 @@ export interface HealthScoreInput {
   credit_limit?: number | null;
   credit_used?: number | null;
   upcoming_obligations_30d?: number | null;
+  passive_income_monthly?: number | null;
   previous_score?: number | null;
 }
 
@@ -51,6 +52,7 @@ export interface HealthScoreResult {
   previous_score: number | null;
   score_delta: number | null;
   change_explanation: string | null;
+  passive_income_ratio_pct?: number | null;
   components: HealthScoreComponent[];
   positive_drivers: string[];
   negative_drivers: string[];
@@ -94,6 +96,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
   const creditLimit = toNumOrNull(inputs.credit_limit);
   const creditUsed = toNumOrNull(inputs.credit_used);
   const upcoming30d = toNumOrNull(inputs.upcoming_obligations_30d);
+  const passiveMonthly = toNumOrNull(inputs.passive_income_monthly);
   const prevScore = toNumOrNull(inputs.previous_score);
 
   const components: HealthScoreComponent[] = [];
@@ -384,6 +387,16 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     changeExplanation = `Score ${dir} by ${Math.abs(scoreDelta).toFixed(1)} points vs previous reading (${prevScore.toFixed(1)} -> ${overallScore.toFixed(1)}).`;
   }
 
+  let passiveIncomeRatioPct: number | null = null;
+  if (passiveMonthly !== null && exp !== null && exp > 0) {
+    passiveIncomeRatioPct = round2((Math.max(0, passiveMonthly) / exp) * 100);
+    if (passiveIncomeRatioPct >= 25) {
+      positiveDrivers.push(
+        `Passive income covers ${passiveIncomeRatioPct.toFixed(1)}% of monthly expenses`
+      );
+    }
+  }
+
   return {
     currency,
     overall_score: overallScore,
@@ -394,6 +407,7 @@ export function executeHealthScoreTS(inputs: HealthScoreInput): HealthScoreResul
     previous_score: prevScore,
     score_delta: scoreDelta,
     change_explanation: changeExplanation,
+    passive_income_ratio_pct: passiveIncomeRatioPct,
     components,
     positive_drivers: positiveDrivers,
     negative_drivers: negativeDrivers,

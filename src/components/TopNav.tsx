@@ -13,7 +13,12 @@ import {
   Sun,
   Moon,
   RefreshCw,
+  Bell,
+  Search,
+  CheckCheck,
+  X,
 } from "lucide-react";
+import { fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import Logo from "@/components/Logo";
 import { NAV_ITEMS } from "@/components/Sidebar";
 import { useAuth } from "@/context/AuthContext";
@@ -35,12 +40,25 @@ interface TopNavProps {
   setActiveTab: (tab: string) => void;
   collapsed: boolean;
   setCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
+  onOpenSearch?: () => void;
+}
+
+interface InAppNotificationItem {
+  id: string;
+  category: string;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  title: string;
+  message: string;
+  action_tab?: string | null;
+  is_read: boolean;
+  created_at: string;
 }
 
 export default function TopNav({
   activeTab = "dashboard",
   setActiveTab,
   setCollapsed,
+  onOpenSearch,
 }: TopNavProps) {
   const { user, profile, signOut } = useAuth();
   const { theme, setTheme } = useTheme();
@@ -48,9 +66,41 @@ export default function TopNav({
   const { isPrivacyMasked, togglePrivacyMask: toggleGlobalPrivacy } = usePrivacyMode();
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [isNotifOpen, setIsNotifOpen] = useState(false);
+  const [notifications, setNotifications] = useState<InAppNotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   const [isMasterSyncing, setIsMasterSyncing] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const profileMenuRef = useRef<HTMLDivElement>(null);
+  const notifMenuRef = useRef<HTMLDivElement>(null);
+
+  const loadNotifications = useCallback(
+    async (refresh = false) => {
+      if (!user) return;
+      try {
+        const res = await fetchWithNetworkRetry(
+          `/api/v1/notifications${refresh ? "?refresh=true" : ""}`
+        );
+        if (res.ok) {
+          const json = await readJsonSafe<{
+            data?: { notifications?: InAppNotificationItem[]; unreadCount?: number };
+          }>(res);
+          setNotifications(json?.data?.notifications || []);
+          setUnreadCount(json?.data?.unreadCount || 0);
+        }
+      } catch {
+        // Non-blocking notification fetch
+      }
+    },
+    [user]
+  );
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void loadNotifications(true);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [loadNotifications]);
 
   // Close dropdowns on outside click or escape key
   useEffect(() => {
@@ -59,11 +109,15 @@ export default function TopNav({
       if (profileMenuRef.current && !profileMenuRef.current.contains(target)) {
         setIsProfileOpen(false);
       }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(target)) {
+        setIsNotifOpen(false);
+      }
     }
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         setIsProfileOpen(false);
+        setIsNotifOpen(false);
       }
     }
 
@@ -239,6 +293,146 @@ export default function TopNav({
 
       {/* Right: Quick Controls & Profile Popover */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
+        {/* Global Search Trigger */}
+        {onOpenSearch && (
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            className="hidden sm:flex items-center gap-2 h-9 px-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer text-xs fintech-focus"
+            title="Global Search (Ctrl+K / Cmd+K)"
+            aria-label="Open global financial search"
+          >
+            <Search size={13} />
+            <span className="hidden lg:inline">Search...</span>
+            <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--app-card-subtle)] border border-[var(--app-border-subtle)]">
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
+
+        {/* In-App Notification Center */}
+        <div className="relative" ref={notifMenuRef}>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !isNotifOpen;
+              setIsNotifOpen(next);
+              if (next) void loadNotifications(true);
+            }}
+            className="w-9 h-9 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg)] flex items-center justify-center transition-all cursor-pointer relative active:scale-95 fintech-focus"
+            title="Financial Alerts & Notifications"
+            aria-label="Open notifications center"
+            aria-expanded={isNotifOpen}
+          >
+            <Bell size={14} className="opacity-85" />
+            {unreadCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                {unreadCount > 9 ? "9+" : unreadCount}
+              </span>
+            )}
+          </button>
+
+          {isNotifOpen && (
+            <div
+              className="absolute right-0 mt-2.5 w-80 sm:w-96 max-w-[calc(100vw-2rem)] rounded-2xl border p-3.5 shadow-lg z-50 space-y-2.5"
+              style={{
+                backgroundColor: "var(--app-card-elevated)",
+                borderColor: "var(--app-border)",
+                color: "var(--app-fg)",
+                boxShadow: "var(--app-shadow)",
+              }}
+            >
+              <div className="flex items-center justify-between pb-2 border-b border-[var(--app-border-subtle)]">
+                <span className="text-xs font-bold">Notifications ({unreadCount} unread)</span>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await fetchWithNetworkRetry("/api/v1/notifications", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ markAllRead: true }),
+                      });
+                      await loadNotifications(false);
+                    }}
+                    className="text-[11px] text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCheck size={12} />
+                    Mark all read
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-72 overflow-y-auto space-y-2">
+                {notifications.length === 0 ? (
+                  <div className="text-xs text-[var(--app-muted)] py-6 text-center">
+                    All caught up — no upcoming or missed alerts.
+                  </div>
+                ) : (
+                  notifications.map((n) => (
+                    <div
+                      key={n.id}
+                      className={`p-2.5 rounded-xl border text-xs transition-colors ${
+                        n.is_read
+                          ? "border-[var(--app-border-subtle)] opacity-75"
+                          : "border-emerald-500/30 bg-emerald-500/5"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!n.is_read) {
+                              await fetchWithNetworkRetry("/api/v1/notifications", {
+                                method: "PATCH",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({ id: n.id, is_read: true }),
+                              });
+                            }
+                            if (n.action_tab) setActiveTab(n.action_tab);
+                            setIsNotifOpen(false);
+                            void loadNotifications(false);
+                          }}
+                          className="text-left flex-1 cursor-pointer"
+                        >
+                          <div className="font-semibold flex items-center gap-1.5">
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                n.severity === "CRITICAL"
+                                  ? "bg-rose-500"
+                                  : n.severity === "WARNING"
+                                  ? "bg-amber-400"
+                                  : "bg-sky-400"
+                              }`}
+                            />
+                            {n.title}
+                          </div>
+                          <div className="text-[11px] text-[var(--app-muted)] mt-0.5">{n.message}</div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Dismiss notification"
+                          onClick={async () => {
+                            await fetchWithNetworkRetry("/api/v1/notifications", {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ id: n.id, is_dismissed: true }),
+                            });
+                            void loadNotifications(false);
+                          }}
+                          className="p-1 text-[var(--app-muted)] hover:text-[var(--app-fg)] cursor-pointer"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Master Sync / Refresh All Button */}
         <button
           type="button"

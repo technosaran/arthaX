@@ -50,7 +50,10 @@ import {
   TaxSlab,
   getCurrentIndianAssessmentYear,
   getCurrentTaxYearPreset,
+  resolveTaxYearPreset,
 } from "@/utils/taxRules";
+import { exportTaxReportPDF } from "@/utils/pdfExport";
+import { escapeCsvCell } from "@/utils/csvExport";
 
 const LOCAL_TAX_OVERRIDES_KEY = "arthax_tax_rule_overrides_v1";
 const INPUT_CLS =
@@ -104,8 +107,18 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
       ? initialTab
       : "harvesting";
 
-  // Always pinned to the active current Indian fiscal/assessment year (auto-rolls over every April 1)
-  const assessmentYear = useMemo(() => getCurrentIndianAssessmentYear(), []);
+  const currentAy = useMemo(() => getCurrentIndianAssessmentYear(), []);
+  const availableAssessmentYears = useMemo(() => {
+    const startYear = parseInt(currentAy.slice(0, 4), 10);
+    return [0, 1, 2, 3].map((offset) => {
+      const y = startYear - offset;
+      return `${y}-${y + 1}`;
+    });
+  }, [currentAy]);
+  const [selectedAssessmentYear, setSelectedAssessmentYear] = useState<string>(currentAy);
+  const assessmentYear = availableAssessmentYears.includes(selectedAssessmentYear)
+    ? selectedAssessmentYear
+    : currentAy;
   const [slabRate, setSlabRate] = useState<number>(0.3);
   const [customOverrides, setCustomOverrides] = useState<TaxRuleOverridesMap>({});
   const [resetYears, setResetYears] = useState<Set<string>>(new Set());
@@ -134,6 +147,67 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   const [homeLoan24b, setHomeLoan24b] = useState(0);
   const [nps1b, setNps1b] = useState(50000);
   const [nps2, setNps2] = useState(0);
+  const [savingAssumptions, setSavingAssumptions] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/v1/settings/assumptions")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!active || !j?.success || !j?.data?.tax_regime_assumptions) return;
+        const a = j.data.tax_regime_assumptions as Record<string, number>;
+        if (typeof a.grossIncome === "number") setGrossIncome(a.grossIncome);
+        if (typeof a.deduction80c === "number") setDeduction80c(a.deduction80c);
+        if (typeof a.deduction80d === "number") setDeduction80d(a.deduction80d);
+        if (typeof a.hraExemption === "number") setHraExemption(a.hraExemption);
+        if (typeof a.homeLoan24b === "number") setHomeLoan24b(a.homeLoan24b);
+        if (typeof a.nps1b === "number") setNps1b(a.nps1b);
+        if (typeof a.nps2 === "number") setNps2(a.nps2);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveTaxAssumptions = async () => {
+    setSavingAssumptions(true);
+    try {
+      const res = await fetch("/api/v1/settings/assumptions", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tax_regime_assumptions: {
+            grossIncome,
+            deduction80c,
+            deduction80d,
+            hraExemption,
+            homeLoan24b,
+            nps1b,
+            nps2,
+          },
+        }),
+      });
+      if (res.ok) {
+        showToast("Assumptions Saved", "Tax regime assumptions persisted to your profile.", "success");
+      }
+    } catch {
+      showToast("Save Failed", "Could not persist tax assumptions.", "error");
+    } finally {
+      setSavingAssumptions(false);
+    }
+  };
+
+  const handlePrefillSuggestedDeductions = () => {
+    const sug = taxData?.suggestedDeductions;
+    if (!sug) return;
+    const c80 = Math.min(150000, Math.round((sug.epfPpf80c || 0) + (sug.insurance80c || 0)));
+    if (c80 > 0) setDeduction80c(c80);
+    if ((sug.health80d || 0) > 0) setDeduction80d(Math.round(sug.health80d));
+    if ((sug.nps80ccd1b || 0) > 0) setNps1b(Math.round(sug.nps80ccd1b));
+    if ((sug.homeLoan24bEstimate || 0) > 0) setHomeLoan24b(Math.round(sug.homeLoan24bEstimate));
+    showToast("Deductions Pre-filled", "Populated Sec 80C/80D/80CCD/24(b) from your EPF, Insurance, NPS & Loan records.", "info");
+  };
 
   // Harvesting Filters & Multi-select
   const [searchQuery, setSearchQuery] = useState("");
@@ -171,9 +245,10 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
   }, [taxRulesConfig, customOverrides, resetYears]);
   const activeOverride = mergedOverrides[assessmentYear] || null;
   const activePreset = useMemo(
-    () => getCurrentTaxYearPreset(activeOverride),
-    [activeOverride]
+    () => resolveTaxYearPreset(assessmentYear, activeOverride),
+    [assessmentYear, activeOverride]
   );
+  void getCurrentTaxYearPreset;
 
   const { data: taxData, isLoading, isError, error: taxQueryError, refetch, isRefetching } = useTaxAnalysisQuery(
     assessmentYear,
@@ -593,6 +668,32 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
     await persistOverrides(nextMap, "Statutory Rules Restored", `Reverted ${activePreset.label} to statutory default.`);
   };
 
+  const handleExportTaxCsv = () => {
+    if (!taxData) return;
+    const r = taxData.realized;
+    const lines = [
+      ["Head", "Realized Gains (INR)", "Taxable (INR)", "Estimated Tax (INR)"].map(escapeCsvCell).join(","),
+      ["Equity LTCG (112A)", r.equityLtcgGain, r.equityLtcgTaxable, r.equityLtcgTax].map(escapeCsvCell).join(","),
+      ["Equity STCG (111A)", r.equityStcgGain, r.equityStcgGain, r.equityStcgTax].map(escapeCsvCell).join(","),
+      ["Debt Funds", r.debtGain, r.debtGain, r.debtTax].map(escapeCsvCell).join(","),
+      ["Non-Equity LTCG", r.nonEquityLtcgGain, r.nonEquityLtcgGain, r.nonEquityLtcgTax].map(escapeCsvCell).join(","),
+      ["Bullion LTCG", r.bullionLtcgGain, r.bullionLtcgGain, r.bullionLtcgTax].map(escapeCsvCell).join(","),
+      ["Bullion STCG", r.bullionStcgGain, r.bullionStcgGain, r.bullionStcgTax].map(escapeCsvCell).join(","),
+      ["Bonds LTCG", r.bondsLtcgGain, r.bondsLtcgGain, r.bondsLtcgTax].map(escapeCsvCell).join(","),
+      ["Bonds STCG", r.bondsStcgGain, r.bondsStcgGain, r.bondsStcgTax].map(escapeCsvCell).join(","),
+      ["Crypto VDA (115BBH)", r.cryptoGain, r.cryptoGain, r.cryptoTax].map(escapeCsvCell).join(","),
+      ["F&O Trading Income", r.fnoIncome, r.fnoIncome, r.fnoTax].map(escapeCsvCell).join(","),
+      ["Total Base Tax", r.totalRealizedGains, "", r.totalEstimatedTax].map(escapeCsvCell).join(","),
+    ];
+    const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `arthax-tax-summary-AY-${assessmentYear}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleExportPresetJson = () => {
     const blob = new Blob(
       [JSON.stringify({ label: activePreset.label, rulesVersion: editorRulesVersion, ...activeRules }, null, 2)],
@@ -854,9 +955,72 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs font-semibold">
               <Calendar size={13} className="text-emerald-400" />
-              <span>{activePreset.label}</span>
-              <Badge variant="emerald" size="xs">Auto</Badge>
+              <select
+                aria-label="Select Assessment Year"
+                value={assessmentYear}
+                onChange={(e) => {
+                  setDraftEdit(null);
+                  setSelectedAssessmentYear(e.target.value);
+                }}
+                className="bg-transparent text-xs font-semibold text-[var(--app-fg)] focus:outline-none cursor-pointer"
+              >
+                {availableAssessmentYears.map((ay) => {
+                  const p = resolveTaxYearPreset(ay, mergedOverrides[ay] || null);
+                  return (
+                    <option key={ay} value={ay} className="bg-[var(--app-card)] text-[var(--app-fg)]">
+                      {p.label}
+                    </option>
+                  );
+                })}
+              </select>
+              <Badge variant={assessmentYear === currentAy ? "emerald" : "neutral"} size="xs">
+                {assessmentYear === currentAy ? "Current" : "Historical"}
+              </Badge>
             </div>
+
+            {taxData && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<Download size={13} />}
+                  onClick={handleExportTaxCsv}
+                  title="Download Tax Summary CSV"
+                >
+                  CSV
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<Download size={13} />}
+                  onClick={() =>
+                    void exportTaxReportPDF({
+                      assessmentYear: taxData.assessmentYear,
+                      financialYear: taxData.financialYear,
+                      rulesVersion: taxData.taxRulesVersion,
+                      statuteReference: taxData.statuteReference,
+                      slabRate: taxData.taxSlabRate,
+                      realized: taxData.realized,
+                      disclaimer: taxData.disclaimer,
+                    })
+                  }
+                  title="Download Tax Summary PDF"
+                >
+                  PDF
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  icon={<Download size={13} />}
+                  onClick={() => {
+                    window.open(`/api/v1/analytics/tax?ay=${encodeURIComponent(assessmentYear)}&format=xlsx`, "_blank", "noopener,noreferrer");
+                  }}
+                  title="Export Tax Workbook (.xlsx)"
+                >
+                  Excel
+                </Button>
+              </>
+            )}
 
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[var(--app-border)] bg-[var(--app-card)] text-xs">
               <span className="text-[var(--app-muted)] text-[11px] font-medium">Slab:</span>
@@ -1313,9 +1477,19 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
                   Uses {activePreset.rulesVersion} slabs (Std. Deduction {formatINRWhole(activeRules.newRegime.standardDeduction)} &amp; Sec 87A zero-tax up to {formatLakhs(activeRules.newRegime.rebate87aMaxIncome)} taxable).
                 </p>
               </div>
-              <Button variant="primary" size="sm" onClick={() => void runRegimeComparison()} disabled={isComparingRegimes}>
-                {isComparingRegimes ? "Calculating..." : "Recalculate"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {taxData?.suggestedDeductions && (
+                  <Button variant="outline" size="sm" onClick={handlePrefillSuggestedDeductions}>
+                    Auto-Fill Portfolio Deductions
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" onClick={() => void handleSaveTaxAssumptions()} disabled={savingAssumptions}>
+                  {savingAssumptions ? "Saving..." : "Save Plan"}
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => void runRegimeComparison()} disabled={isComparingRegimes}>
+                  {isComparingRegimes ? "Calculating..." : "Recalculate"}
+                </Button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-xs">
@@ -1403,6 +1577,74 @@ export default function TaxSection({ initialTab = "harvesting", navigationSeq = 
               </div>
             </div>
           </Card>
+
+          {taxData?.dividendAndInterestSummary && (
+            <Card className="p-5 sm:p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-bold">Income from Other Sources (Dividends &amp; Interest)</h2>
+                <Badge variant="neutral" size="xs">Est. Slab Tax: {formatINRWhole(taxData.dividendAndInterestSummary.estimatedSlabTaxOnOtherSources)}</Badge>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">FY Confirmed Dividends</div>
+                  <div className="font-mono font-bold text-emerald-400 mt-1">{formatINRWhole(taxData.dividendAndInterestSummary.dividendIncomeFy)}</div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">FY Bond/FD Interest</div>
+                  <div className="font-mono font-bold text-sky-400 mt-1">{formatINRWhole(taxData.dividendAndInterestSummary.interestAndCouponIncomeFy)}</div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Est. Annual FD Interest</div>
+                  <div className="font-mono font-bold mt-1">{formatINRWhole(taxData.dividendAndInterestSummary.fdEstimatedAnnualInterest)}</div>
+                </div>
+                <div className="p-3 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-card-subtle)]">
+                  <div className="text-[11px] text-[var(--app-muted)]">Total Other Taxable</div>
+                  <div className="font-mono font-bold text-amber-400 mt-1">{formatINRWhole(taxData.dividendAndInterestSummary.totalOtherSourcesTaxableIncome)}</div>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {Array.isArray(taxData?.openTaxLots) && taxData.openTaxLots.length > 0 && (
+            <Card className="p-5 sm:p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm sm:text-base font-bold">Open Tax-Lot Inspector (FIFO Lots)</h2>
+                <span className="text-[11px] text-[var(--app-muted)]">{taxData.openTaxLots.length} lots tracked</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[var(--app-border-subtle)] text-[10px] uppercase text-[var(--app-muted)] font-mono">
+                    <tr>
+                      <th className="py-2 pr-3">Asset</th>
+                      <th className="py-2 pr-3">Class</th>
+                      <th className="py-2 pr-3">Buy Date</th>
+                      <th className="py-2 pr-3 text-right">Qty</th>
+                      <th className="py-2 pr-3 text-right">Buy Price</th>
+                      <th className="py-2 pr-3 text-right">Days Held</th>
+                      <th className="py-2 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--app-border-subtle)]">
+                    {taxData.openTaxLots.slice(0, 25).map((lot, idx) => (
+                      <tr key={`${lot.symbolOrName}-${lot.buyDate}-${idx}`}>
+                        <td className="py-2 pr-3 font-semibold">{lot.symbolOrName}</td>
+                        <td className="py-2 pr-3 text-[var(--app-muted)]">{lot.assetClass}</td>
+                        <td className="py-2 pr-3 font-mono">{lot.buyDate}</td>
+                        <td className="py-2 pr-3 font-mono text-right">{lot.quantity}</td>
+                        <td className="py-2 pr-3 font-mono text-right">{formatINRWhole(lot.buyPrice)}</td>
+                        <td className="py-2 pr-3 font-mono text-right">{lot.daysHeld}d</td>
+                        <td className="py-2 text-right">
+                          <Badge variant={lot.classification === "LONG_TERM" ? "emerald" : "amber"} size="xs">
+                            {lot.classification === "LONG_TERM" ? "LTCG" : `STCG (${lot.daysUntilLtcg}d to LTCG)`}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
         </div>
       )}
 

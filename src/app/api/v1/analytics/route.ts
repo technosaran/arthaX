@@ -42,9 +42,24 @@ export interface AnalyticsSummary {
       bullion: number;
       realEstate?: number;
       retirement?: number;
+      fixedDeposits?: number;
+      vehicles?: number;
       totalInvestments: number;
     };
   };
+  debtAndCreditSummary?: {
+    monthlyEmiObligations: number;
+    activeLoansCount: number;
+    loansOutstanding: number;
+    creditLimit: number;
+    creditUsed: number;
+    creditUtilizationPct: number | null;
+  };
+  monthlyCashFlowHistory?: Array<{
+    month: string;
+    income: number;
+    expenses: number;
+  }>;
   truthMetadata?: {
     methodologyVersion: string;
     calculationTimestamp: string;
@@ -55,6 +70,10 @@ export interface AnalyticsSummary {
     reconciliation: {
       verified: boolean;
       netWorthIdentityDelta: number;
+      holdingsQuantityMismatches?: number;
+      openCriticalIssues?: number;
+      snapshotDriftDelta?: number | null;
+      independentChecksRun?: string[];
     };
     freshness: {
       computedAt: string;
@@ -62,6 +81,7 @@ export interface AnalyticsSummary {
       bullionLive: boolean;
       fxLive: boolean;
       fxSource: string;
+      staleAssetsCount?: number;
     };
     staleWarnings: string[];
   };
@@ -190,6 +210,10 @@ export const GET = createApiRoute({
         }
       };
 
+      const [yNum, mNum] = targetMonth.split("-").map(Number);
+      const histStartDate = new Date(Date.UTC(yNum, (mNum || 1) - 6, 1));
+      const sixMonthsStart = `${histStartDate.getUTCFullYear()}-${String(histStartDate.getUTCMonth() + 1).padStart(2, "0")}-01`;
+
       const [
         accountsRes,
         expensesRes,
@@ -203,10 +227,18 @@ export const GET = createApiRoute({
         snapshotsRes,
         realEstateResult,
         retirementResult,
+        stockTxResult,
+        mfTxResult,
+        openReconIssuesResult,
+        loansResult,
+        fdResult,
+        vehiclesResult,
+        histExpensesResult,
+        histIncomeResult,
       ] = await Promise.all([
         supabaseAdmin
           .from("accounts")
-          .select("id, name, type, classification, balance, last_four")
+          .select("*")
           .eq("user_id", userId!),
         fetchAllPagedRows<ExpenseSemanticInput & {
           id: string;
@@ -245,23 +277,23 @@ export const GET = createApiRoute({
           .eq("month_year", targetMonth),
         supabaseAdmin
           .from("stock_holdings")
-          .select("symbol, exchange, quantity, avg_buy_price")
+          .select("id, symbol, exchange, quantity, avg_buy_price, current_price, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("mutual_fund_holdings")
-          .select("units, current_nav, avg_nav, invested_amount")
+          .select("id, scheme_code, units, current_nav, avg_nav, invested_amount, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("bond_holdings")
-          .select("quantity, avg_buy_price, invested_amount, current_price, face_value")
+          .select("id, quantity, avg_buy_price, invested_amount, current_price, face_value, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("bullion_holdings")
-          .select("metal, purity, purity_percentage, weight_grams, quantity, total_buy_price")
+          .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, current_rate_per_gram, updated_at")
           .eq("user_id", userId!),
         supabaseAdmin
           .from("crypto_holdings")
-          .select("asset, total_value_usd")
+          .select("asset, total_value_usd, updated_at")
           .eq("user_id", userId!),
         (async () => {
           try {
@@ -287,17 +319,73 @@ export const GET = createApiRoute({
           current_valuation?: number;
           outstanding_loan?: number;
           linked_loan_account_id?: string | null;
+          updated_at?: string | null;
         }>(() =>
           supabaseAdmin
             .from("real_estate_properties")
-            .select("current_valuation, outstanding_loan, linked_loan_account_id")
+            .select("current_valuation, outstanding_loan, linked_loan_account_id, updated_at")
             .eq("user_id", userId!)
         ),
-        fetchOptionalSource<{ current_balance?: number }>(() =>
+        fetchOptionalSource<{ current_balance?: number; updated_at?: string | null }>(() =>
           supabaseAdmin
             .from("retirement_accounts")
-            .select("current_balance")
+            .select("current_balance, updated_at")
             .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<{ symbol?: string; type?: string; transaction_type?: string; quantity?: number }>(() =>
+          supabaseAdmin
+            .from("stock_transactions")
+            .select("symbol, type, quantity")
+            .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<{ scheme_code?: string; type?: string; transaction_type?: string; units?: number }>(() =>
+          supabaseAdmin
+            .from("mutual_fund_transactions")
+            .select("scheme_code, type, units")
+            .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<{ severity?: string; status?: string; issue_type?: string }>(() =>
+          supabaseAdmin
+            .from("reconciliation_issues")
+            .select("severity, status, issue_type")
+            .eq("user_id", userId!)
+            .eq("status", "OPEN")
+        ),
+        fetchOptionalSource<{ outstanding_principal?: number; emi_amount?: number; linked_account_id?: string | null; status?: string }>(() =>
+          supabaseAdmin
+            .from("loans")
+            .select("outstanding_principal, emi_amount, linked_account_id, status")
+            .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<{ principal_amount?: number; linked_account_id?: string | null; status?: string }>(() =>
+          supabaseAdmin
+            .from("fixed_deposits")
+            .select("principal_amount, linked_account_id, status")
+            .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<{ current_estimated_value?: number }>(() =>
+          supabaseAdmin
+            .from("vehicles")
+            .select("current_estimated_value")
+            .eq("user_id", userId!)
+        ),
+        fetchOptionalSource<ExpenseSemanticInput & { expense_date?: string | null }>(() =>
+          supabaseAdmin
+            .from("expenses")
+            .select("amount, expense_date, category, title, notes, tags, transaction_type, transfer_id")
+            .eq("user_id", userId!)
+            .gte("expense_date", sixMonthsStart)
+            .lte("expense_date", monthEnd)
+            .limit(3000)
+        ),
+        fetchOptionalSource<{ amount: number | string; received_date?: string | null; transaction_type?: string | null; transfer_id?: string | null }>(() =>
+          supabaseAdmin
+            .from("income")
+            .select("amount, received_date, transaction_type, transfer_id")
+            .eq("user_id", userId!)
+            .gte("received_date", sixMonthsStart)
+            .lte("received_date", monthEnd)
+            .limit(3000)
         ),
       ]);
 
@@ -431,6 +519,12 @@ export const GET = createApiRoute({
 
       const realEstateRows = realEstateResult.rows;
       const retirementRows = retirementResult.rows;
+      const activeLoanRows = loansResult.rows.filter(
+        (l) => String(l.status || "ACTIVE").toUpperCase() === "ACTIVE"
+      );
+      const activeFdRows = fdResult.rows.filter(
+        (f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE"
+      );
 
       const realEstateValuation = sumMoney(
         realEstateRows.map((p) => Math.max(0, roundMoney(p.current_valuation || 0)))
@@ -440,11 +534,44 @@ export const GET = createApiRoute({
           .filter((p) => !p.linked_loan_account_id)
           .map((p) => Math.max(0, roundMoney(p.outstanding_loan || 0)))
       );
+      const unlinkedLoansOutstanding = sumMoney(
+        activeLoanRows
+          .filter((l) => !l.linked_account_id)
+          .map((l) => Math.max(0, roundMoney(l.outstanding_principal || 0)))
+      );
+      const totalLoansOutstanding = sumMoney(
+        activeLoanRows.map((l) => Math.max(0, roundMoney(l.outstanding_principal || 0)))
+      );
+      const monthlyEmiObligations = sumMoney(
+        activeLoanRows.map((l) => Math.max(0, roundMoney(l.emi_amount || 0)))
+      );
+      const fixedDepositsValuation = sumMoney(
+        activeFdRows
+          .filter((f) => !f.linked_account_id)
+          .map((f) => Math.max(0, roundMoney(f.principal_amount || 0)))
+      );
+      const vehiclesValuation = sumMoney(
+        vehiclesResult.rows.map((v) => Math.max(0, roundMoney(v.current_estimated_value || 0)))
+      );
       const retirementCorpus = sumMoney(
         retirementRows.map((r) => Math.max(0, roundMoney(r.current_balance || 0)))
       );
 
-      totalLiabilities = addMoney(totalLiabilities, unlinkedPropertyLoans);
+      let creditLimitTotal = 0;
+      let creditUsedTotal = 0;
+      for (const acc of rawAccounts as Array<Record<string, unknown>>) {
+        const isCc =
+          /credit/i.test(String(acc.type || "")) ||
+          (acc.classification === "liability" && !/loan/i.test(String(acc.type || "")));
+        if (isCc) {
+          const lim = Number(acc.credit_limit || 0);
+          if (Number.isFinite(lim) && lim > 0) creditLimitTotal = addMoney(creditLimitTotal, roundMoney(lim));
+          const used = Math.max(0, roundMoney(Number(acc.balance || 0)));
+          creditUsedTotal = addMoney(creditUsedTotal, used);
+        }
+      }
+
+      totalLiabilities = addMoney(totalLiabilities, addMoney(unlinkedPropertyLoans, unlinkedLoansOutstanding));
 
       const investmentsTotal = sumMoney([
         stocksValuation,
@@ -455,13 +582,127 @@ export const GET = createApiRoute({
 
       const totalAssets = addMoney(
         addMoney(liquidAssets, investmentsTotal),
-        addMoney(realEstateValuation, retirementCorpus)
+        addMoney(addMoney(realEstateValuation, retirementCorpus), addMoney(fixedDepositsValuation, vehiclesValuation))
       );
+      const independentChecksRun: string[] = ["component_conservation", "snapshot_drift"];
+      let holdingsQuantityMismatches = 0;
+
+      if (stockTxResult.status === "AVAILABLE" && stockTxResult.rows.length > 0) {
+        independentChecksRun.push("stock_ledger_quantity_parity");
+        const ledgerQtyBySymbol = new Map<string, number>();
+        for (const tx of stockTxResult.rows) {
+          const sym = String(tx.symbol || "").trim().toUpperCase();
+          if (!sym) continue;
+          const q = Number(tx.quantity || 0);
+          if (!Number.isFinite(q) || q === 0) continue;
+          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
+          const delta =
+            tType === "SELL" || tType === "MERGER_OUT" || tType === "BUYBACK" ? -Math.abs(q) : Math.abs(q);
+          ledgerQtyBySymbol.set(sym, (ledgerQtyBySymbol.get(sym) || 0) + delta);
+        }
+        for (const h of rawStocks) {
+          const sym = String((h as { symbol?: string }).symbol || "").trim().toUpperCase();
+          if (!sym || !ledgerQtyBySymbol.has(sym)) continue;
+          const holdingQty = Number(h.quantity || 0);
+          const ledgerQty = ledgerQtyBySymbol.get(sym) || 0;
+          if (Math.abs(holdingQty - ledgerQty) > 0.0001) {
+            holdingsQuantityMismatches += 1;
+          }
+        }
+      }
+
+      if (mfTxResult.status === "AVAILABLE" && mfTxResult.rows.length > 0) {
+        independentChecksRun.push("mutual_fund_ledger_unit_parity");
+        const ledgerUnitsByCode = new Map<string, number>();
+        for (const tx of mfTxResult.rows) {
+          const code = String(tx.scheme_code || "").trim();
+          if (!code) continue;
+          const u = Number(tx.units || 0);
+          if (!Number.isFinite(u) || u === 0) continue;
+          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
+          const delta =
+            tType === "SELL" || tType === "SWITCH_OUT" || tType === "REDEEM" || tType === "MERGER_OUT"
+              ? -Math.abs(u)
+              : Math.abs(u);
+          ledgerUnitsByCode.set(code, (ledgerUnitsByCode.get(code) || 0) + delta);
+        }
+        for (const h of mfRes?.data || []) {
+          const code = String((h as { scheme_code?: string }).scheme_code || "").trim();
+          if (!code || !ledgerUnitsByCode.has(code)) continue;
+          const holdingUnits = Number((h as { units?: number }).units || 0);
+          const ledgerUnits = ledgerUnitsByCode.get(code) || 0;
+          if (Math.abs(holdingUnits - ledgerUnits) > 0.001) {
+            holdingsQuantityMismatches += 1;
+          }
+        }
+      }
+
+      const openCriticalIssues =
+        openReconIssuesResult.status === "AVAILABLE"
+          ? openReconIssuesResult.rows.filter((r) => {
+              const sev = String(r.severity || "").toUpperCase();
+              return sev === "CRITICAL" || sev === "HIGH";
+            }).length
+          : 0;
+      if (openReconIssuesResult.status === "AVAILABLE") {
+        independentChecksRun.push("open_reconciliation_issues");
+      }
+
       const netWorth = subMoney(totalAssets, totalLiabilities);
-      const netWorthIdentityDelta = subMoney(netWorth, subMoney(totalAssets, totalLiabilities));
+      const componentAssetCheck = sumMoney([
+        liquidAssets,
+        stocksValuation,
+        mfValuation,
+        bondsValuation,
+        bullionValuation,
+        realEstateValuation,
+        retirementCorpus,
+        fixedDepositsValuation,
+        vehiclesValuation,
+      ]);
+      const netWorthIdentityDelta = subMoney(netWorth, subMoney(componentAssetCheck, totalLiabilities));
 
       const staleWarnings: string[] = [];
       const degradedSources: string[] = [];
+      let staleAssetsCount = 0;
+      const nowMs = Date.now();
+      const DAY_MS = 24 * 60 * 60 * 1000;
+
+      const countStaleUpdatedAt = (rows: Array<{ updated_at?: string | null }>, maxAgeDays: number): number => {
+        let count = 0;
+        for (const row of rows) {
+          if (!row?.updated_at) continue;
+          const parsedMs = new Date(row.updated_at).getTime();
+          if (Number.isFinite(parsedMs) && nowMs - parsedMs > maxAgeDays * DAY_MS) {
+            count += 1;
+          }
+        }
+        return count;
+      };
+
+      const staleMarketCount =
+        countStaleUpdatedAt((mfRes?.data || []) as Array<{ updated_at?: string | null }>, 14) +
+        countStaleUpdatedAt((bondsRes?.data || []) as Array<{ updated_at?: string | null }>, 30);
+      const staleVaultCount =
+        countStaleUpdatedAt(realEstateRows as Array<{ updated_at?: string | null }>, 180) +
+        countStaleUpdatedAt(retirementRows as Array<{ updated_at?: string | null }>, 90) +
+        countStaleUpdatedAt(rawAccounts as Array<{ updated_at?: string | null }>, 60);
+      staleAssetsCount = staleMarketCount + staleVaultCount;
+
+      if (holdingsQuantityMismatches > 0) {
+        staleWarnings.push(
+          `${holdingsQuantityMismatches} holding(s) show quantity discrepancies between holding snapshots and transaction ledger.`
+        );
+      }
+      if (openCriticalIssues > 0) {
+        staleWarnings.push(`${openCriticalIssues} high/critical open reconciliation issue(s) require review.`);
+      }
+      if (staleMarketCount > 0) {
+        staleWarnings.push(`${staleMarketCount} mutual fund or bond valuation(s) exceed freshness threshold.`);
+      }
+      if (staleVaultCount > 0) {
+        staleWarnings.push(`${staleVaultCount} account, property, or retirement balance(s) have not been updated recently.`);
+      }
 
       if (realEstateResult.status === "ERROR") {
         degradedSources.push("real_estate_properties");
@@ -503,7 +744,50 @@ export const GET = createApiRoute({
         staleWarnings.push("USD/INR FX feed unavailable; USD crypto holdings remain strictly separated.");
       }
 
+      if (loansResult.status === "ERROR") {
+        degradedSources.push("loans");
+        staleWarnings.push("Loans could not be loaded; loan liabilities may be incomplete.");
+      }
+      if (fdResult.status === "ERROR") {
+        degradedSources.push("fixed_deposits");
+        staleWarnings.push("Fixed deposits could not be loaded; FD assets may be incomplete.");
+      }
+      if (vehiclesResult.status === "ERROR") {
+        degradedSources.push("vehicles");
+        staleWarnings.push("Vehicles could not be loaded; vehicle valuation excluded.");
+      }
+
+      const monthMap = new Map<string, { income: number; expenses: number }>();
+      for (let i = 5; i >= 0; i--) {
+        const dt = new Date(Date.UTC(yNum, (mNum || 1) - 1 - i, 1));
+        const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+        monthMap.set(key, { income: 0, expenses: 0 });
+      }
+      for (const e of histExpensesResult.rows) {
+        const mKey = String(e.expense_date || "").slice(0, 7);
+        const bucket = monthMap.get(mKey);
+        if (!bucket) continue;
+        if (!isTransferOrExcludedExpense(e)) {
+          bucket.expenses = addMoney(bucket.expenses, getSignedNetExpenseAmount(e));
+        }
+      }
+      for (const i of histIncomeResult.rows) {
+        const mKey = String(i.received_date || "").slice(0, 7);
+        const bucket = monthMap.get(mKey);
+        if (!bucket) continue;
+        if (isTransferOrExcludedIncome(i)) continue;
+        bucket.income = addMoney(bucket.income, roundMoney(i.amount));
+      }
+      const monthlyCashFlowHistory = Array.from(monthMap.entries()).map(([month, v]) => ({
+        month,
+        income: Math.max(0, roundMoney(v.income)),
+        expenses: Math.max(0, roundMoney(v.expenses)),
+      }));
+
       const incompleteData = degradedSources.length > 0;
+      const isHardStale =
+        !incompleteData &&
+        (staleAssetsCount > 0 || (cryptoAssetsCount > 0 && (!fxRateRes.fxAvailable || fxRateRes.isFallback)));
       const sourceAvailability: Record<string, OptionalSourceStatus> = {
         accounts: "AVAILABLE",
         expenses: "AVAILABLE",
@@ -517,6 +801,9 @@ export const GET = createApiRoute({
         realEstate: realEstateResult.status,
         retirement: retirementResult.status,
         snapshots: snapshotsStatus,
+        stockTransactions: stockTxResult.status,
+        mutualFundTransactions: mfTxResult.status,
+        reconciliationIssues: openReconIssuesResult.status,
       };
       const computedAt = new Date().toISOString();
 
@@ -561,7 +848,7 @@ export const GET = createApiRoute({
       const totalExpense = Math.max(0, sumMoney(rawExpenses.map((e) => getSignedNetExpenseAmount(e))));
       const totalIncome = sumMoney(rawIncome.map((i) => i.amount));
       const netSavings = subMoney(totalIncome, totalExpense);
-      const savingsRatePercent = percentMoney(netSavings, totalIncome);
+      const savingsRatePercent = percentMoney(netSavings, totalIncome, { clamp: false });
 
       // 3. Spending velocity
       const dailyAverageSpend = currentDay > 0 ? divMoney(totalExpense, currentDay) : 0;
@@ -617,7 +904,7 @@ export const GET = createApiRoute({
         const budgeted = entry.budgeted;
         const spent = Math.max(0, normalizedCategoryTotals.get(normKey) || 0);
         const remaining = subMoney(budgeted, spent);
-        const percent = percentMoney(spent, budgeted);
+        const percent = percentMoney(spent, budgeted, { clamp: false });
         return {
           category: entry.category,
           budgeted,
@@ -646,6 +933,15 @@ export const GET = createApiRoute({
           totalLiabilities: roundMoney(r.total_liabilities || 0),
         }));
 
+      const todaySnapshotIdx = netWorthHistory.findIndex((s) => s.date === todayStr);
+      const priorSnap =
+        todaySnapshotIdx > 0
+          ? netWorthHistory[todaySnapshotIdx - 1]
+          : todaySnapshotIdx === -1 && netWorthHistory.length > 0
+          ? netWorthHistory[netWorthHistory.length - 1]
+          : null;
+      const snapshotDriftDelta = priorSnap ? subMoney(netWorth, priorSnap.netWorth) : null;
+
       const builtSummary: AnalyticsSummary = {
         portfolio: {
           totalAssets,
@@ -661,14 +957,28 @@ export const GET = createApiRoute({
             bullion: bullionValuation,
             ...(realEstateValuation > 0 ? { realEstate: realEstateValuation } : {}),
             ...(retirementCorpus > 0 ? { retirement: retirementCorpus } : {}),
+            ...(fixedDepositsValuation > 0 ? { fixedDeposits: fixedDepositsValuation } : {}),
+            ...(vehiclesValuation > 0 ? { vehicles: vehiclesValuation } : {}),
             totalInvestments: investmentsTotal,
           },
         },
+        debtAndCreditSummary: {
+          monthlyEmiObligations,
+          activeLoansCount: activeLoanRows.length,
+          loansOutstanding: totalLoansOutstanding,
+          creditLimit: creditLimitTotal,
+          creditUsed: creditUsedTotal,
+          creditUtilizationPct:
+            creditLimitTotal > 0 ? Math.round((creditUsedTotal / creditLimitTotal) * 1000) / 10 : null,
+        },
+        monthlyCashFlowHistory,
         truthMetadata: {
           methodologyVersion: "AFCE-v2.0",
           calculationTimestamp: computedAt,
           dataQualityClassification: incompleteData
             ? "INCOMPLETE"
+            : isHardStale
+            ? "STALE"
             : staleWarnings.length > 0
             ? "ESTIMATED"
             : "VERIFIED",
@@ -676,8 +986,16 @@ export const GET = createApiRoute({
           degradedSources,
           sourceAvailability,
           reconciliation: {
-            verified: !incompleteData && netWorthIdentityDelta === 0,
+            verified:
+              !incompleteData &&
+              netWorthIdentityDelta === 0 &&
+              holdingsQuantityMismatches === 0 &&
+              openCriticalIssues === 0,
             netWorthIdentityDelta,
+            holdingsQuantityMismatches,
+            openCriticalIssues,
+            snapshotDriftDelta,
+            independentChecksRun,
           },
           freshness: {
             computedAt,
@@ -685,6 +1003,7 @@ export const GET = createApiRoute({
             bullionLive: rawBullion.length === 0 ? true : !bullionAnyFallback,
             fxLive: fxRateRes.fxAvailable && !fxRateRes.isFallback,
             fxSource: fxRateRes.source,
+            staleAssetsCount,
           },
           staleWarnings,
         },

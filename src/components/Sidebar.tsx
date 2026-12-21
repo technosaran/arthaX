@@ -23,6 +23,7 @@ import {
   ReceiptIndianRupee,
   Scissors,
   Building2,
+  Percent,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import { useAuth } from "@/context/AuthContext";
@@ -65,6 +66,7 @@ export const NAV_ITEMS: NavItemDef[] = [
 
   // Planning
   { id: "goals", label: "Goals", icon: Trophy, group: "finance", section: "Planning" },
+  { id: "loans", label: "Loans", icon: Percent, group: "finance", section: "Planning" },
   { id: "family", label: "Family", icon: Users, group: "finance", section: "Planning" },
   { id: "wealth", label: "Wealth Vault", icon: Building2, group: "finance", section: "Planning" },
 

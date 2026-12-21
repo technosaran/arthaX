@@ -25,6 +25,13 @@ const ALLOWED_UPLOAD_MIME_TYPES = new Set([
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ]);
 
+const ALLOWED_MIME_TO_EXT: Record<string, string[]> = {
+  "application/pdf": [".pdf"],
+  "image/png": [".png"],
+  "image/jpeg": [".jpg", ".jpeg"],
+  "text/csv": [".csv"],
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+};
 const MAX_VAULT_BYTES = 10 * 1024 * 1024; // 10 MB
 const VAULT_BUCKET = "financial-vault";
 
@@ -36,6 +43,12 @@ const DocumentMetadataSchema = z.object({
   expiry_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   nominee_or_beneficiary: z.string().trim().max(160).nullable().optional(),
   retention_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  financial_year: z.string().trim().max(16).nullable().optional(),
+  tags: z.array(z.string().trim().min(1).max(40)).max(15).optional(),
+  parent_document_id: z.string().uuid().nullable().optional(),
+  linked_entity_type: z.string().trim().max(40).nullable().optional(),
+  linked_entity_id: z.string().trim().max(80).nullable().optional(),
+  allow_duplicate: z.boolean().optional(),
   notes: z.string().max(1000).nullable().optional(),
 });
 
@@ -54,7 +67,10 @@ function hasValidMagicBytes(mime: string, buf: Buffer): boolean {
     return buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
   }
   if (mime === "text/csv") {
-    return !buf.subarray(0, Math.min(buf.length, 512)).includes(0);
+    const sample = buf.subarray(0, Math.min(buf.length, 512));
+    if (sample.includes(0)) return false;
+    const textSample = sample.toString("utf8");
+    return /[\w,"'\n\r]/.test(textSample) && !textSample.includes("\uFFFD");
   }
   return false;
 }
@@ -99,6 +115,11 @@ export const GET = createApiRoute({
       return apiSuccess({ signedUrl: signed.signedUrl, expiresInSeconds: 60 }, undefined, 200, req);
     }
 
+    const q = (query.get("q") || "").trim().toLowerCase();
+    const docTypeFilter = (query.get("document_type") || "").trim().toUpperCase();
+    const fyFilter = (query.get("financial_year") || "").trim();
+    const tagFilter = (query.get("tag") || "").trim().toLowerCase();
+
     const { data, error } = await supabaseAdmin
       .from("financial_document_vault")
       .select("*")
@@ -110,14 +131,42 @@ export const GET = createApiRoute({
       return apiError("Failed to fetch financial document vault.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    return apiSuccess({ documents: data || [], privateBucket: VAULT_BUCKET }, undefined, 200, req);
+    const filtered = (data || []).filter((doc) => {
+      if (docTypeFilter && String(doc.document_type || "").toUpperCase() !== docTypeFilter) {
+        return false;
+      }
+      if (fyFilter && String(doc.financial_year || "") !== fyFilter) {
+        return false;
+      }
+      if (tagFilter) {
+        const docTags = Array.isArray(doc.tags) ? doc.tags.map((t: unknown) => String(t).toLowerCase()) : [];
+        if (!docTags.some((t: string) => t.includes(tagFilter))) return false;
+      }
+      if (q) {
+        const haystack = [
+          doc.title,
+          doc.issuer_or_counterparty,
+          doc.nominee_or_beneficiary,
+          doc.file_name,
+          doc.financial_year,
+          doc.notes,
+          ...(Array.isArray(doc.tags) ? doc.tags : []),
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return apiSuccess({ documents: filtered, privateBucket: VAULT_BUCKET }, undefined, 200, req);
   },
 });
 
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 20, windowSeconds: 60, failClosed: true, keyPrefix: "vault_docs_post" },
-  idempotent: true,
   maxBodySize: MAX_VAULT_BYTES + 262_144,
   handler: async ({ userId, body, req }) => {
     const contentType = (req.headers.get("content-type") || "").toLowerCase();
@@ -127,6 +176,7 @@ export const POST = createApiRoute({
     let mimeType: string | null = null;
     let fileSizeBytes: number | null = null;
     let sha256Hash: string | null = null;
+    let pendingUpload: { safeName: string; candidatePath: string; buf: Buffer; mime: string } | null = null;
 
     if (contentType.includes("multipart/form-data")) {
       const form = await req.formData();
@@ -140,6 +190,17 @@ export const POST = createApiRoute({
           ? String(form.get("nominee_or_beneficiary"))
           : null,
         retention_until: form.get("retention_until") ? String(form.get("retention_until")) : null,
+        financial_year: form.get("financial_year") ? String(form.get("financial_year")) : null,
+        tags: form.get("tags")
+          ? String(form.get("tags"))
+              .split(",")
+              .map((t) => t.trim())
+              .filter(Boolean)
+          : undefined,
+        parent_document_id: form.get("parent_document_id") ? String(form.get("parent_document_id")) : null,
+        linked_entity_type: form.get("linked_entity_type") ? String(form.get("linked_entity_type")) : null,
+        linked_entity_id: form.get("linked_entity_id") ? String(form.get("linked_entity_id")) : null,
+        allow_duplicate: String(form.get("allow_duplicate") || "").toLowerCase() === "true",
         notes: form.get("notes") ? String(form.get("notes")) : null,
       };
       const file = form.get("file");
@@ -151,45 +212,104 @@ export const POST = createApiRoute({
         if (!ALLOWED_UPLOAD_MIME_TYPES.has(mime)) {
           return apiError("Unsupported file type for Financial Document Vault.", "UNSUPPORTED_MEDIA_TYPE", 415, undefined, req);
         }
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-80) || "document";
+        const ext = safeName.includes(".") ? safeName.slice(safeName.lastIndexOf(".")).toLowerCase() : "";
+        const validExts = ALLOWED_MIME_TO_EXT[mime] || [];
+        if (validExts.length > 0 && !validExts.includes(ext)) {
+          return apiError(
+            `File extension "${ext || "none"}" does not match declared MIME type.`,
+            "BAD_REQUEST",
+            400,
+            undefined,
+            req
+          );
+        }
         const buf = Buffer.from(await file.arrayBuffer());
         if (!hasValidMagicBytes(mime, buf)) {
           return apiError("Uploaded file failed content signature validation.", "BAD_REQUEST", 400, undefined, req);
         }
-        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-80) || "document";
-        const candidatePath = `${userId!}/${crypto.randomUUID()}_${safeName}`;
-        const storageClient = (supabaseAdmin as unknown as {
-          storage?: {
-            from: (b: string) => {
-              upload: (p: string, data: Buffer, opts: { contentType: string; upsert: boolean }) => Promise<{ error: { message: string } | null }>;
-            };
-          };
-        }).storage;
-        if (!storageClient || typeof storageClient.from !== "function") {
-          return apiError("Private storage service is unavailable for file upload.", "SERVICE_UNAVAILABLE", 503, undefined, req);
-        }
-        const { error: upErr } = await storageClient
-          .from(VAULT_BUCKET)
-          .upload(candidatePath, buf, { contentType: mime, upsert: false });
-        if (upErr) {
-          return apiError("Failed to upload file to private vault storage.", "STORAGE_ERROR", 500, undefined, req);
-        }
-        storagePath = candidatePath;
-        fileName = safeName;
-        mimeType = mime;
-        fileSizeBytes = buf.length;
-        sha256Hash = crypto.createHash("sha256").update(buf).digest("hex");
+        pendingUpload = {
+          safeName,
+          candidatePath: `${userId!}/${crypto.randomUUID()}_${safeName}`,
+          buf,
+          mime,
+        };
       }
     }
 
+    // Validate metadata BEFORE touching private storage so invalid requests never leave orphaned objects
     const parsed = DocumentMetadataSchema.safeParse(payloadRaw);
     if (!parsed.success) {
       return apiError("Invalid document vault metadata.", "VALIDATION_ERROR", 422, parsed.error.format(), req);
     }
 
+    let nextVersion = 1;
+    if (parsed.data.parent_document_id) {
+      const { data: parentDoc } = await supabaseAdmin
+        .from("financial_document_vault")
+        .select("id, version")
+        .eq("id", parsed.data.parent_document_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!parentDoc) {
+        return apiError("Parent document not found for versioning.", "NOT_FOUND", 404, undefined, req);
+      }
+      nextVersion = (Number(parentDoc.version) || 1) + 1;
+    }
+
+    if (pendingUpload) {
+      sha256Hash = crypto.createHash("sha256").update(pendingUpload.buf).digest("hex");
+      if (!parsed.data.allow_duplicate) {
+        const { data: dup } = await supabaseAdmin
+          .from("financial_document_vault")
+          .select("id, title")
+          .eq("user_id", userId!)
+          .eq("sha256_hash", sha256Hash)
+          .limit(1)
+          .maybeSingle();
+        if (dup) {
+          return apiError(
+            `Duplicate file detected: "${dup.title}" matches this exact document hash.`,
+            "DUPLICATE_DOCUMENT",
+            409,
+            { existingDocumentId: dup.id, existingTitle: dup.title },
+            req
+          );
+        }
+      }
+    }
+
+    const storageClient = (supabaseAdmin as unknown as {
+      storage?: {
+        from: (b: string) => {
+          upload: (p: string, data: Buffer, opts: { contentType: string; upsert: boolean }) => Promise<{ error: { message: string } | null }>;
+          remove?: (paths: string[]) => Promise<{ error: { message: string } | null }>;
+        };
+      };
+    }).storage;
+
+    if (pendingUpload) {
+      if (!storageClient || typeof storageClient.from !== "function") {
+        return apiError("Private storage service is unavailable for file upload.", "SERVICE_UNAVAILABLE", 503, undefined, req);
+      }
+      const { error: upErr } = await storageClient
+        .from(VAULT_BUCKET)
+        .upload(pendingUpload.candidatePath, pendingUpload.buf, { contentType: pendingUpload.mime, upsert: false });
+      if (upErr) {
+        return apiError("Failed to upload file to private vault storage.", "STORAGE_ERROR", 500, undefined, req);
+      }
+      storagePath = pendingUpload.candidatePath;
+      fileName = pendingUpload.safeName;
+      mimeType = pendingUpload.mime;
+      fileSizeBytes = pendingUpload.buf.length;
+    }
+
+    const { allow_duplicate: _allowDup, ...insertMeta } = parsed.data;
     const { data, error } = await supabaseAdmin
       .from("financial_document_vault")
       .insert({
-        ...parsed.data,
+        ...insertMeta,
+        version: nextVersion,
         user_id: userId!,
         storage_path: storagePath,
         file_name: fileName,
@@ -201,6 +321,13 @@ export const POST = createApiRoute({
       .single();
 
     if (error) {
+      if (storagePath && storageClient) {
+        try {
+          await storageClient.from(VAULT_BUCKET).remove?.([storagePath]);
+        } catch {
+          // Best-effort rollback cleanup
+        }
+      }
       return apiError("Failed to save document vault record.", "DATABASE_ERROR", 500, undefined, req);
     }
     return apiSuccess({ document: data }, undefined, 201, req);

@@ -415,7 +415,29 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
 
   for (const h of holdings) {
     const valPaise = resolveHoldingValuePaise(h);
-    const sleeve = normalizeSleeve(h.asset_class ?? h.sleeve ?? h.type);
+    const rawAssetClass = String(h.asset_class ?? h.sleeve ?? h.type ?? "").trim().toLowerCase();
+    const rawMeta = [
+      (h as Record<string, unknown>).fund_category,
+      (h as Record<string, unknown>).category,
+      (h as Record<string, unknown>).sub_category,
+      (h as Record<string, unknown>).scheme_name,
+      (h as Record<string, unknown>).name,
+      (h as Record<string, unknown>).symbol,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    let effectiveClass = rawAssetClass || "equity";
+    if (!rawAssetClass || /mutual_fund|^mf$|^etf$|^fund$/.test(rawAssetClass)) {
+      if (/\b(gold|silver|bullion|commodity)\b/.test(rawMeta)) {
+        effectiveClass = "bullion";
+      } else if (/\b(liquid|overnight|money\s*market|debt|gilt|corporate\s*bond|treasury|credit\s*risk|banking\s*&\s*psu|psu\s*debt)\b/.test(rawMeta)) {
+        effectiveClass = "debt";
+      } else if (/\b(hybrid|balanced|arbitrage)\b/.test(rawMeta)) {
+        effectiveClass = "equity";
+      }
+    }
+    const sleeve = normalizeSleeve(effectiveClass);
     if (valPaise <= 0) continue;
     totalPaise += valPaise;
     sleevePaise[sleeve] += valPaise;

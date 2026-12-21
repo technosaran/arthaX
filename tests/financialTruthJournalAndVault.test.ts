@@ -589,4 +589,95 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       }
     });
   });
+
+  describe("5. What-If Cashflow Deficit Burn, Logger PII Redaction & Vault Security", () => {
+    it("accurately models EMI > savings, EMI > disposable income deficit burn, salary SIP coupling, and scenario bands", async () => {
+      const { simulateWhatIfScenarioTS } = await import("@/lib/engine/wealthForecastEngine");
+
+      // EMI > disposable income: income 100k, expense 70k, savings 30k, new car loan 35L @9.5% 60m (~73.5k/mo EMI -> -43.5k/mo deficit)
+      const deficitSim = simulateWhatIfScenarioTS({
+        liquid_cash: 200000,
+        invested_market_assets: 500000,
+        other_assets: 0,
+        total_liabilities: 0,
+        monthly_income: 100000,
+        monthly_expense: 70000,
+        monthly_investment: 20000,
+        horizon_years: 5,
+        purchased_asset_initial_value: 3500000,
+        purchased_asset_annual_change_pct: -15,
+        added_loan_principal: 3500000,
+        added_loan_rate_pct: 9.5,
+        added_loan_tenure_months: 60,
+      });
+
+      expect(deficitSim.simulated.cumulative_cashflow_deficit).toBeGreaterThan(0);
+      expect(deficitSim.simulated.cashflow_exhaustion_month).toBe(5);
+      expect(deficitSim.simulated.effective_monthly_sip).toBe(0);
+      expect(deficitSim.scenario_bands.optimistic.projected_horizon_net_worth).toBeGreaterThanOrEqual(
+        deficitSim.scenario_bands.pessimistic.projected_horizon_net_worth
+      );
+      expect(deficitSim.sensitivity_matrix.return_rate).toHaveLength(3);
+      expect(deficitSim.sensitivity_matrix.loan_rate).toHaveLength(3);
+
+      // Salary hike couples into disposable cashflow & SIP capacity
+      const raiseSim = simulateWhatIfScenarioTS({
+        liquid_cash: 100000,
+        invested_market_assets: 100000,
+        monthly_income: 100000,
+        monthly_expense: 95000,
+        monthly_investment: 40000,
+        salary_change_pct: 50,
+        horizon_years: 5,
+      });
+      expect(raiseSim.simulated.effective_monthly_sip).toBe(40000);
+      expect(raiseSim.delta.horizon_net_worth_delta).toBeGreaterThan(0);
+    });
+
+    it("rejects mismatched extension & validates metadata BEFORE touching Vault storage", async () => {
+      mocks.storageUpload.mockResolvedValue({ error: null });
+      mocks.from.mockImplementation(() => makeChain({ data: null, error: null }));
+
+      const { POST: postVaultDoc } = await import("@/app/api/v1/wealth/documents/route");
+      const fd = new FormData();
+      fd.append("title", "Tax Receipt");
+      fd.append("document_type", "RECEIPT");
+      // Mismatched extension (.exe declared as application/pdf)
+      fd.append("file", new File([Buffer.from("%PDF-1.7\n")], "malware.exe", { type: "application/pdf" }));
+
+      const resBadExt = await postVaultDoc(
+        new NextRequest("http://localhost:3000/api/v1/wealth/documents", { method: "POST", body: fd })
+      );
+      expect(resBadExt.status).toBe(400);
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+
+      // Invalid metadata (empty title) with valid PDF must fail 422 before uploading
+      const fd2 = new FormData();
+      fd2.append("title", "");
+      fd2.append("document_type", "RECEIPT");
+      fd2.append("file", new File([Buffer.from("%PDF-1.7\n")], "receipt.pdf", { type: "application/pdf" }));
+
+      const resBadMeta = await postVaultDoc(
+        new NextRequest("http://localhost:3000/api/v1/wealth/documents", { method: "POST", body: fd2 })
+      );
+      expect(resBadMeta.status).toBe(422);
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it("redacts Aadhaar, email, OAuth codes, and narration fields in structured logger", async () => {
+      const { sanitizeMetadata, scrubSensitiveString } = await import("@/utils/logger");
+
+      const scrubbed = scrubSensitiveString(
+        "Callback https://arthax.vercel.app/cb?code=secret_auth_123 user=test@example.com aadhaar=2345 6789 0123 PAN=ABCDE1234F"
+      );
+      expect(scrubbed).not.toContain("secret_auth_123");
+      expect(scrubbed).not.toContain("test@example.com");
+      expect(scrubbed).not.toContain("2345 6789 0123");
+      expect(scrubbed).not.toContain("ABCDE1234F");
+
+      const meta = sanitizeMetadata({ narration: "UPI/9988776655/RENT", ifsc: "HDFC0001234" }) as Record<string, unknown>;
+      expect(meta.narration).toBe("[REDACTED]");
+      expect(meta.ifsc).toBe("[REDACTED]");
+    });
+  });
 });

@@ -312,8 +312,27 @@ export function roundMoney(val: MoneyInput): number {
 
 export const roundMoneyStrict = roundMoney;
 
-export function percentMoney(amount: MoneyInput, percent: MoneyInput): number {
+export function applyPercentageMoney(amount: MoneyInput, percent: MoneyInput): number {
   const paiseA = parseDecimalToPaiseBigInt(amount, 'Amount');
   const ratio = parseFactorRatio(percent, 'Percent');
   return fromCents(roundHalfAwayFromZeroDiv(paiseA * ratio.num, ratio.den * BigInt(100)));
+}
+
+/**
+ * Calculates percentage: (part / total) * 100 matching web src/utils/money.ts.
+ */
+export function percentMoney(
+  part: MoneyInput,
+  total: MoneyInput,
+  options?: { clamp?: boolean }
+): number {
+  const paiseP = parseDecimalToPaiseBigInt(part, 'Part');
+  const paiseT = parseDecimalToPaiseBigInt(total, 'Total');
+  if (paiseT <= BigInt(0)) return 0;
+  const pctCents = roundHalfAwayFromZeroDiv(paiseP * BigInt(10000), paiseT);
+  const rounded = fromCents(pctCents);
+  if (options?.clamp === false) {
+    return rounded;
+  }
+  return Math.max(0, Math.min(100, rounded));
 }

@@ -58,6 +58,15 @@ const SENSITIVE_KEYS = new Set([
   "signature",
   "auth_tag",
   "checksum",
+  "narration",
+  "original_narration",
+  "normalized_narration",
+  "opening_balance",
+  "closing_balance",
+  "ifsc",
+  "content_base64",
+  "upi_vpa",
+  "upi_id",
 ]);
 
 function isSensitiveKeyName(key: string): boolean {
@@ -124,6 +133,9 @@ export function scrubSensitiveString(text: string): string {
     .replace(/\beyJ[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]{8,}\.[a-zA-Z0-9_\-]+\b/g, "[REDACTED_JWT]")
     .replace(/\/bot\d+:[A-Za-z0-9_-]{20,}\//g, "/bot[REDACTED]/")
     .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, "[REDACTED_PAN]")
+    .replace(/(?<![0-9a-fA-F-])([2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4})(?![0-9a-fA-F-])/g, "[REDACTED_AADHAAR]")
+    .replace(/([?&](?:code|request_token|access_token|refresh_token|state)=)([^&\s]+)/gi, "$1[REDACTED]")
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[REDACTED_EMAIL]")
     .replace(
       /(["']?(?:password|api_?key|api_?secret|client_?secret|code_?verifier|secret|totp(?:_secret)?|twofa_value|token|access_token|refresh_token|signature|checksum)["']?\s*[:=]\s*["']?)(?!\[REDACTED(?:_[A-Z]+)?\])([^"'\s,;}\]]+)/gi,
       "$1[REDACTED]"

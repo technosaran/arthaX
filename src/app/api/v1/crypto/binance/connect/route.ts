@@ -5,7 +5,7 @@ import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@
 import { rateLimit } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
-import { fetchBinanceSpotAccount } from "@/utils/binance";
+import { fetchBinanceApiRestrictions, fetchBinanceSpotAccount } from "@/utils/binance";
 import { encryptSensitiveData } from "@/utils/crypto";
 import { z } from "zod";
 
@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
 
     const { apiKey, apiSecret } = parsed.data;
 
-    // 1. Verify credentials against Binance API
+    // 1. Verify credentials against Binance API and enforce read-only key restriction
     const testRes = await fetchBinanceSpotAccount(apiKey, apiSecret);
     if (!testRes.success || !testRes.data) {
       return apiError(
@@ -60,6 +60,20 @@ export async function POST(req: NextRequest) {
         undefined,
         req
       );
+    }
+
+    const permsRes = await fetchBinanceApiRestrictions(apiKey, apiSecret);
+    if (permsRes.success && permsRes.data) {
+      const p = permsRes.data;
+      if (p.enableSpotAndMarginTrading || p.enableWithdrawals || p.enableFutures || p.enableInternalTransfer) {
+        return apiError(
+          "Read-only Binance API key required. Please disable Spot/Margin Trading, Futures, Withdrawals, and Internal Transfers before connecting.",
+          "READ_ONLY_KEY_REQUIRED",
+          400,
+          undefined,
+          req
+        );
+      }
     }
 
     // 2. Encrypt API Secret using AES-256-GCM

@@ -778,11 +778,11 @@ class InvestmentEngine(BaseCalculator):
                 flag_key = "has_dated_lot_events" if parsed_dt is not None else "has_undated_lot_events"
                 bucket_stats[b_key][flag_key] = True
 
-            if t_up in BUY_TYPES or t_up in ("BONUS", "SPLIT"):
+            if t_up in BUY_TYPES or t_up in ("BONUS", "SPLIT", "DEMERGER"):
                 prio = 0
             elif t_up in INCOME_TYPES or t_up in CHARGE_TYPES:
                 prio = 1
-            elif t_up in SELL_TYPES:
+            elif t_up in SELL_TYPES or t_up == "MERGER_OUT":
                 prio = 2
             else:
                 prio = 3
@@ -845,6 +845,24 @@ class InvestmentEngine(BaseCalculator):
                 total_standalone_charges += _apply_bonus_tx(tx, charges, parsed_dt, fifo_lots[b_key], st)
             elif tx_type == "SPLIT":
                 _apply_split_tx(tx, b_key, parsed_dt, fifo_lots[b_key], seen_splits, st)
+            elif tx_type == "DEMERGER":
+                demerger_ratio = to_decimal(tx.get("cost_split_ratio") or tx.get("split_ratio") or Decimal("0"))
+                if Decimal("0") < demerger_ratio < Decimal("1"):
+                    retain_factor = Decimal("1") - demerger_ratio
+                    for lot in fifo_lots[b_key]:
+                        lot["unit_cost"] = lot["unit_cost"] * retain_factor
+                        lot["buy_charge_per_unit"] = lot["buy_charge_per_unit"] * retain_factor
+                else:
+                    st["review_required"] = True
+                    _append_unique(st["review_reasons"], "INVALID_DEMERGER_COST_SPLIT_RATIO")
+            elif tx_type == "MERGER_OUT":
+                # Section 47(vii) tax-neutral amalgamation: remove shares from transferor bucket with 0 realized P&L
+                m_qty = to_decimal(tx.get("quantity") if tx.get("quantity") is not None else tx.get("units", 0))
+                if m_qty > Decimal("0"):
+                    _consume_fifo_lots(fifo_lots[b_key], m_qty)
+                    if charges > Decimal("0"):
+                        total_standalone_charges += charges
+                        st["standalone_charges"] += charges
             elif tx_type in SELL_TYPES:
                 r_pnl, r_cost = _process_sell_tx(
                     tx=tx,

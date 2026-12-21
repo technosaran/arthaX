@@ -13,22 +13,34 @@ export const GET = createApiRoute({
     const { searchParams } = new URL(req.url);
     const limit = parseIntParam(searchParams.get("limit"), 50, 1, 100);
 
-    const { data: statements, error } = await supabaseAdmin
-      .from("bank_statements")
-      .select("*, account:accounts(name, type, last_four)")
-      .eq("user_id", userId!)
-      .order("created_at", { ascending: false })
-      .limit(limit);
+    const [bankRes, invRes] = await Promise.all([
+      supabaseAdmin
+        .from("bank_statements")
+        .select("*, account:accounts(name, type, last_four)")
+        .eq("user_id", userId!)
+        .order("created_at", { ascending: false })
+        .limit(limit),
+      supabaseAdmin
+        .from("investment_statements")
+        .select("*")
+        .eq("user_id", userId!)
+        .order("created_at", { ascending: false })
+        .limit(limit),
+    ]);
 
-    if (error) {
-      logger.error("Failed to list bank statements", "StatementsAPI", { error: error.message });
+    if (bankRes.error) {
+      logger.error("Failed to list bank statements", "StatementsAPI", { error: bankRes.error.message });
       return apiError("Failed to load bank statements.", "DATABASE_ERROR", 500, undefined, req);
     }
 
+    const statements = bankRes.data || [];
+    const investmentStatements = invRes.error ? [] : invRes.data || [];
+
     return apiSuccess(
       {
-        statements: statements || [],
-        count: statements?.length || 0,
+        statements,
+        investmentStatements,
+        count: statements.length,
       },
       undefined,
       200,

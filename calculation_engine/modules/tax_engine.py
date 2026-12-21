@@ -1709,10 +1709,12 @@ class TaxEngine(BaseCalculator):
 
     def _calculate_surcharge_with_marginal_relief(
         self,
-        taxable_income: Decimal,
-        base_tax: Decimal,
+        taxable_income: Any,
+        base_tax: Any,
         is_new_regime: bool,
         slabs: Optional[List[Tuple[Optional[Decimal], Decimal]]] = None,
+        equity_stcg_income: Any = Decimal("0.00"),
+        equity_ltcg_taxable: Any = Decimal("0.00"),
     ) -> Tuple[Decimal, Decimal]:
         """
         Calculates Surcharge on high net worth incomes and applies statutory Marginal Relief.
@@ -1724,6 +1726,8 @@ class TaxEngine(BaseCalculator):
             base_tax=base_tax,
             is_new_regime=is_new_regime,
             slabs=slabs,
+            equity_stcg_income=equity_stcg_income,
+            equity_ltcg_taxable=equity_ltcg_taxable,
         )
         return to_decimal(res["surcharge"]), to_decimal(res["surchargeMarginalRelief"])
 
@@ -2379,6 +2383,8 @@ class TaxEngine(BaseCalculator):
         special_rate_income: Decimal = Decimal("0.00"),
         assessment_year: Optional[str] = None,
         custom_rules: Optional[Dict[str, Any]] = None,
+        equity_stcg_income: Decimal = Decimal("0.00"),
+        equity_ltcg_taxable: Decimal = Decimal("0.00"),
     ) -> Dict[str, Any]:
         """
         Versioned Old vs New Tax Regime Comparator across Financial/Assessment Years.
@@ -2405,6 +2411,8 @@ class TaxEngine(BaseCalculator):
         hra_exemption = max(Decimal("0.00"), to_decimal(hra_exemption))
         other_deductions = max(Decimal("0.00"), to_decimal(other_deductions))
         special_rate_income = max(Decimal("0.00"), to_decimal(special_rate_income))
+        equity_stcg_inc = max(Decimal("0.00"), to_decimal(equity_stcg_income))
+        equity_ltcg_inc = max(Decimal("0.00"), to_decimal(equity_ltcg_taxable))
 
         # ---------------------------------------------------------
         # 1. New Tax Regime (Section 115BAC / Income-tax Act 2025)
@@ -2437,7 +2445,12 @@ class TaxEngine(BaseCalculator):
 
         # Surcharge on High Net Worth Incomes
         new_surcharge, new_surcharge_relief = self._calculate_surcharge_with_marginal_relief(
-            new_taxable_income, new_tax_after_87a, is_new_regime=True, slabs=new_cfg["slabs"]
+            new_taxable_income,
+            new_tax_after_87a,
+            is_new_regime=True,
+            slabs=new_cfg["slabs"],
+            equity_stcg_income=equity_stcg_inc,
+            equity_ltcg_taxable=equity_ltcg_inc,
         )
 
         new_tax_with_surcharge = new_tax_after_87a + new_surcharge
@@ -2481,7 +2494,12 @@ class TaxEngine(BaseCalculator):
 
         # Surcharge on High Net Worth Incomes (Old Regime)
         old_surcharge, old_surcharge_relief = self._calculate_surcharge_with_marginal_relief(
-            old_taxable_income, old_tax_after_87a, is_new_regime=False, slabs=old_cfg["slabs"]
+            old_taxable_income,
+            old_tax_after_87a,
+            is_new_regime=False,
+            slabs=old_cfg["slabs"],
+            equity_stcg_income=equity_stcg_inc,
+            equity_ltcg_taxable=equity_ltcg_inc,
         )
 
         old_tax_with_surcharge = old_tax_after_87a + old_surcharge

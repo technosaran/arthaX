@@ -1,0 +1,249 @@
+import { z } from "zod";
+import { createApiRoute } from "@/lib/backend/routeHandler";
+import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
+import { supabaseAdmin } from "@/utils/supabase/admin";
+import { isValidUuid } from "@/lib/backend/queryParams";
+import { roundMoney, sumMoney } from "@/utils/money";
+import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
+import { calculateAmortizationTS } from "@/lib/engine/debtEngine";
+import { isMissingRelationError } from "@/utils/supabaseErrors";
+
+const CreateLoanSchema = z.object({
+  name: z.string().trim().min(1).max(160),
+  loan_type: z.enum(["HOME", "VEHICLE", "PERSONAL", "EDUCATION", "BUSINESS", "OTHER"]).default("PERSONAL"),
+  lender: z.string().trim().max(120).default(""),
+  original_principal: z.number().finite().positive(),
+  outstanding_principal: z.number().finite().nonnegative(),
+  annual_interest_rate: z.number().finite().min(0).max(100),
+  rate_type: z.enum(["FIXED", "FLOATING"]).default("FLOATING"),
+  tenure_months: z.number().int().min(1).max(600),
+  remaining_months: z.number().int().min(0).max(600).nullable().optional(),
+  emi_amount: z.number().finite().nonnegative().default(0),
+  payment_frequency: z.enum(["MONTHLY", "QUARTERLY", "CUSTOM"]).default("MONTHLY"),
+  emi_due_day: z.number().int().min(1).max(31).nullable().optional(),
+  start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  maturity_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  status: z.enum(["ACTIVE", "CLOSED", "PREPAID", "MORATORIUM"]).default("ACTIVE"),
+  linked_account_id: z.string().uuid().nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+});
+
+const UpdateLoanSchema = CreateLoanSchema.partial().extend({
+  id: z.string().uuid(),
+});
+
+function computeLoanSummaryFields(loan: Record<string, unknown>) {
+  const outstanding = Number(loan.outstanding_principal ?? 0) || 0;
+  const apr = Number(loan.annual_interest_rate ?? 0) || 0;
+  const remainingMonths = Number(loan.remaining_months ?? loan.tenure_months ?? 12) || 12;
+  const storedEmi = Number(loan.emi_amount ?? 0) || 0;
+
+  if (outstanding <= 0 || String(loan.status || "ACTIVE") === "CLOSED") {
+    return {
+      computed_emi: 0,
+      remaining_interest_estimate: 0,
+      remaining_total_payable: 0,
+    };
+  }
+
+  const amort = calculateAmortizationTS({
+    principal: outstanding,
+    apr_pct: apr,
+    tenure_months: Math.max(1, remainingMonths),
+    emi: storedEmi > 0 ? storedEmi : undefined,
+  });
+
+  return {
+    computed_emi: Number(amort.monthly_emi) || storedEmi,
+    remaining_interest_estimate: Number(amort.total_interest) || 0,
+    remaining_total_payable: Number(amort.total_payment) || outstanding,
+    amortization_months_remaining: amort.tenure_months_actual ?? remainingMonths,
+  };
+}
+
+export const GET = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "loans_get" },
+  handler: async ({ userId, req }) => {
+    const { data, error } = await supabaseAdmin
+      .from("loans")
+      .select("*")
+      .eq("user_id", userId!)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      if (isMissingRelationError(error)) {
+        return apiSuccess(
+          {
+            loans: [],
+            summary: {
+              totalOutstanding: 0,
+              unlinkedOutstanding: 0,
+              totalMonthlyEmi: 0,
+              activeCount: 0,
+              weightedAvgRatePct: 0,
+            },
+          },
+          undefined,
+          200,
+          req
+        );
+      }
+      return apiError("Failed to fetch loans.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    const loans = (data || []).map((l) => ({
+      ...l,
+      ...computeLoanSummaryFields(l as Record<string, unknown>),
+    }));
+
+    const activeLoans = loans.filter((l) => String(l.status || "ACTIVE") === "ACTIVE");
+    const totalOutstanding = sumMoney(activeLoans.map((l) => roundMoney(Number(l.outstanding_principal) || 0)));
+    const unlinkedOutstanding = sumMoney(
+      activeLoans
+        .filter((l) => !l.linked_account_id)
+        .map((l) => roundMoney(Number(l.outstanding_principal) || 0))
+    );
+    const totalMonthlyEmi = sumMoney(
+      activeLoans.map((l) => roundMoney(Number(l.emi_amount) || Number(l.computed_emi) || 0))
+    );
+    const weightedNum = activeLoans.reduce(
+      (acc, l) => acc + (Number(l.outstanding_principal) || 0) * (Number(l.annual_interest_rate) || 0),
+      0
+    );
+    const weightedAvgRatePct =
+      totalOutstanding > 0 ? Math.round((weightedNum / totalOutstanding) * 100) / 100 : 0;
+
+    return apiSuccess(
+      {
+        loans,
+        summary: {
+          totalOutstanding,
+          unlinkedOutstanding,
+          totalMonthlyEmi,
+          activeCount: activeLoans.length,
+          weightedAvgRatePct,
+        },
+      },
+      undefined,
+      200,
+      req
+    );
+  },
+});
+
+export const POST = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "loans_post" },
+  idempotent: true,
+  schema: CreateLoanSchema,
+  handler: async ({ userId, body, req }) => {
+    if (body.linked_account_id) {
+      const { data: acc } = await supabaseAdmin
+        .from("accounts")
+        .select("id")
+        .eq("id", body.linked_account_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!acc) {
+        return apiError("Linked account not found.", "NOT_FOUND", 404, undefined, req);
+      }
+    }
+
+    let resolvedEmi = body.emi_amount;
+    if (!resolvedEmi || resolvedEmi <= 0) {
+      const amort = calculateAmortizationTS({
+        principal: body.outstanding_principal > 0 ? body.outstanding_principal : body.original_principal,
+        apr_pct: body.annual_interest_rate,
+        tenure_months: body.remaining_months && body.remaining_months > 0 ? body.remaining_months : body.tenure_months,
+      });
+      resolvedEmi = Number(amort.monthly_emi) || 0;
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from("loans")
+      .insert({
+        ...body,
+        emi_amount: resolvedEmi,
+        remaining_months: body.remaining_months ?? body.tenure_months,
+        user_id: userId!,
+      })
+      .select("*")
+      .single();
+
+    if (error) {
+      return apiError("Failed to create loan record.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    return apiSuccess(
+      { item: { ...data, ...computeLoanSummaryFields(data as Record<string, unknown>) } },
+      undefined,
+      201,
+      req
+    );
+  },
+});
+
+export const PATCH = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "loans_patch" },
+  schema: UpdateLoanSchema,
+  handler: async ({ userId, body, req }) => {
+    const { id, ...updates } = body;
+    if (updates.linked_account_id) {
+      const { data: acc } = await supabaseAdmin
+        .from("accounts")
+        .select("id")
+        .eq("id", updates.linked_account_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!acc) {
+        return apiError("Linked account not found.", "NOT_FOUND", 404, undefined, req);
+      }
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from("loans")
+      .update({ ...updates, updated_at: new Date().toISOString() })
+      .eq("id", id)
+      .eq("user_id", userId!)
+      .select("*")
+      .maybeSingle();
+
+    if (error) {
+      return apiError("Failed to update loan record.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (!data) {
+      return apiNotFound("Loan not found.", req);
+    }
+
+    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    return apiSuccess(
+      { item: { ...data, ...computeLoanSummaryFields(data as Record<string, unknown>) } },
+      undefined,
+      200,
+      req
+    );
+  },
+});
+
+export const DELETE = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "loans_delete" },
+  handler: async ({ userId, req }) => {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get("id");
+    if (!id || !isValidUuid(id)) {
+      return apiError("Valid UUID id is required.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+
+    const { error } = await supabaseAdmin.from("loans").delete().eq("id", id).eq("user_id", userId!);
+    if (error) {
+      return apiError("Failed to delete loan.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    return apiSuccess({ deleted: true, id }, undefined, 200, req);
+  },
+});

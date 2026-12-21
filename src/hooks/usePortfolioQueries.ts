@@ -76,6 +76,31 @@ export interface TaxAnalysisData {
     authoritativeCitations?: string[];
     proposedOverride?: TaxRuleOverride | null;
   };
+  dividendAndInterestSummary?: {
+    dividendIncomeFy: number;
+    interestAndCouponIncomeFy: number;
+    fdEstimatedAnnualInterest: number;
+    totalOtherSourcesTaxableIncome: number;
+    estimatedSlabTaxOnOtherSources: number;
+  };
+  suggestedDeductions?: {
+    epfPpf80c: number;
+    insurance80c: number;
+    health80d: number;
+    nps80ccd1b: number;
+    homeLoan24bEstimate: number;
+  };
+  openTaxLots?: Array<{
+    assetClass: "STOCK" | "MUTUAL_FUND";
+    symbolOrName: string;
+    buyDate: string;
+    quantity: number;
+    buyPrice: number;
+    daysHeld: number;
+    ltcgThresholdDays: number;
+    daysUntilLtcg: number;
+    classification: "LONG_TERM" | "SHORT_TERM";
+  }>;
   advice: string[];
 }
 

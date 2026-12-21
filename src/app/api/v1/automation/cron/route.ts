@@ -10,6 +10,8 @@ import { runZerodhaCronSync } from "@/utils/zerodhaCron";
 import { processOutboxBatch } from "@/utils/outboxWorker";
 import { emitDurableWorkerBatchTelemetry } from "@/lib/backend/durableTelemetry";
 import { runScheduledEmailAlertsBatch } from "@/lib/backend/emailAlerts";
+import { syncUserReconciliationIssues } from "@/lib/backend/reconciliationScanner";
+import { syncInAppNotificationsForUser } from "@/lib/backend/inAppNotifications";
 import {
   buildSkippedCronResponse,
   claimCronExecution,
@@ -112,6 +114,7 @@ async function handleAutomationCron(req: NextRequest) {
     let taxRules: { success?: boolean; error?: string; [key: string]: unknown } | null = null;
     let outboxSummary: Awaited<ReturnType<typeof processOutboxBatch>> | null = null;
     let emailAlertsSummary: Awaited<ReturnType<typeof runScheduledEmailAlertsBatch>> | null = null;
+    let reconciliationUsersScanned = 0;
 
     if (shouldRunSubCrons) {
       const [recOutcome, zOutcome, taxOutcome, outboxOutcome, emailOutcome] = await Promise.allSettled([
@@ -131,6 +134,28 @@ async function handleAutomationCron(req: NextRequest) {
           emailsSent: 0,
           errors: [emailOutcome.reason instanceof Error ? emailOutcome.reason.message : String(emailOutcome.reason)],
         };
+      }
+
+      // Bounded daily reconciliation scan across recently active user settings
+      try {
+        const { data: activeSettings } = await supabaseAdmin
+          .from("user_settings")
+          .select("id")
+          .limit(20);
+        for (const row of activeSettings || []) {
+          if (Date.now() - cronStartTime > CRON_TIME_BUDGET_MS) break;
+          if (row?.id) {
+            await Promise.allSettled([
+              syncUserReconciliationIssues(row.id),
+              syncInAppNotificationsForUser(row.id),
+            ]);
+            reconciliationUsersScanned += 1;
+          }
+        }
+      } catch (recScanErr) {
+        logger.warn("Non-blocking scheduled reconciliation scan skipped", "AutomationCron", {
+          error: recScanErr instanceof Error ? recScanErr.message : String(recScanErr),
+        });
       }
 
       if (outboxOutcome.status === "fulfilled") {
@@ -338,6 +363,7 @@ async function handleAutomationCron(req: NextRequest) {
       ...(taxRules !== null ? { taxRules } : {}),
       ...(outboxSummary !== null ? { outbox: outboxSummary } : {}),
       ...(emailAlertsSummary !== null ? { emailAlerts: emailAlertsSummary } : {}),
+      reconciliationUsersScanned,
       execution: {
         jobName: claim.jobName,
         slot: claim.slot,

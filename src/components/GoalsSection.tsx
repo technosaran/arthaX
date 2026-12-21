@@ -58,6 +58,9 @@ export interface GoalItem {
   category: string;
   icon: string;
   assigned_members?: string[] | null;
+  priority?: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+  monthly_sip?: number;
+  linked_account_ids?: string[];
   status: "active" | "completed" | "paused";
   notes?: string | null;
   created_at?: string;
@@ -211,6 +214,23 @@ export default function GoalsSection() {
 
   const [goals, setGoals] = useState<GoalItem[]>(initialGoals);
   const [loading, setLoading] = useState<boolean>(initialGoals.length === 0);
+  const [goalSimSummary, setGoalSimSummary] = useState<{
+    goalTitle: string;
+    successProbabilityPct: number | null;
+    p10Final?: string | null;
+    p50Final?: string | null;
+    p90Final?: string | null;
+    status: string;
+  } | null>(null);
+  const [competingAllocation, setCompetingAllocation] = useState<Array<{
+    title: string;
+    priority: string;
+    recommended_monthly_sip: string;
+    allocated_monthly_sip: string;
+    funding_coverage_pct: number;
+  }>>([]);
+  const [monthlySurplusInput, setMonthlySurplusInput] = useState("25000");
+  const [accountsList, setAccountsList] = useState<Array<{ id: string; name: string; type: string; balance: number; classification?: string }>>([]);
   const inFlightRef = useRef<boolean>(false);
   const pendingRefetchRef = useRef<boolean>(false);
   const activeUserIdRef = useRef<string | undefined>(user?.id);
@@ -243,6 +263,21 @@ export default function GoalsSection() {
   const [formStatus, setFormStatus] = useState<"active" | "completed" | "paused">("active");
   const [formNotes, setFormNotes] = useState("");
   const [formAssignedMembers, setFormAssignedMembers] = useState("");
+  const [formPriority, setFormPriority] = useState<"CRITICAL" | "HIGH" | "MEDIUM" | "LOW">("MEDIUM");
+  const [formMonthlySip, setFormMonthlySip] = useState("");
+  const [formLinkedAccountIds, setFormLinkedAccountIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!user) return;
+    fetchWithNetworkRetry("/api/v1/accounts")
+      .then((r) => (r.ok ? readJsonSafe<{ data?: Array<{ id: string; name: string; type: string; balance: number; classification?: string }> }>(r) : null))
+      .then((j) => {
+        if (Array.isArray(j?.data)) {
+          setAccountsList(j.data.filter((a) => a.classification !== "liability"));
+        }
+      })
+      .catch(() => {});
+  }, [user]);
 
 
   useEffect(() => {
@@ -419,6 +454,9 @@ export default function GoalsSection() {
     setFormStatus("active");
     setFormNotes("");
     setFormAssignedMembers("");
+    setFormPriority("MEDIUM");
+    setFormMonthlySip("");
+    setFormLinkedAccountIds([]);
     setIsFormModalOpen(true);
   };
 
@@ -434,6 +472,9 @@ export default function GoalsSection() {
     setFormStatus(goal.status);
     setFormNotes(goal.notes || "");
     setFormAssignedMembers(Array.isArray(goal.assigned_members) ? goal.assigned_members.join(", ") : "");
+    setFormPriority(goal.priority || "MEDIUM");
+    setFormMonthlySip(goal.monthly_sip ? String(goal.monthly_sip) : "");
+    setFormLinkedAccountIds(Array.isArray(goal.linked_account_ids) ? goal.linked_account_ids : []);
     setIsFormModalOpen(true);
   };
 
@@ -490,6 +531,9 @@ export default function GoalsSection() {
         target_amount: targetVal,
         current_amount: currentVal,
         target_date: formTargetDate || null,
+        priority: formPriority,
+        monthly_sip: formMonthlySip ? Math.max(0, Number(formMonthlySip) || 0) : 0,
+        linked_account_ids: formLinkedAccountIds,
         status: computedStatus,
         notes: formNotes.trim() || null,
         assigned_members: parsedMembers.length > 0 ? parsedMembers : null,
@@ -726,6 +770,123 @@ export default function GoalsSection() {
     };
   }, [goals]);
 
+  useEffect(() => {
+    const firstActiveWithDeadline = goals.find(
+      (g) => g.status === "active" && g.target_date && g.target_amount > g.current_amount
+    );
+    if (!firstActiveWithDeadline?.target_date) {
+      return;
+    }
+    const controller = new AbortController();
+    const diffMs = new Date(firstActiveWithDeadline.target_date).getTime() - Date.now();
+    const monthsLeft = Math.max(1, Math.round(diffMs / (1000 * 60 * 60 * 24 * 30.4)));
+    const remaining = Math.max(0, firstActiveWithDeadline.target_amount - firstActiveWithDeadline.current_amount);
+    const estSip =
+      firstActiveWithDeadline.monthly_sip && firstActiveWithDeadline.monthly_sip > 0
+        ? firstActiveWithDeadline.monthly_sip
+        : Math.max(1000, Math.round(remaining / monthsLeft));
+
+    fetch("/api/v1/calculations/goals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        target_amount: firstActiveWithDeadline.target_amount,
+        current_amount: firstActiveWithDeadline.current_amount,
+        planned_monthly_sip: estSip,
+        months_remaining: monthsLeft,
+        expected_return_pct: 11,
+        volatility_pct: 15,
+        inflation_rate_pct: 6,
+        num_simulations: 400,
+      }),
+    })
+      .then((res) =>
+        res.ok
+          ? readJsonSafe<{
+              success?: boolean;
+              funding_status?: string;
+              monte_carlo?: {
+                probability_of_success_pct?: number;
+                p10_final?: string;
+                p50_final?: string;
+                p90_final?: string;
+              };
+            }>(res)
+          : null
+      )
+      .then((json) => {
+        if (json?.success && json.monte_carlo && typeof json.monte_carlo.probability_of_success_pct === "number") {
+          setGoalSimSummary({
+            goalTitle: firstActiveWithDeadline.title,
+            successProbabilityPct: json.monte_carlo.probability_of_success_pct,
+            p10Final: json.monte_carlo.p10_final ?? null,
+            p50Final: json.monte_carlo.p50_final ?? null,
+            p90Final: json.monte_carlo.p90_final ?? null,
+            status: String(json.funding_status || "PROJECTED"),
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking deterministic card fallback
+      });
+
+    // Multi-goal competing priority allocation solver
+    const activeGoalsWithDeadlines = goals
+      .filter((g) => g.status === "active" && g.target_amount > g.current_amount)
+      .map((g) => {
+        const gMs = g.target_date ? new Date(g.target_date).getTime() - Date.now() : 365 * 86400000;
+        return {
+          title: g.title,
+          target_amount: g.target_amount,
+          current_amount: g.current_amount,
+          months_remaining: Math.max(1, Math.round(gMs / (1000 * 60 * 60 * 24 * 30.4))),
+          priority: (g.priority || "MEDIUM").toLowerCase(),
+        };
+      });
+    if (activeGoalsWithDeadlines.length >= 2) {
+      fetch("/api/v1/calculations/goals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          goals: activeGoalsWithDeadlines,
+          available_monthly_surplus: Math.max(0, Number(monthlySurplusInput) || 25000),
+        }),
+      })
+        .then((res) =>
+          res.ok
+            ? readJsonSafe<{
+                success?: boolean;
+                multi_goal_allocation?: {
+                  allocations?: Array<{
+                    title: string;
+                    priority: string;
+                    recommended_monthly_sip: string;
+                    allocated_monthly_sip: string;
+                    funding_coverage_pct: number;
+                  }>;
+                };
+              }>(res)
+            : null
+        )
+        .then((j) => {
+          if (j?.success && Array.isArray(j.multi_goal_allocation?.allocations)) {
+            setCompetingAllocation(j.multi_goal_allocation.allocations);
+          }
+        })
+        .catch(() => {});
+    } else {
+      const clearTimer = setTimeout(() => setCompetingAllocation([]), 0);
+      return () => {
+        clearTimeout(clearTimer);
+        controller.abort();
+      };
+    }
+
+    return () => controller.abort();
+  }, [goals, monthlySurplusInput]);
+
   // Helper to compute deadline info with human-friendly units
   const getDeadlineInfo = (targetDateStr?: string | null, targetAmount: number = 0, currentAmount: number = 0) => {
     if (!targetDateStr) return null;
@@ -829,8 +990,65 @@ export default function GoalsSection() {
             value={`${stats.completedCount} / ${stats.totalCount}`}
             icon={<Trophy size={18} />}
             iconColor="emerald"
-            subtitle={stats.completedCount > 0 ? "Goals unlocked and funded" : "Keep investing consistently"}
+            subtitle={
+              goalSimSummary?.successProbabilityPct !== null && goalSimSummary?.successProbabilityPct !== undefined
+                ? `${goalSimSummary.goalTitle}: ~${goalSimSummary.successProbabilityPct.toFixed(0)}% success (P50 ${formatINR(Number(goalSimSummary.p50Final || 0))})`
+                : stats.completedCount > 0
+                ? "Goals unlocked and funded"
+                : "Keep investing consistently"
+            }
           />
+        </div>
+      )}
+
+      {/* 2b. Monte Carlo Percentiles & Competing Goal Priority Allocator */}
+      {!loading && (goalSimSummary || competingAllocation.length >= 2) && (
+        <div
+          className="p-4 rounded-2xl border space-y-3"
+          style={{ borderColor: "var(--app-border)", backgroundColor: "var(--app-card)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold text-[var(--app-fg)]">
+              Goal Probability &amp; Competing Priority Allocator
+            </div>
+            {competingAllocation.length >= 2 && (
+              <label className="text-[11px] text-[var(--app-muted)] flex items-center gap-2">
+                Available Monthly Surplus (₹):
+                <input
+                  type="number"
+                  min={0}
+                  value={monthlySurplusInput}
+                  onChange={(e) => setMonthlySurplusInput(e.target.value)}
+                  className="w-28 px-2 py-1 rounded-lg border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-mono text-[var(--app-fg)]"
+                />
+              </label>
+            )}
+          </div>
+          {goalSimSummary?.p10Final && (
+            <div className="text-[11px] text-[var(--app-muted)] font-mono">
+              Monte Carlo ({goalSimSummary.goalTitle}): P10 Adverse {formatINR(Number(goalSimSummary.p10Final))} · P50 Median {formatINR(Number(goalSimSummary.p50Final || 0))} · P90 Optimistic {formatINR(Number(goalSimSummary.p90Final || 0))} ({goalSimSummary.status})
+            </div>
+          )}
+          {competingAllocation.length >= 2 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {competingAllocation.map((al, i) => (
+                <div
+                  key={`${al.title}-${i}`}
+                  className="p-2.5 rounded-xl border border-[var(--app-border)] bg-[var(--app-card-subtle)] text-xs"
+                >
+                  <div className="flex items-center justify-between font-semibold">
+                    <span className="truncate">{al.title}</span>
+                    <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400">
+                      {al.priority}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--app-muted)] mt-1">
+                    Allocated {formatINR(Number(al.allocated_monthly_sip))}/mo of {formatINR(Number(al.recommended_monthly_sip))} ({al.funding_coverage_pct.toFixed(0)}%)
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -981,6 +1199,16 @@ export default function GoalsSection() {
                           >
                             {goal.category}
                           </span>
+                          {goal.priority && goal.priority !== "MEDIUM" && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                              {goal.priority}
+                            </span>
+                          )}
+                          {(goal.linked_account_ids?.length || 0) > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                              {goal.linked_account_ids!.length} earmarked acct
+                            </span>
+                          )}
                         </div>
                         <h2
                           className="text-base sm:text-lg font-bold text-[var(--app-fg)] tracking-tight leading-snug line-clamp-2 break-words"
@@ -1373,6 +1601,61 @@ export default function GoalsSection() {
               value={formAssignedMembers}
               onChange={(e) => setFormAssignedMembers(e.target.value)}
             />
+          )}
+
+          {/* Row 3b: Priority, Planned Monthly SIP & Non-Double-Counted Earmarked Accounts */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Select
+              label="Goal Priority"
+              value={formPriority}
+              onChange={(e) => setFormPriority(e.target.value as "CRITICAL" | "HIGH" | "MEDIUM" | "LOW")}
+              options={[
+                { value: "CRITICAL", label: "Critical (Highest Priority)" },
+                { value: "HIGH", label: "High" },
+                { value: "MEDIUM", label: "Medium" },
+                { value: "LOW", label: "Low" },
+              ]}
+            />
+            <Input
+              label="Planned Monthly SIP (₹)"
+              type="number"
+              placeholder="e.g. 15000"
+              value={formMonthlySip}
+              onChange={(e) => setFormMonthlySip(e.target.value)}
+              min="0"
+              step="any"
+            />
+          </div>
+
+          {accountsList.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold text-[var(--app-fg)] mb-1">
+                Earmark Savings Accounts (Unique per active goal)
+              </label>
+              <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 rounded-xl border border-[var(--app-border)] bg-[var(--app-bg)]">
+                {accountsList.map((acc) => {
+                  const checked = formLinkedAccountIds.includes(acc.id);
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() =>
+                        setFormLinkedAccountIds((prev) =>
+                          checked ? prev.filter((id) => id !== acc.id) : [...prev, acc.id]
+                        )
+                      }
+                      className={`px-2 py-1 rounded-lg text-[11px] border cursor-pointer transition-colors ${
+                        checked
+                          ? "border-emerald-500 bg-emerald-500/15 text-emerald-400 font-semibold"
+                          : "border-[var(--app-border)] text-[var(--app-muted)] hover:text-[var(--app-fg)]"
+                      }`}
+                    >
+                      {acc.name} ({formatINR(acc.balance)})
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           <Input
