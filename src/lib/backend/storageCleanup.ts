@@ -1,6 +1,7 @@
-import { decryptSensitiveData } from "@/utils/crypto";
+import { decryptSensitiveData, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { CACHE_KEYS, getUserCacheKey, invalidateCachedData, redis } from "@/utils/redis";
+import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
+import { CACHE_KEYS, getUserCacheKey } from "@/utils/redis";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { logger } from "@/utils/logger";
@@ -154,7 +155,15 @@ export async function verifyAndPurgeUserCaches(userId: string): Promise<{
   mcpRevoked: "completed" | "skipped";
   cachePurged: "completed" | "skipped";
 }> {
-  await revokeUserMcpTokens(userId);
+  const bridge = getSafeRedisStrictBridge();
+  const activeRedis = bridge.redisClient as {
+    del?: (...keys: string[]) => Promise<unknown>;
+    get?: <T>(key: string) => Promise<T | null>;
+    set?: (key: string, val: unknown, opts?: { ex?: number }) => Promise<unknown>;
+  } | null;
+  const strictRedis = Boolean(bridge.configured || activeRedis || isProductionOrPreviewEnv());
+
+  await revokeUserMcpTokens(userId, { strict: strictRedis });
 
   const staticKeys = [
     getUserCacheKey(userId, CACHE_KEYS.SETTINGS),
@@ -169,36 +178,48 @@ export async function verifyAndPurgeUserCaches(userId: string): Promise<{
     `arthax:account_cc_meta:v1:${userId}`,
   ];
 
-  await invalidateUserCaches(userId, [
-    "ACCOUNTS",
-    "INCOME",
-    "EXPENSES",
-    "TRANSFERS",
-    "PORTFOLIO",
-    "LEDGER",
-    "BUDGETS",
-    "STOCKS",
-    "MUTUAL_FUNDS",
-    "BONDS",
-    "BULLION",
-    "CRYPTO",
-    "ANALYTICS",
-    "TAX",
-    "GOALS",
-    "FAMILY_MEMBERS",
-  ]);
-  await invalidateCachedData(staticKeys);
+  await invalidateUserCaches(
+    userId,
+    [
+      "ACCOUNTS",
+      "LOANS",
+      "FIXED_DEPOSITS",
+      "SEARCH",
+      "INCOME",
+      "EXPENSES",
+      "TRANSFERS",
+      "PORTFOLIO",
+      "LEDGER",
+      "BUDGETS",
+      "STOCKS",
+      "MUTUAL_FUNDS",
+      "BONDS",
+      "BULLION",
+      "CRYPTO",
+      "ANALYTICS",
+      "TAX",
+      "GOALS",
+      "FAMILY_MEMBERS",
+    ],
+    { strict: strictRedis }
+  );
+
+  if (strictRedis && bridge.delCachedDataStrict) {
+    await bridge.delCachedDataStrict(staticKeys);
+  } else if (bridge.invalidateCachedData) {
+    await bridge.invalidateCachedData(staticKeys);
+  }
 
   // Verify Redis writes directly if Redis client is active
-  if (redis && typeof redis.del === "function") {
+  if (activeRedis && typeof activeRedis.del === "function") {
     await Promise.all(
-      [`arthax:email_alert_prefs:v1:${userId}`, `arthax:account_cc_meta:v1:${userId}`].map((k) => redis!.del(k))
+      [`arthax:email_alert_prefs:v1:${userId}`, `arthax:account_cc_meta:v1:${userId}`].map((k) => activeRedis.del!(k))
     );
-    if (typeof redis.get === "function" && typeof redis.set === "function") {
+    if (typeof activeRedis.get === "function" && typeof activeRedis.set === "function") {
       try {
-        const usersList = await redis.get<string[]>("arthax:email_alert_users:v1");
+        const usersList = await activeRedis.get<string[]>("arthax:email_alert_users:v1");
         if (Array.isArray(usersList) && usersList.includes(userId)) {
-          await redis.set(
+          await activeRedis.set(
             "arthax:email_alert_users:v1",
             usersList.filter((id) => id !== userId),
             { ex: 86400 * 365 }

@@ -122,8 +122,13 @@ const SAFE_SLOT_PATTERN = /^[a-zA-Z0-9:_-]{4,64}$/;
  * Returns null if authorized; otherwise returns a 500/401 NextResponse.
  */
 export function verifyCronRequestAuth(req: NextRequest, logContext: string): NextResponse | null {
-  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-  if (isTest) {
+  const isVitest =
+    Boolean(process.env.VITEST) &&
+    process.env.NODE_ENV === "test" &&
+    !process.env.VERCEL_ENV &&
+    process.env.ARTHAX_ENV !== "production" &&
+    process.env.ARTHAX_ENV !== "staging";
+  if (isVitest) {
     return null;
   }
 

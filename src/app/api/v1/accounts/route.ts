@@ -60,7 +60,7 @@ export const GET = createApiRoute({
     }
 
     const result = await coalesceInFlight(
-      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
       async () => {
         const accRes = await supabaseAdmin
           .from("accounts")
@@ -107,6 +107,7 @@ export const GET = createApiRoute({
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 40, windowSeconds: 60, failClosed: true },
+  idempotent: true,
   schema: CreateAccountSchema,
   handler: async ({ userId, body, req }) => {
     const baseInsert = {

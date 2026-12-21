@@ -817,10 +817,10 @@ export async function POST(req: NextRequest) {
     if (isPortfolioQuery) {
       const [accountsRes, stocksRes, mfRes, bondsRes, bullionRes, cryptoRes] = await Promise.all([
         supabaseAdmin.from("accounts").select("balance, type, classification, is_active, archived_at").eq("user_id", userId),
-        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price").eq("user_id", userId),
+        supabaseAdmin.from("stock_holdings").select("quantity, avg_buy_price, current_price").eq("user_id", userId),
         supabaseAdmin.from("mutual_fund_holdings").select("invested_amount, units, current_nav, avg_nav").eq("user_id", userId),
         supabaseAdmin.from("bond_holdings").select("quantity, avg_buy_price, invested_amount, current_price, face_value").eq("user_id", userId),
-        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal").eq("user_id", userId),
+        supabaseAdmin.from("bullion_holdings").select("total_buy_price, weight_grams, quantity, metal, current_rate_per_gram").eq("user_id", userId),
         supabaseAdmin.from("crypto_holdings").select("total_value_usd, total_quantity, current_price_usd").eq("user_id", userId),
       ]);
 
@@ -854,17 +854,18 @@ export async function POST(req: NextRequest) {
         (mfRes.data || []).map((m) => {
           const units = Number(m.units) || 0;
           if (units <= 0) return 0;
-          const val = mulMoney(units, Number(m.current_nav) || Number(m.avg_nav) || 0);
-          return val > 0 ? val : roundMoney(Number(m.invested_amount) || 0);
+          const nav = Number(m.current_nav) || Number(m.avg_nav) || 0;
+          return mulMoney(units, nav);
         })
       );
       const bondsTotal = sumMoney(
         (bondsRes.data || []).map((b) => {
-          const qty = Number(b.quantity) || 0;
+          const qty = Number(b.quantity ?? 1);
           if (qty <= 0) return 0;
-          const p = Number(b.current_price) || Number(b.avg_buy_price) || 0;
-          const val = p > 0 ? mulMoney(qty, p) : roundMoney(Number(b.invested_amount) || mulMoney(qty, Number(b.face_value) || 1000));
-          return val;
+          const face = b.face_value !== undefined && b.face_value !== null ? Number(b.face_value) : 1000;
+          const fallback = b.avg_buy_price !== undefined && b.avg_buy_price !== null ? Number(b.avg_buy_price) : face;
+          const p = Number(b.current_price) || fallback;
+          return mulMoney(qty, p);
         })
       );
       const bullionTotal = sumMoney(

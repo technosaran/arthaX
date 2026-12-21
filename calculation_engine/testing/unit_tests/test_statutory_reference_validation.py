@@ -27,7 +27,17 @@ from calculation_engine.modules.wealth_forecast_engine import (
     forecast_wealth_scenarios,
     simulate_what_if_scenario,
 )
-from calculation_engine.modules.goal_engine import GoalPlanningEngine, _decimal_inflation_adjusted_target
+from calculation_engine.modules.goal_engine import (
+    GoalPlanningEngine,
+    _decimal_inflation_adjusted_target,
+    _solve_exact_fixed_sip_dec,
+    _solve_step_up_initial_sip_dec,
+)
+from calculation_engine.modules.portfolio_engine import (
+    _exact_calendar_years,
+    calculate_cagr,
+    calculate_twr,
+)
 from calculation_engine.modules.fno_engine import (
     calculate_icai_fno_turnover,
     calculate_zerodha_charges,
@@ -421,3 +431,91 @@ def test_decimal_precision_in_prepayment_and_goal_engines():
         "random_seed": 7,
     })
     assert goal_res["inflation_adjusted_target"] == float(expected_adj)
+
+
+def test_decimal_precision_in_goal_solvers_and_portfolio_annualization():
+    # Pure Decimal fixed & step-up SIP solvers preserve fractional-paisa & high-value accuracy
+    sip_dec = _solve_exact_fixed_sip_dec(
+        Decimal("10000000000.75"),  # Rs 1000 Cr + 75 paise
+        Decimal("250000.25"),
+        240,
+        Decimal("12.0"),
+    )
+    assert isinstance(sip_dec, Decimal)
+    assert sip_dec > Decimal("0")
+
+    # Verify 1-paisa quantized SIP reproduces ₹1000 Cr target within exact half-paisa annuity-due quantization bound
+    monthly_r = Decimal("0.01")
+    fv_check = Decimal("250000.25") * ((Decimal("1") + monthly_r) ** 240)
+    annuity_due_factor = ((((Decimal("1") + monthly_r) ** 240) - Decimal("1")) / monthly_r) * (Decimal("1") + monthly_r)
+    fv_check += sip_dec * annuity_due_factor
+    assert abs(fv_check - Decimal("10000000000.75")) <= (Decimal("0.005") * annuity_due_factor + Decimal("0.01"))
+
+    # Zero return rate solver branch (pure linear division, no div-by-zero)
+    zero_rate_sip = _solve_exact_fixed_sip_dec(
+        Decimal("123456.789"),
+        Decimal("23456.789"),
+        10,
+        Decimal("0"),
+    )
+    assert zero_rate_sip == Decimal("10000.00")
+
+    # Already achieved goal returns 0
+    achieved_sip = _solve_exact_fixed_sip_dec(Decimal("100000"), Decimal("150000"), 60, Decimal("10"))
+    assert achieved_sip == Decimal("0.00")
+
+    # Step-up SIP solver with long horizon (360 months) converges accurately in Decimal
+    step_up_sip = _solve_step_up_initial_sip_dec(
+        Decimal("50000000.50"),
+        Decimal("500000"),
+        360,
+        Decimal("11.5"),
+        Decimal("8.0"),
+    )
+    assert isinstance(step_up_sip, Decimal)
+    assert step_up_sip > Decimal("0")
+
+    # Step-up 0% annual step-up matches fixed SIP solver closely
+    step_zero = _solve_step_up_initial_sip_dec(
+        Decimal("5000000"),
+        Decimal("100000"),
+        120,
+        Decimal("12.0"),
+        Decimal("0"),
+    )
+    fixed_same = _solve_exact_fixed_sip_dec(
+        Decimal("5000000"),
+        Decimal("100000"),
+        120,
+        Decimal("12.0"),
+    )
+    assert abs(step_zero - fixed_same) <= Decimal("0.05")
+
+    # Negative inputs in GoalPlanningEngine fail loudly instead of propagating negative math
+    with pytest.raises((CalculationEngineException, ValueError)):
+        GoalPlanningEngine().calculate({
+            "target_amount": -1000,
+            "current_amount": 0,
+            "months_remaining": 12,
+            "expected_return_pct": 10,
+        })
+
+    # Portfolio CAGR & TWR pure Decimal annualization across leap year (2024: 366 days)
+    exact_yr = _exact_calendar_years(date(2024, 1, 1), date(2025, 1, 1))
+    assert exact_yr == Decimal("1")
+
+    cagr = calculate_cagr(Decimal("100000000.00"), Decimal("121000000.00"), Decimal("2"))
+    assert cagr is not None
+    assert abs(cagr - Decimal("0.10")) < Decimal("0.000001")
+
+    twr_res = calculate_twr(
+        [
+            {"start_date": "2024-01-01", "end_date": "2024-07-01", "period_return": 0.10},
+            {"start_date": "2024-07-01", "end_date": "2025-01-01", "period_return": 0.10},
+        ],
+        annualize=True,
+    )
+    assert twr_res["status"] == "CONVERGED"
+    assert isinstance(twr_res["twr_rate"], Decimal)
+    assert twr_res["twr_rate"] == Decimal("0.2100")
+    assert twr_res["annualized_twr_rate"] == Decimal("0.2100")

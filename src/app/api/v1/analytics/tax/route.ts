@@ -1645,7 +1645,10 @@ export const GET = createApiRoute({
     let result: TaxAnalysisPayload | null = !bypassCache && cacheLookup.hit ? cacheLookup.data : null;
 
     if (!result) {
-      result = await coalesceInFlight(cacheKey, () => computeTaxAnalysis(userId!, ay, parsedSlab));
+      result = await coalesceInFlight(
+        bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
+        () => computeTaxAnalysis(userId!, ay, parsedSlab)
+      );
       setTenantVersionedCache(userId!, "tax", `${ay}:${parsedSlab}`, cacheLookup.version, cacheKey, result, {
         ttlSeconds: 300,
       });

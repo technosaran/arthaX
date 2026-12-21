@@ -172,7 +172,7 @@ export const GET = createApiRoute({
 
     try {
       const { summary, snapshotNeedsWrite, persistSnapshot } = await coalesceInFlight(
-        bypassCache ? `${cacheKey}:refresh` : cacheKey,
+        bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
         async () => {
           const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
 
@@ -474,27 +474,49 @@ export const GET = createApiRoute({
       }
 
       let mfValuation = 0;
+      let mfUnavailableCount = 0;
+      let mfCostFallbackCount = 0;
       if (mfRes?.data) {
         mfValuation = sumMoney(
           mfRes.data.map((m) => {
             const units = Number(m.units) || 0;
             if (units <= 0) return 0;
-            const nav = m.current_nav || m.avg_nav || 0;
-            const val = mulMoney(units, nav);
-            return val > 0 ? val : (m.invested_amount || 0);
+            const curNav = Number(m.current_nav) || 0;
+            const avgNav = Number(m.avg_nav) || 0;
+            if (curNav <= 0) {
+              if (avgNav > 0) {
+                mfCostFallbackCount += 1;
+              } else {
+                mfUnavailableCount += 1;
+              }
+            }
+            const nav = curNav > 0 ? curNav : avgNav;
+            return mulMoney(units, nav);
           })
         );
       }
 
       let bondsValuation = 0;
+      let bondsUnavailableCount = 0;
+      let bondsCostFallbackCount = 0;
       if (bondsRes?.data) {
         bondsValuation = sumMoney(
           bondsRes.data.map((b) => {
-            const qty = Number(b.quantity) || 0;
+            const qty = Number(b.quantity ?? 1);
             if (qty <= 0) return 0;
-            const p = b.current_price || b.avg_buy_price || b.face_value || 1000;
-            const val = mulMoney(qty, p);
-            return val > 0 ? val : (b.invested_amount || 0);
+            const curPrice = Number(b.current_price) || 0;
+            const face = b.face_value !== undefined && b.face_value !== null ? Number(b.face_value) : 1000;
+            const fallbackPrice =
+              b.avg_buy_price !== undefined && b.avg_buy_price !== null ? Number(b.avg_buy_price) : face;
+            if (curPrice <= 0) {
+              if (fallbackPrice > 0) {
+                bondsCostFallbackCount += 1;
+              } else {
+                bondsUnavailableCount += 1;
+              }
+            }
+            const p = curPrice > 0 ? curPrice : fallbackPrice;
+            return mulMoney(qty, p);
           })
         );
       }
@@ -737,6 +759,18 @@ export const GET = createApiRoute({
       if (stocksAnyFallback) {
         staleWarnings.push("Some stock holdings use cost-basis fallback due to unavailable live quotes.");
       }
+      if (mfCostFallbackCount > 0) {
+        staleWarnings.push(`${mfCostFallbackCount} mutual fund holding(s) lack live NAV and fell back to unit cost basis.`);
+      }
+      if (mfUnavailableCount > 0) {
+        staleWarnings.push(`${mfUnavailableCount} mutual fund holding(s) have no market NAV or unit cost basis (valuation UNAVAILABLE).`);
+      }
+      if (bondsCostFallbackCount > 0) {
+        staleWarnings.push(`${bondsCostFallbackCount} bond holding(s) lack live prices and fell back to cost/face basis.`);
+      }
+      if (bondsUnavailableCount > 0) {
+        staleWarnings.push(`${bondsUnavailableCount} bond holding(s) have no market price or cost basis (valuation UNAVAILABLE).`);
+      }
       if (bullionAnyFallback) {
         staleWarnings.push("Bullion valuation uses cached or cost-basis fallback.");
       }
@@ -793,7 +827,7 @@ export const GET = createApiRoute({
         expenses: Math.max(0, roundMoney(v.expenses)),
       }));
 
-      const incompleteData = degradedSources.length > 0;
+      const incompleteData = degradedSources.length > 0 || mfUnavailableCount > 0 || bondsUnavailableCount > 0;
       const isHardStale =
         !incompleteData &&
         (staleAssetsCount > 0 || (cryptoAssetsCount > 0 && (!fxRateRes.fxAvailable || fxRateRes.isFallback)));

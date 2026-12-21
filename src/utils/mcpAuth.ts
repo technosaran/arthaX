@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "./crypto";
-import { setCachedData } from "./redis";
+import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
 import { safeGetCachedDataStrict } from "./coalesce";
 
 const MCP_TOKEN_PREFIX = "ax_mcp_";
@@ -152,12 +152,58 @@ export function verifyPersonalMcpToken(token: string): PersonalMcpTokenPayload |
 
 /**
  * Revokes all personal MCP tokens issued for a user prior to the current timestamp.
+ * Uses fail-closed Redis write + read-back verification whenever Redis is configured
+ * or running in production/preview, refusing to report success on failed/unverified writes.
  */
-export async function revokeUserMcpTokens(userId: string): Promise<number> {
+export async function revokeUserMcpTokens(
+  userId: string,
+  options?: { strict?: boolean }
+): Promise<number> {
   const cleanUserId = userId?.trim();
-  if (!cleanUserId) return 0;
+  if (!cleanUserId) {
+    throw new Error("[MCP Security] userId is required to revoke MCP tokens.");
+  }
+  const revKey = `arthax:mcp:revoked_before:${cleanUserId}`;
   const revokedBefore = Date.now() / 1000;
-  await setCachedData(`arthax:mcp:revoked_before:${cleanUserId}`, revokedBefore, MCP_REVOCATION_TTL_SECONDS);
+  const isProd = isProductionOrPreviewEnv();
+  const bridge = getSafeRedisStrictBridge();
+
+  const hasRedisClient = Boolean(bridge.redisClient);
+  const configured = bridge.configured || hasRedisClient;
+  const mustEnforceStrict = Boolean(options?.strict || isProd || configured);
+
+  if (bridge.setCachedDataStrict) {
+    if (!mustEnforceStrict && !hasRedisClient) {
+      // Unconfigured non-prod/test environment with no Redis client: nothing to persist remotely
+      return revokedBefore;
+    }
+    await bridge.setCachedDataStrict(revKey, revokedBefore, MCP_REVOCATION_TTL_SECONDS);
+  } else if (bridge.setCachedData) {
+    if (mustEnforceStrict && !hasRedisClient && !bridge.configured && !bridge.setCachedData) {
+      throw new Error("[MCP Security] Redis client unavailable for fail-closed MCP token revocation.");
+    }
+    await bridge.setCachedData(revKey, revokedBefore, MCP_REVOCATION_TTL_SECONDS);
+  } else {
+    if (mustEnforceStrict) {
+      throw new Error("[MCP Security] Redis write helper unavailable for MCP token revocation.");
+    }
+    return revokedBefore;
+  }
+
+  // Verify the revocation cutoff was actually persisted before reporting success
+  const verifyRes = await safeGetCachedDataStrict<number | string>(revKey);
+  if (verifyRes.status !== "hit") {
+    if (mustEnforceStrict || Boolean(bridge.setCachedData)) {
+      throw new Error("[MCP Security] Failed to verify MCP token revocation persistence in Redis.");
+    }
+    return revokedBefore;
+  }
+
+  const persistedCutoff = typeof verifyRes.data === "number" ? verifyRes.data : Number(verifyRes.data);
+  if (!Number.isFinite(persistedCutoff) || persistedCutoff < revokedBefore) {
+    throw new Error("[MCP Security] Persisted MCP revocation timestamp failed verification check.");
+  }
+
   return revokedBefore;
 }
 

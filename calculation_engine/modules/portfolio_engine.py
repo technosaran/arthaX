@@ -39,36 +39,34 @@ def calculate_cagr(
         return None
 
     try:
-        init_f = float(initial_value)
-        final_f = float(final_value)
-        years_f = float(years)
-        cagr_val = math.pow(final_f / init_f, 1.0 / years_f) - 1.0
-        if math.isnan(cagr_val) or math.isinf(cagr_val):
+        ratio = final_value / initial_value
+        cagr_dec = (ratio.ln() / years).exp() - Decimal("1")
+        if not cagr_dec.is_finite():
             return None
-        return quantize_rate(Decimal(str(cagr_val)))
-    except (ValueError, OverflowError, ZeroDivisionError):
+        return quantize_rate(cagr_dec)
+    except (ValueError, OverflowError, ZeroDivisionError, Exception):
         return None
 
 
 def _exact_calendar_years(start_dt: date, end_dt: date) -> Decimal:
     """
-    Computes exact day-count fraction respecting leap years by weighting days within
-    each calendar year by that year's actual length (365 or 366).
+    Computes exact day-count fraction respecting leap years in Decimal by weighting
+    days within each calendar year by that year's actual length (365 or 366).
     """
     if end_dt <= start_dt:
         return Decimal("0")
-    total = 0.0
+    total = Decimal("0")
     cur = start_dt
     while cur.year < end_dt.year:
         year_end = date(cur.year + 1, 1, 1)
         is_leap = (cur.year % 4 == 0 and (cur.year % 100 != 0 or cur.year % 400 == 0))
-        year_days = 366.0 if is_leap else 365.0
-        total += (year_end - cur).days / year_days
+        year_days = Decimal("366") if is_leap else Decimal("365")
+        total += Decimal((year_end - cur).days) / year_days
         cur = year_end
     is_leap = (end_dt.year % 4 == 0 and (end_dt.year % 100 != 0 or end_dt.year % 400 == 0))
-    year_days = 366.0 if is_leap else 365.0
-    total += (end_dt - cur).days / year_days
-    return to_decimal(total)
+    year_days = Decimal("366") if is_leap else Decimal("365")
+    total += Decimal((end_dt - cur).days) / year_days
+    return total
 
 
 def calculate_xirr_with_status(
@@ -400,11 +398,11 @@ def calculate_twr(
     ann_twr_pct: Optional[float] = None
     if annualize and eff_years is not None and eff_years > Decimal("0") and growth_factor > Decimal("0"):
         try:
-            ann_val = math.pow(float(growth_factor), 1.0 / float(eff_years)) - 1.0
-            if math.isfinite(ann_val):
-                ann_twr_rate = quantize_rate(Decimal(str(ann_val)))
-                ann_twr_pct = float(quantize_currency(Decimal(str(ann_val)) * Decimal("100")))
-        except (ValueError, OverflowError, ZeroDivisionError):
+            ann_val_dec = (growth_factor.ln() / eff_years).exp() - Decimal("1")
+            if ann_val_dec.is_finite():
+                ann_twr_rate = quantize_rate(ann_val_dec)
+                ann_twr_pct = float(quantize_currency(ann_val_dec * Decimal("100")))
+        except (ValueError, OverflowError, ZeroDivisionError, Exception):
             ann_twr_rate = None
             ann_twr_pct = None
 

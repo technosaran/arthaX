@@ -2,59 +2,188 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
 const MAX_CONCURRENT_SUPABASE_REQUESTS = 32;
-let activeSupabaseRequests = 0;
-const supabaseQueue: Array<() => void> = [];
+const MAX_QUEUED_SUPABASE_REQUESTS = 256;
+const DEFAULT_QUEUE_TIMEOUT_MS = 10_000;
 
-function acquireSupabaseSlot(): Promise<void> {
-  if (activeSupabaseRequests < MAX_CONCURRENT_SUPABASE_REQUESTS) {
-    activeSupabaseRequests += 1;
-    return Promise.resolve();
-  }
-  return new Promise<void>((resolve) => {
-    supabaseQueue.push(() => {
-      activeSupabaseRequests += 1;
-      resolve();
-    });
-  });
+export interface SupabasePoolOptions {
+  maxConcurrent?: number;
+  maxQueued?: number;
+  queueTimeoutMs?: number;
+  retryDelayMs?: number;
+  enableInTest?: boolean;
+  fetcher?: typeof fetch;
 }
 
-function releaseSupabaseSlot(): void {
-  activeSupabaseRequests = Math.max(0, activeSupabaseRequests - 1);
-  const next = supabaseQueue.shift();
-  if (next) next();
+interface QueueWaiter {
+  grant: () => void;
+  cancel: (reason: Error) => void;
 }
 
 function isTransientConnectError(err: unknown): boolean {
-  const msg = err instanceof Error ? `${err.message} ${String((err as { cause?: unknown }).cause ?? "")}` : String(err ?? "");
+  const msg =
+    err instanceof Error
+      ? `${err.message} ${String((err as { cause?: unknown }).cause ?? "")}`
+      : String(err ?? "");
   return /UND_ERR_CONNECT_TIMEOUT|ConnectTimeoutError|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg);
 }
 
 /**
- * Bounds concurrent PostgREST TLS handshakes so multi-user bursts reuse warm keep-alive
- * sockets instead of triggering OS/NAT SYN backlog timeouts (UND_ERR_CONNECT_TIMEOUT).
- * Retries idempotent GET/HEAD requests at most once on transient connect timeouts.
+ * Creates a bounded concurrency + bounded queue + queue-timeout + AbortSignal-aware fetch wrapper
+ * so multi-user bursts reuse warm keep-alive sockets without unbounded memory growth or hung waiters.
+ * Only retries idempotent GET/HEAD requests once on transient connection errors.
  */
-const pooledSupabaseFetch: typeof fetch = async (input, init) => {
-  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-  if (isTest) {
-    return globalThis.fetch(input, init);
-  }
-  const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
-  const canRetry = method === "GET" || method === "HEAD";
+export function createPooledSupabaseFetch(options: SupabasePoolOptions = {}) {
+  const maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT_SUPABASE_REQUESTS);
+  const maxQueued = Math.max(0, options.maxQueued ?? MAX_QUEUED_SUPABASE_REQUESTS);
+  const queueTimeoutMs = Math.max(1, options.queueTimeoutMs ?? DEFAULT_QUEUE_TIMEOUT_MS);
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 75);
+  const enableInTest = Boolean(options.enableInTest);
 
-  await acquireSupabaseSlot();
-  try {
-    return await globalThis.fetch(input, init);
-  } catch (err) {
-    if (canRetry && isTransientConnectError(err) && !init?.signal?.aborted) {
-      await new Promise((r) => setTimeout(r, 75));
-      return await globalThis.fetch(input, init);
+  let active = 0;
+  const queue: QueueWaiter[] = [];
+
+  const releaseSlot = () => {
+    active = Math.max(0, active - 1);
+    while (queue.length > 0 && active < maxConcurrent) {
+      const next = queue.shift();
+      if (next) {
+        active += 1;
+        next.grant();
+        break;
+      }
     }
-    throw err;
-  } finally {
-    releaseSupabaseSlot();
-  }
-};
+  };
+
+  const acquireSlot = (signal?: AbortSignal | null): Promise<void> => {
+    if (signal?.aborted) {
+      const abortErr =
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("The operation was aborted.", "AbortError");
+      return Promise.reject(abortErr);
+    }
+
+    if (active < maxConcurrent) {
+      active += 1;
+      return Promise.resolve();
+    }
+
+    if (queue.length >= maxQueued) {
+      return Promise.reject(
+        new Error(`Supabase request queue overloaded (${queue.length}/${maxQueued} waiting)`)
+      );
+    }
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        if (signal) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+
+      const removeFromQueue = () => {
+        const idx = queue.indexOf(waiter);
+        if (idx !== -1) queue.splice(idx, 1);
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        removeFromQueue();
+        cleanup();
+        const abortErr =
+          signal?.reason instanceof Error
+            ? signal.reason
+            : new DOMException("The operation was aborted.", "AbortError");
+        reject(abortErr);
+      };
+
+      const waiter: QueueWaiter = {
+        grant: () => {
+          if (settled) {
+            // Defensive guard if granted in the same tick as cancellation
+            releaseSlot();
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve();
+        },
+        cancel: (err: Error) => {
+          if (settled) return;
+          settled = true;
+          removeFromQueue();
+          cleanup();
+          reject(err);
+        },
+      };
+
+      queue.push(waiter);
+      if (signal) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      timer = setTimeout(() => {
+        waiter.cancel(
+          new Error(`Supabase request queue wait timed out after ${queueTimeoutMs}ms`)
+        );
+      }, queueTimeoutMs);
+    });
+  };
+
+  const pooledFetch: typeof fetch = async (input, init) => {
+    const baseFetch = options.fetcher || globalThis.fetch;
+    const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+    if (isTest && !enableInTest) {
+      return baseFetch(input, init);
+    }
+
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const canRetry = method === "GET" || method === "HEAD";
+
+    await acquireSlot(signal);
+    try {
+      return await baseFetch(input, init);
+    } catch (err) {
+      if (canRetry && isTransientConnectError(err) && !signal?.aborted) {
+        if (retryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, retryDelayMs));
+        }
+        if (signal?.aborted) {
+          throw err;
+        }
+        return await baseFetch(input, init);
+      }
+      throw err;
+    } finally {
+      releaseSlot();
+    }
+  };
+
+  const getStats = () => ({
+    active,
+    queued: queue.length,
+    maxConcurrent,
+    maxQueued,
+    queueTimeoutMs,
+  });
+
+  return { fetch: pooledFetch, getStats };
+}
+
+const defaultPool = createPooledSupabaseFetch();
+const pooledSupabaseFetch = defaultPool.fetch;
+
+export function getSupabasePoolStats() {
+  return defaultPool.getStats();
+}
 
 function resolveSupabaseAdminConfig() {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);

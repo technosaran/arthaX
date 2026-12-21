@@ -6,8 +6,13 @@ interface L1CacheEntry {
   expiresAt: number;
 }
 
+interface VersionedEnvelope<T> {
+  __v: number;
+  __data: T;
+}
+
 const MAX_L1_ENTRIES = 500;
-const DEFAULT_L1_TTL_MS = 15_000;
+const READ_ONLY_FALLBACK_L1_TTL_MS = 15_000;
 const l1Store = new Map<string, L1CacheEntry>();
 
 function isTestEnv(): boolean {
@@ -97,10 +102,42 @@ function getRedisBridge() {
   };
 }
 
+function unwrapVersionedEnvelope<T>(
+  raw: unknown,
+  expectedVersion: number,
+  validate?: (val: unknown) => val is T
+): { valid: true; data: T } | { valid: false } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { valid: false };
+  }
+  const env = raw as Partial<VersionedEnvelope<unknown>>;
+  if (
+    typeof env.__v !== "number" ||
+    !Number.isFinite(env.__v) ||
+    Math.floor(env.__v) !== expectedVersion
+  ) {
+    return { valid: false };
+  }
+  const payload = env.__data;
+  if (payload === null || payload === undefined) {
+    return { valid: false };
+  }
+  if (validate && !validate(payload)) {
+    return { valid: false };
+  }
+  return { valid: true, data: payload as T };
+}
+
 /**
- * Resolves cached user-scoped data using L1 (in-memory bounded 15s TTL outside tests) +
- * single-round-trip L2 Redis MGET (version key + v1 cache key together).
- * Skips redundant L2 reads when Redis is known read-only (`NOPERM`).
+ * Resolves tenant-scoped versioned cache in a single Redis MGET round-trip at ANY
+ * version (v1, v2, ..., vN) by reading `[verKey, curEnvelopeKey]` together and comparing
+ * `envelope.__v === remoteVer`.
+ *
+ * Consistency policy:
+ * - When Redis is configured and writable (`!writeReadOnly`), unvalidated L1 is NEVER
+ *   used across serverless instances, guaranteeing 0s cross-instance staleness after mutations.
+ * - Single-process bounded L1 (15s TTL) activates ONLY when Redis is unconfigured or known
+ *   read-only (`NOPERM`), keeping local/degraded reads fast while clearing immediately on local writes.
  */
 export async function getTenantVersionedCache<T>(
   userId: string,
@@ -110,104 +147,192 @@ export async function getTenantVersionedCache<T>(
     bypassCache?: boolean;
     legacySuffix?: string;
     validate?: (val: unknown) => val is T;
+    allowL1InTest?: boolean;
   }
 ): Promise<{
   hit: boolean;
   data: T | null;
   version: number;
   cacheKey: string;
+  coalesceKey: string;
   legacyCacheKey?: string;
+  redisRoundTrips: number;
+  source: "l1" | "redis" | "miss";
 }> {
   const bypass = Boolean(options?.bypassCache);
   const bridge = getRedisBridge();
-  const v1Key = bridge.buildUserKey(userId, `${namespace}:v1:${suffix}`);
+  const curKey = bridge.buildUserKey(userId, `${namespace}:cur:${suffix}`);
   const legacyKey = options?.legacySuffix
     ? bridge.buildUserKey(userId, options.legacySuffix)
     : undefined;
 
   if (!userId) {
-    return { hit: false, data: null, version: 1, cacheKey: v1Key, legacyCacheKey: legacyKey };
+    return {
+      hit: false,
+      data: null,
+      version: 1,
+      cacheKey: curKey,
+      coalesceKey: `${curKey}:v1`,
+      legacyCacheKey: legacyKey,
+      redisRoundTrips: 0,
+      source: "miss",
+    };
   }
 
   const now = Date.now();
   const l1Key = buildL1Key(userId, namespace, suffix);
   const validate = options?.validate;
-  const isValid = (val: unknown): val is T =>
-    val !== null && val !== undefined && (!validate || validate(val));
+  const allowL1Memory =
+    (!isTestEnv() || Boolean(options?.allowL1InTest)) && (!bridge.configured || bridge.writeReadOnly);
 
-  if (!bypass && !isTestEnv()) {
+  if (!bypass && allowL1Memory) {
     const l1 = l1Store.get(l1Key);
-    if (l1 && l1.expiresAt > now && isValid(l1.value)) {
+    if (l1 && l1.expiresAt > now && l1.value !== null && l1.value !== undefined && (!validate || validate(l1.value))) {
       return {
         hit: true,
-        data: l1.value,
+        data: l1.value as T,
         version: l1.version,
-        cacheKey: bridge.buildUserKey(userId, `${namespace}:v${l1.version}:${suffix}`),
+        cacheKey: curKey,
+        coalesceKey: `${curKey}:v${l1.version}`,
         legacyCacheKey: legacyKey,
+        redisRoundTrips: 0,
+        source: "l1",
       };
     }
   }
 
-  // Skip doomed Redis reads when Redis is unconfigured or known write-blocked (NOPERM)
-  if (!bridge.configured || bridge.writeReadOnly || !bridge.mgetCachedData) {
-    if (!bypass && !bridge.writeReadOnly && bridge.configured && bridge.getCachedData) {
-      const fallback = await bridge.getCachedData<unknown>(v1Key).catch(() => null);
-      if (isValid(fallback)) {
-        return { hit: true, data: fallback, version: 1, cacheKey: v1Key, legacyCacheKey: legacyKey };
-      }
-    }
-    return { hit: false, data: null, version: 1, cacheKey: v1Key, legacyCacheKey: legacyKey };
+  // Graceful degradation when Redis is unconfigured or known write-blocked (NOPERM)
+  if (!bridge.configured || bridge.writeReadOnly) {
+    return {
+      hit: false,
+      data: null,
+      version: 1,
+      cacheKey: curKey,
+      coalesceKey: `${curKey}:v1`,
+      legacyCacheKey: legacyKey,
+      redisRoundTrips: 0,
+      source: "miss",
+    };
   }
 
   const verKey = `arthax:ver:${userId}:${namespace}`;
-  const keysToRead = bypass ? [verKey] : [verKey, v1Key];
 
   try {
-    const mgetRes = await bridge.mgetCachedData<unknown>(keysToRead);
-    const verSlot = mgetRes[0];
-    const remoteVer =
-      verSlot?.status === "hit" &&
-      typeof verSlot.data === "number" &&
-      Number.isFinite(verSlot.data) &&
-      verSlot.data >= 1
-        ? Math.floor(verSlot.data)
-        : 1;
+    if (bridge.mgetCachedData) {
+      const keysToRead = bypass ? [verKey] : [verKey, curKey];
+      const mgetRes = await bridge.mgetCachedData<unknown>(keysToRead);
+      const verSlot = mgetRes[0];
+      const remoteVer =
+        verSlot?.status === "hit" &&
+        typeof verSlot.data === "number" &&
+        Number.isFinite(verSlot.data) &&
+        verSlot.data >= 1
+          ? Math.floor(verSlot.data)
+          : 1;
 
-    const resolvedKey = bridge.buildUserKey(userId, `${namespace}:v${remoteVer}:${suffix}`);
-    if (bypass) {
-      return { hit: false, data: null, version: remoteVer, cacheKey: resolvedKey, legacyCacheKey: legacyKey };
-    }
-
-    if (remoteVer === 1) {
-      const v1Slot = mgetRes[1];
-      if (v1Slot?.status === "hit" && isValid(v1Slot.data)) {
-        if (!isTestEnv()) {
-          pruneL1IfNeeded(now);
-          l1Store.set(l1Key, { value: v1Slot.data, version: 1, expiresAt: now + DEFAULT_L1_TTL_MS });
-        }
-        return { hit: true, data: v1Slot.data, version: 1, cacheKey: resolvedKey, legacyCacheKey: legacyKey };
+      if (bypass) {
+        return {
+          hit: false,
+          data: null,
+          version: remoteVer,
+          cacheKey: curKey,
+          coalesceKey: `${curKey}:v${remoteVer}`,
+          legacyCacheKey: legacyKey,
+          redisRoundTrips: 1,
+          source: "miss",
+        };
       }
-      return { hit: false, data: null, version: 1, cacheKey: resolvedKey, legacyCacheKey: legacyKey };
+
+      const dataSlot = mgetRes[1];
+      if (dataSlot?.status === "hit") {
+        const unwrapped = unwrapVersionedEnvelope<T>(dataSlot.data, remoteVer, validate);
+        if (unwrapped.valid) {
+          return {
+            hit: true,
+            data: unwrapped.data,
+            version: remoteVer,
+            cacheKey: curKey,
+            coalesceKey: `${curKey}:v${remoteVer}`,
+            legacyCacheKey: legacyKey,
+            redisRoundTrips: 1,
+            source: "redis",
+          };
+        }
+      }
+
+      return {
+        hit: false,
+        data: null,
+        version: remoteVer,
+        cacheKey: curKey,
+        coalesceKey: `${curKey}:v${remoteVer}`,
+        legacyCacheKey: legacyKey,
+        redisRoundTrips: 1,
+        source: "miss",
+      };
     }
 
-    if (bridge.getCachedData) {
-      const remoteVal = await bridge.getCachedData<unknown>(resolvedKey).catch(() => null);
-      if (isValid(remoteVal)) {
-        if (!isTestEnv()) {
-          pruneL1IfNeeded(now);
-          l1Store.set(l1Key, { value: remoteVal, version: remoteVer, expiresAt: now + DEFAULT_L1_TTL_MS });
-        }
-        return { hit: true, data: remoteVal, version: remoteVer, cacheKey: resolvedKey, legacyCacheKey: legacyKey };
+    if (!bypass && bridge.getCachedData) {
+      const [verRaw, dataRaw] = await Promise.all([
+        bridge.getCachedData<unknown>(verKey).catch(() => null),
+        bridge.getCachedData<unknown>(curKey).catch(() => null),
+      ]);
+      const remoteVer =
+        typeof verRaw === "number" && Number.isFinite(verRaw) && verRaw >= 1
+          ? Math.floor(verRaw)
+          : 1;
+      const unwrapped = unwrapVersionedEnvelope<T>(dataRaw, remoteVer, validate);
+      if (unwrapped.valid) {
+        return {
+          hit: true,
+          data: unwrapped.data,
+          version: remoteVer,
+          cacheKey: curKey,
+          coalesceKey: `${curKey}:v${remoteVer}`,
+          legacyCacheKey: legacyKey,
+          redisRoundTrips: 1,
+          source: "redis",
+        };
       }
+      return {
+        hit: false,
+        data: null,
+        version: remoteVer,
+        cacheKey: curKey,
+        coalesceKey: `${curKey}:v${remoteVer}`,
+        legacyCacheKey: legacyKey,
+        redisRoundTrips: 1,
+        source: "miss",
+      };
     }
-    return { hit: false, data: null, version: remoteVer, cacheKey: resolvedKey, legacyCacheKey: legacyKey };
+
+    return {
+      hit: false,
+      data: null,
+      version: 1,
+      cacheKey: curKey,
+      coalesceKey: `${curKey}:v1`,
+      legacyCacheKey: legacyKey,
+      redisRoundTrips: 0,
+      source: "miss",
+    };
   } catch {
-    return { hit: false, data: null, version: 1, cacheKey: v1Key, legacyCacheKey: legacyKey };
+    return {
+      hit: false,
+      data: null,
+      version: 1,
+      cacheKey: curKey,
+      coalesceKey: `${curKey}:v1`,
+      legacyCacheKey: legacyKey,
+      redisRoundTrips: 0,
+      source: "miss",
+    };
   }
 }
 
 /**
- * Stores tenant-scoped cache entry in L1 (outside tests) and fires non-blocking L2 Redis write.
+ * Stores tenant-scoped cache entry wrapped in `{ __v: version, __data: value }` at the
+ * fixed `cur` key so subsequent reads at any version verify version freshness in 1 RTT.
  */
 export function setTenantVersionedCache<T>(
   userId: string,
@@ -220,13 +345,17 @@ export function setTenantVersionedCache<T>(
     ttlSeconds?: number;
     l1TtlMs?: number;
     legacyCacheKey?: string;
+    allowL1InTest?: boolean;
   }
 ): void {
   if (!userId || value === undefined || value === null) return;
   const ttlSeconds = options?.ttlSeconds ?? 120;
-  const l1TtlMs = options?.l1TtlMs ?? DEFAULT_L1_TTL_MS;
+  const l1TtlMs = options?.l1TtlMs ?? READ_ONLY_FALLBACK_L1_TTL_MS;
+  const bridge = getRedisBridge();
 
-  if (!isTestEnv()) {
+  const allowL1Memory =
+    (!isTestEnv() || Boolean(options?.allowL1InTest)) && (!bridge.configured || bridge.writeReadOnly);
+  if (allowL1Memory) {
     const now = Date.now();
     pruneL1IfNeeded(now);
     l1Store.set(buildL1Key(userId, namespace, suffix), {
@@ -236,9 +365,9 @@ export function setTenantVersionedCache<T>(
     });
   }
 
-  const bridge = getRedisBridge();
   if (bridge.setCachedData) {
-    void bridge.setCachedData(cacheKey, value, ttlSeconds).catch(() => {});
+    const envelope: VersionedEnvelope<T> = { __v: version, __data: value };
+    void bridge.setCachedData(cacheKey, envelope, ttlSeconds).catch(() => {});
     if (version === 1 && options?.legacyCacheKey) {
       void bridge.setCachedData(options.legacyCacheKey, value, ttlSeconds).catch(() => {});
     }

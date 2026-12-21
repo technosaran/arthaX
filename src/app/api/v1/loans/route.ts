@@ -79,7 +79,7 @@ export const GET = createApiRoute({
     }
 
     const resData = await coalesceInFlight(
-      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
       async (): Promise<
         | { ok: true; payload: Record<string, unknown> }
         | { ok: false; errorStatus: 500 | 503; code: "SCHEMA_MIGRATION_PENDING" | "DATABASE_ERROR"; message: string }

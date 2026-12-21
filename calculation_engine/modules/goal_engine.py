@@ -201,87 +201,128 @@ def simulate_deterministic_corpus(
     return float(corpus_dec)
 
 
-def solve_exact_fixed_sip(
-    target_corpus: float,
-    current_amount: float,
+def _solve_exact_fixed_sip_dec(
+    target_corpus: Decimal,
+    current_amount: Decimal,
     months_remaining: int,
-    expected_return_pct: float,
-) -> float:
+    expected_return_pct: Decimal,
+) -> Decimal:
     """
-    Solves exact fixed monthly SIP required to reach target_corpus in months_remaining
-    with monthly compounding (annuity-due) using Decimal arithmetic.
+    Pure Decimal exact fixed monthly SIP solver (annuity-due) preserving Decimal
+    precision across internal calculation boundaries.
     """
-    target_dec = to_decimal(target_corpus)
-    current_dec = to_decimal(current_amount)
-    if target_dec <= Decimal("0"):
-        return 0.0
+    if target_corpus <= Decimal("0"):
+        return Decimal("0.00")
     if months_remaining <= 0:
-        return float(quantize_currency(max(Decimal("0"), target_dec - current_dec)))
+        return quantize_currency(max(Decimal("0"), target_corpus - current_amount))
 
-    r = (to_decimal(expected_return_pct) / Decimal("100")) / Decimal("12")
+    r = (expected_return_pct / Decimal("100")) / Decimal("12")
     one_plus_r = Decimal("1") + r
-    fv_current = current_dec * (one_plus_r ** months_remaining)
-    gap = target_dec - fv_current
+    fv_current = current_amount * (one_plus_r ** months_remaining)
+    gap = target_corpus - fv_current
     if gap <= Decimal("0"):
-        return 0.0
+        return Decimal("0.00")
 
     if abs(r) < Decimal("1e-12"):
         sip = gap / Decimal(months_remaining)
     else:
         annuity_factor = (((one_plus_r ** months_remaining) - Decimal("1")) / r) * one_plus_r
         sip = gap / annuity_factor
-    return float(quantize_currency(max(Decimal("0"), sip)))
+    return quantize_currency(max(Decimal("0"), sip))
 
 
-def solve_step_up_initial_sip(
-    target_corpus: float,
-    current_amount: float,
+def _solve_step_up_initial_sip_dec(
+    target_corpus: Decimal,
+    current_amount: Decimal,
     months_remaining: int,
-    expected_return_pct: float,
-    annual_step_up_pct: float,
-) -> float:
+    expected_return_pct: Decimal,
+    annual_step_up_pct: Decimal,
+) -> Decimal:
     """
-    Solves exact initial monthly SIP under annual step-up percentage using
-    monotonic bisection to sub-paisa precision, then quantized to 1 paisa (0.01).
+    Pure Decimal initial monthly SIP solver under annual step-up percentage using
+    monotonic bisection to sub-paisa precision before 1-paisa exit quantization.
     """
-    if target_corpus <= 0.0:
-        return 0.0
+    if target_corpus <= Decimal("0"):
+        return Decimal("0.00")
     if months_remaining <= 0:
-        return _round_currency_float(max(0.0, target_corpus - current_amount))
+        return quantize_currency(max(Decimal("0"), target_corpus - current_amount))
 
-    r = (expected_return_pct / 100.0) / 12.0
-    fv_current = current_amount * ((1.0 + r) ** months_remaining)
+    r = (expected_return_pct / Decimal("100")) / Decimal("12")
+    fv_current = current_amount * ((Decimal("1") + r) ** months_remaining)
     if fv_current >= target_corpus:
-        return 0.0
+        return Decimal("0.00")
 
-    if abs(annual_step_up_pct) < 1e-12:
-        return solve_exact_fixed_sip(
+    if abs(annual_step_up_pct) < Decimal("1e-12"):
+        return _solve_exact_fixed_sip_dec(
             target_corpus, current_amount, months_remaining, expected_return_pct
         )
 
-    lo = 0.0
-    hi = max(1.0, (target_corpus - fv_current) / max(1, months_remaining) * 2.0)
-    while simulate_deterministic_corpus(
+    lo = Decimal("0")
+    hi = max(Decimal("1"), (target_corpus - fv_current) / Decimal(max(1, months_remaining)) * Decimal("2"))
+    while _simulate_deterministic_corpus_dec(
         current_amount, hi, months_remaining, expected_return_pct, annual_step_up_pct
     ) < target_corpus:
-        hi *= 2.0
-        if hi > 1e14:
+        hi *= Decimal("2")
+        if hi > Decimal("1e14"):
             break
 
-    # 80 bisection iterations gives < 1e-12 relative error (far finer than 1 paisa = 0.01)
+    half = Decimal("0.5")
+    eps = Decimal("1e-6")
     for _ in range(80):
-        mid = 0.5 * (lo + hi)
-        val = simulate_deterministic_corpus(
+        mid = half * (lo + hi)
+        val = _simulate_deterministic_corpus_dec(
             current_amount, mid, months_remaining, expected_return_pct, annual_step_up_pct
         )
         if val >= target_corpus:
             hi = mid
         else:
             lo = mid
-        if hi - lo <= 1e-6:
+        if hi - lo <= eps:
             break
 
-    return _round_currency_float(0.5 * (lo + hi))
+    return quantize_currency(half * (lo + hi))
+
+
+def solve_exact_fixed_sip(
+    target_corpus: Any,
+    current_amount: Any,
+    months_remaining: int,
+    expected_return_pct: Any,
+) -> float:
+    """
+    Solves exact fixed monthly SIP required to reach target_corpus in months_remaining
+    with monthly compounding (annuity-due) using pure Decimal internal math.
+    """
+    return float(
+        _solve_exact_fixed_sip_dec(
+            target_corpus=to_decimal(target_corpus),
+            current_amount=to_decimal(current_amount),
+            months_remaining=months_remaining,
+            expected_return_pct=to_decimal(expected_return_pct),
+        )
+    )
+
+
+def solve_step_up_initial_sip(
+    target_corpus: Any,
+    current_amount: Any,
+    months_remaining: int,
+    expected_return_pct: Any,
+    annual_step_up_pct: Any,
+) -> float:
+    """
+    Solves exact initial monthly SIP under annual step-up percentage using
+    monotonic Decimal bisection, quantized to 1 paisa (0.01) at serialization exit.
+    """
+    return float(
+        _solve_step_up_initial_sip_dec(
+            target_corpus=to_decimal(target_corpus),
+            current_amount=to_decimal(current_amount),
+            months_remaining=months_remaining,
+            expected_return_pct=to_decimal(expected_return_pct),
+            annual_step_up_pct=to_decimal(annual_step_up_pct),
+        )
+    )
 
 
 def _percentile_sorted(sorted_vals: List[float], pct: float) -> float:
@@ -527,9 +568,7 @@ def allocate_multi_goal_surplus(
             inf_pct = resolve_category_inflation_pct(g.get("category"), g.get("inflation_rate_pct"))
             ret_pct_dec = to_decimal(g.get("expected_return_pct", default_expected_return_pct))
             adj_target_dec = _decimal_inflation_adjusted_target(t_amt_dec, to_decimal(inf_pct), months)
-            req_sip = quantize_currency(
-                Decimal(str(solve_exact_fixed_sip(float(adj_target_dec), float(c_amt_dec), months, float(ret_pct_dec))))
-            )
+            req_sip = _solve_exact_fixed_sip_dec(adj_target_dec, c_amt_dec, months, ret_pct_dec)
 
         prepared.append((
             p_rank,
@@ -669,21 +708,24 @@ class GoalPlanningEngine(BaseCalculator):
         expected_return_pct = float(expected_return_dec)
         annual_step_up_pct = float(annual_step_up_dec)
 
-        required_monthly_sip = solve_exact_fixed_sip(
-            target_corpus=inflation_adjusted_target,
-            current_amount=current_amount,
+        required_monthly_sip_dec = _solve_exact_fixed_sip_dec(
+            target_corpus=inflation_adjusted_target_dec,
+            current_amount=current_dec,
             months_remaining=months_remaining,
-            expected_return_pct=expected_return_pct,
+            expected_return_pct=expected_return_dec,
         )
-        required_step_up_initial_sip = solve_step_up_initial_sip(
-            target_corpus=inflation_adjusted_target,
-            current_amount=current_amount,
+        required_step_up_initial_sip_dec = _solve_step_up_initial_sip_dec(
+            target_corpus=inflation_adjusted_target_dec,
+            current_amount=current_dec,
             months_remaining=months_remaining,
-            expected_return_pct=expected_return_pct,
-            annual_step_up_pct=annual_step_up_pct,
+            expected_return_pct=expected_return_dec,
+            annual_step_up_pct=annual_step_up_dec,
         )
+        required_monthly_sip = float(required_monthly_sip_dec)
+        required_step_up_initial_sip = float(required_step_up_initial_sip_dec)
 
         raw_planned = inputs.get("planned_monthly_sip")
+        planned_dec: Optional[Decimal] = None
         planned_sip: Optional[float] = None
         projected_corpus_at_planned_sip_dec: Optional[Decimal] = None
         projected_corpus_at_planned_sip: Optional[float] = None
@@ -712,29 +754,28 @@ class GoalPlanningEngine(BaseCalculator):
                 annual_step_up_pct=Decimal("0"),
             )
         )
-        fv_current = float(fv_current_dec)
         effective_projected_dec = (
             projected_corpus_at_planned_sip_dec
             if projected_corpus_at_planned_sip_dec is not None
             else fv_current_dec
         )
-        effective_projected = float(effective_projected_dec)
         funding_gap = float(quantize_currency(max(Decimal("0"), inflation_adjusted_target_dec - effective_projected_dec)))
 
-        if current_amount >= inflation_adjusted_target or fv_current >= inflation_adjusted_target:
+        if current_dec >= inflation_adjusted_target_dec or fv_current_dec >= inflation_adjusted_target_dec:
             funding_status = "FUNDED"
-        elif inflation_adjusted_target <= 0 or effective_projected >= inflation_adjusted_target * 0.98:
+        elif inflation_adjusted_target_dec <= Decimal("0") or effective_projected_dec >= inflation_adjusted_target_dec * Decimal("0.98"):
             funding_status = "ON_TRACK"
-        elif effective_projected >= inflation_adjusted_target * 0.75:
+        elif effective_projected_dec >= inflation_adjusted_target_dec * Decimal("0.75"):
             funding_status = "SLIGHT_GAP"
         else:
             funding_status = "AT_RISK"
 
-        mc_base_sip = (
-            planned_sip
-            if planned_sip is not None
-            else (required_step_up_initial_sip if annual_step_up_pct > 0 else required_monthly_sip)
+        mc_base_sip_dec = (
+            planned_dec
+            if planned_dec is not None
+            else (required_step_up_initial_sip_dec if annual_step_up_dec > Decimal("0") else required_monthly_sip_dec)
         )
+        mc_base_sip = float(mc_base_sip_dec)
         num_simulations = int(inputs.get("num_simulations") or DEFAULT_SIMULATIONS)
         random_seed = inputs.get("random_seed")
         if random_seed is not None:

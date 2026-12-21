@@ -2,8 +2,10 @@ import { z } from "zod";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
+import { isProductionOrPreviewEnv } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { CACHE_KEYS, getUserCacheKey, invalidateCachedData, redis } from "@/utils/redis";
+import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
+import { CACHE_KEYS, getUserCacheKey } from "@/utils/redis";
 import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
@@ -36,10 +38,13 @@ function getDeletionCheckpointKey(userId: string): string {
 }
 
 async function saveDeletionCheckpoint(cp: AccountDeletionCheckpoint): Promise<void> {
-  if (!redis || typeof redis.set !== "function") return;
+  const client = getSafeRedisStrictBridge().redisClient as {
+    set?: (k: string, v: unknown, opts?: { ex?: number }) => Promise<unknown>;
+  } | null;
+  if (!client || typeof client.set !== "function") return;
   try {
     cp.updatedAt = new Date().toISOString();
-    await redis.set(getDeletionCheckpointKey(cp.userId), cp, { ex: 86400 });
+    await client.set(getDeletionCheckpointKey(cp.userId), cp, { ex: 86400 });
   } catch (err) {
     logger.warn("Failed to persist Redis account deletion checkpoint", "AccountDeleteAPI", {
       userId: cp.userId,
@@ -49,9 +54,12 @@ async function saveDeletionCheckpoint(cp: AccountDeletionCheckpoint): Promise<vo
 }
 
 async function loadDeletionCheckpoint(userId: string): Promise<AccountDeletionCheckpoint | null> {
-  if (!redis || typeof redis.get !== "function") return null;
+  const client = getSafeRedisStrictBridge().redisClient as {
+    get?: <T>(k: string) => Promise<T | null>;
+  } | null;
+  if (!client || typeof client.get !== "function") return null;
   try {
-    const raw = await redis.get<AccountDeletionCheckpoint>(getDeletionCheckpointKey(userId));
+    const raw = await client.get<AccountDeletionCheckpoint>(getDeletionCheckpointKey(userId));
     return raw && typeof raw === "object" && raw.stages ? raw : null;
   } catch (err) {
     logger.warn("Failed to load Redis account deletion checkpoint", "AccountDeleteAPI", {
@@ -63,9 +71,12 @@ async function loadDeletionCheckpoint(userId: string): Promise<AccountDeletionCh
 }
 
 async function clearDeletionCheckpoint(userId: string): Promise<void> {
-  if (!redis || typeof redis.del !== "function") return;
+  const client = getSafeRedisStrictBridge().redisClient as {
+    del?: (...k: string[]) => Promise<unknown>;
+  } | null;
+  if (!client || typeof client.del !== "function") return;
   try {
-    await redis.del(getDeletionCheckpointKey(userId));
+    await client.del(getDeletionCheckpointKey(userId));
   } catch {
     // Best-effort cleanup after deletion succeeds
   }
@@ -222,8 +233,15 @@ export const DELETE = createApiRoute({
     await saveDeletionCheckpoint(checkpoint);
 
     // Stage 4: Verify MCP token revocation BEFORE removing Auth identity
+    const redisBridge = getSafeRedisStrictBridge();
+    const activeRedis = redisBridge.redisClient as {
+      del?: (...keys: string[]) => Promise<unknown>;
+      get?: <T>(key: string) => Promise<T | null>;
+      set?: (key: string, val: unknown, opts?: { ex?: number }) => Promise<unknown>;
+    } | null;
+    const strictRedis = Boolean(redisBridge.configured || activeRedis || isProductionOrPreviewEnv());
     try {
-      await revokeUserMcpTokens(userId!);
+      await revokeUserMcpTokens(userId!, { strict: strictRedis });
       checkpoint.stages.revoke_mcp = "completed";
     } catch (mcpErr: unknown) {
       return failStage(
@@ -236,25 +254,32 @@ export const DELETE = createApiRoute({
 
     // Stage 5: Verify distributed Redis cache invalidation BEFORE removing Auth identity
     try {
-      await invalidateUserCaches(userId!, [
-        "ACCOUNTS",
-        "INCOME",
-        "EXPENSES",
-        "TRANSFERS",
-        "PORTFOLIO",
-        "LEDGER",
-        "BUDGETS",
-        "STOCKS",
-        "MUTUAL_FUNDS",
-        "BONDS",
-        "BULLION",
-        "CRYPTO",
-        "ANALYTICS",
-        "TAX",
-        "GOALS",
-        "FAMILY_MEMBERS",
-      ]);
-      await invalidateCachedData([
+      await invalidateUserCaches(
+        userId!,
+        [
+          "ACCOUNTS",
+          "LOANS",
+          "FIXED_DEPOSITS",
+          "SEARCH",
+          "INCOME",
+          "EXPENSES",
+          "TRANSFERS",
+          "PORTFOLIO",
+          "LEDGER",
+          "BUDGETS",
+          "STOCKS",
+          "MUTUAL_FUNDS",
+          "BONDS",
+          "BULLION",
+          "CRYPTO",
+          "ANALYTICS",
+          "TAX",
+          "GOALS",
+          "FAMILY_MEMBERS",
+        ],
+        { strict: strictRedis }
+      );
+      const staticCacheKeys = [
         getUserCacheKey(userId!, CACHE_KEYS.SETTINGS),
         getUserCacheKey(userId!, CACHE_KEYS.FAMILY_MEMBERS),
         getUserCacheKey(userId!, CACHE_KEYS.FAMILY_RESPONSIBILITIES),
@@ -265,16 +290,21 @@ export const DELETE = createApiRoute({
         getUserCacheKey(userId!, "fno"),
         `arthax:email_alert_prefs:v1:${userId!}`,
         `arthax:account_cc_meta:v1:${userId!}`,
-      ]);
-      if (redis && typeof redis.del === "function") {
+      ];
+      if (strictRedis && redisBridge.delCachedDataStrict) {
+        await redisBridge.delCachedDataStrict(staticCacheKeys);
+      } else if (redisBridge.invalidateCachedData) {
+        await redisBridge.invalidateCachedData(staticCacheKeys);
+      }
+      if (activeRedis && typeof activeRedis.del === "function") {
         await Promise.all([
-          redis.del(`arthax:email_alert_prefs:v1:${userId!}`),
-          redis.del(`arthax:account_cc_meta:v1:${userId!}`),
+          activeRedis.del(`arthax:email_alert_prefs:v1:${userId!}`),
+          activeRedis.del(`arthax:account_cc_meta:v1:${userId!}`),
         ]);
-        if (typeof redis.get === "function" && typeof redis.set === "function") {
-          const usersList = await redis.get<string[]>("arthax:email_alert_users:v1");
+        if (typeof activeRedis.get === "function" && typeof activeRedis.set === "function") {
+          const usersList = await activeRedis.get<string[]>("arthax:email_alert_users:v1");
           if (Array.isArray(usersList) && usersList.includes(userId!)) {
-            await redis.set(
+            await activeRedis.set(
               "arthax:email_alert_users:v1",
               usersList.filter((id) => id !== userId!),
               { ex: 86400 * 365 }

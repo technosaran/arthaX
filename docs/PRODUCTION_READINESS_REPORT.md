@@ -1,14 +1,14 @@
 # ArthaX — Production Readiness & Evolution Implementation Report
 
 **Report Date:** 2026-12-21  
-**Base Commit Audited & Stabilized:** `e2e6a71` (`main` + Production-Readiness Precision, Contract-Note, Sentry Scrubbing & 10-VU Concurrency Verification)  
-**Scope:** Decimal conversion across remaining wealth/fixed-income/forecast Python engines (`wealth_modules_engine.py`, `fixed_income_engine.py`, `wealth_forecast_engine.py`), independent Zerodha F&O round-trip contract-note & AY 2026-27 Sec 87A/surcharge reference validation, Sentry `traceLifecycle: "static"` PII scrubbing fix (`src/sentry.*.config.ts`, `src/instrumentation-client.ts`), GitHub Actions Backup/Restore Smoke Drill (`#11` passed), Render OCR container probe, and 10-concurrent-user live staging load verification (`180/180` HTTP `200`, `0` errors).
+**Branch / Base Commit:** `fix/final-remediation-prod-verification` (from `main` @ `9d29e1f4dbb8807c78307e9abbe7a7527a26431a`)  
+**Scope:** Cross-instance 0s-staleness & true single-RTT (`MGET` `{ __v, __data }` envelope across `v1..vN`) tenant caching (`src/utils/tenantCache.ts`, `src/utils/coalesce.ts`, `src/lib/backend/cacheInvalidation.ts`, v1 cached routes), Decimal solver/CAGR/TWR precision (`goal_engine.py`, `portfolio_engine.py`), bounded `supabaseAdmin` request pool (`32` concurrent, `256` queued, `10s` timeout, `AbortSignal`, idempotent-only retries), fail-closed `CRON_SECRET` & Render OCR assertions in `.github/workflows/production_smoke_check.yml`, Backup Run `#11` gate diagnosis, and live 10-VU staging verification (`vpqsjvnfiilxxqpnfbqb`).
 
 ---
 
 ## 1. Executive Verification Summary (Post-Final-Edit)
 
-All automated checks executed after the final code edit exited with status `0`:
+All automated checks executed cleanly with exit status `0`:
 
 | Verification Check | Command | Observed Result |
 |---|---|---|
@@ -16,15 +16,15 @@ All automated checks executed after the final code edit exited with status `0`:
 | **ESLint Static Analysis** | `npm run lint` (`eslint`) | **0 errors, 0 warnings** |
 | **Mobile TypeScript Typecheck** | `cd mobile && npx tsc --noEmit` | **0 errors** |
 | **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
-| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **150 passed (150 files), 1,108 passed (1,108 tests)** |
-| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **463 passed (463 tests)** |
-| **Backup Crypto & Ephemeral Restore Smoke Drill** | `supabase_backup.yml` Run `#11` (`backup-restore-drill-smoke`) | **PASS (`completed` / `success` on `e2e6a71`, AES-256-GCM + isolated Postgres 17 `BACKUP_VERIFY_STRICT_ALL=1`)** |
+| **Vitest (Unit, API, RLS, PGlite Replay, Parity, Cache/Pool)** | `npm run test` (`vitest run --maxWorkers=2`) | **152 passed (152 files), 1,122 passed (1,122 tests)** |
+| **Pytest (AFCE Engines, Decimal Solvers, Parsers, FastAPI)** | `npm run test:py` | **467 passed (467 tests)** |
+| **Backup Crypto & Ephemeral Restore Smoke Drill** | `supabase_backup.yml` Run `#11` (`50761582826`, `backup-restore-drill-smoke`) | **PASS in 31s (`e2e6a71`, AES-256-GCM + Postgres 17 `BACKUP_VERIFY_STRICT_ALL=1`); Job 2 `nightly-db-dump` `waiting` on `production` `required_reviewers`** |
 | **Staging Two-User RLS & Env Isolation** | `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts --require-all-migrations` | **PASS (`10` core + `45` optional tables verified with real staging JWTs; `0` pending migrations on `vpqsjvnfiilxxqpnfbqb`)** |
-| **Live Staging HTTP API & 10-VU Load Drill** | `next start -p 3006` + `load_test_10vu.ts` against `vpqsjvnfiilxxqpnfbqb` | **PASS (`180/180` HTTP `200`, `0` 5xx/429 errors, `0` cross-tenant leaks; `p50=5566ms`, `p95=14739ms` over uncached read-only local Redis; `14` GET routes `200`)** |
-| **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **4/4 Chromium tests passed against mock backend** |
-| **Next.js Production Build** | `npm run build` | **Compiled cleanly (all 97 App Router routes & pages)** |
+| **Live Staging HTTP API & 10-VU Cold/Warm Load Drill** | `next start -p 3006` + `profile_endpoints.ts` + `load_test_10vu.ts` against `vpqsjvnfiilxxqpnfbqb` | **PASS (`180/180` HTTP `200`, `0` errors/timeouts, `16.75 req/s`, overall `p50=417ms` / `p95=8577ms` / `p99=9665ms`; Cold Round 1 `p50=5849ms`, Warm Rounds 2-3 `p50=335ms` / `p95=493ms` under local read-only Redis L1 fallback)** |
+| **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **4/4 Chromium tests passed (`2.3m`) against mocked backend** |
+| **Next.js Production Build** | `npm run build` | **Compiled cleanly in `9.4s`** |
 | **Production Dependency Security Audit** | `npm audit --omit=dev` | **0 vulnerabilities** |
-| **Live Vercel & Render Health Probes** | `GET https://arthax.vercel.app/api/health`, `/api/py/health`, `https://arthax-python-engine.onrender.com/api/py/health` | **Vercel HTTP `200` (`status=ok`, `ready=true`, `ocr_available=false`); Render HTTP `200` (`runtime=render-container-python`, `ocr_available=true`, `auth_enabled=true`)** |
+| **Live Vercel & Render Health Probes** | `GET https://arthax.vercel.app/api/health`, `/api/py/health`, `https://arthax-python-engine.onrender.com/api/py/health` | **Vercel HTTP `200` (`ocr_available=false`); Render HTTP `200` (`runtime=render-container-python`, `ocr_available=true`, `auth_enabled=true`); Note: GitHub repo secret `CRON_SECRET` is missing externally and must be added before live `production_smoke_check.yml` dispatch** |
 
 > **Note:** All 5 Dec-2026 migrations (`20261220000001` through `20261223000001`) are applied on staging (`vpqsjvnfiilxxqpnfbqb`, `0` pending), both `STAGING_SUPABASE_PROJECT_ID` and `SUPABASE_ACCESS_TOKEN` are configured in GitHub Actions `staging` environment (`supabase_migrations.yml` Run `#72` / `50765748114` succeeded on `deploy-staging`), and GitHub `production` environment enforces `required_reviewers` (`technosaran`) plus explicit `workflow_dispatch` (`apply_production=true`) gating. No production migration or production data mutation was executed (`fvpfzbuoizzjwgekuhot` untouched).
 
