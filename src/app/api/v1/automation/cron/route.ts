@@ -115,6 +115,8 @@ async function handleAutomationCron(req: NextRequest) {
     let outboxSummary: Awaited<ReturnType<typeof processOutboxBatch>> | null = null;
     let emailAlertsSummary: Awaited<ReturnType<typeof runScheduledEmailAlertsBatch>> | null = null;
     let reconciliationUsersScanned = 0;
+    let notificationsSyncedUsers = 0;
+    const notificationErrors: string[] = [];
 
     if (shouldRunSubCrons) {
       const [recOutcome, zOutcome, taxOutcome, outboxOutcome, emailOutcome] = await Promise.allSettled([
@@ -136,24 +138,46 @@ async function handleAutomationCron(req: NextRequest) {
         };
       }
 
-      // Bounded daily reconciliation scan across recently active user settings
+      // Bounded daily reconciliation & durable in-app notification scan across active users
       try {
-        const { data: activeSettings } = await supabaseAdmin
-          .from("user_settings")
-          .select("id")
-          .limit(20);
-        for (const row of activeSettings || []) {
+        const safeUserIds = async (table: string, col: string) => {
+          try {
+            const r = await supabaseAdmin.from(table).select(col).limit(100);
+            if (r.error || !Array.isArray(r.data)) return [] as string[];
+            return r.data
+              .map((row) => String((row as unknown as Record<string, unknown>)[col] || "").trim())
+              .filter(Boolean);
+          } catch {
+            return [] as string[];
+          }
+        };
+        const [uSettings, uNotifPrefs, uLoans, uFds] = await Promise.all([
+          safeUserIds("user_settings", "id"),
+          safeUserIds("notification_preferences", "user_id"),
+          safeUserIds("loans", "user_id"),
+          safeUserIds("fixed_deposits", "user_id"),
+        ]);
+        const uniqueUsers = Array.from(new Set([...uSettings, ...uNotifPrefs, ...uLoans, ...uFds])).slice(0, 100);
+        for (const uid of uniqueUsers) {
           if (Date.now() - cronStartTime > CRON_TIME_BUDGET_MS) break;
-          if (row?.id) {
-            await Promise.allSettled([
-              syncUserReconciliationIssues(row.id),
-              syncInAppNotificationsForUser(row.id),
-            ]);
-            reconciliationUsersScanned += 1;
+          const [reconRes, notifRes] = await Promise.allSettled([
+            syncUserReconciliationIssues(uid),
+            syncInAppNotificationsForUser(uid),
+          ]);
+          reconciliationUsersScanned += 1;
+          if (notifRes.status === "fulfilled") {
+            notificationsSyncedUsers += 1;
+          } else {
+            notificationErrors.push(
+              notifRes.reason instanceof Error ? notifRes.reason.message : String(notifRes.reason)
+            );
+          }
+          if (reconRes.status === "rejected") {
+            logger.warn("User reconciliation scan rejected", "AutomationCron", { userId: uid });
           }
         }
       } catch (recScanErr) {
-        logger.warn("Non-blocking scheduled reconciliation scan skipped", "AutomationCron", {
+        logger.warn("Non-blocking scheduled reconciliation/notification scan skipped", "AutomationCron", {
           error: recScanErr instanceof Error ? recScanErr.message : String(recScanErr),
         });
       }
@@ -327,6 +351,9 @@ async function handleAutomationCron(req: NextRequest) {
     if (outboxSummary !== null) {
       subJobOutcomes.push(outboxSummary.success !== false);
     }
+    if (notificationErrors.length > 0 && notificationsSyncedUsers === 0) {
+      subJobOutcomes.push(false);
+    }
 
     const hasFailure = subJobOutcomes.some((ok) => !ok);
     const overallStatus =
@@ -364,6 +391,8 @@ async function handleAutomationCron(req: NextRequest) {
       ...(outboxSummary !== null ? { outbox: outboxSummary } : {}),
       ...(emailAlertsSummary !== null ? { emailAlerts: emailAlertsSummary } : {}),
       reconciliationUsersScanned,
+      notificationsSyncedUsers,
+      notificationErrorsCount: notificationErrors.length,
       execution: {
         jobName: claim.jobName,
         slot: claim.slot,

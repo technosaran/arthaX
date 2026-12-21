@@ -73,19 +73,11 @@ export const GET = createApiRoute({
 
     if (error) {
       if (isMissingRelationError(error)) {
-        return apiSuccess(
-          {
-            loans: [],
-            summary: {
-              totalOutstanding: 0,
-              unlinkedOutstanding: 0,
-              totalMonthlyEmi: 0,
-              activeCount: 0,
-              weightedAvgRatePct: 0,
-            },
-          },
+        return apiError(
+          "Loans schema migration has not been installed on this database yet.",
+          "SCHEMA_MIGRATION_PENDING",
+          503,
           undefined,
-          200,
           req
         );
       }

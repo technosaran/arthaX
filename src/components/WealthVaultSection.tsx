@@ -253,6 +253,7 @@ export default function WealthVaultSection() {
   } | null>(null);
 
   const [fixedDeposits, setFixedDeposits] = useState<FixedDepositRow[]>([]);
+  const [vaultWarnings, setVaultWarnings] = useState<string[]>([]);
   const [fdSummary, setFdSummary] = useState<{ totalPrincipal?: number; totalMaturityValue?: number; maturingWithin60d?: number }>({});
   const [fdBank, setFdBank] = useState("");
   const [fdName, setFdName] = useState("");
@@ -345,6 +346,7 @@ export default function WealthVaultSection() {
         fetch("/api/v1/settings/assumptions"),
       ]);
       const wJson = (await readJsonSafe(wRes)) as {
+        error?: { message?: string; code?: string };
         data?: {
           properties?: PropertyRow[];
           policies?: PolicyRow[];
@@ -354,13 +356,29 @@ export default function WealthVaultSection() {
       } | null;
       const aJson = (await readJsonSafe(aRes)) as { data?: LoanAccountOption[] } | null;
       const fdJson = (await readJsonSafe(fdRes)) as {
+        error?: { message?: string; code?: string };
         data?: { fixedDeposits?: FixedDepositRow[]; summary?: { totalPrincipal?: number; totalMaturityValue?: number; maturingWithin60d?: number } };
       } | null;
-      const vehJson = (await readJsonSafe(vehRes)) as { data?: { vehicles?: VehicleRow[] } } | null;
+      const vehJson = (await readJsonSafe(vehRes)) as {
+        error?: { message?: string; code?: string };
+        data?: { vehicles?: VehicleRow[] };
+      } | null;
       const famJson = (await readJsonSafe(famRes)) as { data?: { members?: unknown[] } } | null;
       const assumpJson = (await readJsonSafe(assumpRes)) as {
         data?: { retirement_assumptions?: { currentAge?: number; retirementAge?: number; monthlyRetExpense?: number } };
       } | null;
+
+      const nextWarnings: string[] = [];
+      if (!wRes.ok) {
+        nextWarnings.push(wJson?.error?.message || `Wealth vault core data unavailable (HTTP ${wRes.status}).`);
+      }
+      if (!fdRes.ok) {
+        nextWarnings.push(fdJson?.error?.message || `Fixed deposits unavailable (HTTP ${fdRes.status}).`);
+      }
+      if (!vehRes.ok) {
+        nextWarnings.push(vehJson?.error?.message || `Vehicles registry unavailable (HTTP ${vehRes.status}).`);
+      }
+      setVaultWarnings(nextWarnings);
 
       if (wRes.ok && wJson?.data) {
         setProperties(wJson.data.properties || []);
@@ -922,6 +940,18 @@ export default function WealthVaultSection() {
           title="Wealth Vault"
           description="Track Real Estate, Insurance Adequacy, and Retirement Corpus (EPF/PPF/NPS) without double-counting loans."
         />
+
+        {vaultWarnings.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 space-y-1"
+          >
+            <div className="font-semibold">Some wealth modules are currently unavailable:</div>
+            {vaultWarnings.map((warning) => (
+              <div key={warning}>{warning}</div>
+            ))}
+          </div>
+        )}
 
         {/* Summary Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">

@@ -24,17 +24,28 @@ export const GET = createApiRoute({
   handler: async ({ userId, query, req }) => {
     const assetFilter = (query.get("assetClass") || "").trim().toUpperCase();
 
-    const safeSelect = async (table: string, cols = "*") => {
+    type SelectOutcome = {
+      table: string;
+      data: Array<Record<string, unknown>>;
+      status: "AVAILABLE" | "MISSING_SCHEMA" | "ERROR";
+      error: unknown;
+    };
+    const safeSelect = async (table: string, cols = "*"): Promise<SelectOutcome> => {
       try {
         const res = await supabaseAdmin.from(table).select(cols).eq("user_id", userId!).limit(300);
-        if (res.error && !isMissingRelationError(res.error)) return { data: [], error: res.error };
-        return { data: (res.data || []) as unknown as Array<Record<string, unknown>>, error: null };
-      } catch {
-        return { data: [] as Array<Record<string, unknown>>, error: null };
+        if (res.error) {
+          if (isMissingRelationError(res.error)) {
+            return { table, data: [], status: "MISSING_SCHEMA", error: res.error };
+          }
+          return { table, data: [], status: "ERROR", error: res.error };
+        }
+        return { table, data: (res.data || []) as unknown as Array<Record<string, unknown>>, status: "AVAILABLE", error: null };
+      } catch (err) {
+        return { table, data: [], status: "ERROR", error: err };
       }
     };
 
-    const [stocksRes, mfRes, bondRes, bullionRes, cryptoRes, fnoRes] = await Promise.all([
+    const allOutcomes = await Promise.all([
       safeSelect("stock_transactions"),
       safeSelect("mutual_fund_transactions"),
       safeSelect("bond_transactions"),
@@ -42,10 +53,15 @@ export const GET = createApiRoute({
       safeSelect("crypto_trades"),
       safeSelect("fno_trades"),
     ]);
+    const [stocksRes, mfRes, bondRes, bullionRes, cryptoRes, fnoRes] = allOutcomes;
 
-    if (stocksRes.error) {
+    if (stocksRes.status === "ERROR" || allOutcomes.every((o) => o.status !== "AVAILABLE")) {
       return apiError("Failed to aggregate investment ledger.", "DATABASE_ERROR", 500, undefined, req);
     }
+
+    const failedSources = allOutcomes.filter((o) => o.status === "ERROR").map((o) => o.table);
+    const missingSchemaSources = allOutcomes.filter((o) => o.status === "MISSING_SCHEMA").map((o) => o.table);
+    const degraded = failedSources.length > 0 || missingSchemaSources.length > 0;
 
     const entries: UnifiedInvestmentLedgerEntry[] = [];
 
@@ -161,6 +177,10 @@ export const GET = createApiRoute({
       {
         entries: filtered.slice(0, 250),
         totalCount: filtered.length,
+        degraded,
+        failedSources,
+        missingSchemaSources,
+        dataCompleteness: degraded ? "PARTIAL" : "COMPLETE",
       },
       undefined,
       200,

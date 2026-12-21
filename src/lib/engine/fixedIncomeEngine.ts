@@ -22,6 +22,7 @@ export interface FixedIncomeInstrumentInput {
   last_coupon_date?: string | null;
   years_to_maturity?: number;
   reinvest_years?: number;
+  payout_method?: string;
 }
 
 function parseIsoDateUTC(raw?: string | null): Date | null {
@@ -230,19 +231,56 @@ export function calculateFdMaturityTS(
   tenureDays: number,
   compoundingFrequency = 4,
   reinvestRatePct?: number | null,
-  reinvestYears = 0
+  reinvestYears = 0,
+  payoutMethod = "CUMULATIVE"
 ): {
   principal?: number;
   maturity_value: number;
   interest_earned: number;
+  total_payout_received?: number;
+  periodic_payout_amount?: number;
+  payout_method?: string;
+  compounding_applied?: boolean;
   reinvested_projected_value?: number | null;
 } {
+  const method = String(payoutMethod || "CUMULATIVE").trim().toUpperCase();
   if (principal <= 0 || tenureDays <= 0) {
-    return { maturity_value: 0.0, interest_earned: 0.0 };
+    return {
+      maturity_value: 0.0,
+      interest_earned: 0.0,
+      total_payout_received: 0.0,
+      periodic_payout_amount: 0.0,
+      payout_method: method,
+      compounding_applied: false,
+    };
   }
   const years = tenureDays / 365.0;
-  const n = Math.max(1, compoundingFrequency);
   const r = Math.max(0.0, annualRatePct) / 100.0;
+
+  if (method !== "CUMULATIVE") {
+    const payoutFreq = method.includes("MONTH") ? 12 : method.includes("QUARTER") ? 4 : 1;
+    const totalInterest = principal * r * years;
+    const periodicPayout = (principal * r) / payoutFreq;
+    const totalReceived = principal + totalInterest;
+    let reinvested: number | null = null;
+    if (reinvestYears > 0) {
+      const rr = (reinvestRatePct ?? annualRatePct) / 100.0;
+      const n = Math.max(1, compoundingFrequency);
+      reinvested = roundMoney(principal * Math.pow(1.0 + rr / n, n * reinvestYears));
+    }
+    return {
+      principal: roundMoney(principal),
+      maturity_value: roundMoney(principal),
+      interest_earned: roundMoney(totalInterest),
+      total_payout_received: roundMoney(totalReceived),
+      periodic_payout_amount: roundMoney(periodicPayout),
+      payout_method: method,
+      compounding_applied: false,
+      reinvested_projected_value: reinvested,
+    };
+  }
+
+  const n = Math.max(1, compoundingFrequency);
   const maturity = principal * Math.pow(1.0 + r / n, n * years);
   let reinvested = maturity;
   if (reinvestYears > 0) {
@@ -253,6 +291,10 @@ export function calculateFdMaturityTS(
     principal: roundMoney(principal),
     maturity_value: roundMoney(maturity),
     interest_earned: roundMoney(maturity - principal),
+    total_payout_received: roundMoney(maturity),
+    periodic_payout_amount: 0.0,
+    payout_method: "CUMULATIVE",
+    compounding_applied: true,
     reinvested_projected_value: reinvestYears > 0 ? roundMoney(reinvested) : null,
   };
 }
@@ -264,6 +306,7 @@ export function calculateFdPrematureWithdrawalTS(params: {
   elapsedDays: number;
   totalTenureDays: number;
   compoundingFrequency?: string | number;
+  payoutMethod?: string;
 }): {
   effective_rate_pct: number;
   premature_value: number;
@@ -272,21 +315,25 @@ export function calculateFdPrematureWithdrawalTS(params: {
   penalty_foregone_interest: number;
 } {
   const n = compoundingPeriodsPerYear(params.compoundingFrequency);
+  const payoutMethod = String(params.payoutMethod || "CUMULATIVE").trim().toUpperCase();
   const elapsed = Math.max(0, params.elapsedDays);
   const effectiveRate = Math.max(0, params.contractedRatePct - Math.max(0, params.penaltyPct));
   const prematureRes =
     elapsed > 0
-      ? calculateFdMaturityTS(params.principal, effectiveRate, elapsed, n)
+      ? calculateFdMaturityTS(params.principal, effectiveRate, elapsed, n, null, 0, payoutMethod)
       : { maturity_value: roundMoney(params.principal), interest_earned: 0 };
   const contractedToDateRes =
     elapsed > 0
-      ? calculateFdMaturityTS(params.principal, params.contractedRatePct, elapsed, n)
+      ? calculateFdMaturityTS(params.principal, params.contractedRatePct, elapsed, n, null, 0, payoutMethod)
       : { maturity_value: roundMoney(params.principal), interest_earned: 0 };
   const fullMatRes = calculateFdMaturityTS(
     params.principal,
     params.contractedRatePct,
     Math.max(1, params.totalTenureDays),
-    n
+    n,
+    null,
+    0,
+    payoutMethod
   );
 
   return {
@@ -295,7 +342,7 @@ export function calculateFdPrematureWithdrawalTS(params: {
     interest_earned: prematureRes.interest_earned,
     full_maturity_value: fullMatRes.maturity_value,
     penalty_foregone_interest: roundMoney(
-      Math.max(0, contractedToDateRes.maturity_value - prematureRes.maturity_value)
+      Math.max(0, (contractedToDateRes.total_payout_received ?? contractedToDateRes.maturity_value) - (prematureRes.total_payout_received ?? prematureRes.maturity_value))
     ),
   };
 }
@@ -416,7 +463,8 @@ export function executeFixedIncomeTS(inputs: {
         Math.max(1, diffDaysUTC(matDate, asOf)),
         4,
         null,
-        Number(inst.reinvest_years || 0)
+        Number(inst.reinvest_years || 0),
+        String(inst.payout_method || "CUMULATIVE")
       );
     }
 

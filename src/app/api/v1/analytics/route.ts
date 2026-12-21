@@ -747,14 +747,23 @@ export const GET = createApiRoute({
       if (loansResult.status === "ERROR") {
         degradedSources.push("loans");
         staleWarnings.push("Loans could not be loaded; loan liabilities may be incomplete.");
+      } else if (loansResult.status === "MISSING_TABLE") {
+        degradedSources.push("loans");
+        staleWarnings.push("Loans schema migration is pending; active loan liabilities excluded from verified totals.");
       }
       if (fdResult.status === "ERROR") {
         degradedSources.push("fixed_deposits");
         staleWarnings.push("Fixed deposits could not be loaded; FD assets may be incomplete.");
+      } else if (fdResult.status === "MISSING_TABLE") {
+        degradedSources.push("fixed_deposits");
+        staleWarnings.push("Fixed deposits schema migration is pending; FD assets excluded from verified totals.");
       }
       if (vehiclesResult.status === "ERROR") {
         degradedSources.push("vehicles");
         staleWarnings.push("Vehicles could not be loaded; vehicle valuation excluded.");
+      } else if (vehiclesResult.status === "MISSING_TABLE") {
+        degradedSources.push("vehicles");
+        staleWarnings.push("Vehicles schema migration is pending; vehicle assets excluded from verified totals.");
       }
 
       const monthMap = new Map<string, { income: number; expenses: number }>();
@@ -800,9 +809,14 @@ export const GET = createApiRoute({
         crypto: "AVAILABLE",
         realEstate: realEstateResult.status,
         retirement: retirementResult.status,
+        loans: loansResult.status,
+        fixedDeposits: fdResult.status,
+        vehicles: vehiclesResult.status,
         snapshots: snapshotsStatus,
         stockTransactions: stockTxResult.status,
         mutualFundTransactions: mfTxResult.status,
+        historicalExpenses: histExpensesResult.status,
+        historicalIncome: histIncomeResult.status,
         reconciliationIssues: openReconIssuesResult.status,
       };
       const computedAt = new Date().toISOString();

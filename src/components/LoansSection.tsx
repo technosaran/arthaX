@@ -104,20 +104,37 @@ export default function LoansSection() {
   const [scenarioRateDelta, setScenarioRateDelta] = useState("0");
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
   const [simLoading, setSimLoading] = useState(false);
+  const [loadWarning, setLoadWarning] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     if (!user) return;
     setLoading(true);
+    setLoadWarning(null);
     try {
-      const [loansRes, accRes] = await Promise.all([
-        fetchWithNetworkRetry("/api/v1/loans").then((r) => (r.ok ? readJsonSafe<{ data?: { loans: LoanRecord[]; summary: LoanSummary } }>(r) : null)),
-        fetchWithNetworkRetry("/api/v1/accounts").then((r) => (r.ok ? readJsonSafe<{ data?: Array<{ id: string; name: string; type: string; classification?: string }> }>(r) : null)),
+      const [loansResp, accResp] = await Promise.all([
+        fetchWithNetworkRetry("/api/v1/loans"),
+        fetchWithNetworkRetry("/api/v1/accounts"),
       ]);
-      const loadedLoans = loansRes?.data?.loans || [];
-      setLoans(loadedLoans);
-      if (loansRes?.data?.summary) setSummary(loansRes.data.summary);
+      const loansJson = await readJsonSafe<{
+        success?: boolean;
+        error?: { message?: string; code?: string };
+        data?: { loans: LoanRecord[]; summary: LoanSummary };
+      }>(loansResp);
+      const accRes = accResp.ok
+        ? await readJsonSafe<{ data?: Array<{ id: string; name: string; type: string; classification?: string }> }>(accResp)
+        : null;
+      if (!loansResp.ok || !loansJson?.success) {
+        setLoadWarning(
+          loansJson?.error?.message ||
+            "Loans data could not be loaded (check if pending database migrations are applied)."
+        );
+      } else {
+        const loadedLoans = loansJson?.data?.loans || [];
+        setLoans(loadedLoans);
+        if (loansJson?.data?.summary) setSummary(loansJson.data.summary);
+        setSelectedLoanId((prev) => prev || loadedLoans[0]?.id || "");
+      }
       if (Array.isArray(accRes?.data)) setAccounts(accRes.data);
-      setSelectedLoanId((prev) => prev || loadedLoans[0]?.id || "");
     } finally {
       setLoading(false);
     }
@@ -264,6 +281,12 @@ export default function LoansSection() {
           </p>
         </div>
       </div>
+
+      {loadWarning && (
+        <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-300">
+          {loadWarning}
+        </div>
+      )}
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">

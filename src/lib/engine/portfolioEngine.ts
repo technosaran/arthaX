@@ -337,7 +337,7 @@ export function executePortfolioMetricsTS(inputs: {
 
   const BUY_TYPES = new Set(["BUY", "SIP", "INVESTMENT", "PURCHASE", "SWITCH_IN", "RIGHTS", "ALLOTMENT", "MERGER_IN", "DRIP", "DIVIDEND_REINVEST"]);
   const CONTRIBUTION_TYPES = new Set(["CONTRIBUTION", "DEPOSIT", "TOP_UP", "CASH_IN", "CAPITAL_IN"]);
-  const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "MERGER_OUT", "BUYBACK"]);
+  const SELL_TYPES = new Set(["SELL", "REDEEM", "SWP", "SWITCH_OUT", "MATURITY_REDEMPTION", "BUYBACK"]);
   const WITHDRAWAL_TYPES = new Set(["WITHDRAWAL", "CASH_OUT", "PAYOUT", "CAPITAL_OUT"]);
   const INCOME_TYPES = new Set(["DIVIDEND", "COUPON_PAYOUT", "INTEREST"]);
   const CHARGE_TYPES = new Set(["CHARGE", "CHARGES", "FEE", "FEES", "BROKERAGE", "AMC", "STT", "STAMP_DUTY", "TAX", "TAXES", "DP_CHARGE"]);
@@ -459,6 +459,45 @@ export function executePortfolioMetricsTS(inputs: {
       }
       return;
     }
+    if (tType === "DEMERGER") {
+      const demergerRatio = Number(tx.cost_split_ratio ?? tx.split_ratio ?? tx.ratio ?? 0);
+      fifoEvents.push({
+        ms,
+        order: 0,
+        idx,
+        tType,
+        instrKey,
+        aliasKeys,
+        amt: Math.max(0, amt),
+        qty,
+        charges,
+        splitRatio: Number.isFinite(demergerRatio) ? demergerRatio : 0,
+        buyChargePerUnit: 0,
+      });
+      if (charges > 0) {
+        datedFlows.push({ ms, amount: -charges });
+      }
+      return;
+    }
+    if (tType === "MERGER_OUT") {
+      fifoEvents.push({
+        ms,
+        order: 3,
+        idx,
+        tType,
+        instrKey,
+        aliasKeys,
+        amt: Math.max(0, amt),
+        qty,
+        charges,
+        splitRatio: 0,
+        buyChargePerUnit: 0,
+      });
+      if (charges > 0) {
+        datedFlows.push({ ms, amount: -charges });
+      }
+      return;
+    }
 
     if (amt <= 0) {
       if (SELL_TYPES.has(tType) && qty > 0) {
@@ -556,6 +595,27 @@ export function executePortfolioMetricsTS(inputs: {
           lot.unitCost /= ratio;
           lot.buyChargePerUnit /= ratio;
         }
+      }
+      continue;
+    }
+    if (ev.tType === "DEMERGER") {
+      if (ev.splitRatio > 0 && ev.splitRatio < 1) {
+        const retainFactor = 1 - ev.splitRatio;
+        for (const lot of lots) {
+          lot.unitCost *= retainFactor;
+          lot.buyChargePerUnit *= retainFactor;
+        }
+      }
+      continue;
+    }
+    if (ev.tType === "MERGER_OUT") {
+      let remaining = ev.qty;
+      while (remaining > 1e-6 && lots.length > 0) {
+        const lot = lots[0];
+        const take = Math.min(remaining, lot.units);
+        lot.units -= take;
+        remaining -= take;
+        if (lot.units <= 1e-6) lots.shift();
       }
       continue;
     }

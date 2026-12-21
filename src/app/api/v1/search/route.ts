@@ -41,15 +41,33 @@ export const GET = createApiRoute({
     const q = rawQ.toLowerCase();
     const limit = Math.min(50, Math.max(5, Number(query.get("limit") || 30) || 30));
 
-    const safeSelect = async (table: string, cols = "*", max = 150) => {
+    type SearchSourceStatus = "AVAILABLE" | "MISSING_SCHEMA" | "ERROR";
+    const safeSelect = async (
+      sourceName: string,
+      table: string,
+      cols = "*",
+      max = 150
+    ): Promise<{ sourceName: string; data: Array<Record<string, unknown>>; status: SearchSourceStatus; errorMessage?: string }> => {
       try {
         const res = await supabaseAdmin.from(table).select(cols).eq("user_id", userId!).limit(max);
-        if (res.error && !isMissingRelationError(res.error)) {
-          return { data: [] as Array<Record<string, unknown>>, error: res.error };
+        if (res.error) {
+          if (isMissingRelationError(res.error)) {
+            return { sourceName, data: [], status: "MISSING_SCHEMA", errorMessage: res.error.message };
+          }
+          return { sourceName, data: [], status: "ERROR", errorMessage: res.error.message };
         }
-        return { data: (res.data || []) as unknown as Array<Record<string, unknown>>, error: null };
-      } catch {
-        return { data: [] as Array<Record<string, unknown>>, error: null };
+        return {
+          sourceName,
+          data: (res.data || []) as unknown as Array<Record<string, unknown>>,
+          status: "AVAILABLE",
+        };
+      } catch (err) {
+        return {
+          sourceName,
+          data: [],
+          status: "ERROR",
+          errorMessage: err instanceof Error ? err.message : "Query exception",
+        };
       }
     };
 
@@ -73,25 +91,60 @@ export const GET = createApiRoute({
       retirement,
       docs,
     ] = await Promise.all([
-      safeSelect("accounts", "id, name, type, balance, classification"),
-      safeSelect("expenses", "id, title, category, amount, expense_date, merchant_name"),
-      safeSelect("income", "id, title, category, amount, received_date"),
-      safeSelect("loans", "id, name, loan_type, lender, outstanding_principal"),
-      safeSelect("fixed_deposits", "id, bank_name, deposit_name, principal_amount, maturity_date"),
-      safeSelect("vehicles", "id, name, vehicle_type, current_estimated_value"),
-      safeSelect("stock_holdings", "id, symbol, company_name, sector, quantity, current_price"),
-      safeSelect("mutual_fund_holdings", "id, scheme_name, amc_name, category, invested_amount"),
-      safeSelect("bond_holdings", "id, name, bond_name, isin, issuer_name, bond_type, face_value, quantity"),
-      safeSelect("bullion_holdings", "id, metal, purity, weight_grams, storage_location"),
-      safeSelect("crypto_holdings", "id, asset, name, total_value_usd"),
-      safeSelect("fno_positions", "id, symbol, instrument_type, status, quantity"),
-      safeSelect("family_goals", "id, title, category, target_amount, current_amount"),
-      safeSelect("family_members", "id, name, relation, role"),
-      safeSelect("insurance_policies", "id, policy_name, provider, policy_type, coverage_amount, nominee_name"),
-      safeSelect("real_estate_properties", "id, name, property_type, current_valuation"),
-      safeSelect("retirement_accounts", "id, account_name, scheme_type, current_balance"),
-      safeSelect("financial_document_vault", "id, title, document_type, issuer_or_counterparty, financial_year, tags"),
+      safeSelect("accounts", "accounts", "id, name, type, balance, classification"),
+      safeSelect("expenses", "expenses", "id, title, category, amount, expense_date, merchant_name"),
+      safeSelect("income", "income", "id, title, category, amount, received_date"),
+      safeSelect("loans", "loans", "id, name, loan_type, lender, outstanding_principal"),
+      safeSelect("fixed_deposits", "fixed_deposits", "id, bank_name, deposit_name, principal_amount, maturity_date"),
+      safeSelect("vehicles", "vehicles", "id, name, vehicle_type, current_estimated_value"),
+      safeSelect("stock_holdings", "stock_holdings", "id, symbol, company_name, sector, quantity, current_price"),
+      safeSelect("mutual_fund_holdings", "mutual_fund_holdings", "id, scheme_name, amc_name, category, invested_amount"),
+      safeSelect("bond_holdings", "bond_holdings", "id, name, bond_name, isin, issuer_name, bond_type, face_value, quantity"),
+      safeSelect("bullion_holdings", "bullion_holdings", "id, metal, purity, weight_grams, storage_location"),
+      safeSelect("crypto_holdings", "crypto_holdings", "id, asset, name, total_value_usd"),
+      safeSelect("fno_positions", "fno_positions", "id, symbol, instrument_type, status, quantity"),
+      safeSelect("family_goals", "family_goals", "id, title, category, target_amount, current_amount"),
+      safeSelect("family_members", "family_members", "id, name, relation, role"),
+      safeSelect("insurance_policies", "insurance_policies", "id, policy_name, provider, policy_type, coverage_amount, nominee_name"),
+      safeSelect("real_estate_properties", "real_estate_properties", "id, name, property_type, current_valuation"),
+      safeSelect("retirement_accounts", "retirement_accounts", "id, account_name, scheme_type, current_balance"),
+      safeSelect("financial_document_vault", "financial_document_vault", "id, title, document_type, issuer_or_counterparty, financial_year, tags"),
     ]);
+
+    const allSources = [
+      accounts,
+      expenses,
+      income,
+      loans,
+      fds,
+      vehicles,
+      stocks,
+      mfs,
+      bonds,
+      bullion,
+      crypto,
+      fno,
+      goals,
+      family,
+      insurance,
+      realEstate,
+      retirement,
+      docs,
+    ];
+    const failedSources = allSources.filter((s) => s.status === "ERROR").map((s) => s.sourceName);
+    const missingSchemaSources = allSources.filter((s) => s.status === "MISSING_SCHEMA").map((s) => s.sourceName);
+
+    const coreAllErrored =
+      accounts.status === "ERROR" && expenses.status === "ERROR" && income.status === "ERROR";
+    if (failedSources.length === allSources.length || coreAllErrored) {
+      return apiError(
+        "Financial search is temporarily unavailable because database queries failed.",
+        "DATABASE_UNAVAILABLE",
+        503,
+        { failedSources, missingSchemaSources },
+        req
+      );
+    }
 
     const matches = (parts: Array<unknown>) =>
       parts
@@ -325,13 +378,26 @@ export const GET = createApiRoute({
       }
     }
 
-    if (accounts.error) {
-      return apiError("Global search failed on core data.", "DATABASE_ERROR", 500, undefined, req);
+    if (accounts.status === "ERROR") {
+      return apiError(
+        "Global search failed on core accounts table.",
+        "DATABASE_UNAVAILABLE",
+        503,
+        { failedSources, missingSchemaSources },
+        req
+      );
     }
+
+    const degraded = failedSources.length > 0 || missingSchemaSources.length > 0;
+    const status = degraded ? "PARTIAL_RESULTS" : "COMPLETE";
 
     return apiSuccess(
       {
         query: rawQ,
+        status,
+        degraded,
+        failedSources,
+        missingSchemaSources,
         totalMatches: results.length,
         results: results.slice(0, limit),
       },

@@ -774,7 +774,7 @@ class InvestmentEngine(BaseCalculator):
                     st["review_required"] = True
                     _append_unique(st["review_reasons"], "INVALID_TRANSACTION_DATE")
 
-            if t_up in BUY_TYPES or t_up in ("BONUS", "SPLIT") or t_up in SELL_TYPES:
+            if t_up in BUY_TYPES or t_up in ("BONUS", "SPLIT", "DEMERGER") or t_up in SELL_TYPES:
                 flag_key = "has_dated_lot_events" if parsed_dt is not None else "has_undated_lot_events"
                 bucket_stats[b_key][flag_key] = True
 
@@ -846,12 +846,15 @@ class InvestmentEngine(BaseCalculator):
             elif tx_type == "SPLIT":
                 _apply_split_tx(tx, b_key, parsed_dt, fifo_lots[b_key], seen_splits, st)
             elif tx_type == "DEMERGER":
-                demerger_ratio = to_decimal(tx.get("cost_split_ratio") or tx.get("split_ratio") or Decimal("0"))
+                demerger_ratio = to_decimal(tx.get("cost_split_ratio") or tx.get("split_ratio") or tx.get("ratio") or Decimal("0"))
                 if Decimal("0") < demerger_ratio < Decimal("1"):
                     retain_factor = Decimal("1") - demerger_ratio
                     for lot in fifo_lots[b_key]:
-                        lot["unit_cost"] = lot["unit_cost"] * retain_factor
-                        lot["buy_charge_per_unit"] = lot["buy_charge_per_unit"] * retain_factor
+                        if lot.get("cost_known"):
+                            lot["remaining_cost"] = lot["remaining_cost"] * retain_factor
+                    if charges > Decimal("0"):
+                        total_standalone_charges += charges
+                        st["standalone_charges"] += charges
                 else:
                     st["review_required"] = True
                     _append_unique(st["review_reasons"], "INVALID_DEMERGER_COST_SPLIT_RATIO")

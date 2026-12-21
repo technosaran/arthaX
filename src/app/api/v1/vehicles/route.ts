@@ -57,7 +57,13 @@ export const GET = createApiRoute({
 
     if (error) {
       if (isMissingRelationError(error)) {
-        return apiSuccess({ vehicles: [], summary: { totalValuation: 0, totalPurchaseCost: 0, count: 0 } }, undefined, 200, req);
+        return apiError(
+          "Vehicles schema migration has not been installed on this database yet.",
+          "SCHEMA_MIGRATION_PENDING",
+          503,
+          undefined,
+          req
+        );
       }
       return apiError("Failed to fetch vehicles.", "DATABASE_ERROR", 500, undefined, req);
     }

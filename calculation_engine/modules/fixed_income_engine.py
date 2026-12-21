@@ -155,13 +155,49 @@ def calculate_fd_maturity(
     compounding_frequency: int = 4,
     reinvest_rate_pct: Optional[float] = None,
     reinvest_years: int = 0,
+    payout_method: str = "CUMULATIVE",
 ) -> Dict[str, Any]:
-    """Computes quarterly-compounded Fixed Deposit maturity and optional reinvestment projection."""
+    """
+    Computes Fixed Deposit maturity and interest projections.
+    - CUMULATIVE: Interest compounds into principal and pays out at maturity.
+    - MONTHLY_PAYOUT / QUARTERLY_PAYOUT / ANNUAL_PAYOUT: Interest is distributed
+      periodically (simple annualized accrual); principal is returned at maturity without compounding.
+    """
     if principal <= 0 or tenure_days <= 0:
-        return {"maturity_value": 0.0, "interest_earned": 0.0}
+        return {
+            "maturity_value": 0.0,
+            "interest_earned": 0.0,
+            "total_payout_received": 0.0,
+            "periodic_payout_amount": 0.0,
+            "payout_method": str(payout_method or "CUMULATIVE").upper(),
+            "compounding_applied": False,
+        }
     years = tenure_days / 365.0
-    n = max(1, compounding_frequency)
     r = max(0.0, annual_rate_pct) / 100.0
+    method = str(payout_method or "CUMULATIVE").strip().upper()
+
+    if method != "CUMULATIVE":
+        payout_freq = 12 if "MONTH" in method else (4 if "QUARTER" in method else 1)
+        total_interest = principal * r * years
+        periodic_payout = (principal * r) / payout_freq
+        total_received = principal + total_interest
+        reinvested = None
+        if reinvest_years > 0:
+            rr = (reinvest_rate_pct if reinvest_rate_pct is not None else annual_rate_pct) / 100.0
+            n = max(1, compounding_frequency)
+            reinvested = principal * ((1.0 + rr / n) ** (n * reinvest_years))
+        return {
+            "principal": _round2(principal),
+            "maturity_value": _round2(principal),
+            "interest_earned": _round2(total_interest),
+            "total_payout_received": _round2(total_received),
+            "periodic_payout_amount": _round2(periodic_payout),
+            "payout_method": method,
+            "compounding_applied": False,
+            "reinvested_projected_value": _round2(reinvested) if reinvested is not None else None,
+        }
+
+    n = max(1, compounding_frequency)
     maturity = principal * ((1.0 + r / n) ** (n * years))
     reinvested = maturity
     if reinvest_years > 0:
@@ -171,6 +207,10 @@ def calculate_fd_maturity(
         "principal": _round2(principal),
         "maturity_value": _round2(maturity),
         "interest_earned": _round2(maturity - principal),
+        "total_payout_received": _round2(maturity),
+        "periodic_payout_amount": 0.0,
+        "payout_method": "CUMULATIVE",
+        "compounding_applied": True,
         "reinvested_projected_value": _round2(reinvested) if reinvest_years > 0 else None,
     }
 
@@ -266,6 +306,7 @@ class FixedIncomeEngine(BaseCalculator):
                     coupon_pct,
                     max(1, (mat_date - as_of).days),
                     reinvest_years=int(inst.get("reinvest_years", 0)),
+                    payout_method=str(inst.get("payout_method") or "CUMULATIVE"),
                 )
 
             analyzed.append({

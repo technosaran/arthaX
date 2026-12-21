@@ -9,6 +9,7 @@ vi.mock("@/utils/supabase/admin", () => ({
       insert: vi.fn().mockReturnThis(),
       update: vi.fn().mockReturnThis(),
       eq: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockResolvedValue({ data: [{ user_id: "user-123" }], error: null }),
       lt: vi.fn().mockResolvedValue({ data: [], error: null }),
       neq: vi.fn().mockResolvedValue({
         data: [
@@ -37,6 +38,48 @@ vi.mock("@/utils/gmail", () => ({
     transactionsImported: 15,
     duplicatesSkipped: 2,
   }),
+}));
+
+vi.mock("@/utils/recurringJobs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/utils/recurringJobs")>();
+  return {
+    ...actual,
+    runRecurringJobs: vi.fn().mockResolvedValue({ success: true, executed: 0, errors: [] }),
+  };
+});
+
+vi.mock("@/utils/zerodhaCron", () => ({
+  runZerodhaCronSync: vi.fn().mockResolvedValue({ success: true, status: "completed" }),
+}));
+
+vi.mock("@/utils/taxAutoUpdater", () => ({
+  checkAndAutoUpdateTaxRules: vi.fn().mockResolvedValue({ success: true }),
+}));
+
+vi.mock("@/utils/outboxWorker", () => ({
+  processOutboxBatch: vi.fn().mockResolvedValue({
+    success: true,
+    status: "completed",
+    workerId: "test",
+    correlationId: "test",
+    recovered: 0,
+    claimed: 0,
+    completed: 0,
+    failed: 0,
+    errors: [],
+  }),
+}));
+
+vi.mock("@/lib/backend/emailAlerts", () => ({
+  runScheduledEmailAlertsBatch: vi.fn().mockResolvedValue({ success: true, checkedUsers: 0, emailsSent: 0, errors: [] }),
+}));
+
+vi.mock("@/lib/backend/reconciliationScanner", () => ({
+  syncUserReconciliationIssues: vi.fn().mockResolvedValue({ scanned: 1 }),
+}));
+
+vi.mock("@/lib/backend/inAppNotifications", () => ({
+  syncInAppNotificationsForUser: vi.fn().mockResolvedValue({ created: 1 }),
 }));
 
 describe("Universal Automation Cron Route Suite", () => {
@@ -76,6 +119,26 @@ describe("Universal Automation Cron Route Suite", () => {
     expect(json.status).toBe("completed");
     expect(json.processedUsers).toBe(1);
     expect(json.results[0].transactionsImported).toBe(15);
+  });
+
+  it("discovers users from notification_preferences, loans, and fixed_deposits during scheduled sub-cron notification sync", async () => {
+    process.env.RUN_SUB_CRONS_IN_TEST = "1";
+    const { syncInAppNotificationsForUser } = await import("@/lib/backend/inAppNotifications");
+
+    const req = new NextRequest("http://localhost:3000/api/v1/automation/cron", {
+      method: "GET",
+      headers: {
+        authorization: "Bearer test-cron-secret-12345",
+      },
+    });
+
+    const res = await handleAutomationCronGet(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.status).toBe("completed");
+    expect(json.notificationsSyncedUsers).toBeGreaterThanOrEqual(1);
+    expect(json.notificationErrorsCount).toBe(0);
+    expect(syncInAppNotificationsForUser).toHaveBeenCalledWith("user-123");
   });
 
   it("handles valid POST requests from external cron invokers", async () => {

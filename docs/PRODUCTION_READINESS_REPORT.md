@@ -1,14 +1,14 @@
 # ArthaX — Production Readiness & Evolution Implementation Report
 
 **Report Date:** 2026-12-21  
-**Base Commit Audited:** `7bae190` (`main`)  
-**Scope:** Complete Financial Platform Feature Expansion & Post-Implementation Hardening across Banking, Credit Cards (APR/Min Due/Payoff), Loans (`loans` + `LoansSection`), Fixed Deposits & Vehicles, FixedIncomeEngine 1:1 TS parity, Mutual Fund Overlap & Benchmarks, Cross-Asset Investment Ledger & Corporate Actions, Tax Dividends/Open Lots/`.xlsx` Workbook, Goal Priority/Monte Carlo/Allocator, Durable In-App Notification Center, Persistent AI Copilot Threads, Financial Timeline & Nominee Coverage Matrix, Global 17-entity Search, Zero-Dependency `.xlsx` Export, Offline Degraded UX (`OfflineBanner` + `truthMetadata`), and forward migration `20261223000001_master_feature_expansion.sql`.
+**Base Commit Audited & Stabilized:** `fc8584e` (`main` + post-commit stabilization hardening)  
+**Scope:** Stabilization & Independent Reference Verification Pass on `fc8584e` across Global Search fail-closed error handling, Missing-Schema (`42P01`) `503 SCHEMA_MIGRATION_PENDING` & Truth Layer `INCOMPLETE` propagation, `Decimal`/Integer-Paise What-If trajectories, FD Periodic Payout vs Cumulative compounding separation, Corporate Action (`DEMERGER` Sec 49(2C), `MERGER_OUT` Sec 47(vii), `SPLIT`, `BONUS`) & Indian Statutory Tax reference verification, Scheduled Cron notification discovery, and `render.yaml` origin cleanup.
 
 ---
 
 ## 1. Executive Verification Summary (Post-Final-Edit)
 
-All automated checks executed after the final edit exited with status `0`:
+All automated checks executed after the final code edit exited with status `0`:
 
 | Verification Check | Command | Observed Result |
 |---|---|---|
@@ -16,14 +16,14 @@ All automated checks executed after the final edit exited with status `0`:
 | **ESLint Static Analysis** | `npm run lint` (`eslint`) | **0 errors, 0 warnings** |
 | **Mobile TypeScript Typecheck** | `cd mobile && npx tsc --noEmit` | **0 errors** |
 | **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
-| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **149 passed (149 files), 1,096 passed (1,096 tests)** |
-| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **452 passed (452 tests)** |
+| **Vitest (Unit, API, RLS, PGlite Replay, Parity)** | `npm run test` (`vitest run --maxWorkers=2`) | **149 passed (149 files), 1,104 passed (1,104 tests)** |
+| **Pytest (AFCE Engines, Parsers, Security, FastAPI)** | `npm run test:py` | **456 passed (456 tests)** |
 | **Staging Two-User RLS & Env Isolation** | `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts` | **PASS (Verified anon isolation, RPC auth, and 0 cross-user rows across 10 core tables on staging)** |
 | **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **4/4 Chromium tests passed against mock backend** |
 | **Next.js Production Build** | `npm run build` | **Compiled cleanly (all 97 App Router routes & pages)** |
 | **Production Dependency Security Audit** | `npm audit --omit=dev` | **0 vulnerabilities** |
 
-> **Note:** Staging `supabase db push` / production Supabase migrations were NOT executed locally (`SUPABASE_ACCESS_TOKEN` and `STAGING_SUPABASE_DB_PASSWORD` are not configured locally; production deployment/migrations remain deferred under strict safety restrictions and GitHub Actions approval controls).
+> **Note:** Real staging `supabase db push` (GitHub migration workflow `#70`) and production Supabase migrations remain deferred/blocked externally: fresh PGlite migration replay passes locally, while `.github/workflows/supabase_migrations.yml` `deploy-staging` requires `SUPABASE_ACCESS_TOKEN`, `STAGING_SUPABASE_DB_PASSWORD`, and `STAGING_SUPABASE_PROJECT_ID=vpqsjvnfiilxxqpnfbqb` (matching `.github/workflows/supabase_migrations.yml`) configured inside the GitHub Actions `staging` environment. No production migration or production data mutation was executed.
 
 ---
 
@@ -72,6 +72,14 @@ All automated checks executed after the final edit exited with status `0`:
    - `mobile/src/engine/afceCore.ts` & `mobile/src/screens/*`: Aligned cashflow exclusions (`family_member_id`, `excluded_from_cashflow`) and added loading/empty states on `AccountsScreen` and `TransactionsScreen`.
    - `src/components/{ExpensesSection,IncomeSection,LedgerSection,TaxSection,SettingsSection}.tsx`: Added keyboard/ARIA accessibility on interactive elements and fixed initial loading/copy issues.
    - `render.yaml` & `scripts/qaFullFlowCheck.ts`: Added `https://arthax.technosaran.me` to `ALLOWED_ORIGINS` and fixed stale `"statements"` -> `"bank_statements"` table name.
+
+10. **Post-`fc8584e` Stabilization & Precision Hardening (`main`)**
+    - **Global Search Fail-Closed Error Handling:** `src/app/api/v1/search/route.ts` and `src/components/CommandPalette.tsx` now distinguish `COMPLETE`, `PARTIAL_RESULTS` (`degraded: true`, `failedSources`, `missingSchemaSources`), and `503 DATABASE_UNAVAILABLE` instead of silently returning empty search results on DB outages.
+    - **Missing-Schema & Truth Completeness Guards:** `src/app/api/v1/loans/route.ts`, `src/app/api/v1/fixed-deposits/route.ts`, and `src/app/api/v1/vehicles/route.ts` return `503 SCHEMA_MIGRATION_PENDING` on missing-table `42P01` errors; `src/app/api/v1/analytics/route.ts` marks `incompleteData: true`, `dataQualityClassification: "INCOMPLETE"`, and `reconciliation.verified: false` on missing `loans`/`fixed_deposits`/`vehicles` tables; `src/app/api/v1/wealth/passive-income/route.ts`, `src/app/api/v1/wealth/nominees/route.ts`, and `src/app/api/v1/investments/ledger/route.ts` surface `degraded`/`missingSchemaSources`/`failedSources`; and `LoansSection.tsx` / `WealthVaultSection.tsx` render non-silent failure banners.
+    - **What-If Exact Monetary Arithmetic:** `calculation_engine/modules/wealth_forecast_engine.py` (`Decimal` quantized `ROUND_HALF_UP`) and `src/lib/engine/wealthForecastEngine.ts` (integer paise `bigint`) eliminate IEEE-754 floating-point drift across trajectories and scenario simulations.
+    - **FD Payout vs Cumulative Separation:** `calculation_engine/modules/fixed_income_engine.py`, `src/lib/engine/fixedIncomeEngine.ts`, and `src/app/api/v1/fixed-deposits/route.ts` separate `MONTHLY_PAYOUT`/`QUARTERLY_PAYOUT`/`ANNUAL_PAYOUT` simple periodic distributions from `CUMULATIVE` compounding.
+    - **Corporate Actions & Tax Reference Verification:** Fixed `DEMERGER` Sec 49(2C) `remaining_cost` mutation in `calculation_engine/modules/investment_engine.py` and added `DEMERGER` + tax-neutral Sec 47(vii) `MERGER_OUT` parity in `src/lib/engine/portfolioEngine.ts` and `calculation_engine/modules/tax_engine.py`, verified with independent reference cases alongside AY 2025-26/2026-27 tax, surcharge marginal relief, and 15% equity surcharge cap checks.
+    - **Scheduled Notifications Reliability:** `src/app/api/v1/automation/cron/route.ts` and `src/app/api/v1/jobs/recurring/route.ts` scan `user_settings`, `notification_preferences`, `loans`, and `fixed_deposits` to generate scheduled notifications via durable jobs rather than relying on UI polling alone; `render.yaml` `ALLOWED_ORIGINS` is scoped cleanly to `https://arthax.vercel.app`.
 
 ### B. Free-Tier Architecture & Planned / Deferred Items
 - See `docs/FREE_TIER_ARCHITECTURE_PLAN.md` for the full ₹0/month architecture replacing paid RBI Account Aggregators and paid broker feeds with free Gmail OAuth, CAS (CAMS/KFintech/NSDL/CDSL), CSV/XLSX broker exports (Zerodha, Groww, Upstox, Angel One), and public market feeds.

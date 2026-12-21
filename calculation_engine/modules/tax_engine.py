@@ -813,12 +813,16 @@ class TaxEngine(BaseCalculator):
         parsed_sells: List[Tuple[date, int, str, Dict[str, Any]]] = []
         for idx, s in enumerate(sell_orders):
             sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
+            tx_t = str(s.get("type") or s.get("tx_type") or "SELL").strip().upper()
             sell_qty = to_decimal(s.get("quantity", 0))
             sell_price = to_decimal(s.get("price", 0))
-            if not sym or sell_qty <= Decimal("0") or sell_price <= Decimal("0"):
+            is_merger_out = tx_t == "MERGER_OUT"
+            if not sym or sell_qty <= Decimal("0") or (not is_merger_out and sell_price <= Decimal("0")):
                 continue
             s_date = parse_iso_date(s.get("sell_date") or s.get("transaction_date") or s.get("date") or s.get("created_at"))
             if s_date is None:
+                if is_merger_out:
+                    continue
                 realized_trades.append({
                     "symbol": sym,
                     "asset_class": str(s.get("asset_class") or "equity").strip().lower(),
@@ -837,13 +841,22 @@ class TaxEngine(BaseCalculator):
                     "reason": "MISSING_SELL_DATE_REVIEW_REQUIRED",
                 })
                 continue
-            parsed_sells.append((s_date, idx, "SELL", s))
+            parsed_sells.append((s_date, idx, "MERGER_OUT" if is_merger_out else "SELL", s))
 
         seen_splits = set()
         for idx, sp in enumerate(split_events or []):
             sym = str(sp.get("symbol") or sp.get("symbol_or_name") or "").strip().upper()
-            ratio = to_decimal(sp.get("split_ratio") or 1)
+            sp_type = str(sp.get("type") or sp.get("tx_type") or "SPLIT").strip().upper()
             sp_date = parse_iso_date(sp.get("split_date") or sp.get("transaction_date") or sp.get("date") or sp.get("created_at"))
+            if sp_type == "DEMERGER":
+                ratio = to_decimal(sp.get("cost_split_ratio") or sp.get("split_ratio") or sp.get("ratio") or 0)
+                if sym and Decimal("0") < ratio < Decimal("1") and sp_date is not None:
+                    split_key = ("DEMERGER", sym, sp_date.isoformat(), str(ratio))
+                    if split_key not in seen_splits:
+                        seen_splits.add(split_key)
+                        parsed_sells.append((sp_date, idx, "DEMERGER", sp))
+                continue
+            ratio = to_decimal(sp.get("split_ratio") or 1)
             if sym and ratio > Decimal("0") and sp_date is not None:
                 split_key = (sym, sp_date.isoformat(), str(ratio))
                 if split_key in seen_splits:
@@ -851,7 +864,7 @@ class TaxEngine(BaseCalculator):
                 seen_splits.add(split_key)
                 parsed_sells.append((sp_date, idx, "SPLIT", sp))
 
-        parsed_sells.sort(key=lambda item: (item[0], 0 if item[2] == "SPLIT" else 1, item[1]))
+        parsed_sells.sort(key=lambda item: (item[0], 0 if item[2] in ("SPLIT", "DEMERGER") else 1, item[1]))
 
         for s_date, _idx, ev_kind, s in parsed_sells:
             if ev_kind == "SPLIT":
@@ -861,6 +874,32 @@ class TaxEngine(BaseCalculator):
                     if lot["buy_date"] <= s_date:
                         lot["remaining_qty"] = lot["remaining_qty"] * ratio
                         lot["buy_price"] = lot["buy_price"] / ratio
+                continue
+            if ev_kind == "DEMERGER":
+                sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
+                ratio = to_decimal(s.get("cost_split_ratio") or s.get("split_ratio") or s.get("ratio") or 0)
+                retain_factor = Decimal("1") - ratio
+                for lot in inventory[sym]:
+                    if lot["buy_date"] <= s_date:
+                        lot["buy_price"] = lot["buy_price"] * retain_factor
+                continue
+            if ev_kind == "MERGER_OUT":
+                sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
+                unfilled_merger = to_decimal(s.get("quantity", 0))
+                queue = inventory[sym]
+                deferred_m: deque = deque()
+                while unfilled_merger > Decimal("0") and queue:
+                    current_lot = queue[0]
+                    if current_lot["buy_date"] > s_date:
+                        deferred_m.append(queue.popleft())
+                        continue
+                    take_m = min(unfilled_merger, current_lot["remaining_qty"])
+                    current_lot["remaining_qty"] -= take_m
+                    unfilled_merger -= take_m
+                    if current_lot["remaining_qty"] <= Decimal("0"):
+                        queue.popleft()
+                while deferred_m:
+                    queue.appendleft(deferred_m.pop())
                 continue
             sym = str(s.get("symbol") or s.get("symbol_or_name") or "").strip().upper()
             sell_qty = to_decimal(s.get("quantity", 0))
@@ -988,7 +1027,7 @@ class TaxEngine(BaseCalculator):
                     "MATURITY_REDEMPTION", "SWITCH_OUT", "MERGER_OUT",
                 )
             ]
-            split_events = [t for t in txs if str(t.get("type", "")).upper() == "SPLIT"]
+            split_events = [t for t in txs if str(t.get("type", "")).upper() in ("SPLIT", "DEMERGER")]
 
         if not realized_trades and sell_orders:
             realized_trades = self.match_lots_fifo(buy_lots, sell_orders, split_events=split_events)

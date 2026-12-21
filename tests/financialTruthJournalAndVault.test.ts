@@ -357,6 +357,38 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(json.data.truthMetadata.reconciliation.netWorthIdentityDelta).toBe(0);
       expect(upsertSpy).toHaveBeenCalled();
     });
+
+    it("propagates incompleteData=true and reconciliation.verified=false when loans or fixed_deposits tables return 42P01", async () => {
+      const upsertSpy = vi.fn().mockResolvedValue({ error: null });
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "accounts") {
+          return makeChain({ data: [{ id: "a1", name: "HDFC", type: "Savings", classification: "asset", balance: 500000 }], error: null });
+        }
+        if (table === "loans" || table === "fixed_deposits") {
+          return makeChain({ data: null, error: { code: "42P01", message: `relation "public.${table}" does not exist` } });
+        }
+        if (table === "net_worth_snapshots") {
+          const c = makeChain({ data: [], error: null });
+          c.upsert = upsertSpy;
+          return c;
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const req = new NextRequest("http://localhost:3000/api/v1/analytics?refresh=true");
+      const res = await getAnalyticsRoute(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(json.data.truthMetadata.incompleteData).toBe(true);
+      expect(json.data.truthMetadata.dataQualityClassification).toBe("INCOMPLETE");
+      expect(json.data.truthMetadata.degradedSources).toContain("loans");
+      expect(json.data.truthMetadata.degradedSources).toContain("fixed_deposits");
+      expect(json.data.truthMetadata.sourceAvailability.loans).toBe("MISSING_TABLE");
+      expect(json.data.truthMetadata.sourceAvailability.fixedDeposits).toBe("MISSING_TABLE");
+      expect(json.data.truthMetadata.reconciliation.verified).toBe(false);
+      expect(upsertSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe("3. Durable, Recursive & Fail-Closed Account Deletion", () => {

@@ -14,6 +14,10 @@ import {
   executeFixedIncomeTS,
 } from "@/lib/engine/fixedIncomeEngine";
 import { executeHealthScoreTS } from "@/lib/engine/healthScoreEngine";
+import { executePortfolioMetricsTS } from "@/lib/engine/portfolioEngine";
+import { simulateWhatIfScenarioTS } from "@/lib/engine/wealthForecastEngine";
+import { executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
+import { calculateSurchargeWithMarginalRelief } from "@/utils/taxRules";
 import {
   analyzeMutualFundOverlap,
   comparePortfolioAgainstBenchmark,
@@ -629,6 +633,216 @@ print(json.dumps({"fi": fi, "hs": hs}))
         })
       );
       expect(dupRes.status).toBe(409);
+    });
+  });
+
+  describe("5. Stabilization & Independent Reference Verification Suite", () => {
+    it("search fails closed (503) on core DB outages and flags PARTIAL_RESULTS when secondary sources fail or lack schema", async () => {
+      // Case A: Total / core failure -> 503 DATABASE_UNAVAILABLE
+      mocks.from.mockImplementation(() =>
+        makeChain({ data: null, error: { code: "08006", message: "connection refused" } })
+      );
+      const outRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
+      expect(outRes.status).toBe(503);
+      const outJson = await outRes.json();
+      expect(outJson.error.code).toBe("DATABASE_UNAVAILABLE");
+
+      // Case B: Core accounts succeed, loans throws, fixed_deposits has missing relation 42P01 -> 200 PARTIAL_RESULTS
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "accounts") {
+          return makeChain({
+            data: [{ id: "a1", name: "HDFC Salary", type: "BANK", balance: 150000, updated_at: "2026-12-21" }],
+            error: null,
+          });
+        }
+        if (table === "loans") {
+          throw new Error("socket hang up");
+        }
+        if (table === "fixed_deposits") {
+          return makeChain({ data: null, error: { code: "42P01", message: 'relation "public.fixed_deposits" does not exist' } });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const partRes = await getSearch(new NextRequest("http://localhost:3000/api/v1/search?q=HDFC"));
+      expect(partRes.status).toBe(200);
+      const partJson = await partRes.json();
+      expect(partJson.data.status).toBe("PARTIAL_RESULTS");
+      expect(partJson.data.degraded).toBe(true);
+      expect(partJson.data.failedSources).toContain("loans");
+      expect(partJson.data.missingSchemaSources).toContain("fixed_deposits");
+      expect(partJson.data.results.some((r: { title: string }) => r.title.includes("HDFC"))).toBe(true);
+    });
+
+    it("returns 503 SCHEMA_MIGRATION_PENDING on missing loans/FD/vehicles tables and flags degraded passive income/nominees/ledger", async () => {
+      mocks.from.mockImplementation(() =>
+        makeChain({ data: null, error: { code: "42P01", message: "relation does not exist" } })
+      );
+
+      const loansRes = await getLoans(new NextRequest("http://localhost:3000/api/v1/loans"));
+      expect(loansRes.status).toBe(503);
+      expect((await loansRes.json()).error.code).toBe("SCHEMA_MIGRATION_PENDING");
+
+      const fdsRes = await getFds(new NextRequest("http://localhost:3000/api/v1/fixed-deposits"));
+      expect(fdsRes.status).toBe(503);
+      expect((await fdsRes.json()).error.code).toBe("SCHEMA_MIGRATION_PENDING");
+
+      const vehRes = await getVehicles(new NextRequest("http://localhost:3000/api/v1/vehicles"));
+      expect(vehRes.status).toBe(503);
+      expect((await vehRes.json()).error.code).toBe("SCHEMA_MIGRATION_PENDING");
+
+      // Auxiliary aggregators with available core `accounts`/`income` but missing `fixed_deposits` must surface degradedSources
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "fixed_deposits" || table === "bond_transactions") {
+          return makeChain({ data: null, error: { code: "42P01", message: "relation does not exist" } });
+        }
+        if (table === "stock_transactions") {
+          return makeChain({ data: [], error: null });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const passiveRes = await getPassiveIncome(new NextRequest("http://localhost:3000/api/v1/wealth/passive-income"));
+      expect(passiveRes.status).toBe(200);
+      const passiveData = (await passiveRes.json()).data;
+      expect(passiveData.degraded).toBe(true);
+      expect(passiveData.missingSchemaSources).toContain("fixed_deposits");
+
+      const nomRes = await getNominees(new NextRequest("http://localhost:3000/api/v1/wealth/nominees"));
+      expect(nomRes.status).toBe(200);
+      const nomData = (await nomRes.json()).data;
+      expect(nomData.degraded).toBe(true);
+      expect(nomData.missingSchemaSources).toContain("fixed_deposits");
+
+      const ledgerRes = await getInvestmentLedger(new NextRequest("http://localhost:3000/api/v1/investments/ledger"));
+      expect(ledgerRes.status).toBe(200);
+      const ledgerData = (await ledgerRes.json()).data;
+      expect(ledgerData.degraded).toBe(true);
+      expect(ledgerData.missingSchemaSources).toContain("bond_transactions");
+    });
+
+    it("separates FD periodic payout products from cumulative compounding across TS engine and /api/v1/fixed-deposits", async () => {
+      const cum = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "CUMULATIVE");
+      const monthly = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "MONTHLY_PAYOUT");
+      const quarterly = calculateFdMaturityTS(1200000, 8.0, 730, 4, null, 0, "QUARTERLY_PAYOUT");
+
+      expect(cum.compounding_applied).toBe(true);
+      expect(cum.maturity_value).toBe(1405991.26);
+      expect(monthly.compounding_applied).toBe(false);
+      expect(monthly.maturity_value).toBe(1200000);
+      expect(monthly.interest_earned).toBe(192000);
+      expect(monthly.periodic_payout_amount).toBe(8000);
+      expect(quarterly.periodic_payout_amount).toBe(24000);
+
+      mocks.from.mockImplementation((table: string) => {
+        if (table === "fixed_deposits") {
+          return makeChain({
+            data: [
+              {
+                id: "fd-payout",
+                bank_name: "HDFC",
+                deposit_name: "Monthly Income FD",
+                principal_amount: 1200000,
+                interest_rate_pct: 8.0,
+                compounding_frequency: "QUARTERLY",
+                payout_method: "MONTHLY_PAYOUT",
+                start_date: "2026-01-01",
+                maturity_date: "2028-01-01",
+                status: "ACTIVE",
+              },
+            ],
+            error: null,
+          });
+        }
+        return makeChain({ data: [], error: null });
+      });
+
+      const res = await getFds(new NextRequest("http://localhost:3000/api/v1/fixed-deposits"));
+      expect(res.status).toBe(200);
+      const fdRow = (await res.json()).data.fixedDeposits[0];
+      expect(fdRow.compounding_applied).toBe(false);
+      expect(fdRow.computed_maturity_amount).toBe(1200000);
+      expect(fdRow.periodic_payout_amount).toBe(8000);
+    });
+
+    it("keeps What-If integer-paise arithmetic drift-free and parity-aligned with Python Decimal", () => {
+      const sim = simulateWhatIfScenarioTS({
+        monthly_income: 100000.10,
+        monthly_expense: 40000.20,
+        liquid_cash: 250000.10,
+        invested_market_assets: 500000.20,
+        monthly_savings_delta: 5000.10,
+        horizon_years: 1,
+        base_annual_return_pct: 0,
+      });
+      // Exact paise math: 750000.30 + 12 * 59999.90 = 1469999.10; 750000.30 + 12 * 65000 = 1530000.30
+      expect(sim.baseline.projected_horizon_net_worth).toBe(1469999.10);
+      expect(sim.simulated.projected_horizon_net_worth).toBe(1530000.30);
+      expect(sim.delta.horizon_net_worth_delta).toBe(60001.20);
+    });
+
+    it("reconciles SPLIT, BONUS, DEMERGER (Sec 49(2C)), and tax-neutral MERGER_OUT (Sec 47(vii)) in TS portfolio engine", () => {
+      const txs = [
+        { symbol: "XYZ", type: "BUY", quantity: 100, price: 200, amount: 20000, transaction_date: "2023-01-10" },
+        { symbol: "XYZ", type: "SPLIT", split_ratio: 2, transaction_date: "2023-06-01" },
+        { symbol: "XYZ", type: "BONUS", quantity: 50, transaction_date: "2024-01-15" },
+        { symbol: "XYZ", type: "DEMERGER", cost_split_ratio: 0.25, transaction_date: "2024-06-01" },
+        { symbol: "XYZ", type: "SELL", quantity: 120, price: 150, amount: 18000, transaction_date: "2025-02-10" },
+        { symbol: "XYZ", type: "MERGER_OUT", quantity: 30, transaction_date: "2026-06-01" },
+      ];
+      const out = executePortfolioMetricsTS({
+        holdings: [{ symbol: "XYZ", quantity: 100, avg_buy_price: 37.5, current_price: 150, invested_amount: 3750 }],
+        transactions: txs,
+        current_valuation: 15000,
+        valuation_date: "2026-12-21",
+      });
+
+      expect(Number(out.realized_pnl)).toBe(9000);
+      expect(out.realized_pnl_incomplete).toBe(false);
+    });
+
+    it("validates Indian statutory tax regime, Sec 87A, surcharge marginal relief at 50.1L, and 15% equity cap parity", () => {
+      const regimes2526 = executeTaxRegimesTS({
+        gross_income: 1600000, // Salary + dividend + interest
+        assessment_year: "2025-26",
+        deductions_80c: 150000,
+        deductions_80d: 25000,
+      });
+      // AY 2025-26 New Regime: 16L - 75k = 15,25,000 taxable; 3-7L@5% (20k) + 7-10L@10% (30k) + 10-12L@15% (30k) + 12-15L@20% (60k) + 25k@30% (7.5k) = 147,500 + 4% = 153,400
+      expect(regimes2526.newRegime.taxableIncome).toBe(1525000);
+      expect(regimes2526.newRegime.baseIncomeTax).toBe(147500);
+      expect(regimes2526.newRegime.totalTax).toBe(153400);
+
+      const regimes2627 = executeTaxRegimesTS({
+        gross_income: 1600000,
+        assessment_year: "2026-27",
+        deductions_80c: 150000,
+        deductions_80d: 25000,
+      });
+      // AY 2026-27 New Regime (Budget 2025): 0-4L (0) + 4-8L@5% (20k) + 8-12L@10% (40k) + 3.25L@15% (48,750) = 108,750 + 4% = 113,100
+      expect(regimes2627.newRegime.taxableIncome).toBe(1525000);
+      expect(regimes2627.newRegime.baseIncomeTax).toBe(108750);
+      expect(regimes2627.newRegime.totalTax).toBe(113100);
+
+      const sur50 = calculateSurchargeWithMarginalRelief({
+        taxableIncome: 5010000,
+        normalIncome: 5010000,
+        isNewRegime: true,
+        assessmentYear: "2025-26",
+      });
+      expect(sur50.surchargeMarginalRelief).toBeGreaterThan(0);
+      expect(sur50.surcharge).toBeLessThan(sur50.nominalSurcharge);
+
+      const surCap = calculateSurchargeWithMarginalRelief({
+        taxableIncome: 25000000,
+        normalIncome: 15000000,
+        equityLtcgTaxable: 10000000,
+        isNewRegime: true,
+        assessmentYear: "2025-26",
+      });
+      expect(surCap.equitySurchargeRate).toBe(0.15);
+      expect(surCap.normalSurchargeRate).toBe(0.15);
+      expect(surCap.capApplied).toBe(true);
     });
   });
 });

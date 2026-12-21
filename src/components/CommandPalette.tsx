@@ -52,8 +52,10 @@ export default function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchingRemoteState, setSearchingRemote] = useState(false);
   const [liveEntriesState, setLiveEntries] = useState<PaletteEntry[]>([]);
+  const [searchWarningState, setSearchWarning] = useState<string | null>(null);
   const trimmedQueryLen = query.trim().length;
   const searchingRemote = trimmedQueryLen >= 2 ? searchingRemoteState : false;
+  const searchWarning = trimmedQueryLen >= 2 ? searchWarningState : null;
   const liveEntries = useMemo(
     () => (trimmedQueryLen >= 2 ? liveEntriesState : []),
     [trimmedQueryLen, liveEntriesState]
@@ -84,30 +86,51 @@ export default function CommandPalette({
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setSearchingRemote(true);
+      setSearchWarning(null);
       try {
-        const searchRes = await fetchWithNetworkRetry(
+        const resp = await fetchWithNetworkRetry(
           `/api/v1/search?q=${encodeURIComponent(trimmed)}&limit=24`,
           { signal: controller.signal }
-        )
-          .then((r) =>
-            r.ok
-              ? readJsonSafe<{
-                  data?: {
-                    results?: Array<{
-                      id: string;
-                      entityType: string;
-                      title: string;
-                      subtitle: string;
-                      amountOrValue?: number | string | null;
-                      targetTab: string;
-                    }>;
-                  };
-                }>(r)
-              : null
-          )
-          .catch(() => null);
+        );
+        const searchRes = await readJsonSafe<{
+          success?: boolean;
+          error?: { message?: string; code?: string };
+          data?: {
+            status?: "COMPLETE" | "PARTIAL_RESULTS";
+            degraded?: boolean;
+            failedSources?: string[];
+            missingSchemaSources?: string[];
+            results?: Array<{
+              id: string;
+              entityType: string;
+              title: string;
+              subtitle: string;
+              amountOrValue?: number | string | null;
+              targetTab: string;
+            }>;
+          };
+        }>(resp);
 
         if (controller.signal.aborted) return;
+
+        if (!resp.ok || !searchRes?.success) {
+          setLiveEntries([]);
+          setSearchWarning(
+            searchRes?.error?.message ||
+              "Financial search is temporarily unavailable due to a database error."
+          );
+          return;
+        }
+
+        if (searchRes?.data?.degraded) {
+          const broken = [
+            ...(searchRes.data.failedSources || []),
+            ...(searchRes.data.missingSchemaSources || []),
+          ];
+          setSearchWarning(
+            `Partial results: some sources unavailable (${broken.slice(0, 4).join(", ")}${broken.length > 4 ? "..." : ""}).`
+          );
+        }
 
         const dynamic: PaletteEntry[] = [];
         for (const item of searchRes?.data?.results || []) {
@@ -314,9 +337,14 @@ export default function CommandPalette({
         </div>
 
         <div className="max-h-80 overflow-y-auto p-2 space-y-0.5" role="listbox" aria-label="Navigation options">
+          {searchWarning && (
+            <div className="mx-1 mb-1.5 px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300">
+              {searchWarning}
+            </div>
+          )}
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--app-muted)]">
-              No matching modules, accounts, or transactions found.
+              {searchWarning ? "Search backend degraded — unable to verify financial records." : "No matching modules, accounts, or transactions found."}
             </div>
           ) : (
             filtered.map((entry, idx) => {

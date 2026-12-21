@@ -55,19 +55,25 @@ export const GET = createApiRoute({
         .eq("user_id", userId!),
     ]);
 
-    const optErrors = [
-      incomeRes.error,
-      stockTxRes.error,
-      mfTxRes.error,
-      bondsRes.error,
-      bondTxRes.error,
-      propRes.error,
-      fdRes.error,
-      stockHoldingsRes.error,
-    ].find((err) => err && !isMissingRelationError(err));
+    const tableResults = [
+      { table: "income", res: incomeRes },
+      { table: "stock_transactions", res: stockTxRes },
+      { table: "mutual_fund_transactions", res: mfTxRes },
+      { table: "bond_holdings", res: bondsRes },
+      { table: "bond_transactions", res: bondTxRes },
+      { table: "real_estate_properties", res: propRes },
+      { table: "fixed_deposits", res: fdRes },
+      { table: "stock_holdings", res: stockHoldingsRes },
+    ];
+    const optErrors = tableResults
+      .map((entry) => entry.res.error)
+      .find((err) => err && !isMissingRelationError(err));
     if (optErrors) {
       return apiError("Failed to aggregate passive income.", "DATABASE_ERROR", 500, undefined, req);
     }
+    const missingSchemaSources = tableResults
+      .filter((entry) => entry.res.error && isMissingRelationError(entry.res.error))
+      .map((entry) => entry.table);
 
     const today = getLocalDateString(new Date(), "Asia/Kolkata");
     let confirmedDividends = 0;
@@ -285,6 +291,9 @@ export const GET = createApiRoute({
         },
         dividendYieldPct,
         recentConfirmed: recentConfirmed.slice(0, 25),
+        degraded: missingSchemaSources.length > 0,
+        missingSchemaSources,
+        dataCompleteness: missingSchemaSources.length > 0 ? "PARTIAL" : "COMPLETE",
       },
       undefined,
       200,

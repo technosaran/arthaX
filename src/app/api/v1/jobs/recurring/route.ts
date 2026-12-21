@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { logger } from "@/utils/logger";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
 import { runRecurringJobs } from "@/utils/recurringJobs";
+import { supabaseAdmin } from "@/utils/supabase/admin";
+import { syncInAppNotificationsForUser } from "@/lib/backend/inAppNotifications";
 import {
   buildSkippedCronResponse,
   claimCronExecution,
@@ -32,13 +34,28 @@ async function handleRecurringCron(req: NextRequest): Promise<NextResponse> {
   let finalized = false;
   try {
     const result = await runRecurringJobs();
+    let notificationsRefreshedFor = 0;
+    try {
+      const { data: notifUsers } = await supabaseAdmin
+        .from("user_settings")
+        .select("id")
+        .limit(50);
+      for (const u of notifUsers || []) {
+        if (u?.id) {
+          await syncInAppNotificationsForUser(String(u.id)).catch(() => null);
+          notificationsRefreshedFor += 1;
+        }
+      }
+    } catch {
+      // Non-blocking notification pass inside recurring cron
+    }
     await finishCronExecution(claim, {
       status: result.success ? "COMPLETED" : "FAILED",
-      summary: result as unknown as Record<string, unknown>,
+      summary: { ...(result as unknown as Record<string, unknown>), notificationsRefreshedFor },
       ...(result.success ? {} : { errorMessage: (result.errors || [])[0] || "Recurring runner completed with errors" }),
     });
     finalized = true;
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, notificationsRefreshedFor });
   } catch (err: unknown) {
     const errorMsg = safeServerErrorMessage(err, "Job runner failure");
     logger.error("Recurring runner unhandled exception", "RecurringJob", err);

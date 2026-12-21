@@ -54,8 +54,9 @@ function enrichFdRow(fd: Record<string, unknown>) {
       : 0;
   const daysToMaturity = Number.isFinite(matMs) ? Math.round((matMs - nowMs) / 86_400_000) : null;
   const periods = compoundingPeriodsPerYear(String(fd.compounding_frequency || "QUARTERLY"));
+  const payoutMethod = String(fd.payout_method || "CUMULATIVE").toUpperCase();
 
-  const matProj = calculateFdMaturityTS(principal, rate, totalDays, periods);
+  const matProj = calculateFdMaturityTS(principal, rate, totalDays, periods, null, 0, payoutMethod);
   const premature = calculateFdPrematureWithdrawalTS({
     principal,
     contractedRatePct: rate,
@@ -63,18 +64,25 @@ function enrichFdRow(fd: Record<string, unknown>) {
     elapsedDays,
     totalTenureDays: totalDays,
     compoundingFrequency: periods,
+    payoutMethod,
   });
 
   const storedMatAmt = Number(fd.maturity_amount ?? 0) || 0;
   const effectiveMaturityAmt = storedMatAmt > 0 ? storedMatAmt : matProj.maturity_value;
+  const projectedInterest =
+    payoutMethod === "CUMULATIVE"
+      ? roundMoney(Math.max(0, effectiveMaturityAmt - principal))
+      : matProj.interest_earned;
 
   return {
     ...fd,
     computed_maturity_amount: effectiveMaturityAmt,
-    projected_interest_earned: roundMoney(Math.max(0, effectiveMaturityAmt - principal)),
+    projected_interest_earned: projectedInterest,
+    periodic_payout_amount: matProj.periodic_payout_amount ?? 0,
+    compounding_applied: payoutMethod === "CUMULATIVE",
     current_accrued_value:
-      String(fd.payout_method || "CUMULATIVE") === "CUMULATIVE" && elapsedDays > 0
-        ? calculateFdMaturityTS(principal, rate, elapsedDays, periods).maturity_value
+      payoutMethod === "CUMULATIVE" && elapsedDays > 0
+        ? calculateFdMaturityTS(principal, rate, elapsedDays, periods, null, 0, "CUMULATIVE").maturity_value
         : roundMoney(principal),
     days_to_maturity: daysToMaturity,
     premature_withdrawal_estimate: premature,
@@ -93,20 +101,11 @@ export const GET = createApiRoute({
 
     if (error) {
       if (isMissingRelationError(error)) {
-        return apiSuccess(
-          {
-            fixedDeposits: [],
-            summary: {
-              totalPrincipal: 0,
-              unlinkedPrincipal: 0,
-              totalAccruedValue: 0,
-              totalMaturityValue: 0,
-              activeCount: 0,
-              maturingWithin60d: 0,
-            },
-          },
+        return apiError(
+          "Fixed deposits schema migration has not been installed on this database yet.",
+          "SCHEMA_MIGRATION_PENDING",
+          503,
           undefined,
-          200,
           req
         );
       }

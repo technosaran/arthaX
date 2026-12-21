@@ -17,32 +17,47 @@ export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "wealth_nominees_get" },
   handler: async ({ userId, req }) => {
-    const safeFetch = async (table: string) => {
+    type FetchOutcome = {
+      table: string;
+      data: Array<Record<string, unknown>>;
+      status: "AVAILABLE" | "MISSING_SCHEMA" | "ERROR";
+      error: unknown;
+    };
+    const safeFetch = async (table: string): Promise<FetchOutcome> => {
       try {
         const res = await supabaseAdmin.from(table).select("*").eq("user_id", userId!).limit(200);
-        if (res.error && !isMissingRelationError(res.error)) return { data: [], error: res.error };
-        return { data: (res.data || []) as Array<Record<string, unknown>>, error: null };
-      } catch {
-        return { data: [] as Array<Record<string, unknown>>, error: null };
+        if (res.error) {
+          if (isMissingRelationError(res.error)) {
+            return { table, data: [], status: "MISSING_SCHEMA", error: res.error };
+          }
+          return { table, data: [], status: "ERROR", error: res.error };
+        }
+        return { table, data: (res.data || []) as Array<Record<string, unknown>>, status: "AVAILABLE", error: null };
+      } catch (err) {
+        return { table, data: [], status: "ERROR", error: err };
       }
     };
 
-    const [accounts, insurance, retirement, fds, realEstate, stocks, mfs, bonds, docs] =
-      await Promise.all([
-        safeFetch("accounts"),
-        safeFetch("insurance_policies"),
-        safeFetch("retirement_accounts"),
-        safeFetch("fixed_deposits"),
-        safeFetch("real_estate_properties"),
-        safeFetch("stock_holdings"),
-        safeFetch("mutual_fund_holdings"),
-        safeFetch("bond_holdings"),
-        safeFetch("financial_document_vault"),
-      ]);
+    const allOutcomes = await Promise.all([
+      safeFetch("accounts"),
+      safeFetch("insurance_policies"),
+      safeFetch("retirement_accounts"),
+      safeFetch("fixed_deposits"),
+      safeFetch("real_estate_properties"),
+      safeFetch("stock_holdings"),
+      safeFetch("mutual_fund_holdings"),
+      safeFetch("bond_holdings"),
+      safeFetch("financial_document_vault"),
+    ]);
+    const [accounts, insurance, retirement, fds, realEstate, stocks, mfs, bonds, docs] = allOutcomes;
 
-    if (accounts.error) {
+    if (accounts.status === "ERROR" || allOutcomes.every((o) => o.status !== "AVAILABLE")) {
       return apiError("Failed to compute nominee coverage matrix.", "DATABASE_ERROR", 500, undefined, req);
     }
+
+    const failedSources = allOutcomes.filter((o) => o.status === "ERROR").map((o) => o.table);
+    const missingSchemaSources = allOutcomes.filter((o) => o.status === "MISSING_SCHEMA").map((o) => o.table);
+    const degraded = failedSources.length > 0 || missingSchemaSources.length > 0;
 
     const items: NomineeCoverageRow[] = [];
     const pushRows = (
@@ -98,6 +113,10 @@ export const GET = createApiRoute({
         },
         items,
         estateDocuments: estateDocs,
+        degraded,
+        failedSources,
+        missingSchemaSources,
+        dataCompleteness: degraded ? "PARTIAL" : "COMPLETE",
       },
       undefined,
       200,
