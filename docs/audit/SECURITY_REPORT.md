@@ -28,17 +28,18 @@
 
 ## 2. Live Supabase Catalog Verification (Read-Only, 2026-12-21)
 
-Queried live `pg_class`, `pg_policies`, and `pg_proc` across **Staging** (`vpqsjvnfiilxxqpnfbqb`, 57 tables) and **Production** (`fvpfzbuoizzjwgekuhot`, 43 tables):
+Queried live `pg_class`, `pg_policies`, and `pg_proc` across **Staging** (`vpqsjvnfiilxxqpnfbqb`, `57` tables) and **Production** (`fvpfzbuoizzjwgekuhot`, `57` tables post-migration `50835649400`):
 - Tables missing RLS: **0** (Staging & Production).
 - Tables missing RLS policies: **0** (Staging & Production).
 - Permissive (`anon`/`public`/`qual=true`/`with_check=true`) policies: **0** (Staging & Production).
 - `SECURITY DEFINER` functions missing `search_path` or executable by `anon`/`public`: **0** (Staging & Production).
+- Storage bucket `financial-vault`: private (`public=false`) on both Staging and Production.
 - Production `npm audit --omit=dev`: **0 vulnerabilities**.
 
 ---
 
-## 3. External / Platform Security Controls Requiring Owner Action
+## 3. External / Platform Security Controls Status
 
-- **Repository Visibility & Secret Scanning:** Repository `technosaran/arthaX` is public on GitHub; confirm whether public visibility is intended and enable GitHub Secret Scanning + Push Protection in repository settings (and audit full git history if visibility was intended to be private).
+- **Repository Visibility & Secret Scanning:** GitHub `secret_scanning` (`enabled`) and `secret_scanning_push_protection` (`enabled`) are verified active on `technosaran/arthaX` (repo is currently `public`; confirm whether public visibility is intended).
 - **Supabase Leaked Password Protection:** Disabled in Supabase Auth (requires Supabase Pro plan).
-- **Production `CRON_SECRET` GitHub Secret:** Required for authenticated `/api/health` verification in `.github/workflows/production_smoke_check.yml`.
+- **Production `CRON_SECRET` GitHub Secret:** Configured in GitHub Repository Secrets and verified via `production_smoke_check.yml` Run `50837361402`.

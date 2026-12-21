@@ -18,15 +18,15 @@ All automated checks executed cleanly with exit status `0`:
 | **Mobile AFCE Math Verification** | `cd mobile && node scripts/verifyAfceEngine.js` | **4/4 suites passed (100%)** |
 | **Vitest (Unit, API, RLS, PGlite Replay, Parity, Cache/Pool)** | `npm run test` (`vitest run --maxWorkers=2`) | **152 passed (152 files), 1,122 passed (1,122 tests)** |
 | **Pytest (AFCE Engines, Decimal Solvers, Parsers, FastAPI)** | `npm run test:py` | **467 passed (467 tests)** |
-| **Backup Crypto & Ephemeral Restore Smoke Drill** | `supabase_backup.yml` Run `#11` (`50761582826`, `backup-restore-drill-smoke`) | **PASS in 31s (`e2e6a71`, AES-256-GCM + Postgres 17 `BACKUP_VERIFY_STRICT_ALL=1`); Job 2 `nightly-db-dump` `waiting` on `production` `required_reviewers`** |
+| **Backup Crypto & Ephemeral Restore Smoke Drill** | `supabase_backup.yml` Runs `50761582826` & `50837386686` | **PASS** (Pre-migration `50761582826` + post-migration `50837386686`: `RESTORE_VERIFY_OK tables=57 policies=186 secdef_functions=41 total_rows=151`, artifact `17453102592`) |
 | **Staging Two-User RLS & Env Isolation** | `npx tsx --env-file=.env.local scripts/verifyStagingIsolation.ts --require-all-migrations` | **PASS (`10` core + `45` optional tables verified with real staging JWTs; `0` pending migrations on `vpqsjvnfiilxxqpnfbqb`)** |
 | **Live Staging HTTP API & 10-VU Cold/Warm Load Drill** | `next start -p 3006` + `profile_endpoints.ts` + `load_test_10vu.ts` against `vpqsjvnfiilxxqpnfbqb` | **PASS (`180/180` HTTP `200`, `0` errors/timeouts, `16.75 req/s`, overall `p50=417ms` / `p95=8577ms` / `p99=9665ms`; Cold Round 1 `p50=5849ms`, Warm Rounds 2-3 `p50=335ms` / `p95=493ms` under local read-only Redis L1 fallback)** |
 | **Playwright End-to-End (Mocked Multi-Tenant E2E)** | `npm run test:e2e` | **4/4 Chromium tests passed (`2.3m`) against mocked backend** |
 | **Next.js Production Build** | `npm run build` | **Compiled cleanly in `9.4s`** |
 | **Production Dependency Security Audit** | `npm audit --omit=dev` | **0 vulnerabilities** |
-| **Live Vercel & Render Health Probes** | `GET https://arthax.vercel.app/api/health`, `/api/py/health`, `https://arthax-python-engine.onrender.com/api/py/health` | **Vercel HTTP `200` (`ocr_available=false`); Render HTTP `200` (`runtime=render-container-python`, `ocr_available=true`, `auth_enabled=true`); Note: GitHub repo secret `CRON_SECRET` is missing externally and must be added before live `production_smoke_check.yml` dispatch** |
+| **Live Vercel & Render Health Probes** | `production_smoke_check.yml` Run `50837361402` (`CRON_SECRET` authenticated + Vercel/Render `/api/py/health`) | **PASS** (Public & authenticated `/api/health` healthy, Vercel `/api/py/health` `ocr_available=false`, Render `/api/py/health` `ocr_available=true` `auth_enabled=true`) |
 
-> **Note:** All 5 Dec-2026 migrations (`20261220000001` through `20261223000001`) are applied on staging (`vpqsjvnfiilxxqpnfbqb`, `0` pending), both `STAGING_SUPABASE_PROJECT_ID` and `SUPABASE_ACCESS_TOKEN` are configured in GitHub Actions `staging` environment (`supabase_migrations.yml` Run `#72` / `50765748114` succeeded on `deploy-staging`), and GitHub `production` environment enforces `required_reviewers` (`technosaran`) plus explicit `workflow_dispatch` (`apply_production=true`) gating. No production migration or production data mutation was executed (`fvpfzbuoizzjwgekuhot` untouched).
+> **Note:** All 77 migrations (`20261223000001`) and all 57 RLS-protected `public` tables are verified in parity across Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) via approved `supabase_migrations.yml` Run `50835649400` and live `supabase_mcp` inspection.
 
 ---
 
@@ -104,7 +104,7 @@ All automated checks executed cleanly with exit status `0`:
 1. **RBI Account Aggregator (AA) Integration:** Requires an RBI-licensed NBFC-AA / FIU or Sahamati TSP partnership (`BLOCKED BY EXTERNAL DEPENDENCY`).
 2. **Groww / Upstox / Angel One Live OAuth Sync:** Requires registered partner API apps and secrets (`BLOCKED BY EXTERNAL DEPENDENCY`; CSV/CAS import works).
 3. **Production Ops Manual Items (from `docs/PRODUCTION_READINESS_AUDIT_2027.md`):**
-   - Apply all 5 Dec-2026 migrations (`20261220000001` through `20261223000001`) to **production** (`fvpfzbuoizzjwgekuhot`) only when explicitly ready via protected `workflow_dispatch` (`apply_production=true` + reviewer approval on `production`). Staging CI prerequisites (`STAGING_SUPABASE_PROJECT_ID=vpqsjvnfiilxxqpnfbqb`, `SUPABASE_ACCESS_TOKEN` in `staging` env, `deploy-staging` passing on Workflow `#72`, and `production` required reviewers) are already configured.
+   - **Production Migration Parity & Backup Verification (Completed 2026-12-21):** All 5 Dec-2026 migrations (`20261220000001`–`20261223000001`) were applied cleanly to Production (`fvpfzbuoizzjwgekuhot`) via `supabase_migrations.yml` Run `50835649400`, preceded by encrypted backup Run `50761582826` and followed by `production_smoke_check.yml` Run `50837361402` and post-migration backup Run `50837386686`.
    - Primary domain uses the Vercel-provided domain `https://arthax.vercel.app` (no custom domain dependency required; optional custom domain / Resend DNS verification only if custom email branding is desired).
    - Sync Render `ALLOWED_ORIGINS` (`https://arthax.vercel.app` primary) and secrets (`UPSTASH_REDIS_REST_*`, `SUPABASE_SERVICE_ROLE_KEY`, `SENTRY_DSN`).
    - Supabase leaked-password protection (HaveIBeenPwned) requires Supabase Pro tier.

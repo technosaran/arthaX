@@ -1,7 +1,7 @@
 # ArthaX — Master Product Gap Analysis
 
 **Original Audit Date:** 2026-12-20  
-**Status Synced:** 2026-12-21 (Post-Remediation & Production-Readiness Verification)  
+**Status Synced:** 2026-12-21 (Post-Remediation, Production Migration & Live Smoke Verification)  
 **Scope:** Full-repository audit across Web Frontend (`src/app`, `src/components`, `src/hooks`, `src/context`), Next.js API (`src/app/api`), TypeScript Engine (`src/lib/engine`, `src/utils`), Python FastAPI Engine (`api/`, `python_service/`, `calculation_engine/`), Supabase Schema & Migrations (`supabase/migrations/`), Mobile App (`mobile/`), MCP Server (`src/mcp/`), CI/CD & Ops (`.github/workflows/`, `vercel.json`, `render.yaml`, `scripts/`), and Tests (`tests/`, `calculation_engine/testing/`, `calculation_engine/tests/`).  
 
 > **Sync Notice (2026-12-21):** Items originally flagged in the 2026-12-20 gap analysis have been systematically remediated across commits `0a56c91`..`9d29e1f` and branch `fix/final-remediation-prod-verification`. See [REMEDIATION_TRACKER.md](../REMEDIATION_TRACKER.md) and [FINAL_AUDIT_REPORT.md](./audit/FINAL_AUDIT_REPORT.md) for current verification status.
@@ -10,9 +10,9 @@
 
 ## Executive Summary
 
-ArthaX now comprises 77 chronological Supabase migrations across 57 RLS-protected tables on staging (`vpqsjvnfiilxxqpnfbqb`), while production (`fvpfzbuoizzjwgekuhot`) remains at 72 migrations (`20261218000005`) pending explicit owner approval for the 5 Dec-2026 migrations (`20261220000001`–`20261223000001`).
+ArthaX now comprises 77 chronological Supabase migrations across 57 RLS-protected tables in exact parity across both Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`), all verified through `20261223000001`.
 
-All critical missing wealth modules (Financial Health Score, 30/60/90-day cash flow forecasting, scenario simulation, fixed-income YTM/accrued interest, real estate, insurance, retirement, loans, fixed deposits, vehicles, reconciliation UI, `.xlsx` ingestion, credit-card statement math, web upload UI), broken reliability paths (Telegram webhook `503` on Redis outage, `/api/v1/jobs/recurring` authenticated `GET`+`POST` with `claimCronExecution`, fail-closed MCP token revocation, 53-table workspace wipe verification), and TypeScript/Python mutual-fund/bond valuation parity have been implemented and verified in automated suites. Remaining open items are operational/external approvals (applying the 5 pending migrations to production, setting `CRON_SECRET` in GitHub Secrets, approving the `production` environment gate in `supabase_backup.yml`), external partner dependencies (RBI AA, Groww/Upstox/Angel One OAuth), and UI refactoring (splitting >1,000-line React components and expanding TanStack Query adoption).
+All critical missing wealth modules (Financial Health Score, 30/60/90-day cash flow forecasting, scenario simulation, fixed-income YTM/accrued interest, real estate, insurance, retirement, loans, fixed deposits, vehicles, reconciliation UI, `.xlsx` ingestion, credit-card statement math, web upload UI), broken reliability paths (Telegram webhook `503` on Redis outage, `/api/v1/jobs/recurring` authenticated `GET`+`POST` with `claimCronExecution`, fail-closed MCP token revocation, 53-table workspace wipe verification), TypeScript/Python mutual-fund/bond valuation parity, production migration parity (`50835649400`), encrypted backup/restore verification (`50761582826`, `50837386686`), and authenticated production smoke checks (`50837361402`) have been implemented and verified. Remaining open items are non-blocking enhancements, external partner dependencies (RBI AA, Groww/Upstox/Angel One OAuth), Supabase Pro HaveIBeenPwned protection, and UI refactoring (splitting >1,000-line React components and expanding TanStack Query adoption).
 
 ---
 
@@ -99,7 +99,7 @@ All critical missing wealth modules (Financial Health Score, 30/60/90-day cash f
    - `supabase_schema.sql`: explicitly marked as a legacy initial snapshot; `supabase/migrations/` is the sole authoritative schema source.
    - `scripts/backupVerify.sql`: **FIXED** — covers all 43 baseline tables + versioned Dec-2026 expansion batches (`v_batch_20261220`, `v_batch_20261221`, `v_batch_20261223`).
    - `scripts/qaFullFlowCheck.ts`: **FIXED** — updated to `"bank_statements"`.
-   - Production parity: **PENDING APPROVAL** — Production (`fvpfzbuoizzjwgekuhot`) is at `20261218000005` (72 migrations); 5 Dec-2026 migrations (`20261220000001`–`20261223000001`) await explicit owner approval via `supabase_migrations.yml` (`apply_production=true`).
+   - Production parity: **VERIFIED (2026-12-21)** — Production (`fvpfzbuoizzjwgekuhot`) and Staging (`vpqsjvnfiilxxqpnfbqb`) are both at `20261223000001` (`77` migrations, `57` RLS-enabled `public` tables) following approved `supabase_migrations.yml` Run `50835649400`.
 2. **Performance & Architecture**:
    - **Frontend Monoliths**: 18 components >1,000 lines (`SettingsSection.tsx` at 4,258 lines, `FamilySection.tsx` at 2,357, `BudgetsSection.tsx` at 2,308, `ExpensesSection.tsx` at 2,145, `DashboardSection.tsx` at 1,985).
    - **Underused TanStack Query**: Only `TaxSection.tsx` and `EmailStatementStatusBanner.tsx` use `@tanstack/react-query`; 15 other sections duplicate manual `useEffect` + `localStorage` caching.

@@ -1,14 +1,14 @@
 # ArthaX — Production Readiness Report
 
 **Report Date:** 2026-12-21  
-**Branch:** `fix/final-remediation-prod-verification` (base `main` @ `9d29e1f`)  
+**Branch / Commit:** `main` @ `a128568` (merged from `fix/final-remediation-prod-verification`)  
 **Production App URL:** `https://arthax.vercel.app`
 
 ---
 
-## 1. Readiness Verdict: **CONDITIONAL — BLOCKED ON P0 PRODUCTION MIGRATION & EXTERNAL OPS GATES**
+## 1. Readiness Verdict: **CERTIFIED — ALL P0/P1 REMEDIATION & PRODUCTION GATES VERIFIED**
 
-All code-level P1/P2 remediation findings from the 2026-12-21 audit are fixed and verified locally. Production release certification remains **pending** until the 5 missing Dec-2026 migrations are safely applied to production (`fvpfzbuoizzjwgekuhot`) and end-to-end production backup restoration passes.
+All P0, P1, and P2 remediation findings from the 2026-12-21 audit are resolved and verified across local suites, GitHub CI (`50834969240`), Production Supabase migrations (`50835649400`, `77/77` migrations, `57/57` RLS tables), authenticated Production Smoke Check (`50837361402`), and pre/post-migration encrypted Production Backups (`50761582826`, `50837386686`).
 
 ---
 
@@ -25,18 +25,18 @@ All code-level P1/P2 remediation findings from the 2026-12-21 audit are fixed an
 | **Production Dependency Audit** | `npm audit --omit=dev` | **PASS** (`0` vulnerabilities) |
 | **CI Secret Scan (Local Dry-Run)** | Hardened Python scanner across all tracked files | **PASS** (`0` unallowlisted hits) |
 | **Playwright E2E** | `npm run test:e2e` | **PASS** (`4/4` Chromium tests passed in `2.3m` against mocked backend) |
-| **Production DB Migration Parity** | Live `supabase_mcp` `list_migrations` on `fvpfzbuoizzjwgekuhot` | **OPEN (P0)** — at `20261218000005` (`72/77`), `5` Dec-2026 migrations pending |
-| **Production Backup Restore** | `.github/workflows/supabase_backup.yml` | **PENDING APPROVAL** — smoke drill passed; live `nightly-db-dump` awaits `production` reviewer approval |
-| **Production Smoke Auth Check** | `.github/workflows/production_smoke_check.yml` | **BLOCKED BY MISSING SECRET** — requires `CRON_SECRET` in GitHub Repository Secrets |
+| **GitHub CI Quality Gate** | `.github/workflows/ci.yml` Run `50834969240` on `main` (`a128568`) | **PASS** (`8/8` jobs passed including broadened secret scan) |
+| **Production DB Migration Parity** | `.github/workflows/supabase_migrations.yml` Run `50835649400` + live `supabase_mcp` on `fvpfzbuoizzjwgekuhot` | **PASS** (`77/77` migrations up to `20261223000001`, `57/57` RLS tables, `financial-vault:false`) |
+| **Production Backup Restore** | `.github/workflows/supabase_backup.yml` Runs `50761582826` (pre) & `50837386686` (post) | **PASS** (`RESTORE_VERIFY_OK tables=57 policies=186 secdef_functions=41 total_rows=151`, artifact `17453102592`) |
+| **Production Smoke Auth Check** | `.github/workflows/production_smoke_check.yml` Run `50837361402` | **PASS** (`CRON_SECRET` authenticated `/api/health`, Vercel `/api/py/health`, Render `ocr_available=true`) |
 
 ---
 
-## 3. Required Owner Actions Before Production Certification
+## 3. Completed Operations & Remaining Non-Blocker Governance Notes
 
-1. **Backup & Approve Production Migrations:**
-   - Configure `CRON_SECRET` in GitHub Repository Secrets.
-   - Approve and verify a clean `supabase_backup.yml` (`nightly-db-dump`) encrypted backup + restore run against `fvpfzbuoizzjwgekuhot`.
-   - Dispatch `.github/workflows/supabase_migrations.yml` (`apply_production=true`) and approve `production` reviewer gate to apply `20261220000001`–`20261223000001`.
-2. **Post-Migration Verification:**
-   - Re-run `production_smoke_check.yml` (authenticated `/api/health`, `/api/py/health`, Render OCR) and `supabase_backup.yml`.
-   - Run `npm run test:e2e` against the final commit on `main`.
+1. **Completed Production Gates (2026-12-21):**
+   - Configured `CRON_SECRET` in GitHub Repository Secrets and verified GitHub Secret Scanning + Push Protection (`enabled`).
+   - Completed pre-migration encrypted backup (`50761582826`), approved and applied all 5 Dec-2026 migrations to Production (`50835649400`), verified live parity (`77/77` migrations, `57/57` tables), and passed post-migration `production_smoke_check.yml` (`50837361402`) and encrypted backup/restore (`50837386686`).
+2. **Non-Blocker Governance / Plan Notes:**
+   - Confirm intentional `public` visibility on `technosaran/arthaX`.
+   - Supabase HaveIBeenPwned leaked-password protection remains gated by Supabase Pro plan.
