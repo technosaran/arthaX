@@ -105,6 +105,18 @@ export async function mgetCachedData<T>(
   }
 }
 
+const READ_ONLY_WRITE_COOLDOWN_MS = 60_000;
+let readOnlyCacheWriteUntilMs = 0;
+
+function isRedisNoPermError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\bNOPERM\b|no permissions/i.test(msg);
+}
+
+export function resetRedisWriteCooldownForTest(): void {
+  readOnlyCacheWriteUntilMs = 0;
+}
+
 /**
  * Set cached item in Upstash Redis with TTL (default 1 hour = 3600s) with timeout safeguard
  */
@@ -113,7 +125,7 @@ export async function setCachedData<T>(
   value: T,
   ttlSeconds: number = 3600
 ): Promise<void> {
-  if (!key || value === undefined || !redis) return;
+  if (!key || value === undefined || !redis || Date.now() < readOnlyCacheWriteUntilMs) return;
   recordRedisCommandTelemetry("set", 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -124,6 +136,9 @@ export async function setCachedData<T>(
     });
     await Promise.race([setPromise, timeoutPromise]);
   } catch (err) {
+    if (isRedisNoPermError(err)) {
+      readOnlyCacheWriteUntilMs = Date.now() + READ_ONLY_WRITE_COOLDOWN_MS;
+    }
     logger.warn(`Failed to set ${key}`, "RedisCache", undefined, err);
   } finally {
     if (timer) clearTimeout(timer);
@@ -137,7 +152,7 @@ export async function setCachedDataBatch(
   entries: Array<{ key: string; value: unknown; ttlSeconds: number }>
 ): Promise<void> {
   const valid = entries.filter((e) => e.key && e.value !== undefined);
-  if (valid.length === 0 || !redis) return;
+  if (valid.length === 0 || !redis || Date.now() < readOnlyCacheWriteUntilMs) return;
   recordRedisCommandTelemetry("pipeline_set", valid.length);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -152,6 +167,9 @@ export async function setCachedDataBatch(
     });
     await Promise.race([execPromise, timeoutPromise]);
   } catch (err) {
+    if (isRedisNoPermError(err)) {
+      readOnlyCacheWriteUntilMs = Date.now() + READ_ONLY_WRITE_COOLDOWN_MS;
+    }
     logger.warn("Failed to pipeline-set batch keys", "RedisCache", undefined, err);
   } finally {
     if (timer) clearTimeout(timer);

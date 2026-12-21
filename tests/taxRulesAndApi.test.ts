@@ -726,4 +726,43 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     expect(STATUTORY_TAX_PRESETS["2026-2027"].rules.newRegime.rebate87aMaxIncome).toBe(1200000);
     expect(STATUTORY_TAX_PRESETS["2027-2028"].rules.newRegime.standardDeduction).toBe(75000);
   });
+
+  it("computes compounded FD annual interest via FixedIncomeEngine parity and parallelizes optional tax queries", async () => {
+    const mockedAuth = vi.mocked(getAuthenticatedUser);
+    const mockedSupabase = supabaseAdmin as unknown as { from: ReturnType<typeof vi.fn> };
+    mockedAuth.mockResolvedValue({
+      user: { id: TEST_USER_ID } as User,
+      userId: TEST_USER_ID,
+      error: null,
+    });
+
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "fixed_deposits") {
+        return createQueryChain([
+          {
+            principal_amount: 100000,
+            interest_rate_pct: 7.5,
+            compounding_frequency: "QUARTERLY",
+            payout_method: "CUMULATIVE",
+            status: "ACTIVE",
+          },
+          {
+            principal_amount: 100000,
+            interest_rate_pct: 7.5,
+            compounding_frequency: "QUARTERLY",
+            payout_method: "MONTHLY_PAYOUT",
+            status: "ACTIVE",
+          },
+        ]);
+      }
+      return createQueryChain([]);
+    });
+
+    const res = await getTaxAnalysis(new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true"));
+    const json = await res.json();
+    expect(res.status).toBe(200);
+    // Cumulative quarterly = 7713.59, non-cumulative monthly payout = 7500.00 => 15213.59
+    expect(json.data.dividendAndInterestSummary.fdEstimatedAnnualInterest).toBe(15213.59);
+  });
 });

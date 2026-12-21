@@ -22,6 +22,10 @@ import {
   resolveStockUnitPrice,
 } from "@/lib/backend/marketValuation";
 import {
+  calculateFdMaturityTS,
+  compoundingPeriodsPerYear,
+} from "@/lib/engine/fixedIncomeEngine";
+import {
   assessMutualFundProvenance,
   CanonicalMfCategory,
   isValidCalendarIsoDate,
@@ -603,31 +607,20 @@ async function computeTaxAnalysis(
 ): Promise<TaxAnalysisPayload> {
   const assessmentYear = normalizeAssessmentYear(rawAssessmentYear || getCurrentIndianAssessmentYear());
   const slabRate = Math.min(Math.max(Number.isFinite(rawSlabRate) ? rawSlabRate! : 0.3, 0.0), 0.45);
+  const { financialYear, start: fyStart, end: fyEnd } = getFiscalYearDateRange(assessmentYear);
 
-  const [savedOverride, initialAutoRecord] = await Promise.all([
-    explicitOverride !== undefined ? Promise.resolve(null) : loadSavedRuleOverrideForYear(userId, assessmentYear),
-    getCachedAutoTaxRecord(assessmentYear),
-  ]);
-
-  const autoRecord = initialAutoRecord;
-  if (
-    !autoRecord &&
-    explicitOverride === undefined &&
-    process.env.NODE_ENV !== "test" &&
-    (process.env.TAX_RULES_FEED_URL || process.env.GEMINI_API_KEY)
-  ) {
-    // Warm Redis in background instead of blocking user GET latency on external feed / Gemini calls
-    void checkAndAutoUpdateTaxRules({ assessmentYear }).catch(() => {});
-  }
-
-  // Unapproved AI/feed proposals must never silently alter live tax calculations.
-  // Only explicit per-request overrides or user/admin-approved persisted overrides apply.
-  const override = explicitOverride !== undefined ? explicitOverride : savedOverride ?? null;
-  const preset = resolveTaxYearPreset(assessmentYear, override);
-  const rules = preset.rules;
-  const { financialYear, start: fyStart, end: fyEnd } = getFiscalYearDateRange(preset.assessmentYear);
+  const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
+    try {
+      const r = await fn();
+      return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
+    } catch {
+      return [];
+    }
+  };
 
   const [
+    savedOverride,
+    initialAutoRecord,
     stocksRes,
     mfRes,
     bondsRes,
@@ -638,7 +631,14 @@ async function computeTaxAnalysis(
     bullionTxRes,
     fnoTradesRes,
     cryptoTradesRes,
+    fyInc,
+    fyFds,
+    retRows,
+    insRows,
+    loanRows,
   ] = await Promise.all([
+    explicitOverride !== undefined ? Promise.resolve(null) : loadSavedRuleOverrideForYear(userId, assessmentYear),
+    getCachedAutoTaxRecord(assessmentYear),
     supabaseAdmin
       .from("stock_holdings")
       .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
@@ -685,7 +685,50 @@ async function computeTaxAnalysis(
       .select("symbol, is_buyer, side, qty, price, executed_at, created_at")
       .eq("user_id", userId)
       .order("executed_at", { ascending: true }),
+    safeOpt(() =>
+      supabaseAdmin
+        .from("income")
+        .select("amount, category, title, received_date")
+        .eq("user_id", userId)
+        .gte("received_date", fyStart)
+        .lte("received_date", fyEnd)
+    ),
+    safeOpt(() =>
+      supabaseAdmin
+        .from("fixed_deposits")
+        .select("principal_amount, interest_rate_pct, compounding_frequency, payout_method, status")
+        .eq("user_id", userId)
+    ),
+    safeOpt(() =>
+      supabaseAdmin.from("retirement_accounts").select("scheme_type, monthly_contribution").eq("user_id", userId)
+    ),
+    safeOpt(() =>
+      supabaseAdmin
+        .from("insurance_policies")
+        .select("policy_type, premium_amount, premium_frequency, is_active")
+        .eq("user_id", userId)
+    ),
+    safeOpt(() =>
+      supabaseAdmin.from("loans").select("loan_type, outstanding_principal, annual_interest_rate, status").eq("user_id", userId)
+    ),
   ]);
+
+  const autoRecord = initialAutoRecord;
+  if (
+    !autoRecord &&
+    explicitOverride === undefined &&
+    process.env.NODE_ENV !== "test" &&
+    (process.env.TAX_RULES_FEED_URL || process.env.GEMINI_API_KEY)
+  ) {
+    // Warm Redis in background instead of blocking user GET latency on external feed / Gemini calls
+    void checkAndAutoUpdateTaxRules({ assessmentYear }).catch(() => {});
+  }
+
+  // Unapproved AI/feed proposals must never silently alter live tax calculations.
+  // Only explicit per-request overrides or user/admin-approved persisted overrides apply.
+  const override = explicitOverride !== undefined ? explicitOverride : savedOverride ?? null;
+  const preset = resolveTaxYearPreset(assessmentYear, override);
+  const rules = preset.rules;
 
   const queryErr =
     stocksRes.error ||
@@ -1474,31 +1517,7 @@ async function computeTaxAnalysis(
       lots.sort((a, b) => a.daysUntilLtcg - b.daysUntilLtcg);
       return lots.slice(0, 120);
     })(),
-    dividendAndInterestSummary: await (async () => {
-      const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
-        try {
-          const r = await fn();
-          return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
-        } catch {
-          return [];
-        }
-      };
-      const [fyInc, fyFds] = await Promise.all([
-        safeOpt(() =>
-          supabaseAdmin
-            .from("income")
-            .select("amount, category, title, received_date")
-            .eq("user_id", userId)
-            .gte("received_date", fyStart)
-            .lte("received_date", fyEnd)
-        ),
-        safeOpt(() =>
-          supabaseAdmin
-            .from("fixed_deposits")
-            .select("principal_amount, interest_rate_pct, status")
-            .eq("user_id", userId)
-        ),
-      ]);
+    dividendAndInterestSummary: (() => {
       let divInc = 0;
       let intInc = 0;
       for (const st of stockTxRes.data || []) {
@@ -1525,10 +1544,23 @@ async function computeTaxAnalysis(
         if (/\b(dividend|div)\b/.test(txt)) divInc = addMoney(divInc, amt);
         else if (/\b(interest|coupon|fd|rd)\b/.test(txt)) intInc = addMoney(intInc, amt);
       }
-      const fdEst = roundMoney(
+      const fdEst = sumMoney(
         fyFds
           .filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE")
-          .reduce((acc, f) => acc + ((Number(f.principal_amount) || 0) * (Number(f.interest_rate_pct) || 0)) / 100, 0)
+          .map(
+            (f) =>
+              calculateFdMaturityTS(
+                Number(f.principal_amount) || 0,
+                Number(f.interest_rate_pct) || 0,
+                365,
+                compoundingPeriodsPerYear(
+                  typeof f.compounding_frequency === "string" ? f.compounding_frequency : undefined
+                ),
+                null,
+                0,
+                String(f.payout_method || "CUMULATIVE")
+              ).interest_earned
+          )
       );
       const totalOther = addMoney(divInc, intInc);
       return {
@@ -1536,29 +1568,10 @@ async function computeTaxAnalysis(
         interestAndCouponIncomeFy: intInc,
         fdEstimatedAnnualInterest: fdEst,
         totalOtherSourcesTaxableIncome: totalOther,
-        estimatedSlabTaxOnOtherSources: roundMoney(totalOther * slabRate * 1.04),
+        estimatedSlabTaxOnOtherSources: mulMoney(mulMoney(totalOther, slabRate), 1.04),
       };
     })(),
-    suggestedDeductions: await (async () => {
-      const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
-        try {
-          const r = await fn();
-          return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
-        } catch {
-          return [];
-        }
-      };
-      const [retRows, insRows, loanRows] = await Promise.all([
-        safeOpt(() =>
-          supabaseAdmin.from("retirement_accounts").select("scheme_type, monthly_contribution").eq("user_id", userId)
-        ),
-        safeOpt(() =>
-          supabaseAdmin.from("insurance_policies").select("policy_type, premium_amount, premium_frequency, is_active").eq("user_id", userId)
-        ),
-        safeOpt(() =>
-          supabaseAdmin.from("loans").select("loan_type, outstanding_principal, annual_interest_rate, status").eq("user_id", userId)
-        ),
-      ]);
+    suggestedDeductions: (() => {
       const epfPpf80c = Math.min(
         150000,
         roundMoney(

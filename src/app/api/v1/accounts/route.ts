@@ -94,7 +94,7 @@ export const GET = createApiRoute({
     }
 
     if (hasRedisCache) {
-      await redisUtils.setCachedData(cacheKey, result.merged, 120);
+      void redisUtils.setCachedData(cacheKey, result.merged, 120).catch(() => {});
     }
     return apiSuccess(result.merged, undefined, 200, req);
   },

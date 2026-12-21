@@ -12,6 +12,17 @@ export interface RateLimitResult {
 // In-memory fallback map for environments without Redis or during Redis network blips
 const MAX_MEMORY_ENTRIES = 10_000;
 const inMemoryStore = new Map<string, { count: number; resetAt: number }>();
+const READ_ONLY_REDIS_COOLDOWN_MS = 60_000;
+let readOnlyRedisUntilMs = 0;
+
+function isRedisPermissionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /\bNOPERM\b|no permissions/i.test(msg);
+}
+
+export function resetRateLimitRedisCooldownForTest(): void {
+  readOnlyRedisUntilMs = 0;
+}
 
 function pruneMemoryStoreIfNeeded(now: number): void {
   if (inMemoryStore.size < MAX_MEMORY_ENTRIES) return;
@@ -61,7 +72,7 @@ export async function rateLimit(
   const shouldFailClosed = Boolean(options?.failClosed && (!isTest || options?.enforceInTest));
 
   // 1. Upstash Redis atomic fixed-window counter (Lua EVAL with pipeline fallback)
-  if (isRedisConfigured && redis) {
+  if (isRedisConfigured && redis && Date.now() >= readOnlyRedisUntilMs) {
     try {
       const key = `arthax:ratelimit:${identifier}`;
       let current = 1;
@@ -109,7 +120,12 @@ export async function rateLimit(
         backend: "redis",
       };
     } catch (err) {
-      console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
+      if (isRedisPermissionError(err)) {
+        readOnlyRedisUntilMs = Date.now() + READ_ONLY_REDIS_COOLDOWN_MS;
+        console.warn("[RateLimit] Redis NOPERM detected; cooling down writes for 60s.", err instanceof Error ? err.message : String(err));
+      } else {
+        console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
+      }
       if (shouldFailClosed) {
         return {
           success: false,

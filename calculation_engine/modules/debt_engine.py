@@ -620,10 +620,10 @@ def analyze_prepay_vs_invest(arb_input: Dict[str, Any]) -> Dict[str, Any]:
         inv_tax = taxable_gain * (inv_tax_pct / Decimal("100"))
         invest_net_gain = quantize_currency(gross_gain - inv_tax)
 
-        # Post-tax effective annualized CAGR
+        # Post-tax effective annualized CAGR using exact Decimal exponentiation
         net_multiple = (surplus + invest_net_gain) / surplus
-        if net_multiple > Decimal("0"):
-            post_tax_inv_pct = Decimal(str(((float(net_multiple) ** (1.0 / horizon_years)) - 1.0) * 100.0))
+        if net_multiple > Decimal("0") and horizon_years > 0:
+            post_tax_inv_pct = ((net_multiple.ln() / Decimal(horizon_years)).exp() - Decimal("1")) * Decimal("100")
         else:
             post_tax_inv_pct = Decimal("0")
 

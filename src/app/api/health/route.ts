@@ -103,6 +103,8 @@ export async function GET(req: Request) {
       latencyMs?: number;
       consecutiveFailures?: number;
       engineProvenance?: string;
+      runtime?: string;
+      ocrAvailable?: boolean;
       error?: string;
     }
   > = {};
@@ -213,6 +215,10 @@ export async function GET(req: Request) {
           latencyMs: calcReadiness.latencyMs,
           consecutiveFailures: calcReadiness.consecutiveFailures,
           ...(calcReadiness.engineProvenance ? { engineProvenance: calcReadiness.engineProvenance } : {}),
+          ...(typeof calcReadiness.payload?.runtime === "string" ? { runtime: calcReadiness.payload.runtime } : {}),
+          ...(typeof calcReadiness.payload?.ocr_available === "boolean"
+            ? { ocrAvailable: calcReadiness.payload.ocr_available }
+            : {}),
           ...(calcReadiness.error ? { error: calcReadiness.error } : {}),
         }
       : {}),

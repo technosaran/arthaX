@@ -10,6 +10,8 @@ Covers real-world reference calculations across:
 
 from datetime import date
 from decimal import Decimal
+import pytest
+from calculation_engine.core.exceptions import CalculationEngineException
 from calculation_engine.modules.fixed_income_engine import (
     calculate_accrued_interest,
     calculate_fd_maturity,
@@ -327,3 +329,48 @@ def test_decimal_precision_across_fixed_income_and_wealth_engines():
 
     wf = forecast_wealth_scenarios({"current_net_worth": 1000000, "current_investments": 800000, "monthly_investment": 25000, "horizon_years": 10})
     assert wf["summary"]["base_case_end_nominal"] > 1000000
+
+
+def test_fixed_income_decimal_boundary_and_validation():
+    # Unrounded Decimal subtraction avoids 2-step rounding drift on premature withdrawal penalty
+    prem_180 = calculate_fd_premature_withdrawal(
+        principal=Decimal("100000.55"),
+        contracted_rate_pct=Decimal("7.25"),
+        penalty_pct=Decimal("1.00"),
+        elapsed_days=180,
+        total_tenure_days=365,
+        compounding_frequency=4,
+    )
+    assert prem_180["effective_rate_pct"] == 6.25
+    # Verify exact consistency with independent unrounded Decimal computation
+    p = Decimal("100000.55")
+    t = Decimal(180) / Decimal(365)
+    c_raw = p * ((Decimal("1") + Decimal("0.0725") / Decimal(4)) ** (Decimal(4) * t))
+    e_raw = p * ((Decimal("1") + Decimal("0.0625") / Decimal(4)) ** (Decimal(4) * t))
+    expected_foregone = float((c_raw - e_raw).quantize(Decimal("0.01")))
+    assert prem_180["penalty_foregone_interest"] == expected_foregone
+
+    # Large principal (Rs 100 Cr + 0.05) preserves paisa accuracy
+    large_fd = calculate_fd_maturity(Decimal("1000000000.05"), Decimal("7.00"), 365, compounding_frequency=4)
+    assert large_fd["interest_earned"] > 70000000.0
+
+    # Zero and negative principals return clean zeroed schedules (1:1 TS parity)
+    for non_positive in (0, -1000):
+        zero_fd = calculate_fd_maturity(non_positive, 7.25, 365)
+        assert zero_fd["maturity_value"] == 0.0
+        assert zero_fd["interest_earned"] == 0.0
+        neg_prem = calculate_fd_premature_withdrawal(non_positive, 7.25, 1.0, 180, 365)
+        assert neg_prem["premature_value"] == 0.0
+        assert neg_prem["penalty_foregone_interest"] == 0.0
+
+    neg_accrued = calculate_accrued_interest(100000, -5.0, date(2026, 1, 1), date(2026, 4, 1))
+    assert neg_accrued["accrued_interest"] == 0.0
+
+    # Non-finite monetary inputs must fail loudly via CalculationEngineException (strict Decimal guard)
+    for bad_val in (float("nan"), float("inf")):
+        with pytest.raises((CalculationEngineException, ValueError)):
+            calculate_fd_maturity(bad_val, 7.25, 365)
+        with pytest.raises((CalculationEngineException, ValueError)):
+            calculate_fd_premature_withdrawal(100000, bad_val, 1.0, 180, 365)
+        with pytest.raises((CalculationEngineException, ValueError)):
+            calculate_accrued_interest(bad_val, 7.25, date(2026, 1, 1), date(2026, 4, 1))

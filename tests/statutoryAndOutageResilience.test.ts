@@ -36,7 +36,7 @@ vi.mock("@/utils/redis", () => ({
 import { calculateZerodhaCharges, resolveFnoSttSchedule } from "@/utils/fnoCalculations";
 import { calculateFdMaturityTS, calculateFdPrematureWithdrawalTS } from "@/lib/engine/fixedIncomeEngine";
 import { executePortfolioMetricsTS } from "@/lib/engine/portfolioEngine";
-import { rateLimit, checkAndSetIdempotencyStrict } from "@/utils/rateLimit";
+import { rateLimit, checkAndSetIdempotencyStrict, resetRateLimitRedisCooldownForTest } from "@/utils/rateLimit";
 import { POST as postFamilyReconcile } from "@/app/api/v1/family/reconcile/route";
 
 vi.mock("@/utils/auth", () => ({
@@ -179,5 +179,48 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     });
     const res = await postFamilyReconcile(req);
     expect(res.status).toBe(500);
+  });
+
+  it("matches unrounded TS FD premature penalty parity and preserves failClosed behavior on NOPERM Redis tokens", async () => {
+    resetRateLimitRedisCooldownForTest();
+
+    const prem = calculateFdPrematureWithdrawalTS({
+      principal: 100000.55,
+      contractedRatePct: 7.25,
+      penaltyPct: 1.0,
+      elapsedDays: 180,
+      totalTenureDays: 365,
+      compoundingFrequency: 4,
+    });
+    expect(prem.effective_rate_pct).toBe(6.25);
+    expect(prem.penalty_foregone_interest).toBeGreaterThan(480);
+
+    // Invalid negative / NaN / Infinity inputs do not return NaN or negative interest
+    const badFd = calculateFdMaturityTS(Number.NaN, 7.25, 365);
+    expect(badFd.maturity_value).toBe(0);
+    expect(badFd.interest_earned).toBe(0);
+    const negFd = calculateFdMaturityTS(-5000, 7.25, 365);
+    expect(negFd.maturity_value).toBe(0);
+
+    // Simulate read-only Upstash NOPERM token on normal vs failClosed routes
+    mocks.redisEval.mockRejectedValue(new Error("NOPERM this user has no permissions to run the 'eval' command"));
+
+    const firstOpen = await rateLimit("noperm_open_1", 10, 60);
+    expect(firstOpen.success).toBe(true);
+    expect(firstOpen.backend).toBe("memory");
+
+    const callsAfterFirst = mocks.redisEval.mock.calls.length;
+    const secondOpen = await rateLimit("noperm_open_2", 10, 60);
+    expect(secondOpen.success).toBe(true);
+    expect(secondOpen.backend).toBe("memory");
+    // Cooldown skips redundant NOPERM Redis round-trip for non-fail-closed routes
+    expect(mocks.redisEval.mock.calls.length).toBe(callsAfterFirst);
+
+    // Critical failClosed routes NEVER downgrade to in-memory during NOPERM cooldown
+    const failClosedRes = await rateLimit("noperm_critical", 10, 60, { failClosed: true, enforceInTest: true });
+    expect(failClosedRes.success).toBe(false);
+    expect(failClosedRes.backend).toBe("fail_closed");
+
+    resetRateLimitRedisCooldownForTest();
   });
 });

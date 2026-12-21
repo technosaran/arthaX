@@ -1062,11 +1062,13 @@ export const GET = createApiRoute({
       );
 
       // Persist snapshot ONLY when current-month authoritative sources succeeded cleanly (never overwrite with incomplete data)
-      await Promise.allSettled([
-        ...(isCurrentMonth && !incompleteData ? [persistSnapshot()] : []),
-        setCachedData(cacheKey, summary, 600),
-        ...(cacheVer === 1 ? [setCachedData(legacyCacheKey, summary, 600)] : []),
-      ]);
+      if (isCurrentMonth && !incompleteData) {
+        await Promise.allSettled([persistSnapshot()]);
+      }
+      void setCachedData(cacheKey, summary, 600).catch(() => {});
+      if (cacheVer === 1) {
+        void setCachedData(legacyCacheKey, summary, 600).catch(() => {});
+      }
 
       return apiSuccess(summary, { cached: false, month: targetMonth }, 200, req);
     } catch (err: unknown) {

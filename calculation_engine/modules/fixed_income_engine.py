@@ -7,9 +7,10 @@ and Fixed Deposit (FD) maturity & reinvestment projections.
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from ..core.base_calculator import BaseCalculator
+from ..core.exceptions import OutOfRangeFinancialValueError
 from ..core.precision import (
     DEFAULT_CURRENCY,
     quantize_currency,
@@ -31,32 +32,26 @@ def _pow_decimal(base: Decimal, exp: Decimal) -> Decimal:
     return (exp * base.ln()).exp()
 
 
-def _add_months(d: date, months: int) -> date:
-    total_m = (d.month - 1) + months
-    yr = d.year + (total_m // 12)
-    mo = (total_m % 12) + 1
-    # Clamp day to end of month
-    for day_try in (d.day, 30, 29, 28):
-        try:
-            return date(yr, mo, day_try)
-        except ValueError:
-            continue
-    return date(yr, mo, 28)
+def _require_finite_decimal(val: Any, field_name: str) -> Decimal:
+    dec = to_decimal(val, strict=True)
+    if not dec.is_finite():
+        raise OutOfRangeFinancialValueError(f"{field_name} must be finite")
+    return dec
 
 
-def calculate_accrued_interest(
-    face_value: float,
-    coupon_rate_pct: float,
+def _calculate_accrued_interest_dec(
+    face_value: Union[Decimal, float, int, str],
+    coupon_rate_pct: Union[Decimal, float, int, str],
     last_coupon_date: date,
     settlement_date: date,
     frequency_per_year: int = 2,
     day_count: str = "ACTUAL_ACTUAL",
-) -> Dict[str, Any]:
-    """Computes bond accrued interest between last coupon and settlement date using Decimal arithmetic."""
-    face_dec = to_decimal(face_value)
-    rate_dec = to_decimal(coupon_rate_pct)
+) -> tuple[Decimal, int, str]:
+    """Pure Decimal accrued interest computation without intermediate float conversion."""
+    face_dec = _require_finite_decimal(face_value, "face_value")
+    rate_dec = _require_finite_decimal(coupon_rate_pct, "coupon_rate_pct")
     if settlement_date <= last_coupon_date or face_dec <= Decimal("0") or rate_dec <= Decimal("0"):
-        return {"accrued_interest": 0.0, "days_accrued": 0, "day_count": day_count}
+        return Decimal("0"), 0, day_count
 
     freq = max(1, min(12, frequency_per_year))
     annual_coupon = face_dec * (rate_dec / Decimal("100"))
@@ -72,13 +67,50 @@ def calculate_accrued_interest(
         )
         period_days = Decimal("360") / Decimal(freq)
         accrued = period_coupon * (Decimal(max(0, days_360)) / period_days)
-        return {"accrued_interest": _round2(accrued), "days_accrued": max(0, days_360), "day_count": "30_360"}
+        return accrued, max(0, days_360), "30_360"
 
     next_coupon = _add_months(last_coupon_date, 12 // freq)
     period_days = Decimal(max(1, (next_coupon - last_coupon_date).days))
     days_elapsed = max(0, (settlement_date - last_coupon_date).days)
     accrued = period_coupon * min(Decimal("1"), Decimal(days_elapsed) / period_days)
-    return {"accrued_interest": _round2(accrued), "days_accrued": days_elapsed, "day_count": "ACTUAL_ACTUAL"}
+    return accrued, days_elapsed, "ACTUAL_ACTUAL"
+
+
+def _add_months(d: date, months: int) -> date:
+    total_m = (d.month - 1) + months
+    yr = d.year + (total_m // 12)
+    mo = (total_m % 12) + 1
+    # Clamp day to end of month
+    for day_try in (d.day, 30, 29, 28):
+        try:
+            return date(yr, mo, day_try)
+        except ValueError:
+            continue
+    return date(yr, mo, 28)
+
+
+def calculate_accrued_interest(
+    face_value: Union[Decimal, float, int, str],
+    coupon_rate_pct: Union[Decimal, float, int, str],
+    last_coupon_date: date,
+    settlement_date: date,
+    frequency_per_year: int = 2,
+    day_count: str = "ACTUAL_ACTUAL",
+) -> Dict[str, Any]:
+    """Computes bond accrued interest between last coupon and settlement date using Decimal arithmetic."""
+    accrued, days_accrued, resolved_dc = _calculate_accrued_interest_dec(
+        face_value,
+        coupon_rate_pct,
+        last_coupon_date,
+        settlement_date,
+        frequency_per_year,
+        day_count,
+    )
+    return {
+        "accrued_interest": _round2(accrued),
+        "days_accrued": days_accrued,
+        "day_count": resolved_dc,
+    }
 
 
 def solve_bond_ytm(
@@ -159,12 +191,99 @@ def solve_bond_ytm(
     }
 
 
-def calculate_fd_maturity(
-    principal: float,
-    annual_rate_pct: float,
+def _calculate_fd_maturity_dec(
+    principal: Union[Decimal, float, int, str],
+    annual_rate_pct: Union[Decimal, float, int, str],
     tenure_days: int,
     compounding_frequency: int = 4,
-    reinvest_rate_pct: Optional[float] = None,
+    reinvest_rate_pct: Optional[Union[Decimal, float, int, str]] = None,
+    reinvest_years: int = 0,
+    payout_method: str = "CUMULATIVE",
+) -> Dict[str, Any]:
+    """Pure Decimal Fixed Deposit computation; separates internal math from boundary float serialization."""
+    principal_dec = _require_finite_decimal(principal, "principal")
+    method = str(payout_method or "CUMULATIVE").strip().upper()
+    if principal_dec <= Decimal("0") or tenure_days <= 0:
+        return {
+            "principal": Decimal("0"),
+            "maturity_value": Decimal("0"),
+            "interest_earned": Decimal("0"),
+            "total_payout_received": Decimal("0"),
+            "periodic_payout_amount": Decimal("0"),
+            "payout_method": method,
+            "compounding_applied": False,
+            "reinvested_projected_value": None,
+        }
+
+    years = Decimal(tenure_days) / Decimal("365")
+    r = max(Decimal("0"), _require_finite_decimal(annual_rate_pct, "annual_rate_pct")) / Decimal("100")
+
+    if method != "CUMULATIVE":
+        payout_freq = Decimal(12 if "MONTH" in method else (4 if "QUARTER" in method else 1))
+        total_interest = principal_dec * r * years
+        periodic_payout = (principal_dec * r) / payout_freq
+        total_received = principal_dec + total_interest
+        reinvested: Optional[Decimal] = None
+        if reinvest_years > 0:
+            raw_rr = reinvest_rate_pct if reinvest_rate_pct is not None else annual_rate_pct
+            rr = max(Decimal("0"), _require_finite_decimal(raw_rr, "reinvest_rate_pct")) / Decimal("100")
+            n = Decimal(max(1, compounding_frequency))
+            reinvested = principal_dec * ((Decimal("1") + rr / n) ** (max(1, compounding_frequency) * reinvest_years))
+        return {
+            "principal": principal_dec,
+            "maturity_value": principal_dec,
+            "interest_earned": total_interest,
+            "total_payout_received": total_received,
+            "periodic_payout_amount": periodic_payout,
+            "payout_method": method,
+            "compounding_applied": False,
+            "reinvested_projected_value": reinvested,
+        }
+
+    n_int = max(1, compounding_frequency)
+    n_dec = Decimal(n_int)
+    maturity = principal_dec * _pow_decimal(Decimal("1") + (r / n_dec), n_dec * years)
+    reinvested_cum: Optional[Decimal] = None
+    if reinvest_years > 0:
+        raw_rr = reinvest_rate_pct if reinvest_rate_pct is not None else annual_rate_pct
+        rr = max(Decimal("0"), _require_finite_decimal(raw_rr, "reinvest_rate_pct")) / Decimal("100")
+        reinvested_cum = maturity * ((Decimal("1") + rr / n_dec) ** (n_int * reinvest_years))
+    return {
+        "principal": principal_dec,
+        "maturity_value": maturity,
+        "interest_earned": maturity - principal_dec,
+        "total_payout_received": maturity,
+        "periodic_payout_amount": Decimal("0"),
+        "payout_method": "CUMULATIVE",
+        "compounding_applied": True,
+        "reinvested_projected_value": reinvested_cum,
+    }
+
+
+def _serialize_fd_maturity(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Serializes Decimal FD output with explicit ROUND_HALF_UP paise quantization only at exit."""
+    principal_dec: Decimal = raw["principal"]
+    base: Dict[str, Any] = {
+        **({"principal": _round2(principal_dec)} if principal_dec > Decimal("0") else {}),
+        "maturity_value": _round2(raw["maturity_value"]),
+        "interest_earned": _round2(raw["interest_earned"]),
+        "total_payout_received": _round2(raw["total_payout_received"]),
+        "periodic_payout_amount": _round2(raw["periodic_payout_amount"]),
+        "payout_method": raw["payout_method"],
+        "compounding_applied": raw["compounding_applied"],
+    }
+    if principal_dec > Decimal("0"):
+        reinv = raw["reinvested_projected_value"]
+        base["reinvested_projected_value"] = _round2(reinv) if reinv is not None else None
+    return base
+
+
+def calculate_fd_maturity(
+    principal: Union[Decimal, float, int, str],
+    annual_rate_pct: Union[Decimal, float, int, str],
+    tenure_days: int,
+    compounding_frequency: int = 4,
+    reinvest_rate_pct: Optional[Union[Decimal, float, int, str]] = None,
     reinvest_years: int = 0,
     payout_method: str = "CUMULATIVE",
 ) -> Dict[str, Any]:
@@ -174,100 +293,70 @@ def calculate_fd_maturity(
     - MONTHLY_PAYOUT / QUARTERLY_PAYOUT / ANNUAL_PAYOUT: Interest is distributed
       periodically (simple annualized accrual); principal is returned at maturity without compounding.
     """
-    principal_dec = to_decimal(principal)
-    if principal_dec <= Decimal("0") or tenure_days <= 0:
-        return {
-            "maturity_value": 0.0,
-            "interest_earned": 0.0,
-            "total_payout_received": 0.0,
-            "periodic_payout_amount": 0.0,
-            "payout_method": str(payout_method or "CUMULATIVE").upper(),
-            "compounding_applied": False,
-        }
-    years = Decimal(tenure_days) / Decimal("365")
-    r = max(Decimal("0"), to_decimal(annual_rate_pct)) / Decimal("100")
-    method = str(payout_method or "CUMULATIVE").strip().upper()
-
-    if method != "CUMULATIVE":
-        payout_freq = Decimal(12 if "MONTH" in method else (4 if "QUARTER" in method else 1))
-        total_interest = principal_dec * r * years
-        periodic_payout = (principal_dec * r) / payout_freq
-        total_received = principal_dec + total_interest
-        reinvested: Optional[Decimal] = None
-        if reinvest_years > 0:
-            rr = max(Decimal("0"), to_decimal(reinvest_rate_pct if reinvest_rate_pct is not None else annual_rate_pct)) / Decimal("100")
-            n = Decimal(max(1, compounding_frequency))
-            reinvested = principal_dec * ((Decimal("1") + rr / n) ** (max(1, compounding_frequency) * reinvest_years))
-        return {
-            "principal": _round2(principal_dec),
-            "maturity_value": _round2(principal_dec),
-            "interest_earned": _round2(total_interest),
-            "total_payout_received": _round2(total_received),
-            "periodic_payout_amount": _round2(periodic_payout),
-            "payout_method": method,
-            "compounding_applied": False,
-            "reinvested_projected_value": _round2(reinvested) if reinvested is not None else None,
-        }
-
-    n_int = max(1, compounding_frequency)
-    n_dec = Decimal(n_int)
-    maturity = principal_dec * _pow_decimal(Decimal("1") + (r / n_dec), n_dec * years)
-    reinvested_cum = maturity
-    if reinvest_years > 0:
-        rr = max(Decimal("0"), to_decimal(reinvest_rate_pct if reinvest_rate_pct is not None else annual_rate_pct)) / Decimal("100")
-        reinvested_cum = maturity * ((Decimal("1") + rr / n_dec) ** (n_int * reinvest_years))
-    return {
-        "principal": _round2(principal_dec),
-        "maturity_value": _round2(maturity),
-        "interest_earned": _round2(maturity - principal_dec),
-        "total_payout_received": _round2(maturity),
-        "periodic_payout_amount": 0.0,
-        "payout_method": "CUMULATIVE",
-        "compounding_applied": True,
-        "reinvested_projected_value": _round2(reinvested_cum) if reinvest_years > 0 else None,
-    }
+    return _serialize_fd_maturity(
+        _calculate_fd_maturity_dec(
+            principal,
+            annual_rate_pct,
+            tenure_days,
+            compounding_frequency,
+            reinvest_rate_pct,
+            reinvest_years,
+            payout_method,
+        )
+    )
 
 
 def calculate_fd_premature_withdrawal(
-    principal: float,
-    contracted_rate_pct: float,
-    penalty_pct: float,
+    principal: Union[Decimal, float, int, str],
+    contracted_rate_pct: Union[Decimal, float, int, str],
+    penalty_pct: Union[Decimal, float, int, str],
     elapsed_days: int,
     total_tenure_days: int,
     compounding_frequency: int = 4,
     payout_method: str = "CUMULATIVE",
 ) -> Dict[str, Any]:
-    """Calculates FD premature closure proceeds with penalty rate and foregone interest (1:1 TS parity)."""
+    """Calculates FD premature closure proceeds purely in Decimal before final exit rounding (1:1 TS parity)."""
     n = max(1, int(compounding_frequency))
     method = str(payout_method or "CUMULATIVE").strip().upper()
     elapsed = max(0, int(elapsed_days))
-    eff_rate_dec = max(Decimal("0"), to_decimal(contracted_rate_pct) - max(Decimal("0"), to_decimal(penalty_pct)))
+    principal_dec = _require_finite_decimal(principal, "principal")
+    contracted_dec = max(Decimal("0"), _require_finite_decimal(contracted_rate_pct, "contracted_rate_pct"))
+    penalty_dec = max(Decimal("0"), _require_finite_decimal(penalty_pct, "penalty_pct"))
+    eff_rate_dec = max(Decimal("0"), contracted_dec - penalty_dec)
 
-    premature_res = (
-        calculate_fd_maturity(principal, float(eff_rate_dec), elapsed, n, payout_method=method)
-        if elapsed > 0
-        else {"maturity_value": _round2(principal), "interest_earned": 0.0, "total_payout_received": _round2(principal)}
+    premature_dec = (
+        _calculate_fd_maturity_dec(principal_dec, eff_rate_dec, elapsed, n, payout_method=method)
+        if elapsed > 0 and principal_dec > Decimal("0")
+        else {
+            "maturity_value": max(Decimal("0"), principal_dec),
+            "interest_earned": Decimal("0"),
+            "total_payout_received": max(Decimal("0"), principal_dec),
+        }
     )
-    contracted_to_date = (
-        calculate_fd_maturity(principal, contracted_rate_pct, elapsed, n, payout_method=method)
-        if elapsed > 0
-        else {"maturity_value": _round2(principal), "interest_earned": 0.0, "total_payout_received": _round2(principal)}
+    contracted_to_date_dec = (
+        _calculate_fd_maturity_dec(principal_dec, contracted_dec, elapsed, n, payout_method=method)
+        if elapsed > 0 and principal_dec > Decimal("0")
+        else {
+            "maturity_value": max(Decimal("0"), principal_dec),
+            "interest_earned": Decimal("0"),
+            "total_payout_received": max(Decimal("0"), principal_dec),
+        }
     )
-    full_mat = calculate_fd_maturity(
-        principal,
-        contracted_rate_pct,
+    full_mat_dec = _calculate_fd_maturity_dec(
+        principal_dec,
+        contracted_dec,
         max(1, int(total_tenure_days)),
         n,
         payout_method=method,
     )
-    prem_total = to_decimal(premature_res.get("total_payout_received", premature_res["maturity_value"]))
-    contracted_total = to_decimal(contracted_to_date.get("total_payout_received", contracted_to_date["maturity_value"]))
+    prem_total = premature_dec["total_payout_received"]
+    contracted_total = contracted_to_date_dec["total_payout_received"]
 
     return {
         "effective_rate_pct": round(float(eff_rate_dec), 3),
-        "premature_value": premature_res["maturity_value"],
-        "interest_earned": premature_res["interest_earned"],
-        "full_maturity_value": full_mat["maturity_value"],
+        "premature_value": _round2(premature_dec["maturity_value"]),
+        "interest_earned": _round2(premature_dec["interest_earned"]),
+        "full_maturity_value": _round2(full_mat_dec["maturity_value"]),
         "penalty_foregone_interest": _round2(max(Decimal("0"), contracted_total - prem_total)),
     }
 
@@ -312,8 +401,7 @@ class FixedIncomeEngine(BaseCalculator):
 
             accrued_unit = Decimal("0")
             if last_cpn and coupon_dec > Decimal("0"):
-                acc_res = calculate_accrued_interest(float(face_dec), float(coupon_dec), last_cpn, as_of, freq)
-                accrued_unit = to_decimal(acc_res["accrued_interest"])
+                accrued_unit, _, _ = _calculate_accrued_interest_dec(face_dec, coupon_dec, last_cpn, as_of, freq)
 
             ytm_res = (
                 solve_bond_ytm(float(price_dec), float(face_dec), float(coupon_dec), yrs_to_mat, freq)
@@ -358,12 +446,14 @@ class FixedIncomeEngine(BaseCalculator):
 
             fd_proj = None
             if inst_type == "FD" and mat_date and mat_date > as_of:
-                fd_proj = calculate_fd_maturity(
-                    float(pos_face),
-                    float(coupon_dec),
-                    max(1, (mat_date - as_of).days),
-                    reinvest_years=int(inst.get("reinvest_years", 0)),
-                    payout_method=str(inst.get("payout_method") or "CUMULATIVE"),
+                fd_proj = _serialize_fd_maturity(
+                    _calculate_fd_maturity_dec(
+                        pos_face,
+                        coupon_dec,
+                        max(1, (mat_date - as_of).days),
+                        reinvest_years=int(inst.get("reinvest_years", 0)),
+                        payout_method=str(inst.get("payout_method") or "CUMULATIVE"),
+                    )
                 )
 
             analyzed.append({
