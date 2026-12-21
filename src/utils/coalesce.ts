@@ -153,39 +153,31 @@ export function safeBuildUserCacheKey(userId: string, suffix: string): string {
   return `arthax:cache:${userId}:${suffix}`;
 }
 
-const userVerL1Cache = new Map<string, { version: number; expiresAt: number }>();
-
 export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {
   if (!userId || !namespace) return 1;
   const { getCachedData, redisClient, writeReadOnly } = getSafeRedisExports();
   if (!redisClient || !getCachedData || writeReadOnly) return 1;
-  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
-  const memoKey = `${userId}:${namespace}`;
-  const now = Date.now();
-  if (!isTest) {
-    const memo = userVerL1Cache.get(memoKey);
-    if (memo && memo.expiresAt > now) {
-      return memo.version;
-    }
-  }
   try {
     const v = await getCachedData<number>(`arthax:ver:${userId}:${namespace}`);
-    const resolved = typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
-    if (!isTest) {
-      if (userVerL1Cache.size > 500) userVerL1Cache.clear();
-      userVerL1Cache.set(memoKey, { version: resolved, expiresAt: now + 2000 });
-    }
-    return resolved;
+    return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
   } catch {
     return 1;
   }
 }
 
-export async function bumpUserCacheVersion(userId: string, namespace: string): Promise<void> {
+export async function bumpUserCacheVersion(
+  userId: string,
+  namespace: string,
+  options?: { strict?: boolean }
+): Promise<void> {
   if (!userId || !namespace) return;
-  userVerL1Cache.delete(`${userId}:${namespace}`);
   const { redisClient } = getSafeRedisExports();
-  if (!redisClient || typeof redisClient.incr !== "function") return;
+  if (!redisClient || typeof redisClient.incr !== "function") {
+    if (options?.strict) {
+      throw new Error(`[CacheVersion] Redis client unavailable while bumping version for ${namespace}`);
+    }
+    return;
+  }
   const verKey = `arthax:ver:${userId}:${namespace}`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -195,14 +187,22 @@ export async function bumpUserCacheVersion(userId: string, namespace: string): P
         await redisClient.expire(verKey, 86400 * 30);
       }
     })();
-    op.catch(() => {});
+    if (!options?.strict) {
+      op.catch(() => {});
+    }
     await Promise.race([
       op,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => resolve(), 1000);
+      new Promise<void>((resolve, reject) => {
+        timer = setTimeout(
+          () => (options?.strict ? reject(new Error(`[CacheVersion] Timed out bumping ${verKey}`)) : resolve()),
+          options?.strict ? 2500 : 1000
+        );
       }),
     ]);
-  } catch {
+  } catch (err) {
+    if (options?.strict) {
+      throw err;
+    }
     // Non-blocking cache bump
   } finally {
     if (timer) clearTimeout(timer);

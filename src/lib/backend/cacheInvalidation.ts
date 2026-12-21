@@ -1,5 +1,6 @@
-import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
+import { getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { bumpUserCacheVersion } from "@/utils/coalesce";
+import { getSafeRedisStrictBridge } from "@/lib/backend/redisStrictBridge";
 import { invalidateUserL1Cache } from "@/utils/tenantCache";
 import { getCurrentMonthYear, computePrevMonth } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
@@ -32,7 +33,7 @@ export type CacheTarget =
 export async function invalidateUserCaches(
   userId: string | null | undefined,
   targets: CacheTarget[],
-  options?: { monthPrefix?: string }
+  options?: { monthPrefix?: string; strict?: boolean }
 ): Promise<void> {
   if (!userId) return;
 
@@ -45,28 +46,34 @@ export async function invalidateUserCaches(
       case "PORTFOLIO":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.PORTFOLIO));
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "STOCKS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.STOCKS));
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "MUTUAL_FUNDS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.MUTUAL_FUNDS));
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "BONDS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BONDS));
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "BULLION":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION));
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BULLION_RATES));
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "CRYPTO":
         keysToPurge.push(`arthax:cache:${userId}:crypto`);
         keysToPurge.push(`crypto:holdings:${userId}`);
         versionNamespaces.add("tax");
+        versionNamespaces.add("search");
         break;
       case "ACCOUNTS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS));
@@ -99,18 +106,22 @@ export async function invalidateUserCaches(
         break;
       case "LEDGER":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.LEDGER));
+        versionNamespaces.add("search");
         break;
       case "BUDGETS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.BUDGETS));
         break;
       case "GOALS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.GOALS));
+        versionNamespaces.add("search");
         break;
       case "TRANSFERS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.TRANSFERS));
+        versionNamespaces.add("search");
         break;
       case "FAMILY_MEMBERS":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.FAMILY_MEMBERS));
+        versionNamespaces.add("search");
         break;
       case "ANALYTICS": {
         if (options?.monthPrefix) {
@@ -124,6 +135,7 @@ export async function invalidateUserCaches(
         versionNamespaces.add("analytics");
         versionNamespaces.add("tax");
         versionNamespaces.add("automation");
+        versionNamespaces.add("search");
         break;
       }
       case "TAX": {
@@ -133,12 +145,28 @@ export async function invalidateUserCaches(
     }
   }
 
-  const versionBumps = Array.from(versionNamespaces).map((ns) => bumpUserCacheVersion(userId, ns));
+  const versionBumps = Array.from(versionNamespaces).map((ns) =>
+    bumpUserCacheVersion(userId, ns, { strict: options?.strict })
+  );
 
   if (keysToPurge.length > 0 || versionBumps.length > 0) {
+    const bridge = getSafeRedisStrictBridge();
+    const delFn =
+      options?.strict && bridge.delCachedDataStrict
+        ? bridge.delCachedDataStrict
+        : bridge.invalidateCachedData;
+
+    if (options?.strict) {
+      await Promise.all([
+        ...(keysToPurge.length > 0 && delFn ? [delFn(keysToPurge)] : []),
+        ...versionBumps,
+      ]);
+      return;
+    }
+
     try {
       await Promise.allSettled([
-        ...(keysToPurge.length > 0 ? [invalidateCachedData(keysToPurge)] : []),
+        ...(keysToPurge.length > 0 && delFn ? [delFn(keysToPurge)] : []),
         ...versionBumps,
       ]);
     } catch (err: unknown) {

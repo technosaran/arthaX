@@ -20,7 +20,8 @@
 - **Zero-Unencrypted-Artifact Rule:** Only `.sql.gz.enc` and `.sha256` files leave the runner (`actions/upload-artifact`).
 - **Pre-Upload Restore Verification (`scripts/verifyBackupRestore.sh` + `scripts/backupVerify.sql`):**
   - Every backup run launches an ephemeral `postgres:17-alpine` container (`ephemeral-restore-db`), decrypts into a `0700` temp directory, restores schema (`ON_ERROR_STOP=1`) + data, and verifies:
-    - Core public tables exist by default and all `59` migration-managed `public` tables are verified when `BACKUP_VERIFY_STRICT_ALL=1` (e.g., smoke drill `supabase_backup.yml` Run `#11` on `e2e6a71` passed; historical prod dump drill `50229108602` verified `42/42` pre-Dec-2026 tables).
+    - Core public tables exist by default and all `59` migration-managed `public` tables are verified when `BACKUP_VERIFY_STRICT_ALL=1` (e.g., smoke drill `supabase_backup.yml` Run `#11` job `backup-restore-drill-smoke` on `e2e6a71` passed in 31s; historical prod dump drill `50229108602` verified `42/42` pre-Dec-2026 tables).
+    - **Note on Run `#11` (`50761582826`) `waiting` state:** Job 1 (`backup-restore-drill-smoke`) passed, while Job 2 (`nightly-db-dump`) waits on GitHub's `production` environment `required_reviewers` (`technosaran`) gate. For unattended scheduled nightly dumps to run automatically without manual approval, either remove the reviewer gate or move backup secrets (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_ID`, `SUPABASE_DB_PASSWORD`, `BACKUP_ENCRYPTION_PASSPHRASE`) into a dedicated backup environment without interactive reviewer blocking.
     - `relrowsecurity = true` on `100%` of `public` tables with `0` `anon`/`public`/`true` policies.
     - All `SECURITY DEFINER` RPCs retain pinned `search_path` and strict execute privileges.
     - Exact per-table `COPY` row-count parity (`RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866` on pre-Dec-2026 schema in CI run `50229108602`).

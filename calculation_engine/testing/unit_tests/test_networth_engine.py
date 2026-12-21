@@ -204,3 +204,26 @@ def test_networth_api_route_does_not_default_hardcoded_fx():
     assert data["valuation_metadata"]["usd_inr_exchange_rate"] is None
     assert data["assets_breakdown"]["crypto_inr"] == "0.00"
     assert data["net_worth"] == "10000.00"
+
+
+def test_mutual_fund_and_bond_missing_price_marks_unavailable_never_substitutes_invested(engine):
+    res = engine.calculate({
+        "accounts": [{"name": "Savings", "balance": "10000.00", "classification": "asset"}],
+        "mutual_funds": [
+            {"scheme_name": "Unpriced MF", "units": "100", "current_nav": "0", "avg_nav": "0", "invested_amount": "50000.00"},
+            {"scheme_name": "Cost-Basis MF", "units": "50", "current_nav": "0", "avg_nav": "120.00", "invested_amount": "6000.00"},
+        ],
+        "bonds": [
+            {"name": "Unpriced Bond", "quantity": "2", "current_price": "0", "avg_buy_price": "0", "face_value": "0", "invested_amount": "2000.00"},
+        ],
+    })
+    assert res["assets_breakdown"]["mutual_funds"] == "6000.00"
+    assert res["assets_breakdown"]["bonds"] == "0.00"
+    assert res["net_worth"] == "16000.00"
+    assert res["calculation_status"] == "MISSING_INPUT"
+    assert res["metric_statuses"]["holdings_valuation"] == "MISSING_INPUT"
+    assert res["valuation_metadata"]["unavailable_holdings_count"] == 2
+    assert res["valuation_metadata"]["unavailable_details"]["mutual_funds"] == 1
+    assert res["valuation_metadata"]["unavailable_details"]["bonds"] == 1
+    assert any("UNAVAILABLE" in w for w in res["valuation_metadata"]["valuation_warnings"])
+

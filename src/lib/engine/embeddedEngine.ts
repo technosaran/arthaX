@@ -109,6 +109,7 @@ export interface NetWorthInputs {
     total_value_usd?: number;
     total_quantity?: number;
     current_price_usd?: number;
+    avg_buy_price_usd?: number;
   }>;
   usd_inr_rate?: number | string | null;
   usd_inr_rate_source?: string | null;
@@ -225,63 +226,97 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   }
 
   let unpricedStocks = 0;
+  let unavailableStocks = 0;
   let stocksValuation = 0;
   for (const s of stocks) {
     const q = Number(s.quantity || 0);
     if (q <= 0) continue;
     const cur = Number(s.current_price || 0);
-    if (cur <= 0) unpricedStocks += 1;
-    const p = cur > 0 ? cur : Number(s.avg_buy_price || 0);
+    const avg = Number(s.avg_buy_price || 0);
+    if (cur <= 0) {
+      unpricedStocks += 1;
+      if (avg <= 0) unavailableStocks += 1;
+    }
+    const p = cur > 0 ? cur : avg;
     stocksValuation = addMoney(stocksValuation, mulMoney(q, p));
   }
 
+  // Mutual Funds Valuation (never silently substitute invested_amount for market value)
   let unpricedMf = 0;
+  let unavailableMf = 0;
   let mfValuation = 0;
   for (const m of mutualFunds) {
     const u = Number(m.units || 0);
     if (u <= 0) continue;
     const curNav = Number(m.current_nav || 0);
-    if (curNav <= 0) unpricedMf += 1;
-    const nav = curNav > 0 ? curNav : Number(m.avg_nav || 0);
+    const avgNav = Number(m.avg_nav || 0);
+    if (curNav <= 0) {
+      unpricedMf += 1;
+      if (avgNav <= 0) unavailableMf += 1;
+    }
+    const nav = curNav > 0 ? curNav : avgNav;
     const val = mulMoney(u, nav);
-    mfValuation = addMoney(mfValuation, val > 0 ? val : Number(m.invested_amount || 0));
+    mfValuation = addMoney(mfValuation, val);
   }
 
+  // Bonds Valuation (matches Python NetWorthEngine quantity=1 default & no invested_amount market substitution)
   let unpricedBonds = 0;
+  let unavailableBonds = 0;
   let bondsValuation = 0;
   for (const b of bonds) {
-    const q = Number(b.quantity ?? 0);
+    const q = Number(b.quantity !== undefined && b.quantity !== null ? b.quantity : 1);
     if (q <= 0) continue;
     const curPrice = Number(b.current_price || 0);
-    if (curPrice <= 0) unpricedBonds += 1;
-    const p = curPrice > 0 ? curPrice : Number(b.avg_buy_price || b.face_value || 1000);
+    const face = Number(b.face_value !== undefined && b.face_value !== null ? b.face_value : 1000);
+    const buyPrice =
+      b.avg_buy_price !== undefined && b.avg_buy_price !== null ? Number(b.avg_buy_price) : face;
+    if (curPrice <= 0) {
+      unpricedBonds += 1;
+      if (buyPrice <= 0) unavailableBonds += 1;
+    }
+    const p = curPrice > 0 ? curPrice : buyPrice;
     const val = mulMoney(q, p);
-    bondsValuation = addMoney(bondsValuation, val > 0 ? val : Number(b.invested_amount || 0));
+    bondsValuation = addMoney(bondsValuation, val);
   }
 
   let unpricedBullion = 0;
+  let unavailableBullion = 0;
   let bullionValuation = 0;
   for (const bul of bullion) {
     const w = parseCleanNumber(bul.weight_grams || 0);
     const qty = parseCleanNumber(bul.quantity ?? 1);
     if (w <= 0 || qty <= 0) continue;
     const rate = parseCleanNumber(bul.current_rate_per_gram || 0);
-    if (rate <= 0) unpricedBullion += 1;
+    const buyTotal = parseCleanNumber(bul.total_buy_price || 0);
+    if (rate <= 0) {
+      unpricedBullion += 1;
+      if (buyTotal <= 0) unavailableBullion += 1;
+    }
     const totalWeight = qty === 1 ? w : Number((w * qty).toPrecision(12));
     const val = mulMoney(rate, totalWeight);
-    bullionValuation = addMoney(bullionValuation, val > 0 ? val : parseCleanNumber(bul.total_buy_price || 0));
+    bullionValuation = addMoney(bullionValuation, val > 0 ? val : buyTotal);
   }
 
   let unpricedCrypto = 0;
+  let unavailableCrypto = 0;
   let cryptoUsd = 0;
   for (const c of crypto) {
-    const qty = Number(c.total_quantity || 0);
-    const unitUsd = Number(c.current_price_usd || 0);
-    if (qty > 0 && unitUsd <= 0 && !(Number(c.total_value_usd || 0) > 0)) {
-      unpricedCrypto += 1;
+    const hasExplicitQty = c.total_quantity !== undefined && c.total_quantity !== null;
+    const qty = hasExplicitQty ? Number(c.total_quantity) : 0;
+    if (hasExplicitQty && qty <= 0) continue;
+    let valUsd = Number(c.total_value_usd || 0);
+    if (valUsd <= 0 && qty > 0) {
+      let unitUsd = Number(c.current_price_usd || 0);
+      if (unitUsd <= 0) {
+        unitUsd = Number(c.avg_buy_price_usd || 0);
+        unpricedCrypto += 1;
+        if (unitUsd <= 0) unavailableCrypto += 1;
+      }
+      valUsd = mulMoney(qty, unitUsd);
+    } else if (valUsd < 0) {
+      continue;
     }
-    const v = Number(c.total_value_usd || 0) || mulMoney(qty, unitUsd);
-    cryptoUsd = addMoney(cryptoUsd, v);
+    cryptoUsd = addMoney(cryptoUsd, valUsd);
   }
   const cryptoInr = usdInrRate !== null ? mulMoney(cryptoUsd, usdInrRate) : 0;
 
@@ -296,11 +331,18 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   const totalAssets = addMoney(liquidCash, totalInvestments);
   const netWorth = subMoney(totalAssets, totalLiabilities);
   const totalUnpriced = unpricedStocks + unpricedMf + unpricedBonds + unpricedBullion + unpricedCrypto;
+  const totalUnavailable = unavailableStocks + unavailableMf + unavailableBonds + unavailableBullion + unavailableCrypto;
+  const costFallbackCount = totalUnpriced - totalUnavailable;
   const hasFxFallback = crypto.length > 0 && (!fx.available || fx.isStale);
   const pricingFidelity = totalUnpriced > 0 || hasFxFallback ? "PARTIAL_FALLBACK" : "FULL_MARKET";
   const valuationWarnings: string[] = [];
-  if (totalUnpriced > 0) {
-    valuationWarnings.push(`${totalUnpriced} holding(s) lack live market quotes and fell back to cost basis.`);
+  if (costFallbackCount > 0) {
+    valuationWarnings.push(`${costFallbackCount} holding(s) lack live market quotes and fell back to cost basis.`);
+  }
+  if (totalUnavailable > 0) {
+    valuationWarnings.push(
+      `${totalUnavailable} holding(s) have no market price or unit cost basis (valuation UNAVAILABLE; excluded from market value).`
+    );
   }
   if (fx.warning) {
     valuationWarnings.push(fx.warning);
@@ -322,7 +364,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       : 0;
 
   const nwCalcStatus =
-    crypto.length > 0 && !fx.available
+    (crypto.length > 0 && !fx.available) || totalUnavailable > 0
       ? "MISSING_INPUT"
       : totalUnpriced > 0 || hasFxFallback
         ? "STALE_MARKET_DATA"
@@ -335,6 +377,12 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       liquidity_ratio: totalAssets > 0 ? "VALID" : "ZERO_DENOMINATOR",
       debt_to_asset_ratio: totalAssets > 0 ? "VALID" : "ZERO_DENOMINATOR",
       leverage_multiplier: netWorth > 0 ? "VALID" : "ZERO_DENOMINATOR",
+      holdings_valuation:
+        totalUnavailable > 0
+          ? "MISSING_INPUT"
+          : totalUnpriced > 0
+            ? "STALE_MARKET_DATA"
+            : "VALID",
       fx_conversion:
         crypto.length === 0 || (fx.available && !fx.isStale)
           ? "VALID"
@@ -389,6 +437,14 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
         bonds: unpricedBonds,
         bullion: unpricedBullion,
         crypto: unpricedCrypto,
+      },
+      unavailable_holdings_count: totalUnavailable,
+      unavailable_details: {
+        stocks: unavailableStocks,
+        mutual_funds: unavailableMf,
+        bonds: unavailableBonds,
+        bullion: unavailableBullion,
+        crypto: unavailableCrypto,
       },
       usd_inr_exchange_rate: fx.rateStr,
       fx_available: fx.available,

@@ -190,12 +190,39 @@ jobs:
           import pathlib, re, subprocess, sys
 
           files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-          skip_prefixes = (
+          skip_files = {
               ".env.example",
               "package-lock.json",
               "mobile/package-lock.json",
-              "tests/",
-              "calculation_engine/testing/",
+          }
+          # Explicit allowlist of synthetic test/doc placeholders instead of skipping entire directories
+          allowlisted_substrings = (
+              "https://mock-redis.upstash.io",
+              "https://example.upstash.io",
+              "https://prod.upstash.io",
+              "YOUR_SUPABASE_SERVICE_ROLE_KEY",
+              "e2e-service-role-key-for-playwright",
+              "e2e-service-role-key-placeholder",
+              "service-role-key-that-must-not-decrypt-in-prod",
+              "service-role-key-that-must-never-be-used",
+              "supabase-service-role-key-never-used-as-oauth-secret",
+              "super-secret-db-service-role-key",
+              "eyJhbGciOiJIUzI1NiJ9.payloadpayload.sig123",
+              "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1IjoiMSJ9.abcdef",
+              "eyJhbGciOiJIUzI1NiJ9.corrupted.signature",
+              "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.abc123xyz",
+              "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.db-super-key",
+              "test-service-role-key-for-unit-tests-only",
+              "test-encryption-master-key-must-be-at-least-32-chars",
+              "super-secret-cron-token",
+              "cron-secret-value-long-enough",
+              "secure-cron-secret-",
+              "cron-health-secret-",
+              "super-strong-cron-secret-value-",
+              "your-cron-secret",
+              "dedicated-cron-secret-",
+              "e2e-master-encryption-key-min-32-chars",
+              "master-key-that-should-not-be-reused",
           )
           patterns = {
               "private_key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----"),
@@ -203,25 +230,38 @@ jobs:
               "stripe_live_key": re.compile(r"\bsk_live_[0-9a-zA-Z]{24,}\b"),
               "github_token": re.compile(r"\bgh[pousr]_[0-9A-Za-z]{36,}\b"),
               "supabase_pat": re.compile(r"\bsbp_[0-9a-f]{40}\b"),
+              "supabase_secret_key": re.compile(r"\bsb_secret_[0-9A-Za-z_-]{20,}\b"),
+              "jwt_token": re.compile(r"\beyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b"),
               "aws_access_key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
               "slack_token": re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
+              "telegram_bot_token": re.compile(r"\b[0-9]{8,11}:AA[A-Za-z0-9_-]{33}\b"),
+              "resend_api_key": re.compile(r"\bre_[0-9A-Za-z]{20,}\b"),
+              "sentry_dsn": re.compile(r"https://[0-9a-f]{32}@[a-z0-9.-]+\.ingest(?:\.[a-z]+)?\.sentry\.io/\d+"),
+              "upstash_url": re.compile(r"https://[a-z0-9-]+\.upstash\.io"),
+              "upstash_rest_token": re.compile(r"UPSTASH_REDIS_REST_TOKEN\s*[:=]\s*['\"]?[A-Za-z0-9=_-]{24,}"),
+              "hardcoded_service_secret": re.compile(
+                  r"(?:SUPABASE_SERVICE_ROLE_KEY|ZERODHA_API_SECRET|BINANCE_API_SECRET|TELEGRAM_BOT_TOKEN|ENCRYPTION_MASTER_KEY|CRON_SECRET)\s*[:=]\s*['\"](?!test|example|your_|placeholder|dummy|mock|fake|\$\{)[^'\"]{16,}['\"]"
+              ),
           }
           hits = []
           for rel in files:
-              if rel.startswith(skip_prefixes) or rel.endswith(".md"):
+              if rel in skip_files:
                   continue
               p = pathlib.Path(rel)
               if not p.is_file():
                   continue
               text = p.read_text(encoding="utf-8", errors="ignore")
-              for name, rx in patterns.items():
-                  if rx.search(text):
-                      hits.append((rel, name))
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  if any(allowed in line for allowed in allowlisted_substrings):
+                      continue
+                  for name, rx in patterns.items():
+                      if rx.search(line):
+                          hits.append((rel, lineno, name))
           if hits:
-              for rel, name in hits:
-                  print(f"::error file={rel}::Potential secret detected ({name})", file=sys.stderr)
+              for rel, lineno, name in hits:
+                  print(f"::error file={rel},line={lineno}::Potential secret detected ({name})", file=sys.stderr)
               sys.exit(1)
-          print("Secret scan passed: 0 high-confidence secret patterns found.")
+          print(f"Secret scan passed across {len(files)} tracked files: 0 unallowlisted secret patterns found.")
           EOF
 
   playwright-e2e:

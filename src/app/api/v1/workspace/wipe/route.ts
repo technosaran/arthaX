@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
-import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { revokeUserMcpTokens } from "@/utils/mcpAuth";
 import { bestEffortRevokeExternalIntegrations, purgeUserVaultBucket, verifyAndPurgeUserCaches } from "@/lib/backend/storageCleanup";
 import { rateLimit } from "@/utils/rateLimit";
 import { safeServerErrorMessage } from "@/utils/apiResponse";
@@ -19,7 +16,7 @@ const WipeRequestSchema = z.object({
   }),
 });
 
-const VERIFICATION_TABLES = [
+export const VERIFICATION_TABLES = [
   "statement_attachment_jobs",
   "investment_statements",
   "bank_statements",
@@ -66,6 +63,13 @@ const VERIFICATION_TABLES = [
   "investment_journal_entries",
   "financial_life_events",
   "financial_document_vault",
+  "loans",
+  "fixed_deposits",
+  "vehicles",
+  "in_app_notifications",
+  "notification_preferences",
+  "ai_copilot_threads",
+  "ai_copilot_messages",
 ] as const;
 
 async function handleWipe(req: NextRequest) {
@@ -219,10 +223,10 @@ async function handleWipe(req: NextRequest) {
       }
     }
 
-    // Verify user_settings integration fields were reset
+    // Verify user_settings integration & assumption fields were reset
     const settingsCheck = await supabaseAdmin
       .from("user_settings")
-      .select("telegram_chat_id, telegram_link_token, tax_rule_overrides")
+      .select("*")
       .eq("id", userId)
       .maybeSingle();
     if (settingsCheck?.error && !isMissingRelationError(settingsCheck.error)) {
@@ -235,11 +239,15 @@ async function handleWipe(req: NextRequest) {
         telegram_chat_id?: string | null;
         telegram_link_token?: string | null;
         tax_rule_overrides?: Record<string, unknown> | null;
+        tax_regime_assumptions?: Record<string, unknown> | null;
+        retirement_assumptions?: Record<string, unknown> | null;
       };
       const hasLeftoverSettings =
         Boolean(s.telegram_chat_id) ||
         Boolean(s.telegram_link_token) ||
-        Boolean(s.tax_rule_overrides && Object.keys(s.tax_rule_overrides).length > 0);
+        Boolean(s.tax_rule_overrides && Object.keys(s.tax_rule_overrides).length > 0) ||
+        Boolean(s.tax_regime_assumptions && Object.keys(s.tax_regime_assumptions).length > 0) ||
+        Boolean(s.retirement_assumptions && Object.keys(s.retirement_assumptions).length > 0);
       if (hasLeftoverSettings) {
         remainingData.push({ table: "user_settings", remainingRows: 1 });
       }
@@ -266,16 +274,13 @@ async function handleWipe(req: NextRequest) {
     }
 
     // 3. Purge all distributed Redis cache tiers, email alert lists & revoke personal MCP tokens
+    let cachePurgeWarning: string | undefined;
     try {
       await verifyAndPurgeUserCaches(userId);
-      void revokeUserMcpTokens;
-      void invalidateUserCaches;
-      void invalidateCachedData;
-      void getUserCacheKey;
-      void CACHE_KEYS;
     } catch (cacheErr) {
-      logger.warn("[Master Wipe] Cache purge non-blocking error", "WorkspaceWipe", {
-        error: String(cacheErr),
+      cachePurgeWarning = cacheErr instanceof Error ? cacheErr.message : String(cacheErr);
+      logger.warn("[Master Wipe] Cache/MCP purge failed", "WorkspaceWipe", {
+        error: cachePurgeWarning,
       });
     }
 
@@ -286,6 +291,7 @@ async function handleWipe(req: NextRequest) {
       details: rpcData,
       verifiedEmptyTables,
       skippedOptionalTables,
+      ...(cachePurgeWarning ? { cachePurgeWarning } : {}),
     });
   } catch (err: unknown) {
     const msg =

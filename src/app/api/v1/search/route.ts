@@ -55,7 +55,7 @@ export const GET = createApiRoute({
     }
 
     const searchOutcome = await coalesceInFlight(
-      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
       async () => {
     type SearchSourceStatus = "AVAILABLE" | "MISSING_SCHEMA" | "ERROR";
     const safeSelect = async (

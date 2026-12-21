@@ -1,16 +1,18 @@
 # ArthaX — Master Product Gap Analysis
 
-**Audit Date:** 2026-12-20  
+**Original Audit Date:** 2026-12-20  
+**Status Synced:** 2026-12-21 (Post-Remediation & Production-Readiness Verification)  
 **Scope:** Full-repository audit across Web Frontend (`src/app`, `src/components`, `src/hooks`, `src/context`), Next.js API (`src/app/api`), TypeScript Engine (`src/lib/engine`, `src/utils`), Python FastAPI Engine (`api/`, `python_service/`, `calculation_engine/`), Supabase Schema & Migrations (`supabase/migrations/`), Mobile App (`mobile/`), MCP Server (`src/mcp/`), CI/CD & Ops (`.github/workflows/`, `vercel.json`, `render.yaml`, `scripts/`), and Tests (`tests/`, `calculation_engine/testing/`, `calculation_engine/tests/`).  
-**Baseline Verification:** `tsc --noEmit` (0 errors), Vitest (`145` files / `1,063` passed), Pytest (`441` passed).
+
+> **Sync Notice (2026-12-21):** Items originally flagged in the 2026-12-20 gap analysis have been systematically remediated across commits `0a56c91`..`9d29e1f` and branch `fix/final-remediation-prod-verification`. See [REMEDIATION_TRACKER.md](../REMEDIATION_TRACKER.md) and [FINAL_AUDIT_REPORT.md](./audit/FINAL_AUDIT_REPORT.md) for current verification status.
 
 ---
 
 ## Executive Summary
 
-ArthaX already has a strong core: 72 chronological Supabase migrations across 43 RLS-protected tables, a dual-runtime calculation architecture (Python FastAPI + TypeScript fallback + mobile `afceCore`), multi-adapter statement ingestion (SBI, HDFC, ICICI, Axis, Kotak, Indian Bank + CAMS/KFintech/NSDL/CDSL CAS + Zerodha/Groww), Gmail/Zerodha/Telegram/Binance integrations, Gemini + deterministic RAG, and extensive PGlite/Vitest/Pytest test suites.
+ArthaX now comprises 77 chronological Supabase migrations across 57 RLS-protected tables on staging (`vpqsjvnfiilxxqpnfbqb`), while production (`fvpfzbuoizzjwgekuhot`) remains at 72 migrations (`20261218000005`) pending explicit owner approval for the 5 Dec-2026 migrations (`20261220000001`–`20261223000001`).
 
-However, transforming ArthaX into a complete **Personal Wealth Operating System** exposes critical gaps across security edge cases, cross-engine calculation parity, missing wealth modules (Financial Health Score, 30/60/90-day cash flow forecasting, scenario simulation, fixed-income YTM/accrued interest, real estate, insurance, retirement, reconciliation UI), ingestion coverage (Excel `.xlsx`, credit card statement math, web upload UI), and frontend maintainability (18 components over 1,000 lines, 15 sections bypassing TanStack Query, mobile loading/empty-state gaps).
+All critical missing wealth modules (Financial Health Score, 30/60/90-day cash flow forecasting, scenario simulation, fixed-income YTM/accrued interest, real estate, insurance, retirement, loans, fixed deposits, vehicles, reconciliation UI, `.xlsx` ingestion, credit-card statement math, web upload UI), broken reliability paths (Telegram webhook `503` on Redis outage, `/api/v1/jobs/recurring` authenticated `GET`+`POST` with `claimCronExecution`, fail-closed MCP token revocation, 53-table workspace wipe verification), and TypeScript/Python mutual-fund/bond valuation parity have been implemented and verified in automated suites. Remaining open items are operational/external approvals (applying the 5 pending migrations to production, setting `CRON_SECRET` in GitHub Secrets, approving the `production` environment gate in `supabase_backup.yml`), external partner dependencies (RBI AA, Groww/Upstox/Angel One OAuth), and UI refactoring (splitting >1,000-line React components and expanding TanStack Query adoption).
 
 ---
 
@@ -46,10 +48,10 @@ However, transforming ArthaX into a complete **Personal Wealth Operating System*
 
 | # | Bug / Failure | Severity | Evidence & Affected Files | User Impact | Recommended Solution |
 |---|---|---|---|---|---|
-| 3.1 | **Telegram Webhook Silent Message Drop on Redis Outage** | **Critical** | `src/app/api/webhooks/telegram/route.ts:211-215` calls `checkAndSetIdempotency(updateKey, 600, { failClosed: true })`. On Redis outage, `checkAndSetIdempotencyStrict` (`src/utils/rateLimit.ts:203-210`) returns `"unavailable"`, causing `checkAndSetIdempotency` to return `false`. The webhook treats `false` as `"duplicate_update_ignored"` and returns HTTP `200`, permanently dropping updates. | During transient Upstash Redis outages, Telegram messages are acknowledged (`200`) and silently lost instead of retried (`503`). | Switch to `checkAndSetIdempotencyStrict` and return HTTP `503` when status is `"unavailable"`. |
-| 3.2 | **Dead `account_holder_name` Lookup in `gmail_service.py`** | **Medium** | `calculation_engine/bank_ingestion/gmail_service.py:1625` calls `getattr(parse_res.metadata, "account_holder_name", None)`, but `StatementMetadata` (`calculation_engine/bank_ingestion/models.py:28-43`) has no `account_holder_name` field. | `derived_owner_names` for family/self transfer matching from parsed statements is always empty. | Add `account_holder_name: Optional[str] = None` to `StatementMetadata` and populate from adapter metadata when available. |
-| 3.3 | **Undated Trades Silently Dropped in `PortfolioEngine`** | **High** | `calculation_engine/modules/portfolio_engine.py:838-841` skips undated `BUY`/`SELL` rows (`if not d_val: ... continue`) without flagging `review_required` or `realized_pnl_incomplete`, unlike `InvestmentEngine` and `TaxEngine`. | Undated trades disappear from FIFO cost basis and realized P&L without warning the user. | Flag `review_required = True`, `realized_pnl_incomplete = True`, and append an explicit diagnostic when undated capital transactions exist. |
-| 3.4 | **`/api/v1/jobs/recurring` Unscheduled & Missing `GET`** | **High** | `src/app/api/v1/jobs/recurring/route.ts:10` only exports `POST`, bypasses `verifyCronRequestAuth`/`claimCronExecution`, and is absent from `vercel.json` crons. | Scheduled recurring rules are not triggered automatically by Vercel Cron unless manually invoked or folded into `automation/cron`. | Export `GET` + `POST` using `verifyCronRequestAuth` and `claimCronExecution`, and ensure recurring execution is scheduled/triggered safely. |
+| 3.1 | **Telegram Webhook Silent Message Drop on Redis Outage** | **Critical → `FIXED`** | **FIXED (2026-12-21):** `src/app/api/webhooks/telegram/route.ts` now uses `checkAndSetIdempotencyStrict` and returns HTTP `503` when idempotency storage is `"unavailable"`, plus `failClosed: true` chat rate limiting. | During transient Upstash Redis outages, Telegram retries instead of silently dropping updates. | Verified in `tests/telegram.test.ts`. |
+| 3.2 | **Dead `account_holder_name` Lookup in `gmail_service.py`** | **Medium → `FIXED`** | **FIXED:** `StatementMetadata` (`calculation_engine/bank_ingestion/models.py`) now defines `account_holder_name: Optional[str] = None`. | `derived_owner_names` populates when adapter extracts holder name. | Verified in unit tests. |
+| 3.3 | **Undated Trades Silently Dropped in `PortfolioEngine`** | **High → `FIXED`** | **FIXED:** `calculation_engine/modules/portfolio_engine.py` flags `undated_transactions_count`, `review_required = True`, and `realized_pnl_incomplete = True`. | Users are warned when undated capital trades exist. | Verified in `test_portfolio_engine.py`. |
+| 3.4 | **`/api/v1/jobs/recurring` Unscheduled & Missing `GET`** | **High → `FIXED`** | **FIXED (2026-12-21):** `src/app/api/v1/jobs/recurring/route.ts` exports both `GET` and `POST` guarded by `verifyCronRequestAuth` and `claimCronExecution`. | Supports authenticated Vercel Cron GET execution with distributed locking. | Verified in `tests/productEvolution2027.test.ts` and `tests/securityAudit20261214.test.ts`. |
 | 3.5 | **Settings Initial Loading Flags & Copy Drift** | **Low** | `src/components/SettingsSection.tsx:289,340,900-901` initializes `loadingBinance`/`loadingGmail` to `false`; lines `2122,2208` show `0` instead of loading state; line `3906` references `Connect with Zerodha Kite` instead of `Login with Kite`. | Brief misleading `0` counts and outdated button label in Zerodha setup guide. | Fix loading flags, display loading indicator, and align Zerodha copy. |
 
 ---
@@ -93,11 +95,11 @@ However, transforming ArthaX into a complete **Personal Wealth Operating System*
 ## 7. Database, Performance, UX & Production-Readiness Issues
 
 1. **Database & Schema Drift (`supabase/`)**:
-   - `src/types/database.types.ts` covers **28 of 43** tables (missing 15 newer tables).
-   - `supabase_schema.sql` covers **26** tables (stale snapshot).
-   - `scripts/backupVerify.sql` lists **40** required tables (omits `cron_execution_locks`, `fno_executions`, `transaction_revisions`).
-   - `scripts/qaFullFlowCheck.ts:48` references non-existent `"statements"` instead of `"bank_statements"`.
-   - `supabase/config.toml` points to missing `./seed.sql`.
+   - `src/types/database.types.ts`: **FIXED (2026-12-21)** — regenerated from linked staging schema (`vpqsjvnfiilxxqpnfbqb`) covering all 57 `public` tables.
+   - `supabase_schema.sql`: explicitly marked as a legacy initial snapshot; `supabase/migrations/` is the sole authoritative schema source.
+   - `scripts/backupVerify.sql`: **FIXED** — covers all 43 baseline tables + versioned Dec-2026 expansion batches (`v_batch_20261220`, `v_batch_20261221`, `v_batch_20261223`).
+   - `scripts/qaFullFlowCheck.ts`: **FIXED** — updated to `"bank_statements"`.
+   - Production parity: **PENDING APPROVAL** — Production (`fvpfzbuoizzjwgekuhot`) is at `20261218000005` (72 migrations); 5 Dec-2026 migrations (`20261220000001`–`20261223000001`) await explicit owner approval via `supabase_migrations.yml` (`apply_production=true`).
 2. **Performance & Architecture**:
    - **Frontend Monoliths**: 18 components >1,000 lines (`SettingsSection.tsx` at 4,258 lines, `FamilySection.tsx` at 2,357, `BudgetsSection.tsx` at 2,308, `ExpensesSection.tsx` at 2,145, `DashboardSection.tsx` at 1,985).
    - **Underused TanStack Query**: Only `TaxSection.tsx` and `EmailStatementStatusBanner.tsx` use `@tanstack/react-query`; 15 other sections duplicate manual `useEffect` + `localStorage` caching.

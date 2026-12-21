@@ -123,6 +123,7 @@ class NetWorthEngine(BaseCalculator):
         stocks_valuation = Decimal("0.00")
         stocks_invested = Decimal("0.00")
         unpriced_stocks_count = 0
+        unavailable_stocks_count = 0
         for s in stocks:
             qty = to_decimal(s.get("quantity", 0))
             if qty <= Decimal("0"):
@@ -132,16 +133,19 @@ class NetWorthEngine(BaseCalculator):
             if cur_price <= Decimal("0"):
                 cur_price = avg_price
                 unpriced_stocks_count += 1
+                if avg_price <= Decimal("0"):
+                    unavailable_stocks_count += 1
 
             val = qty * cur_price
             inv = qty * avg_price
             stocks_valuation += val
             stocks_invested += inv
 
-        # 3. Mutual Funds Valuation
+        # 3. Mutual Funds Valuation (never silently substitute invested_amount for market value)
         mf_valuation = Decimal("0.00")
         mf_invested = Decimal("0.00")
         unpriced_mf_count = 0
+        unavailable_mf_count = 0
         for m in mutual_funds:
             units = to_decimal(m.get("units", 0))
             if units <= Decimal("0"):
@@ -151,6 +155,8 @@ class NetWorthEngine(BaseCalculator):
             if cur_nav <= Decimal("0"):
                 cur_nav = avg_nav
                 unpriced_mf_count += 1
+                if avg_nav <= Decimal("0"):
+                    unavailable_mf_count += 1
 
             val = units * cur_nav
             inv = to_decimal(m.get("invested_amount", 0))
@@ -164,16 +170,22 @@ class NetWorthEngine(BaseCalculator):
         bonds_valuation = Decimal("0.00")
         bonds_invested = Decimal("0.00")
         unpriced_bonds_count = 0
+        unavailable_bonds_count = 0
         for b in bonds:
-            qty = to_decimal(b.get("quantity", 1))
+            raw_qty = b.get("quantity")
+            qty = to_decimal(raw_qty if raw_qty is not None else 1)
             if qty <= Decimal("0"):
                 continue
             cur_price = to_decimal(b.get("current_price", 0))
-            face = to_decimal(b.get("face_value", 1000))
-            buy_price = to_decimal(b.get("avg_buy_price", face))
+            raw_face = b.get("face_value")
+            face = to_decimal(raw_face if raw_face is not None else 1000)
+            raw_avg = b.get("avg_buy_price")
+            buy_price = to_decimal(raw_avg) if raw_avg is not None else face
             if cur_price <= Decimal("0"):
                 cur_price = buy_price
                 unpriced_bonds_count += 1
+                if buy_price <= Decimal("0"):
+                    unavailable_bonds_count += 1
 
             val = qty * cur_price
             inv = to_decimal(b.get("invested_amount", 0))
@@ -188,6 +200,7 @@ class NetWorthEngine(BaseCalculator):
         silver_valuation = Decimal("0.00")
         bullion_invested = Decimal("0.00")
         unpriced_bullion_count = 0
+        unavailable_bullion_count = 0
         for bul in bullion:
             metal = str(bul.get("metal") or "GOLD").upper()
             weight = to_decimal(bul.get("weight_grams", 0))
@@ -198,6 +211,8 @@ class NetWorthEngine(BaseCalculator):
 
             if rate <= Decimal("0") and effective_weight > Decimal("0"):
                 unpriced_bullion_count += 1
+                if inv <= Decimal("0"):
+                    unavailable_bullion_count += 1
                 val = inv
             else:
                 val = effective_weight * rate
@@ -214,6 +229,7 @@ class NetWorthEngine(BaseCalculator):
         # 6. Cryptocurrency Valuation
         crypto_usd_valuation = Decimal("0.00")
         unpriced_crypto_count = 0
+        unavailable_crypto_count = 0
         for c in crypto:
             raw_qty = c.get("total_quantity")
             qty = to_decimal(raw_qty) if raw_qty is not None else Decimal("0")
@@ -225,6 +241,8 @@ class NetWorthEngine(BaseCalculator):
                 if p_usd <= Decimal("0"):
                     p_usd = to_decimal(c.get("avg_buy_price_usd", 0))
                     unpriced_crypto_count += 1
+                    if p_usd <= Decimal("0"):
+                        unavailable_crypto_count += 1
                 val_usd = qty * p_usd
             elif val_usd < Decimal("0"):
                 continue
@@ -358,13 +376,25 @@ class NetWorthEngine(BaseCalculator):
             + unpriced_bullion_count
             + unpriced_crypto_count
         )
+        total_unavailable = (
+            unavailable_stocks_count
+            + unavailable_mf_count
+            + unavailable_bonds_count
+            + unavailable_bullion_count
+            + unavailable_crypto_count
+        )
+        cost_fallback_count = total_unpriced - total_unavailable
 
         has_fx_fallback = bool(crypto and (not fx.available or fx_is_stale))
         pricing_fidelity = "PARTIAL_FALLBACK" if (total_unpriced > 0 or has_fx_fallback) else "FULL_MARKET"
         valuation_warnings: List[str] = []
-        if total_unpriced > 0:
+        if cost_fallback_count > 0:
             valuation_warnings.append(
-                f"{total_unpriced} holding(s) lack live market quotes and fell back to cost basis."
+                f"{cost_fallback_count} holding(s) lack live market quotes and fell back to cost basis."
+            )
+        if total_unavailable > 0:
+            valuation_warnings.append(
+                f"{total_unavailable} holding(s) have no market price or unit cost basis (valuation UNAVAILABLE; excluded from market value)."
             )
         if fx_warning:
             valuation_warnings.append(fx_warning)
@@ -378,6 +408,14 @@ class NetWorthEngine(BaseCalculator):
                 "bonds": unpriced_bonds_count,
                 "bullion": unpriced_bullion_count,
                 "crypto": unpriced_crypto_count,
+            },
+            "unavailable_holdings_count": total_unavailable,
+            "unavailable_details": {
+                "stocks": unavailable_stocks_count,
+                "mutual_funds": unavailable_mf_count,
+                "bonds": unavailable_bonds_count,
+                "bullion": unavailable_bullion_count,
+                "crypto": unavailable_crypto_count,
             },
             "usd_inr_exchange_rate": fx.rate_str,
             "fx_available": fx.available,
@@ -398,7 +436,7 @@ class NetWorthEngine(BaseCalculator):
 
         nw_calc_status = (
             CalculationStatus.MISSING_INPUT
-            if (crypto and not fx.available)
+            if ((crypto and not fx.available) or total_unavailable > 0)
             else (
                 CalculationStatus.STALE_MARKET_DATA
                 if (total_unpriced > 0 or has_fx_fallback)
@@ -413,6 +451,11 @@ class NetWorthEngine(BaseCalculator):
                 "liquidity_ratio": CalculationStatus.VALID if total_assets > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
                 "debt_to_asset_ratio": CalculationStatus.VALID if total_assets > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
                 "leverage_multiplier": CalculationStatus.VALID if net_worth > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
+                "holdings_valuation": (
+                    CalculationStatus.MISSING_INPUT
+                    if total_unavailable > 0
+                    else (CalculationStatus.STALE_MARKET_DATA if total_unpriced > 0 else CalculationStatus.VALID)
+                ),
                 "fx_conversion": (
                     CalculationStatus.VALID
                     if (not crypto or (fx.available and not fx_is_stale))

@@ -150,6 +150,82 @@ export async function setCachedData<T>(
 }
 
 /**
+ * Fail-closed Redis write for security-critical operations (e.g., token revocation,
+ * account erasure). Throws on missing client, read-only NOPERM state, timeout, or error.
+ */
+export async function setCachedDataStrict<T>(
+  key: string,
+  value: T,
+  ttlSeconds: number = 3600,
+  timeoutMs: number = 2500
+): Promise<void> {
+  if (!key || value === undefined) {
+    throw new Error("[RedisStrict] Key and value are required for strict Redis write.");
+  }
+  if (!redis) {
+    throw new Error("[RedisStrict] Redis client is unavailable for strict write.");
+  }
+  if (Date.now() < readOnlyCacheWriteUntilMs) {
+    throw new Error("[RedisStrict] Redis is in read-only cooldown (NOPERM); strict write refused.");
+  }
+
+  recordRedisCommandTelemetry("set", 1);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const setPromise = redis.set(key, value, { ex: ttlSeconds });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`[RedisStrict] Timed out writing key ${key}`)), timeoutMs);
+    });
+    const result = await Promise.race([setPromise, timeoutPromise]);
+    if (result === null || result === false) {
+      throw new Error(`[RedisStrict] Redis SET for ${key} returned non-success result.`);
+    }
+  } catch (err) {
+    if (isRedisNoPermError(err)) {
+      readOnlyCacheWriteUntilMs = Date.now() + READ_ONLY_WRITE_COOLDOWN_MS;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Fail-closed Redis delete for security-critical cache/session purges.
+ */
+export async function delCachedDataStrict(
+  keys: string | string[],
+  timeoutMs: number = 2500
+): Promise<number> {
+  const keyList = Array.from(new Set((Array.isArray(keys) ? keys : [keys]).filter(Boolean)));
+  if (keyList.length === 0) return 0;
+  if (!redis) {
+    throw new Error("[RedisStrict] Redis client is unavailable for strict delete.");
+  }
+  if (Date.now() < readOnlyCacheWriteUntilMs) {
+    throw new Error("[RedisStrict] Redis is in read-only cooldown (NOPERM); strict delete refused.");
+  }
+
+  recordRedisCommandTelemetry("del", 1);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const delPromise = redis.del(...keyList);
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("[RedisStrict] Timed out deleting Redis keys")), timeoutMs);
+    });
+    const deleted = await Promise.race([delPromise, timeoutPromise]);
+    return typeof deleted === "number" ? deleted : 0;
+  } catch (err) {
+    if (isRedisNoPermError(err)) {
+      readOnlyCacheWriteUntilMs = Date.now() + READ_ONLY_WRITE_COOLDOWN_MS;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Write multiple cached items in a single Upstash pipeline round-trip with timeout safeguard.
  */
 export async function setCachedDataBatch(

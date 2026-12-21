@@ -7,6 +7,11 @@ on:
         description: "Production base URL to verify"
         required: false
         default: "https://arthax.vercel.app"
+      allow_public_only:
+        description: "Allow workflow to pass without CRON_SECRET authenticated DB/engine verification (NOT full prod verification)"
+        required: false
+        type: boolean
+        default: false
   deployment_status:
   schedule:
     - cron: "0 4 * * *" # 09:30 AM IST daily
@@ -16,15 +21,17 @@ permissions:
 
 jobs:
   smoke-check:
-    name: Verify Live Web & Python Health Endpoints
+    name: Verify Live Web, DB & Python Health Endpoints
     if: github.event_name != 'deployment_status' || (github.event.deployment_status.state == 'success' && (github.event.deployment.environment == 'production' || github.event.deployment.environment == 'Production'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check /api/health and /api/py/health
+      - name: Check /api/health (public + authenticated), /api/py/health (Vercel), and Render OCR
         env:
           BASE_URL: ${{ github.event.inputs.base_url || 'https://arthax.vercel.app' }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          RENDER_PYTHON_URL: ${{ secrets.PYTHON_BACKEND_URL || vars.PYTHON_BACKEND_URL || 'https://arthax-python-engine.onrender.com' }}
+          ALLOW_PUBLIC_ONLY: ${{ github.event.inputs.allow_public_only || 'false' }}
         run: |
           python - <<'EOF'
           import json
@@ -34,44 +41,69 @@ jobs:
 
           base = os.environ["BASE_URL"].rstrip("/")
           cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+          render_url = (os.environ.get("RENDER_PYTHON_URL") or "").strip().rstrip("/")
+          allow_public_only = (os.environ.get("ALLOW_PUBLIC_ONLY") or "false").strip().lower() == "true"
 
-          def fetch_json(path: str, headers=None):
+          def fetch_json(full_url: str, headers=None, timeout=20):
               req_headers = {"Accept": "application/json", "User-Agent": "arthaX-smoke-check/1.0"}
               if headers:
                   req_headers.update(headers)
-              req = urllib.request.Request(f"{base}{path}", headers=req_headers)
-              with urllib.request.urlopen(req, timeout=20) as resp:
-                  if resp.status != 200:
-                      raise RuntimeError(f"{path} returned HTTP {resp.status}")
-                  return json.loads(resp.read().decode("utf-8"))
+              req = urllib.request.Request(full_url, headers=req_headers)
+              with urllib.request.urlopen(req, timeout=timeout) as resp:
+                  return resp.status, json.loads(resp.read().decode("utf-8"))
 
-          health = fetch_json("/api/health")
-          print("Web /api/health:", json.dumps(health))
-          if not health.get("success") or health.get("status") != "ok":
-              print("ERROR: Web /api/health check failed", file=sys.stderr)
+          status_pub, health = fetch_json(f"{base}/api/health")
+          print("Web /api/health (public):", json.dumps(health))
+          if status_pub != 200 or not health.get("success") or health.get("status") != "ok":
+              print("ERROR: Public /api/health check failed", file=sys.stderr)
               sys.exit(1)
 
-          if cron_secret:
-              auth_health = fetch_json("/api/health", headers={"X-Cron-Secret": cron_secret})
+          if not cron_secret:
+              if not allow_public_only:
+                  print(
+                      "::error::CRON_SECRET repository secret is missing/empty; authenticated database and calculationEngine checks cannot be verified. Configure CRON_SECRET in GitHub Repository Secrets.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+              print("::warning::CRON_SECRET is missing; running public-only check because allow_public_only=true.")
+          else:
+              status_auth, auth_health = fetch_json(
+                  f"{base}/api/health",
+                  headers={"X-Cron-Secret": cron_secret},
+              )
               services = auth_health.get("services") or {}
-              db_status = services.get("database", {}).get("status")
-              calc = services.get("calculationEngine", {})
+              db_info = services.get("database") or {}
+              calc = services.get("calculationEngine") or {}
               print("Authenticated /api/health:", json.dumps(auth_health))
-              if db_status != "healthy":
-                  print("ERROR: Database health check failed", file=sys.stderr)
+              if status_auth != 200 or db_info.get("status") != "healthy":
+                  print("ERROR: Authenticated database health check failed", file=sys.stderr)
                   sys.exit(1)
               if calc.get("status") != "healthy" or not calc.get("ready"):
                   print("ERROR: Calculation engine is not healthy/ready", file=sys.stderr)
                   sys.exit(1)
 
-          py_health = fetch_json("/api/py/health")
-          print("Python /api/py/health:", json.dumps(py_health))
-          if py_health.get("status") != "healthy" or not py_health.get("ready"):
-              print("ERROR: Python /api/py/health check failed", file=sys.stderr)
+          status_py, py_health = fetch_json(f"{base}/api/py/health")
+          print("Vercel /api/py/health:", json.dumps(py_health))
+          if status_py != 200 or py_health.get("status") != "healthy" or not py_health.get("ready"):
+              print("ERROR: Vercel Python /api/py/health check failed", file=sys.stderr)
               sys.exit(1)
           if not py_health.get("numpy_accelerated"):
-              print("ERROR: numpy_accelerated is false in production", file=sys.stderr)
+              print("ERROR: numpy_accelerated is false in Vercel Python runtime", file=sys.stderr)
               sys.exit(1)
+          # Expected architecture: Vercel serverless Python lacks Tesseract OCR; Render container provides OCR.
+          print(
+              f"Vercel Python runtime={py_health.get('runtime')}, ocr_available={py_health.get('ocr_available')}"
+          )
 
-          print("Production smoke check passed.")
+          if render_url:
+              status_render, render_health = fetch_json(f"{render_url}/api/py/health", timeout=45)
+              print("Render /api/py/health:", json.dumps(render_health))
+              if status_render != 200 or render_health.get("status") != "healthy" or not render_health.get("ready"):
+                  print("ERROR: Render Python OCR service is not healthy/ready", file=sys.stderr)
+                  sys.exit(1)
+              if render_health.get("ocr_available") is not True:
+                  print("ERROR: Render Python service reported ocr_available != true", file=sys.stderr)
+                  sys.exit(1)
+
+          print("Production smoke check passed (Web, DB, CalcEngine, Vercel Python & Render OCR verified).")
           EOF
