@@ -11,6 +11,8 @@ import {
   compoundingPeriodsPerYear,
 } from "@/lib/engine/fixedIncomeEngine";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 
 const CreateFdSchema = z.object({
   bank_name: z.string().trim().min(1).max(160),
@@ -92,53 +94,89 @@ function enrichFdRow(fd: Record<string, unknown>) {
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "fd_get" },
-  handler: async ({ userId, req }) => {
-    const { data, error } = await supabaseAdmin
-      .from("fixed_deposits")
-      .select("*")
-      .eq("user_id", userId!)
-      .order("maturity_date", { ascending: true });
-
-    if (error) {
-      if (isMissingRelationError(error)) {
-        return apiError(
-          "Fixed deposits schema migration has not been installed on this database yet.",
-          "SCHEMA_MIGRATION_PENDING",
-          503,
-          undefined,
-          req
-        );
-      }
-      return apiError("Failed to fetch fixed deposits.", "DATABASE_ERROR", 500, undefined, req);
+  handler: async ({ userId, query, req }) => {
+    const bypassCache = query.get("refresh") === "true";
+    const cacheLookup = await getTenantVersionedCache<Record<string, unknown>>(
+      userId!,
+      "fixed_deposits",
+      "list",
+      { bypassCache }
+    );
+    if (!bypassCache && cacheLookup.hit && cacheLookup.data) {
+      return apiSuccess(cacheLookup.data, { cached: true }, 200, req);
     }
 
-    const enriched = (data || []).map((row) => enrichFdRow(row as Record<string, unknown>));
-    const active = enriched.filter(
-      (f) => String((f as Record<string, unknown>).status || "ACTIVE") === "ACTIVE"
+    const resData = await coalesceInFlight(
+      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      async (): Promise<
+        | { ok: true; payload: Record<string, unknown> }
+        | { ok: false; errorStatus: 500 | 503; code: "SCHEMA_MIGRATION_PENDING" | "DATABASE_ERROR"; message: string }
+      > => {
+        const { data, error } = await supabaseAdmin
+          .from("fixed_deposits")
+          .select("*")
+          .eq("user_id", userId!)
+          .order("maturity_date", { ascending: true });
+
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return {
+              ok: false,
+              errorStatus: 503,
+              code: "SCHEMA_MIGRATION_PENDING",
+              message: "Fixed deposits schema migration has not been installed on this database yet.",
+            };
+          }
+          return {
+            ok: false,
+            errorStatus: 500,
+            code: "DATABASE_ERROR",
+            message: "Failed to fetch fixed deposits.",
+          };
+        }
+
+        const enriched = (data || []).map((row) => enrichFdRow(row as Record<string, unknown>));
+        const active = enriched.filter(
+          (f) => String((f as Record<string, unknown>).status || "ACTIVE") === "ACTIVE"
+        );
+
+        return {
+          ok: true,
+          payload: {
+            fixedDeposits: enriched,
+            summary: {
+              totalPrincipal: sumMoney(active.map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))),
+              unlinkedPrincipal: sumMoney(
+                active
+                  .filter((f) => !(f as Record<string, unknown>).linked_account_id)
+                  .map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))
+              ),
+              totalAccruedValue: sumMoney(active.map((f) => roundMoney(f.current_accrued_value || 0))),
+              totalMaturityValue: sumMoney(active.map((f) => roundMoney(f.computed_maturity_amount || 0))),
+              activeCount: active.length,
+              maturingWithin60d: active.filter(
+                (f) => f.days_to_maturity !== null && f.days_to_maturity >= 0 && f.days_to_maturity <= 60
+              ).length,
+            },
+          },
+        };
+      }
     );
 
-    return apiSuccess(
-      {
-        fixedDeposits: enriched,
-        summary: {
-          totalPrincipal: sumMoney(active.map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))),
-          unlinkedPrincipal: sumMoney(
-            active
-              .filter((f) => !(f as Record<string, unknown>).linked_account_id)
-              .map((f) => roundMoney(Number((f as Record<string, unknown>).principal_amount) || 0))
-          ),
-          totalAccruedValue: sumMoney(active.map((f) => roundMoney(f.current_accrued_value || 0))),
-          totalMaturityValue: sumMoney(active.map((f) => roundMoney(f.computed_maturity_amount || 0))),
-          activeCount: active.length,
-          maturingWithin60d: active.filter(
-            (f) => f.days_to_maturity !== null && f.days_to_maturity >= 0 && f.days_to_maturity <= 60
-          ).length,
-        },
-      },
-      undefined,
-      200,
-      req
+    if (!resData.ok) {
+      return apiError(resData.message, resData.code, resData.errorStatus, undefined, req);
+    }
+
+    setTenantVersionedCache(
+      userId!,
+      "fixed_deposits",
+      "list",
+      cacheLookup.version,
+      cacheLookup.cacheKey,
+      resData.payload,
+      { ttlSeconds: 120 }
     );
+    return apiSuccess(resData.payload, undefined, 200, req);
   },
 });
 
@@ -190,7 +228,7 @@ export const POST = createApiRoute({
       return apiError("Failed to create fixed deposit.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["FIXED_DEPOSITS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess({ item: enrichFdRow(data as Record<string, unknown>) }, undefined, 201, req);
   },
 });
@@ -216,7 +254,7 @@ export const PATCH = createApiRoute({
       return apiNotFound("Fixed deposit not found.", req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["FIXED_DEPOSITS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess({ item: enrichFdRow(data as Record<string, unknown>) }, undefined, 200, req);
   },
 });
@@ -236,7 +274,7 @@ export const DELETE = createApiRoute({
       return apiError("Failed to delete fixed deposit.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["FIXED_DEPOSITS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess({ deleted: true, id }, undefined, 200, req);
   },
 });

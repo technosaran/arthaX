@@ -1,5 +1,6 @@
 import { invalidateCachedData, getUserCacheKey, CACHE_KEYS } from "@/utils/redis";
 import { bumpUserCacheVersion } from "@/utils/coalesce";
+import { invalidateUserL1Cache } from "@/utils/tenantCache";
 import { getCurrentMonthYear, computePrevMonth } from "@/utils/monthUtils";
 import { logger } from "@/utils/logger";
 
@@ -11,6 +12,9 @@ export type CacheTarget =
   | "BULLION"
   | "CRYPTO"
   | "ACCOUNTS"
+  | "LOANS"
+  | "FIXED_DEPOSITS"
+  | "SEARCH"
   | "EXPENSES"
   | "INCOME"
   | "LEDGER"
@@ -32,8 +36,9 @@ export async function invalidateUserCaches(
 ): Promise<void> {
   if (!userId) return;
 
+  invalidateUserL1Cache(userId);
   const keysToPurge: string[] = [];
-  const versionNamespaces = new Set<"tax" | "accounts" | "automation" | "analytics">();
+  const versionNamespaces = new Set<"tax" | "accounts" | "automation" | "analytics" | "loans" | "fixed_deposits" | "search">();
 
   for (const target of targets) {
     switch (target) {
@@ -67,12 +72,30 @@ export async function invalidateUserCaches(
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.ACCOUNTS));
         versionNamespaces.add("accounts");
         versionNamespaces.add("automation");
+        versionNamespaces.add("search");
+        break;
+      case "LOANS":
+        versionNamespaces.add("loans");
+        versionNamespaces.add("analytics");
+        versionNamespaces.add("tax");
+        versionNamespaces.add("search");
+        break;
+      case "FIXED_DEPOSITS":
+        versionNamespaces.add("fixed_deposits");
+        versionNamespaces.add("analytics");
+        versionNamespaces.add("tax");
+        versionNamespaces.add("search");
+        break;
+      case "SEARCH":
+        versionNamespaces.add("search");
         break;
       case "EXPENSES":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.EXPENSES));
+        versionNamespaces.add("search");
         break;
       case "INCOME":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.INCOME));
+        versionNamespaces.add("search");
         break;
       case "LEDGER":
         keysToPurge.push(getUserCacheKey(userId, CACHE_KEYS.LEDGER));

@@ -117,6 +117,10 @@ export function resetRedisWriteCooldownForTest(): void {
   readOnlyCacheWriteUntilMs = 0;
 }
 
+export function isRedisWriteReadOnly(): boolean {
+  return Date.now() < readOnlyCacheWriteUntilMs;
+}
+
 /**
  * Set cached item in Upstash Redis with TTL (default 1 hour = 3600s) with timeout safeguard
  */

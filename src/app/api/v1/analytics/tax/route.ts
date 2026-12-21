@@ -6,13 +6,8 @@ import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
-import {
-  coalesceInFlight,
-  getUserCacheVersion,
-  safeBuildUserCacheKey,
-  safeGetCachedData,
-  safeSetCachedData,
-} from "@/utils/coalesce";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 
 export const maxDuration = 60;
 import {
@@ -1627,28 +1622,33 @@ export const GET = createApiRoute({
     }
     const ay = normalizeAssessmentYear(query.get("ay") || getCurrentIndianAssessmentYear());
     const exportFormat = (query.get("format") || "").trim().toLowerCase();
-    const ver = await getUserCacheVersion(userId!, "tax");
-    const cacheKey = safeBuildUserCacheKey(userId!, `tax:v${ver}:${ay}:${parsedSlab}`);
     const bypassCache = query.get("refresh") === "true" || exportFormat === "xlsx";
-
-    let result: TaxAnalysisPayload | null = null;
-    if (!bypassCache) {
-      const cached = await safeGetCachedData<TaxAnalysisPayload>(cacheKey);
-      if (
-        cached &&
-        typeof cached === "object" &&
-        typeof cached.assessmentYear === "string" &&
-        cached.realized &&
-        typeof cached.realized === "object" &&
-        Array.isArray(cached.harvestingOpportunities)
-      ) {
-        result = cached;
+    const cacheLookup = await getTenantVersionedCache<TaxAnalysisPayload>(
+      userId!,
+      "tax",
+      `${ay}:${parsedSlab}`,
+      {
+        bypassCache,
+        validate: (val): val is TaxAnalysisPayload =>
+          Boolean(
+            val &&
+              typeof val === "object" &&
+              typeof (val as TaxAnalysisPayload).assessmentYear === "string" &&
+              (val as TaxAnalysisPayload).realized &&
+              typeof (val as TaxAnalysisPayload).realized === "object" &&
+              Array.isArray((val as TaxAnalysisPayload).harvestingOpportunities)
+          ),
       }
-    }
+    );
+    const cacheKey = cacheLookup.cacheKey;
+
+    let result: TaxAnalysisPayload | null = !bypassCache && cacheLookup.hit ? cacheLookup.data : null;
 
     if (!result) {
       result = await coalesceInFlight(cacheKey, () => computeTaxAnalysis(userId!, ay, parsedSlab));
-      void safeSetCachedData(cacheKey, result, 300);
+      setTenantVersionedCache(userId!, "tax", `${ay}:${parsedSlab}`, cacheLookup.version, cacheKey, result, {
+        ttlSeconds: 300,
+      });
     }
 
     if (exportFormat === "xlsx") {

@@ -1,6 +1,61 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { validateEnvironmentIsolation } from "@/utils/envIsolation";
 
+const MAX_CONCURRENT_SUPABASE_REQUESTS = 32;
+let activeSupabaseRequests = 0;
+const supabaseQueue: Array<() => void> = [];
+
+function acquireSupabaseSlot(): Promise<void> {
+  if (activeSupabaseRequests < MAX_CONCURRENT_SUPABASE_REQUESTS) {
+    activeSupabaseRequests += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    supabaseQueue.push(() => {
+      activeSupabaseRequests += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseSupabaseSlot(): void {
+  activeSupabaseRequests = Math.max(0, activeSupabaseRequests - 1);
+  const next = supabaseQueue.shift();
+  if (next) next();
+}
+
+function isTransientConnectError(err: unknown): boolean {
+  const msg = err instanceof Error ? `${err.message} ${String((err as { cause?: unknown }).cause ?? "")}` : String(err ?? "");
+  return /UND_ERR_CONNECT_TIMEOUT|ConnectTimeoutError|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg);
+}
+
+/**
+ * Bounds concurrent PostgREST TLS handshakes so multi-user bursts reuse warm keep-alive
+ * sockets instead of triggering OS/NAT SYN backlog timeouts (UND_ERR_CONNECT_TIMEOUT).
+ * Retries idempotent GET/HEAD requests at most once on transient connect timeouts.
+ */
+const pooledSupabaseFetch: typeof fetch = async (input, init) => {
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  if (isTest) {
+    return globalThis.fetch(input, init);
+  }
+  const method = (init?.method || (input instanceof Request ? input.method : "GET")).toUpperCase();
+  const canRetry = method === "GET" || method === "HEAD";
+
+  await acquireSupabaseSlot();
+  try {
+    return await globalThis.fetch(input, init);
+  } catch (err) {
+    if (canRetry && isTransientConnectError(err) && !init?.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 75));
+      return await globalThis.fetch(input, init);
+    }
+    throw err;
+  } finally {
+    releaseSupabaseSlot();
+  }
+};
+
 function resolveSupabaseAdminConfig() {
   const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 
@@ -53,6 +108,9 @@ export function getSupabaseAdmin(): SupabaseClient {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
+    },
+    global: {
+      fetch: pooledSupabaseFetch,
     },
   });
   cachedConfigSignature = sig;

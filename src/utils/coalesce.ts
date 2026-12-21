@@ -11,6 +11,7 @@ function getSafeRedisExports() {
         expire: (k: string, s: number) => Promise<unknown>;
       } | null;
       isRedisConfigured?: boolean;
+      isRedisWriteReadOnly?: () => boolean;
       getCachedData?: <T>(k: string) => Promise<T | null>;
       getCachedDataStrict?: <T>(
         k: string
@@ -68,6 +69,14 @@ function getSafeRedisExports() {
       }
     })();
 
+    const writeReadOnly = (() => {
+      try {
+        return typeof mod.isRedisWriteReadOnly === "function" ? mod.isRedisWriteReadOnly() : false;
+      } catch {
+        return false;
+      }
+    })();
+
     return {
       getCachedData,
       getCachedDataStrict,
@@ -75,6 +84,7 @@ function getSafeRedisExports() {
       getUserCacheKey,
       redisClient,
       configured,
+      writeReadOnly,
     };
   } catch {
     return {
@@ -84,6 +94,7 @@ function getSafeRedisExports() {
       getUserCacheKey: null,
       redisClient: null,
       configured: false,
+      writeReadOnly: false,
     };
   }
 }
@@ -142,13 +153,29 @@ export function safeBuildUserCacheKey(userId: string, suffix: string): string {
   return `arthax:cache:${userId}:${suffix}`;
 }
 
+const userVerL1Cache = new Map<string, { version: number; expiresAt: number }>();
+
 export async function getUserCacheVersion(userId: string, namespace: string): Promise<number> {
   if (!userId || !namespace) return 1;
-  const { getCachedData, redisClient } = getSafeRedisExports();
-  if (!redisClient || !getCachedData) return 1;
+  const { getCachedData, redisClient, writeReadOnly } = getSafeRedisExports();
+  if (!redisClient || !getCachedData || writeReadOnly) return 1;
+  const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+  const memoKey = `${userId}:${namespace}`;
+  const now = Date.now();
+  if (!isTest) {
+    const memo = userVerL1Cache.get(memoKey);
+    if (memo && memo.expiresAt > now) {
+      return memo.version;
+    }
+  }
   try {
     const v = await getCachedData<number>(`arthax:ver:${userId}:${namespace}`);
-    return typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+    const resolved = typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+    if (!isTest) {
+      if (userVerL1Cache.size > 500) userVerL1Cache.clear();
+      userVerL1Cache.set(memoKey, { version: resolved, expiresAt: now + 2000 });
+    }
+    return resolved;
   } catch {
     return 1;
   }
@@ -156,6 +183,7 @@ export async function getUserCacheVersion(userId: string, namespace: string): Pr
 
 export async function bumpUserCacheVersion(userId: string, namespace: string): Promise<void> {
   if (!userId || !namespace) return;
+  userVerL1Cache.delete(`${userId}:${namespace}`);
   const { redisClient } = getSafeRedisExports();
   if (!redisClient || typeof redisClient.incr !== "function") return;
   const verKey = `arthax:ver:${userId}:${namespace}`;

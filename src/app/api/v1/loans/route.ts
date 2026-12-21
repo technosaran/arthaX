@@ -7,6 +7,8 @@ import { roundMoney, sumMoney } from "@/utils/money";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { calculateAmortizationTS } from "@/lib/engine/debtEngine";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 
 const CreateLoanSchema = z.object({
   name: z.string().trim().min(1).max(160),
@@ -64,63 +66,93 @@ function computeLoanSummaryFields(loan: Record<string, unknown>) {
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "loans_get" },
-  handler: async ({ userId, req }) => {
-    const { data, error } = await supabaseAdmin
-      .from("loans")
-      .select("*")
-      .eq("user_id", userId!)
-      .order("created_at", { ascending: false });
-
-    if (error) {
-      if (isMissingRelationError(error)) {
-        return apiError(
-          "Loans schema migration has not been installed on this database yet.",
-          "SCHEMA_MIGRATION_PENDING",
-          503,
-          undefined,
-          req
-        );
-      }
-      return apiError("Failed to fetch loans.", "DATABASE_ERROR", 500, undefined, req);
+  handler: async ({ userId, query, req }) => {
+    const bypassCache = query.get("refresh") === "true";
+    const cacheLookup = await getTenantVersionedCache<Record<string, unknown>>(
+      userId!,
+      "loans",
+      "list",
+      { bypassCache }
+    );
+    if (!bypassCache && cacheLookup.hit && cacheLookup.data) {
+      return apiSuccess(cacheLookup.data, { cached: true }, 200, req);
     }
 
-    const loans = (data || []).map((l) => ({
-      ...l,
-      ...computeLoanSummaryFields(l as Record<string, unknown>),
-    }));
+    const resData = await coalesceInFlight(
+      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      async (): Promise<
+        | { ok: true; payload: Record<string, unknown> }
+        | { ok: false; errorStatus: 500 | 503; code: "SCHEMA_MIGRATION_PENDING" | "DATABASE_ERROR"; message: string }
+      > => {
+        const { data, error } = await supabaseAdmin
+          .from("loans")
+          .select("*")
+          .eq("user_id", userId!)
+          .order("created_at", { ascending: false });
 
-    const activeLoans = loans.filter((l) => String(l.status || "ACTIVE") === "ACTIVE");
-    const totalOutstanding = sumMoney(activeLoans.map((l) => roundMoney(Number(l.outstanding_principal) || 0)));
-    const unlinkedOutstanding = sumMoney(
-      activeLoans
-        .filter((l) => !l.linked_account_id)
-        .map((l) => roundMoney(Number(l.outstanding_principal) || 0))
-    );
-    const totalMonthlyEmi = sumMoney(
-      activeLoans.map((l) => roundMoney(Number(l.emi_amount) || Number(l.computed_emi) || 0))
-    );
-    const weightedNum = activeLoans.reduce(
-      (acc, l) => acc + (Number(l.outstanding_principal) || 0) * (Number(l.annual_interest_rate) || 0),
-      0
-    );
-    const weightedAvgRatePct =
-      totalOutstanding > 0 ? Math.round((weightedNum / totalOutstanding) * 100) / 100 : 0;
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return {
+              ok: false,
+              errorStatus: 503,
+              code: "SCHEMA_MIGRATION_PENDING",
+              message: "Loans schema migration has not been installed on this database yet.",
+            };
+          }
+          return {
+            ok: false,
+            errorStatus: 500,
+            code: "DATABASE_ERROR",
+            message: "Failed to fetch loans.",
+          };
+        }
 
-    return apiSuccess(
-      {
-        loans,
-        summary: {
-          totalOutstanding,
-          unlinkedOutstanding,
-          totalMonthlyEmi,
-          activeCount: activeLoans.length,
-          weightedAvgRatePct,
-        },
-      },
-      undefined,
-      200,
-      req
+        const loans = (data || []).map((l) => ({
+          ...l,
+          ...computeLoanSummaryFields(l as Record<string, unknown>),
+        }));
+
+        const activeLoans = loans.filter((l) => String(l.status || "ACTIVE") === "ACTIVE");
+        const totalOutstanding = sumMoney(activeLoans.map((l) => roundMoney(Number(l.outstanding_principal) || 0)));
+        const unlinkedOutstanding = sumMoney(
+          activeLoans
+            .filter((l) => !l.linked_account_id)
+            .map((l) => roundMoney(Number(l.outstanding_principal) || 0))
+        );
+        const totalMonthlyEmi = sumMoney(
+          activeLoans.map((l) => roundMoney(Number(l.emi_amount) || Number(l.computed_emi) || 0))
+        );
+        const weightedNum = activeLoans.reduce(
+          (acc, l) => acc + (Number(l.outstanding_principal) || 0) * (Number(l.annual_interest_rate) || 0),
+          0
+        );
+        const weightedAvgRatePct =
+          totalOutstanding > 0 ? Math.round((weightedNum / totalOutstanding) * 100) / 100 : 0;
+
+        return {
+          ok: true,
+          payload: {
+            loans,
+            summary: {
+              totalOutstanding,
+              unlinkedOutstanding,
+              totalMonthlyEmi,
+              activeCount: activeLoans.length,
+              weightedAvgRatePct,
+            },
+          },
+        };
+      }
     );
+
+    if (!resData.ok) {
+      return apiError(resData.message, resData.code, resData.errorStatus, undefined, req);
+    }
+
+    setTenantVersionedCache(userId!, "loans", "list", cacheLookup.version, cacheLookup.cacheKey, resData.payload, {
+      ttlSeconds: 120,
+    });
+    return apiSuccess(resData.payload, undefined, 200, req);
   },
 });
 
@@ -167,7 +199,7 @@ export const POST = createApiRoute({
       return apiError("Failed to create loan record.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["LOANS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess(
       { item: { ...data, ...computeLoanSummaryFields(data as Record<string, unknown>) } },
       undefined,
@@ -210,7 +242,7 @@ export const PATCH = createApiRoute({
       return apiNotFound("Loan not found.", req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["LOANS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess(
       { item: { ...data, ...computeLoanSummaryFields(data as Record<string, unknown>) } },
       undefined,
@@ -235,7 +267,7 @@ export const DELETE = createApiRoute({
       return apiError("Failed to delete loan.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(userId!, ["LOANS", "ANALYTICS", "PORTFOLIO"]);
     return apiSuccess({ deleted: true, id }, undefined, 200, req);
   },
 });

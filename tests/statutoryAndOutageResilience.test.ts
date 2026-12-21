@@ -37,6 +37,7 @@ import { calculateZerodhaCharges, resolveFnoSttSchedule } from "@/utils/fnoCalcu
 import { calculateFdMaturityTS, calculateFdPrematureWithdrawalTS } from "@/lib/engine/fixedIncomeEngine";
 import { executePortfolioMetricsTS } from "@/lib/engine/portfolioEngine";
 import { rateLimit, checkAndSetIdempotencyStrict, resetRateLimitRedisCooldownForTest } from "@/utils/rateLimit";
+import { invalidateUserL1Cache, getTenantVersionedCache } from "@/utils/tenantCache";
 import { POST as postFamilyReconcile } from "@/app/api/v1/family/reconcile/route";
 
 vi.mock("@/utils/auth", () => ({
@@ -222,5 +223,15 @@ describe("Statutory Reference Validation Parity & Outage Resilience", () => {
     expect(failClosedRes.backend).toBe("fail_closed");
 
     resetRateLimitRedisCooldownForTest();
+  });
+
+  it("enforces tenant-scoped cache key construction and safe L1 invalidation on getTenantVersionedCache", async () => {
+    mocks.redisEval.mockReset();
+    const resA = await getTenantVersionedCache("tenant-alpha", "loans", "list", { bypassCache: false });
+    const resB = await getTenantVersionedCache("tenant-beta", "loans", "list", { bypassCache: false });
+    expect(resA.cacheKey).toContain("tenant-alpha");
+    expect(resB.cacheKey).toContain("tenant-beta");
+    expect(resA.cacheKey).not.toBe(resB.cacheKey);
+    invalidateUserL1Cache("tenant-alpha");
   });
 });

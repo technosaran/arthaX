@@ -868,54 +868,76 @@ export async function fetchLiveUsdInrRate(options?: {
     };
   }
 
-  const redis = getConfiguredRedis();
-  if (!options?.forceRefresh && redis) {
-    try {
-      const cachedFx = await redis.get<number | { rate?: number; timestamp?: string }>(FX_REDIS_KEY);
-      const cachedRate = typeof cachedFx === "number" ? cachedFx : Number(cachedFx?.rate || 0);
-      const cachedTs =
-        typeof cachedFx === "object" && cachedFx && typeof cachedFx.timestamp === "string"
-          ? cachedFx.timestamp
-          : null;
-      if (Number.isFinite(cachedRate) && cachedRate > 0) {
-        const ageMs = cachedTs ? Math.max(0, now - new Date(cachedTs).getTime()) : Infinity;
-        const isStaleAge = !cachedTs || ageMs > 24 * 60 * 60 * 1000;
-        fxMemoryCache = { rate: cachedRate, timestamp: cachedTs || new Date(now).toISOString(), expiry: now + FX_CACHE_TTL_MS };
-        return {
-          rate: cachedRate,
-          fxAvailable: true,
-          isFallback: isStaleAge,
-          source: "redis",
-          timestamp: cachedTs,
-        };
+  const coalesceKey = options?.forceRefresh ? "market:fx:usdinr:refresh" : "market:fx:usdinr";
+  return coalesceInFlight(coalesceKey, async () => {
+    const nowInner = Date.now();
+    if (!options?.forceRefresh && fxMemoryCache && fxMemoryCache.expiry > nowInner) {
+      return {
+        rate: fxMemoryCache.rate,
+        fxAvailable: true,
+        isFallback: false,
+        source: "memory",
+        timestamp: fxMemoryCache.timestamp,
+      };
+    }
+
+    const redis = getConfiguredRedis();
+    const writeReadOnly = (() => {
+      try {
+        const fn = (redisModule as { isRedisWriteReadOnly?: () => boolean }).isRedisWriteReadOnly;
+        return typeof fn === "function" ? fn() : false;
+      } catch {
+        return false;
       }
-    } catch {
-      // Ignore transient Redis error
+    })();
+    if (!options?.forceRefresh && redis && !writeReadOnly) {
+      try {
+        const cachedFx = await redis.get<number | { rate?: number; timestamp?: string }>(FX_REDIS_KEY);
+        const cachedRate = typeof cachedFx === "number" ? cachedFx : Number(cachedFx?.rate || 0);
+        const cachedTs =
+          typeof cachedFx === "object" && cachedFx && typeof cachedFx.timestamp === "string"
+            ? cachedFx.timestamp
+            : null;
+        if (Number.isFinite(cachedRate) && cachedRate > 0) {
+          const ageMs = cachedTs ? Math.max(0, nowInner - new Date(cachedTs).getTime()) : Infinity;
+          const isStaleAge = !cachedTs || ageMs > 24 * 60 * 60 * 1000;
+          fxMemoryCache = { rate: cachedRate, timestamp: cachedTs || new Date(nowInner).toISOString(), expiry: nowInner + FX_CACHE_TTL_MS };
+          return {
+            rate: cachedRate,
+            fxAvailable: true,
+            isFallback: isStaleAge,
+            source: "redis",
+            timestamp: cachedTs,
+          };
+        }
+      } catch {
+        // Ignore transient Redis error
+      }
     }
-  }
 
-  const meta = await fetchYahooChartMeta("INR=X", options);
-  if (meta?.regularMarketPrice && meta.regularMarketPrice > 0) {
-    const rate = +meta.regularMarketPrice.toFixed(2);
-    const ts = new Date().toISOString();
-    fxMemoryCache = { rate, timestamp: ts, expiry: Date.now() + FX_CACHE_TTL_MS };
-    if (redis) {
-      redis.set(FX_REDIS_KEY, { rate, timestamp: ts }, { ex: 300 }).catch(() => {});
+    const meta = await fetchYahooChartMeta("INR=X", options);
+    if (meta?.regularMarketPrice && meta.regularMarketPrice > 0) {
+      const rate = +meta.regularMarketPrice.toFixed(2);
+      const ts = new Date().toISOString();
+      fxMemoryCache = { rate, timestamp: ts, expiry: Date.now() + FX_CACHE_TTL_MS };
+      if (redis && !writeReadOnly) {
+        redis.set(FX_REDIS_KEY, { rate, timestamp: ts }, { ex: 300 }).catch(() => {});
+      }
+      return {
+        rate,
+        fxAvailable: true,
+        isFallback: false,
+        source: "live",
+        timestamp: ts,
+      };
     }
+
     return {
-      rate,
-      fxAvailable: true,
-      isFallback: false,
-      source: "live",
-      timestamp: ts,
+      rate: null,
+      fxAvailable: false,
+      isFallback: true,
+      source: "unavailable",
+      timestamp: null,
     };
-  }
-
-  return {
-    rate: null,
-    fxAvailable: false,
-    isFallback: true,
-    source: "unavailable",
-    timestamp: null,
-  };
+  });
 }

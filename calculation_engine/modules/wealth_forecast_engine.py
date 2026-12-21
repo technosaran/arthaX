@@ -75,24 +75,34 @@ def _compute_monthly_emi(principal: float, annual_rate_pct: float, tenure_months
 
 
 def _remaining_tenure_after_prepayment(
-    principal: float,
-    annual_rate_pct: float,
-    monthly_emi: float,
-    prepayment: float,
+    principal: Any,
+    annual_rate_pct: Any,
+    monthly_emi: Any,
+    prepayment: Any,
     orig_tenure_months: int,
 ) -> Dict[str, Any]:
-    new_principal = max(0.0, principal - max(0.0, prepayment))
-    if new_principal <= 0:
-        orig_total_paid = monthly_emi * orig_tenure_months
+    """Calculates remaining loan tenure and interest saved after prepayment purely in Decimal."""
+    p_dec = _d0(principal)
+    rate_dec = max(_ZERO, to_decimal(annual_rate_pct))
+    emi_dec = _d0(monthly_emi)
+    prep_dec = _d0(prepayment)
+
+    new_principal = max(_ZERO, p_dec - prep_dec)
+    if new_principal <= _ZERO:
+        orig_total_paid = emi_dec * Decimal(orig_tenure_months)
         return {
             "new_principal": 0.0,
             "new_tenure_months": 0,
             "months_saved": orig_tenure_months,
-            "interest_saved": _round2(max(0.0, orig_total_paid - principal)),
+            "interest_saved": _round2(max(_ZERO, orig_total_paid - p_dec)),
         }
-    r = (annual_rate_pct / 100.0) / 12.0
-    if r <= 0:
-        new_months = int((new_principal / monthly_emi) + 0.9999) if monthly_emi > 0 else orig_tenure_months
+    r = (rate_dec / _HUNDRED) / _TWELVE
+    if r <= _ZERO:
+        if emi_dec > _ZERO:
+            q_rem = (new_principal / emi_dec).to_integral_value(rounding=ROUND_HALF_UP)
+            new_months = int(q_rem) + (1 if Decimal(int(q_rem)) * emi_dec < new_principal else 0)
+        else:
+            new_months = orig_tenure_months
         return {
             "new_principal": _round2(new_principal),
             "new_tenure_months": new_months,
@@ -101,23 +111,24 @@ def _remaining_tenure_after_prepayment(
         }
     bal = new_principal
     months = 0
-    total_paid_new = 0.0
-    while bal > 0.01 and months < 600:
+    total_paid_new = _ZERO
+    paisa = Decimal("0.01")
+    while bal > paisa and months < 600:
         interest = bal * r
-        if monthly_emi <= interest:
+        if emi_dec <= interest:
             months = orig_tenure_months
             break
-        payment = min(monthly_emi, bal + interest)
+        payment = min(emi_dec, bal + interest)
         bal = bal + interest - payment
         total_paid_new += payment
         months += 1
-    orig_total_interest = max(0.0, monthly_emi * orig_tenure_months - principal)
-    new_total_interest = max(0.0, total_paid_new - new_principal)
+    orig_total_interest = max(_ZERO, (emi_dec * Decimal(orig_tenure_months)) - p_dec)
+    new_total_interest = max(_ZERO, total_paid_new - new_principal)
     return {
         "new_principal": _round2(new_principal),
         "new_tenure_months": months,
         "months_saved": max(0, orig_tenure_months - months),
-        "interest_saved": _round2(max(0.0, orig_total_interest - new_total_interest)),
+        "interest_saved": _round2(max(_ZERO, orig_total_interest - new_total_interest)),
     }
 
 
@@ -507,7 +518,7 @@ def simulate_what_if_scenario(inputs: Dict[str, Any]) -> Dict[str, Any]:
     if loan_principal > _ZERO and loan_tenure_months > 0 and loan_prepayment > _ZERO:
         existing_loan_emi = _compute_monthly_emi_dec(loan_principal, loan_rate_pct, loan_tenure_months)
         prepayment_impact = _remaining_tenure_after_prepayment(
-            float(loan_principal), float(loan_rate_pct), float(existing_loan_emi), float(loan_prepayment), loan_tenure_months
+            loan_principal, loan_rate_pct, existing_loan_emi, loan_prepayment, loan_tenure_months
         )
         existing_loan_new_tenure = int(prepayment_impact.get("new_tenure_months", loan_tenure_months))
 

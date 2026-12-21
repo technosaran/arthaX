@@ -144,6 +144,42 @@ def _default_volatility_pct(expected_return_pct: float) -> float:
     return 4.0
 
 
+def _decimal_inflation_adjusted_target(
+    target_amount: Decimal,
+    inflation_pct: Decimal,
+    months_remaining: int,
+) -> Decimal:
+    """Computes inflation-adjusted target corpus in Decimal using ln/exp compounding."""
+    if target_amount <= Decimal("0") or months_remaining <= 0:
+        return quantize_currency(max(Decimal("0"), target_amount))
+    base = Decimal("1") + (inflation_pct / Decimal("100"))
+    if base <= Decimal("0"):
+        return Decimal("0.00")
+    years = Decimal(months_remaining) / Decimal("12")
+    factor = Decimal("1") if years == Decimal("0") else (years * base.ln()).exp()
+    return quantize_currency(target_amount * factor)
+
+
+def _simulate_deterministic_corpus_dec(
+    current_amount: Decimal,
+    initial_monthly_sip: Decimal,
+    months_remaining: int,
+    expected_return_pct: Decimal,
+    annual_step_up_pct: Decimal = Decimal("0"),
+) -> Decimal:
+    """Pure Decimal annuity-due SIP + step-up simulation."""
+    r = (expected_return_pct / Decimal("100")) / Decimal("12")
+    step_rate = annual_step_up_pct / Decimal("100")
+    corpus = current_amount
+    one_plus_r = Decimal("1") + r
+    one_plus_step = Decimal("1") + step_rate
+    for m in range(months_remaining):
+        year_idx = m // 12
+        sip_m = initial_monthly_sip * (one_plus_step ** year_idx) if year_idx > 0 else initial_monthly_sip
+        corpus = (corpus + sip_m) * one_plus_r
+    return corpus
+
+
 def simulate_deterministic_corpus(
     current_amount: float,
     initial_monthly_sip: float,
@@ -153,16 +189,16 @@ def simulate_deterministic_corpus(
 ) -> float:
     """
     Simulates deterministic future corpus with annuity-due monthly SIPs
-    (contributed at the start of each month) and annual step-ups.
+    (contributed at the start of each month) and annual step-ups using Decimal math.
     """
-    r = (expected_return_pct / 100.0) / 12.0
-    step_rate = annual_step_up_pct / 100.0
-    corpus = float(current_amount)
-    for m in range(months_remaining):
-        year_idx = m // 12
-        sip_m = initial_monthly_sip * ((1.0 + step_rate) ** year_idx)
-        corpus = (corpus + sip_m) * (1.0 + r)
-    return corpus
+    corpus_dec = _simulate_deterministic_corpus_dec(
+        current_amount=to_decimal(current_amount),
+        initial_monthly_sip=to_decimal(initial_monthly_sip),
+        months_remaining=months_remaining,
+        expected_return_pct=to_decimal(expected_return_pct),
+        annual_step_up_pct=to_decimal(annual_step_up_pct),
+    )
+    return float(corpus_dec)
 
 
 def solve_exact_fixed_sip(
@@ -173,25 +209,28 @@ def solve_exact_fixed_sip(
 ) -> float:
     """
     Solves exact fixed monthly SIP required to reach target_corpus in months_remaining
-    with monthly compounding (annuity-due).
+    with monthly compounding (annuity-due) using Decimal arithmetic.
     """
-    if target_corpus <= 0.0:
+    target_dec = to_decimal(target_corpus)
+    current_dec = to_decimal(current_amount)
+    if target_dec <= Decimal("0"):
         return 0.0
     if months_remaining <= 0:
-        return _round_currency_float(max(0.0, target_corpus - current_amount))
+        return float(quantize_currency(max(Decimal("0"), target_dec - current_dec)))
 
-    r = (expected_return_pct / 100.0) / 12.0
-    fv_current = current_amount * ((1.0 + r) ** months_remaining)
-    gap = target_corpus - fv_current
-    if gap <= 0.0:
+    r = (to_decimal(expected_return_pct) / Decimal("100")) / Decimal("12")
+    one_plus_r = Decimal("1") + r
+    fv_current = current_dec * (one_plus_r ** months_remaining)
+    gap = target_dec - fv_current
+    if gap <= Decimal("0"):
         return 0.0
 
-    if abs(r) < 1e-12:
-        sip = gap / months_remaining
+    if abs(r) < Decimal("1e-12"):
+        sip = gap / Decimal(months_remaining)
     else:
-        annuity_factor = (((1.0 + r) ** months_remaining - 1.0) / r) * (1.0 + r)
+        annuity_factor = (((one_plus_r ** months_remaining) - Decimal("1")) / r) * one_plus_r
         sip = gap / annuity_factor
-    return _round_currency_float(max(0.0, sip))
+    return float(quantize_currency(max(Decimal("0"), sip)))
 
 
 def solve_step_up_initial_sip(
@@ -483,13 +522,13 @@ def allocate_multi_goal_surplus(
         if g.get("required_monthly_sip") is not None:
             req_sip = quantize_currency(max(Decimal("0.00"), to_decimal(g.get("required_monthly_sip"))))
         else:
-            t_amt = float(to_decimal(g.get("target_amount", 0)))
-            c_amt = float(to_decimal(g.get("current_amount", 0)))
+            t_amt_dec = to_decimal(g.get("target_amount", 0))
+            c_amt_dec = to_decimal(g.get("current_amount", 0))
             inf_pct = resolve_category_inflation_pct(g.get("category"), g.get("inflation_rate_pct"))
-            ret_pct = float(to_decimal(g.get("expected_return_pct", default_expected_return_pct)))
-            adj_target = _round_currency_float(t_amt * ((1.0 + inf_pct / 100.0) ** (months / 12.0)))
+            ret_pct_dec = to_decimal(g.get("expected_return_pct", default_expected_return_pct))
+            adj_target_dec = _decimal_inflation_adjusted_target(t_amt_dec, to_decimal(inf_pct), months)
             req_sip = quantize_currency(
-                Decimal(str(solve_exact_fixed_sip(adj_target, c_amt, months, ret_pct)))
+                Decimal(str(solve_exact_fixed_sip(float(adj_target_dec), float(c_amt_dec), months, float(ret_pct_dec))))
             )
 
         prepared.append((
@@ -603,9 +642,9 @@ class GoalPlanningEngine(BaseCalculator):
                 "multi_goal_allocation": multi_goal_result,
             }
 
-        target_amount = float(to_decimal(inputs.get("target_amount", 0)))
-        current_amount = float(to_decimal(inputs.get("current_amount", 0)))
-        if target_amount < 0 or current_amount < 0:
+        target_dec = to_decimal(inputs.get("target_amount", 0))
+        current_dec = to_decimal(inputs.get("current_amount", 0))
+        if target_dec < Decimal("0") or current_dec < Decimal("0"):
             raise InvalidFinancialDataError("target_amount and current_amount must be non-negative")
 
         category = inputs.get("category")
@@ -615,17 +654,20 @@ class GoalPlanningEngine(BaseCalculator):
             target_date=inputs.get("target_date"),
             reference_date=reference_date,
         )
-        expected_return_pct = float(
-            to_decimal(inputs.get("expected_return_pct", DEFAULT_EXPECTED_RETURN_PCT))
-        )
-        annual_step_up_pct = float(to_decimal(inputs.get("annual_step_up_pct", 0)))
-        if annual_step_up_pct < 0:
+        expected_return_dec = to_decimal(inputs.get("expected_return_pct", DEFAULT_EXPECTED_RETURN_PCT))
+        annual_step_up_dec = to_decimal(inputs.get("annual_step_up_pct", 0))
+        if annual_step_up_dec < Decimal("0"):
             raise InvalidFinancialDataError("annual_step_up_pct cannot be negative")
 
         years_remaining = months_remaining / 12.0
-        inflation_adjusted_target = _round_currency_float(
-            target_amount * ((1.0 + inflation_pct / 100.0) ** years_remaining)
+        inflation_adjusted_target_dec = _decimal_inflation_adjusted_target(
+            target_dec, to_decimal(inflation_pct), months_remaining
         )
+        inflation_adjusted_target = float(inflation_adjusted_target_dec)
+        target_amount = float(quantize_currency(target_dec))
+        current_amount = float(quantize_currency(current_dec))
+        expected_return_pct = float(expected_return_dec)
+        annual_step_up_pct = float(annual_step_up_dec)
 
         required_monthly_sip = solve_exact_fixed_sip(
             target_corpus=inflation_adjusted_target,
@@ -643,36 +685,41 @@ class GoalPlanningEngine(BaseCalculator):
 
         raw_planned = inputs.get("planned_monthly_sip")
         planned_sip: Optional[float] = None
+        projected_corpus_at_planned_sip_dec: Optional[Decimal] = None
         projected_corpus_at_planned_sip: Optional[float] = None
         if raw_planned is not None:
-            planned_sip = float(to_decimal(raw_planned))
-            if planned_sip < 0:
+            planned_dec = to_decimal(raw_planned)
+            if planned_dec < Decimal("0"):
                 raise InvalidFinancialDataError("planned_monthly_sip cannot be negative")
-            projected_corpus_at_planned_sip = _round_currency_float(
-                simulate_deterministic_corpus(
-                    current_amount=current_amount,
-                    initial_monthly_sip=planned_sip,
+            planned_sip = float(quantize_currency(planned_dec))
+            projected_corpus_at_planned_sip_dec = quantize_currency(
+                _simulate_deterministic_corpus_dec(
+                    current_amount=current_dec,
+                    initial_monthly_sip=planned_dec,
                     months_remaining=months_remaining,
-                    expected_return_pct=expected_return_pct,
-                    annual_step_up_pct=annual_step_up_pct,
+                    expected_return_pct=expected_return_dec,
+                    annual_step_up_pct=annual_step_up_dec,
                 )
             )
+            projected_corpus_at_planned_sip = float(projected_corpus_at_planned_sip_dec)
 
-        fv_current = _round_currency_float(
-            simulate_deterministic_corpus(
-                current_amount=current_amount,
-                initial_monthly_sip=0.0,
+        fv_current_dec = quantize_currency(
+            _simulate_deterministic_corpus_dec(
+                current_amount=current_dec,
+                initial_monthly_sip=Decimal("0"),
                 months_remaining=months_remaining,
-                expected_return_pct=expected_return_pct,
-                annual_step_up_pct=0.0,
+                expected_return_pct=expected_return_dec,
+                annual_step_up_pct=Decimal("0"),
             )
         )
-        effective_projected = (
-            projected_corpus_at_planned_sip
-            if projected_corpus_at_planned_sip is not None
-            else fv_current
+        fv_current = float(fv_current_dec)
+        effective_projected_dec = (
+            projected_corpus_at_planned_sip_dec
+            if projected_corpus_at_planned_sip_dec is not None
+            else fv_current_dec
         )
-        funding_gap = _round_currency_float(max(0.0, inflation_adjusted_target - effective_projected))
+        effective_projected = float(effective_projected_dec)
+        funding_gap = float(quantize_currency(max(Decimal("0"), inflation_adjusted_target_dec - effective_projected_dec)))
 
         if current_amount >= inflation_adjusted_target or fv_current >= inflation_adjusted_target:
             funding_status = "FUNDED"

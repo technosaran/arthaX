@@ -14,6 +14,7 @@ const MAX_MEMORY_ENTRIES = 10_000;
 const inMemoryStore = new Map<string, { count: number; resetAt: number }>();
 const READ_ONLY_REDIS_COOLDOWN_MS = 60_000;
 let readOnlyRedisUntilMs = 0;
+let lastNoPermWarnAtMs = 0;
 
 function isRedisPermissionError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? "");
@@ -22,6 +23,7 @@ function isRedisPermissionError(err: unknown): boolean {
 
 export function resetRateLimitRedisCooldownForTest(): void {
   readOnlyRedisUntilMs = 0;
+  lastNoPermWarnAtMs = 0;
 }
 
 function pruneMemoryStoreIfNeeded(now: number): void {
@@ -121,8 +123,12 @@ export async function rateLimit(
       };
     } catch (err) {
       if (isRedisPermissionError(err)) {
-        readOnlyRedisUntilMs = Date.now() + READ_ONLY_REDIS_COOLDOWN_MS;
-        console.warn("[RateLimit] Redis NOPERM detected; cooling down writes for 60s.", err instanceof Error ? err.message : String(err));
+        const nowWarn = Date.now();
+        readOnlyRedisUntilMs = nowWarn + READ_ONLY_REDIS_COOLDOWN_MS;
+        if (nowWarn - lastNoPermWarnAtMs >= READ_ONLY_REDIS_COOLDOWN_MS) {
+          lastNoPermWarnAtMs = nowWarn;
+          console.warn("[RateLimit] Redis NOPERM detected; cooling down writes for 60s.", err instanceof Error ? err.message : String(err));
+        }
       } else {
         console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
       }

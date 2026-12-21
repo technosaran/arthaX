@@ -2,6 +2,8 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { isMissingRelationError } from "@/utils/supabaseErrors";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 
 export interface GlobalSearchResultItem {
   id: string;
@@ -40,7 +42,21 @@ export const GET = createApiRoute({
     }
     const q = rawQ.toLowerCase();
     const limit = Math.min(50, Math.max(5, Number(query.get("limit") || 30) || 30));
+    const bypassCache = query.get("refresh") === "true";
 
+    const cacheLookup = await getTenantVersionedCache<Record<string, unknown>>(
+      userId!,
+      "search",
+      `${q}:${limit}`,
+      { bypassCache }
+    );
+    if (!bypassCache && cacheLookup.hit && cacheLookup.data) {
+      return apiSuccess(cacheLookup.data, { cached: true }, 200, req);
+    }
+
+    const searchOutcome = await coalesceInFlight(
+      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
+      async () => {
     type SearchSourceStatus = "AVAILABLE" | "MISSING_SCHEMA" | "ERROR";
     const safeSelect = async (
       sourceName: string,
@@ -137,13 +153,14 @@ export const GET = createApiRoute({
     const coreAllErrored =
       accounts.status === "ERROR" && expenses.status === "ERROR" && income.status === "ERROR";
     if (failedSources.length === allSources.length || coreAllErrored) {
-      return apiError(
-        "Financial search is temporarily unavailable because database queries failed.",
-        "DATABASE_UNAVAILABLE",
-        503,
-        { failedSources, missingSchemaSources },
-        req
-      );
+      return {
+        errorResponse: {
+          message: "Financial search is temporarily unavailable because database queries failed.",
+          code: "DATABASE_UNAVAILABLE",
+          status: 503 as const,
+          details: { failedSources, missingSchemaSources },
+        },
+      };
     }
 
     const matches = (parts: Array<unknown>) =>
@@ -379,20 +396,21 @@ export const GET = createApiRoute({
     }
 
     if (accounts.status === "ERROR") {
-      return apiError(
-        "Global search failed on core accounts table.",
-        "DATABASE_UNAVAILABLE",
-        503,
-        { failedSources, missingSchemaSources },
-        req
-      );
+      return {
+        errorResponse: {
+          message: "Global search failed on core accounts table.",
+          code: "DATABASE_UNAVAILABLE",
+          status: 503 as const,
+          details: { failedSources, missingSchemaSources },
+        },
+      };
     }
 
     const degraded = failedSources.length > 0 || missingSchemaSources.length > 0;
     const status = degraded ? "PARTIAL_RESULTS" : "COMPLETE";
 
-    return apiSuccess(
-      {
+    return {
+      payload: {
         query: rawQ,
         status,
         degraded,
@@ -401,9 +419,28 @@ export const GET = createApiRoute({
         totalMatches: results.length,
         results: results.slice(0, limit),
       },
-      undefined,
-      200,
-      req
+      cacheable: failedSources.length === 0 && !degraded,
+    };
+      }
     );
+
+    if ("errorResponse" in searchOutcome && searchOutcome.errorResponse) {
+      const err = searchOutcome.errorResponse;
+      return apiError(err.message, err.code, err.status, err.details, req);
+    }
+
+    if (searchOutcome.cacheable) {
+      setTenantVersionedCache(
+        userId!,
+        "search",
+        `${q}:${limit}`,
+        cacheLookup.version,
+        cacheLookup.cacheKey,
+        searchOutcome.payload,
+        { ttlSeconds: 60 }
+      );
+    }
+
+    return apiSuccess(searchOutcome.payload, undefined, 200, req);
   },
 });

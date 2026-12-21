@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/utils/supabase/admin";
-import { getCachedData, setCachedData, getUserCacheKey } from "@/utils/redis";
-import { coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/utils/monthUtils";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
@@ -155,22 +155,23 @@ export const GET = createApiRoute({
     const targetMonth = monthCheck.value || getCurrentMonthYear();
     const bypassCache = query.get("refresh") === "true";
 
-    const cacheVer = await getUserCacheVersion(userId!, "analytics");
-    const cacheKey = getUserCacheKey(userId!, `analytics:v${cacheVer}:${targetMonth}`);
-    const legacyCacheKey = getUserCacheKey(userId!, `analytics:${targetMonth}`);
+    const cacheLookup = await getTenantVersionedCache<AnalyticsSummary>(
+      userId!,
+      "analytics",
+      targetMonth,
+      {
+        bypassCache,
+        legacySuffix: `analytics:${targetMonth}`,
+      }
+    );
+    const cacheKey = cacheLookup.cacheKey;
 
-    // 1. Check Redis Cache
-    if (!bypassCache) {
-      try {
-        const cached = await getCachedData<AnalyticsSummary>(cacheKey);
-        if (cached) {
-          return apiSuccess(cached, { cached: true, month: targetMonth }, 200, req);
-        }
-      } catch {}
+    if (!bypassCache && cacheLookup.hit && cacheLookup.data) {
+      return apiSuccess(cacheLookup.data, { cached: true, month: targetMonth }, 200, req);
     }
 
     try {
-      const { summary, isCurrentMonth, incompleteData, persistSnapshot } = await coalesceInFlight(
+      const { summary, snapshotNeedsWrite, persistSnapshot } = await coalesceInFlight(
         bypassCache ? `${cacheKey}:refresh` : cacheKey,
         async () => {
           const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
@@ -216,8 +217,8 @@ export const GET = createApiRoute({
 
       const [
         accountsRes,
-        expensesRes,
-        incomeRes,
+        histExpensesPagedRes,
+        histIncomePagedRes,
         budgetsRes,
         stocksRes,
         mfRes,
@@ -233,8 +234,6 @@ export const GET = createApiRoute({
         loansResult,
         fdResult,
         vehiclesResult,
-        histExpensesResult,
-        histIncomeResult,
       ] = await Promise.all([
         supabaseAdmin
           .from("accounts")
@@ -248,7 +247,7 @@ export const GET = createApiRoute({
             .from("expenses")
             .select("id, amount, category, expense_date, title, notes, tags, transaction_type, transfer_id")
             .eq("user_id", userId!)
-            .gte("expense_date", monthStart)
+            .gte("expense_date", sixMonthsStart)
             .lte("expense_date", monthEnd)
             .order("expense_date", { ascending: false })
             .order("id", { ascending: false })
@@ -265,7 +264,7 @@ export const GET = createApiRoute({
             .from("income")
             .select("id, amount, category, received_date, transaction_type, transfer_id")
             .eq("user_id", userId!)
-            .gte("received_date", monthStart)
+            .gte("received_date", sixMonthsStart)
             .lte("received_date", monthEnd)
             .order("received_date", { ascending: false })
             .order("id", { ascending: false })
@@ -369,35 +368,36 @@ export const GET = createApiRoute({
             .select("current_estimated_value")
             .eq("user_id", userId!)
         ),
-        fetchOptionalSource<ExpenseSemanticInput & { expense_date?: string | null }>(() =>
-          supabaseAdmin
-            .from("expenses")
-            .select("amount, expense_date, category, title, notes, tags, transaction_type, transfer_id")
-            .eq("user_id", userId!)
-            .gte("expense_date", sixMonthsStart)
-            .lte("expense_date", monthEnd)
-            .limit(3000)
-        ),
-        fetchOptionalSource<{ amount: number | string; received_date?: string | null; transaction_type?: string | null; transfer_id?: string | null }>(() =>
-          supabaseAdmin
-            .from("income")
-            .select("amount, received_date, transaction_type, transfer_id")
-            .eq("user_id", userId!)
-            .gte("received_date", sixMonthsStart)
-            .lte("received_date", monthEnd)
-            .limit(3000)
-        ),
       ]);
 
       if (accountsRes.error) throw accountsRes.error;
-      if (expensesRes.error) throw expensesRes.error;
-      if (incomeRes.error) throw incomeRes.error;
+      if (histExpensesPagedRes.error) throw histExpensesPagedRes.error;
+      if (histIncomePagedRes.error) throw histIncomePagedRes.error;
       if (budgetsRes.error) throw budgetsRes.error;
       if (stocksRes?.error) throw stocksRes.error;
       if (mfRes?.error) throw mfRes.error;
       if (bondsRes?.error) throw bondsRes.error;
       if (bullionRes?.error) throw bullionRes.error;
       if (cryptoRes?.error) throw cryptoRes.error;
+
+      const allSixMoExpenses = histExpensesPagedRes.data || [];
+      const expensesRes = {
+        ...histExpensesPagedRes,
+        data: allSixMoExpenses.filter((e) => {
+          const dt = String(e.expense_date || "").slice(0, 10);
+          return !dt || (dt >= monthStart && dt <= monthEnd);
+        }),
+      };
+      const allSixMoIncome = histIncomePagedRes.data || [];
+      const incomeRes = {
+        ...histIncomePagedRes,
+        data: allSixMoIncome.filter((i) => {
+          const dt = String(i.received_date || "").slice(0, 10);
+          return !dt || (dt >= monthStart && dt <= monthEnd);
+        }),
+      };
+      const histExpensesResult = { rows: allSixMoExpenses, status: "AVAILABLE" as OptionalSourceStatus };
+      const histIncomeResult = { rows: allSixMoIncome, status: "AVAILABLE" as OptionalSourceStatus };
 
       // Live market pricing lookup (gracefully falls back to cost basis when offline or in test mode)
       const rawStocks = (stocksRes?.data || []) as Array<{
@@ -1057,18 +1057,28 @@ export const GET = createApiRoute({
         accounts: mappedAccounts,
       };
 
-          return { summary: builtSummary, isCurrentMonth, incompleteData, persistSnapshot };
+          const todayExistingSnap = todaySnapshotIdx >= 0 ? netWorthHistory[todaySnapshotIdx] : null;
+          const snapshotNeedsWrite = Boolean(
+            isCurrentMonth &&
+            !incompleteData &&
+            (!todayExistingSnap ||
+              todayExistingSnap.netWorth !== netWorth ||
+              todayExistingSnap.totalAssets !== totalAssets ||
+              todayExistingSnap.totalLiabilities !== totalLiabilities)
+          );
+
+          return { summary: builtSummary, snapshotNeedsWrite, persistSnapshot };
         }
       );
 
-      // Persist snapshot ONLY when current-month authoritative sources succeeded cleanly (never overwrite with incomplete data)
-      if (isCurrentMonth && !incompleteData) {
+      // Persist snapshot ONLY when current-month authoritative sources succeeded cleanly and changed
+      if (snapshotNeedsWrite) {
         await Promise.allSettled([persistSnapshot()]);
       }
-      void setCachedData(cacheKey, summary, 600).catch(() => {});
-      if (cacheVer === 1) {
-        void setCachedData(legacyCacheKey, summary, 600).catch(() => {});
-      }
+      setTenantVersionedCache(userId!, "analytics", targetMonth, cacheLookup.version, cacheKey, summary, {
+        ttlSeconds: 600,
+        legacyCacheKey: cacheLookup.legacyCacheKey,
+      });
 
       return apiSuccess(summary, { cached: false, month: targetMonth }, 200, req);
     } catch (err: unknown) {

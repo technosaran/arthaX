@@ -3,8 +3,8 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import * as redisUtils from "@/utils/redis";
-import { coalesceInFlight, getUserCacheVersion } from "@/utils/coalesce";
+import { coalesceInFlight } from "@/utils/coalesce";
+import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 import { logger } from "@/utils/logger";
 import {
   getUserAccountCreditMetaMap,
@@ -45,24 +45,22 @@ export const GET = createApiRoute({
   rateLimit: { limit: 120, windowSeconds: 60 },
   handler: async ({ userId, query, req }) => {
     const bypassCache = query.get("refresh") === "true";
-    const hasRedisCache =
-      typeof redisUtils.getCachedData === "function" &&
-      typeof redisUtils.setCachedData === "function" &&
-      typeof redisUtils.getUserCacheKey === "function";
-    const cacheVer = hasRedisCache ? await getUserCacheVersion(userId!, "accounts") : 1;
-    const cacheKey = hasRedisCache
-      ? redisUtils.getUserCacheKey(userId!, `accounts:list:v${cacheVer}`)
-      : `accounts:list:${userId!}`;
-
-    if (!bypassCache && hasRedisCache) {
-      const cached = await redisUtils.getCachedData<Array<Record<string, unknown>>>(cacheKey);
-      if (cached) {
-        return apiSuccess(cached, { cached: true }, 200, req);
+    const cacheLookup = await getTenantVersionedCache<Array<Record<string, unknown>>>(
+      userId!,
+      "accounts",
+      "list",
+      {
+        bypassCache,
+        validate: (val): val is Array<Record<string, unknown>> => Array.isArray(val),
       }
+    );
+
+    if (!bypassCache && cacheLookup.hit && cacheLookup.data) {
+      return apiSuccess(cacheLookup.data, { cached: true }, 200, req);
     }
 
     const result = await coalesceInFlight(
-      bypassCache ? `${cacheKey}:refresh` : cacheKey,
+      bypassCache ? `${cacheLookup.cacheKey}:refresh` : cacheLookup.cacheKey,
       async () => {
         const accRes = await supabaseAdmin
           .from("accounts")
@@ -93,9 +91,15 @@ export const GET = createApiRoute({
       return apiError("Failed to load accounts.", "DATABASE_ERROR", 500, undefined, req);
     }
 
-    if (hasRedisCache) {
-      void redisUtils.setCachedData(cacheKey, result.merged, 120).catch(() => {});
-    }
+    setTenantVersionedCache(
+      userId!,
+      "accounts",
+      "list",
+      cacheLookup.version,
+      cacheLookup.cacheKey,
+      result.merged,
+      { ttlSeconds: 120 }
+    );
     return apiSuccess(result.merged, undefined, 200, req);
   },
 });

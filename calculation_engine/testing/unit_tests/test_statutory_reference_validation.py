@@ -22,7 +22,12 @@ from calculation_engine.modules.wealth_modules_engine import (
     analyze_real_estate,
     analyze_retirement,
 )
-from calculation_engine.modules.wealth_forecast_engine import forecast_wealth_scenarios
+from calculation_engine.modules.wealth_forecast_engine import (
+    _remaining_tenure_after_prepayment,
+    forecast_wealth_scenarios,
+    simulate_what_if_scenario,
+)
+from calculation_engine.modules.goal_engine import GoalPlanningEngine, _decimal_inflation_adjusted_target
 from calculation_engine.modules.fno_engine import (
     calculate_icai_fno_turnover,
     calculate_zerodha_charges,
@@ -374,3 +379,45 @@ def test_fixed_income_decimal_boundary_and_validation():
             calculate_fd_premature_withdrawal(100000, bad_val, 1.0, 180, 365)
         with pytest.raises((CalculationEngineException, ValueError)):
             calculate_accrued_interest(bad_val, 7.25, date(2026, 1, 1), date(2026, 4, 1))
+
+
+def test_decimal_precision_in_prepayment_and_goal_engines():
+    # Pure Decimal loan prepayment trajectory preserves sub-paisa precision
+    prep = _remaining_tenure_after_prepayment(
+        Decimal("2500000.55"),
+        Decimal("8.75"),
+        Decimal("31250.25"),
+        Decimal("400000.15"),
+        120,
+    )
+    assert prep["new_principal"] == 2100000.40
+    assert 0 < prep["new_tenure_months"] < 120
+    assert prep["months_saved"] > 0
+    assert prep["interest_saved"] > 0
+
+    sim = simulate_what_if_scenario({
+        "liquid_cash": Decimal("600000"),
+        "invested_market_assets": Decimal("1200000"),
+        "monthly_income": Decimal("180000"),
+        "monthly_expense": Decimal("75000"),
+        "loan_principal": Decimal("1000000"),
+        "loan_interest_rate_pct": Decimal("9.0"),
+        "loan_remaining_months": 60,
+        "loan_prepayment_amount": Decimal("200000"),
+    })
+    assert sim["loan_prepayment_impact"]["new_principal"] == 800000.0
+    assert sim["loan_prepayment_impact"]["months_saved"] > 0
+
+    # Pure Decimal inflation target matches exact compound formula
+    adj = _decimal_inflation_adjusted_target(Decimal("1000000.50"), Decimal("7.50"), 120)
+    expected_adj = (Decimal("1000000.50") * ((Decimal("1.075").ln() * Decimal("10")).exp())).quantize(Decimal("0.01"))
+    assert adj == expected_adj
+    goal_res = GoalPlanningEngine().calculate({
+        "target_amount": 1000000.50,
+        "current_amount": 100000,
+        "months_remaining": 120,
+        "inflation_rate_pct": 7.5,
+        "expected_return_pct": 12.0,
+        "random_seed": 7,
+    })
+    assert goal_res["inflation_adjusted_target"] == float(expected_adj)
