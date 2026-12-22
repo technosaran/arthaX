@@ -130,6 +130,25 @@ export const PATCH = createApiRoute({
   schema: UpdateVehicleSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
+    if (updates.linked_loan_id) {
+      const { data: loan } = await supabaseAdmin
+        .from("loans")
+        .select("id")
+        .eq("id", updates.linked_loan_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!loan) return apiError("Linked loan not found.", "NOT_FOUND", 404, undefined, req);
+    }
+    if (updates.linked_insurance_id) {
+      const { data: ins } = await supabaseAdmin
+        .from("insurance_policies")
+        .select("id")
+        .eq("id", updates.linked_insurance_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!ins) return apiError("Linked insurance policy not found.", "NOT_FOUND", 404, undefined, req);
+    }
+
     const { data, error } = await supabaseAdmin
       .from("vehicles")
       .update({ ...updates, updated_at: new Date().toISOString() })

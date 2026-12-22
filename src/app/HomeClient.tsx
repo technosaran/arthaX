@@ -73,6 +73,10 @@ const TAB_PAGE_META: Record<string, { title: string; description: string }> = {
     title: "Financial Goals",
     description: "Plan target corpora, SIP milestones, and timelines for life financial goals.",
   },
+  loans: {
+    title: "Loans & Liabilities",
+    description: "Track loan principals, EMI schedules, amortization, and debt payoff strategies.",
+  },
   family: {
     title: "Family Vault",
     description: "Coordinate shared family wealth, member portfolios, and emergency contacts.",

@@ -204,7 +204,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
     const classStr = (acc.classification || "").toLowerCase();
     const isLiab =
       classStr === "liability" ||
-      (classStr !== "asset" && /credit|loan|borrow/.test(typeStr));
+      (classStr !== "asset" && (/credit|loan|borrow/.test(typeStr) || nameStr.includes("credit")));
 
     if (isLiab) {
       if (bal < 0) {

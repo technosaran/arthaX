@@ -6,6 +6,7 @@ import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
+import { isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 
@@ -683,7 +684,7 @@ async function computeTaxAnalysis(
     safeOpt(() =>
       supabaseAdmin
         .from("income")
-        .select("amount, category, title, received_date")
+        .select("amount, category, title, received_date, transaction_type, transfer_id")
         .eq("user_id", userId)
         .gte("received_date", fyStart)
         .lte("received_date", fyEnd)
@@ -1534,6 +1535,9 @@ async function computeTaxAnalysis(
         }
       }
       for (const inc of fyInc) {
+        if (isTransferOrExcludedIncome(inc as { category?: string | null; transaction_type?: string | null; transfer_id?: string | null })) {
+          continue;
+        }
         const txt = `${inc.category || ""} ${inc.title || ""}`.toLowerCase();
         const amt = Math.max(0, roundMoney(Number(inc.amount || 0)));
         if (/\b(dividend|div)\b/.test(txt)) divInc = addMoney(divInc, amt);

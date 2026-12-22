@@ -203,6 +203,7 @@ export const POST = createApiRoute({
         .select("*")
         .single();
       if (error) return apiError("Failed to create insurance policy.", "DATABASE_ERROR", 500, undefined, req);
+      await invalidateUserCaches(userId!, ["TAX", "ANALYTICS", "PORTFOLIO"]);
       return apiSuccess({ item: data }, undefined, 201, req);
     }
 
@@ -257,7 +258,10 @@ export const PATCH = createApiRoute({
     if (!data) {
       return apiError("Record not found or unauthorized.", "NOT_FOUND", 404, undefined, req);
     }
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(
+      userId!,
+      body.kind === "insurance" ? ["TAX", "ANALYTICS", "PORTFOLIO"] : ["ANALYTICS", "PORTFOLIO"]
+    );
     return apiSuccess({ item: data }, undefined, 200, req);
   },
 });
@@ -286,7 +290,10 @@ export const DELETE = createApiRoute({
     if (error) {
       return apiError("Failed to delete record.", "DATABASE_ERROR", 500, undefined, req);
     }
-    await invalidateUserCaches(userId!, ["ANALYTICS", "PORTFOLIO"]);
+    await invalidateUserCaches(
+      userId!,
+      kind === "insurance" ? ["TAX", "ANALYTICS", "PORTFOLIO"] : ["ANALYTICS", "PORTFOLIO"]
+    );
     return apiSuccess({ deleted: true, id }, undefined, 200, req);
   },
 });

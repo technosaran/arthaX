@@ -60,7 +60,7 @@ async function handleZerodhaCron(req: NextRequest) {
           attemptCount: claim.attemptCount ?? 1,
         },
       },
-      { status: 200 }
+      { status: execStatus === "FAILED" ? 500 : 200 }
     );
   } catch (err: unknown) {
     logger.error("Zerodha cron sync execution failed", "ZerodhaCron", err);

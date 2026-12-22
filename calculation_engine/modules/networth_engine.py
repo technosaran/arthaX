@@ -84,6 +84,7 @@ class NetWorthEngine(BaseCalculator):
                     classification != "asset"
                     and (
                         "credit" in acc_type
+                        or "credit" in acc_name
                         or "loan" in acc_type
                         or "borrow" in acc_type
                     )

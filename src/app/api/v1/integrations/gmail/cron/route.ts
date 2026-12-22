@@ -189,20 +189,23 @@ async function handleGmailCron(req: NextRequest) {
     });
     finalized = true;
 
-    return NextResponse.json({
-      status,
-      processedUsers: results.length,
-      skippedFreshCount,
-      enqueuedOverflowUsers: overflow.length,
-      results,
-      timestamp: new Date().toISOString(),
-      execution: {
-        jobName: claim.jobName,
-        slot: claim.slot,
-        dedupKey: claim.dedupKey,
-        attemptCount: claim.attemptCount ?? 1,
+    return NextResponse.json(
+      {
+        status,
+        processedUsers: results.length,
+        skippedFreshCount,
+        enqueuedOverflowUsers: overflow.length,
+        results,
+        timestamp: new Date().toISOString(),
+        execution: {
+          jobName: claim.jobName,
+          slot: claim.slot,
+          dedupKey: claim.dedupKey,
+          attemptCount: claim.attemptCount ?? 1,
+        },
       },
-    });
+      { status: allFailed ? 500 : 200 }
+    );
   } catch (err) {
     logger.error("Unexpected error in Gmail periodic cron", "GmailCron", err);
     await finishCronExecution(claim, {

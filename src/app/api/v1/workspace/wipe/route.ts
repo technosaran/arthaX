@@ -274,14 +274,21 @@ async function handleWipe(req: NextRequest) {
     }
 
     // 3. Purge all distributed Redis cache tiers, email alert lists & revoke personal MCP tokens
-    let cachePurgeWarning: string | undefined;
     try {
       await verifyAndPurgeUserCaches(userId);
     } catch (cacheErr) {
-      cachePurgeWarning = cacheErr instanceof Error ? cacheErr.message : String(cacheErr);
-      logger.warn("[Master Wipe] Cache/MCP purge failed", "WorkspaceWipe", {
-        error: cachePurgeWarning,
+      const errMsg = cacheErr instanceof Error ? cacheErr.message : String(cacheErr);
+      logger.error("[Master Wipe] Cache/MCP purge failed", "WorkspaceWipe", cacheErr, {
+        userId,
+        error: errMsg,
       });
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Workspace wipe incomplete: failed to purge distributed caches or revoke integration tokens.",
+        },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
@@ -291,7 +298,6 @@ async function handleWipe(req: NextRequest) {
       details: rpcData,
       verifiedEmptyTables,
       skippedOptionalTables,
-      ...(cachePurgeWarning ? { cachePurgeWarning } : {}),
     });
   } catch (err: unknown) {
     const msg =

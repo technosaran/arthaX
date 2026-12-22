@@ -25,6 +25,7 @@ import {
   X,
   ChevronRight,
   Download,
+  Percent,
 } from "lucide-react";
 
 export type MobileNavGroup = "dashboard" | "portfolio" | "cashflow" | "more";
@@ -63,6 +64,7 @@ export function getMobileNavGroup(tab: string): MobileNavGroup {
     case "tax":
     case "tax-harvesting":
     case "goals":
+    case "loans":
     case "wealth":
     case "family":
     case "settings":
@@ -318,6 +320,12 @@ export default function MobileBottomNav({ activeTab, onSelectTab }: MobileBottom
                     label="Goals"
                     active={activeTab === "goals"}
                     onClick={() => handleSelectModule("goals")}
+                  />
+                  <ModuleItem
+                    icon={Percent}
+                    label="Loans"
+                    active={activeTab === "loans"}
+                    onClick={() => handleSelectModule("loans")}
                   />
                   <ModuleItem
                     icon={ShieldCheck}

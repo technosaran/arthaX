@@ -51,8 +51,9 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
         .limit(500),
       supabaseAdmin
         .from("stock_transactions")
-        .select("symbol, type, quantity")
+        .select("symbol, type, quantity, split_ratio, transaction_date, created_at")
         .eq("user_id", userId)
+        .order("transaction_date", { ascending: true })
         .limit(2000),
       supabaseAdmin
         .from("mutual_fund_holdings")
@@ -117,13 +118,46 @@ export async function scanUserReconciliationIssues(userId: string): Promise<Dete
   }
 
   // 3. Per-holding missing market prices, cost basis, & ledger quantity parity
+  const sortedStockTxs = [...(stockTxRes.data || [])].sort((a, b) =>
+    String((a as { transaction_date?: string | null; created_at?: string | null }).transaction_date ||
+      (a as { created_at?: string | null }).created_at ||
+      ""
+    ).localeCompare(
+      String(
+        (b as { transaction_date?: string | null; created_at?: string | null }).transaction_date ||
+          (b as { created_at?: string | null }).created_at ||
+          ""
+      )
+    )
+  );
   const stockTxQtyMap = new Map<string, number>();
-  for (const tx of stockTxRes.data || []) {
+  for (const tx of sortedStockTxs) {
     const sym = String(tx.symbol || "").trim().toUpperCase();
-    const q = Number(tx.quantity || 0);
-    if (!sym || !Number.isFinite(q) || q === 0) continue;
+    if (!sym) continue;
     const tType = String(tx.type || "").toUpperCase();
-    const delta = tType === "SELL" || tType === "MERGER_OUT" || tType === "BUYBACK" ? -Math.abs(q) : Math.abs(q);
+    if (
+      tType === "DIVIDEND" ||
+      tType === "COUPON_PAYOUT" ||
+      tType === "INTEREST" ||
+      tType === "TAX" ||
+      tType === "FEE" ||
+      tType === "DEMERGER"
+    ) {
+      continue;
+    }
+    if (tType === "SPLIT") {
+      const ratio = Number((tx as { split_ratio?: number | null }).split_ratio ?? 0);
+      if (Number.isFinite(ratio) && ratio > 0) {
+        stockTxQtyMap.set(sym, (stockTxQtyMap.get(sym) || 0) * ratio);
+      }
+      continue;
+    }
+    const q = Number(tx.quantity || 0);
+    if (!Number.isFinite(q) || q === 0) continue;
+    const delta =
+      tType === "SELL" || tType === "MERGER_OUT" || tType === "BUYBACK" || tType === "TRANSFER_OUT"
+        ? -Math.abs(q)
+        : Math.abs(q);
     stockTxQtyMap.set(sym, (stockTxQtyMap.get(sym) || 0) + delta);
   }
 

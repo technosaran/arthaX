@@ -115,7 +115,7 @@ export default function Sidebar({
   const investmentItems = NAV_ITEMS.filter((item) =>
     ["stocks", "mutual-funds", "bonds", "gold-silver", "crypto", "fno"].includes(item.id)
   );
-  const planningItems = NAV_ITEMS.filter((item) => ["goals", "family", "wealth"].includes(item.id));
+  const planningItems = NAV_ITEMS.filter((item) => ["goals", "loans", "family", "wealth"].includes(item.id));
   const taxItems = NAV_ITEMS.filter((item) => item.group === "tax");
   const systemItems = NAV_ITEMS.filter((item) => item.group === "system");
 

@@ -63,17 +63,25 @@ export async function POST(req: NextRequest) {
     }
 
     const permsRes = await fetchBinanceApiRestrictions(apiKey, apiSecret);
-    if (permsRes.success && permsRes.data) {
-      const p = permsRes.data;
-      if (p.enableSpotAndMarginTrading || p.enableWithdrawals || p.enableFutures || p.enableInternalTransfer) {
-        return apiError(
-          "Read-only Binance API key required. Please disable Spot/Margin Trading, Futures, Withdrawals, and Internal Transfers before connecting.",
-          "READ_ONLY_KEY_REQUIRED",
-          400,
-          undefined,
-          req
-        );
-      }
+    if (!permsRes.success || !permsRes.data) {
+      return apiError(
+        permsRes.error ||
+          "Unable to verify Binance API key read-only restrictions. Enable 'Enable Reading' on your Binance key and retry.",
+        "BINANCE_PERMISSIONS_CHECK_FAILED",
+        400,
+        undefined,
+        req
+      );
+    }
+    const p = permsRes.data;
+    if (p.enableSpotAndMarginTrading || p.enableWithdrawals || p.enableFutures || p.enableInternalTransfer) {
+      return apiError(
+        "Read-only Binance API key required. Please disable Spot/Margin Trading, Futures, Withdrawals, and Internal Transfers before connecting.",
+        "READ_ONLY_KEY_REQUIRED",
+        400,
+        undefined,
+        req
+      );
     }
 
     // 2. Encrypt API Secret using AES-256-GCM

@@ -331,16 +331,32 @@ export const GET = createApiRoute({
             .select("current_balance, updated_at")
             .eq("user_id", userId!)
         ),
-        fetchOptionalSource<{ symbol?: string; type?: string; transaction_type?: string; quantity?: number }>(() =>
+        fetchOptionalSource<{
+          symbol?: string;
+          type?: string;
+          transaction_type?: string;
+          quantity?: number;
+          split_ratio?: number | null;
+          transaction_date?: string | null;
+          created_at?: string | null;
+        }>(() =>
           supabaseAdmin
             .from("stock_transactions")
-            .select("symbol, type, quantity")
+            .select("symbol, type, quantity, split_ratio, transaction_date, created_at")
             .eq("user_id", userId!)
         ),
-        fetchOptionalSource<{ scheme_code?: string; type?: string; transaction_type?: string; units?: number }>(() =>
+        fetchOptionalSource<{
+          scheme_code?: string;
+          type?: string;
+          transaction_type?: string;
+          units?: number;
+          split_ratio?: number | null;
+          transaction_date?: string | null;
+          created_at?: string | null;
+        }>(() =>
           supabaseAdmin
             .from("mutual_fund_transactions")
-            .select("scheme_code, type, units")
+            .select("scheme_code, type, units, split_ratio, transaction_date, created_at")
             .eq("user_id", userId!)
         ),
         fetchOptionalSource<{ severity?: string; status?: string; issue_type?: string }>(() =>
@@ -611,15 +627,39 @@ export const GET = createApiRoute({
 
       if (stockTxResult.status === "AVAILABLE" && stockTxResult.rows.length > 0) {
         independentChecksRun.push("stock_ledger_quantity_parity");
+        const sortedStockTxs = [...stockTxResult.rows].sort((a, b) =>
+          String(a.transaction_date || a.created_at || "").localeCompare(
+            String(b.transaction_date || b.created_at || "")
+          )
+        );
         const ledgerQtyBySymbol = new Map<string, number>();
-        for (const tx of stockTxResult.rows) {
+        for (const tx of sortedStockTxs) {
           const sym = String(tx.symbol || "").trim().toUpperCase();
           if (!sym) continue;
+          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
+          if (
+            tType === "DIVIDEND" ||
+            tType === "COUPON_PAYOUT" ||
+            tType === "INTEREST" ||
+            tType === "TAX" ||
+            tType === "FEE" ||
+            tType === "DEMERGER"
+          ) {
+            continue;
+          }
+          if (tType === "SPLIT") {
+            const ratio = Number(tx.split_ratio ?? 0);
+            if (Number.isFinite(ratio) && ratio > 0) {
+              ledgerQtyBySymbol.set(sym, (ledgerQtyBySymbol.get(sym) || 0) * ratio);
+            }
+            continue;
+          }
           const q = Number(tx.quantity || 0);
           if (!Number.isFinite(q) || q === 0) continue;
-          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
           const delta =
-            tType === "SELL" || tType === "MERGER_OUT" || tType === "BUYBACK" ? -Math.abs(q) : Math.abs(q);
+            tType === "SELL" || tType === "MERGER_OUT" || tType === "BUYBACK" || tType === "TRANSFER_OUT"
+              ? -Math.abs(q)
+              : Math.abs(q);
           ledgerQtyBySymbol.set(sym, (ledgerQtyBySymbol.get(sym) || 0) + delta);
         }
         for (const h of rawStocks) {
@@ -635,15 +675,43 @@ export const GET = createApiRoute({
 
       if (mfTxResult.status === "AVAILABLE" && mfTxResult.rows.length > 0) {
         independentChecksRun.push("mutual_fund_ledger_unit_parity");
+        const sortedMfTxs = [...mfTxResult.rows].sort((a, b) =>
+          String(a.transaction_date || a.created_at || "").localeCompare(
+            String(b.transaction_date || b.created_at || "")
+          )
+        );
         const ledgerUnitsByCode = new Map<string, number>();
-        for (const tx of mfTxResult.rows) {
+        for (const tx of sortedMfTxs) {
           const code = String(tx.scheme_code || "").trim();
           if (!code) continue;
+          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
+          if (
+            tType === "DIVIDEND" ||
+            tType === "DIVIDEND_PAYOUT" ||
+            tType === "IDCW" ||
+            tType === "COUPON_PAYOUT" ||
+            tType === "INTEREST" ||
+            tType === "TAX" ||
+            tType === "FEE" ||
+            tType === "DEMERGER"
+          ) {
+            continue;
+          }
+          if (tType === "SPLIT") {
+            const ratio = Number(tx.split_ratio ?? 0);
+            if (Number.isFinite(ratio) && ratio > 0) {
+              ledgerUnitsByCode.set(code, (ledgerUnitsByCode.get(code) || 0) * ratio);
+            }
+            continue;
+          }
           const u = Number(tx.units || 0);
           if (!Number.isFinite(u) || u === 0) continue;
-          const tType = String(tx.type ?? tx.transaction_type ?? "").toUpperCase();
           const delta =
-            tType === "SELL" || tType === "SWITCH_OUT" || tType === "REDEEM" || tType === "MERGER_OUT"
+            tType === "SELL" ||
+            tType === "SWITCH_OUT" ||
+            tType === "REDEEM" ||
+            tType === "REDEMPTION" ||
+            tType === "MERGER_OUT"
               ? -Math.abs(u)
               : Math.abs(u);
           ledgerUnitsByCode.set(code, (ledgerUnitsByCode.get(code) || 0) + delta);
@@ -874,6 +942,8 @@ export const GET = createApiRoute({
                   mutual_funds: mfValuation,
                   bonds: bondsValuation,
                   bullion: bullionValuation,
+                  fixed_deposits: fixedDepositsValuation,
+                  vehicles: vehiclesValuation,
                   real_estate: realEstateValuation,
                   retirement: retirementCorpus,
                   liabilities: totalLiabilities,

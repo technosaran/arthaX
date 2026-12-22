@@ -193,6 +193,13 @@ export function solveBondYtmTS(
     macNum += (t / freq) * pvT;
   }
 
+  const [pvFinal] = pvAndDeriv(y);
+  const residualDiff = Math.abs(pvFinal - cleanOrDirtyPrice);
+  const converged =
+    Number.isFinite(y) &&
+    Number.isFinite(residualDiff) &&
+    residualDiff <= Math.max(1e-3, Math.abs(cleanOrDirtyPrice) * 1e-4);
+
   const macDur = pvTotal > 0 ? macNum / pvTotal : yearsToMaturity;
   const modDur = 1.0 + rFinal > 0 ? macDur / (1.0 + rFinal) : macDur;
 
@@ -200,7 +207,7 @@ export function solveBondYtmTS(
     ytm_pct: Math.round(y * 100.0 * 1000) / 1000,
     macaulay_duration_years: Math.round(macDur * 1000) / 1000,
     modified_duration_years: Math.round(modDur * 1000) / 1000,
-    status: "CONVERGED",
+    status: converged ? "CONVERGED" : "NOT_CONVERGED",
   };
 }
 

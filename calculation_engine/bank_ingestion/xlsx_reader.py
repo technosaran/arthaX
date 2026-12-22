@@ -34,19 +34,37 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[-1] if "}" in tag else tag
 
 
+_DTD_OR_ENTITY_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
 def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining_budget: List[int]) -> bytes:
     info = zf.getinfo(name)
     if info.file_size > remaining_budget[0]:
         raise ValueError("XLSX archive exceeds uncompressed size safety limit")
-    data = zf.read(name)
-    if len(data) > remaining_budget[0]:
-        raise ValueError("XLSX archive exceeds uncompressed size safety limit")
-    remaining_budget[0] -= len(data)
-    return data
+    chunks: List[bytes] = []
+    total_read = 0
+    chunk_size = 65_536
+    with zf.open(name, "r") as member:
+        while True:
+            chunk = member.read(chunk_size)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > remaining_budget[0]:
+                raise ValueError("XLSX archive exceeds uncompressed size safety limit")
+            chunks.append(chunk)
+    remaining_budget[0] -= total_read
+    return b"".join(chunks)
+
+
+def _parse_xml_safe(xml_bytes: bytes) -> ET.Element:
+    if _DTD_OR_ENTITY_RE.search(xml_bytes[:8192]):
+        raise ValueError("XLSX XML contains disallowed DOCTYPE or ENTITY declarations")
+    return ET.fromstring(xml_bytes)
 
 
 def _parse_shared_strings(xml_bytes: bytes) -> List[str]:
-    root = ET.fromstring(xml_bytes)
+    root = _parse_xml_safe(xml_bytes)
     strings: List[str] = []
     for si in root:
         if _strip_ns(si.tag) != "si":
@@ -63,8 +81,8 @@ def _parse_date_style_indices(styles_bytes: Optional[bytes]) -> set:
     if not styles_bytes:
         return set()
     try:
-        root = ET.fromstring(styles_bytes)
-    except ET.ParseError:
+        root = _parse_xml_safe(styles_bytes)
+    except (ET.ParseError, ValueError):
         return set()
 
     custom_date_numfmts = set()
@@ -147,7 +165,7 @@ def extract_xlsx_rows(content: bytes, sheet_index: int = 0) -> Tuple[List[List[s
             date_styles = _parse_date_style_indices(st_bytes)
 
         sheet_bytes = _read_zip_member_bounded(zf, target_sheet, budget)
-        root = ET.fromstring(sheet_bytes)
+        root = _parse_xml_safe(sheet_bytes)
 
     rows_out: List[List[str]] = []
     sheet_data = None

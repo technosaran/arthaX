@@ -211,7 +211,10 @@ export const POST = createApiRoute({
         body.principal_amount,
         body.interest_rate_pct,
         totalDays,
-        compoundingPeriodsPerYear(body.compounding_frequency)
+        compoundingPeriodsPerYear(body.compounding_frequency),
+        null,
+        0,
+        body.payout_method
       ).maturity_value;
 
     const { data, error } = await supabaseAdmin
@@ -239,9 +242,72 @@ export const PATCH = createApiRoute({
   schema: UpdateFdSchema,
   handler: async ({ userId, body, req }) => {
     const { id, ...updates } = body;
+    if (updates.linked_account_id) {
+      const { data: acc } = await supabaseAdmin
+        .from("accounts")
+        .select("id")
+        .eq("id", updates.linked_account_id)
+        .eq("user_id", userId!)
+        .maybeSingle();
+      if (!acc) {
+        return apiError("Linked account not found.", "NOT_FOUND", 404, undefined, req);
+      }
+    }
+
+    const { data: existing, error: fetchError } = await supabaseAdmin
+      .from("fixed_deposits")
+      .select("*")
+      .eq("id", id)
+      .eq("user_id", userId!)
+      .maybeSingle();
+
+    if (fetchError) {
+      return apiError("Failed to fetch fixed deposit.", "DATABASE_ERROR", 500, undefined, req);
+    }
+    if (!existing) {
+      return apiNotFound("Fixed deposit not found.", req);
+    }
+
+    const nextStartDate = String(updates.start_date ?? existing.start_date ?? "");
+    const nextMaturityDate = String(updates.maturity_date ?? existing.maturity_date ?? "");
+    if (nextMaturityDate && nextStartDate && nextMaturityDate < nextStartDate) {
+      return apiError("Maturity date cannot precede start date.", "VALIDATION_ERROR", 400, undefined, req);
+    }
+
+    const termFieldChanged =
+      updates.principal_amount !== undefined ||
+      updates.interest_rate_pct !== undefined ||
+      updates.compounding_frequency !== undefined ||
+      updates.payout_method !== undefined ||
+      updates.start_date !== undefined ||
+      updates.maturity_date !== undefined;
+
+    let resolvedMaturityAmount = updates.maturity_amount;
+    if (termFieldChanged && updates.maturity_amount === undefined && nextStartDate && nextMaturityDate) {
+      const totalDays = Math.max(
+        1,
+        Math.round((Date.parse(nextMaturityDate) - Date.parse(nextStartDate)) / 86_400_000)
+      );
+      resolvedMaturityAmount = calculateFdMaturityTS(
+        Number(updates.principal_amount ?? existing.principal_amount ?? 0),
+        Number(updates.interest_rate_pct ?? existing.interest_rate_pct ?? 0),
+        totalDays,
+        compoundingPeriodsPerYear(
+          String(updates.compounding_frequency ?? existing.compounding_frequency ?? "QUARTERLY")
+        ),
+        null,
+        0,
+        String(updates.payout_method ?? existing.payout_method ?? "CUMULATIVE")
+      ).maturity_value;
+    }
+
     const { data, error } = await supabaseAdmin
       .from("fixed_deposits")
-      .update({ ...updates, updated_at: new Date().toISOString() })
+      .update({
+        ...updates,
+        ...(resolvedMaturityAmount !== undefined ? { maturity_amount: resolvedMaturityAmount } : {}),
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", id)
       .eq("user_id", userId!)
       .select("*")

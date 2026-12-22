@@ -135,7 +135,7 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     }
   };
 
-  const [accRes, incRes, expRes, stocksRes, mfRes, bondsRes, bullionRes, propRes, retRes] = await Promise.all([
+  const [accRes, incRes, expRes, stocksRes, mfRes, bondsRes, bullionRes, propRes, retRes, loansRes, fdsRes, vehiclesRes] = await Promise.all([
     safeTable<{ balance?: number; type?: string; classification?: string }>(() =>
       supabaseAdmin.from("accounts").select("balance, type, classification").eq("user_id", userId)
     ),
@@ -179,6 +179,21 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
     safeTable<{ current_balance?: number; monthly_contribution?: number }>(() =>
       supabaseAdmin.from("retirement_accounts").select("current_balance, monthly_contribution").eq("user_id", userId)
     ),
+    safeTable<{ outstanding_principal?: number; emi_amount?: number; annual_interest_rate?: number; remaining_months?: number; linked_account_id?: string | null; status?: string }>(() =>
+      supabaseAdmin
+        .from("loans")
+        .select("outstanding_principal, emi_amount, annual_interest_rate, remaining_months, linked_account_id, status")
+        .eq("user_id", userId)
+    ),
+    safeTable<{ principal_amount?: number; linked_account_id?: string | null; status?: string }>(() =>
+      supabaseAdmin
+        .from("fixed_deposits")
+        .select("principal_amount, linked_account_id, status")
+        .eq("user_id", userId)
+    ),
+    safeTable<{ current_estimated_value?: number }>(() =>
+      supabaseAdmin.from("vehicles").select("current_estimated_value").eq("user_id", userId)
+    ),
   ]);
 
   if (accRes.errored) missingInformation.push("Accounts query failed.");
@@ -186,8 +201,8 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
   if (stocksRes.errored || mfRes.errored || bondsRes.errored || bullionRes.errored) {
     missingInformation.push("Investment holdings query failed; portfolio assets may be understated.");
   }
-  if (propRes.errored || retRes.errored) {
-    missingInformation.push("Wealth Vault query failed; property/retirement assets may be understated.");
+  if (propRes.errored || retRes.errored || loansRes.errored || fdsRes.errored || vehiclesRes.errored) {
+    missingInformation.push("Wealth Vault query failed; property, loan, FD, vehicle, or retirement assets may be understated.");
   }
 
   let liquidCash = 0;
@@ -215,11 +230,16 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
       const units = Number(m.units || 0);
       const nav = Number(m.current_nav || m.avg_nav || 0);
       const v = mulMoney(units, nav);
-      return v > 0 ? v : roundMoney(Number(m.invested_amount || 0));
+      return v > 0 ? v : 0;
     })
   );
   const bondsVal = sumMoney(
-    bondsRes.rows.map((b) => mulMoney(Number(b.quantity || 0), Number(b.current_price || b.avg_buy_price || b.face_value || 0)))
+    bondsRes.rows.map((b) => {
+      const qty = Number(b.quantity ?? 1);
+      if (qty <= 0) return 0;
+      const unitPrice = Number(b.current_price || b.avg_buy_price || b.face_value || 0);
+      return mulMoney(qty, unitPrice);
+    })
   );
   const bullionVal = sumMoney(
     bullionRes.rows.map((b) => {
@@ -231,25 +251,47 @@ async function fetchAuthoritativeWhatIfBaseline(userId: string) {
   );
 
   const propVal = sumMoney(propRes.rows.map((p) => Math.max(0, roundMoney(Number(p.current_valuation || 0)))));
-  const unlinkedLoans = sumMoney(
+  const unlinkedPropertyLoans = sumMoney(
     propRes.rows.filter((p) => !p.linked_loan_account_id).map((p) => Math.max(0, roundMoney(Number(p.outstanding_loan || 0))))
   );
+  const activeLoans = loansRes.rows.filter((l) => String(l.status || "ACTIVE").toUpperCase() === "ACTIVE");
+  const unlinkedLoansOutstanding = sumMoney(
+    activeLoans
+      .filter((l) => !l.linked_account_id)
+      .map((l) => Math.max(0, roundMoney(Number(l.outstanding_principal || 0))))
+  );
+  const activeFdsVal = sumMoney(
+    fdsRes.rows
+      .filter((f) => String(f.status || "ACTIVE").toUpperCase() === "ACTIVE" && !f.linked_account_id)
+      .map((f) => Math.max(0, roundMoney(Number(f.principal_amount || 0))))
+  );
+  const vehiclesVal = sumMoney(
+    vehiclesRes.rows.map((v) => Math.max(0, roundMoney(Number(v.current_estimated_value || 0))))
+  );
   const retVal = sumMoney(retRes.rows.map((r) => Math.max(0, roundMoney(Number(r.current_balance || 0)))));
-  const combinedLiabilities = addMoney(totalLiabilities, unlinkedLoans);
+  const combinedLiabilities = addMoney(totalLiabilities, addMoney(unlinkedPropertyLoans, unlinkedLoansOutstanding));
   const explicitSips = addMoney(
     sumMoney(mfRes.rows.map((m) => Math.max(0, roundMoney(Number(m.sip_amount || 0))))),
     sumMoney(retRes.rows.map((r) => Math.max(0, roundMoney(Number(r.monthly_contribution || 0)))))
   );
+  const representativeLoanRate = activeLoans.find((l) => Number(l.annual_interest_rate) > 0)?.annual_interest_rate;
+  const representativeLoanMonths = activeLoans.find((l) => Number(l.remaining_months) > 0)?.remaining_months;
 
   return {
     liquidCash,
     investedMarketAssets: addMoney(stocksVal, mfVal),
-    otherAssets: sumMoney([bondsVal, bullionVal, propVal, retVal]),
+    otherAssets: sumMoney([bondsVal, bullionVal, propVal, retVal, activeFdsVal, vehiclesVal]),
     totalLiabilities: combinedLiabilities,
     monthlyIncome: cashflow.totalIncome,
     monthlyExpense: cashflow.totalExpense,
     ...(explicitSips > 0 ? { monthlyPlannedSip: explicitSips } : {}),
-    ...(combinedLiabilities > 0 ? { loanPrincipal: combinedLiabilities, loanInterestRatePct: 9.0, loanRemainingMonths: 120 } : {}),
+    ...(combinedLiabilities > 0
+      ? {
+          loanPrincipal: combinedLiabilities,
+          loanInterestRatePct: Number(representativeLoanRate) > 0 ? Number(representativeLoanRate) : 9.0,
+          loanRemainingMonths: Number(representativeLoanMonths) > 0 ? Math.round(Number(representativeLoanMonths)) : 120,
+        }
+      : {}),
     hasAccountsData: !accRes.errored && accRes.rows.length > 0,
     hasCashflowData: !incRes.errored && !expRes.errored && (incRes.rows.length > 0 || expRes.rows.length > 0),
     missingInformation,

@@ -14,7 +14,7 @@ import {
 import { Card } from "@/components/ui/Card";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/context/ToastContext";
-import { fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
+import { extractApiErrorMessage, fetchWithNetworkRetry, readJsonSafe } from "@/utils/apiClient";
 import { formatINR } from "@/utils/money";
 
 interface LoanRecord {
@@ -231,8 +231,8 @@ export default function LoansSection() {
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        const err = await readJsonSafe<{ error?: string }>(res);
-        showToast("Loan Save Failed", err?.error || "Could not save loan record.", "error");
+        const err = await readJsonSafe(res);
+        showToast("Loan Save Failed", extractApiErrorMessage(err, "Could not save loan record."), "error");
         return;
       }
       showToast(editingId ? "Loan Updated" : "Loan Added", `${name.trim()} saved.`, "success");
@@ -262,10 +262,13 @@ export default function LoansSection() {
     const res = await fetchWithNetworkRetry(`/api/v1/loans?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    if (res.ok) {
-      showToast("Loan Removed", "Loan record deleted.", "info");
-      await loadData();
+    if (!res.ok) {
+      const err = await readJsonSafe(res);
+      showToast("Delete Failed", extractApiErrorMessage(err, "Could not delete loan record."), "error");
+      return;
     }
+    showToast("Loan Removed", "Loan record deleted.", "info");
+    await loadData();
   };
 
   return (

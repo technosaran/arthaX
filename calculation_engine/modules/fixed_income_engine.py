@@ -5,6 +5,7 @@ Accrued Interest (30/360 and Actual/Actual), Coupon & Maturity Calendar,
 and Fixed Deposit (FD) maturity & reinvestment projections.
 """
 
+import math
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Union
@@ -180,6 +181,10 @@ def solve_bond_ytm(
         pv_total += pv_t
         mac_num += (t / freq) * pv_t
 
+    pv_final, _ = pv_and_deriv(y)
+    residual_diff = abs(pv_final - clean_or_dirty_price)
+    converged = math.isfinite(y) and math.isfinite(residual_diff) and residual_diff <= max(1e-3, abs(clean_or_dirty_price) * 1e-4)
+
     mac_dur = (mac_num / pv_total) if pv_total > 0 else years_to_maturity
     mod_dur = mac_dur / (1.0 + r_final) if (1.0 + r_final) > 0 else mac_dur
 
@@ -187,7 +192,7 @@ def solve_bond_ytm(
         "ytm_pct": round(y * 100.0, 3),
         "macaulay_duration_years": round(mac_dur, 3),
         "modified_duration_years": round(mod_dur, 3),
-        "status": "CONVERGED",
+        "status": "CONVERGED" if converged else "NOT_CONVERGED",
     }
 
 
