@@ -475,7 +475,7 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
 
       // Restore drill & verification MUST execute BEFORE artifact upload
       const verifyIdx = yml.indexOf("scripts/verifyBackupRestore.sh");
-      const uploadIdx = yml.indexOf("actions/upload-artifact@v7");
+      const uploadIdx = yml.indexOf("actions/upload-artifact@");
       expect(verifyIdx).toBeGreaterThan(-1);
       expect(uploadIdx).toBeGreaterThan(verifyIdx);
 

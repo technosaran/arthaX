@@ -7,7 +7,26 @@ import { reconcileInternalTransfers } from "@/utils/transfers";
 import { syncCanonicalRowsToLedger, deduplicateUnlinkedExpensesAfterStatementImport, hasConflictingMerchantSignals } from "@/utils/canonicalLedgerSync";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
 import { validateMonetaryAmount } from "@/utils/money";
-import { generateBankPasswordPermutations, BankingIdentityDetails, getBankPasswordFormatDescription } from "@/utils/bankPasswords";
+import { getBankPasswordFormatDescription } from "@/utils/bankPasswords";
+export {
+  fetchUserPasswordCandidates,
+  fetchUserSavedPan,
+  MAX_ATTACHMENT_PARSE_RETRIES,
+  ACTIVE_STATEMENT_PARSER_VERSIONS,
+  getExpectedStatementParserVersion,
+  computeAttachmentRetryBackoffMs,
+  isGenericBankIdentifier,
+  normalizeBankName,
+} from "@/utils/gmailHelpers";
+import {
+  fetchUserPasswordCandidates,
+  fetchUserSavedPan,
+  MAX_ATTACHMENT_PARSE_RETRIES,
+  getExpectedStatementParserVersion,
+  computeAttachmentRetryBackoffMs,
+  isGenericBankIdentifier,
+  normalizeBankName,
+} from "@/utils/gmailHelpers";
 import {
   checkPythonServiceReadiness,
   ensurePythonServiceOnline,
@@ -103,122 +122,6 @@ async function refreshGoogleAccessTokenDetailed(
   }
 }
 
-/**
- * Resolves password candidates for a user strictly from user-authorized hints.
- * Enforces zero guessing from personal info or account numbers, in-memory decryption,
- * preserves specific candidate passwords first, and bounds candidates up to 20 attempts.
- * Secrets are decrypted securely in memory and never logged or exposed.
- */
-export async function fetchUserPasswordCandidates(userId: string): Promise<string[]> {
-  const specificCandidates: string[] = [];
-  const permutationCandidates: string[] = [];
-
-  let userName: string | null = null;
-  try {
-    const userQuery = supabaseAdmin.from("user_settings");
-    if (userQuery && typeof userQuery.select === "function") {
-      const { data: userSettings } = await userQuery
-        .select("name")
-        .eq("id", userId)
-        .maybeSingle();
-      userName = userSettings?.name || null;
-    }
-  } catch {
-    // Ignore if user_settings is unmocked or table not ready
-  }
-
-  try {
-    // Fetch encrypted hints strictly from statement_password_hints
-    const { data: hints } = await supabaseAdmin
-      .from("statement_password_hints")
-      .select("encrypted_secret, hint_pattern")
-      .eq("user_id", userId);
-
-    if (hints && hints.length > 0) {
-      for (const h of hints) {
-        if (h.encrypted_secret) {
-          const decrypted = decryptSensitiveData(h.encrypted_secret, "statement-passwords");
-          if (decrypted && typeof decrypted === "string") {
-            const trimmed = decrypted.trim();
-            // If stored as structured banking identity JSON (PAN, DOB, Phone)
-            if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-              try {
-                const parsed: BankingIdentityDetails = JSON.parse(trimmed);
-                if (!parsed.name && userName) {
-                  parsed.name = userName;
-                }
-                const perms = generateBankPasswordPermutations(parsed);
-                for (const p of perms) {
-                  if (p && !permutationCandidates.includes(p)) {
-                    permutationCandidates.push(p);
-                  }
-                }
-              } catch {
-                if (trimmed && !specificCandidates.includes(trimmed)) {
-                  specificCandidates.push(trimmed);
-                }
-              }
-            } else if (trimmed) {
-              if (h.hint_pattern === "AUTO_PERMUTATION") {
-                if (!permutationCandidates.includes(trimmed)) {
-                  permutationCandidates.push(trimmed);
-                }
-              } else {
-                if (!specificCandidates.includes(trimmed)) {
-                  specificCandidates.push(trimmed);
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    logger.warn("Could not load authorized password hints for user", "GmailService", { userId });
-  }
-
-  // Preserve specific candidate passwords first, followed by permutations
-  const combined: string[] = [];
-  for (const c of specificCandidates) {
-    if (!combined.includes(c)) {
-      combined.push(c);
-    }
-  }
-  for (const c of permutationCandidates) {
-    if (!combined.includes(c)) {
-      combined.push(c);
-    }
-  }
-
-  // Bound candidates up to 20 candidates
-  return combined.slice(0, 20);
-}
-
-export async function fetchUserSavedPan(userId: string): Promise<string | undefined> {
-  try {
-    const { data: hints } = await supabaseAdmin
-      .from("statement_password_hints")
-      .select("encrypted_secret")
-      .eq("user_id", userId);
-    if (!hints) return undefined;
-    for (const h of hints) {
-      if (!h.encrypted_secret) continue;
-      const decrypted = decryptSensitiveData(h.encrypted_secret, "statement-passwords");
-      if (decrypted && decrypted.trim().startsWith("{")) {
-        try {
-          const parsed = JSON.parse(decrypted.trim()) as BankingIdentityDetails;
-          if (parsed.pan && /^[A-Z]{5}\d{4}[A-Z]$/i.test(parsed.pan.trim())) {
-            return parsed.pan.trim().toUpperCase();
-          }
-        } catch {}
-      }
-    }
-  } catch {
-    // Non-blocking PAN lookup
-  }
-  return undefined;
-}
-
 export interface GmailSyncOptions {
   maxMessages?: number;
   afterDate?: string;
@@ -288,30 +191,6 @@ function setGmailQuotaCooldown(userId: string, seconds: number): number {
   const clamped = Math.max(30, Math.min(300, Math.round(seconds || 65)));
   gmailQuotaCooldownUntil.set(userId, Date.now() + clamped * 1000);
   return clamped;
-}
-
-export const MAX_ATTACHMENT_PARSE_RETRIES = 3;
-
-export const ACTIVE_STATEMENT_PARSER_VERSIONS: Record<string, string> = {
-  SBI: "2.1.0",
-  GENERIC_CSV: "2.1.0",
-  DEFAULT: "2.0.0",
-};
-
-export function getExpectedStatementParserVersion(bankName?: string | null): string {
-  const norm = String(bankName || "").trim().toUpperCase();
-  if (norm.includes("SBI") || norm.includes("STATE BANK")) {
-    return ACTIVE_STATEMENT_PARSER_VERSIONS.SBI;
-  }
-  if (norm === "GENERIC_CSV") {
-    return ACTIVE_STATEMENT_PARSER_VERSIONS.GENERIC_CSV;
-  }
-  return ACTIVE_STATEMENT_PARSER_VERSIONS.DEFAULT;
-}
-
-export function computeAttachmentRetryBackoffMs(retryCount: number): number {
-  const exp = Math.max(0, Math.min(4, retryCount - 1));
-  return Math.min(24, Math.pow(4, exp)) * 60 * 60 * 1000;
 }
 
 interface PriorAttachmentJobState {
@@ -513,91 +392,6 @@ async function loadProcessedGmailSkips(
     skipAttachmentKeys: skipAttachmentKeys.slice(0, 1000),
     priorJobStates,
   };
-}
-
-export function isGenericBankIdentifier(bankName?: string | null): boolean {
-  const normalized = String(bankName || "")
-    .trim()
-    .toUpperCase()
-    .replace(/[\s-]+/g, "_");
-  return (
-    !normalized ||
-    normalized === "BANK" ||
-    normalized === "GENERIC" ||
-    normalized === "GENERIC_PDF" ||
-    normalized === "GENERIC_CSV" ||
-    normalized === "UNKNOWN" ||
-    normalized === "UNKNOWN_BANK" ||
-    normalized === "MUTUAL_FUND_CAS"
-  );
-}
-
-export function normalizeBankName(bankName: string): { key: string; displayName: string } {
-  const lower = (bankName || "").toLowerCase().trim();
-  if (lower.includes("sbi") || lower.includes("state bank")) {
-    return { key: "sbi", displayName: "SBI Savings Account" };
-  }
-  if (lower.includes("hdfc")) {
-    return { key: "hdfc", displayName: "HDFC Bank Account" };
-  }
-  if (lower.includes("icici")) {
-    return { key: "icici", displayName: "ICICI Bank Account" };
-  }
-  if (lower.includes("axis") || lower.includes("utib")) {
-    return { key: "axis", displayName: "Axis Bank Account" };
-  }
-  if (lower.includes("kotak")) {
-    return { key: "kotak", displayName: "Kotak Mahindra Bank" };
-  }
-  if (lower.includes("pnb") || lower.includes("punjab national")) {
-    return { key: "pnb", displayName: "PNB Savings Account" };
-  }
-  if (lower.includes("baroda") || lower.includes("bob")) {
-    return { key: "baroda", displayName: "Bank of Baroda" };
-  }
-  if (lower.includes("canara")) {
-    return { key: "canara", displayName: "Canara Bank" };
-  }
-  if (lower.includes("union")) {
-    return { key: "union", displayName: "Union Bank of India" };
-  }
-  if (lower.includes("indian_bank") || lower.includes("indian bank") || lower.includes("indianbank") || lower.includes("indbank") || lower === "idib") {
-    return { key: "indian_bank", displayName: "Indian Bank Account" };
-  }
-  if (lower.includes("indusind") || lower.includes("indus")) {
-    return { key: "indusind", displayName: "IndusInd Bank Account" };
-  }
-  if (lower.includes("yes bank") || lower.includes("yesbank")) {
-    return { key: "yes_bank", displayName: "Yes Bank Account" };
-  }
-  if (lower.includes("idfc")) {
-    return { key: "idfc", displayName: "IDFC FIRST Bank Account" };
-  }
-  if (lower.includes("federal")) {
-    return { key: "federal", displayName: "Federal Bank Account" };
-  }
-  if (lower.includes("bank of india") || lower.includes("boi")) {
-    return { key: "boi", displayName: "Bank of India Account" };
-  }
-  if (lower.includes("central bank")) {
-    return { key: "central_bank", displayName: "Central Bank of India" };
-  }
-  if (lower.includes("rbl")) {
-    return { key: "rbl", displayName: "RBL Bank Account" };
-  }
-  if (lower.includes("standard chartered") || lower.includes("scb")) {
-    return { key: "scb", displayName: "Standard Chartered Bank" };
-  }
-  if (lower.includes("hsbc")) {
-    return { key: "hsbc", displayName: "HSBC Bank Account" };
-  }
-  if (lower.includes("citibank") || lower.includes("citi")) {
-    return { key: "citibank", displayName: "Citibank Account" };
-  }
-  const rawClean = (bankName || "Unknown Bank").replace(/_/g, " ").trim();
-  const cleanName = rawClean.length > 0 ? rawClean : "Unknown Bank";
-  const title = cleanName.charAt(0).toUpperCase() + cleanName.slice(1);
-  return { key: lower || "bank", displayName: title.endsWith("Account") || title.endsWith("Bank") ? title : `${title} Account` };
 }
 
 /**

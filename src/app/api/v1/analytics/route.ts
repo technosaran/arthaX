@@ -332,6 +332,7 @@ export const GET = createApiRoute({
             .eq("user_id", userId!)
         ),
         fetchOptionalSource<{
+          id?: string;
           symbol?: string;
           type?: string;
           transaction_type?: string;
@@ -340,12 +341,17 @@ export const GET = createApiRoute({
           transaction_date?: string | null;
           created_at?: string | null;
         }>(() =>
-          supabaseAdmin
-            .from("stock_transactions")
-            .select("symbol, type, quantity, split_ratio, transaction_date, created_at")
-            .eq("user_id", userId!)
+          fetchAllPagedRows(() =>
+            supabaseAdmin
+              .from("stock_transactions")
+              .select("id, symbol, type, quantity, split_ratio, transaction_date, created_at")
+              .eq("user_id", userId!)
+              .order("transaction_date", { ascending: true })
+              .order("id", { ascending: true })
+          )
         ),
         fetchOptionalSource<{
+          id?: string;
           scheme_code?: string;
           type?: string;
           transaction_type?: string;
@@ -354,10 +360,14 @@ export const GET = createApiRoute({
           transaction_date?: string | null;
           created_at?: string | null;
         }>(() =>
-          supabaseAdmin
-            .from("mutual_fund_transactions")
-            .select("scheme_code, type, units, split_ratio, transaction_date, created_at")
-            .eq("user_id", userId!)
+          fetchAllPagedRows(() =>
+            supabaseAdmin
+              .from("mutual_fund_transactions")
+              .select("id, scheme_code, type, units, split_ratio, transaction_date, created_at")
+              .eq("user_id", userId!)
+              .order("transaction_date", { ascending: true })
+              .order("id", { ascending: true })
+          )
         ),
         fetchOptionalSource<{ severity?: string; status?: string; issue_type?: string }>(() =>
           supabaseAdmin

@@ -1,0 +1,139 @@
+{
+  "rounding_half_up": [
+    { "input": "1.005", "expected": 1.01 },
+    { "input": "-1.005", "expected": -1.01 },
+    { "input": "2.345", "expected": 2.35 },
+    { "input": "2.344", "expected": 2.34 },
+    { "input": "0.005", "expected": 0.01 },
+    { "input": "-0.004", "expected": 0.0 },
+    { "input": "9999999.995", "expected": 10000000.0 }
+  ],
+  "tax_regimes": [
+    {
+      "name": "ay_2027_28_rebate_87a_zero_tax",
+      "inputs": {
+        "gross_income": 1275000,
+        "assessment_year": "2027-2028",
+        "deductions_80c": 150000,
+        "deductions_80d": 25000
+      },
+      "expected": {
+        "new_taxable_income": 1200000,
+        "new_total_tax": 0.0,
+        "recommended_regime": "NEW_REGIME"
+      }
+    },
+    {
+      "name": "ay_2027_28_marginal_relief_above_12l",
+      "inputs": {
+        "gross_income": 1285000,
+        "assessment_year": "2027-2028",
+        "deductions_80c": 0,
+        "deductions_80d": 0
+      },
+      "expected": {
+        "new_taxable_income": 1210000,
+        "new_total_tax": 10400.0,
+        "recommended_regime": "NEW_REGIME"
+      }
+    },
+    {
+      "name": "ay_2027_28_high_income_old_vs_new_with_deductions",
+      "inputs": {
+        "gross_income": 2400000,
+        "assessment_year": "2027-2028",
+        "deductions_80c": 150000,
+        "deductions_80d": 50000,
+        "nps_80ccd_1b": 50000,
+        "nps_80ccd_2": 100000,
+        "home_loan_interest_24b": 200000,
+        "hra_exemption": 240000
+      },
+      "expected": {
+        "new_taxable_income": 2225000,
+        "old_taxable_income": 1560000
+      }
+    },
+    {
+      "name": "ay_2025_26_prior_budget_slabs",
+      "inputs": {
+        "gross_income": 1000000,
+        "assessment_year": "2025-2026",
+        "deductions_80c": 150000
+      },
+      "expected": {
+        "new_taxable_income": 925000,
+        "old_taxable_income": 800000
+      }
+    }
+  ],
+  "fixed_income_fd": [
+    {
+      "name": "quarterly_cumulative_365d",
+      "principal": 100000,
+      "rate_pct": 7.5,
+      "tenure_days": 365,
+      "compounding_per_year": 4,
+      "payout_method": "CUMULATIVE",
+      "expected_maturity": 107713.59,
+      "expected_interest": 7713.59
+    },
+    {
+      "name": "quarterly_cumulative_leap_366d",
+      "principal": 100000,
+      "rate_pct": 7.5,
+      "tenure_days": 366,
+      "compounding_per_year": 4,
+      "payout_method": "CUMULATIVE",
+      "expected_maturity": 107735.52,
+      "expected_interest": 7735.52
+    },
+    {
+      "name": "monthly_payout_non_cumulative_365d",
+      "principal": 100000,
+      "rate_pct": 7.5,
+      "tenure_days": 365,
+      "compounding_per_year": 4,
+      "payout_method": "MONTHLY_PAYOUT",
+      "expected_maturity": 100000.0,
+      "expected_total_payout": 107500.0,
+      "expected_interest": 7500.0
+    },
+    {
+      "name": "zero_principal_edge_case",
+      "principal": 0,
+      "rate_pct": 7.5,
+      "tenure_days": 365,
+      "compounding_per_year": 4,
+      "payout_method": "CUMULATIVE",
+      "expected_maturity": 0.0,
+      "expected_interest": 0.0
+    }
+  ],
+  "net_worth": [
+    {
+      "name": "multi_asset_with_overdraft_and_liabilities",
+      "inputs": {
+        "accounts": [
+          { "name": "HDFC Savings", "type": "Savings", "classification": "asset", "balance": 250000.55 },
+          { "name": "Overdraft Checking", "type": "Checking", "classification": "asset", "balance": -15000.25 },
+          { "name": "ICICI Credit Card", "type": "Credit Card", "classification": "liability", "balance": 45000.30 }
+        ],
+        "stocks": [
+          { "symbol": "TCS", "quantity": 10, "current_price": 4000, "avg_buy_price": 3500 }
+        ],
+        "mutual_funds": [
+          { "scheme_code": "122639", "units": 100, "current_nav": 75, "avg_nav": 60, "invested_amount": 6000 }
+        ],
+        "bullion": [
+          { "metal": "GOLD", "purity": "24K", "purity_percentage": 99.9, "weight_grams": 10, "quantity": 1, "total_buy_price": 60000, "current_rate_per_gram": 7500 }
+        ]
+      },
+      "expected": {
+        "total_assets": 357500.3,
+        "total_liabilities": 45000.3,
+        "net_worth": 312500.0
+      }
+    }
+  ]
+}

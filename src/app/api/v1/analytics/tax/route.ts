@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { createApiRoute } from "@/lib/backend/routeHandler";
+import { fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/money";
 import { isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { coalesceInFlight } from "@/utils/coalesce";
@@ -160,6 +161,21 @@ export interface TaxAnalysisPayload {
     daysUntilLtcg: number;
     classification: "LONG_TERM" | "SHORT_TERM";
   }>;
+  calculationExplanation?: {
+    formulaVersion: string;
+    statuteReference: string;
+    roundingMethodology: "ROUND_HALF_UP_PAISE";
+    calculatedAt: string;
+    dataCompletenessStatus: "COMPLETE" | "INCOMPLETE_COST_BASIS" | "REVIEW_REQUIRED";
+    reconciliationStatus: "VERIFIED" | "REVIEW_REQUIRED";
+    sourceTransactionCounts: Record<string, number>;
+    inputsSummary: {
+      assessmentYear: string;
+      financialYear: string;
+      taxSlabRate: number;
+      isCustomized: boolean;
+    };
+  };
   advice: string[];
 }
 
@@ -635,77 +651,179 @@ async function computeTaxAnalysis(
   ] = await Promise.all([
     explicitOverride !== undefined ? Promise.resolve(null) : loadSavedRuleOverrideForYear(userId, assessmentYear),
     getCachedAutoTaxRecord(assessmentYear),
-    supabaseAdmin
-      .from("stock_holdings")
-      .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
-      .eq("user_id", userId),
-    supabaseAdmin
-      .from("mutual_fund_holdings")
-      .select("*")
-      .eq("user_id", userId),
-    supabaseAdmin
-      .from("bond_holdings")
-      .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, issue_date, created_at")
-      .eq("user_id", userId),
-    supabaseAdmin
-      .from("bullion_holdings")
-      .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, purchase_date, created_at")
-      .eq("user_id", userId),
-    supabaseAdmin
-      .from("stock_transactions")
-      .select("symbol, type, quantity, price, split_ratio, brokerage_charges, transaction_date, created_at")
-      .eq("user_id", userId)
-      .order("transaction_date", { ascending: true }),
-    supabaseAdmin
-      .from("mutual_fund_transactions")
-      .select("scheme_code, scheme_name, type, units, nav, stamp_duty, transaction_date, created_at")
-      .eq("user_id", userId)
-      .order("transaction_date", { ascending: true }),
-    supabaseAdmin
-      .from("bond_transactions")
-      .select("isin, type, quantity, price, transaction_date, created_at")
-      .eq("user_id", userId)
-      .order("transaction_date", { ascending: true }),
-    supabaseAdmin
-      .from("bullion_transactions")
-      .select("metal, type, weight_grams, price_per_gram, transaction_date, created_at")
-      .eq("user_id", userId)
-      .order("transaction_date", { ascending: true }),
-    supabaseAdmin
-      .from("fno_trades")
-      .select("pnl, trade_date, created_at")
-      .eq("user_id", userId)
-      .order("trade_date", { ascending: true }),
-    supabaseAdmin
-      .from("crypto_trades")
-      .select("symbol, is_buyer, side, qty, price, executed_at, created_at")
-      .eq("user_id", userId)
-      .order("executed_at", { ascending: true }),
-    safeOpt(() =>
+    fetchAllPagedRows<Record<string, unknown>>(() =>
       supabaseAdmin
-        .from("income")
-        .select("amount, category, title, received_date, transaction_type, transfer_id")
+        .from("stock_holdings")
+        .select("id, symbol, exchange, quantity, avg_buy_price, created_at")
         .eq("user_id", userId)
-        .gte("received_date", fyStart)
-        .lte("received_date", fyEnd)
+        .order("id", { ascending: true })
     ),
-    safeOpt(() =>
+    fetchAllPagedRows<Record<string, unknown>>(() =>
       supabaseAdmin
-        .from("fixed_deposits")
-        .select("principal_amount, interest_rate_pct, compounding_frequency, payout_method, status")
+        .from("mutual_fund_holdings")
+        .select("*")
         .eq("user_id", userId)
+        .order("id", { ascending: true })
     ),
-    safeOpt(() =>
-      supabaseAdmin.from("retirement_accounts").select("scheme_type, monthly_contribution").eq("user_id", userId)
-    ),
-    safeOpt(() =>
+    fetchAllPagedRows<Record<string, unknown>>(() =>
       supabaseAdmin
-        .from("insurance_policies")
-        .select("policy_type, premium_amount, premium_frequency, is_active")
+        .from("bond_holdings")
+        .select("id, name, isin, quantity, avg_buy_price, current_price, invested_amount, issue_date, created_at")
         .eq("user_id", userId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<Record<string, unknown>>(() =>
+      supabaseAdmin
+        .from("bullion_holdings")
+        .select("id, metal, purity, purity_percentage, weight_grams, quantity, total_buy_price, purchase_date, created_at")
+        .eq("user_id", userId)
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      symbol?: string | null;
+      type?: string | null;
+      quantity?: number | string | null;
+      price?: number | string | null;
+      split_ratio?: number | string | null;
+      brokerage_charges?: number | string | null;
+      transaction_date?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("stock_transactions")
+        .select("id, symbol, type, quantity, price, split_ratio, brokerage_charges, transaction_date, created_at")
+        .eq("user_id", userId)
+        .order("transaction_date", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      scheme_code?: string | null;
+      scheme_name?: string | null;
+      type?: string | null;
+      units?: number | string | null;
+      nav?: number | string | null;
+      stamp_duty?: number | string | null;
+      transaction_date?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("mutual_fund_transactions")
+        .select("id, scheme_code, scheme_name, type, units, nav, stamp_duty, transaction_date, created_at")
+        .eq("user_id", userId)
+        .order("transaction_date", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      isin?: string | null;
+      type?: string | null;
+      quantity?: number | string | null;
+      price?: number | string | null;
+      transaction_date?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("bond_transactions")
+        .select("id, isin, type, quantity, price, transaction_date, created_at")
+        .eq("user_id", userId)
+        .order("transaction_date", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      metal?: string | null;
+      type?: string | null;
+      weight_grams?: number | string | null;
+      price_per_gram?: number | string | null;
+      transaction_date?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("bullion_transactions")
+        .select("id, metal, type, weight_grams, price_per_gram, transaction_date, created_at")
+        .eq("user_id", userId)
+        .order("transaction_date", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      pnl?: number | string | null;
+      trade_date?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("fno_trades")
+        .select("id, pnl, trade_date, created_at")
+        .eq("user_id", userId)
+        .order("trade_date", { ascending: true })
+        .order("id", { ascending: true })
+    ),
+    fetchAllPagedRows<{
+      id?: string;
+      symbol?: string | null;
+      is_buyer?: boolean | null;
+      side?: string | null;
+      qty?: number | string | null;
+      price?: number | string | null;
+      executed_at?: string | null;
+      created_at?: string | null;
+    }>(() =>
+      supabaseAdmin
+        .from("crypto_trades")
+        .select("id, symbol, is_buyer, side, qty, price, executed_at, created_at")
+        .eq("user_id", userId)
+        .order("executed_at", { ascending: true })
+        .order("id", { ascending: true })
     ),
     safeOpt(() =>
-      supabaseAdmin.from("loans").select("loan_type, outstanding_principal, annual_interest_rate, status").eq("user_id", userId)
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("income")
+          .select("id, amount, category, title, received_date, transaction_type, transfer_id")
+          .eq("user_id", userId)
+          .gte("received_date", fyStart)
+          .lte("received_date", fyEnd)
+          .order("received_date", { ascending: true })
+          .order("id", { ascending: true })
+      )
+    ),
+    safeOpt(() =>
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("fixed_deposits")
+          .select("id, principal_amount, interest_rate_pct, compounding_frequency, payout_method, status")
+          .eq("user_id", userId)
+          .order("id", { ascending: true })
+      )
+    ),
+    safeOpt(() =>
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("retirement_accounts")
+          .select("id, scheme_type, monthly_contribution")
+          .eq("user_id", userId)
+          .order("id", { ascending: true })
+      )
+    ),
+    safeOpt(() =>
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("insurance_policies")
+          .select("id, policy_type, premium_amount, premium_frequency, is_active")
+          .eq("user_id", userId)
+          .order("id", { ascending: true })
+      )
+    ),
+    safeOpt(() =>
+      fetchAllPagedRows<Record<string, unknown>>(() =>
+        supabaseAdmin
+          .from("loans")
+          .select("id, loan_type, outstanding_principal, annual_interest_rate, status")
+          .eq("user_id", userId)
+          .order("id", { ascending: true })
+      )
     ),
   ]);
 
@@ -1609,6 +1727,44 @@ async function computeTaxAnalysis(
       );
       return { epfPpf80c, insurance80c, health80d, nps80ccd1b, homeLoan24bEstimate };
     })(),
+    calculationExplanation: {
+      formulaVersion: preset.rulesVersion,
+      statuteReference: preset.statuteReference,
+      roundingMethodology: "ROUND_HALF_UP_PAISE",
+      calculatedAt: new Date(nowMs).toISOString(),
+      dataCompletenessStatus:
+        unmatchedSellLots.length > 0
+          ? "INCOMPLETE_COST_BASIS"
+          : reviewRequiredRealizedTrades.length > 0 || reviewRequiredOpportunities.length > 0
+          ? "REVIEW_REQUIRED"
+          : "COMPLETE",
+      reconciliationStatus:
+        unmatchedSellLots.length > 0 ||
+        reviewRequiredRealizedTrades.length > 0 ||
+        reviewRequiredOpportunities.length > 0
+          ? "REVIEW_REQUIRED"
+          : "VERIFIED",
+      sourceTransactionCounts: {
+        stockHoldings: stockHoldingsList.length,
+        mutualFundHoldings: (mfRes.data || []).length,
+        bondHoldings: (bondsRes.data || []).length,
+        bullionHoldings: bullionHoldingsList.length,
+        stockTransactions: (stockTxRes.data || []).length,
+        mutualFundTransactions: (mfTxRes.data || []).length,
+        bondTransactions: (bondTxRes.data || []).length,
+        bullionTransactions: (bullionTxRes.data || []).length,
+        fnoTrades: (fnoTradesRes.data || []).length,
+        cryptoTrades: (cryptoTradesRes.data || []).length,
+        incomeEntries: fyInc.length,
+        fixedDeposits: fyFds.length,
+      },
+      inputsSummary: {
+        assessmentYear: preset.assessmentYear,
+        financialYear: financialYear,
+        taxSlabRate: slabRate,
+        isCustomized: preset.isCustomized,
+      },
+    },
     advice,
   };
 }

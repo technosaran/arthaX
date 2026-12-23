@@ -43,15 +43,15 @@
 ## Getting Started
 
 ### 1. Prerequisites
-- Node.js >= 20.x
+- Node.js >= 24.x
 - Python 3.12 (for the FastAPI calculation & statement parsing service)
 - Supabase account & project
 
 ### 2. Installation
 ```bash
-git clone https://github.com/your-username/arthaX.git
+git clone https://github.com/technosaran/arthaX.git
 cd arthaX
-npm install
+npm ci
 ```
 
 ### 3. Environment Configuration

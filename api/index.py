@@ -56,6 +56,10 @@ from calculation_engine.api.auth import (  # noqa: E402
     resolve_authorized_user_id,
 )
 from calculation_engine.api.env_isolation import validate_python_environment  # noqa: E402
+from calculation_engine.api.concurrency import (  # noqa: E402
+    execute_with_backpressure,
+    get_concurrency_snapshot,
+)
 from calculation_engine.api.rate_limit import (  # noqa: E402
     check_preauth_ip_rate_limit_async,
     rate_limit_dependency,
@@ -120,7 +124,7 @@ async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
                 "X-RateLimit-Reset": str(blocked.reset_at),
             },
         )
-    response = await call_next(request)
+    response = await execute_with_backpressure(request, call_next, req_id)
     response.headers.setdefault("X-Request-Id", req_id)
     return response
 
@@ -391,6 +395,7 @@ def health_check():
         "version": "2.0.0",
         "numpy_accelerated": NUMPY_AVAILABLE,
         "auth_enabled": IS_PROD,
+        "concurrency": get_concurrency_snapshot(),
     }
 
 @app.post("/api/py/forecast/runway", response_model=RunwayResponse, dependencies=[Depends(rate_limit_dependency)])

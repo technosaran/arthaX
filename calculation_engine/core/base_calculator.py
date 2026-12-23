@@ -31,6 +31,7 @@ class CalculationMetadata(BaseModel):
     status: str
     user_id: Optional[str] = None
     audit_durability: Optional[Dict[str, Any]] = None
+    explanation: Optional[Dict[str, Any]] = None
 
 
 class BaseCalculator(ABC):
@@ -128,6 +129,7 @@ class BaseCalculator(ABC):
             if res_mts is not None and str(res_mts).strip():
                 market_ts = str(res_mts).strip()
 
+        calc_ts = datetime.now(timezone.utc).isoformat()
         metadata = CalculationMetadata(
             calculation_id=calc_id,
             calculation_type=self.CALCULATION_TYPE,
@@ -138,12 +140,13 @@ class BaseCalculator(ABC):
             output_schema_version=self.OUTPUT_SCHEMA_VERSION,
             authoritative_engine="python_afce",
             execution_time_ms=elapsed_ms,
-            timestamp=datetime.now(timezone.utc).isoformat(),
+            timestamp=calc_ts,
             valuation_date=val_date,
             market_data_timestamp=market_ts,
             status=status,
             user_id=user_id,
             audit_durability=audit_durability,
+            explanation=self.build_explanation(inputs, result, calc_ts),
         )
 
         return {
@@ -154,6 +157,36 @@ class BaseCalculator(ABC):
     @abstractmethod
     def calculate(self, inputs: Any, context: Optional[Dict[str, Any]] = None) -> Any:
         """Core mathematical calculation logic. Must be deterministic and pure."""
+
+    def build_explanation(self, inputs: Any, result: Any, calculated_at: str) -> Dict[str, Any]:
+        """Builds a structured, non-PII explanation block for financial auditability."""
+        source_counts: Dict[str, int] = {}
+        if isinstance(inputs, dict):
+            for key, val in inputs.items():
+                if isinstance(val, list):
+                    source_counts[str(key)] = len(val)
+
+        completeness = "COMPLETE"
+        recon_status = "VERIFIED"
+        if isinstance(result, dict):
+            vm = result.get("valuation_metadata")
+            if isinstance(vm, dict) and (vm.get("unpriced_holdings_count") or vm.get("unavailable_holdings_count")):
+                completeness = "INCOMPLETE_VALUATION"
+            if result.get("cost_basis_status") == "INCOMPLETE_COST_BASIS" or result.get("unmatched_sell_lots"):
+                completeness = "INCOMPLETE_COST_BASIS"
+                recon_status = "REVIEW_REQUIRED"
+            elif result.get("review_required_realized_trades") or result.get("review_required_opportunities"):
+                completeness = "REVIEW_REQUIRED"
+                recon_status = "REVIEW_REQUIRED"
+
+        return {
+            "formula_version": self.FORMULA_VERSION,
+            "rounding_methodology": "ROUND_HALF_UP",
+            "calculated_at": calculated_at,
+            "data_completeness_status": completeness,
+            "reconciliation_status": recon_status,
+            "source_counts": source_counts,
+        }
 
     def summarize_result(self, result: Any) -> Dict[str, Any]:
         """Summarizes high-level totals without sensitive PII for audit logging."""

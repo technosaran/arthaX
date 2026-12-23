@@ -1,0 +1,31 @@
+title = "arthaX Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist explicit synthetic unit/E2E test fixtures and documentation placeholders"
+paths = [
+  '''^\.env\.example$''',
+  '''(^|/)package-lock\.json$''',
+]
+regexes = [
+  '''test-service-role-key-for-unit-tests-only''',
+  '''test-encryption-master-key-must-be-at-least-32-chars''',
+  '''e2e-service-role-key-for-playwright''',
+  '''e2e-service-role-key-placeholder''',
+  '''e2e-master-encryption-key-min-32-chars''',
+  '''service-role-key-that-must-not-decrypt-in-prod''',
+  '''service-role-key-that-must-never-be-used''',
+  '''supabase-service-role-key-never-used-as-oauth-secret''',
+  '''super-secret-db-service-role-key''',
+  '''master-key-that-should-not-be-reused''',
+  '''eyJhbGciOiJIUzI1NiJ9\.payloadpayload\.sig123''',
+  '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJ1IjoiMSJ9\.abcdef''',
+  '''eyJhbGciOiJIUzI1NiJ9\.corrupted\.signature''',
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjMifQ\.abc123xyz''',
+  '''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.db-super-key''',
+  '''dummy-service-role-key-for-build''',
+  '''dummy-encryption-master-key-32-chars-gate!''',
+  '''ci-smoke-drill-passphrase-not-for-prod-2026!''',
+]

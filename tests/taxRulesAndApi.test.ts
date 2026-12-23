@@ -765,4 +765,144 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
     // Cumulative quarterly = 7713.59, non-cumulative monthly payout = 7500.00 => 15213.59
     expect(json.data.dividendAndInterestSummary.fdEstimatedAnnualInterest).toBe(15213.59);
   });
+
+  it("paginates stock and mutual fund ledgers beyond 1,000 rows without truncating or double-counting tax totals", async () => {
+    const mockedAuth = vi.mocked(getAuthenticatedUser);
+    const mockedSupabase = supabaseAdmin as unknown as { from: ReturnType<typeof vi.fn> };
+    mockedAuth.mockResolvedValue({
+      user: { id: TEST_USER_ID } as User,
+      userId: TEST_USER_ID,
+      error: null,
+    });
+
+    const rangeCalls: Record<string, Array<[number, number]>> = {};
+    function createPagedChain<T>(rows: T[]) {
+      const chain: Record<string, unknown> = {
+        select: vi.fn(() => chain),
+        eq: vi.fn(() => chain),
+        gte: vi.fn(() => chain),
+        lte: vi.fn(() => chain),
+        order: vi.fn(() => chain),
+        range: vi.fn(async (from: number, to: number) => {
+          const tableKey = String(rows.length);
+          rangeCalls[tableKey] = rangeCalls[tableKey] || [];
+          rangeCalls[tableKey].push([from, to]);
+          return { data: rows.slice(from, to + 1), error: null };
+        }),
+        maybeSingle: vi.fn().mockResolvedValue({ data: rows[0] ?? null, error: null }),
+      };
+      return chain as unknown as FromResult;
+    }
+
+    // 1,010 stock BUYs (1 unit @ 100) + 10 SELLs (100 units @ 200) beyond row 1,000 => STCG = 1,000 * 100 = 100,000
+    const stockTxs = [
+      ...Array.from({ length: 1010 }, (_, idx) => ({
+        id: `stx-buy-${idx}`,
+        symbol: "TCS",
+        type: "BUY",
+        quantity: 1,
+        price: 100,
+        split_ratio: null,
+        brokerage_charges: 0,
+        transaction_date: "2026-04-10",
+        created_at: "2026-04-10T00:00:00Z",
+      })),
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        id: `stx-sell-${idx}`,
+        symbol: "TCS",
+        type: "SELL",
+        quantity: 100,
+        price: 200,
+        split_ratio: null,
+        brokerage_charges: 0,
+        transaction_date: "2026-09-15",
+        created_at: "2026-09-15T00:00:00Z",
+      })),
+    ];
+
+    // 1,040 MF BUYs (1 unit @ 50) + 10 SELLs (100 units @ 80) beyond row 1,000 => STCG = 1,000 * 30 = 30,000
+    const mfTxs = [
+      ...Array.from({ length: 1040 }, (_, idx) => ({
+        id: `mftx-buy-${idx}`,
+        scheme_code: "120503",
+        scheme_name: "Axis ELSS Tax Saver Direct Growth",
+        type: "BUY",
+        units: 1,
+        nav: 50,
+        stamp_duty: 0,
+        transaction_date: "2026-04-12",
+        created_at: "2026-04-12T00:00:00Z",
+      })),
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        id: `mftx-sell-${idx}`,
+        scheme_code: "120503",
+        scheme_name: "Axis ELSS Tax Saver Direct Growth",
+        type: "SELL",
+        units: 100,
+        nav: 80,
+        stamp_duty: 0,
+        transaction_date: "2026-10-15",
+        created_at: "2026-10-15T00:00:00Z",
+      })),
+    ];
+
+    const todayIso = new Date().toISOString().split("T")[0];
+    const mfHoldings = [
+      {
+        id: "mfh-1",
+        scheme_code: "120503",
+        scheme_name: "Axis ELSS Tax Saver Direct Growth",
+        category: "Equity",
+        units: 40,
+        avg_nav: 50,
+        current_nav: 80,
+        invested_amount: 2000,
+        current_value: 3200,
+        classification_source: "AMFI_VERIFIED",
+        source_reference: "120503",
+        classification_date: todayIso,
+      },
+    ];
+
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "stock_transactions") return createPagedChain(stockTxs);
+      if (table === "mutual_fund_transactions") return createPagedChain(mfTxs);
+      if (table === "mutual_fund_holdings") return createPagedChain(mfHoldings);
+      return createPagedChain([]);
+    });
+
+    const res = await getTaxAnalysis(
+      new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true")
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.costBasisStatus).toBe("COMPLETE");
+    expect(json.data.unmatchedSellLots).toHaveLength(0);
+    expect(json.data.reviewRequiredRealizedTrades).toHaveLength(0);
+    // Complete ledger across both >1,000-row tables: 100,000 (stocks) + 30,000 (MF) = 130,000
+    expect(json.data.realized.equityStcgGain).toBe(130000);
+    expect(json.data.calculationExplanation).toMatchObject({
+      roundingMethodology: "ROUND_HALF_UP_PAISE",
+      dataCompletenessStatus: "COMPLETE",
+      reconciliationStatus: "VERIFIED",
+      sourceTransactionCounts: {
+        stockTransactions: 1020,
+        mutualFundTransactions: 1050,
+        mutualFundHoldings: 1,
+      },
+      inputsSummary: {
+        assessmentYear: "2027-2028",
+      },
+    });
+    expect(rangeCalls["1020"]).toEqual([
+      [0, 999],
+      [990, 1989],
+    ]);
+    expect(rangeCalls["1050"]).toEqual([
+      [0, 999],
+      [990, 1989],
+    ]);
+  });
 });
