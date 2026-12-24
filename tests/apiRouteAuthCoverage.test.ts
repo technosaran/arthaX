@@ -133,7 +133,7 @@ describe("API Route Authorization Coverage & CI Supply-Chain Invariants", () => 
         name: "POST /api/v1/jobs/outbox (prod mode without Bearer CRON_SECRET)",
         res: await (() => {
           process.env.ARTHAX_ENV = "production";
-          process.env.CRON_SECRET = "prod-cron-secret-at-least-32-chars!!";
+          process.env.CRON_SECRET = "test-cron-secret-at-least-32-chars!!";
           return outboxRoute.POST(
             new NextRequest("http://localhost:3000/api/v1/jobs/outbox", { method: "POST" })
           );

@@ -113,7 +113,7 @@ class ConcurrencyLimiter:
             if wait_timeout <= 0:
                 if sem.locked():
                     raise asyncio.TimeoutError()
-                await asyncio.wait_for(sem.acquire(), timeout=0.001)
+                await sem.acquire()
             else:
                 await asyncio.wait_for(sem.acquire(), timeout=wait_timeout)
         except (asyncio.TimeoutError, TimeoutError):

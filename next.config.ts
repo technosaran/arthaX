@@ -37,40 +37,99 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "@tanstack/react-query"],
   },
-  headers: async () => [
-    {
-      source: "/:path*\\.(html|svg|webmanifest)",
-      headers: [
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-        {
-          key: "Content-Security-Policy",
-          value:
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
-        },
-      ],
-    },
-    {
-      source: "/:path*\\.(txt|png|jpg|jpeg|gif|webp)",
-      headers: [
-        { key: "X-Frame-Options", value: "DENY" },
-        { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
-      ],
-    },
-    {
-      source: "/:path*\\.svg",
-      headers: [
-        {
-          key: "Content-Security-Policy",
-          value: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox",
-        },
-      ],
-    },
-  ],
+  headers: async () => {
+    const isProd = process.env.NODE_ENV === "production";
+    const baseSecurityHeaders = [
+      { key: "X-Frame-Options", value: "DENY" },
+      { key: "X-Content-Type-Options", value: "nosniff" },
+      { key: "X-XSS-Protection", value: "1; mode=block" },
+      { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      {
+        key: "Permissions-Policy",
+        value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), screen-wake-lock=()",
+      },
+      { key: "X-DNS-Prefetch-Control", value: "on" },
+      { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+      { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+      ...(isProd
+        ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" }]
+        : []),
+    ];
+
+    const publicCrossOriginHeaders = [
+      ...baseSecurityHeaders.filter((h) => h.key !== "Cross-Origin-Resource-Policy"),
+      { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
+    ];
+
+    return [
+      {
+        source: "/(.*)",
+        headers: baseSecurityHeaders,
+      },
+      {
+        source: "/api/:path*",
+        headers: [
+          ...baseSecurityHeaders,
+          ...(isProd
+            ? [
+                {
+                  key: "Content-Security-Policy",
+                  value: "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+                },
+              ]
+            : []),
+        ],
+      },
+      {
+        source: "/:path*\\.(html|svg|webmanifest)",
+        headers: [
+          ...baseSecurityHeaders,
+          {
+            key: "Content-Security-Policy",
+            value:
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+          },
+        ],
+      },
+      {
+        source: "/:path*\\.(txt|png|jpg|jpeg|gif|webp|ico)",
+        headers: publicCrossOriginHeaders,
+      },
+      {
+        source: "/manifest.webmanifest",
+        headers: [
+          ...publicCrossOriginHeaders,
+          {
+            key: "Content-Security-Policy",
+            value:
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+          },
+        ],
+      },
+      {
+        source: "/sw.js",
+        headers: [
+          ...baseSecurityHeaders,
+          { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+          {
+            key: "Content-Security-Policy",
+            value:
+              "default-src 'self'; script-src 'self'; connect-src 'self' https://*.supabase.co; frame-ancestors 'none'; base-uri 'self'",
+          },
+        ],
+      },
+      {
+        source: "/:path*\\.svg",
+        headers: [
+          ...publicCrossOriginHeaders,
+          {
+            key: "Content-Security-Policy",
+            value: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox",
+          },
+        ],
+      },
+    ];
+  },
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: [

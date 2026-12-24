@@ -257,8 +257,32 @@ describe("Pagination Safety, Family Spending Consistency & Dashboard/Analytics P
       expect(delRecoverRes.error).toBeNull();
       const delIds = (delRecoverRes.data || []).map((r) => r.id);
       expect(new Set(delIds).size).toBe(delIds.length);
+      expect(delIds).toHaveLength(25);
       for (let i = 4; i < 25; i++) {
         expect(delIds).toContain(`d-${i}`);
+      }
+
+      // Tail-deletion rewind: deleting the exact overlap tail rows after page 2 still recovers via seenIds anchor
+      const tailDelDataset = Array.from({ length: 30 }, (_, i) => ({ id: `td-${i}` }));
+      let tailFetches = 0;
+      const tailDelRes = await fetchAllPagedRows<{ id: string }>(
+        () => ({
+          range: vi.fn((from: number, to: number) => {
+            tailFetches += 1;
+            if (tailFetches === 3) {
+              // Delete rows td-15..td-19 (which include page 2 tail td-16..td-17) before page 3
+              tailDelDataset.splice(15, 5);
+            }
+            return Promise.resolve({ data: tailDelDataset.slice(from, to + 1), error: null });
+          }),
+        }),
+        { pageSize: 10, maxPages: 10, overlap: 2 }
+      );
+      expect(tailDelRes.error).toBeNull();
+      const tailIds = (tailDelRes.data || []).map((r) => r.id);
+      expect(new Set(tailIds).size).toBe(tailIds.length);
+      for (let i = 20; i < 30; i++) {
+        expect(tailIds).toContain(`td-${i}`);
       }
     });
 

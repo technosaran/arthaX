@@ -354,6 +354,7 @@ def pct(arr, p):
 async def run_tier(tier: int):
     lat = []
     failed = 0
+    statuses = {}
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://bench.local") as client:
         t0 = time.perf_counter()
@@ -381,6 +382,8 @@ async def run_tier(tier: int):
                     },
                 })
             el = (time.perf_counter() - st) * 1000.0
+            code = str(r.status_code)
+            statuses[code] = statuses.get(code, 0) + 1
             if r.status_code == 200:
                 lat.append(el)
             else:
@@ -399,6 +402,7 @@ async def run_tier(tier: int):
             "p99Ms": pct(lat, 99),
             "maxMs": round(max(lat), 2) if lat else 0.0,
             "invariantPassed": failed == 0,
+            "notes": f"statuses={statuses}",
         }
 
 async def main():
@@ -409,7 +413,16 @@ async def main():
 
 asyncio.run(main())
 `;
-  const proc = spawnSync("python", ["-"], {
+  const venvCandidates = [
+    path.join(process.cwd(), ".venv", "bin", "python"),
+    path.join(process.cwd(), ".venv", "Scripts", "python.exe"),
+    "python3",
+    "python",
+  ];
+  const pythonExe =
+    venvCandidates.find((cand) => cand === "python3" || cand === "python" || fs.existsSync(cand)) ||
+    "python3";
+  const proc = spawnSync(pythonExe, ["-"], {
     input: pyScript,
     encoding: "utf8",
     maxBuffer: 10 * 1024 * 1024,

@@ -621,11 +621,26 @@ async function computeTaxAnalysis(
   const slabRate = Math.min(Math.max(Number.isFinite(rawSlabRate) ? rawSlabRate! : 0.3, 0.0), 0.45);
   const { financialYear, start: fyStart, end: fyEnd } = getFiscalYearDateRange(assessmentYear);
 
-  const safeOpt = async (fn: () => PromiseLike<{ data?: unknown[] | null } | undefined>) => {
+  const safeOpt = async (
+    fn: () => PromiseLike<{
+      data?: unknown[] | null;
+      error?: { code?: string | null; message: string } | null;
+    } | undefined>
+  ) => {
     try {
       const r = await fn();
+      if (
+        r?.error &&
+        (r.error.code === "PAGINATION_LIMIT_EXCEEDED" ||
+          r.error.code === "PAGINATION_CONCURRENCY_ERROR")
+      ) {
+        throw new Error(`Tax analysis pagination failed: ${r.error.message}`);
+      }
       return Array.isArray(r?.data) ? (r.data as Array<Record<string, unknown>>) : [];
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Tax analysis pagination failed:")) {
+        throw err;
+      }
       return [];
     }
   };

@@ -54,9 +54,10 @@ export async function proxy(request: NextRequest) {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob: https://*.supabase.co https://*.githubusercontent.com https://raw.githubusercontent.com https://*.googleusercontent.com https://lh3.googleusercontent.com https://*.google.com https://img.logo.dev https://unavatar.io https://t3.gstatic.com https://*.gravatar.com https://secure.gravatar.com https://cdn.jsdelivr.net https://assets.coincap.io",
-    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.upstash.io https://api.kite.trade https://*.googleapis.com https://accounts.google.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io${allowLocalConnect ? " http://127.0.0.1:* http://localhost:*" : ""}`,
+    `connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.upstash.io https://api.kite.trade https://*.googleapis.com https://accounts.google.com https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://vitals.vercel-insights.com${allowLocalConnect ? " http://127.0.0.1:* http://localhost:*" : ""}`,
     "worker-src 'self' blob:",
     "object-src 'none'",
+    "frame-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -110,7 +111,12 @@ export async function proxy(request: NextRequest) {
     );
   }
 
-  headers.set("Content-Security-Policy", cspHeaderValue);
+  headers.set(
+    "Content-Security-Policy",
+    pathname.startsWith("/api/")
+      ? "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+      : cspHeaderValue
+  );
 
   // 3. Cache Restrictions for Sensitive Financial API Responses
   const isPublicMarketDataApi =

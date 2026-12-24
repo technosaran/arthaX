@@ -28,4 +28,6 @@ regexes = [
   '''dummy-service-role-key-for-build''',
   '''dummy-encryption-master-key-32-chars-gate!''',
   '''ci-smoke-drill-passphrase-not-for-prod-2026!''',
+  '''prod-cron-secret-at-least-32-chars!!''',
+  '''test-cron-secret-at-least-32-chars!!''',
 ]

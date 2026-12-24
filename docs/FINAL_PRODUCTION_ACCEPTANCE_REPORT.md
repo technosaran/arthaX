@@ -1,13 +1,14 @@
 # ArthaX — Final Production Acceptance Audit Report
 
-- **Audit Date:** 2026-12-22
+- **Audit Date:** 2026-12-24
 - **Repository:** `technosaran/arthaX`
 - **Audit Baseline Commit:** `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`
-- **Deployed Fix Commit (Latest Production):** `a70b28ee38f060bd9c94936a0821de8cd7eec459`
+- **Deployed Fix Commit (Current Live Production):** `a70b28ee38f060bd9c94936a0821de8cd7eec459`
+- **Latest Upstream Commit Remediated:** `09fd1e2b67e7cd0cf9b8e8c36108c118a3e67856` (with local remediation fixes staged for CI verification prior to deployment)
 - **Production URL:** `https://arthax.vercel.app` (aliases: `arthax.vercel.app`, `arthax.technosaran.me`)
-- **Overall Release Status:** **PASS (Production Deployed & Verified at `a70b28e`; Documented Limitations Scoped Below)**
+- **Overall Release Status:** **READY FOR CI / RELEASE GATE VERIFICATION (Production Currently Remains at `a70b28e`; Local Remediation Verified Against All Local Gates)**
 
-> **Accuracy & Scope Note:** Passing these checks demonstrates correctness and reliability across the tested code paths, fixtures, staging environment, and production deployment configuration. It does **not** constitute a claim that no unknown bugs exist or that the system is universally bug-free under untested conditions.
+> **Accuracy & Scope Note:** Passing these checks demonstrates correctness and reliability across the tested code paths, fixtures, local production builds, and documented staging/production probes. It does **not** constitute a claim that no unknown bugs exist or that the system is universally bug-free under untested conditions. Local verification on `09fd1e2` + remediation changes has not yet been pushed or deployed to Vercel/Render production.
 
 ---
 
@@ -15,26 +16,30 @@
 
 A full-stack production acceptance, reliability, financial correctness, security, and operational audit was performed across the ArthaX Next.js/TypeScript frontend and APIs, the Python/FastAPI financial calculation and statement ingestion engine (`calculation_engine/` + `api/index.py`), Supabase PostgreSQL (production and staging schemas), Upstash Redis, Vercel, Render, GitHub Actions CI/CD, and React Native mobile logic (`mobile/`).
 
-Starting from the read-only baseline at `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`, the deep audit identified **15 confirmed defects** (High to Low severity) across fixed-deposit payout/update handling, cross-tenant vehicle link checks, Truth Layer/reconciliation corporate-action parity, snapshot breakdown completeness, tax transfer exclusions, AI baseline completeness, fail-closed Binance key checks, fail-closed workspace wipe cache purge, cron HTTP failure statuses, Wealth Vault insurance tax-cache invalidation, desktop/mobile Loans navigation & toast error formatting, Bond YTM convergence status reporting, net-worth credit-named liability parity, and XLSX ZIP streaming / XML DTD protection.
+Starting from the read-only baseline at `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`, the initial audit identified and fixed **15 confirmed defects** at `a70b28ee38f060bd9c94936a0821de8cd7eec459` (deployed cleanly to Vercel Production `dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`, CI run `51045724188` `8/8` passed, and scheduled backup run `50952035513` succeeded).
 
-All **15 code defects were fixed**, covered by **15 new regression tests** (`11` Vitest + `4` Pytest), committed and pushed to `main` at `a70b28ee38f060bd9c94936a0821de8cd7eec459`, built and deployed cleanly to Vercel Production (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`), and verified green across GitHub Actions **CI / Production Quality Gate** run `51045724188` (`8/8` jobs passed). In addition, scheduled **Nightly Supabase Database Backup** run `50952035513` was reviewed/approved and completed with status **`success`**, producing verified encrypted artifact `supabase-encrypted-backup-50952035513`.
+Subsequently, commit `09fd1e2b67e7cd0cf9b8e8c36108c118a3e67856` introduced `fetchAllPagedRows` pagination across `/api/v1/analytics/tax` ledgers, `calculation_engine/api/concurrency.py` bounded concurrency/backpressure, CycloneDX SBOM + Gitleaks CI stages, and cross-engine golden parity suites (`tests/fixtures/cross_engine_golden_corpus.json`). GitHub Actions run `51365584346` on `09fd1e2` failed in `Dependency Vulnerability, SBOM & Secret Scan Audit` (`npm audit --omit=dev` due to transitive `hono@4.13.20 <4.13.26` via `@modelcontextprotocol/sdk@1.32.2` / `@hono/node-server@2.1.11`, GHSA-fchq-xxfc-3c5m).
+
+The latest remediation pass on top of `09fd1e2` resolved:
+1. **Supply-chain & CI secret-scan readiness:** Upgraded `@modelcontextprotocol/sdk` (`1.32.3`), `@hono/node-server` (`2.1.13`), and transitive `hono` (`4.13.28`), verified `"overrides": { "dompurify": "^3.5.0" }` (`3.5.1`) with clean `npm ci` and `0` `npm audit --omit=dev` / `npm audit` vulnerabilities, replaced a `prod-cron-secret-...` test literal in `tests/apiRouteAuthCoverage.test.ts` with `test-cron-secret-...` so the CI tracked-file secret scan passes cleanly (`0` hits across `890` tracked files), and allowlisted the two synthetic `CRON_SECRET` test literals (`prod-cron-secret-at-least-32-chars!!`, `test-cron-secret-at-least-32-chars!!`) in `.gitleaks.toml` for full-history Gitleaks compatibility.
+2. **Security headers coverage:** Expanded `next.config.ts` `headers()` to cover `/(.*)`, `/api/:path*`, `/sw.js`, `/manifest.webmanifest`, and static assets alongside `src/proxy.ts` per-request nonce CSP, adding `frame-src 'none'`, `https://vitals.vercel-insights.com` in `connect-src`, and consistent `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` API CSP on `/api/*` in `src/proxy.ts`, verified via Vitest (`tests/securityHeaders.test.ts`), Playwright (`tests/e2e/security-headers.spec.ts`), and `next start` live HTTP probes across `10` routes.
+3. **Tax pagination & concurrency verification:** Verified `fetchAllPagedRows` across >1,000-row stock/MF tax ledgers (removing the old tax pagination limitation), strengthened tail-deletion rewind continuity and explicit `safeOpt` pagination-error propagation, added cancellation & multi-event-loop GC tests in `calculation_engine/testing/unit_tests/test_concurrency_backpressure.py`, and benchmarked Python ASGI + TS + PGlite concurrency at `10` / `100` / `1,000` requests (including resolving `.venv/bin/python` cleanly in `scripts/runConcurrencyBenchmark.ts`).
 
 ---
 
 ## 2. Latest Commit and Deployment Identifiers
 
-| Component | Identifier / Endpoint | Observed Deployed State (as of 2026-12-22) |
+| Component | Identifier / Endpoint | Observed State (as of 2026-12-24) |
 | --- | --- | --- |
-| Git Branch / Deployed Production Commit | `main` @ `a70b28ee38f060bd9c94936a0821de8cd7eec459` | Clean working tree prior to doc sync; supersedes audit baseline `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef` |
+| Latest Upstream Commit | `main` @ `09fd1e2b67e7cd0cf9b8e8c36108c118a3e67856` | Local remediation changes staged on top of `09fd1e2`; awaiting push, CI gate, and deployment |
+| Current Live Production Commit | `a70b28ee38f060bd9c94936a0821de8cd7eec459` | Currently deployed on Vercel (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`) until `09fd1e2` + remediation passes CI and deploys |
 | Vercel Project | `prj_LxWroQGDUvtyCES4T19Qvfh4zysb` (`arthax`) | Next.js (`bom1` region, `/api/py/(.*)` rewrite) |
-| Latest Vercel Production Deploy | `dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot` | `state: READY`, `target: production`, `githubCommitSha: a70b28ee38f060bd9c94936a0821de8cd7eec459`, `url: arthax-o8q4bqezj-technosarans-projects.vercel.app`, aliases `arthax.vercel.app` & `arthax.technosaran.me` |
-| Render Python Engine | `https://arthax-python-engine.onrender.com` | Configured via `PYTHON_BACKEND_URL` (auto-deploys `main` per `render.yaml`); `HTTP 200` (`service: arthax-python-analytics`, `runtime: render-container-python`, `ocr_available: true`, `numpy_accelerated: true`, `auth_enabled: true`) |
-| Vercel `/api/health` | `https://arthax.vercel.app/api/health` | `HTTP 200` (`{"success":true,"status":"ok","version":"2.0.0"}`) |
-| Vercel `/api/py/health` | `https://arthax.vercel.app/api/py/health` | `HTTP 200` (`runtime: vercel-serverless-python`, `ocr_available: false`, `numpy_accelerated: true`, `auth_enabled: true`) |
-| Production Supabase | `fvpfzbuoizzjwgekuhot` (PostgreSQL `17.11`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors, **non-empty** (`2` auth users, `2` `public.accounts` rows, `229` est. live tuples across `3` non-empty tables) |
-| Staging Supabase | `vpqsjvnfiilxxqpnfbqb` (PostgreSQL `17.12`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors (exact schema parity) |
-| Latest Passing CI Workflow | Run `51045724188` (`a70b28ee38f060bd9c94936a0821de8cd7eec459`) | `status: completed` / `conclusion: success` (`3m47s`, all `8/8` jobs passed) |
-| Latest Nightly Backup Run | Run `50952035513` (`52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`) | `status: completed` / `conclusion: success`; encrypted artifact `supabase-encrypted-backup-50952035513` (`77,189` bytes, expires `2027-01-21T11:30:11Z`) |
+| Render Python Engine | `https://arthax-python-engine.onrender.com` | Configured via `PYTHON_BACKEND_URL` (auto-deploys `main` per `render.yaml`) |
+| Production Supabase | `fvpfzbuoizzjwgekuhot` (PostgreSQL `17.11`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors, **non-empty** (untouched) |
+| Staging Supabase | `vpqsjvnfiilxxqpnfbqb` (PostgreSQL `17.12`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors |
+| Latest Passing Production CI Run | Run `51045724188` (`a70b28ee38f060bd9c94936a0821de8cd7eec459`) | `status: completed` / `conclusion: success` (`3m47s`, all `8/8` jobs passed) |
+| Failing Upstream CI Run Remediated | Run `51365584346` (`09fd1e2b67e7cd0cf9b8e8c36108c118a3e67856`) | Failed on `npm audit --omit=dev` (`hono <4.13.26`); remediated locally with `hono@4.13.28` (`0` vulnerabilities) |
+| Latest Nightly Backup Run | Run `50952035513` (`52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`) | `status: completed` / `conclusion: success`; encrypted artifact `supabase-encrypted-backup-50952035513` (`77,189` bytes) |
 
 ---
 
@@ -60,21 +65,22 @@ To keep evidence strictly grounded, every check falls into one of five explicit 
   8. `Next.js Production Build Gate` (`42s`)
 
 ### C. Verified Only in Staging or Locally (`PASS` within Scope)
-- **Live Staging Two-User & Anon RLS (`verifyStagingIsolation.ts`):** `0` cross-user rows visible across `10` core + `45` optional tables on Staging Supabase `vpqsjvnfiilxxqpnfbqb` using real staging JWTs.
-- **Controlled Hosted Staging Load Benchmark (`runStagingLoadTest.ts`):** `340` queries/RPCs across `10`/`25`/`50` concurrent staging workers (`0` errors, `0` cross-tenant leaks).
-- **Local Full-Suite Executions on `a70b28e`:** `npm test` (`153/153` files, `1133/1133` tests), `npm run test:py` (`471` passed, `3` warnings), `npm run test:e2e` (`4` Playwright journeys), `mobile` TS + `verifyAfceEngine.js` (`4/4`), `npm audit --omit=dev` (`0` vulnerabilities), `pip_audit -r requirements.txt --no-deps --disable-pip` (`No known vulnerabilities found`), secret scan (`0` unallowlisted patterns across `880` files), and `npm run build` (`97/97` routes).
-- **Local Concurrency Benchmark (`runConcurrencyBenchmark.ts --skip-live`):** TS embedded engine (`1000/1000` passed) and PGlite atomic RPC (`1000/1000` passed); Python ASGI passed `tier=10` and `tier=100`, saturating at `tier=1000` (see Section 10).
+- **Live Staging Two-User & Anon RLS (`verifyStagingIsolation.ts`):** `0` cross-user rows visible across `10` core + `45` optional tables on Staging Supabase `vpqsjvnfiilxxqpnfbqb` using real staging JWTs (verified at `a70b28e`).
+- **Controlled Hosted Staging Load Benchmark (`runStagingLoadTest.ts`):** `340` queries/RPCs across `10`/`25`/`50` concurrent staging workers (`0` errors, `0` cross-tenant leaks; verified at `a70b28e`).
+- **Local Full-Suite Executions on `09fd1e2` + Remediation:** `npm ci` (clean), `npm run typecheck` (`0` errors), `npm run lint` (`0` errors), `npm test` (`156/156` files, `1145/1145` tests), `npm run test:py` (`484` passed, `7` warnings), `npm run test:e2e` (`5/5` Playwright Chromium specs), `mobile` TS + `verifyAfceEngine.js` (`4/4`), `npm audit --omit=dev` (`0` vulnerabilities), `npm audit` (`0` vulnerabilities), isolated-venv `pip-audit -r requirements.txt --no-deps --disable-pip` (`No known vulnerabilities found`), Node & Python CycloneDX SBOM generation, tracked-file secret scan (`0` hits across `890` tracked files), and `npm run build` (`97/97` routes, plus live `next start` HTTP header verification across 10 routes).
+- **Local Concurrency Benchmark (`runConcurrencyBenchmark.ts --skip-live`):** TS embedded engine (`1000/1000` passed) and PGlite atomic RPC (`1000/1000` passed); Python ASGI passed `tier=10` (`10/10` HTTP `200`) and `tier=100` (`100/100` HTTP `200`), and under `tier=1000` simultaneous burst returned `384` HTTP `200` and shed/limited `616` requests (`544` HTTP `503 ENGINE_OVERLOADED` + `72` HTTP `429` on `/api/py/health`) — returning exit code `1` because `1,000` simultaneous Python ASGI requests exceed single-process concurrency capacity (see Section 10).
 
 ### D. Not Tested (`NOT TESTED`)
 - **Destructive / Mutating Operations Against Production:** Production data wipes, test-user deletions, schema resets, secret rotations, and load bursts against production endpoints/DB were intentionally **not executed** per audit safety rules.
+- **Local `gitleaks` CLI Binary Execution:** `gitleaks` CLI is not installed on the local verification host; full-history secret scanning runs in GitHub Actions via `gitleaks/gitleaks-action` using `.gitleaks.toml`, supplemented locally by the CI tracked-file secret scan (`0` hits across `890` files) and a git-history regex scan.
 - **Live Third-Party External Provider Roundtrips in CI:** Live authenticated Gmail inbox OAuth sync, live Zerodha Kite TOTP/session login, and live Binance `/sapi/v1/account/apiRestrictions` network calls are covered by unit/route tests with mocked provider responses rather than live brokerage/exchange credentials in CI.
 - **End-to-End Physical Hardware Mobile Build:** Mobile financial math (`verifyAfceEngine.js`) and mobile TypeScript (`mobile/npx tsc --noEmit`) passed; iOS/Android native store binary packaging was not executed.
 
 ### E. Accepted Limitations (`ACCEPTED LIMITATION`)
-- **1,000-Concurrency Python ASGI Saturation (Measured Real Defect / Architectural Limit):** Single-process Python ASGI failed `72/1000` requests at `1,000` simultaneous burst requests (`invariantPassed: false` at `tier=1000`; `0` errors at `tier=10` and `tier=100`).
+- **1,000-Concurrency Single-Process Python ASGI Backpressure Limit (Not Solved — Bounded via HTTP 503):** With `ARTHAX_PY_MAX_CONCURRENT_REQUESTS=16` and `ARTHAX_PY_QUEUE_WAIT_SECONDS=0.25`, single-process Python ASGI handles `10` (`10/10` OK) and `100` (`100/100` OK) concurrent bursts cleanly, but sheds excess compute requests (`544` HTTP `503 ENGINE_OVERLOADED` plus `72` HTTP `429` on `/api/py/health` out of `1,000` requests; `384/1000` HTTP `200`) under a `1,000` simultaneous burst. Multi-worker / multi-instance horizontal scaling would be required if sustained `1,000`-concurrency Python compute traffic were needed.
+- **Tax Ledger Pagination Safety Ceiling (25,000 Rows per Table):** `/api/v1/analytics/tax` now paginates all transaction and holding ledgers beyond `1,000` rows via `fetchAllPagedRows` (`pageSize=1000`, `maxPages=25`), failing explicitly with `PAGINATION_LIMIT_EXCEEDED` above `25,000` rows rather than silently truncating.
 - **Vercel Serverless Python Fallback Lacks Tesseract OCR:** `/api/py/health` on Vercel reports `ocr_available: false`; full OCR runs on Render (`ocr_available: true`), and scanned PDFs return explicit `SCANNED_PDF_OCR_UNAVAILABLE` guidance when OCR is unavailable.
 - **GitHub `production` Environment Gate on Scheduled Nightly Backups:** While `50952035513` was approved and succeeded, future scheduled runs remain configured with GitHub `environment: production` reviewer rules unless changed by repository owner decision.
-- **Tax Route Investment Transaction Page Cap:** `/api/v1/analytics/tax` uses standard Supabase `.select()` (default 1,000-row cap) rather than `fetchAllPagedRows` for `stock_transactions`/`mutual_fund_transactions` to preserve compatibility with existing route mocks.
 
 ---
 
@@ -82,20 +88,20 @@ To keep evidence strictly grounded, every check falls into one of five explicit 
 
 | Check | Classification | Status | Verified Output / Metrics |
 | --- | --- | --- | --- |
-| CI Run `51045724188` (`a70b28e`) | Automated CI | **PASS** | `completed` / `success`; all `8/8` jobs passed in `3m47s` |
+| CI Run `51045724188` (`a70b28e`) | Automated CI (Prod) | **PASS** | `completed` / `success`; all `8/8` jobs passed in `3m47s` |
+| CI Run `51365584346` (`09fd1e2`) | Automated CI (Failed) | **REMEDIATED LOCALLY** | Failed on `npm audit --omit=dev` (`hono@4.13.20 <4.13.26`); upgraded to `hono@4.13.28` locally |
 | Backup Run `50952035513` | Live Infra + CI | **PASS** | `completed` / `success`; Smoke Drill `33s`, DB Dump & Restore `2m39s`, artifact `77,189` bytes |
-| `npm run typecheck` & `lint` | CI & Local | **PASS** | Exit `0`; `tsc --noEmit` & `eslint` clean |
-| Mobile TS + `verifyAfceEngine.js` | CI & Local | **PASS** | Exit `0`; `4/4` math verification suites passed |
-| `npm test` (`vitest run --maxWorkers=2`) | CI & Local | **PASS** | `153/153` test files, `1133/1133` tests passed (`124.80s` standalone) |
-| `npm run test:py` (`pytest`) | CI & Local | **PASS** | `471` passed, `3` deprecation warnings (`49.20s`) |
-| PGlite Migration & SQL Security (`21` tests) | CI & Local | **PASS** | `4/4` test files, `21/21` passed across all 77 SQL migrations |
-| Playwright E2E (`core-journeys.spec.ts`) | CI & Local | **PASS** | `4/4` Chromium journeys passed (`3.5m` local / `3m11s` CI) |
-| `verifyStagingIsolation.ts` | Staging Infra | **PASS** | `0` cross-user leaks across `10` core + `45` optional tables |
-| `npm audit` & `pip_audit` | CI & Local | **PASS** | `0` npm prod vulnerabilities; `No known vulnerabilities found` in `requirements.txt` |
-| Secret Scan (`ci.yml`) | CI & Local | **PASS** | `0` unallowlisted secret patterns (`880` files local / all tracked files CI) |
-| `npm run build` | CI & Local | **PASS** | Next.js `16.5.2` (Turbopack) compiled `97/97` routes cleanly (`exit 0`) |
-| `runStagingLoadTest.ts` | Staging Infra | **PASS** | `340` ops across `10`/`25`/`50` concurrent workers, `0` errors, `0` leaks |
-| `runConcurrencyBenchmark.ts --skip-live` | Local | **ACCEPTED LIMITATION** | `ts_embedded_engines` (`1000/1000`) & `postgres_pglite_atomic_rpc` (`1000/1000`) passed; `python_fastapi_asgi` `tier=1000` dropped `72/1000` (`928` ok) |
+| `npm run typecheck` & `lint` | Local Verification | **PASS** | Exit `0`; `tsc --noEmit` & `eslint` clean |
+| Mobile TS + `verifyAfceEngine.js` | Local Verification | **PASS** | Exit `0`; `4/4` math verification suites passed |
+| `npm test` (`vitest run --maxWorkers=2`) | Local Verification | **PASS** | `156/156` test files, `1145/1145` tests passed (`30.87s`) |
+| `npm run test:py` (`pytest`) | Local Verification | **PASS** | `484` passed, `7` deprecation warnings (`46.40s`) |
+| Playwright E2E (`npm run test:e2e`) | Local Verification | **PASS** | `5/5` Chromium specs passed (`57.8s`), including HTTP security headers |
+| `npm audit --omit=dev` & `npm audit` | Local Verification | **PASS** | `0` prod vulnerabilities; `0` total vulnerabilities (`hono@4.13.28`, `dompurify@3.5.1`) |
+| `pip-audit` (`--no-deps --disable-pip`) | Local Verification | **PASS (ISOLATED)** | `No known vulnerabilities found` for `requirements.txt` in isolated venv (full transitive `pip-audit` runs in CI Python 3.12) |
+| CycloneDX SBOM Generation | Local Verification | **PASS** | `npm sbom --sbom-format=cyclonedx --omit=dev` & `pip-audit -f cyclonedx-json` generated cleanly |
+| Tracked-File Secret Scan | Local Verification | **PASS** | `0` unallowlisted secret patterns across `890` tracked files (fixed `tests/apiRouteAuthCoverage.test.ts:136`) |
+| `npm run build` & `next start` Headers | Local Verification | **PASS** | Next.js `16.5.2` (Turbopack) compiled `97/97` routes (`exit 0`); live `next start` verified security headers across 10 routes |
+| `runConcurrencyBenchmark.ts --skip-live` | Local Verification | **BOUNDED (503/429)** | `ts_embedded_engines` (`1000/1000`) & `postgres_pglite_atomic_rpc` (`1000/1000`) passed; `python_fastapi_asgi` `tier=10` (`10/10` OK), `tier=100` (`100/100` OK), `tier=1000` (`384` HTTP `200`, `544` HTTP `503`, `72` HTTP `429`) |
 
 ---
 
@@ -154,19 +160,21 @@ There are **zero open code defects** from the 15 discovered bugs; all 15 are fix
 | `25` workers (`25 x 4`) | `100` | `2576.00 ms` | `38.82 ops/s` | `295.28 ms` | `1076.69 ms` | `1341.61 ms` | `1663.03 ms` | `0` | `0` |
 | `50` workers (`50 x 4`) | `200` | `2596.18 ms` | `77.04 ops/s` | `312.63 ms` | `894.96 ms` | `1199.66 ms` | `1359.02 ms` | `0` | `0` |
 
-### Local Engine, PGlite WASM & FastAPI ASGI (`scripts/runConcurrencyBenchmark.ts --skip-live`)
+### Local Engine, PGlite WASM & FastAPI ASGI (Updated 2026-12-24 on `09fd1e2` + Remediation)
 
-| Component | Tier | Succeeded | Failed | Throughput | p50 | p95 | p99 | Max | Invariant |
+Measured with `npx tsx scripts/runConcurrencyBenchmark.ts --skip-live` (`ARTHAX_PY_MAX_CONCURRENT_REQUESTS=16`, `ARTHAX_PY_QUEUE_WAIT_SECONDS=0.25`):
+
+| Component | Tier | Succeeded (200) | Failed / Shed | Throughput | p50 | p95 | p99 | Max | Invariant / Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ts_embedded_engines` | `10` | `10` | `0` | `362.3/s` | `1.28 ms` | `15.30 ms` | `15.30 ms` | `15.30 ms` | `true` |
-| `ts_embedded_engines` | `100` | `100` | `0` | `2106.9/s` | `0.45 ms` | `0.64 ms` | `0.90 ms` | `0.94 ms` | `true` |
-| `ts_embedded_engines` | `1000` | `1000` | `0` | `2955.7/s` | `0.31 ms` | `0.59 ms` | `0.91 ms` | `2.86 ms` | `true` |
-| `postgres_pglite_atomic_rpc` | `10` | `10` | `0` | `174.4/s` | `43.77 ms` | `53.21 ms` | `53.21 ms` | `53.21 ms` | `true` (`outboxRows=5`) |
-| `postgres_pglite_atomic_rpc` | `100` | `100` | `0` | `369.3/s` | `195.92 ms` | `261.14 ms` | `266.31 ms` | `267.97 ms` | `true` (`outboxRows=50`) |
-| `postgres_pglite_atomic_rpc` | `1000` | `1000` | `0` | `463.8/s` | `1561.78 ms` | `2097.36 ms` | `2137.36 ms` | `2150.47 ms` | `true` (`outboxRows=500`) |
-| `python_fastapi_asgi` | `10` | `10` | `0` | `13.9/s` | `628.12 ms` | `714.28 ms` | `714.28 ms` | `714.28 ms` | `true` |
-| `python_fastapi_asgi` | `100` | `100` | `0` | `67.3/s` | `1152.93 ms` | `1413.62 ms` | `1423.52 ms` | `1424.21 ms` | `true` |
-| `python_fastapi_asgi` | `1000` | `928` | `72` | `78.8/s` | `9543.62 ms` | `11696.53 ms` | `11801.11 ms` | `11882.23 ms` | `false` (`72` saturated failures) |
+| `ts_embedded_engines` | `10` | `10` | `0` | `1952.0/s` | `0.22 ms` | `2.98 ms` | `2.98 ms` | `2.98 ms` | `true` |
+| `ts_embedded_engines` | `100` | `100` | `0` | `11269.9/s` | `0.09 ms` | `0.10 ms` | `0.11 ms` | `0.12 ms` | `true` |
+| `ts_embedded_engines` | `1000` | `1000` | `0` | `14261.6/s` | `0.06 ms` | `0.09 ms` | `0.11 ms` | `0.74 ms` | `true` |
+| `postgres_pglite_atomic_rpc` | `10` | `10` | `0` | `798.6/s` | `9.31 ms` | `11.49 ms` | `11.49 ms` | `11.49 ms` | `true` (`outboxRows=5`) |
+| `postgres_pglite_atomic_rpc` | `100` | `100` | `0` | `3862.2/s` | `19.16 ms` | `24.69 ms` | `25.17 ms` | `25.29 ms` | `true` (`outboxRows=50`) |
+| `postgres_pglite_atomic_rpc` | `1000` | `1000` | `0` | `5219.6/s` | `138.46 ms` | `184.74 ms` | `189.69 ms` | `190.71 ms` | `true` (`outboxRows=500`) |
+| `python_fastapi_asgi` | `10` | `10` | `0` | `121.2/s` | `72.07 ms` | `73.25 ms` | `73.25 ms` | `73.25 ms` | `true` (`statuses={'200': 10}`) |
+| `python_fastapi_asgi` | `100` | `100` | `0` | `896.1/s` | `49.94 ms` | `81.09 ms` | `81.74 ms` | `81.74 ms` | `true` (`statuses={'200': 100}`) |
+| `python_fastapi_asgi` | `1000` | `384` | `616` | `1529.0/s` | `270.22 ms` | `448.99 ms` | `518.93 ms` | `523.61 ms` | `false` (`statuses={'503': 544, '429': 72, '200': 384}`) |
 
 ---
 
@@ -190,17 +198,18 @@ There are **zero open code defects** from the 15 discovered bugs; all 15 are fix
 
 ## 13. Remaining Limitations
 
-- **Single-Process Python ASGI Saturation at 1,000 Concurrent Burst Requests (`ACCEPTED LIMITATION`):** Measured in `runConcurrencyBenchmark.ts --skip-live` (`python_fastapi_asgi` `tier=1000`: `928/1000` succeeded, `72/1000` failed, `p50: 9543.62 ms`, `p95: 11696.53 ms`, `p99: 11801.11 ms`, `max: 11882.23 ms`; `0` errors at `tier=10` and `tier=100`). TypeScript embedded engines (`1000/1000` @ `p95 0.59 ms`) and Render single-container limits make `1,000` simultaneous Python bursts a known architectural scaling ceiling.
+- **Single-Process Python ASGI Backpressure Shedding at 1,000 Concurrent Burst Requests (`ACCEPTED LIMITATION`):** `calculation_engine/api/concurrency.py` enforces `max_concurrent_requests=16` and `queue_wait_seconds=0.25s`, keeping the service responsive (health probes bypass the concurrency gate, `active_requests` returns to `0`, and `10`/`100` concurrency pass `100%`). At `1,000` simultaneous burst requests, `616/1000` requests are rejected/rate-limited (`544` HTTP `503 ENGINE_OVERLOADED` + `72` HTTP `429` on `/api/py/health`; `384/1000` HTTP `200`). The `1,000`-simultaneous-compute-request capacity ceiling in a single Python process is **not** solved and requires multi-instance horizontal scaling if sustained `1,000`-concurrency Python compute traffic is needed.
+- **Tax Ledger Pagination Safety Ceiling (`25,000` Rows per Table):** `/api/v1/analytics/tax` now uses `fetchAllPagedRows` across all tax holding and transaction ledgers (verified above `1,000` rows for stocks and mutual funds), with an intentional safety cap of `25,000` rows (`pageSize=1000`, `maxPages=25`) that fails explicitly with `PAGINATION_LIMIT_EXCEEDED` instead of silently truncating.
 - **Vercel Serverless Python OCR Availability (`ACCEPTED LIMITATION`):** Image-only PDFs fail safely with `SCANNED_PDF_OCR_UNAVAILABLE` if requests hit the Vercel Python fallback (`ocr_available: false`) instead of Render (`ocr_available: true`).
 - **GitHub `environment: production` Reviewer Policy on Future Scheduled Backups (`ACCEPTED LIMITATION`):** Unless `supabase_backup.yml` uses a non-review-gated environment, future scheduled `nightly-db-dump` runs pause for reviewer approval (as seen before manual approval of `50952035513`).
-- **Tax Investment Transaction Client Page Cap (`ACCEPTED LIMITATION`):** `/api/v1/analytics/tax` uses standard Supabase `.select()` (default 1,000-row cap per table) rather than `fetchAllPagedRows` for `stock_transactions` and `mutual_fund_transactions`.
-- **Unverified Live External Integrations & Exhaustive Guarantee Scope:** Live Zerodha/Binance/Gmail credentialed network flows were verified via mocked route/unit tests rather than production credentials (`NOT TESTED`), and green CI/staging/live checks do not prove zero undiscovered edge-case bugs under untested inputs.
+- **Unverified Live External Integrations, Local `gitleaks` Binary & Exhaustive Guarantee Scope:** Live Zerodha/Binance/Gmail credentialed network flows were verified via mocked route/unit tests rather than production credentials (`NOT TESTED`), `gitleaks` CLI was not installed locally (enforced in CI via `gitleaks/gitleaks-action`), and green local/CI checks do not prove zero undiscovered edge-case bugs under untested inputs.
 
 ---
 
 ## 14. Final Release Recommendation
 
-**Status: RELEASED & VERIFIED FOR CURRENT SCOPE (`a70b28ee38f060bd9c94936a0821de8cd7eec459`).**
+**Status: LOCAL REMEDIATION VERIFIED — PENDING PUSH, CI RUN, AND PRODUCTION DEPLOYMENT (Live Production Currently at `a70b28e`).**
 
-- Production (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`), CI (`51045724188` — `8/8` jobs), Nightly Backup (`50952035513` — encrypted dump & ephemeral restore), Production/Staging database parity (`77` migrations, `57/57` RLS tables, non-empty production DB preserved), and Staging two-user RLS & concurrency benchmarks all passed without security bypasses or data modifications.
-- Continue tracking the `1,000`-concurrency Python ASGI saturation ceiling if user load approaches high simultaneous Python calculation traffic beyond single-container Render limits.
+- Live production (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`) remains cleanly at `a70b28ee38f060bd9c94936a0821de8cd7eec459` with Production/Staging database parity (`77` migrations, `57/57` RLS tables, non-empty production DB untouched) and verified nightly backup (`50952035513`).
+- All local release gates (`npm ci`, `typecheck`, `lint`, `npm test` `156/156` files / `1145/1145` tests, `npm run test:py` `484` passed, `npm run test:e2e` `5/5`, `npm run build` `97/97`, `npm audit --omit=dev` `0` vulnerabilities, `pip-audit`, CycloneDX SBOMs, and tracked-file secret scan `0` hits) passed on `09fd1e2` + local remediation.
+- **Next Gate:** Push remediated changes, verify all GitHub Actions jobs (including `gitleaks/gitleaks-action` and full transitive Python 3.12 `pip-audit`) pass on the new commit, and only then promote to production.

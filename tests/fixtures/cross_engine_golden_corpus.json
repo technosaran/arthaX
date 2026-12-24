@@ -65,6 +65,19 @@
         "new_taxable_income": 925000,
         "old_taxable_income": 800000
       }
+    },
+    {
+      "name": "zero_income_edge_case",
+      "inputs": {
+        "gross_income": 0,
+        "assessment_year": "2027-2028",
+        "deductions_80c": 150000
+      },
+      "expected": {
+        "new_taxable_income": 0,
+        "new_total_tax": 0.0,
+        "old_taxable_income": 0
+      }
     }
   ],
   "fixed_income_fd": [
@@ -108,6 +121,16 @@
       "payout_method": "CUMULATIVE",
       "expected_maturity": 0.0,
       "expected_interest": 0.0
+    },
+    {
+      "name": "zero_rate_leap_year_edge_case",
+      "principal": 100000,
+      "rate_pct": 0,
+      "tenure_days": 366,
+      "compounding_per_year": 4,
+      "payout_method": "CUMULATIVE",
+      "expected_maturity": 100000.0,
+      "expected_interest": 0.0
     }
   ],
   "net_worth": [
@@ -133,6 +156,21 @@
         "total_assets": 357500.3,
         "total_liabilities": 45000.3,
         "net_worth": 312500.0
+      }
+    },
+    {
+      "name": "negative_net_worth_and_overpaid_credit_card_surplus",
+      "inputs": {
+        "accounts": [
+          { "name": "SBI Checking", "type": "Checking", "classification": "asset", "balance": 10000.0 },
+          { "name": "HDFC Credit Card", "type": "Credit Card", "classification": "liability", "balance": -2500.0 },
+          { "name": "Personal Loan", "type": "Loan", "classification": "liability", "balance": 50000.0 }
+        ]
+      },
+      "expected": {
+        "total_assets": 12500.0,
+        "total_liabilities": 50000.0,
+        "net_worth": -37500.0
       }
     }
   ]

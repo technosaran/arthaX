@@ -139,7 +139,9 @@ export async function fetchAllPagedRows<T>(
         }
       }
       if (batchIdSet.size > 0) {
-        const hasOverlapAnchor = lastPageTailIds.some((id) => batchIdSet.has(id));
+        const hasOverlapAnchor =
+          lastPageTailIds.some((id) => batchIdSet.has(id)) ||
+          (backfillRetries > 0 && Array.from(batchIdSet).some((id) => seenIds.has(id)));
         if (!hasOverlapAnchor) {
           if (backfillRetries < 3 && offset > 0) {
             backfillRetries += 1;

@@ -118,3 +118,72 @@ def test_request_timeout_returns_504_and_releases_slot(monkeypatch):
             assert conc["timed_out_total"] == 1
 
     asyncio.run(_run())
+
+
+def test_request_cancellation_releases_semaphore_and_active_count(monkeypatch):
+    monkeypatch.setenv("ARTHAX_PY_MAX_CONCURRENT_REQUESTS", "1")
+    monkeypatch.setenv("ARTHAX_PY_QUEUE_WAIT_SECONDS", "2.0")
+    monkeypatch.setenv("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", "5.0")
+
+    orig = py_api.calculate_runway_logic
+
+    def slow_runway(*args, **kwargs):
+        time.sleep(0.25)
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(py_api, "calculate_runway_logic", slow_runway)
+    payload = {"liquid_cash": 100000, "monthly_expenses": [10000, 12000, 11000]}
+
+    async def _run():
+        transport = httpx.ASGITransport(app=py_api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            t_exec = asyncio.create_task(client.post("/api/py/forecast/runway", json=payload))
+            await asyncio.sleep(0.05)
+
+            # Queue a second task while slot is held, then cancel it before it acquires
+            t_queued = asyncio.create_task(client.post("/api/py/forecast/runway", json=payload))
+            await asyncio.sleep(0.03)
+            t_queued.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_queued
+
+            # Cancel the active executing task too and confirm semaphore slot recovers cleanly
+            t_exec.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t_exec
+
+            await asyncio.sleep(0.25)
+            health_res = await client.get("/api/py/health")
+            assert health_res.status_code == 200
+            assert health_res.json()["concurrency"]["active_requests"] == 0
+
+            monkeypatch.setattr(py_api, "calculate_runway_logic", orig)
+            res_ok = await client.post("/api/py/forecast/runway", json=payload)
+            assert res_ok.status_code == 200
+
+    asyncio.run(_run())
+
+
+def test_multi_event_loop_isolation_and_weakref_gc_cleanup(monkeypatch):
+    import gc
+    from calculation_engine.api.concurrency import _CONCURRENCY_LIMITER
+
+    monkeypatch.setenv("ARTHAX_PY_MAX_CONCURRENT_REQUESTS", "2")
+    monkeypatch.setenv("ARTHAX_PY_QUEUE_WAIT_SECONDS", "0.0")
+
+    async def _hit():
+        transport = httpx.ASGITransport(app=py_api.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            r = await client.post(
+                "/api/py/forecast/runway",
+                json={"liquid_cash": 50000, "monthly_expenses": [5000, 6000]},
+            )
+            assert r.status_code == 200
+
+    # Run across multiple sequential event loops (simulating pytest/worker loop churn)
+    for _ in range(3):
+        asyncio.run(_hit())
+
+    gc.collect()
+    assert len(_CONCURRENCY_LIMITER._loop_semaphores) == 0
+    assert py_api.get_concurrency_snapshot()["active_requests"] == 0

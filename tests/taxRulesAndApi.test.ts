@@ -905,4 +905,165 @@ describe("Tax Analytics & Self-Updating Rules API Routes", () => {
       [990, 1989],
     ]);
   });
+
+  it("handles concurrent inserts/deletes during tax pagination and fails explicitly on pagination limit or DB errors", async () => {
+    const mockedAuth = vi.mocked(getAuthenticatedUser);
+    const mockedSupabase = supabaseAdmin as unknown as { from: ReturnType<typeof vi.fn> };
+    mockedAuth.mockResolvedValue({
+      user: { id: TEST_USER_ID } as User,
+      userId: TEST_USER_ID,
+      error: null,
+    });
+
+    // 1. Concurrent insert during page 2 of stock_transactions (>1,000 rows) must neither drop nor double-count
+    const dynamicStocks = [
+      ...Array.from({ length: 1005 }, (_, idx) => ({
+        id: `dyn-buy-${idx}`,
+        symbol: "INFY",
+        type: "BUY",
+        quantity: 1,
+        price: 100,
+        split_ratio: null,
+        brokerage_charges: 0,
+        transaction_date: "2026-04-05",
+        created_at: "2026-04-05T00:00:00Z",
+      })),
+      {
+        id: "dyn-sell-1",
+        symbol: "INFY",
+        type: "SELL",
+        quantity: 1005,
+        price: 150,
+        split_ratio: null,
+        brokerage_charges: 0,
+        transaction_date: "2026-09-10",
+        created_at: "2026-09-10T00:00:00Z",
+      },
+    ];
+    let stockRangeCall = 0;
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "stock_transactions") {
+        const chain: Record<string, unknown> = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          order: vi.fn(() => chain),
+          range: vi.fn(async (from: number, to: number) => {
+            stockRangeCall += 1;
+            if (stockRangeCall === 2) {
+              // Concurrent insert at beginning shifts rows right by 2, overlapping with page 1 tail
+              dynamicStocks.unshift(
+                {
+                  id: "dyn-buy-ins-a",
+                  symbol: "INFY",
+                  type: "BUY",
+                  quantity: 1,
+                  price: 100,
+                  split_ratio: null,
+                  brokerage_charges: 0,
+                  transaction_date: "2026-04-01",
+                  created_at: "2026-04-01T00:00:00Z",
+                },
+                {
+                  id: "dyn-buy-ins-b",
+                  symbol: "INFY",
+                  type: "BUY",
+                  quantity: 1,
+                  price: 100,
+                  split_ratio: null,
+                  brokerage_charges: 0,
+                  transaction_date: "2026-04-02",
+                  created_at: "2026-04-02T00:00:00Z",
+                }
+              );
+            }
+            return { data: dynamicStocks.slice(from, to + 1), error: null };
+          }),
+        };
+        return chain as unknown as FromResult;
+      }
+      return createQueryChain([]);
+    });
+
+    const concurrentRes = await getTaxAnalysis(
+      new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true")
+    );
+    const concurrentJson = await concurrentRes.json();
+    expect(concurrentRes.status).toBe(200);
+    // All 1,005 sold units matched against 100-cost lots -> 50,250 STCG, 0 unmatched
+    expect(concurrentJson.data.realized.equityStcgGain).toBe(50250);
+    expect(concurrentJson.data.unmatchedSellLots).toHaveLength(0);
+
+    // 2. Explicit failure when >25,000 rows exceed pagination safety ceiling
+    const overLimitRows = Array.from({ length: 25001 }, (_, idx) => ({
+      id: `limit-buy-${idx}`,
+      symbol: "TCS",
+      type: "BUY",
+      quantity: 1,
+      price: 100,
+      transaction_date: "2026-04-05",
+    }));
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "stock_transactions") {
+        const chain: Record<string, unknown> = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          order: vi.fn(() => chain),
+          range: vi.fn(async (from: number, to: number) => ({
+            data: overLimitRows.slice(from, to + 1),
+            error: null,
+          })),
+        };
+        return chain as unknown as FromResult;
+      }
+      return createQueryChain([]);
+    });
+
+    const limitRes = await getTaxAnalysis(
+      new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true")
+    );
+    expect(limitRes.status).toBe(500);
+    const limitJson = await limitRes.json();
+    expect(limitJson.success).toBe(false);
+
+    // 3. Explicit failure when middle page query returns a database error
+    let errPage = 0;
+    mockedSupabase.from.mockImplementation((table: string) => {
+      if (table === "user_settings") return createQueryChain({ tax_rule_overrides: {} });
+      if (table === "mutual_fund_transactions") {
+        const chain: Record<string, unknown> = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          order: vi.fn(() => chain),
+          range: vi.fn(async (from: number, to: number) => {
+            errPage += 1;
+            if (errPage === 2) {
+              return { data: null, error: { code: "57014", message: "statement timeout on page 2" } };
+            }
+            return {
+              data: overLimitRows.slice(from, to + 1).map((r, i) => ({
+                id: `mferr-${from + i}`,
+                scheme_code: "120503",
+                type: "BUY",
+                units: 1,
+                nav: 50,
+                transaction_date: "2026-04-05",
+              })),
+              error: null,
+            };
+          }),
+        };
+        return chain as unknown as FromResult;
+      }
+      return createQueryChain([]);
+    });
+
+    const dbErrRes = await getTaxAnalysis(
+      new NextRequest("http://localhost:3000/api/v1/analytics/tax?ay=2027-2028&refresh=true")
+    );
+    expect(dbErrRes.status).toBe(500);
+    const dbErrJson = await dbErrRes.json();
+    expect(dbErrJson.success).toBe(false);
+  });
 });
