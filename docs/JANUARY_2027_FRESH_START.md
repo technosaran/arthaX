@@ -43,3 +43,17 @@ If the owner explicitly authorizes wiping pre-launch test accounts/data from Pro
 1. **Verified Encrypted Backup First:** Run `.github/workflows/supabase_backup.yml` and verify the downloaded `.sql.gz.enc` artifact restores cleanly via `scripts/verifyBackupRestore.sh`.
 2. **Staging Wipe Drill First:** Exercise `npx tsx scripts/verifyFreshStartReadiness.ts --target staging --execute-staging-wipe --user-id <staging_test_uid> --full-account-erasure` against Staging (`vpqsjvnfiilxxqpnfbqb`), confirming `0` remaining rows across all `54` `VERIFICATION_TABLES`, `accounts` reset to `Cash in Hand = 0.00`, `transaction_revisions` purged via `fn_purge_user_revisions_for_account_deletion`, and `financial-vault` storage emptied via `purgeUserVaultBucket`.
 3. **Authorized Production Execution & Fresh-User Verification:** Only with explicit owner authorization, execute the same verified sequence for each pre-launch test user, delete test auth accounts if desired, verify `0` live financial rows via `verifyFreshStartReadiness.ts --target production`, and sign up a fresh user to verify clean onboarding.
+
+---
+
+## 5. User-Initiated Workspace Wipe: Exact Scope (`POST /api/v1/workspace/wipe` + `fn_wipe_user_data`)
+
+- **What it removes:**
+  1. All rows belonging to `user_id` across all `54` user-owned tables (`expenses`, `income`, `transfers`, `budgets`, `canonical_transactions`, `bank_statements`, `statement_attachment_jobs`, `statement_password_hints`, `stock_*`, `mutual_fund_*`, `bond_*`, `bullion_*`, `crypto_*`, `fno_*`, `investment_statements`, `family_*`, `gmail_integrations`, `zerodha_integrations`, `binance_integrations`, `automation_jobs`, `user_classification_rules`, `net_worth_snapshots`, `idempotency_keys`, `job_outbox`, `oauth_state_nonces`, `recurring_*`, `calculation_audit_logs`, `financial_audit_logs`, `reconciliation_issues`, `investment_journal_entries`, `financial_life_events`, `financial_document_vault`, `real_estate_properties`, `insurance_policies`, `retirement_accounts`, `loans`, `fixed_deposits`, `vehicles`, `in_app_notifications`, `notification_preferences`, `ai_copilot_*`).
+  2. All custom/bank `accounts` (preserving/recreating the default `Cash in Hand` account with `balance = 0.00`).
+  3. All private documents under `financial-vault/<userId>/...` in Supabase Storage (`purgeUserVaultBucket`), distributed Redis caches, personal MCP tokens (`verifyAndPurgeUserCaches`), and best-effort Google OAuth token revocation.
+  4. `user_settings` Telegram linkage fields (`telegram_chat_id`, `telegram_username`, `telegram_link_token`, `telegram_linked_at`) and JSONB overrides (`tax_rule_overrides`, `tax_regime_assumptions`, `retirement_assumptions`).
+- **What it preserves:**
+  1. The user's `auth.users` authentication identity and base `user_settings` profile row (`id`, `name`, `theme`).
+  2. Immutable append-only `transaction_revisions` audit history (enforced by `fn_block_transaction_revision_mutation`; purged only on full account deletion `DELETE /api/v1/user/account` via `service_role`-only `fn_purge_user_revisions_for_account_deletion`).
+  3. All other tenants' records and system-level `cron_execution_locks`.

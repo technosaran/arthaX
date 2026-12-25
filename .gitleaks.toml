@@ -30,4 +30,7 @@ regexes = [
   '''ci-smoke-drill-passphrase-not-for-prod-2026!''',
   '''prod-cron-secret-at-least-32-chars!!''',
   '''test-cron-secret-at-least-32-chars!!''',
+  # Synthetic unit-test fixtures introduced in 0dce91c8dba1c4570ea7887a9a188e20731dd4e2 (verified non-production):
+  '''test-internal-key-evolution-2027''',
+  '''GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ''',
 ]
