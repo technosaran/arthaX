@@ -71,10 +71,16 @@ class ConcurrencyLimiter:
     def request_timeout_seconds() -> float:
         return _env_float("ARTHAX_PY_REQUEST_TIMEOUT_SECONDS", 45.0, minimum=0.05, maximum=300.0)
 
+    def _prune_closed_loops_locked(self) -> None:
+        closed = [k for k in self._loop_semaphores if k.is_closed()]
+        for k in closed:
+            self._loop_semaphores.pop(k, None)
+
     def _get_semaphore(self) -> asyncio.Semaphore:
         loop = asyncio.get_running_loop()
         limit = self.max_concurrent_requests()
         with self._lock:
+            self._prune_closed_loops_locked()
             existing = self._loop_semaphores.get(loop)
             if existing is not None and existing[0] == limit:
                 return existing[1]
@@ -91,6 +97,7 @@ class ConcurrencyLimiter:
 
     def snapshot(self) -> Dict[str, float | int]:
         with self._lock:
+            self._prune_closed_loops_locked()
             return {
                 "active_requests": self._active_requests,
                 "max_concurrent_requests": self.max_concurrent_requests(),

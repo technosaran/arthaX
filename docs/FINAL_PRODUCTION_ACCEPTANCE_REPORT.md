@@ -1,13 +1,13 @@
 # ArthaX — Final Production Acceptance Audit Report
 
-- **Audit Date:** 2026-12-24
+- **Audit Date:** 2026-12-25
 - **Repository:** `technosaran/arthaX`
 - **Audit Baseline Commit:** `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`
-- **Prior Production Checkpoint:** `a70b28ee38f060bd9c94936a0821de8cd7eec459` (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`)
-- **Latest Verified Commit (Live Production):** `aacbd4ac2264d6c7d956d1b680ec2fa715219580` (`main`)
-- **Latest Vercel Production Deployment:** `dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX` (`READY` / GitHub `Vercel` status `success`)
+- **Prior Production Checkpoints:** `a70b28ee38f060bd9c94936a0821de8cd7eec459` (`dpl_6dFydBCzxjJBz3AeQzFBxKG6yzot`), `aacbd4ac2264d6c7d956d1b680ec2fa715219580` (`dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX`)
+- **Latest Verified Commit (Live Production):** `998e0e99816047f959df19232097e952c142d70a` (`main`)
+- **Latest Vercel Production Deployment:** `dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8` (`READY` / GitHub `Vercel` status `success`)
 - **Production URLs:** `https://arthax.vercel.app` (aliases: `arthax.vercel.app`, `arthax.technosaran.me`)
-- **Overall Release Status:** **PRODUCTION VERIFIED & RELEASE GATES PASSED (`aacbd4a` / `dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX`; Documentation Synchronized Only — No Re-deployment Required)**
+- **Overall Release Status:** **APPLICATION CI & LIVE SMOKE VERIFIED (`998e0e9` / `dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8` / CI `51768021751` / Smoke `51771675786`); UNATTENDED BACKUP VERIFICATION BLOCKED ON `production-backup` SECRETS & STALLED SCHEDULE QUEUE (`51209661803` -> `51693625700`)**
 
 > **Accuracy & Scope Note:** Passing these CI gates, deployment checks, safe read-only production HTTP probes, staging isolation tests, and local benchmarks demonstrates correctness and reliability across the verified code paths, fixtures, and bounded test conditions. It does **not** constitute a claim of unlimited scalability or that zero unknown bugs exist under untested inputs or conditions.
 
@@ -32,17 +32,19 @@ A full-stack production acceptance, reliability, financial correctness, security
 
 ## 2. Latest Commit and Deployment Identifiers
 
-| Component | Identifier / Endpoint | Verified State (2026-12-24) |
+| Component | Identifier / Endpoint | Verified State (2026-12-25) |
 | --- | --- | --- |
-| Latest Verified Main Commit | `main` @ `aacbd4ac2264d6c7d956d1b680ec2fa715219580` | Live in Vercel production (`dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX`); CI run `51503000530` `success` (`8/8` jobs) |
-| Latest Vercel Production Deployment | `dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX` (`prj_LxWroQGDUvtyCES4T19Qvfh4zysb`) | `READY` (GitHub `Vercel` commit status `success` at `2026-12-24T03:45:15Z`, linked to `aacbd4a`) |
-| Production Aliases Verified | `https://arthax.vercel.app`, `https://arthax.technosaran.me` | Live GET smoke checks `200 OK` with `aacbd4a` security headers (`bom1` Next.js deployment) |
+| Latest Verified Main Commit | `main` @ `998e0e99816047f959df19232097e952c142d70a` | Live in Vercel production (`dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8`); CI run `51768021751` `success` (`8/8` jobs) |
+| Latest Vercel Production Deployment | `dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8` (`https://arthax-eel2mj8vx-technosarans-projects.vercel.app`) | `READY` (`2026-12-25T15:38:17+05:30` / GitHub `Vercel` commit status `success` at `2026-12-25T10:09:06Z`, linked to `998e0e9`) |
+| Production Aliases Verified | `https://arthax.vercel.app`, `https://arthax.technosaran.me` | Live GET smoke checks `200 OK` across `/`, `/login`, `/privacy`, `/terms`, `/api/health`, `/api/py/health` with security headers (`bom1`) |
 | Render Python Engine | `https://arthax-python-engine.onrender.com` | Live `GET /api/py/health` `200 OK` (`render-container-python`, `ocr_available: true`, `max_concurrent_requests: 16`) |
+| Latest Production Smoke Check | Run `51771675786` (`workflow_dispatch` on `998e0e9`, job `160050271424`) | `status: completed` / `conclusion: success` (`12s`, `2026-12-25T10:37:29Z`; public + `CRON_SECRET` authenticated `/api/health`, Vercel & Render `/api/py/health`) |
 | Production Supabase | `fvpfzbuoizzjwgekuhot` (PostgreSQL `17.11`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors, **non-empty** (untouched) |
 | Staging Supabase | `vpqsjvnfiilxxqpnfbqb` (PostgreSQL `17.12`) | `77` migrations, `57` public tables (`57` RLS enabled), `186` policies, `0` security/perf advisors |
-| Latest Passing CI Run | Run `51503000530` (`aacbd4ac2264d6c7d956d1b680ec2fa715219580`) | `status: completed` / `conclusion: success` (`3m47s`, all `8/8` jobs passed; SBOM & Gitleaks SARIF artifacts uploaded) |
-| Prior Failed Run Remediated | Run `51365584346` (`09fd1e2b67e7cd0cf9b8e8c36108c118a3e67856`) | Remediated in `aacbd4a` (`hono@4.13.28` + test secret string cleanup + `.gitleaks.toml`) |
-| Latest Nightly Backup Run | Run `50952035513` (`52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`) | `status: completed` / `conclusion: success`; encrypted artifact `supabase-encrypted-backup-50952035513` (`77,189` bytes) |
+| Latest Passing CI Run | Run `51768021751` (`998e0e99816047f959df19232097e952c142d70a`) | `status: completed` / `conclusion: success` (`5m19s`, `2026-12-25T10:08:17Z` -> `10:13:36Z`, all `8/8` jobs passed) |
+| Prior Passing CI Baseline | Run `51503000530` (`aacbd4ac2264d6c7d956d1b680ec2fa715219580`) | `status: completed` / `conclusion: success` (`3m47s`, all `8/8` jobs passed; SBOM & Gitleaks SARIF artifacts uploaded) |
+| Latest Completed Backup Run | Run `50952035513` (`52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`) | `status: completed` / `conclusion: success`; encrypted artifact `supabase-encrypted-backup-50952035513` (`77,189` bytes, SHA-256 `3d31b8744300360afd6343af92cffb924962a0aa09d09e3a3dc4d445791e716d`) |
+| Pending Scheduled Backup Run | Run `51693625700` (`79e712783d5cfaad06206a80c561e76b39be3613`) | `status: pending` (`jobs: []`); blocked in `supabase-nightly-backup-schedule` concurrency group behind `51209661803` (`waiting` on `production` reviewer approval) |
 
 ---
 
@@ -241,3 +243,26 @@ Following the 2026-12-25 repository-wide audit, Phases 1–4 were executed local
   - Replaced the public RFC 4648 TOTP example seed in `.env.example` and added production/staging placeholder seed rejection in `zerodhaAutoLogin.ts` and `envIsolation.ts`.
 - **Phase 3 & 4 (Architecture & Documentation Hygiene):**
   - Documented canonical contracts in `docs/architecture/FINANCIAL_CONTRACTS.md`, decomposed domain helpers/components out of `src/app/api/v1/analytics/tax/route.ts` (`taxAnalysisExport.ts`, `taxMfClassifier.ts`), `src/app/api/webhooks/telegram/route.ts` (`telegramPortfolioCommands.ts`), and `src/components/SettingsSection.tsx` (`SettingsStatementsTab.tsx`, `SettingsDangerTab.tsx`), and marked superseded historical audit reports (`PRODUCTION_READINESS_AUDIT_2027.md`, `PRODUCT_GAP_ANALYSIS.md`, `docs/audit/REMAINING_RISKS.md`).
+
+---
+
+## 16. Backup & Release Operations Verification (2026-12-25 on `998e0e9`)
+
+### A. Pending Scheduled Backup Run Root Cause (`51693625700`)
+- **Observed Run State:** `Nightly Supabase Database Backup` run `51693625700` (`event: schedule`, `created_at: 2026-12-25T00:24:48Z`, `head_sha: 79e712783d5cfaad06206a80c561e76b39be3613`) has `status: pending`, `jobs: []`, and `pending_deployments: []` (check suite `139702259355` with `0` check runs).
+- **Root Cause:** `.github/workflows/supabase_backup.yml` uses workflow-level concurrency `group: supabase-nightly-backup-${{ github.event_name }}` with `cancel-in-progress: false`. Prior scheduled run `51209661803` (`created_at: 2026-12-23T00:35:11Z`, `head_sha: 7718e035ca8652a508d97109b69651092bb3cee6`) is still `waiting` because job `158172846164` (`Encrypted Supabase DB Dump & Restore Verification`) targeted `environment: production` (`id: 30301864590`), which has a `required_reviewers` gate (`technosaran`). Because `51209661803` still holds the active concurrency slot in `supabase-nightly-backup-schedule`, GitHub Actions queued `51473847797` (`2026-12-24T00:32:01Z`) as `pending`, and when `51693625700` triggered on `2026-12-25T00:24:48Z`, GitHub cancelled `51473847797` (at `2026-12-25T00:24:50Z`, due to the single-pending-run limit per concurrency group) and left `51693625700` in `pending` with zero jobs. Additionally, `51693625700` ran on commit `79e7127` prior to `0dce91c` switching `supabase_backup.yml` to `production-backup`.
+
+### B. `production-backup` Environment & Secrets Verification
+- **Environment Protection (`PASS`):** GitHub environment `production-backup` (`id: 32110521143`, created `2026-12-25T10:08:28Z`) has `protection_rules: []` (no `required_reviewers`, no wait timer), `deployment_branch_policy: null`, and `can_admins_bypass: true`. On `main` (`998e0e9`), `supabase_backup.yml` line 182 routes `schedule` runs and default `workflow_dispatch` runs to `production-backup`, confirming scheduled runs will not require manual reviewer approval once the stalled `schedule` concurrency queue is cleared.
+- **Required Backup Secrets (`BLOCKED`):** Inspecting `production-backup` secrets via GitHub API shows **only** `SUPABASE_PROJECT_ID` (`2026-12-25T10:08:30Z`) is configured. `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE` are **not** configured in `production-backup` (they currently reside only in the reviewer-gated `production` environment).
+- **Blocked Operations:** Because `production-backup` is missing `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE`, triggering a manual backup on `production-backup`, verifying a newly produced encrypted `.sql.gz.enc` artifact, SHA-256 checksum, AES-256-GCM decryption, isolated Postgres 17 restore, and confirming the backup's production Supabase project (`fvpfzbuoizzjwgekuhot`) via a `production-backup` run are **BLOCKED** pending secret provisioning (and owner cancellation of stalled `schedule` runs `51209661803` and `51693625700`).
+
+### C. Latest Deployment (`998e0e9`) & Production Smoke Verification (`PASS`)
+- **CI Quality Gate (`PASS`):** Run `51768021751` (`998e0e99816047f959df19232097e952c142d70a`, `2026-12-25T10:08:17Z` -> `10:13:36Z`) passed all `8/8` jobs (`160038491518`, `160038491689`, `160038491680`, `160038491696`, `160038491490`, `160038491710`, `160038491268`, `160040141645`).
+- **Vercel Production Deployment (`PASS`):** `dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8` (`https://arthax-eel2mj8vx-technosarans-projects.vercel.app`, `target: production`, `status: Ready`, created `2026-12-25T15:38:17+05:30`, GitHub `Vercel` commit status `success` at `2026-12-25T10:09:06Z`), serving aliases `https://arthax.vercel.app` and `https://arthax.technosaran.me`.
+- **Production Smoke Check Workflow (`PASS`):** Run `51771675786` (`workflow_dispatch` on `998e0e9`, job `160050271424`, `2026-12-25T10:37:29Z`, `12s`) passed all assertions:
+  - Public `GET /api/health` -> `200 OK` (`status: "ok"`, `requestId: req_fea66e5c323e92a7`).
+  - Authenticated (`CRON_SECRET`) `GET /api/health` -> `200 OK` (`database: healthy`, `calculationEngine: { status: "healthy", configured: true, reachable: true, ready: true }`, `requestId: req_94194986f317f9e5`).
+  - Vercel `GET /api/py/health` -> `200 OK` (`status: "healthy"`, `ready: true`, `runtime: "vercel-serverless-python"`, `numpy_accelerated: true`, `ocr_available: false`, `auth_enabled: true`).
+  - Render `GET https://arthax-python-engine.onrender.com/api/py/health` -> `200 OK` (`status: "healthy"`, `ready: true`, `runtime: "render-container-python"`, `ocr_available: true`, `auth_enabled: true`).
+- **Direct Read-Only GET Probes (`PASS`):** Verified `200 OK` with `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and CSP headers across `https://arthax.vercel.app` (`/`, `/login`, `/privacy`, `/terms`, `/api/health`, `/api/py/health`) and `https://arthax.technosaran.me` (`/`, `/api/health`), plus `200 OK` on `https://arthax-python-engine.onrender.com/api/py/health`.

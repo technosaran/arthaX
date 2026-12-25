@@ -1,7 +1,7 @@
 # ArthaX — System Architecture
 
-**Updated:** 2026-12-19  
-**Stack:** Next.js `16.5.2` (App Router, TypeScript), React `19`, FastAPI Python `3.12` AFCE, Supabase PostgreSQL (`RLS`), Upstash Redis, Expo React Native (`mobile/`).
+**Updated:** 2026-12-25  
+**Stack:** Next.js `16.5.3` (App Router, TypeScript), React `19`, FastAPI Python `3.12` AFCE, Supabase PostgreSQL (`RLS`), Upstash Redis, Expo React Native (`mobile/`).
 
 ---
 

@@ -1,6 +1,6 @@
 # ArthaX — Backup & Disaster Recovery Procedure
 
-**Updated:** 2026-12-21  
+**Updated:** 2026-12-25  
 **Workflows & Scripts:** `.github/workflows/supabase_backup.yml`, `scripts/backupCrypto.mjs`, `scripts/verifyBackupRestore.sh`, `scripts/backupVerify.sql`  
 **Full Technical Spec:** [docs/DISASTER_RECOVERY.md](./DISASTER_RECOVERY.md)
 
@@ -21,7 +21,7 @@
 - **Pre-Upload Restore Verification (`scripts/verifyBackupRestore.sh` + `scripts/backupVerify.sql`):**
   - Every backup run launches an ephemeral `postgres:17-alpine` container (`ephemeral-restore-db`), decrypts into a `0700` temp directory, restores schema (`ON_ERROR_STOP=1`) + data, and verifies:
     - Core public tables exist by default and all `59` migration-managed `public` tables are verified when `BACKUP_VERIFY_STRICT_ALL=1` (e.g., smoke drill `supabase_backup.yml` Run `#11` job `backup-restore-drill-smoke` on `e2e6a71` passed in 31s; historical prod dump drill `50229108602` verified `42/42` pre-Dec-2026 tables).
-    - **Unattended Nightly Execution (`production-backup` environment):** Scheduled runs (`schedule` cron) target the dedicated `production-backup` GitHub environment (no interactive `required_reviewers` gate) so nightly dumps never stall waiting for manual approval. Provision `SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_ID`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE` in `production-backup` (manual `workflow_dispatch` also supports selecting `production` if migrating secrets). Failed runs emit explicit `::error::` workflow annotations for alerting.
+    - **Unattended Nightly Execution (`production-backup` environment):** Scheduled runs (`schedule` cron) target the dedicated `production-backup` GitHub environment (verified `id: 32110521143` with `protection_rules: []` — no `required_reviewers` gate) so nightly dumps never stall waiting for manual approval. Provision all four secrets (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_ID`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE`) in `production-backup` (as of `2026-12-25`, only `SUPABASE_PROJECT_ID` is configured in `production-backup`, while `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE` remain only in `production`; scheduled run `51693625700` is also queued behind `51209661803` in `supabase-nightly-backup-schedule` until cleared). Failed runs emit explicit `::error::` workflow annotations for alerting.
     - `relrowsecurity = true` on `100%` of `public` tables with `0` `anon`/`public`/`true` policies.
     - All `SECURITY DEFINER` RPCs retain pinned `search_path` and strict execute privileges.
     - Exact per-table `COPY` row-count parity (`RESTORE_VERIFY_OK tables=42 policies=139 secdef_functions=37 total_rows=4866` on pre-Dec-2026 schema in CI run `50229108602`).

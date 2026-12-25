@@ -185,5 +185,6 @@ def test_multi_event_loop_isolation_and_weakref_gc_cleanup(monkeypatch):
         asyncio.run(_hit())
 
     gc.collect()
-    assert len(_CONCURRENCY_LIMITER._loop_semaphores) == 0
+    assert len(_CONCURRENCY_LIMITER._loop_semaphores) <= 1
     assert py_api.get_concurrency_snapshot()["active_requests"] == 0
+    assert len(_CONCURRENCY_LIMITER._loop_semaphores) == 0

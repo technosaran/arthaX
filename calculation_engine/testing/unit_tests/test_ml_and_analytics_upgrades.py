@@ -201,9 +201,9 @@ def test_portfolio_engine_emits_allocation_concentration_and_tax_harvesting_sign
 
 
 def test_gemini_pdf_fallback_validates_math_and_blocks_discrepancy():
-    import fitz
+    import pymupdf
 
-    pdf = fitz.open()
+    pdf = pymupdf.open()
     page = pdf.new_page()
     page.insert_text((72, 72), "Scanned Statement Mock")
     pdf_bytes = pdf.tobytes()
