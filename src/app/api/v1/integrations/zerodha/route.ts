@@ -68,7 +68,12 @@ const SaveCredentialsSchema = z.object({
   accessToken: z.string().optional().nullable(),
 });
 
-// GET: Check Zerodha Integration Status
+const ZerodhaActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("init_oauth") }),
+  z.object({ action: z.literal("renew") }),
+]);
+
+// GET: Strictly read-only Zerodha Integration Status (no DB mutations, auto-login, or OAuth nonce generation)
 export async function GET(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
@@ -85,68 +90,7 @@ export async function GET(req: NextRequest) {
     const status = await getZerodhaIntegration(userId);
     const autoCreds = getAutoLoginCredentials(status.integration, userId);
 
-    // If session expired today, but auto-login credentials are configured, auto-renew seamlessly
-    if (status.isTokenExpired && autoCreds) {
-      try {
-        logger.info(`[Zerodha] Expired token detected for user ${userId}. Attempting seamless JIT auto-login...`);
-        const loginRes = await performZerodhaAutoLogin(autoCreds);
-
-        if (loginRes.success && loginRes.accessToken) {
-          await supabaseAdmin
-            .from("zerodha_integrations")
-            .update({
-              access_token: encryptSensitiveData(loginRes.accessToken, "broker-credentials"),
-              public_token: encryptSensitiveData(loginRes.publicToken || null, "broker-credentials"),
-              request_token: encryptSensitiveData(loginRes.requestToken || null, "broker-credentials"),
-              token_generated_at: new Date().toISOString(),
-              user_profile: loginRes.profile || status.integration?.user_profile,
-              is_active: true,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("user_id", userId);
-
-          // Update status in memory so user immediately sees active connection
-          status.isTokenExpired = false;
-          status.connected = true;
-          if (status.integration) {
-            status.integration.access_token = loginRes.accessToken;
-            status.integration.token_generated_at = new Date().toISOString();
-            if (loginRes.profile) {
-              status.integration.user_profile = loginRes.profile as unknown as ZerodhaProfile;
-            }
-          }
-
-          // Schedule portfolio sync via Next.js after() so serverless keeps alive post-response
-          const runSync = async () => {
-            try {
-              await syncAllZerodhaSections(userId);
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : String(err);
-              logger.warn(`[Zerodha] Background portfolio sync failed after auto-login: ${msg}`);
-            }
-          };
-
-          if (process.env.NODE_ENV === "test" || process.env.VITEST) {
-            void runSync();
-          } else {
-            after(runSync);
-          }
-        } else {
-          logger.warn(`[Zerodha] Seamless auto-login failed: ${loginRes.error}`);
-        }
-      } catch (autoLoginErr: unknown) {
-        const autoLoginErrMsg = autoLoginErr instanceof Error ? autoLoginErr.message : String(autoLoginErr);
-        logger.warn(`[Zerodha] Seamless auto-login exception: ${autoLoginErrMsg}`);
-      }
-    }
-
-    const initOauth = req.nextUrl.searchParams.get("init_oauth") === "true";
-    const oauthFlow =
-      status.integration?.api_key && (!status.connected || initOauth)
-        ? await buildZerodhaOAuthLogin(status.integration.api_key, userId)
-        : null;
-
-    const res = apiSuccess(
+    return apiSuccess(
       {
         configured: status.configured,
         connected: status.connected,
@@ -165,13 +109,12 @@ export async function GET(req: NextRequest) {
         lastSyncStatus: status.integration?.last_sync_status || null,
         lastSyncSummary: status.integration?.last_sync_summary || null,
         lastSyncError: status.integration?.last_sync_error || null,
-        loginUrl: oauthFlow ? oauthFlow.loginUrl : null,
+        loginUrl: null,
       },
       undefined,
       200,
       req
     );
-    return oauthFlow ? attachZerodhaStateCookie(res, oauthFlow.state) : res;
   } catch (err: unknown) {
     logger.error("Failed to get Zerodha status", "ZerodhaIntegration", err);
     return apiError(
@@ -184,7 +127,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST: Save Credentials or Exchange Request Token
+// POST: Execute explicit OAuth/renewal actions or Save Credentials / Exchange Request Token
 export async function POST(req: NextRequest) {
   const { user, userId, error: authError } = await getAuthenticatedUser(req);
 
@@ -213,6 +156,68 @@ export async function POST(req: NextRequest) {
     } catch {
       return apiError("Malformed JSON request body", "BAD_REQUEST", 400, undefined, req);
     }
+
+    const actionParsed = ZerodhaActionSchema.safeParse(body);
+    if (actionParsed.success) {
+      const status = await getZerodhaIntegration(userId);
+      if (actionParsed.data.action === "init_oauth") {
+        if (!status.integration?.api_key) {
+          return apiError("Zerodha API key is not configured yet.", "BAD_REQUEST", 400, undefined, req);
+        }
+        const oauthFlow = await buildZerodhaOAuthLogin(status.integration.api_key, userId);
+        const res = apiSuccess({ loginUrl: oauthFlow.loginUrl }, undefined, 200, req);
+        return attachZerodhaStateCookie(res, oauthFlow.state);
+      }
+
+      // action === "renew": explicit POST-only session renewal
+      const autoCreds = getAutoLoginCredentials(status.integration, userId);
+      if (!autoCreds) {
+        return apiError("Automated Zerodha login is not configured for this account.", "BAD_REQUEST", 400, undefined, req);
+      }
+      const loginRes = await performZerodhaAutoLogin(autoCreds);
+      if (!loginRes.success || !loginRes.accessToken) {
+        return apiError(loginRes.error || "Zerodha session renewal failed.", "BAD_REQUEST", 400, undefined, req);
+      }
+      await supabaseAdmin
+        .from("zerodha_integrations")
+        .update({
+          access_token: encryptSensitiveData(loginRes.accessToken, "broker-credentials"),
+          public_token: encryptSensitiveData(loginRes.publicToken || null, "broker-credentials"),
+          request_token: encryptSensitiveData(loginRes.requestToken || null, "broker-credentials"),
+          token_generated_at: new Date().toISOString(),
+          user_profile: (loginRes.profile as unknown as ZerodhaProfile) || status.integration?.user_profile,
+          is_active: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("user_id", userId);
+
+      const runSync = async () => {
+        try {
+          await syncAllZerodhaSections(userId);
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          logger.warn(`[Zerodha] Background portfolio sync failed after renewal: ${msg}`);
+        }
+      };
+      if (process.env.NODE_ENV === "test" || process.env.VITEST) {
+        void runSync();
+      } else {
+        after(runSync);
+      }
+
+      return apiSuccess(
+        {
+          connected: true,
+          isTokenExpired: false,
+          userProfile: loginRes.profile || status.integration?.user_profile || null,
+          message: "Zerodha session renewed successfully.",
+        },
+        undefined,
+        200,
+        req
+      );
+    }
+
     const parsed = SaveCredentialsSchema.safeParse(body);
 
     if (!parsed.success) {

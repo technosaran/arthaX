@@ -82,6 +82,12 @@
       "statute_reference": "Income-tax Act, 1961 (FY 2023-24)",
       "statute_reference_display": "Income-tax Act, 1961 (FY 2023–24)",
       "effective_date": "2023-04-01",
+      "statutory_verification_status": "VERIFIED_ENACTED",
+      "is_advisory_only": false,
+      "official_source_urls": [
+        "https://www.incometaxindia.gov.in/",
+        "https://www.indiabudget.gov.in/"
+      ],
       "equity": {
         "holding_threshold_days": 365,
         "stcg_rate": "0.15",
@@ -121,6 +127,12 @@
       "version": "Union Budget 2024 (Finance (No. 2) Act, 2024)",
       "statute_reference": "Income-tax Act, 1961 (post 23 Jul 2024 reform)",
       "effective_date": "2024-07-23",
+      "statutory_verification_status": "VERIFIED_ENACTED",
+      "is_advisory_only": false,
+      "official_source_urls": [
+        "https://www.incometaxindia.gov.in/",
+        "https://www.indiabudget.gov.in/"
+      ],
       "use_post_2024_cap_gains": true,
       "new_regime": {
         "standard_deduction": "75000.00",
@@ -145,6 +157,12 @@
       "version": "Union Budget 2025 (Finance Act, 2025)",
       "statute_reference": "Income-tax Act, 1961 (Sec 115BAC & Sec 87A ₹12L Rebate)",
       "effective_date": "2025-04-01",
+      "statutory_verification_status": "VERIFIED_ENACTED",
+      "is_advisory_only": false,
+      "official_source_urls": [
+        "https://www.incometaxindia.gov.in/",
+        "https://www.indiabudget.gov.in/"
+      ],
       "use_post_2024_cap_gains": true,
       "new_regime_ref": "budget_2025_new_regime"
     },
@@ -156,6 +174,12 @@
       "version": "Income-tax Act, 2025 & Union Budget 2026",
       "statute_reference": "Income-tax Act, 2025 (effective 1 Apr 2026)",
       "effective_date": "2026-04-01",
+      "statutory_verification_status": "PENDING_EXTERNAL_CA_REVIEW",
+      "is_advisory_only": true,
+      "official_source_urls": [
+        "https://www.incometaxindia.gov.in/",
+        "https://www.indiabudget.gov.in/"
+      ],
       "use_post_2024_cap_gains": true,
       "new_regime_ref": "budget_2026_new_regime"
     }

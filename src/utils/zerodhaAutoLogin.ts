@@ -113,6 +113,26 @@ function extractSetCookies(res: Response): string[] {
   return raw ? [raw] : [];
 }
 
+export const KNOWN_PLACEHOLDER_TOTP_SECRETS = new Set<string>([
+  "JBSWY3DPEHPK3PXP", // RFC 4648 "Hello!" example seed
+  "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", // RFC 4648 "12345678901234567890" test vector
+  "MFRGGZDFMZTWQ2LK", // Common example Base32 seed
+  "NB2W45DFOIZA====",
+]);
+
+export function isKnownPlaceholderTotpSecret(secret: string | undefined | null): boolean {
+  const clean = (secret || "").replace(/[\s-]+/g, "").toUpperCase();
+  if (!clean) return true;
+  if (KNOWN_PLACEHOLDER_TOTP_SECRETS.has(clean)) return true;
+  return (
+    clean.startsWith("REPLACE_WITH") ||
+    clean.startsWith("PLACEHOLDER") ||
+    clean.startsWith("EXAMPLE") ||
+    clean.startsWith("YOUR_") ||
+    clean.startsWith("TEST_")
+  );
+}
+
 /**
  * Checks if auto-login credentials are configured in environment variables or database record.
  * Protects against multi-tenant leaks by ensuring environment credentials are only granted
@@ -140,6 +160,18 @@ export function getAutoLoginCredentials(
   const userId = (process.env.ZERODHA_USER_ID || "").trim();
   const password = (process.env.ZERODHA_PASSWORD || "").trim();
   const totpSecret = (process.env.ZERODHA_TOTP_SECRET || "").trim();
+  const isProdOrStaging =
+    (process.env.ARTHAX_ENV === "production" ||
+      process.env.ARTHAX_ENV === "staging" ||
+      process.env.VERCEL_ENV === "production" ||
+      process.env.VERCEL_ENV === "preview" ||
+      process.env.NODE_ENV === "production") &&
+    process.env.NODE_ENV !== "test" &&
+    !process.env.VITEST;
+  if (isProdOrStaging && totpSecret && isKnownPlaceholderTotpSecret(totpSecret)) {
+    logger.warn("[Zerodha Security] Rejected known placeholder/test ZERODHA_TOTP_SECRET in deployed runtime.");
+    return null;
+  }
   const apiKey = (process.env.ZERODHA_API_KEY || integration?.api_key || "").trim();
   const rawApiSecret = (process.env.ZERODHA_API_SECRET || integration?.api_secret || "").trim();
   const apiSecret = rawApiSecret.startsWith("enc:v1:")

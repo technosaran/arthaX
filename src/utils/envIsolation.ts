@@ -340,6 +340,23 @@ export function validateEnvironmentIsolation(
         );
       }
     }
+
+    const zerodhaTotp = normalizeString(env.ZERODHA_TOTP_SECRET).replace(/[\s-]+/g, "").toUpperCase();
+    if (
+      zerodhaTotp &&
+      (arthaxEnv === "production" || arthaxEnv === "staging") &&
+      !isBuildPhase &&
+      !isUnitTest &&
+      (zerodhaTotp === "JBSWY3DPEHPK3PXP" ||
+        zerodhaTotp === "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" ||
+        zerodhaTotp.startsWith("REPLACE_WITH") ||
+        zerodhaTotp.startsWith("PLACEHOLDER") ||
+        zerodhaTotp.startsWith("EXAMPLE"))
+    ) {
+      throw new Error(
+        `[Env Isolation] Known placeholder or test ZERODHA_TOTP_SECRET is forbidden in ${arthaxEnv} mode.`
+      );
+    }
   }
 
   // 4. Enforce environment-to-project-ref isolation

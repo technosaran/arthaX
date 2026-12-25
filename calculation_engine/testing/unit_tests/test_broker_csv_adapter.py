@@ -91,20 +91,20 @@ def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
     delegation_secret = "test-delegation-secret-123456-distinct"
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", test_key)
     monkeypatch.setenv("SERVICE_DELEGATION_SECRET", delegation_secret)
-    delegation_token = create_service_delegation_token("user-test-123")
+    def _make_headers():
+        return {
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": create_service_delegation_token("user-test-123"),
+            "X-User-Id": "user-test-123",
+        }
 
     client = TestClient(app)
-    headers = {
-        "X-Internal-Service-Key": test_key,
-        "X-Service-Delegation-Token": delegation_token,
-        "X-User-Id": "user-test-123",
-    }
 
     payload = {
         "filename": "tradebook.csv",
         "content_base64": base64.b64encode(ZERODHA_TRADEBOOK_CSV.encode("utf-8")).decode("ascii"),
     }
-    resp = client.post("/api/py/investments/parse-statement", json=payload, headers=headers)
+    resp = client.post("/api/py/investments/parse-statement", json=payload, headers=_make_headers())
     assert resp.status_code == 200
     body = resp.json()
     assert body["parsing_success"] is True
@@ -124,7 +124,7 @@ def test_fastapi_parse_investment_statement_endpoint(monkeypatch):
             "filename": "NSDL_CAS.pdf",
             "content_base64": base64.b64encode(enc_bytes).decode("ascii"),
         },
-        headers=headers,
+        headers=_make_headers(),
     )
     assert resp_locked.status_code == 422
     detail = resp_locked.json()["detail"]

@@ -240,12 +240,26 @@ def test_new_endpoints_honor_internal_service_auth_isolation(client, monkeypatch
     )
     assert ok_res.status_code == 200
 
-    denied_res = client.post(
+    # Replaying the exact same delegation token is rejected with 401
+    replay_res = client.post(
         "/api/calculations/goals",
         json={"target_amount": 100000, "months_remaining": 12, "random_seed": 1},
         headers={
             "X-Internal-Service-Key": test_key,
             "X-Service-Delegation-Token": token,
+            "X-User-Id": "user_a",
+        },
+    )
+    assert replay_res.status_code == 401
+
+    # Fresh token for user_a still cannot impersonate user_b (403)
+    fresh_token = create_service_delegation_token("user_a")
+    denied_res = client.post(
+        "/api/calculations/goals",
+        json={"target_amount": 100000, "months_remaining": 12, "random_seed": 1},
+        headers={
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": fresh_token,
             "X-User-Id": "user_b",
         },
     )

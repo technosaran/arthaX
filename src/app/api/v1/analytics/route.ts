@@ -34,6 +34,7 @@ export interface AnalyticsSummary {
     netWorth: number;
     accountsCount: number;
     currency: "INR";
+    currencyPolicy?: "STRICT_INR_USD_SEPARATED" | "INR_CRYPTO_CONSOLIDATED";
     breakdown?: {
       liquidCash: number;
       stocks: number;
@@ -90,6 +91,7 @@ export interface AnalyticsSummary {
     assetsCount: number;
     currency: "USD";
   };
+  netWorthConsolidatedInr?: number | null;
   usdInrRate?: number | null;
   fxAvailable?: boolean;
   valuationMetadata?: {
@@ -1077,6 +1079,7 @@ export const GET = createApiRoute({
           netWorth,
           accountsCount: mappedAccounts.length,
           currency: "INR",
+          currencyPolicy: "STRICT_INR_USD_SEPARATED",
           breakdown: {
             liquidCash: liquidAssets,
             stocks: stocksValuation,
@@ -1140,6 +1143,10 @@ export const GET = createApiRoute({
           assetsCount: cryptoAssetsCount,
           currency: "USD",
         },
+        netWorthConsolidatedInr:
+          fxRateRes.fxAvailable && fxRateRes.rate !== null && fxRateRes.rate > 0
+            ? addMoney(netWorth, mulMoney(cryptoUsdTotal, fxRateRes.rate))
+            : null,
         usdInrRate: fxRateRes.rate,
         fxAvailable: fxRateRes.fxAvailable,
         valuationMetadata: {

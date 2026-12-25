@@ -349,12 +349,14 @@ def test_calculation_and_security_consistency_fixes(monkeypatch):
 def test_new_fastapi_calculation_endpoints(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_KEY", "test-internal-key-evolution-2027")
     monkeypatch.setenv("SERVICE_DELEGATION_SECRET", "test-delegation-secret-evolution-2027")
-    token = create_service_delegation_token("user-evo-1")
-    headers = {
-        "X-Internal-Service-Key": "test-internal-key-evolution-2027",
-        "X-Service-Delegation-Token": token,
-        "X-User-Id": "user-evo-1",
-    }
+
+    def _make_headers():
+        return {
+            "X-Internal-Service-Key": "test-internal-key-evolution-2027",
+            "X-Service-Delegation-Token": create_service_delegation_token("user-evo-1"),
+            "X-User-Id": "user-evo-1",
+        }
+
     client = TestClient(app)
 
     r_health = client.get("/api/calculations/health")
@@ -364,7 +366,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
     r_hs = client.post(
         "/api/calculations/health-score",
         json={"monthly_income": 100000, "monthly_expense": 50000, "liquid_cash": 400000},
-        headers=headers,
+        headers=_make_headers(),
     )
     assert r_hs.status_code == 200
     assert r_hs.json()["data"]["overall_score"] > 0
@@ -372,7 +374,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
     r_cf = client.post(
         "/api/calculations/forecast/cashflow",
         json={"liquid_cash": 200000, "expected_monthly_income": 90000, "predicted_variable_monthly_spend": 40000},
-        headers=headers,
+        headers=_make_headers(),
     )
     assert r_cf.status_code == 200
     assert len(r_cf.json()["data"]["horizons"]) == 3
@@ -380,7 +382,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
     r_sim = client.post(
         "/api/calculations/scenario-simulate",
         json={"liquid_cash": 200000, "invested_market_assets": 500000, "market_shock_pct": -20},
-        headers=headers,
+        headers=_make_headers(),
     )
     assert r_sim.status_code == 200
     assert r_sim.json()["data"]["mutated_records"] is False
@@ -388,7 +390,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
     r_fi = client.post(
         "/api/calculations/fixed-income",
         json={"instruments": [{"name": "GOI 2030", "quantity": 1, "face_value": 1000, "current_price": 1000, "coupon_rate": 7.1, "years_to_maturity": 4}]},
-        headers=headers,
+        headers=_make_headers(),
     )
     assert r_fi.status_code == 200
     assert r_fi.json()["data"]["instruments_count"] == 1
@@ -396,7 +398,7 @@ def test_new_fastapi_calculation_endpoints(monkeypatch):
     r_wm = client.post(
         "/api/calculations/wealth-modules",
         json={"module": "retirement", "current_age": 30, "retirement_age": 60, "epf_balance": 500000},
-        headers=headers,
+        headers=_make_headers(),
     )
     assert r_wm.status_code == 200
     assert r_wm.json()["data"]["years_to_retirement"] == 30

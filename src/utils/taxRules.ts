@@ -52,6 +52,9 @@ export interface TaxYearPreset {
   statuteReference: string;
   effectiveFrom: string;
   isProjected?: boolean;
+  statutoryVerificationStatus?: "VERIFIED_ENACTED" | "PENDING_EXTERNAL_CA_REVIEW" | "PROJECTED_CARRY_FORWARD";
+  isAdvisoryOnly?: boolean;
+  officialSourceUrls?: string[];
   rules: TaxRuleSet;
 }
 
@@ -170,6 +173,9 @@ type PolicyAyEntry = {
   statute_reference: string;
   statute_reference_display?: string;
   effective_date: string;
+  statutory_verification_status?: "VERIFIED_ENACTED" | "PENDING_EXTERNAL_CA_REVIEW" | "PROJECTED_CARRY_FORWARD";
+  is_advisory_only?: boolean;
+  official_source_urls?: string[];
   use_post_2024_cap_gains?: boolean;
   equity?: {
     holding_threshold_days: number;
@@ -217,6 +223,9 @@ function buildStatutoryPreset(entry: PolicyAyEntry): TaxYearPreset {
     rulesVersion: entry.version,
     statuteReference: entry.statute_reference_display ?? entry.statute_reference,
     effectiveFrom: entry.effective_date,
+    statutoryVerificationStatus: entry.statutory_verification_status ?? "PENDING_EXTERNAL_CA_REVIEW",
+    isAdvisoryOnly: entry.is_advisory_only ?? true,
+    officialSourceUrls: entry.official_source_urls ?? [],
     rules: {
       ...capGains,
       newRegime: decodeRegimePolicy(newRegimeRaw),
@@ -366,6 +375,9 @@ export function resolveTaxYearPreset(
       statuteReference: template.statuteReference,
       effectiveFrom: `${fyStart}-04-01`,
       isProjected: true,
+      statutoryVerificationStatus: "PROJECTED_CARRY_FORWARD",
+      isAdvisoryOnly: true,
+      officialSourceUrls: template.officialSourceUrls ?? [],
       rules: template.rules,
     };
   }

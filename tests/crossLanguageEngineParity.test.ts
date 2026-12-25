@@ -148,13 +148,12 @@ from api.index import app
 
 payloads = json.loads(sys.stdin.read())
 client = TestClient(app)
-headers = {
-    "X-Internal-Service-Key": "parity-test-internal-key",
-    "X-Service-Delegation-Token": create_service_delegation_token("parity_user_1"),
-    "X-User-Id": "parity_user_1",
-}
-
 def call(path, body):
+    headers = {
+        "X-Internal-Service-Key": "parity-test-internal-key",
+        "X-Service-Delegation-Token": create_service_delegation_token("parity_user_1"),
+        "X-User-Id": "parity_user_1",
+    }
     res = client.post(path, json=body, headers=headers)
     assert res.status_code == 200, (path, res.status_code, res.text)
     raw = res.json()

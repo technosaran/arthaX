@@ -14,7 +14,7 @@ import {
   fetchLiveUsdInrRate,
   resolveStockUnitPrice,
 } from "../../lib/backend/marketValuation";
-import { roundMoney, subMoney } from "../../utils/money";
+import { mulMoney } from "../../utils/money";
 
 export async function handleGetNetWorth(
   db: SupabaseClient<Database>,
@@ -174,18 +174,19 @@ export async function handleGetNetWorth(
     usd_inr_rate_source: fxRateRes.fxAvailable ? fxRateRes.source.toUpperCase() : "UNAVAILABLE",
     usd_inr_rate_timestamp: fxRateRes.timestamp,
     currency: "INR",
+    include_crypto_in_net_worth: false,
   });
 
-  // Enforce strict INR vs USD currency separation on INR reporting
+  // Strict INR vs USD currency separation policy from embeddedEngine (`STRICT_INR_USD_SEPARATED`)
   const inrStocks = Number(calc.assets_breakdown.stocks);
   const inrMf = Number(calc.assets_breakdown.mutual_funds);
   const inrBonds = Number(calc.assets_breakdown.bonds);
   const inrBullion = Number(calc.assets_breakdown.bullion);
   const inrLiquid = Number(calc.total_liquid_accounts);
   const inrLiabilities = Number(calc.total_liabilities);
-  const inrInvestmentsOnly = roundMoney(inrStocks + inrMf + inrBonds + inrBullion);
-  const inrTotalAssetsOnly = roundMoney(inrLiquid + inrInvestmentsOnly);
-  const inrNetWorthOnly = subMoney(inrTotalAssetsOnly, inrLiabilities);
+  const inrInvestmentsOnly = Number(calc.total_investments_inr_only);
+  const inrNetWorthOnly = Number(calc.net_worth_inr_only);
+  const netWorthConsolidatedInr = Number(calc.net_worth_consolidated_inr);
   const cryptoUsdTotal = Number(calc.assets_breakdown.crypto_usd);
 
   const upperCurrency = currency.trim().toUpperCase();
@@ -200,18 +201,19 @@ export async function handleGetNetWorth(
   const toCurr = (val: number) => (isUsd && rate ? Number((val / rate).toFixed(2)) : val);
 
   const allocationPercentages = isUsd
-    ? calc.allocation_percentages
-    : {
-        liquid_accounts: inrTotalAssetsOnly > 0 ? Number(((inrLiquid / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
-        stocks: inrTotalAssetsOnly > 0 ? Number(((inrStocks / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
-        mutual_funds: inrTotalAssetsOnly > 0 ? Number(((inrMf / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
-        bonds: inrTotalAssetsOnly > 0 ? Number(((inrBonds / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
-        bullion: inrTotalAssetsOnly > 0 ? Number(((inrBullion / inrTotalAssetsOnly) * 100).toFixed(2)) : 0,
-        crypto: 0,
-      };
+    ? {
+        ...calc.allocation_percentages,
+        crypto:
+          cryptoUsdTotal > 0 && rate && rate > 0
+            ? Number(((mulMoney(cryptoUsdTotal, rate) / (Number(calc.total_assets_inr_only) + mulMoney(cryptoUsdTotal, rate))) * 100).toFixed(2))
+            : 0,
+      }
+    : calc.allocation_percentages;
 
   return {
     totalNetWorth: isUsd ? Number((toCurr(inrNetWorthOnly) + cryptoUsdTotal).toFixed(2)) : inrNetWorthOnly,
+    netWorthConsolidatedInr: fxRateRes.fxAvailable ? netWorthConsolidatedInr : null,
+    currencyPolicy: calc.currency_policy,
     liquidCash: toCurr(inrLiquid),
     totalLiabilities: toCurr(inrLiabilities),
     totalInvestments: isUsd ? Number((toCurr(inrInvestmentsOnly) + cryptoUsdTotal).toFixed(2)) : inrInvestmentsOnly,

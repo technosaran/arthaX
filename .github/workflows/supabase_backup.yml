@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: "30 20 * * *" # 02:00 AM IST daily
   workflow_dispatch:
+    inputs:
+      target_environment:
+        description: "GitHub Environment holding backup secrets (default: unattended production-backup)"
+        required: false
+        type: choice
+        default: production-backup
+        options:
+          - production-backup
+          - production
   pull_request:
     paths:
       - '.github/workflows/supabase_backup.yml'
@@ -170,7 +179,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    environment: production
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.target_environment || 'production-backup' }}
     services:
       ephemeral-restore-db:
         image: postgres:17-alpine
@@ -202,7 +211,7 @@ jobs:
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
         run: |
           if [ -z "$SUPABASE_PROJECT_ID" ]; then
-            echo "::error::SUPABASE_PROJECT_ID is missing."
+            echo "::error::SUPABASE_PROJECT_ID is missing. Configure SUPABASE_PROJECT_ID, SUPABASE_ACCESS_TOKEN, SUPABASE_DB_PASSWORD, and BACKUP_ENCRYPTION_PASSPHRASE in the unattended 'production-backup' GitHub environment (no required reviewers)."
             exit 1
           fi
           if [ "$SUPABASE_PROJECT_ID" = "vpqsjvnfiilxxqpnfbqb" ]; then
@@ -342,6 +351,10 @@ jobs:
         run: |
           echo "### Supabase Encrypted Backup & Restore Verification" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Environment**: ${{ github.event_name == 'workflow_dispatch' && inputs.target_environment || 'production-backup' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Encryption**: AES-256-GCM (v2 ARTHAXBK envelope, scrypt + HKDF-SHA256, 96-bit random IV, 128-bit auth tag, AAD-bound header)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Pre-Upload Gate**: Non-empty roles/schema/data check, gzip integrity, SHA-256 checksum, AEAD tag round-trip, and isolated Postgres 17 restore drill" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Status**: ${{ job.status == 'success' && 'Encrypted backup verified and uploaded' || 'Backup or restore verification failed' }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ job.status }}" != "success" ]; then
+            echo "::error::Nightly Supabase backup or restore verification failed (status=${{ job.status }}). Check job logs immediately."
+          fi

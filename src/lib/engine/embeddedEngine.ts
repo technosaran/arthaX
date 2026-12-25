@@ -115,6 +115,7 @@ export interface NetWorthInputs {
   usd_inr_rate_source?: string | null;
   usd_inr_rate_timestamp?: string | null;
   currency?: string;
+  include_crypto_in_net_worth?: boolean;
 }
 
 function resolveIndianWealthMilestone(netWorth: number) {
@@ -320,15 +321,30 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   }
   const cryptoInr = usdInrRate !== null ? mulMoney(cryptoUsd, usdInrRate) : 0;
 
-  const totalInvestments = sumMoney([
+  const includeCryptoInNetWorth = inputs.include_crypto_in_net_worth !== false;
+  const currencyPolicy = includeCryptoInNetWorth
+    ? "INR_CRYPTO_CONSOLIDATED"
+    : "STRICT_INR_USD_SEPARATED";
+
+  const totalInvestmentsInrOnly = sumMoney([
     stocksValuation,
     mfValuation,
     bondsValuation,
     bullionValuation,
-    cryptoInr,
   ]);
+  const totalAssetsInrOnly = addMoney(liquidCash, totalInvestmentsInrOnly);
+  const netWorthInrOnly = subMoney(totalAssetsInrOnly, totalLiabilities);
 
-  const totalAssets = addMoney(liquidCash, totalInvestments);
+  const totalInvestmentsConsolidated = addMoney(totalInvestmentsInrOnly, cryptoInr);
+  const totalAssetsConsolidated = addMoney(liquidCash, totalInvestmentsConsolidated);
+  const netWorthConsolidatedInr = subMoney(totalAssetsConsolidated, totalLiabilities);
+
+  const totalInvestments = includeCryptoInNetWorth
+    ? totalInvestmentsConsolidated
+    : totalInvestmentsInrOnly;
+  const totalAssets = includeCryptoInNetWorth
+    ? totalAssetsConsolidated
+    : totalAssetsInrOnly;
   const netWorth = subMoney(totalAssets, totalLiabilities);
   const totalUnpriced = unpricedStocks + unpricedMf + unpricedBonds + unpricedBullion + unpricedCrypto;
   const totalUnavailable = unavailableStocks + unavailableMf + unavailableBonds + unavailableBullion + unavailableCrypto;
@@ -364,14 +380,15 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       : 0;
 
   const nwCalcStatus =
-    (crypto.length > 0 && !fx.available) || totalUnavailable > 0
+    (includeCryptoInNetWorth && crypto.length > 0 && !fx.available) || totalUnavailable > 0
       ? "MISSING_INPUT"
-      : totalUnpriced > 0 || hasFxFallback
+      : totalUnpriced > 0 || (includeCryptoInNetWorth && hasFxFallback)
         ? "STALE_MARKET_DATA"
         : "VALID";
 
   return {
     currency,
+    currency_policy: currencyPolicy,
     calculation_status: nwCalcStatus,
     metric_statuses: {
       liquidity_ratio: totalAssets > 0 ? "VALID" : "ZERO_DENOMINATOR",
@@ -391,10 +408,14 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
             : "MISSING_INPUT",
     },
     net_worth: netWorth.toFixed(2),
+    net_worth_inr_only: netWorthInrOnly.toFixed(2),
+    net_worth_consolidated_inr: netWorthConsolidatedInr.toFixed(2),
     total_assets: totalAssets.toFixed(2),
+    total_assets_inr_only: totalAssetsInrOnly.toFixed(2),
     total_liabilities: totalLiabilities.toFixed(2),
     total_liquid_accounts: liquidCash.toFixed(2),
     total_investments: totalInvestments.toFixed(2),
+    total_investments_inr_only: totalInvestmentsInrOnly.toFixed(2),
     assets_breakdown: {
       liquid_cash: liquidCash.toFixed(2),
       stocks: stocksValuation.toFixed(2),
@@ -416,7 +437,7 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       mutual_funds: totalAssets > 0 ? percentMoney(mfValuation, totalAssets) : 0,
       bonds: totalAssets > 0 ? percentMoney(bondsValuation, totalAssets) : 0,
       bullion: totalAssets > 0 ? percentMoney(bullionValuation, totalAssets) : 0,
-      crypto: totalAssets > 0 ? percentMoney(cryptoInr, totalAssets) : 0,
+      crypto: includeCryptoInNetWorth && totalAssets > 0 ? percentMoney(cryptoInr, totalAssets) : 0,
     },
     liquidity_percentage: totalAssets > 0 ? percentMoney(positiveLiquid, totalAssets, { clamp: false }) : 100,
     debt_to_asset_ratio_percent: totalAssets > 0 ? percentMoney(totalLiabilities, totalAssets, { clamp: false }) : 0,

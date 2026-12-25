@@ -9,14 +9,12 @@ import {
   CheckCircle2,
   Loader2,
   Download,
-  FolderDown,
   TrendingDown,
   TrendingUp,
   Target,
   Landmark,
   Receipt,
   FileText,
-  FileSpreadsheet,
   User,
   ShieldCheck,
   Copy,
@@ -73,6 +71,8 @@ const EmailAlertsCard = dynamic(() =>
 const StatementPasswordModal = dynamic(() =>
   import("@/components/StatementPasswordModal").then((mod) => mod.StatementPasswordModal)
 );
+import { SettingsStatementsTab } from "@/components/settings/SettingsStatementsTab";
+import { SettingsDangerTab, SettingsDangerModals } from "@/components/settings/SettingsDangerTab";
 import {
   getDeferredInstallPrompt,
   isIosSafariBrowser,
@@ -273,6 +273,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const [savingZerodha, setSavingZerodha] = useState(false);
   const [syncingZerodha, setSyncingZerodha] = useState(false);
   const [autoLoggingInZerodha, setAutoLoggingInZerodha] = useState(false);
+  const [connectingZerodhaOAuth, setConnectingZerodhaOAuth] = useState(false);
 
   // Binance Spot Integration State
   const [binanceStatus, setBinanceStatus] = useState<{
@@ -1184,6 +1185,36 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       showToast("Zerodha Sync Failed", msg || "Failed to sync Zerodha portfolio.", "error");
     } finally {
       setSyncingZerodha(false);
+    }
+  };
+
+  const handleConnectZerodhaOAuth = async () => {
+    setConnectingZerodhaOAuth(true);
+    try {
+      const supabase = createClient();
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (session?.access_token) {
+        headers["Authorization"] = `Bearer ${session.access_token}`;
+      }
+      const res = await fetch("/api/v1/integrations/zerodha", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "init_oauth" }),
+      });
+      const json = await readJsonSafe<{ success?: boolean; data?: { loginUrl?: string }; error?: unknown }>(res);
+      if (!res.ok || !json?.success || !json.data?.loginUrl) {
+        throw new Error(extractApiErrorMessage(json, "Failed to initiate Kite login"));
+      }
+      const opened = window.open(json.data.loginUrl, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        window.location.assign(json.data.loginUrl);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : null;
+      showToast("Kite Login Failed", msg || "Unable to initiate Zerodha Kite OAuth flow.", "error");
+    } finally {
+      setConnectingZerodhaOAuth(false);
     }
   };
 
@@ -2244,91 +2275,6 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     },
   ];
 
-  const renderDangerZoneCard = () => (
-    <Card
-      className="p-6 sm:p-7 space-y-5 shadow-sm transition-all border-rose-500/30"
-    >
-      <div
-        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-rose-500/20"
-      >
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/30 flex items-center justify-center flex-shrink-0">
-            <AlertTriangle size={16} />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-bold tracking-tight text-rose-700 dark:text-rose-400">Danger Zone: Delete All Data</h2>
-              <Badge variant="rose">Irreversible</Badge>
-            </div>
-            <p className="text-xs text-[var(--app-fg-muted)] mt-0.5">
-              Permanently delete all transactions, accounts, budgets, and family data.
-            </p>
-          </div>
-        </div>
-
-        <Badge variant="rose" className="self-start sm:self-auto font-mono">
-          {loadingCounts ? "..." : counts.total} Total Records
-        </Badge>
-      </div>
-
-      <div
-        className="p-4 sm:p-5 rounded-xl border border-rose-500/20 bg-[var(--app-bg)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-      >
-        <div className="space-y-1.5 max-w-xl">
-          <div className="font-bold text-xs text-rose-700 dark:text-rose-300">
-            Delete All Data & Reset Account
-          </div>
-          <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-            Deletes all expenses, income records, transfers, category budgets, family records, and custom accounts. Cash balance will reset to ₹0.00. This action cannot be undone.
-          </p>
-
-          <div className="flex items-center gap-3 pt-1 text-[11px] font-mono text-[var(--app-fg-muted)] flex-wrap">
-            <span>• {counts.ledger} Transactions</span>
-            <span>• {counts.accounts} Accounts</span>
-            <span>• {counts.budgets} Budgets</span>
-          </div>
-        </div>
-
-        <Button
-          variant="danger"
-          size="md"
-          icon={<Trash2 size={14} />}
-          onClick={() => {
-            setWipeConfirmationInput("");
-            setWipeModalOpen(true);
-          }}
-        >
-          Wipe Entire Data
-        </Button>
-      </div>
-
-      <div
-        className="p-4 sm:p-5 rounded-xl border border-rose-500/30 bg-[var(--app-bg)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-      >
-        <div className="space-y-1 max-w-xl">
-          <div className="font-bold text-xs text-rose-700 dark:text-rose-300">
-            Close &amp; Delete ArthaX Account Permanently
-          </div>
-          <p className="text-xs text-[var(--app-fg-muted)] leading-relaxed">
-            Wipes all ledger, portfolio, wealth vault, and integration token records, revokes MCP keys, and deletes your ArthaX authentication profile.
-          </p>
-        </div>
-
-        <Button
-          variant="danger"
-          size="md"
-          icon={<AlertTriangle size={14} />}
-          onClick={() => {
-            setDeleteAccountConfirmationInput("");
-            setDeleteAccountModalOpen(true);
-          }}
-        >
-          Delete Account
-        </Button>
-      </div>
-    </Card>
-  );
-
   return (
     <div
       className="app-section-scroll flex-1 h-full p-4 sm:p-6 md:p-8 overflow-y-auto transition-colors select-none"
@@ -3145,170 +3091,18 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
         {/* TAB 2: STATEMENTS & DATA REPORTS */}
         {activeTab === "statements" && (
-          <div className="animate-in fade-in duration-200">
-            <Card className="p-3 sm:p-4 space-y-3">
-              {/* Compact Header & Quick Bulk Actions */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--app-border-subtle)]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-6 h-6 rounded-md bg-sky-500/10 text-sky-700 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center flex-shrink-0">
-                    <FileText size={13} />
-                  </div>
-                  <div className="flex items-center gap-2 min-w-0">
-                    <h2 className="text-xs font-semibold tracking-tight text-[var(--app-fg)] truncate">Statements & Reports</h2>
-                    <Badge variant="neutral" size="sm" className="font-mono text-[11px] px-2 py-0.5">
-                      {loadingCounts ? "..." : `${counts.total} items`}
-                    </Badge>
-                  </div>
-                </div>
-
-                {/* 1-Click Master Bulk Export Bar - Compact */}
-                <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-                    icon={exportingTarget === "master_pdf" ? <Loader2 size={11} className="animate-spin text-rose-400" /> : <FileText size={11} className="text-rose-400" />}
-                    disabled={exportingTarget !== null}
-                    onClick={handleExportMasterPDF}
-                    title="Export consolidated Master Portfolio PDF"
-                  >
-                    Portfolio PDF
-                  </Button>
-
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-                    icon={exportingTarget === "all_csv" ? <Loader2 size={11} className="animate-spin text-emerald-400" /> : <FolderDown size={11} className="text-emerald-400" />}
-                    disabled={exportingTarget !== null}
-                    onClick={handleExportAllCSVs}
-                    title="Export all tables into CSV files"
-                  >
-                    All CSVs
-                  </Button>
-
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-                    icon={exportingTarget === "all_json" ? <Loader2 size={11} className="animate-spin text-sky-400" /> : <Download size={11} className="text-sky-400" />}
-                    disabled={exportingTarget !== null}
-                    onClick={handleExportAllJSON}
-                    title="Full workspace JSON backup"
-                  >
-                    Backup JSON
-                  </Button>
-
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    className="h-6.5 px-2.5 text-[11px] font-medium border-[var(--app-border-subtle)] hover:border-[var(--app-border)]"
-                    icon={<FileSpreadsheet size={11} className="text-emerald-400" />}
-                    onClick={() => {
-                      window.open("/api/v1/workspace/export?format=xlsx&entity=all", "_blank", "noopener,noreferrer");
-                    }}
-                    title="Export complete multi-sheet Excel Workbook (.xlsx)"
-                  >
-                    Excel (.xlsx)
-                  </Button>
-                </div>
-              </div>
-
-              {/* Compact Individual Datasets Table */}
-              <div className="divide-y divide-[var(--app-border-subtle)] rounded-lg border border-[var(--app-border-subtle)] bg-[var(--app-bg)] overflow-hidden">
-                {DATASET_ROWS.map((ds) => {
-                  const Icon = ds.icon;
-                  return (
-                    <div
-                      key={ds.id}
-                      className="flex items-center justify-between px-2.5 py-1.5 sm:px-3 sm:py-2 gap-2 hover:bg-[var(--app-card-hover)] transition-colors"
-                      title={ds.desc}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className={`w-5 h-5 rounded border flex items-center justify-center flex-shrink-0 ${ds.iconColor}`}>
-                          <Icon size={11} />
-                        </div>
-                        <span className="font-medium text-xs tracking-tight truncate text-[var(--app-fg)]">
-                          {ds.name}
-                        </span>
-                        <span className="text-[11px] font-mono text-[var(--app-fg-muted)] bg-[var(--app-card)] px-2 py-0.5 rounded border border-[var(--app-border-subtle)] flex-shrink-0">
-                          {ds.count} {ds.count === 1 ? "row" : "rows"}
-                        </span>
-                      </div>
-
-                      {/* Compact Dual Action Buttons */}
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
-                          disabled={exportingTarget !== null}
-                          onClick={ds.pdfFn}
-                          title={`Export ${ds.name} as PDF`}
-                        >
-                          {exportingTarget === ds.pdfTarget ? (
-                            <Loader2 size={12} className="animate-spin text-rose-700 dark:text-rose-400" />
-                          ) : (
-                            <FileText size={12} className="text-rose-700 dark:text-rose-400" />
-                          )}
-                          <span>PDF</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1.5 min-h-10 px-3 text-[11px] font-medium rounded-lg border border-[var(--app-border-subtle)] hover:border-[var(--app-border)] bg-[var(--app-card)] hover:bg-[var(--app-card-hover)] text-[var(--app-fg-muted)] hover:text-[var(--app-fg)] transition-all cursor-pointer disabled:opacity-50 disabled:pointer-events-none active:scale-95 fintech-focus"
-                          disabled={exportingTarget !== null}
-                          onClick={ds.csvFn}
-                          title={`Export ${ds.name} as CSV`}
-                        >
-                          {exportingTarget === ds.csvTarget ? (
-                            <Loader2 size={12} className="animate-spin text-emerald-700 dark:text-emerald-400" />
-                          ) : (
-                            <FileSpreadsheet size={12} className="text-emerald-700 dark:text-emerald-400" />
-                          )}
-                          <span>CSV</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </Card>
-
-            <Card className="p-4 sm:p-5 space-y-3 mt-4">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--app-border-subtle)]">
-                <div>
-                  <h3 className="text-xs font-bold text-[var(--app-fg)]">Imported Statements History &amp; Rollback</h3>
-                  <p className="text-[11px] text-[var(--app-muted)]">Audit ingested bank statements or roll back an import safely</p>
-                </div>
-                <Badge variant="neutral" size="xs">{importedStatements.length} files</Badge>
-              </div>
-              {importedStatements.length === 0 ? (
-                <div className="text-xs text-[var(--app-muted)] py-2">No imported statements recorded yet.</div>
-              ) : (
-                <div className="divide-y divide-[var(--app-border-subtle)]">
-                  {importedStatements.slice(0, 12).map((st) => (
-                    <div key={st.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--app-fg)] truncate">{st.file_name || st.bank_name || "Statement"}</div>
-                        <div className="text-[11px] text-[var(--app-muted)] font-mono">
-                          {st.bank_name || "Bank"} {st.account_number_last4 ? `••••${st.account_number_last4}` : ""} • {st.transactions_count ?? 0} txns • {st.status || "IMPORTED"}
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        loading={rollingBackStmtId === st.id}
-                        onClick={() => void handleRollbackStatement(st.id)}
-                      >
-                        Rollback
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </Card>
-          </div>
+          <SettingsStatementsTab
+            loadingCounts={loadingCounts}
+            totalCount={counts.total}
+            exportingTarget={exportingTarget}
+            datasetRows={DATASET_ROWS}
+            importedStatements={importedStatements}
+            rollingBackStmtId={rollingBackStmtId}
+            onExportMasterPDF={handleExportMasterPDF}
+            onExportAllCSVs={handleExportAllCSVs}
+            onExportAllJSON={handleExportAllJSON}
+            onRollbackStatement={handleRollbackStatement}
+          />
         )}
 
         {/* TAB 3: INTEGRATIONS & BOTS */}
@@ -4118,18 +3912,17 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        {zerodhaStatus.loginUrl && (
-                          <a
-                            href={zerodhaStatus.loginUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="min-h-10 inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold shadow-sm transition-all"
-                          >
-                            <BankLogo name="zerodha" size={14} />
-                            <span>Login with Kite</span>
-                            <ExternalLink size={12} />
-                          </a>
-                        )}
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={connectingZerodhaOAuth}
+                          onClick={handleConnectZerodhaOAuth}
+                          className="bg-orange-600 hover:bg-orange-700 text-white"
+                          icon={<BankLogo name="zerodha" size={14} />}
+                        >
+                          <span>{connectingZerodhaOAuth ? "Opening Kite..." : "Login with Kite"}</span>
+                          <ExternalLink size={12} />
+                        </Button>
                       </div>
                     </div>
                   ) : null}
@@ -4388,190 +4181,41 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
         {/* TAB 4: DANGER ZONE (MASTER DATA WIPE) */}
         {activeTab === "danger" && (
-          <div className="space-y-6 animate-in fade-in duration-200">
-            {renderDangerZoneCard()}
-
-            {/* Safeguard & Export Options Card */}
-            <Card className="p-6 space-y-4 text-xs">
-              <div className="flex items-center gap-2.5 font-bold text-sm">
-                <ShieldCheck size={16} className="text-emerald-700 dark:text-emerald-400" />
-                <span>Safeguards & Export Options Prior to Deletion</span>
-              </div>
-              <p className="text-[var(--app-fg-muted)] leading-relaxed">
-                Before initiating a master wipe, we strongly encourage generating an offline JSON backup or downloading your consolidated CSV statements. Once the wipe is processed, all data will be permanently expunged from the PostgreSQL database and Redis caching layer.
-              </p>
-              <div className="flex items-center gap-3 pt-1 flex-wrap">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
-                  icon={<Download size={13} />}
-                  disabled={exportingTarget !== null}
-                  onClick={handleExportAllJSON}
-                >
-                  Download Complete JSON Backup
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="border-rose-500/30 text-rose-700 dark:text-rose-400 hover:bg-rose-500/10"
-                  icon={<FileText size={13} />}
-                  disabled={exportingTarget !== null}
-                  onClick={handleExportMasterPDF}
-                >
-                  Download Master Portfolio PDF
-                </Button>
-              </div>
-            </Card>
-          </div>
+          <SettingsDangerTab
+            loadingCounts={loadingCounts}
+            counts={counts}
+            exportingTarget={exportingTarget}
+            onExportAllJSON={handleExportAllJSON}
+            onExportMasterPDF={handleExportMasterPDF}
+            onOpenWipeModal={() => {
+              setWipeConfirmationInput("");
+              setWipeModalOpen(true);
+            }}
+            onOpenDeleteAccountModal={() => {
+              setDeleteAccountConfirmationInput("");
+              setDeleteAccountModalOpen(true);
+            }}
+          />
         )}
       </div>
 
-      {/* POPUP CONFIRMATION MODAL: MASTER DATA WIPE */}
-      <Modal
-        isOpen={wipeModalOpen}
-        onClose={() => !isWiping && setWipeModalOpen(false)}
-        title="Delete All Data"
-        description="This action is permanent and cannot be undone."
-        size="lg"
-      >
-        <div className="space-y-5">
-          {/* Warning Details Callout */}
-          <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-2 text-xs">
-            <div className="font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
-              <span>Are you absolutely certain?</span>
-            </div>
-            <p className="leading-relaxed text-rose-950 dark:text-rose-200">
-              You are about to delete all data from your account. The following records will be permanently removed:
-            </p>
-            <ul className="list-disc list-inside space-y-1 pl-1 font-mono text-[11px] text-rose-800 dark:text-rose-200">
-              <li>All Expenses & Receipts ({counts.expenses} items)</li>
-              <li>All Income Records ({counts.income} items)</li>
-              <li>All Account Transfers</li>
-              <li>All Category Budgets ({counts.budgets} items)</li>
-              <li>All Family Members & Transfer Records</li>
-              <li>All Linked Accounts & Balances</li>
-              <li>All Transaction History</li>
-            </ul>
-          </div>
-
-          {/* Offline Snapshot Backup Suggestion */}
-          <div
-            className="p-3.5 rounded-xl border border-[var(--app-border-subtle)] bg-[var(--app-bg)] flex flex-wrap items-center justify-between gap-3 text-xs"
-          >
-            <div className="min-w-0">
-              <div className="font-semibold text-xs">Recommended: Download Backup</div>
-              <div className="text-[11px] text-[var(--app-fg-muted)] truncate">Save a complete JSON snapshot prior to wiping.</div>
-            </div>
-            <Button
-              variant="outline"
-              size="xs"
-              className="min-h-10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10"
-              icon={exportingTarget === "all_json" ? <Loader2 size={12} className="animate-spin text-emerald-700 dark:text-emerald-400" /> : <Download size={12} />}
-              disabled={exportingTarget !== null || isWiping}
-              onClick={handleExportAllJSON}
-            >
-              Download JSON
-            </Button>
-          </div>
-
-          {/* Type Confirmation Safeguard */}
-          <div className="space-y-2">
-            <Input
-              label={
-                <span>
-                  To confirm, type <span className="font-mono text-rose-700 dark:text-rose-400 font-extrabold select-all">DELETE</span> in the box below:
-                </span>
-              }
-              value={wipeConfirmationInput}
-              onChange={(e) => setWipeConfirmationInput(e.target.value)}
-              disabled={isWiping}
-              placeholder='Type "DELETE"'
-              autoFocus
-            />
-          </div>
-
-          {/* Modal Actions */}
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              disabled={isWiping}
-              onClick={() => setWipeModalOpen(false)}
-            >
-              Cancel
-            </Button>
-
-            <Button
-              type="button"
-              variant="danger"
-              size="md"
-              loading={isWiping}
-              disabled={wipeConfirmationInput.trim().toUpperCase() !== "DELETE" || isWiping}
-              icon={<Trash2 size={14} />}
-              onClick={handleMasterWipe}
-            >
-              Permanently Wipe Everything
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
-      {/* POPUP CONFIRMATION MODAL: FULL ACCOUNT DELETION */}
-      <Modal
-        isOpen={deleteAccountModalOpen}
-        onClose={() => !isDeletingAccount && setDeleteAccountModalOpen(false)}
-        title="Permanently Delete Account"
-        description="This removes all your data, connected tokens, and login identity permanently."
-        size="lg"
-      >
-        <div className="space-y-5">
-          <div className="p-4 rounded-xl border border-rose-500/30 bg-rose-500/10 space-y-2 text-xs">
-            <div className="font-bold text-rose-700 dark:text-rose-300">
-              Irreversible Account Termination
-            </div>
-            <p className="leading-relaxed text-rose-950 dark:text-rose-200">
-              Please download a JSON or PDF backup before proceeding. Your workspace records, OAuth integrations, MCP tokens, and login identity will be deleted immediately.
-            </p>
-          </div>
-
-          <Input
-            label={
-              <span>
-                Type <span className="font-mono text-rose-700 dark:text-rose-400 font-extrabold select-all">DELETE MY ACCOUNT</span> to confirm:
-              </span>
-            }
-            value={deleteAccountConfirmationInput}
-            onChange={(e) => setDeleteAccountConfirmationInput(e.target.value)}
-            disabled={isDeletingAccount}
-            placeholder='Type "DELETE MY ACCOUNT"'
-          />
-
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[var(--app-border-subtle)]">
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              disabled={isDeletingAccount}
-              onClick={() => setDeleteAccountModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              size="md"
-              loading={isDeletingAccount}
-              disabled={deleteAccountConfirmationInput.trim().toUpperCase() !== "DELETE MY ACCOUNT" || isDeletingAccount}
-              icon={<Trash2 size={14} />}
-              onClick={handleDeleteAccount}
-            >
-              Permanently Delete Account
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      <SettingsDangerModals
+        counts={counts}
+        exportingTarget={exportingTarget}
+        wipeModalOpen={wipeModalOpen}
+        setWipeModalOpen={setWipeModalOpen}
+        wipeConfirmationInput={wipeConfirmationInput}
+        setWipeConfirmationInput={setWipeConfirmationInput}
+        isWiping={isWiping}
+        onMasterWipe={handleMasterWipe}
+        deleteAccountModalOpen={deleteAccountModalOpen}
+        setDeleteAccountModalOpen={setDeleteAccountModalOpen}
+        deleteAccountConfirmationInput={deleteAccountConfirmationInput}
+        setDeleteAccountConfirmationInput={setDeleteAccountConfirmationInput}
+        isDeletingAccount={isDeletingAccount}
+        onDeleteAccount={handleDeleteAccount}
+        onExportAllJSON={handleExportAllJSON}
+      />
 
       {/* DESTRUCTIVE INTEGRATION / KEY CONFIRMATION MODAL */}
       <Modal

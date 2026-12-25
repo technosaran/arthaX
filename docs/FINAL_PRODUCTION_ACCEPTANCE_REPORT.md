@@ -222,3 +222,22 @@ Measured locally via `npx tsx scripts/runConcurrencyBenchmark.ts --skip-live` (`
 - GitHub Actions run `51503000530` passed all **8/8** release gates (`npm audit --omit=dev`, full Python 3.12 `pip-audit`, CycloneDX SBOM uploads, full-history Gitleaks `✅ No leaks detected`, tracked-file secret scan `892` files, `156/156` Vitest files / `1,145` tests, `484` Pytest tests, PGlite migration replay, Mobile TypeScript + AFCE math, Playwright E2E + Staging Two-User RLS, and `next build`).
 - Vercel deployment `dpl_FL7ZrnmLDXLmXsWfURSNdZLMUiVX` succeeded on `aacbd4ac2264d6c7d956d1b680ec2fa715219580`, and safe read-only GET probes across `arthax.vercel.app`, `arthax.technosaran.me`, and `arthax-python-engine.onrender.com` returned expected `200`/`307` responses and security headers with zero `5xx` errors and Production/Staging Supabase left completely untouched (`77` migrations, `57/57` RLS tables).
 - This synchronization commits documentation updates only (`docs/FINAL_PRODUCTION_ACCEPTANCE_REPORT.md`); no source code changes or extra Vercel production deployments are required.
+
+---
+
+## 15. Post-Audit Remediation Update (2026-12-25)
+
+Following the 2026-12-25 repository-wide audit, Phases 1–4 were executed locally across code, workflows, tests, and documentation:
+
+- **Phase 1 (Production Readiness Prep):**
+  - Updated `.github/workflows/supabase_backup.yml` so scheduled nightly dumps target the unattended `production-backup` environment (preventing reviewer-gate pauses) and emit explicit failure annotations.
+  - Added `scripts/verifyFreshStartReadiness.ts` + `tests/freshStartReadiness.test.ts` verifying 100% wipe coverage across all `57` public tables and providing a production-refusing staging wipe drill; updated `docs/JANUARY_2027_FRESH_START.md`.
+  - Standardized explicit INR/USD valuation contracts (`STRICT_INR_USD_SEPARATED` vs `INR_CRYPTO_CONSOLIDATED`, `include_crypto_in_net_worth`, `net_worth_inr_only`, `net_worth_consolidated_inr`) across `networth_engine.py`, `embeddedEngine.ts`, `src/mcp/tools/netWorth.ts`, and `/api/v1/analytics`, backed by cross-engine golden parity vectors including live/missing/stale FX.
+  - Added `statutory_verification_status`, `is_advisory_only`, and `official_source_urls` metadata to `calculation_engine/config/tax_policy.json` (marking `AY 2027-2028` as `PENDING_EXTERNAL_CA_REVIEW` / advisory-only) and added AY `2024-2025` & `2026-2027` golden regression vectors.
+- **Phase 2 (Security Hardening):**
+  - Added atomic one-time `jti` replay prevention (`SET NX EX` in Upstash Redis + bounded TTL in-memory registry) to `_verify_service_delegation_token()` in `calculation_engine/api/auth.py`.
+  - Removed all DB/auto-login/OAuth-nonce side effects from `GET /api/v1/integrations/zerodha`, moving `init_oauth` and `renew` to explicit `POST` actions and updating `SettingsSection.tsx`.
+  - Added explicit `fail_closed_when_redis_unavailable` enforcement on sensitive Python endpoints (`/statements/gmail/sync`, `/statements/parse`, `/investments/parse-statement`) in `calculation_engine/api/rate_limit.py`.
+  - Replaced the public RFC 4648 TOTP example seed in `.env.example` and added production/staging placeholder seed rejection in `zerodhaAutoLogin.ts` and `envIsolation.ts`.
+- **Phase 3 & 4 (Architecture & Documentation Hygiene):**
+  - Documented canonical contracts in `docs/architecture/FINANCIAL_CONTRACTS.md`, decomposed domain helpers/components out of `src/app/api/v1/analytics/tax/route.ts` (`taxAnalysisExport.ts`, `taxMfClassifier.ts`), `src/app/api/webhooks/telegram/route.ts` (`telegramPortfolioCommands.ts`), and `src/components/SettingsSection.tsx` (`SettingsStatementsTab.tsx`, `SettingsDangerTab.tsx`), and marked superseded historical audit reports (`PRODUCTION_READINESS_AUDIT_2027.md`, `PRODUCT_GAP_ANALYSIS.md`, `docs/audit/REMAINING_RISKS.md`).

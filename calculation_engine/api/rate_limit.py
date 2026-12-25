@@ -58,6 +58,7 @@ class RateLimitPolicy:
     bucket: str
     limit: int
     window_seconds: int
+    fail_closed_when_redis_unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -268,6 +269,8 @@ def check_rate_limit(
     limit: int,
     window_seconds: int = _DEFAULT_WINDOW_SECONDS,
     now: Optional[float] = None,
+    *,
+    fail_closed: bool = False,
 ) -> RateLimitDecision:
     """Checks and records one request against the sliding-window rate limiter."""
     ts = time.time() if now is None else float(now)
@@ -276,6 +279,24 @@ def check_rate_limit(
         redis_decision = _consume_upstash_redis(creds, key, limit, window_seconds, ts)
         if redis_decision is not None:
             return redis_decision
+        if fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                limit=limit,
+                remaining=0,
+                reset_at=math.ceil(ts + window_seconds),
+                retry_after=5,
+                backend="fail_closed",
+            )
+    elif fail_closed and is_production_env() and not _is_test_runtime_isolated() and os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1":
+        return RateLimitDecision(
+            allowed=False,
+            limit=limit,
+            remaining=0,
+            reset_at=math.ceil(ts + window_seconds),
+            retry_after=5,
+            backend="fail_closed",
+        )
     return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
 
 
@@ -284,6 +305,8 @@ async def check_rate_limit_async(
     limit: int,
     window_seconds: int = _DEFAULT_WINDOW_SECONDS,
     now: Optional[float] = None,
+    *,
+    fail_closed: bool = False,
 ) -> RateLimitDecision:
     """Async sliding-window rate limit check offloading blocking Upstash Redis I/O off the event loop."""
     ts = time.time() if now is None else float(now)
@@ -294,6 +317,24 @@ async def check_rate_limit_async(
         )
         if redis_decision is not None:
             return redis_decision
+        if fail_closed:
+            return RateLimitDecision(
+                allowed=False,
+                limit=limit,
+                remaining=0,
+                reset_at=math.ceil(ts + window_seconds),
+                retry_after=5,
+                backend="fail_closed",
+            )
+    elif fail_closed and is_production_env() and not _is_test_runtime_isolated() and os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1":
+        return RateLimitDecision(
+            allowed=False,
+            limit=limit,
+            remaining=0,
+            reset_at=math.ceil(ts + window_seconds),
+            retry_after=5,
+            backend="fail_closed",
+        )
     return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
 
 
@@ -319,18 +360,21 @@ def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
             bucket="gmail_sync",
             limit=_env_int("ARTHAX_RATE_LIMIT_GMAIL_SYNC_MAX", 10),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=True,
         )
     if norm == "/statements/parse":
         return RateLimitPolicy(
             bucket="statements_parse",
             limit=_env_int("ARTHAX_RATE_LIMIT_STATEMENTS_PARSE_MAX", 15),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=True,
         )
     if norm == "/investments/parse-statement":
         return RateLimitPolicy(
             bucket="investments_parse",
             limit=_env_int("ARTHAX_RATE_LIMIT_INVESTMENTS_PARSE_MAX", 15),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=True,
         )
     if norm == "/calculations/goals":
         return RateLimitPolicy(
@@ -460,9 +504,16 @@ def enforce_request_rate_limit(
             f"user:{policy.bucket}:{user_id}",
             limit=policy.limit,
             window_seconds=policy.window_seconds,
+            fail_closed=policy.fail_closed_when_redis_unavailable,
         )
         decisions.append(user_decision)
         if not user_decision.allowed:
+            if user_decision.backend == "fail_closed":
+                raise HTTPException(
+                    status_code=503,
+                    detail="Distributed rate limiter temporarily unavailable for sensitive endpoint.",
+                    headers={"Retry-After": str(max(1, user_decision.retry_after))},
+                )
             raise HTTPException(
                 status_code=429,
                 detail="Rate limit exceeded. Please retry after a short cooldown.",
@@ -476,9 +527,16 @@ def enforce_request_rate_limit(
         f"ip:{policy.bucket}:{client_ip}",
         limit=ip_limit,
         window_seconds=policy.window_seconds,
+        fail_closed=policy.fail_closed_when_redis_unavailable,
     )
     decisions.append(ip_decision)
     if not ip_decision.allowed:
+        if ip_decision.backend == "fail_closed":
+            raise HTTPException(
+                status_code=503,
+                detail="Distributed rate limiter temporarily unavailable for sensitive endpoint.",
+                headers={"Retry-After": str(max(1, ip_decision.retry_after))},
+            )
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded for client IP. Please retry after a short cooldown.",
@@ -522,6 +580,7 @@ async def enforce_request_rate_limit_async(
                 f"user:{policy.bucket}:{user_id}",
                 limit=policy.limit,
                 window_seconds=policy.window_seconds,
+                fail_closed=policy.fail_closed_when_redis_unavailable,
             )
         )
     tasks.append(
@@ -529,6 +588,7 @@ async def enforce_request_rate_limit_async(
             f"ip:{policy.bucket}:{client_ip}",
             limit=ip_limit,
             window_seconds=policy.window_seconds,
+            fail_closed=policy.fail_closed_when_redis_unavailable,
         )
     )
 
@@ -536,6 +596,12 @@ async def enforce_request_rate_limit_async(
     if user_id:
         user_decision = decisions[0]
         if not user_decision.allowed:
+            if user_decision.backend == "fail_closed":
+                raise HTTPException(
+                    status_code=503,
+                    detail="Distributed rate limiter temporarily unavailable for sensitive endpoint.",
+                    headers={"Retry-After": str(max(1, user_decision.retry_after))},
+                )
             raise HTTPException(
                 status_code=429,
                 detail="Rate limit exceeded. Please retry after a short cooldown.",
@@ -546,6 +612,12 @@ async def enforce_request_rate_limit_async(
         ip_decision = decisions[0]
 
     if not ip_decision.allowed:
+        if ip_decision.backend == "fail_closed":
+            raise HTTPException(
+                status_code=503,
+                detail="Distributed rate limiter temporarily unavailable for sensitive endpoint.",
+                headers={"Retry-After": str(max(1, ip_decision.retry_after))},
+            )
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded for client IP. Please retry after a short cooldown.",

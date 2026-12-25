@@ -31,6 +31,15 @@ All 2026 `expenses`, `income`, `transfers`, `accounts`, `stock_transactions`, `m
 
 ## 3. Environment Isolation & Operational Pre-Flight
 
-- Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) use separate Supabase project IDs, separate Vercel/Render secrets, separate Redis stores, and matched `72/72` migration history.
-- Before January 1, 2027: confirm recent `Nightly Supabase Database Backup` green run, confirm `/api/health` and `/api/py/health` green smoke check, and never run destructive SQL against Production.
-- Users desiring an individual clean slate retain self-service backup export (`/api/v1/workspace/export`) + authenticated workspace wipe (`fn_wipe_user_data`).
+- Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) use separate Supabase project IDs, separate Vercel/Render secrets, separate Redis stores, and matched `77/77` migration history.
+- Before January 1, 2027: confirm recent `Nightly Supabase Database Backup` green run (unattended `production-backup` environment), confirm `/api/health` and `/api/py/health` green smoke check, and run `npx tsx scripts/verifyFreshStartReadiness.ts --target staging` to audit table coverage.
+
+---
+
+## 4. Clean-Slate Fresh-Start Operator Runbook (If Authorized Before Launch)
+
+If the owner explicitly authorizes wiping pre-launch test accounts/data from Production (`fvpfzbuoizzjwgekuhot`) prior to `2027-01-01`:
+
+1. **Verified Encrypted Backup First:** Run `.github/workflows/supabase_backup.yml` and verify the downloaded `.sql.gz.enc` artifact restores cleanly via `scripts/verifyBackupRestore.sh`.
+2. **Staging Wipe Drill First:** Exercise `npx tsx scripts/verifyFreshStartReadiness.ts --target staging --execute-staging-wipe --user-id <staging_test_uid> --full-account-erasure` against Staging (`vpqsjvnfiilxxqpnfbqb`), confirming `0` remaining rows across all `54` `VERIFICATION_TABLES`, `accounts` reset to `Cash in Hand = 0.00`, `transaction_revisions` purged via `fn_purge_user_revisions_for_account_deletion`, and `financial-vault` storage emptied via `purgeUserVaultBucket`.
+3. **Authorized Production Execution & Fresh-User Verification:** Only with explicit owner authorization, execute the same verified sequence for each pre-launch test user, delete test auth accounts if desired, verify `0` live financial rows via `verifyFreshStartReadiness.ts --target production`, and sign up a fresh user to verify clean onboarding.

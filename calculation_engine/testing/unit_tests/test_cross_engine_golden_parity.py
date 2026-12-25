@@ -74,9 +74,18 @@ def test_python_matches_shared_net_worth_golden_vectors():
     engine = NetWorthEngine()
     for nw in CORPUS["net_worth"]:
         res = engine.calculate(nw["inputs"])
-        assert float(to_decimal(res["total_assets"])) == nw["expected"]["total_assets"], nw["name"]
-        assert float(to_decimal(res["total_liabilities"])) == nw["expected"]["total_liabilities"], nw["name"]
-        assert float(to_decimal(res["net_worth"])) == nw["expected"]["net_worth"], nw["name"]
+        exp = nw["expected"]
+        assert float(to_decimal(res["total_assets"])) == exp["total_assets"], nw["name"]
+        assert float(to_decimal(res["total_liabilities"])) == exp["total_liabilities"], nw["name"]
+        assert float(to_decimal(res["net_worth"])) == exp["net_worth"], nw["name"]
+        if "currency_policy" in exp:
+            assert res["currency_policy"] == exp["currency_policy"], nw["name"]
+        if "net_worth_inr_only" in exp:
+            assert float(to_decimal(res["net_worth_inr_only"])) == exp["net_worth_inr_only"], nw["name"]
+        if "net_worth_consolidated_inr" in exp:
+            assert float(to_decimal(res["net_worth_consolidated_inr"])) == exp["net_worth_consolidated_inr"], nw["name"]
+        if "calculation_status" in exp:
+            assert res["calculation_status"] == exp["calculation_status"], nw["name"]
 
 
 @settings(max_examples=75, deadline=None)

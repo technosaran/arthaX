@@ -1,5 +1,7 @@
 # ArthaX — Master Product Gap Analysis
 
+> **Status Notice (Superseded — Historical Dec 20/21, 2026 Snapshot):** All critical missing modules, security hardening items (`jti` replay prevention, Zerodha GET side-effect removal, fail-closed limits), and net-worth currency policy gaps listed below have been implemented. Refer to [FINAL_PRODUCTION_ACCEPTANCE_REPORT.md](./FINAL_PRODUCTION_ACCEPTANCE_REPORT.md) and [docs/architecture/FINANCIAL_CONTRACTS.md](./architecture/FINANCIAL_CONTRACTS.md) for current authoritative state.
+
 **Original Audit Date:** 2026-12-20  
 **Status Synced:** 2026-12-21 (Post-Remediation, Production Migration & Live Smoke Verification)  
 **Scope:** Full-repository audit across Web Frontend (`src/app`, `src/components`, `src/hooks`, `src/context`), Next.js API (`src/app/api`), TypeScript Engine (`src/lib/engine`, `src/utils`), Python FastAPI Engine (`api/`, `python_service/`, `calculation_engine/`), Supabase Schema & Migrations (`supabase/migrations/`), Mobile App (`mobile/`), MCP Server (`src/mcp/`), CI/CD & Ops (`.github/workflows/`, `vercel.json`, `render.yaml`, `scripts/`), and Tests (`tests/`, `calculation_engine/testing/`, `calculation_engine/tests/`).  

@@ -67,6 +67,31 @@
       }
     },
     {
+      "name": "ay_2024_25_pre_budget_2024_slabs",
+      "inputs": {
+        "gross_income": 950000,
+        "assessment_year": "2024-2025",
+        "deductions_80c": 150000
+      },
+      "expected": {
+        "new_taxable_income": 900000,
+        "old_taxable_income": 750000
+      }
+    },
+    {
+      "name": "ay_2026_27_budget_2025_12l_rebate",
+      "inputs": {
+        "gross_income": 1275000,
+        "assessment_year": "2026-2027",
+        "deductions_80c": 150000
+      },
+      "expected": {
+        "new_taxable_income": 1200000,
+        "new_total_tax": 0.0,
+        "recommended_regime": "NEW_REGIME"
+      }
+    },
+    {
       "name": "zero_income_edge_case",
       "inputs": {
         "gross_income": 0,
@@ -171,6 +196,100 @@
         "total_assets": 12500.0,
         "total_liabilities": 50000.0,
         "net_worth": -37500.0
+      }
+    },
+    {
+      "name": "crypto_with_live_fx_consolidated",
+      "inputs": {
+        "accounts": [
+          { "name": "HDFC Savings", "type": "Savings", "classification": "asset", "balance": 100000.0 },
+          { "name": "Credit Card", "type": "Credit Card", "classification": "liability", "balance": 10000.0 }
+        ],
+        "crypto": [
+          { "asset": "BTC", "total_quantity": 0.1, "current_price_usd": 50000.0 }
+        ],
+        "usd_inr_rate": 85.0,
+        "usd_inr_rate_source": "FRANKFURTER",
+        "include_crypto_in_net_worth": true
+      },
+      "expected": {
+        "currency_policy": "INR_CRYPTO_CONSOLIDATED",
+        "total_assets": 525000.0,
+        "total_liabilities": 10000.0,
+        "net_worth": 515000.0,
+        "net_worth_inr_only": 90000.0,
+        "net_worth_consolidated_inr": 515000.0,
+        "calculation_status": "VALID"
+      }
+    },
+    {
+      "name": "crypto_with_live_fx_strict_separated",
+      "inputs": {
+        "accounts": [
+          { "name": "HDFC Savings", "type": "Savings", "classification": "asset", "balance": 100000.0 },
+          { "name": "Credit Card", "type": "Credit Card", "classification": "liability", "balance": 10000.0 }
+        ],
+        "crypto": [
+          { "asset": "BTC", "total_quantity": 0.1, "current_price_usd": 50000.0 }
+        ],
+        "usd_inr_rate": 85.0,
+        "usd_inr_rate_source": "FRANKFURTER",
+        "include_crypto_in_net_worth": false
+      },
+      "expected": {
+        "currency_policy": "STRICT_INR_USD_SEPARATED",
+        "total_assets": 100000.0,
+        "total_liabilities": 10000.0,
+        "net_worth": 90000.0,
+        "net_worth_inr_only": 90000.0,
+        "net_worth_consolidated_inr": 515000.0,
+        "calculation_status": "VALID"
+      }
+    },
+    {
+      "name": "crypto_with_missing_fx_strict_separated",
+      "inputs": {
+        "accounts": [
+          { "name": "HDFC Savings", "type": "Savings", "classification": "asset", "balance": 100000.0 }
+        ],
+        "crypto": [
+          { "asset": "ETH", "total_quantity": 2.0, "current_price_usd": 3000.0 }
+        ],
+        "usd_inr_rate": null,
+        "include_crypto_in_net_worth": false
+      },
+      "expected": {
+        "currency_policy": "STRICT_INR_USD_SEPARATED",
+        "total_assets": 100000.0,
+        "total_liabilities": 0.0,
+        "net_worth": 100000.0,
+        "net_worth_inr_only": 100000.0,
+        "net_worth_consolidated_inr": 100000.0,
+        "calculation_status": "VALID"
+      }
+    },
+    {
+      "name": "crypto_with_stale_fx_consolidated",
+      "inputs": {
+        "accounts": [
+          { "name": "HDFC Savings", "type": "Savings", "classification": "asset", "balance": 100000.0 }
+        ],
+        "crypto": [
+          { "asset": "BTC", "total_quantity": 0.1, "current_price_usd": 50000.0 }
+        ],
+        "usd_inr_rate": 85.0,
+        "usd_inr_rate_source": "FRANKFURTER",
+        "usd_inr_rate_timestamp": "2020-01-01T00:00:00Z",
+        "include_crypto_in_net_worth": true
+      },
+      "expected": {
+        "currency_policy": "INR_CRYPTO_CONSOLIDATED",
+        "total_assets": 525000.0,
+        "total_liabilities": 0.0,
+        "net_worth": 525000.0,
+        "net_worth_inr_only": 100000.0,
+        "net_worth_consolidated_inr": 525000.0,
+        "calculation_status": "STALE_MARKET_DATA"
       }
     }
   ]

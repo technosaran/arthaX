@@ -25,9 +25,82 @@ ALLOWED_SYMMETRIC_ALGS: FrozenSet[str] = frozenset({"HS256"})
 ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"RS256", "ES256"})
 ALLOWED_JWT_ALGS: FrozenSet[str] = ALLOWED_SYMMETRIC_ALGS | ALLOWED_ASYMMETRIC_ALGS
 _MAX_DELEGATION_TTL_SECONDS = 300
+_MAX_CONSUMED_DELEGATION_JTIS = 20_000
 
 _JWKS_CLIENTS: Dict[str, jwt.PyJWKClient] = {}
 _JWKS_CLIENTS_LOCK = threading.Lock()
+_CONSUMED_DELEGATION_JTIS: Dict[str, float] = {}
+_CONSUMED_DELEGATION_JTIS_LOCK = threading.Lock()
+
+
+def reset_delegation_replay_cache_for_testing() -> None:
+    """Clears in-memory consumed delegation token jti registry (for test isolation)."""
+    with _CONSUMED_DELEGATION_JTIS_LOCK:
+        _CONSUMED_DELEGATION_JTIS.clear()
+
+
+def _consume_delegation_jti_redis(jti: str, ttl_seconds: int) -> Optional[bool]:
+    """
+    Attempts atomic one-time claim of delegation jti in Upstash Redis via SET NX EX.
+    Returns True if newly claimed, False if replayed, or None if Redis is unavailable/test-isolated.
+    """
+    if (
+        os.getenv("PYTEST_CURRENT_TEST")
+        or os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
+        or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
+        or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
+    ):
+        return None
+    url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+    if not url or not token or "dummy" in url.lower():
+        return None
+    try:
+        import json
+        import urllib.request
+
+        bounded_ttl = max(1, min(int(ttl_seconds), _MAX_DELEGATION_TTL_SECONDS + 30))
+        cmd = ["SET", f"arthax:py:delegation:jti:{jti}", "1", "NX", "EX", str(bounded_ttl)]
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(cmd).encode("utf-8"),
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=1.0) as resp:
+            if not (200 <= getattr(resp, "status", 200) < 300):
+                return None
+            body = json.loads(resp.read().decode("utf-8") or "{}")
+            if not isinstance(body, dict) or body.get("error"):
+                return None
+            return body.get("result") == "OK"
+    except Exception:
+        return None
+
+
+def _consume_delegation_jti(jti: str, exp_ts: float) -> None:
+    now = time.time()
+    ttl = max(1, int(exp_ts - now) + 5)
+
+    redis_claimed = _consume_delegation_jti_redis(jti, ttl)
+    if redis_claimed is False:
+        raise ValueError("Delegation token replay detected")
+
+    with _CONSUMED_DELEGATION_JTIS_LOCK:
+        expired = [k for k, v in _CONSUMED_DELEGATION_JTIS.items() if v <= now]
+        for k in expired:
+            _CONSUMED_DELEGATION_JTIS.pop(k, None)
+
+        if jti in _CONSUMED_DELEGATION_JTIS:
+            raise ValueError("Delegation token replay detected")
+
+        while len(_CONSUMED_DELEGATION_JTIS) >= _MAX_CONSUMED_DELEGATION_JTIS:
+            oldest_key = next(iter(_CONSUMED_DELEGATION_JTIS), None)
+            if oldest_key is None:
+                break
+            _CONSUMED_DELEGATION_JTIS.pop(oldest_key, None)
+
+        _CONSUMED_DELEGATION_JTIS[jti] = exp_ts + 5.0
 
 
 def is_production_env() -> bool:
@@ -258,6 +331,7 @@ def _verify_service_delegation_token(token: str, delegation_secret: Optional[str
     sub = str(payload.get("sub") or "").strip()
     if not sub or sub in ("internal_service", "admin_service", "cron_service", "*"):
         raise ValueError("Invalid delegation token subject")
+    _consume_delegation_jti(jti, float(exp))
     return sub
 
 

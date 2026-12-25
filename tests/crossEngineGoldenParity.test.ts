@@ -54,12 +54,24 @@ describe("Cross-Engine Golden Corpus & Property-Based Parity (TypeScript)", () =
     expect(compoundingPeriodsPerYear("MONTHLY")).toBe(12);
   });
 
-  it("matches shared Net Worth golden vectors including negative overdraft balances", () => {
+  it("matches shared Net Worth golden vectors including negative overdraft balances and INR/USD crypto policies", () => {
     for (const nw of corpus.net_worth) {
       const res = executeNetWorthTS(nw.inputs);
       expect(Number(res.total_assets), nw.name).toBe(nw.expected.total_assets);
       expect(Number(res.total_liabilities), nw.name).toBe(nw.expected.total_liabilities);
       expect(Number(res.net_worth), nw.name).toBe(nw.expected.net_worth);
+      if (nw.expected.currency_policy !== undefined) {
+        expect(res.currency_policy, nw.name).toBe(nw.expected.currency_policy);
+      }
+      if (nw.expected.net_worth_inr_only !== undefined) {
+        expect(Number(res.net_worth_inr_only), nw.name).toBe(nw.expected.net_worth_inr_only);
+      }
+      if (nw.expected.net_worth_consolidated_inr !== undefined) {
+        expect(Number(res.net_worth_consolidated_inr), nw.name).toBe(nw.expected.net_worth_consolidated_inr);
+      }
+      if (nw.expected.calculation_status !== undefined) {
+        expect(res.calculation_status, nw.name).toBe(nw.expected.calculation_status);
+      }
     }
   });
 

@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { buildXlsxWorkbook, type XlsxSheetSpec } from "@/utils/xlsxExport";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError } from "@/utils/apiResponse";
 import { getLocalDateString } from "@/utils/monthUtils";
@@ -10,6 +9,15 @@ import { roundMoney, addMoney, subMoney, mulMoney, sumMoney } from "@/utils/mone
 import { isTransferOrExcludedIncome } from "@/utils/expenseFilter";
 import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
+import {
+  buildTaxAnalysisXlsxBuffer,
+  buildTaxDisclaimer,
+  type TaxAnalysisPayload,
+  type TaxHarvestingOpportunity,
+} from "@/lib/backend/taxAnalysisExport";
+import { classifyMfOutcome, parseStrictIsoDateOnly } from "@/lib/backend/taxMfClassifier";
+
+export type { TaxAnalysisPayload, TaxHarvestingOpportunity };
 
 export const maxDuration = 60;
 import {
@@ -24,12 +32,9 @@ import {
 } from "@/lib/engine/fixedIncomeEngine";
 import {
   assessMutualFundProvenance,
-  CanonicalMfCategory,
-  isValidCalendarIsoDate,
   MfProvenanceAssessment,
 } from "@/utils/mfMetadataVerifier";
 import {
-  AutoTaxUpdateRecord,
   checkAndAutoUpdateTaxRules,
   getCachedAutoTaxRecord,
 } from "@/utils/taxAutoUpdater";
@@ -37,147 +42,11 @@ import {
   TaxRuleOverride,
   TaxRuleOverrideSchema,
   TaxRuleOverridesMapSchema,
-  TaxRuleSet,
   getCurrentIndianAssessmentYear,
   getFiscalYearDateRange,
   normalizeAssessmentYear,
   resolveTaxYearPreset,
 } from "@/utils/taxRules";
-
-export interface TaxHarvestingOpportunity {
-  id: string;
-  symbol: string;
-  assetClass: "equity" | "mutual_fund" | "debt_fund" | "bullion" | "crypto";
-  buyDate: string;
-  investedAmount: number;
-  currentValue: number;
-  unrealizedLoss: number;
-  holdingPeriodMonths: number;
-  gainType: "LTCG" | "STCG" | "VDA_LOSS_UNOFFSETTABLE" | "REVIEW_REQUIRED";
-  potentialTaxSavings: number;
-  effectiveTaxRate: number;
-  recommendation: string;
-  holdingPeriodVerified?: boolean;
-  metadataStatus?: "VERIFIED" | "USER_DECLARED" | "STALE" | "UNVERIFIED";
-  classificationSource?: string;
-  sourceReference?: string;
-  classificationDate?: string;
-  applicableRule?: string;
-  requiresReview?: boolean;
-  reason?: string;
-}
-
-export interface TaxAnalysisPayload {
-  assessmentYear: string;
-  financialYear: string;
-  fiscalYearStart: string;
-  fiscalYearEnd: string;
-  taxSlabRate: number;
-  taxRulesVersion: string;
-  statuteReference: string;
-  isCustomized: boolean;
-  rulesUsed: TaxRuleSet;
-  disclaimer: string;
-  realized: {
-    equityLtcgGain: number;
-    equityLtcgTaxable: number;
-    equityLtcgTax: number;
-    equityStcgGain: number;
-    equityStcgTax: number;
-    debtGain: number;
-    debtTax: number;
-    nonEquityLtcgGain?: number;
-    nonEquityLtcgTax?: number;
-    bullionLtcgGain: number;
-    bullionLtcgTax: number;
-    bullionStcgGain: number;
-    bullionStcgTax: number;
-    bondsLtcgGain: number;
-    bondsLtcgTax: number;
-    bondsStcgGain: number;
-    bondsStcgTax: number;
-    cryptoGain: number;
-    cryptoLosses: number;
-    cryptoTax: number;
-    fnoIncome: number;
-    fnoTax: number;
-    totalRealizedGains: number;
-    totalEstimatedTax: number;
-    healthEducationCess?: number;
-    totalEstimatedTaxWithCess?: number;
-  };
-  harvestingOpportunities: TaxHarvestingOpportunity[];
-  potentialUnverifiedOpportunities?: TaxHarvestingOpportunity[];
-  reviewRequiredOpportunities?: TaxHarvestingOpportunity[];
-  reviewRequiredRealizedTrades?: Array<{ symbol: string; assetClass: string; gain: number; reason: string }>;
-  unmatchedSellLots?: Array<{
-    assetClass: string;
-    symbol: string;
-    unmatchedQty: number;
-    salePrice: number;
-    saleDate: string;
-    reason: string;
-  }>;
-  costBasisStatus?: "COMPLETE" | "INCOMPLETE_COST_BASIS";
-  totalHarvestableLoss: number;
-  totalPotentialTaxSavings: number;
-  autoUpdateStatus?: Pick<
-    AutoTaxUpdateRecord,
-    | "source"
-    | "checkedAt"
-    | "updated"
-    | "approvalStatus"
-    | "requiresApproval"
-    | "autoActivated"
-    | "rulesVersion"
-    | "statuteReference"
-    | "citations"
-    | "authoritativeCitations"
-    | "proposedOverride"
-  >;
-  regimeComparison?: Record<string, unknown>;
-  dividendAndInterestSummary?: {
-    dividendIncomeFy: number;
-    interestAndCouponIncomeFy: number;
-    fdEstimatedAnnualInterest: number;
-    totalOtherSourcesTaxableIncome: number;
-    estimatedSlabTaxOnOtherSources: number;
-  };
-  suggestedDeductions?: {
-    epfPpf80c: number;
-    insurance80c: number;
-    health80d: number;
-    nps80ccd1b: number;
-    homeLoan24bEstimate: number;
-  };
-  openTaxLots?: Array<{
-    assetClass: "STOCK" | "MUTUAL_FUND";
-    symbolOrName: string;
-    buyDate: string;
-    quantity: number;
-    buyPrice: number;
-    daysHeld: number;
-    ltcgThresholdDays: number;
-    daysUntilLtcg: number;
-    classification: "LONG_TERM" | "SHORT_TERM";
-  }>;
-  calculationExplanation?: {
-    formulaVersion: string;
-    statuteReference: string;
-    roundingMethodology: "ROUND_HALF_UP_PAISE";
-    calculatedAt: string;
-    dataCompletenessStatus: "COMPLETE" | "INCOMPLETE_COST_BASIS" | "REVIEW_REQUIRED";
-    reconciliationStatus: "VERIFIED" | "REVIEW_REQUIRED";
-    sourceTransactionCounts: Record<string, number>;
-    inputsSummary: {
-      assessmentYear: string;
-      financialYear: string;
-      taxSlabRate: number;
-      isCustomized: boolean;
-    };
-  };
-  advice: string[];
-}
 
 interface FifoLot {
   quantity: number;
@@ -187,172 +56,12 @@ interface FifoLot {
 }
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
-const SEC_50AA_EFFECTIVE_DATE = "2023-04-01";
-const FINANCE_ACT_2024_EFFECTIVE_DATE = "2024-07-23";
-const SEC_50AA_AMENDMENT_EFFECTIVE_DATE = "2025-04-01";
-
-function parseStrictIsoDateOnly(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const str = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    const candidate = str.slice(0, 10);
-    return isValidCalendarIsoDate(candidate) ? candidate : null;
-  }
-  const ms = Date.parse(str);
-  if (Number.isNaN(ms)) return null;
-  const iso = new Date(ms).toISOString().split("T")[0];
-  return isValidCalendarIsoDate(iso) ? iso : null;
-}
-
-function classifyMfOutcome(params: {
-  category: Exclude<CanonicalMfCategory, "UNKNOWN_MF">;
-  equityAllocationPct?: number;
-  acquisitionDate?: string | null;
-  saleDate: string;
-  holdingDays?: number;
-  rules: TaxRuleSet;
-  slabRate: number;
-}): {
-  status: "EQUITY_LTCG" | "EQUITY_STCG" | "NON_EQUITY_LTCG_12_5" | "NON_EQUITY_LTCG_INDEXED_20" | "SLAB_RATE" | "REVIEW_REQUIRED";
-  isLtcg: boolean;
-  taxRate: number;
-  applicableRule: string;
-} {
-  const { category, equityAllocationPct, acquisitionDate, saleDate, holdingDays, rules, slabRate } = params;
-  if (!isValidCalendarIsoDate(saleDate)) {
-    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_SALE_DATE_REVIEW_REQUIRED" };
-  }
-
-  const isPostFa24 = saleDate >= FINANCE_ACT_2024_EFFECTIVE_DATE;
-  const isPost50aaAmend = saleDate >= SEC_50AA_AMENDMENT_EFFECTIVE_DATE;
-  const acqRaw = acquisitionDate ? String(acquisitionDate).trim() : "";
-  const acqIso = acqRaw ? parseStrictIsoDateOnly(acqRaw) : null;
-  if (acqRaw && !acqIso) {
-    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_ACQUISITION_DATE_REVIEW_REQUIRED" };
-  }
-
-  let days = holdingDays;
-  if (acqIso) {
-    if (acqIso > saleDate) {
-      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "CHRONOLOGICAL_DATE_INVERSION_REVIEW_REQUIRED" };
-    }
-    const diff = Date.parse(`${saleDate}T00:00:00Z`) - Date.parse(`${acqIso}T00:00:00Z`);
-    const dateDerivedDays = Math.floor(diff / MS_PER_DAY);
-    if (days !== undefined && Math.abs(days - dateDerivedDays) > 1) {
-      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "HOLDING_PERIOD_CONFLICT_REVIEW_REQUIRED" };
-    }
-    days = dateDerivedDays;
-  } else if (days !== undefined && (!Number.isFinite(days) || days < 0)) {
-    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "INVALID_HOLDING_DAYS_REVIEW_REQUIRED" };
-  }
-
-  if (
-    category === "EQUITY_MF" ||
-    (category === "HYBRID_MF" && typeof equityAllocationPct === "number" && equityAllocationPct >= 65)
-  ) {
-    if (days === undefined) {
-      return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_111A_112A_HOLDING_REQUIRED" };
-    }
-    const lt = days >= rules.equity.ltcgThresholdDays;
-    return {
-      status: lt ? "EQUITY_LTCG" : "EQUITY_STCG",
-      isLtcg: lt,
-      taxRate: lt ? rules.equity.ltcgRate : rules.equity.stcgRate,
-      applicableRule: lt ? "ITA_SEC_112A_EQUITY_MF" : "ITA_SEC_111A_EQUITY_MF",
-    };
-  }
-
-  if (category === "GOLD_ETF" || category === "SILVER_ETF") {
-    const metalTag = category === "SILVER_ETF" ? "SILVER_ETF" : "GOLD_ETF";
-    if (!isPost50aaAmend) {
-      if (!acqIso) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
-      if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
-        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: `ITA_SEC_50AA_${metalTag}_PRE_2025_SLAB_RATE` };
-      }
-    }
-    const threshold = isPostFa24 ? 365 : 1095;
-    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: `ITA_${metalTag}_HOLDING_REQUIRED` };
-    const lt = days >= threshold;
-    return {
-      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
-      isLtcg: lt,
-      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
-      applicableRule: lt ? (isPostFa24 ? `ITA_FA2_2024_LISTED_${metalTag}_12M` : `ITA_PRE_FA2_${metalTag}_36M`) : "ITA_STCG_SLAB_RATE",
-    };
-  }
-
-  if (category === "COMMODITY_ETF") {
-    if (!isPost50aaAmend) {
-      if (!acqIso) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
-      if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
-        return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_COMMODITY_ETF_PRE_2025_SLAB_RATE" };
-      }
-    }
-    const threshold = isPostFa24 ? 730 : 1095;
-    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_COMMODITY_ETF_HOLDING_REQUIRED" };
-    const lt = days >= threshold;
-    return {
-      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
-      isLtcg: lt,
-      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
-      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_COMMODITY_ETF_24M_12_5PCT" : "ITA_PRE_FA2_COMMODITY_ETF_36M") : "ITA_STCG_SLAB_RATE",
-    };
-  }
-
-  if (category === "HYBRID_MF" && typeof equityAllocationPct === "number" && equityAllocationPct >= 35 && equityAllocationPct < 65) {
-    const threshold = isPostFa24 ? 730 : 1095;
-    if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_HYBRID_24M_HOLDING_REQUIRED" };
-    const lt = days >= threshold;
-    return {
-      status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
-      isLtcg: lt,
-      taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
-      applicableRule: lt ? (isPostFa24 ? "ITA_FA2_2024_BALANCED_HYBRID_24M" : "ITA_PRE_FA2_BALANCED_HYBRID_36M") : "ITA_STCG_SLAB_RATE",
-    };
-  }
-
-  if (!acqIso) {
-    return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_SEC_50AA_ACQUISITION_DATE_REQUIRED" };
-  }
-  if (acqIso >= SEC_50AA_EFFECTIVE_DATE) {
-    if (category === "INTL_MF" && isPost50aaAmend) {
-      if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_INTL_MF_24M_HOLDING_REQUIRED" };
-      const lt = days >= 730;
-      return {
-        status: lt ? "NON_EQUITY_LTCG_12_5" : "SLAB_RATE",
-        isLtcg: lt,
-        taxRate: lt ? 0.125 : slabRate,
-        applicableRule: lt ? "ITA_FA2_2024_INTL_MF_POST_2025_24M_12_5PCT" : "ITA_STCG_SLAB_RATE",
-      };
-    }
-    return { status: "SLAB_RATE", isLtcg: false, taxRate: slabRate, applicableRule: "ITA_SEC_50AA_SPECIFIED_MF_SLAB_RATE" };
-  }
-
-  const grandfatheredThreshold = isPostFa24 ? 730 : 1095;
-  if (days === undefined) return { status: "REVIEW_REQUIRED", isLtcg: false, taxRate: 0, applicableRule: "ITA_PRE_50AA_HOLDING_REQUIRED" };
-  const lt = days >= grandfatheredThreshold;
-  return {
-    status: lt ? (isPostFa24 ? "NON_EQUITY_LTCG_12_5" : "NON_EQUITY_LTCG_INDEXED_20") : "SLAB_RATE",
-    isLtcg: lt,
-    taxRate: lt ? (isPostFa24 ? 0.125 : 0.2) : slabRate,
-    applicableRule: lt ? (isPostFa24 ? "ITA_PRE_50AA_FA2_24M_12_5PCT" : "ITA_PRE_50AA_36M_INDEXED_20PCT") : "ITA_STCG_SLAB_RATE",
-  };
-}
 
 const PostTaxAnalysisSchema = z.object({
   assessmentYear: z.string().optional(),
   taxSlabRate: z.number().min(0).max(0.45).optional(),
   customRulesOverride: TaxRuleOverrideSchema.optional().nullable(),
 });
-
-function buildDisclaimer(rulesVersion: string, statuteReference: string): string {
-  return (
-    `Estimated Indian capital gains tax analysis based on ${rulesVersion} (${statuteReference}). ` +
-    "Calculations are simulated for personal portfolio planning and tax-loss harvesting only. " +
-    "They do not constitute certified tax filings under the Income Tax Department. " +
-    "Please consult a certified Chartered Accountant or tax advisor before filing ITR."
-  );
-}
 
 async function loadSavedRuleOverrideForYear(
   userId: string,
@@ -1541,9 +1250,12 @@ async function computeTaxAnalysis(
     taxSlabRate: slabRate,
     taxRulesVersion: preset.rulesVersion,
     statuteReference: preset.statuteReference,
+    statutoryVerificationStatus: preset.statutoryVerificationStatus,
+    isAdvisoryOnly: preset.isAdvisoryOnly,
+    officialSourceUrls: preset.officialSourceUrls,
     isCustomized: preset.isCustomized,
     rulesUsed: rules,
-    disclaimer: buildDisclaimer(preset.rulesVersion, preset.statuteReference),
+    disclaimer: buildTaxDisclaimer(preset.rulesVersion, preset.statuteReference),
     realized: {
       equityLtcgGain: roundMoney(equityLtcgGain),
       equityLtcgTaxable: roundMoney(equityLtcgTaxable),
@@ -1830,84 +1542,12 @@ export const GET = createApiRoute({
     }
 
     if (exportFormat === "xlsx") {
-      const r = result.realized;
-      const sheets: XlsxSheetSpec[] = [
-        {
-          name: "Tax Summary",
-          columns: ["Metric", "Value"],
-          rows: [
-            ["Assessment Year", result.assessmentYear],
-            ["Financial Year", result.financialYear],
-            ["Tax Rules Version", result.taxRulesVersion],
-            ["Equity LTCG Gain", r.equityLtcgGain],
-            ["Equity LTCG Taxable", r.equityLtcgTaxable],
-            ["Equity LTCG Tax", r.equityLtcgTax],
-            ["Equity STCG Gain", r.equityStcgGain],
-            ["Equity STCG Tax", r.equityStcgTax],
-            ["Debt / Slab Gain", r.debtGain],
-            ["Debt / Slab Tax", r.debtTax],
-            ["Bullion LTCG Gain", r.bullionLtcgGain],
-            ["Bullion STCG Gain", r.bullionStcgGain],
-            ["Bonds LTCG Gain", r.bondsLtcgGain],
-            ["Bonds STCG Gain", r.bondsStcgGain],
-            ["Crypto VDA Gain", r.cryptoGain],
-            ["Crypto Tax (Sec 115BBH)", r.cryptoTax],
-            ["F&O Business P&L", r.fnoIncome],
-            ["F&O Tax", r.fnoTax],
-            ["Total Realized Gains", r.totalRealizedGains],
-            ["Total Base Tax", r.totalEstimatedTax],
-            ["Health & Education Cess (4%)", r.healthEducationCess ?? 0],
-            ["Total Estimated Tax With Cess", r.totalEstimatedTaxWithCess ?? r.totalEstimatedTax],
-          ],
-        },
-        {
-          name: "Open Tax Lots",
-          columns: ["Asset Class", "Instrument", "Buy Date", "Qty/Units", "Buy Price", "Days Held", "LTCG Threshold", "Days Until LTCG", "Classification"],
-          rows: (result.openTaxLots || []).map((l) => [
-            l.assetClass,
-            l.symbolOrName,
-            l.buyDate,
-            l.quantity,
-            l.buyPrice,
-            l.daysHeld,
-            l.ltcgThresholdDays,
-            l.daysUntilLtcg,
-            l.classification,
-          ]),
-        },
-        {
-          name: "Dividend & Interest",
-          columns: ["Source", "Amount (INR)"],
-          rows: [
-            ["Dividends (FY Confirmed)", result.dividendAndInterestSummary?.dividendIncomeFy ?? 0],
-            ["Interest & Coupons (FY Confirmed)", result.dividendAndInterestSummary?.interestAndCouponIncomeFy ?? 0],
-            ["FD Estimated Annual Interest", result.dividendAndInterestSummary?.fdEstimatedAnnualInterest ?? 0],
-            ["Total Other Sources Taxable Income", result.dividendAndInterestSummary?.totalOtherSourcesTaxableIncome ?? 0],
-            ["Estimated Slab Tax (+4% Cess)", result.dividendAndInterestSummary?.estimatedSlabTaxOnOtherSources ?? 0],
-          ],
-        },
-        {
-          name: "Harvesting Opportunities",
-          columns: ["Symbol", "Asset Class", "Buy Date", "Invested", "Current Value", "Unrealized Loss", "Gain Type", "Potential Tax Savings"],
-          rows: result.harvestingOpportunities.map((h) => [
-            h.symbol,
-            h.assetClass,
-            h.buyDate,
-            h.investedAmount,
-            h.currentValue,
-            h.unrealizedLoss,
-            h.gainType,
-            h.potentialTaxSavings,
-          ]),
-        },
-      ];
-      const bytes = buildXlsxWorkbook(sheets);
-      const today = getLocalDateString(new Date(), "Asia/Kolkata");
-      return new NextResponse(Buffer.from(bytes), {
+      const { buffer, filename } = buildTaxAnalysisXlsxBuffer(result);
+      return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "Content-Disposition": `attachment; filename="arthax-tax-workbook-AY-${result.assessmentYear}-${today}.xlsx"`,
+          "Content-Disposition": `attachment; filename="${filename}"`,
           "X-Content-Type-Options": "nosniff",
         },
       });

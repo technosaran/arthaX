@@ -255,16 +255,29 @@ class NetWorthEngine(BaseCalculator):
             else Decimal("0.00")
         )
 
-        # 7. Aggregate Total Assets
-        total_investments_valuation = (
+        # 7. Aggregate Total Assets under explicit INR/USD currency policy
+        include_crypto_in_net_worth = bool(inputs.get("include_crypto_in_net_worth", True))
+        currency_policy = (
+            "INR_CRYPTO_CONSOLIDATED" if include_crypto_in_net_worth else "STRICT_INR_USD_SEPARATED"
+        )
+
+        total_investments_inr_only = (
             stocks_valuation
             + mf_valuation
             + bonds_valuation
             + total_bullion_valuation
-            + crypto_inr_valuation
         )
+        total_assets_inr_only = total_account_assets + total_investments_inr_only
+        net_worth_inr_only = total_assets_inr_only - total_liabilities
 
-        total_assets = total_account_assets + total_investments_valuation
+        total_investments_consolidated = total_investments_inr_only + crypto_inr_valuation
+        total_assets_consolidated = total_account_assets + total_investments_consolidated
+        net_worth_consolidated_inr = total_assets_consolidated - total_liabilities
+
+        total_investments_valuation = (
+            total_investments_consolidated if include_crypto_in_net_worth else total_investments_inr_only
+        )
+        total_assets = total_assets_consolidated if include_crypto_in_net_worth else total_assets_inr_only
 
         # 8. Net Worth Formula: Total Assets - Total Liabilities
         net_worth = total_assets - total_liabilities
@@ -292,7 +305,11 @@ class NetWorthEngine(BaseCalculator):
                 "mutual_funds": float(safe_percentage(mf_valuation, total_assets)),
                 "bonds": float(safe_percentage(bonds_valuation, total_assets)),
                 "bullion": float(safe_percentage(total_bullion_valuation, total_assets)),
-                "crypto": float(safe_percentage(crypto_inr_valuation, total_assets)),
+                "crypto": (
+                    float(safe_percentage(crypto_inr_valuation, total_assets))
+                    if include_crypto_in_net_worth
+                    else 0.0
+                ),
             }
 
         liabilities_breakdown = {
@@ -437,16 +454,17 @@ class NetWorthEngine(BaseCalculator):
 
         nw_calc_status = (
             CalculationStatus.MISSING_INPUT
-            if ((crypto and not fx.available) or total_unavailable > 0)
+            if ((include_crypto_in_net_worth and crypto and not fx.available) or total_unavailable > 0)
             else (
                 CalculationStatus.STALE_MARKET_DATA
-                if (total_unpriced > 0 or has_fx_fallback)
+                if (total_unpriced > 0 or (include_crypto_in_net_worth and has_fx_fallback))
                 else CalculationStatus.VALID
             )
         )
 
         return {
             "currency": preferred_currency,
+            "currency_policy": currency_policy,
             "calculation_status": nw_calc_status,
             "metric_statuses": {
                 "liquidity_ratio": CalculationStatus.VALID if total_assets > Decimal("0") else CalculationStatus.ZERO_DENOMINATOR,
@@ -464,10 +482,14 @@ class NetWorthEngine(BaseCalculator):
                 ),
             },
             "net_worth": str(quantize_currency(net_worth, currency=preferred_currency)),
+            "net_worth_inr_only": str(quantize_currency(net_worth_inr_only, currency=preferred_currency)),
+            "net_worth_consolidated_inr": str(quantize_currency(net_worth_consolidated_inr, currency=preferred_currency)),
             "total_assets": str(quantize_currency(total_assets, currency=preferred_currency)),
+            "total_assets_inr_only": str(quantize_currency(total_assets_inr_only, currency=preferred_currency)),
             "total_liabilities": str(quantize_currency(total_liabilities, currency=preferred_currency)),
             "total_liquid_accounts": str(quantize_currency(total_account_assets, currency=preferred_currency)),
             "total_investments": str(quantize_currency(total_investments_valuation, currency=preferred_currency)),
+            "total_investments_inr_only": str(quantize_currency(total_investments_inr_only, currency=preferred_currency)),
             "assets_breakdown": asset_breakdown,
             "liabilities_breakdown": liabilities_breakdown,
             "allocation_percentages": allocation_percentages,

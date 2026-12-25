@@ -224,20 +224,39 @@ def test_fastapi_rate_limiting_across_expensive_and_calculation_routes(monkeypat
     tok_a = create_service_delegation_token("rl_user_a")
     tok_b = create_service_delegation_token("rl_user_b")
     goals_body = {"target_amount": 100000, "months_remaining": 12, "random_seed": 1}
-    headers_a = {
-        "X-Internal-Service-Key": test_key,
-        "X-Service-Delegation-Token": tok_a,
-        "X-User-Id": "rl_user_a",
-    }
     headers_b = {
         "X-Internal-Service-Key": test_key,
         "X-Service-Delegation-Token": tok_b,
         "X-User-Id": "rl_user_b",
     }
 
-    g1 = client.post("/api/calculations/goals", json=goals_body, headers=headers_a)
-    g2 = client.post("/api/calculations/goals", json=goals_body, headers=headers_a)
-    g3 = client.post("/api/calculations/goals", json=goals_body, headers=headers_a)
+    g1 = client.post(
+        "/api/calculations/goals",
+        json=goals_body,
+        headers={
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": tok_a,
+            "X-User-Id": "rl_user_a",
+        },
+    )
+    g2 = client.post(
+        "/api/calculations/goals",
+        json=goals_body,
+        headers={
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": create_service_delegation_token("rl_user_a"),
+            "X-User-Id": "rl_user_a",
+        },
+    )
+    g3 = client.post(
+        "/api/calculations/goals",
+        json=goals_body,
+        headers={
+            "X-Internal-Service-Key": test_key,
+            "X-Service-Delegation-Token": create_service_delegation_token("rl_user_a"),
+            "X-User-Id": "rl_user_a",
+        },
+    )
     assert g1.status_code == 200
     assert g1.headers["X-RateLimit-Limit"] == "2"
     assert g2.status_code == 200
@@ -624,6 +643,8 @@ def test_pyjwt_service_delegation_roundtrip_and_rejections(monkeypatch):
     tok = create_service_delegation_token("tenant-123", ttl_seconds=60)
     assert tok
     assert _verify_service_delegation_token(tok) == "tenant-123"
+    with pytest.raises(ValueError):
+        _verify_service_delegation_token(tok)
 
     # Tampered signature and alg=none must fail
     tampered = tok[:-4] + ("aaaa" if not tok.endswith("aaaa") else "bbbb")
@@ -633,3 +654,26 @@ def test_pyjwt_service_delegation_roundtrip_and_rejections(monkeypatch):
     alg_none = f"{_b64url_json({'alg': 'none', 'typ': 'JWT'})}.{_b64url_json({'sub': 'tenant-123', 'iss': 'arthax-nextjs', 'aud': 'arthax-calc-engine', 'scope': 'service:tenant_act', 'iat': int(time.time()), 'exp': int(time.time()) + 60})}."
     with pytest.raises(Exception):
         _verify_service_delegation_token(alg_none)
+
+
+def test_sensitive_rate_limit_policies_fail_closed_when_redis_errors(monkeypatch):
+    from calculation_engine.api import rate_limit as rl_mod
+
+    gmail_policy = rl_mod.resolve_rate_limit_policy("/api/py/statements/gmail/sync")
+    parse_policy = rl_mod.resolve_rate_limit_policy("/api/py/statements/parse")
+    calc_policy = rl_mod.resolve_rate_limit_policy("/api/py/calculations/expenses")
+    assert gmail_policy.fail_closed_when_redis_unavailable is True
+    assert parse_policy.fail_closed_when_redis_unavailable is True
+    assert calc_policy.fail_closed_when_redis_unavailable is False
+
+    # Simulate Upstash configured in production, but returning None (network/timeout failure)
+    monkeypatch.setattr(rl_mod, "_get_upstash_redis_creds", lambda: ("https://redis.example.com", "tok"))
+    monkeypatch.setattr(rl_mod, "_consume_upstash_redis", lambda *args, **kwargs: None)
+
+    fail_closed_decision = rl_mod.check_rate_limit("user:gmail_sync:u1", 10, 60, fail_closed=True)
+    assert fail_closed_decision.allowed is False
+    assert fail_closed_decision.backend == "fail_closed"
+
+    fail_open_decision = rl_mod.check_rate_limit("user:calculations_standard:u1", 120, 60, fail_closed=False)
+    assert fail_open_decision.allowed is True
+    assert fail_open_decision.backend == "memory"

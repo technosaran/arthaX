@@ -137,6 +137,9 @@ def _build_ay_entry(ay_raw: Dict[str, Any]) -> Dict[str, Any]:
         "version": ay_raw["version"],
         "statute_reference": ay_raw["statute_reference"],
         "effective_date": ay_raw["effective_date"],
+        "statutory_verification_status": ay_raw.get("statutory_verification_status", "PENDING_EXTERNAL_CA_REVIEW"),
+        "is_advisory_only": bool(ay_raw.get("is_advisory_only", True)),
+        "official_source_urls": list(ay_raw.get("official_source_urls") or []),
         "new_regime": new_regime,
         "old_regime": OLD_REGIME_STANDARD,
     }
@@ -358,6 +361,8 @@ def resolve_tax_rules(
         resolved["financial_year"] = fy_str
         resolved["effective_date"] = fy_start
         resolved["version"] = f"{resolved['version']} (Auto-carried forward — editable)"
+        resolved["statutory_verification_status"] = "PROJECTED_CARRY_FORWARD"
+        resolved["is_advisory_only"] = True
         is_projected = True
 
     resolved.update({"fy_start": fy_start, "fy_end": fy_end, "is_projected": is_projected})

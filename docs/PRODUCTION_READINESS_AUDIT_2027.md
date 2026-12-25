@@ -1,5 +1,7 @@
 # ARTHAX — END-TO-END PRODUCTION READINESS AUDIT & HARDENING REPORT (JAN 1, 2027 LAUNCH)
 
+> **Status Notice (Superseded — Historical Dec 19, 2026 Snapshot):** All P0 Redis/deployment/test-isolation findings in this December 19 baseline have been resolved. For the authoritative current-state verification and remediation record, see [FINAL_PRODUCTION_ACCEPTANCE_REPORT.md](./FINAL_PRODUCTION_ACCEPTANCE_REPORT.md) and [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md).
+
 **Audit Date:** December 19, 2026  
 **Repository:** `https://github.com/technosaran/arthaX` (Baseline `main` @ `bebc6f7`, Hardening Branch: `audit/prod-readiness-2027-hardening`)  
 **Production Web:** `https://arthax.vercel.app`  

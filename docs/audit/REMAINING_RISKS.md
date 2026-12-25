@@ -1,5 +1,7 @@
 # ArthaX — Remaining Risks & Production Blockers
 
+> **Status Notice (Superseded — Historical Dec 18, 2026 Baseline):** Superseded by [FINAL_PRODUCTION_ACCEPTANCE_REPORT.md](../FINAL_PRODUCTION_ACCEPTANCE_REPORT.md) and [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
+
 **Updated:** 2026-12-18  
 **Verified Baseline Commits:** `83fd054a829d8dc8e6a6214fb0824f0609ad18b0` -> `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> `f26eefa` -> `60d71aef` -> current remediation release (`main`)  
 **Vercel Production URL:** [arthax.vercel.app](https://arthax.vercel.app) (`GET /api/health` & `/api/py/health` verified `200 OK`; `Production Smoke Check` run `50228143109` **PASSED**)  

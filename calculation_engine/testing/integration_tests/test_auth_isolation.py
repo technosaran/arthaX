@@ -217,13 +217,27 @@ def test_two_user_jwt_history_and_spoofing_isolation(client, monkeypatch):
         == 401
     )
 
-    # Cannot reuse user-alpha-111 delegation token to access user-beta-222
+    # Replaying the exact same delegation token is rejected (401)
+    assert (
+        client.get(
+            "/api/calculations/history?user_id=user-alpha-111",
+            headers={
+                "X-Internal-Service-Key": "test-internal-key-secret",
+                "X-Service-Delegation-Token": alpha_delegation,
+                "X-User-Id": "user-alpha-111",
+            },
+        ).status_code
+        == 401
+    )
+
+    # Cannot use fresh user-alpha-111 delegation token to access user-beta-222 (403)
+    alpha_delegation_2 = create_service_delegation_token("user-alpha-111")
     assert (
         client.post(
             "/api/calculations/expenses",
             headers={
                 "X-Internal-Service-Key": "test-internal-key-secret",
-                "X-Service-Delegation-Token": alpha_delegation,
+                "X-Service-Delegation-Token": alpha_delegation_2,
                 "X-User-Id": "user-beta-222",
             },
             json={"user_id": "user-beta-222", "transactions": []},
