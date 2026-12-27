@@ -886,6 +886,7 @@ class InvestmentEngine(BaseCalculator):
         # 3. Evaluate Holdings (open + exited) and asset class breakdown
         total_invested = Decimal("0.00")
         total_current_value = Decimal("0.00")
+        unpriced_holdings_count = 0
         asset_class_stats = defaultdict(lambda: {
             "invested": Decimal("0.00"),
             "current_value": Decimal("0.00"),
@@ -935,6 +936,7 @@ class InvestmentEngine(BaseCalculator):
                         val = explicit_cur_val
                         cur_p = val / qty
                     else:
+                        unpriced_holdings_count += 1
                         cur_p = avg_p
                         val = qty * cur_p
                 else:
@@ -1077,9 +1079,13 @@ class InvestmentEngine(BaseCalculator):
             CalculationStatus.INCOMPLETE_COST_BASIS
             if portfolio_review_required
             else (
-                CalculationStatus.ZERO_DENOMINATOR
-                if total_capital_deployed <= Decimal("0")
-                else CalculationStatus.VALID
+                CalculationStatus.STALE_MARKET_DATA
+                if unpriced_holdings_count > 0
+                else (
+                    CalculationStatus.ZERO_DENOMINATOR
+                    if total_capital_deployed <= Decimal("0")
+                    else CalculationStatus.VALID
+                )
             )
         )
 
@@ -1138,6 +1144,11 @@ class InvestmentEngine(BaseCalculator):
         return {
             "currency": preferred_currency,
             "calculation_status": inv_calc_status,
+            "valuation_metadata": {
+                "pricing_fidelity": "PARTIAL_FALLBACK" if unpriced_holdings_count > 0 else "FULL_MARKET",
+                "unpriced_holdings_count": unpriced_holdings_count,
+                "fallback_policy": "COST_BASIS_FALLBACK_WITH_STALE_FLAG" if unpriced_holdings_count > 0 else "LIVE_OR_EXPLICIT_PRICE",
+            },
             "metric_statuses": {
                 "total_return": total_return_status,
                 "unrealized_return": unrealized_ret_diag["status"],

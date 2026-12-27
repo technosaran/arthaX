@@ -25,6 +25,7 @@ export function isAllowedMcpOrigin(origin: string): boolean {
     process.env.NEXT_PUBLIC_APP_URL,
     process.env.APP_ORIGIN,
     "https://arthax.vercel.app",
+    "https://arthax.technosaran.me",
     ...configured,
   ]
     .filter((v): v is string => Boolean(v))

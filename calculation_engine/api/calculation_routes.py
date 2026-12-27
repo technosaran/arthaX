@@ -47,6 +47,7 @@ from ..audit.calculation_logger import (
 )
 
 router = APIRouter(prefix="", tags=["Financial Calculations"])
+public_router = APIRouter(prefix="", tags=["Health"])
 
 # Initialized Singletons (Core ArthaX Financial Engine)
 expense_engine = ExpenseEngine()
@@ -183,15 +184,15 @@ class TaxRegimeComparisonRequest(CalculationBaseRequest):
 
 class RiskAllocationRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
-    holdings: List[Dict[str, Any]] = Field(default_factory=list)
+    holdings: List[Dict[str, Any]] = Field(default_factory=list, max_length=5000)
     target_allocation: Optional[Dict[str, Any]] = None
     target_weights: Optional[Dict[str, Any]] = None
     monthly_investment_surplus: Optional[Union[int, float, str]] = None
     monthly_surplus: Optional[Union[int, float, str]] = None
-    return_series: Optional[List[float]] = None
-    valuation_series: Optional[List[Union[int, float, Dict[str, Any]]]] = None
+    return_series: Optional[List[float]] = Field(None, max_length=5000)
+    valuation_series: Optional[List[Union[int, float, Dict[str, Any]]]] = Field(None, max_length=5000)
     periods_per_year: Optional[int] = Field(None, ge=1, le=366)
-    frequency: Optional[str] = None
+    frequency: Optional[str] = Field(None, max_length=32)
     risk_free_rate: Optional[float] = Field(None, ge=0.0, le=1.0)
 
 
@@ -205,22 +206,22 @@ class DebtOptimizationRequest(CalculationBaseRequest):
     extra_monthly_prepayment: Optional[Union[int, float, str]] = None
     lump_sum_prepayments: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None
     include_schedule: Optional[bool] = True
-    debts: Optional[List[Dict[str, Any]]] = None
+    debts: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
     extra_monthly_budget: Optional[Union[int, float, str]] = 0
     arbitrage: Optional[Dict[str, Any]] = None
-    credit_cards: Optional[List[Dict[str, Any]]] = None
+    credit_cards: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
     monthly_net_income: Optional[Union[int, float, str]] = None
     total_monthly_emis: Optional[Union[int, float, str]] = None
 
 
 class GoalPlanningRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
-    category: Optional[str] = None
+    category: Optional[str] = Field(None, max_length=64)
     target_amount: Optional[Union[int, float, str]] = None
     current_amount: Optional[Union[int, float, str]] = 0
     months_remaining: Optional[int] = Field(None, ge=0, le=1200)
-    target_date: Optional[str] = None
-    reference_date: Optional[str] = None
+    target_date: Optional[str] = Field(None, max_length=32)
+    reference_date: Optional[str] = Field(None, max_length=32)
     inflation_rate_pct: Optional[Union[int, float, str]] = None
     expected_return_pct: Optional[Union[int, float, str]] = None
     annual_step_up_pct: Optional[Union[int, float, str]] = 0
@@ -228,7 +229,7 @@ class GoalPlanningRequest(CalculationBaseRequest):
     volatility_pct: Optional[Union[int, float, str]] = None
     num_simulations: Optional[int] = Field(None, ge=10, le=50000)
     random_seed: Optional[int] = None
-    goals: Optional[List[Dict[str, Any]]] = None
+    goals: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
     available_monthly_surplus: Optional[Union[int, float, str]] = 0
 
 
@@ -236,13 +237,13 @@ class FnoQuantRequest(CalculationBaseRequest):
     model_config = ConfigDict(extra="allow")
     option: Optional[Dict[str, Any]] = None
     iv_solve: Optional[Dict[str, Any]] = None
-    legs: Optional[List[Dict[str, Any]]] = None
+    legs: Optional[List[Dict[str, Any]]] = Field(None, max_length=200)
     spot: Optional[float] = Field(None, gt=0)
     risk_free_rate: Optional[float] = None
     dividend_yield: Optional[float] = None
     default_iv: Optional[float] = Field(None, gt=0)
     default_expiry_days: Optional[float] = Field(None, ge=0)
-    trades: Optional[List[Dict[str, Any]]] = None
+    trades: Optional[List[Dict[str, Any]]] = Field(None, max_length=10000)
     charges: Optional[Dict[str, Any]] = None
 
     @model_validator(mode="after")
@@ -666,7 +667,7 @@ def calculate_wealth_modules(
         raise HTTPException(status_code=422, detail=str(err))
 
 
-@router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
+@public_router.get("/calculations/health", dependencies=[Depends(rate_limit_ip_dependency)])
 def calculation_engine_health():
     engines = [
         ("ExpenseEngine", expense_engine),

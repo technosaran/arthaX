@@ -6,13 +6,15 @@ and non-financial document classification.
 
 import re
 from abc import ABC, abstractmethod
-from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Optional, List, Dict, Any, Tuple
 
+from ..core.validators import today_ist
 from .models import StatementParseResult, StatementMetadata, ParsedTransactionItem
 from .statement_validator import validate_statement_math
-from ..core.text_encoding import decode_csv_bytes
+from ..core.text_encoding import decode_csv_bytes, MAX_CSV_ROWS as _DEFAULT_MAX_CSV_ROWS
+
+MAX_CSV_ROWS = _DEFAULT_MAX_CSV_ROWS
 from ..investment_ingestion.base_adapter import sanitize_csv_text_cell
 
 _CSV_FORMULA_TRIGGER_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -1192,8 +1194,8 @@ class BaseBankAdapter(ABC):
         """Standard helper to build a consistent empty failure result."""
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
-            statement_period_start=date.today(),
-            statement_period_end=date.today(),
+            statement_period_start=today_ist(),
+            statement_period_end=today_ist(),
             opening_balance=Decimal("0.00"),
             closing_balance=Decimal("0.00"),
         )

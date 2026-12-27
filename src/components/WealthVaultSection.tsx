@@ -23,6 +23,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
+import { Modal } from "@/components/ui/Modal";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { useToast } from "@/context/ToastContext";
 import { formatINRClean } from "@/utils/money";
@@ -218,6 +219,10 @@ export default function WealthVaultSection() {
   const { showToast } = useToast();
   const [tab, setTab] = useState<WealthTab>("real_estate");
   const [loading, setLoading] = useState(true);
+  const [pendingDuplicateDoc, setPendingDuplicateDoc] = useState<{
+    message: string;
+    confirmUpload: () => Promise<void>;
+  } | null>(null);
 
   const [properties, setProperties] = useState<PropertyRow[]>([]);
   const [policies, setPolicies] = useState<PolicyRow[]>([]);
@@ -565,9 +570,12 @@ export default function WealthVaultSection() {
         // Non-fatal
       }
     };
-    void runAnalytics();
+    const timer = setTimeout(() => {
+      void runAnalytics();
+    }, 300);
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [tab, policies, retirementAccounts, annualIncomeForHlv, currentAge, retirementAge, monthlyRetExpense, summary.totalPropertyLoans, loanAccounts, dependentsCount, docSearchQ, docFilterFy]);
 
@@ -890,14 +898,37 @@ export default function WealthVaultSection() {
         });
       };
 
-      let res = await submitDoc(false);
+      const res = await submitDoc(false);
       if (res.status === 409) {
         const dupJson = (await readJsonSafe(res)) as { error?: string } | null;
-        if (typeof window !== "undefined" && window.confirm(`${dupJson?.error || "Duplicate file detected."} Upload anyway?`)) {
-          res = await submitDoc(true);
-        } else {
-          return;
-        }
+        setPendingDuplicateDoc({
+          message: dupJson?.error || "Duplicate file detected with matching content hash.",
+          confirmUpload: async () => {
+            setSaving(true);
+            try {
+              const forcedRes = await submitDoc(true);
+              if (!forcedRes.ok) {
+                showToast("Failed to store document record.", "error");
+                return;
+              }
+              setDocTitle("");
+              setDocIssuer("");
+              setDocNominee("");
+              setDocExpiry("");
+              setDocFy("");
+              setDocTags("");
+              setDocParentId("");
+              setDocFile(null);
+              showToast("Document added to vault!", "success");
+              const refreshRes = await fetch("/api/v1/wealth/documents");
+              const refreshJson = (await readJsonSafe(refreshRes)) as { data?: { documents?: DocumentVaultRow[] } } | null;
+              if (refreshRes.ok && refreshJson?.data?.documents) setDocuments(refreshJson.data.documents);
+            } finally {
+              setSaving(false);
+            }
+          },
+        });
+        return;
       }
       if (!res.ok) {
         showToast("Failed to store document record.", "error");
@@ -1977,6 +2008,36 @@ export default function WealthVaultSection() {
           </div>
         )}
       </div>
+
+      <Modal
+        isOpen={Boolean(pendingDuplicateDoc)}
+        onClose={() => setPendingDuplicateDoc(null)}
+        title="Duplicate Document Detected"
+        description="A document with this exact SHA-256 content hash already exists in your vault."
+        size="sm"
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setPendingDuplicateDoc(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                const action = pendingDuplicateDoc?.confirmUpload;
+                setPendingDuplicateDoc(null);
+                if (action) void action();
+              }}
+            >
+              Upload Anyway
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-xs text-[var(--app-muted)] leading-relaxed">
+          {pendingDuplicateDoc?.message}
+        </p>
+      </Modal>
     </div>
   );
 }

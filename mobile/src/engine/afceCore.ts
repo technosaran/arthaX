@@ -4,7 +4,7 @@
  * with strict integer-paise decimal precision.
  */
 
-import { addMoney, subMoney, mulMoney, sumMoney, roundMoney, optionalMoney } from './money';
+import { addMoney, subMoney, mulMoney, divMoney, sumMoney, roundMoney, optionalMoney, toCents } from './money';
 import {
   Account,
   CanonicalTransaction,
@@ -181,7 +181,7 @@ export function calculateNetWorth(
   const netWorth = subMoney(totalAssets, totalLiabilities);
   const burnRate = optionalMoney(cashflowMetrics?.genuineExpense);
   const savingsRate = optionalMoney(cashflowMetrics?.savingsRate);
-  const dailyBurn = burnRate > 0 ? burnRate / 30 : 0;
+  const dailyBurn = burnRate > 0 ? divMoney(burnRate, 30) : 0;
 
   return {
     totalAssets,
@@ -207,7 +207,8 @@ export function calculateGenuineCashFlow(transactions: CanonicalTransaction[]): 
   let internalTransfersTotal = 0;
 
   for (const tx of transactions) {
-    const amount = roundMoney(Math.abs(roundMoney(tx.amount)));
+    const rawSigned = roundMoney(tx.amount);
+    const amount = roundMoney(Math.abs(rawSigned));
     const normalizedLower = (tx.normalized_narration || '').toLowerCase();
     const catLower = (tx.category || '').toLowerCase();
     const subCatLower = (tx.subcategory || '').toLowerCase();
@@ -240,14 +241,14 @@ export function calculateGenuineCashFlow(transactions: CanonicalTransaction[]): 
     }
 
     if (tx.direction === 'CREDIT') {
-      genuineIncome = addMoney(genuineIncome, amount);
+      genuineIncome = addMoney(genuineIncome, rawSigned);
     } else {
-      genuineExpense = addMoney(genuineExpense, amount);
+      genuineExpense = addMoney(genuineExpense, rawSigned);
     }
   }
 
   const netSurplus = subMoney(genuineIncome, genuineExpense);
-  const savingsRate = genuineIncome > 0 ? Number(((netSurplus / genuineIncome) * 100).toFixed(1)) : 0;
+  const savingsRate = genuineIncome > 0 ? Number(((toCents(netSurplus) * 100) / toCents(genuineIncome)).toFixed(1)) : 0;
 
   return {
     genuineIncome,
@@ -276,10 +277,10 @@ export function calculateBudgetPacing(spentAmount: number, budgetLimit: number):
     month: '2-digit',
     day: '2-digit',
   }).formatToParts(now);
-  const istYear = Number(istParts.find((p) => p.type === 'year')?.value ?? now.getFullYear());
-  const istMonth = Number(istParts.find((p) => p.type === 'month')?.value ?? now.getMonth() + 1);
-  const currentDay = Number(istParts.find((p) => p.type === 'day')?.value ?? now.getDate());
-  const daysInMonth = new Date(istYear, istMonth, 0).getDate();
+  const istYear = Number(istParts.find((p) => p.type === 'year')?.value ?? now.getUTCFullYear());
+  const istMonth = Number(istParts.find((p) => p.type === 'month')?.value ?? now.getUTCMonth() + 1);
+  const currentDay = Number(istParts.find((p) => p.type === 'day')?.value ?? now.getUTCDate());
+  const daysInMonth = new Date(Date.UTC(istYear, istMonth, 0)).getUTCDate();
   const expectedPacingPercentage = Number(((currentDay / daysInMonth) * 100).toFixed(1));
 
   let status: BudgetPacingResult['status'] = 'ON_TRACK';
@@ -367,7 +368,7 @@ function resolveIndianTaxHoldingOutcome(params: {
   equityCgEligible: boolean;
 } {
   const { assetClass, equityAllocationPct, acquisitionDate, saleDate, holdingDays, isLongTerm } = params;
-  const effectiveEvalDate = saleDate || new Date().toISOString().slice(0, 10);
+  const effectiveEvalDate = saleDate || new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
   const evalMs = parseIsoDayMs(effectiveEvalDate);
   if (evalMs === null) {
     return {

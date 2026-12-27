@@ -64,6 +64,15 @@ def resolve_service_port() -> int:
     return 8000
 
 
+def resolve_forwarded_allow_ips() -> str:
+    explicit = (os.getenv("FORWARDED_ALLOW_IPS") or "").strip()
+    if explicit:
+        return explicit
+    if is_production_env() or os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
+        return "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,::1/128,fc00::/7,fe80::/10"
+    return "127.0.0.1,::1"
+
+
 if __name__ == "__main__":
     host = resolve_service_host()
     port = resolve_service_port()
@@ -73,6 +82,8 @@ if __name__ == "__main__":
         host=host,
         port=port,
         reload=reload_enabled,
+        proxy_headers=True,
+        forwarded_allow_ips=resolve_forwarded_allow_ips(),
         reload_dirs=[
             os.path.join(BASE_DIR, "api"),
             os.path.join(BASE_DIR, "calculation_engine"),

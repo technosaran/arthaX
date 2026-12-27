@@ -13,6 +13,7 @@ from typing import Optional, List, Dict, Any
 
 from .base_adapter import (
     BaseBankAdapter,
+    MAX_CSV_ROWS,
     decode_csv_bytes as _decode_csv_bytes,
     detect_account_type_from_text,
     extract_transaction_reference,
@@ -24,9 +25,9 @@ from .models import StatementParseResult, StatementMetadata, ParsedTransactionIt
 from .pdf_decryptor import compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
+from ..core.validators import today_ist
 
 
-MAX_CSV_ROWS = 50_000
 _sanitize_csv_cell = sanitize_csv_cell
 _CORRUPTED_CHAR_RE = re.compile(r"[\ufffd\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -309,8 +310,8 @@ class GenericCsvBankAdapter(BaseBankAdapter):
     ) -> StatementParseResult:
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
-            statement_period_start=date.today(),
-            statement_period_end=date.today(),
+            statement_period_start=today_ist(),
+            statement_period_end=today_ist(),
             opening_balance=Decimal("0.00"),
             closing_balance=Decimal("0.00"),
         )

@@ -53,38 +53,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    let linkToken = settings?.telegram_link_token;
-    const userName = settings?.name || user.user_metadata?.full_name || user.email?.split("@")[0] || "User";
-
-    // Generate link token if not present and not already linked
-    if (!linkToken && !settings?.telegram_chat_id) {
-      linkToken = generateCode();
-      const { error: upsertErr } = await supabaseAdmin
-        .from("user_settings")
-        .upsert(
-          {
-            id: userId,
-            name: userName,
-            telegram_link_token: linkToken,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "id" }
-        );
-      if (upsertErr) {
-        logger.error("Failed persisting generated Telegram link token", "TelegramLinkAPI", upsertErr, {
-          userId,
-          requestId,
-        });
-        return NextResponse.json(
-          {
-            success: false,
-            error: safeServerErrorMessage(upsertErr, "Failed to persist telegram link token"),
-            requestId,
-          },
-          { status: 500, headers: { "X-Request-Id": requestId } }
-        );
-      }
-    }
+    const linkToken = settings?.telegram_link_token || null;
 
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || "Artha_X_bot";
     const targetToken = linkToken || "";

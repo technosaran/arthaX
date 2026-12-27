@@ -1,4 +1,5 @@
 import { redis, isRedisConfigured } from "@/utils/redis";
+import { logger } from "@/utils/logger";
 import { recordRedisCommandTelemetry } from "@/utils/telemetry";
 
 export interface RateLimitResult {
@@ -127,10 +128,15 @@ export async function rateLimit(
         readOnlyRedisUntilMs = nowWarn + READ_ONLY_REDIS_COOLDOWN_MS;
         if (nowWarn - lastNoPermWarnAtMs >= READ_ONLY_REDIS_COOLDOWN_MS) {
           lastNoPermWarnAtMs = nowWarn;
-          console.warn("[RateLimit] Redis NOPERM detected; cooling down writes for 60s.", err instanceof Error ? err.message : String(err));
+          logger.warn("Redis NOPERM detected; cooling down writes for 60s", "RateLimit", {
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       } else {
-        console.warn(`[RateLimit] Redis error for ${identifier}:`, err);
+        logger.warn("Redis rateLimit error", "RateLimit", {
+          identifier,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
       if (shouldFailClosed) {
         return {
@@ -202,7 +208,10 @@ export async function checkAndSetIdempotencyStrict(
       const setSuccess = await redis.set(redisKey, "1", { nx: true, ex: ttlSeconds });
       return setSuccess ? "claimed" : "duplicate";
     } catch (err) {
-      console.warn(`[Idempotency] Redis check failed for ${key}:`, err);
+      logger.warn("Redis idempotency check failed", "Idempotency", {
+        key,
+        error: err instanceof Error ? err.message : String(err),
+      });
       if (shouldFailClosed) return "unavailable";
     }
   } else if (shouldFailClosed) {

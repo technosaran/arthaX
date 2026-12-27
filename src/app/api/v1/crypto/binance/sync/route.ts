@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { getAuthenticatedUser } from "@/utils/auth";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiUnauthorized, apiError, apiSuccess, safeServerErrorMessage } from "@/utils/apiResponse";
-import { rateLimit } from "@/utils/rateLimit";
+import { rateLimit, checkAndSetIdempotency, releaseIdempotency } from "@/utils/rateLimit";
 import { apiRateLimitFailure } from "@/lib/backend/rateLimitResponse";
 import {
   fetchBinanceSpotAccount,
@@ -14,7 +14,7 @@ import {
 } from "@/utils/binance";
 import { decryptSensitiveData } from "@/utils/crypto";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
-import { verifyMutationCsrfOrigin } from "@/lib/backend/requestSecurity";
+import { verifyMutationCsrfOrigin, validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
@@ -30,10 +30,27 @@ export async function POST(req: NextRequest) {
     return csrfError;
   }
 
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
+  }
+
   // Rate limit: 30 syncs per minute
   const rl = await rateLimit(`crypto:binance:sync:${userId}`, 30, 60, { failClosed: true });
   if (!rl.success) {
     return apiRateLimitFailure(rl, "Too many sync requests. Please wait a moment.", req);
+  }
+
+  const lockKey = `lock:binance_sync:${userId}`;
+  const acquired = await checkAndSetIdempotency(lockKey, 90);
+  if (!acquired) {
+    return apiError(
+      "A Binance sync is already in progress. Please wait for it to finish.",
+      "SYNC_IN_PROGRESS",
+      409,
+      undefined,
+      req
+    );
   }
 
   try {
@@ -266,5 +283,7 @@ export async function POST(req: NextRequest) {
       undefined,
       req
     );
+  } finally {
+    await releaseIdempotency(lockKey).catch(() => {});
   }
 }

@@ -1,10 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { setTelegramWebhook, getTelegramWebhookInfo, deleteTelegramWebhook, setTelegramBotCommands } from "@/utils/telegram";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { getTrustedOrigin } from "@/utils/oauthSecurity";
 import { rateLimit } from "@/utils/rateLimit";
 import { getClientIp } from "@/lib/backend/requestIp";
+import { validateMutationContentType } from "@/lib/backend/requestSecurity";
 import { logger } from "@/utils/logger";
+
+const TelegramSetupPostSchema = z
+  .object({
+    webhook_url: z.string().trim().url("Invalid webhook_url format.").optional(),
+    secret_token: z.string().trim().min(16).max(256).optional(),
+  })
+  .strict();
 
 /**
  * Validates admin authorization for Telegram webhook maintenance.
@@ -56,11 +65,29 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized: Admin privileges required." }, { status: 401 });
   }
 
+  const { errorResponse: mediaTypeError } = validateMutationContentType(req);
+  if (mediaTypeError) {
+    return mediaTypeError;
+  }
+
   try {
-    let body: { webhook_url?: string; secret_token?: string } = {};
-    try {
-      body = (await req.json()) as typeof body;
-    } catch {}
+    let rawBody: unknown = {};
+    const textBody = await req.text().catch(() => "");
+    if (textBody.trim()) {
+      try {
+        rawBody = JSON.parse(textBody);
+      } catch {
+        return NextResponse.json({ error: "Malformed JSON request body." }, { status: 400 });
+      }
+    }
+    const parsedBody = TelegramSetupPostSchema.safeParse(rawBody);
+    if (!parsedBody.success) {
+      return NextResponse.json(
+        { error: parsedBody.error.issues[0]?.message || "Invalid webhook setup payload." },
+        { status: 400 }
+      );
+    }
+    const body = parsedBody.data;
 
     // Always anchor webhook URL to trusted server origin (prevents Host Header Poisoning & webhook hijacking)
     const trustedOrigin = getTrustedOrigin(req);

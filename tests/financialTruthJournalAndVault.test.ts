@@ -124,7 +124,7 @@ vi.mock("@/utils/supabase/admin", () => ({
 }));
 
 import { DELETE as deleteAccountRoute } from "@/app/api/v1/user/account/route";
-import { GET as getAnalyticsRoute } from "@/app/api/v1/analytics/route";
+import { GET as getAnalyticsRoute, POST as postAnalyticsRoute } from "@/app/api/v1/analytics/route";
 import { GET as getJournalRoute, POST as postJournalRoute } from "@/app/api/v1/investments/journal/route";
 import { GET as getLifeEventsRoute } from "@/app/api/v1/wealth/life-events/route";
 import { GET as getPassiveIncomeRoute } from "@/app/api/v1/wealth/passive-income/route";
@@ -355,6 +355,12 @@ describe("Post-Implementation P0/P1 Remediation & Wealth OS Verification", () =>
       expect(json.data.truthMetadata.dataQualityClassification).toBe("VERIFIED");
       expect(json.data.truthMetadata.reconciliation.verified).toBe(true);
       expect(json.data.truthMetadata.reconciliation.netWorthIdentityDelta).toBe(0);
+      expect(upsertSpy).not.toHaveBeenCalled();
+
+      const snapRes = await postAnalyticsRoute(
+        new NextRequest("http://localhost:3000/api/v1/analytics", { method: "POST" })
+      );
+      expect(snapRes.status).toBe(200);
       expect(upsertSpy).toHaveBeenCalled();
     });
 

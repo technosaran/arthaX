@@ -39,6 +39,12 @@ export interface TaxRuleSet {
     effectiveRate: number;
     allowLossSetoff: boolean;
   };
+  debtMutualFunds?: {
+    taxTreatment: string;
+  };
+  fnoDerivatives?: {
+    taxTreatment: string;
+  };
   newRegime: TaxRegimeRules;
   oldRegime: TaxRegimeRules;
 }
@@ -228,6 +234,12 @@ function buildStatutoryPreset(entry: PolicyAyEntry): TaxYearPreset {
     officialSourceUrls: entry.official_source_urls ?? [],
     rules: {
       ...capGains,
+      debtMutualFunds: {
+        taxTreatment: String(taxPolicyConfig.post_2024_cap_gains.debt_mutual_funds.tax_treatment || "SLAB_RATE"),
+      },
+      fnoDerivatives: {
+        taxTreatment: String(taxPolicyConfig.post_2024_cap_gains.fno_derivatives.tax_treatment || "SLAB_RATE"),
+      },
       newRegime: decodeRegimePolicy(newRegimeRaw),
       oldRegime: OLD_REGIME_STANDARD,
     },
@@ -339,6 +351,8 @@ export function mergeTaxRules(base: TaxRuleSet, override?: TaxRuleOverride | nul
     bullion: { ...base.bullion, ...override?.bullion },
     bondsListed: { ...base.bondsListed, ...override?.bondsListed },
     cryptoVda: cryptoMerged,
+    debtMutualFunds: base.debtMutualFunds ? { ...base.debtMutualFunds } : undefined,
+    fnoDerivatives: base.fnoDerivatives ? { ...base.fnoDerivatives } : undefined,
     newRegime: mergeRegimeRules(base.newRegime, override?.newRegime),
     oldRegime: mergeRegimeRules(base.oldRegime, override?.oldRegime),
   };
@@ -424,7 +438,7 @@ export function calculateProgressiveSlabTax(taxableIncome: number, slabs: TaxSla
     prevCap = slab.upTo;
   }
 
-  return Math.round(totalTax * 100) / 100;
+  return roundMoney(totalTax);
 }
 
 // ---------------------------------------------------------------------------

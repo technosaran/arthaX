@@ -4,6 +4,8 @@ import { describe, it, expect } from "vitest";
 import { roundMoney } from "@/utils/money";
 import { calculateFdMaturityTS, compoundingPeriodsPerYear } from "@/lib/engine/fixedIncomeEngine";
 import { executeNetWorthTS, executeTaxRegimesTS } from "@/lib/engine/embeddedEngine";
+import { forecastWealthScenariosTS } from "@/lib/engine/wealthForecastEngine";
+import { calculateProgressiveSlabTax, resolveTaxYearPreset } from "@/utils/taxRules";
 
 const CORPUS_PATH = path.resolve(process.cwd(), "tests/fixtures/cross_engine_golden_corpus.json");
 const corpus = JSON.parse(fs.readFileSync(CORPUS_PATH, "utf8"));
@@ -115,5 +117,20 @@ describe("Cross-Engine Golden Corpus & Property-Based Parity (TypeScript)", () =
       });
       expect(roundMoney(Number(nw.total_assets) - Number(nw.total_liabilities))).toBe(Number(nw.net_worth));
     }
+
+    // Phase 5/6 regression: BigInt ROUND_HALF_UP in wealthForecastEngine & taxRules policy parity
+    const wf = forecastWealthScenariosTS({
+      current_net_worth: 1.005,
+      monthly_surplus: 0,
+      years: 1,
+    });
+    expect(wf.summary.current_net_worth).toBe(1.01);
+
+    const ay27 = resolveTaxYearPreset("2027-2028");
+    expect(ay27.isAdvisoryOnly).toBe(true);
+    expect(ay27.statutoryVerificationStatus).toBe("PENDING_EXTERNAL_CA_REVIEW");
+    expect(ay27.rules.debtMutualFunds?.taxTreatment).toBe("SLAB_RATE");
+    expect(ay27.rules.fnoDerivatives?.taxTreatment).toBe("SLAB_RATE");
+    expect(calculateProgressiveSlabTax(600000, ay27.rules.newRegime.slabs)).toBe(10000);
   });
 });

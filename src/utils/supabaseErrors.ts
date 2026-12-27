@@ -35,6 +35,18 @@ export function isMissingRelationError(err: SupabaseErrorLike | null | undefined
 }
 
 /**
+ * Returns true when PostgREST or PostgreSQL reports an undefined RPC / function (`PGRST202` / `42883`).
+ */
+export function isMissingRpcError(err: SupabaseErrorLike | null | undefined): boolean {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  if (code === "PGRST202" || code === "42883") return true;
+
+  const msg = String(err.message || "").toLowerCase();
+  return msg.includes("could not find the function") || msg.includes("does not exist");
+}
+
+/**
  * Returns true when PostgREST or PostgreSQL reports either a missing relation or missing column.
  */
 export function isMissingRelationOrColumnError(

@@ -678,4 +678,32 @@ describe("Mobile AFCE Core Integrity", () => {
     expect(mobileTax.taxBreakdown?.equityStcgTax).toBe(10000);
     expect(mobileTax.estimatedTaxPayable).toBe(22500);
   });
+
+  it("preserves signed negative expense reversals/refunds without turning them into positive spending", () => {
+    const cf = calculateGenuineCashFlow([
+      {
+        id: "e1",
+        user_id: "u1",
+        account_id: "a1",
+        transaction_date: "2026-12-01",
+        amount: 2500,
+        currency: "INR",
+        direction: "DEBIT",
+        original_narration: "Amazon Purchase",
+        normalized_narration: "Amazon Purchase",
+      },
+      {
+        id: "e2",
+        user_id: "u1",
+        account_id: "a1",
+        transaction_date: "2026-12-02",
+        amount: -500,
+        currency: "INR",
+        direction: "DEBIT",
+        original_narration: "Amazon Partial Refund",
+        normalized_narration: "Amazon Partial Refund",
+      },
+    ]);
+    expect(cf.genuineExpense).toBe(2000);
+  });
 });

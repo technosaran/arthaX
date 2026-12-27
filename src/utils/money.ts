@@ -31,7 +31,7 @@ const DECIMAL_NUM_RE = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))$/;
  * Pure BigInt decimal parser/rounder (symmetric half-away-from-zero / ROUND_HALF_UP),
  * matching calculation_engine/core/precision.py and mobile/src/engine/money.ts.
  */
-function parseDecimalToScaledBigInt(raw: string, scaleDigits: number): bigint | null {
+export function parseDecimalToScaledBigInt(raw: string, scaleDigits: number): bigint | null {
   let cleaned = raw.replace(/[₹$€£,\s]/g, "").trim();
   if (!cleaned) return null;
 
@@ -59,7 +59,7 @@ function parseDecimalToScaledBigInt(raw: string, scaleDigits: number): bigint | 
   return neg && scaledAbs !== BigInt(0) ? -scaledAbs : scaledAbs;
 }
 
-function roundHalfAwayFromZeroDivBigInt(numerator: bigint, denominator: bigint): bigint {
+export function roundHalfAwayFromZeroDivBigInt(numerator: bigint, denominator: bigint): bigint {
   if (denominator === BigInt(0)) return BigInt(0);
   const neg = (numerator < BigInt(0)) !== (denominator < BigInt(0));
   const absNum = numerator < BigInt(0) ? -numerator : numerator;

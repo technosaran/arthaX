@@ -64,12 +64,13 @@ from calculation_engine.api.rate_limit import (  # noqa: E402
     check_preauth_ip_rate_limit_async,
     rate_limit_dependency,
     rate_limit_health_memory_dependency,
-    rate_limit_ip_dependency,
+    validate_rate_limit_configuration,
 )
 from calculation_engine.api.sentry_init import init_python_sentry  # noqa: E402
 
 validate_python_environment()
 check_startup_env_alignment()
+validate_rate_limit_configuration()
 IS_PROD = is_production_env()
 SENTRY_ENABLED = init_python_sentry(is_production=IS_PROD)
 
@@ -111,8 +112,37 @@ async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
     req_id = (request.headers.get("x-request-id") or request.headers.get("x-correlation-id") or "").strip()
     if not req_id or len(req_id) > 64:
         req_id = f"pyreq_{uuid.uuid4().hex[:16]}"
+    max_body_bytes = int(os.getenv("ARTHAX_PY_MAX_BODY_BYTES", str(20 * 1024 * 1024)))
+    raw_cl = (request.headers.get("content-length") or "").strip()
+    if raw_cl:
+        try:
+            if int(raw_cl) > max_body_bytes:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request payload exceeds maximum allowed size.", "requestId": req_id},
+                    headers={"X-Request-Id": req_id},
+                )
+        except ValueError:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Invalid Content-Length header.", "requestId": req_id},
+                headers={"X-Request-Id": req_id},
+            )
     blocked = await check_preauth_ip_rate_limit_async(request)
     if blocked is not None:
+        if blocked.backend == "fail_closed":
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "detail": "Distributed rate limiter unavailable.",
+                    "code": "RATE_LIMIT_UNAVAILABLE",
+                    "requestId": req_id,
+                },
+                headers={
+                    "X-Request-Id": req_id,
+                    "Retry-After": str(max(1, blocked.retry_after)),
+                },
+            )
         return JSONResponse(
             status_code=429,
             content={"detail": "Too many requests from this IP. Please retry shortly.", "requestId": req_id},
@@ -148,10 +178,10 @@ app.add_middleware(
 # Data Models with Bounds & Validation
 # ---------------------------------------------------------------------------
 class RunwayRequest(BaseModel):
-    liquid_cash: float = Field(..., ge=0, le=1e12, description="Total liquid assets in bank accounts and cash")
+    liquid_cash: float = Field(..., ge=0, le=1e12, allow_inf_nan=False, description="Total liquid assets in bank accounts and cash")
     monthly_expenses: List[float] = Field(..., min_length=1, max_length=120, description="List of monthly total expenses")
     monthly_income: Optional[List[float]] = Field(None, max_length=120, description="Optional list of monthly total income")
-    recurring_monthly_commitments: Optional[float] = Field(None, ge=0, le=1e11, description="Known monthly recurring obligations")
+    recurring_monthly_commitments: Optional[float] = Field(None, ge=0, le=1e11, allow_inf_nan=False, description="Known monthly recurring obligations")
 
 class MonteCarloMetrics(BaseModel):
     p10_conservative_months: float
@@ -182,7 +212,7 @@ class RunwayResponse(BaseModel):
 
 class TransactionToCategorize(BaseModel):
     title: str = Field(..., min_length=1, max_length=250)
-    amount: Optional[float] = Field(None, ge=0, le=1e11)
+    amount: Optional[float] = Field(None, ge=0, le=1e11, allow_inf_nan=False)
     labeled_examples: Optional[List[Dict[str, Any]]] = Field(None, max_length=500)
 
 class CategorizationResponse(BaseModel):
@@ -194,7 +224,7 @@ class TransactionItem(BaseModel):
     model_config = ConfigDict(extra="allow")
     id: Optional[str] = Field(None, max_length=100)
     title: Optional[str] = Field("", max_length=250)
-    amount: float = Field(..., ge=0, le=1e11)
+    amount: float = Field(..., ge=0, le=1e11, allow_inf_nan=False)
     date: Optional[str] = Field(None, max_length=50)
     category: Optional[str] = Field(None, max_length=100)
     is_recurring: Optional[bool] = None
@@ -246,7 +276,7 @@ class UnrealizedHoldingInput(BaseModel):
 
 class TaxAnalysisRequest(BaseModel):
     assessment_year: Optional[str] = None
-    tax_slab_rate: float = Field(0.30, ge=0.0, le=0.45)
+    tax_slab_rate: float = Field(0.30, ge=0.0, le=0.45, allow_inf_nan=False)
     custom_rules: Optional[Dict[str, Any]] = None
     filter_by_fy: bool = False
     realized_trades: List[RealizedTradeInput] = Field(default_factory=list, max_length=5000)
@@ -434,8 +464,12 @@ def detect_anomalies(
     x_user_id: Optional[str] = Header(None),
     auth=Depends(verify_auth_dependency),
 ):
+    from calculation_engine.core.exceptions import InvalidFinancialDataError
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
-    return detect_anomalies_logic(payload.transactions)
+    try:
+        return detect_anomalies_logic(payload.transactions)
+    except (ValueError, InvalidFinancialDataError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @app.post("/api/py/analytics/recurring-predict", dependencies=[Depends(rate_limit_dependency)])
 @app.post("/analytics/recurring-predict", dependencies=[Depends(rate_limit_dependency)])
@@ -445,14 +479,18 @@ def predict_recurring_bills(
     auth=Depends(verify_auth_dependency),
 ):
     resolve_authorized_user_id(auth, x_user_id=x_user_id)
+    from calculation_engine.core.exceptions import InvalidFinancialDataError
     from calculation_engine.core.validators import parse_iso_date
     from calculation_engine.intelligence.recurring_predictor import predict_recurring_subscriptions
-    ref_d = parse_iso_date(payload.reference_date) if payload.reference_date else None
-    return predict_recurring_subscriptions(
-        [t.model_dump() for t in payload.transactions],
-        reference_date=ref_d,
-        horizon_days=payload.horizon_days,
-    )
+    try:
+        ref_d = parse_iso_date(payload.reference_date) if payload.reference_date else None
+        return predict_recurring_subscriptions(
+            [t.model_dump() for t in payload.transactions],
+            reference_date=ref_d,
+            horizon_days=payload.horizon_days,
+        )
+    except (ValueError, InvalidFinancialDataError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @app.post("/api/py/analytics/tax", dependencies=[Depends(rate_limit_dependency)])
 @app.post("/analytics/tax", dependencies=[Depends(rate_limit_dependency)])
@@ -467,7 +505,13 @@ def calculate_cgt_and_harvesting(
 # ---------------------------------------------------------------------------
 # Mount ArthaX Financial Calculation Engine (AFCE)
 # ---------------------------------------------------------------------------
-from calculation_engine.api.calculation_routes import router as calculation_router
+from calculation_engine.api.calculation_routes import (
+    public_router as public_calculation_router,
+    router as calculation_router,
+)
+app.include_router(public_calculation_router, prefix="/api")
+app.include_router(public_calculation_router, prefix="/api/py")
+app.include_router(public_calculation_router, prefix="")
 app.include_router(calculation_router, prefix="/api", dependencies=[Depends(verify_auth_dependency)])
 app.include_router(calculation_router, prefix="/api/py", dependencies=[Depends(verify_auth_dependency)])
 app.include_router(calculation_router, prefix="", dependencies=[Depends(verify_auth_dependency)])

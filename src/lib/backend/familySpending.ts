@@ -89,6 +89,7 @@ export async function syncFamilyMemberCurrentSpending(
     const updatedTotals: Record<string, number> = {};
     const syncedMemberIds: string[] = [];
 
+    const pendingUpdates: Array<{ memberId: string; total: number }> = [];
     for (const member of allMembers) {
       const memberId = String(member.id);
       if (filterSet && !filterSet.has(memberId)) {
@@ -105,27 +106,36 @@ export async function syncFamilyMemberCurrentSpending(
 
       const currentCached = Number(member.current_spending || 0);
       if (Math.abs(currentCached - totalForMember) > 0.005) {
-        const { error: updateErr } = await supabaseAdmin
-          .from("family_members")
-          .update({ current_spending: totalForMember })
-          .eq("id", member.id)
-          .eq("user_id", userId);
+        pendingUpdates.push({ memberId, total: totalForMember });
+      }
+    }
 
-        if (updateErr) {
-          logger.warn("Failed to persist recomputed family member current_spending", "FamilySpendingSync", {
-            userId,
-            memberId,
-            error: updateErr.message,
-          });
-          return {
-            ok: false,
-            month: activeMonth,
-            error: {
-              code: updateErr.code ?? "DATABASE_ERROR",
-              message: updateErr.message || "Failed to update family member current_spending.",
-            },
-          };
-        }
+    if (pendingUpdates.length > 0) {
+      const updateResults = await Promise.all(
+        pendingUpdates.map(async ({ memberId, total }) => {
+          const { error: updateErr } = await supabaseAdmin
+            .from("family_members")
+            .update({ current_spending: total })
+            .eq("id", memberId)
+            .eq("user_id", userId);
+          return { memberId, updateErr };
+        })
+      );
+      const failed = updateResults.find((r) => Boolean(r.updateErr));
+      if (failed?.updateErr) {
+        logger.warn("Failed to persist recomputed family member current_spending", "FamilySpendingSync", {
+          userId,
+          memberId: failed.memberId,
+          error: failed.updateErr.message,
+        });
+        return {
+          ok: false,
+          month: activeMonth,
+          error: {
+            code: failed.updateErr.code ?? "DATABASE_ERROR",
+            message: failed.updateErr.message || "Failed to update family member current_spending.",
+          },
+        };
       }
     }
 

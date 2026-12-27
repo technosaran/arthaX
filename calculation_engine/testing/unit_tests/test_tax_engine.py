@@ -697,3 +697,29 @@ def test_section_87a_excludes_special_rate_cg_and_uses_total_income_threshold():
     assert res_over["realized"]["equityStcgTax"] == 60000.0
 
 
+def test_tax_engine_exposes_provenance_and_advisory_status_across_assessment_years():
+    engine = TaxEngine()
+    res_verified = engine.execute({
+        "assessment_year": "2026-2027",
+        "gross_salary": 1500000,
+    })["data"]
+    assert res_verified["formulaVersion"] == engine.FORMULA_VERSION
+    assert res_verified["policyVersion"] == "Union Budget 2025 (Finance Act, 2025)"
+    assert res_verified["statutoryVerificationStatus"] == "VERIFIED_ENACTED"
+    assert res_verified["isAdvisoryOnly"] is False
+    assert res_verified["isProjected"] is False
+    assert res_verified["effectiveDate"] == "2025-04-01"
+    assert res_verified["regimeComparison"]["isAdvisoryOnly"] is False
+    assert res_verified["regimeComparison"]["statutoryVerificationStatus"] == "VERIFIED_ENACTED"
+
+    res_advisory = engine.execute({
+        "assessment_year": "2027-2028",
+        "gross_salary": 1500000,
+    })["data"]
+    assert res_advisory["statutoryVerificationStatus"] == "PENDING_EXTERNAL_CA_REVIEW"
+    assert res_advisory["isAdvisoryOnly"] is True
+    assert res_advisory["regimeComparison"]["isAdvisoryOnly"] is True
+    assert res_advisory["regimeComparison"]["formulaVersion"] == engine.FORMULA_VERSION
+    assert "officialSourceUrls" in res_advisory and len(res_advisory["officialSourceUrls"]) >= 1
+
+

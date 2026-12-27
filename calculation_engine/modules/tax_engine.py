@@ -994,8 +994,15 @@ class TaxEngine(BaseCalculator):
             "fiscalYearStart": rules["fy_start"],
             "fiscalYearEnd": rules["fy_end"],
             "taxSlabRate": float(slab_rate_dec),
+            "formulaVersion": self.FORMULA_VERSION,
+            "policyVersion": rules["version"],
             "taxRulesVersion": rules["version"],
             "statuteReference": rules["statute_reference"],
+            "effectiveDate": rules["effective_date"],
+            "statutoryVerificationStatus": rules["statutory_verification_status"],
+            "isAdvisoryOnly": rules["is_advisory_only"],
+            "isProjected": rules["is_projected"],
+            "officialSourceUrls": rules["official_source_urls"],
             "isCustomized": rules["is_customized"],
             "costBasisStatus": cost_basis_status,
             "verifiedTaxReady": len(unmatched_sell_lots) == 0 and len(review_required_realized_trades) == 0,
@@ -1661,7 +1668,10 @@ class TaxEngine(BaseCalculator):
             else:
                 after_87a = base_t
             surcharge, _ = self._calculate_surcharge_with_marginal_relief(
-                taxable, after_87a, is_new_regime=False, slabs=old_cfg["slabs"]
+                taxable,
+                after_87a,
+                is_new_regime=False,
+                slabs=old_cfg["slabs"],
             )
             with_sur = after_87a + surcharge
             cess = quantize_currency(with_sur * cess_rate)
@@ -1868,6 +1878,9 @@ class TaxEngine(BaseCalculator):
         if old_total_income_for_87a <= old_rebate_limit:
             old_rebate_87a = min(old_base_tax, old_rebate_cap)
             old_tax_after_87a = max(Decimal("0.00"), old_base_tax - old_rebate_87a)
+        elif old_cfg.get("marginal_relief_87a", False):
+            excess_income = old_total_income_for_87a - old_rebate_limit
+            old_tax_after_87a = min(old_base_tax, excess_income)
         else:
             old_tax_after_87a = old_base_tax
 
@@ -1908,10 +1921,19 @@ class TaxEngine(BaseCalculator):
             advice_summary = "Both tax regimes yield the exact same tax liability."
 
         return {
+            "disclaimer": build_disclaimer(rules),
             "assessmentYear": rules["assessment_year"],
             "financialYear": rules["financial_year"],
+            "formulaVersion": self.FORMULA_VERSION,
+            "policyVersion": rules["version"],
             "taxRulesVersion": rules["version"],
             "statuteReference": rules["statute_reference"],
+            "effectiveDate": rules["effective_date"],
+            "statutoryVerificationStatus": rules["statutory_verification_status"],
+            "isAdvisoryOnly": rules["is_advisory_only"],
+            "isProjected": rules["is_projected"],
+            "officialSourceUrls": rules["official_source_urls"],
+            "isCustomized": rules["is_customized"],
             "recommendedRegime": recommended_regime,
             "savingsAmount": float(quantize_currency(savings_amount)),
             "specialRateIncomeExcludedFrom87a": float(quantize_currency(special_rate_income)),

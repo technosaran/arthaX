@@ -11,10 +11,13 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 from dataclasses import dataclass
+import hashlib
+import ipaddress
 import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from typing import Any, Deque, Dict, Optional, Tuple
@@ -30,6 +33,7 @@ _LOG = logging.getLogger("arthax.rate_limit")
 
 _MAX_MEMORY_KEYS = 10_000
 _DEFAULT_WINDOW_SECONDS = 60
+_SAFE_KEY_PART_RE = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
 
 _LUA_SLIDING_WINDOW = (
     "local key = KEYS[1] "
@@ -107,13 +111,59 @@ def _get_upstash_redis_creds() -> Optional[Tuple[str, str]]:
         return None
     url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
     token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
-    if url and token and "dummy" not in url.lower():
+    if (
+        url
+        and token
+        and "dummy" not in url.lower()
+        and (url.startswith("https://") or url.startswith("http://"))
+    ):
         return url, token
     return None
 
 
+def _is_distributed_rate_limit_required(fail_closed: bool, *, has_creds: bool = False) -> bool:
+    if os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1":
+        return True
+    if is_production_env() and not _is_test_runtime_isolated():
+        if os.getenv("ARTHAX_RATE_LIMIT_ALLOW_MEMORY_FALLBACK") == "1":
+            return bool(fail_closed)
+        return True
+    return bool(fail_closed and has_creds)
+
+
+def validate_rate_limit_configuration() -> list[str]:
+    """Validates production distributed rate-limiter prerequisites at startup."""
+    if not is_production_env() or _is_test_runtime_isolated():
+        return []
+    if _get_upstash_redis_creds() is not None:
+        return []
+    msg = (
+        "Production rate limiting requires UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN; "
+        "refusing silent process-local fallback (requests will fail closed with 503)."
+    )
+    _LOG.critical(msg)
+    if os.getenv("ARTHAX_RATE_LIMIT_STRICT_STARTUP") == "1":
+        raise RuntimeError(msg)
+    return ["missing:UPSTASH_REDIS_REST_URL|UPSTASH_REDIS_REST_TOKEN"]
+
+
+def _sanitize_key_part(raw: str) -> str:
+    clean = str(raw or "").strip()
+    if _SAFE_KEY_PART_RE.fullmatch(clean):
+        return clean
+    digest = hashlib.sha256(clean.encode("utf-8", errors="replace")).hexdigest()[:32]
+    return f"sha256_{digest}"
+
+
+def _normalize_rate_limit_key(key: str) -> str:
+    parts = str(key or "").split(":", 2)
+    if len(parts) == 3:
+        return f"{_sanitize_key_part(parts[0])}:{_sanitize_key_part(parts[1])}:{_sanitize_key_part(parts[2])}"
+    return _sanitize_key_part(key)
+
+
 class _InMemorySlidingWindowStore:
-    """Thread-safe, bounded sliding-window rate-limit store."""
+    """Thread-safe, bounded sliding-window rate-limit store (dev/test fallback only)."""
 
     def __init__(self, max_keys: int = _MAX_MEMORY_KEYS) -> None:
         self._lock = threading.Lock()
@@ -121,8 +171,6 @@ class _InMemorySlidingWindowStore:
         self._max_keys = max_keys
 
     def _prune_locked(self, now: float, window_seconds: int) -> None:
-        if len(self._entries) < self._max_keys:
-            return
         cutoff = now - window_seconds
         expired_keys = [
             k for k, dq in self._entries.items() if not dq or dq[-1] <= cutoff
@@ -130,9 +178,10 @@ class _InMemorySlidingWindowStore:
         for k in expired_keys:
             self._entries.pop(k, None)
         while len(self._entries) >= self._max_keys:
-            oldest_key = next(iter(self._entries), None)
-            if oldest_key is None:
-                break
+            oldest_key = min(
+                self._entries,
+                key=lambda k: self._entries[k][-1] if self._entries[k] else float("-inf"),
+            )
             self._entries.pop(oldest_key, None)
 
     def consume(
@@ -203,8 +252,13 @@ def _consume_upstash_redis(
     url, token = creds
     now_ms = int(now * 1000)
     window_ms = int(window_seconds * 1000)
-    redis_key = f"arthax:py:rl:{key}"
+    redis_key = f"arthax:py:rl:{_normalize_rate_limit_key(key)}"
     member = f"{now_ms}:{uuid.uuid4().hex[:12]}"
+    raw_timeout = (os.getenv("ARTHAX_RATE_LIMIT_REDIS_TIMEOUT_SECONDS") or "1.0").strip()
+    try:
+        timeout = max(0.1, min(5.0, float(raw_timeout)))
+    except ValueError:
+        timeout = 1.0
     cmd = [
         "EVAL",
         _LUA_SLIDING_WINDOW,
@@ -226,13 +280,15 @@ def _consume_upstash_redis(
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             status = getattr(resp, "status", 200)
             if not (200 <= status < 300):
+                _LOG.warning("Upstash rate limit HTTP %s", status)
                 return None
             raw = resp.read().decode("utf-8")
             body = json.loads(raw) if raw else {}
             if not isinstance(body, dict) or body.get("error"):
+                _LOG.warning("Upstash rate limit protocol error: %s", body.get("error") if isinstance(body, dict) else "invalid")
                 return None
             result = body.get("result")
             if not isinstance(result, list) or len(result) < 3:
@@ -260,8 +316,19 @@ def _consume_upstash_redis(
                 backend="redis",
             )
     except Exception as exc:
-        _LOG.debug("Upstash rate limit fallback to in-memory: %s", exc)
+        _LOG.warning("Upstash rate limit error: %s", exc)
         return None
+
+
+def _fail_closed_decision(limit: int, window_seconds: int, ts: float) -> RateLimitDecision:
+    return RateLimitDecision(
+        allowed=False,
+        limit=limit,
+        remaining=0,
+        reset_at=math.ceil(ts + window_seconds),
+        retry_after=5,
+        backend="fail_closed",
+    )
 
 
 def check_rate_limit(
@@ -274,30 +341,18 @@ def check_rate_limit(
 ) -> RateLimitDecision:
     """Checks and records one request against the sliding-window rate limiter."""
     ts = time.time() if now is None else float(now)
+    norm_key = _normalize_rate_limit_key(key)
     creds = _get_upstash_redis_creds()
+    require_distributed = _is_distributed_rate_limit_required(fail_closed, has_creds=creds is not None)
     if creds is not None:
-        redis_decision = _consume_upstash_redis(creds, key, limit, window_seconds, ts)
+        redis_decision = _consume_upstash_redis(creds, norm_key, limit, window_seconds, ts)
         if redis_decision is not None:
             return redis_decision
-        if fail_closed:
-            return RateLimitDecision(
-                allowed=False,
-                limit=limit,
-                remaining=0,
-                reset_at=math.ceil(ts + window_seconds),
-                retry_after=5,
-                backend="fail_closed",
-            )
-    elif fail_closed and is_production_env() and not _is_test_runtime_isolated() and os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1":
-        return RateLimitDecision(
-            allowed=False,
-            limit=limit,
-            remaining=0,
-            reset_at=math.ceil(ts + window_seconds),
-            retry_after=5,
-            backend="fail_closed",
-        )
-    return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
+        if require_distributed:
+            return _fail_closed_decision(limit, window_seconds, ts)
+    elif require_distributed:
+        return _fail_closed_decision(limit, window_seconds, ts)
+    return _MEMORY_STORE.consume(norm_key, limit, window_seconds, now=ts)
 
 
 async def check_rate_limit_async(
@@ -310,32 +365,20 @@ async def check_rate_limit_async(
 ) -> RateLimitDecision:
     """Async sliding-window rate limit check offloading blocking Upstash Redis I/O off the event loop."""
     ts = time.time() if now is None else float(now)
+    norm_key = _normalize_rate_limit_key(key)
     creds = _get_upstash_redis_creds()
+    require_distributed = _is_distributed_rate_limit_required(fail_closed, has_creds=creds is not None)
     if creds is not None:
         redis_decision = await anyio.to_thread.run_sync(
-            _consume_upstash_redis, creds, key, limit, window_seconds, ts
+            _consume_upstash_redis, creds, norm_key, limit, window_seconds, ts
         )
         if redis_decision is not None:
             return redis_decision
-        if fail_closed:
-            return RateLimitDecision(
-                allowed=False,
-                limit=limit,
-                remaining=0,
-                reset_at=math.ceil(ts + window_seconds),
-                retry_after=5,
-                backend="fail_closed",
-            )
-    elif fail_closed and is_production_env() and not _is_test_runtime_isolated() and os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1":
-        return RateLimitDecision(
-            allowed=False,
-            limit=limit,
-            remaining=0,
-            reset_at=math.ceil(ts + window_seconds),
-            retry_after=5,
-            backend="fail_closed",
-        )
-    return _MEMORY_STORE.consume(key, limit, window_seconds, now=ts)
+        if require_distributed:
+            return _fail_closed_decision(limit, window_seconds, ts)
+    elif require_distributed:
+        return _fail_closed_decision(limit, window_seconds, ts)
+    return _MEMORY_STORE.consume(norm_key, limit, window_seconds, now=ts)
 
 
 def normalize_rate_limit_path(path: str) -> str:
@@ -354,6 +397,10 @@ def normalize_rate_limit_path(path: str) -> str:
 def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
     norm = normalize_rate_limit_path(path)
     window = _env_int("ARTHAX_RATE_LIMIT_WINDOW_SECONDS", _DEFAULT_WINDOW_SECONDS)
+    prod_fail_closed = (
+        (is_production_env() and not _is_test_runtime_isolated())
+        or os.getenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED") == "1"
+    )
 
     if norm == "/statements/gmail/sync":
         return RateLimitPolicy(
@@ -381,50 +428,79 @@ def resolve_rate_limit_policy(path: str) -> RateLimitPolicy:
             bucket="calculations_goals",
             limit=_env_int("ARTHAX_RATE_LIMIT_GOALS_MAX", 30),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=prod_fail_closed,
         )
     if norm in (
         "/calculations/fno",
+        "/calculations/portfolio",
         "/calculations/portfolio-risk",
+        "/calculations/reconciliation",
+        "/calculations/debt",
         "/calculations/tax",
         "/calculations/tax/regimes",
+        "/calculations/wealth-forecast",
+        "/calculations/scenario-simulate",
         "/analytics/tax",
+        "/analytics/anomalies",
+        "/analytics/recurring-predict",
         "/forecast/runway",
+        "/categorize",
         "/transactions/classify",
     ):
         return RateLimitPolicy(
             bucket="calculations_heavy",
             limit=_env_int("ARTHAX_RATE_LIMIT_HEAVY_CALC_MAX", 60),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=prod_fail_closed,
         )
     if norm in ("/health", "/calculations/health"):
         return RateLimitPolicy(
             bucket="health",
             limit=_env_int("ARTHAX_RATE_LIMIT_HEALTH_MAX", 300),
             window_seconds=window,
+            fail_closed_when_redis_unavailable=False,
         )
     return RateLimitPolicy(
         bucket="calculations_standard",
         limit=_env_int("ARTHAX_RATE_LIMIT_STANDARD_CALC_MAX", 120),
         window_seconds=window,
+        fail_closed_when_redis_unavailable=prod_fail_closed,
     )
+
+
+_INTERNAL_PROXY_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+
+
+def _parse_valid_ip(raw: Optional[str]) -> Optional[str]:
+    if not raw or not isinstance(raw, str):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 64:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
 
 
 def _is_internal_proxy_ip(candidate: str) -> bool:
-    import ipaddress
-    internal_nets = (
-        ipaddress.ip_network("10.0.0.0/8"),
-        ipaddress.ip_network("172.16.0.0/12"),
-        ipaddress.ip_network("192.168.0.0/16"),
-        ipaddress.ip_network("100.64.0.0/10"),
-        ipaddress.ip_network("127.0.0.0/8"),
-        ipaddress.ip_network("169.254.0.0/16"),
-        ipaddress.ip_network("::1/128"),
-        ipaddress.ip_network("fc00::/7"),
-        ipaddress.ip_network("fe80::/10"),
-    )
     try:
         ip_obj = ipaddress.ip_address(candidate)
-        return any(ip_obj in net for net in internal_nets)
+        return any(ip_obj in net for net in _INTERNAL_PROXY_NETS)
     except ValueError:
         return True
 
@@ -433,35 +509,41 @@ def extract_client_ip(request: Request) -> str:
     if os.getenv("VERCEL"):
         v_xff = (request.headers.get("x-vercel-forwarded-for") or "").strip()
         if v_xff:
-            first = v_xff.split(",")[0].strip()
-            if first:
-                return first[:64]
-    if os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"):
-        xff = (request.headers.get("x-forwarded-for") or "").strip()
-        if xff:
-            parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                # Walk right-to-left skipping Render's internal RFC1918 proxy hops
-                for hop in reversed(parts):
-                    if not _is_internal_proxy_ip(hop):
-                        return hop[:64]
-                return parts[-1][:64]
+            for hop in reversed([p.strip() for p in v_xff.split(",") if p.strip()]):
+                parsed = _parse_valid_ip(hop)
+                if parsed and not _is_internal_proxy_ip(parsed):
+                    return parsed
+            for hop in [p.strip() for p in v_xff.split(",") if p.strip()]:
+                parsed = _parse_valid_ip(hop)
+                if parsed:
+                    return parsed
+        if request.client and request.client.host:
+            parsed_client = _parse_valid_ip(str(request.client.host))
+            if parsed_client:
+                return parsed_client
+        return "unknown"
+
     if (
-        os.getenv("VERCEL")
-        or os.getenv("RENDER")
+        os.getenv("RENDER")
         or os.getenv("RENDER_SERVICE_ID")
         or os.getenv("TRUST_PROXY_HEADERS") == "1"
     ):
         xff = (request.headers.get("x-forwarded-for") or "").strip()
         if xff:
             parts = [p.strip() for p in xff.split(",") if p.strip()]
-            if parts:
-                return parts[0][:64]
-        real_ip = (request.headers.get("x-real-ip") or "").strip()
-        if real_ip:
-            return real_ip[:64]
+            # Walk right-to-left skipping internal proxy hops so spoofed leftmost XFF entries cannot bypass limits
+            for hop in reversed(parts):
+                parsed = _parse_valid_ip(hop)
+                if parsed and not _is_internal_proxy_ip(parsed):
+                    return parsed
+        real_ip = _parse_valid_ip(request.headers.get("x-real-ip"))
+        if real_ip and not _is_internal_proxy_ip(real_ip):
+            return real_ip
+
     if request.client and request.client.host:
-        return str(request.client.host)[:64]
+        parsed_client = _parse_valid_ip(str(request.client.host))
+        if parsed_client:
+            return parsed_client
     return "unknown"
 
 
@@ -651,7 +733,12 @@ async def check_preauth_ip_rate_limit_async(request: Request) -> Optional[RateLi
     if bucket is None:
         return None
     key, limit, window = bucket
-    decision = await check_rate_limit_async(key, limit=limit, window_seconds=window)
+    decision = await check_rate_limit_async(
+        key,
+        limit=limit,
+        window_seconds=window,
+        fail_closed=_is_distributed_rate_limit_required(False),
+    )
     return decision if not decision.allowed else None
 
 

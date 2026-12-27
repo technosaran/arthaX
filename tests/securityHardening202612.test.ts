@@ -815,5 +815,62 @@ describe("Security Hardening Regression Suite (2026-12)", () => {
         }
       }
     });
+
+    it("enforces read-only GET behavior, foreign cache key 403 rejection, Content-Type with Content-Length, and technosaran MCP origin", async () => {
+      const { isAllowedMcpOrigin } = await import("@/lib/backend/mcpRouteAuth");
+      expect(isAllowedMcpOrigin("https://arthax.technosaran.me")).toBe(true);
+      expect(isAllowedMcpOrigin("https://evil.example.com")).toBe(false);
+
+      const { validateMutationContentType } = await import("@/lib/backend/requestSecurity");
+      const missingCtWithBody = new NextRequest("https://arthax.vercel.app/api/v1/transfers", {
+        method: "POST",
+        headers: { "Content-Length": "42" },
+      });
+      expect(validateMutationContentType(missingCtWithBody).errorResponse?.status).toBe(415);
+
+      const emptyPost = new NextRequest("https://arthax.vercel.app/api/v1/integrations/zerodha/sync", {
+        method: "POST",
+      });
+      expect(validateMutationContentType(emptyPost).errorResponse).toBeNull();
+
+      vi.resetModules();
+      const userId = "11111111-1111-4111-8111-111111111111";
+      vi.doMock("@/utils/auth", () => ({
+        getAuthenticatedUser: vi.fn().mockResolvedValue({ user: { id: userId }, userId, error: null }),
+      }));
+      vi.doMock("@/utils/rateLimit", () => ({
+        rateLimit: vi.fn().mockResolvedValue({ success: true, remaining: 50 }),
+        checkAndSetIdempotency: vi.fn().mockResolvedValue(true),
+        releaseIdempotency: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      const { DELETE: deleteCache } = await import("@/app/api/cache/route");
+      const foreignDelRes = await deleteCache(
+        new NextRequest(
+          `https://arthax.vercel.app/api/cache?keys=${encodeURIComponent(`arthax:cache:${userId}:ok,arthax:cache:other-user:secret`)}`,
+          { method: "DELETE" }
+        )
+      );
+      expect(foreignDelRes.status).toBe(403);
+
+      // Verify GET /api/v1/integrations/telegram/link does not write when token absent
+      const upsertSpy = vi.fn();
+      vi.doMock("@/utils/supabase/admin", () => ({
+        supabaseAdmin: {
+          from: vi.fn().mockReturnValue({
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockReturnThis(),
+            order: vi.fn().mockReturnThis(),
+            limit: vi.fn().mockReturnThis(),
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+            upsert: upsertSpy,
+          }),
+        },
+      }));
+      const { GET: getTgLink } = await import("@/app/api/v1/integrations/telegram/link/route");
+      const tgGetRes = await getTgLink(new NextRequest("https://arthax.vercel.app/api/v1/integrations/telegram/link"));
+      expect(tgGetRes.status).toBe(200);
+      expect(upsertSpy).not.toHaveBeenCalled();
+    });
   });
 });

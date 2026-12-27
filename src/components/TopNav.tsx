@@ -79,7 +79,10 @@ export default function TopNav({
       if (!user) return;
       try {
         const res = await fetchWithNetworkRetry(
-          `/api/v1/notifications${refresh ? "?refresh=true" : ""}`
+          "/api/v1/notifications",
+          refresh
+            ? { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }
+            : undefined
         );
         if (res.ok) {
           const json = await readJsonSafe<{

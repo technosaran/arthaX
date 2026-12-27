@@ -23,6 +23,7 @@ export const WIPE_EXEMPT_PUBLIC_TABLES = new Set<string>([
   "accounts", // Handled explicitly in fn_wipe_user_data (deletes non-cash accounts & resets Cash in Hand to 0.00)
   "user_settings", // Handled explicitly in fn_wipe_user_data (resets telegram & JSONB rule overrides)
   "transaction_revisions", // Append-only during workspace wipes; purged by fn_purge_user_revisions_for_account_deletion
+  "workspace_wipe_operations", // Durable wipe audit/operation history preserved during wipes; purged on account deletion
   "cron_execution_locks", // System-wide distributed cron lock table (no user_id)
 ]);
 
@@ -45,6 +46,21 @@ export function extractPublicTablesFromMigrations(migrationsDir: string): string
     }
   }
   return Array.from(tables).sort();
+}
+
+export function findLatestFnWipeMigrationSql(migrationsDir: string): string {
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .reverse();
+  for (const file of files) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+    if (sql.includes("CREATE OR REPLACE FUNCTION public.fn_wipe_user_data")) {
+      return sql;
+    }
+  }
+  throw new Error("No migration defining fn_wipe_user_data found.");
 }
 
 export function extractFnWipeUserTables(migrationSql: string): string[] {
@@ -123,10 +139,7 @@ async function main() {
       verificationTables.push(m[1]);
     }
   }
-  const latestWipeMig = fs.readFileSync(
-    path.join(migrationsDir, "20261223000001_master_feature_expansion.sql"),
-    "utf8"
-  );
+  const latestWipeMig = findLatestFnWipeMigrationSql(migrationsDir);
   const coverage = auditWipeTableCoverage({
     allMigrationTables: extractPublicTablesFromMigrations(migrationsDir),
     verificationTables,

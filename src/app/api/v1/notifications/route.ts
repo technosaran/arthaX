@@ -31,12 +31,7 @@ const PutPreferencesSchema = z.object({
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, keyPrefix: "in_app_notif_get" },
-  handler: async ({ userId, query, req }) => {
-    const refresh = query.get("refresh") === "true";
-    if (refresh) {
-      await syncInAppNotificationsForUser(userId!);
-    }
-
+  handler: async ({ userId, req }) => {
     const [notifRes, preferences] = await Promise.all([
       supabaseAdmin
         .from("in_app_notifications")
@@ -63,6 +58,36 @@ export const GET = createApiRoute({
     const notifications = notifRes.data || [];
     const unreadCount = notifications.filter((n) => !n.is_read).length;
 
+    return apiSuccess({ notifications, unreadCount, preferences }, undefined, 200, req);
+  },
+});
+
+export const POST = createApiRoute({
+  auth: "required",
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "in_app_notif_refresh" },
+  handler: async ({ userId, req }) => {
+    await syncInAppNotificationsForUser(userId!);
+
+    const [notifRes, preferences] = await Promise.all([
+      supabaseAdmin
+        .from("in_app_notifications")
+        .select("*")
+        .eq("user_id", userId!)
+        .eq("is_dismissed", false)
+        .order("created_at", { ascending: false })
+        .limit(50),
+      getOrDefaultNotificationPreferences(userId!),
+    ]);
+
+    if (notifRes.error) {
+      if (isMissingRelationError(notifRes.error)) {
+        return apiSuccess({ notifications: [], unreadCount: 0, preferences }, undefined, 200, req);
+      }
+      return apiError("Failed to refresh notifications.", "DATABASE_ERROR", 500, undefined, req);
+    }
+
+    const notifications = notifRes.data || [];
+    const unreadCount = notifications.filter((n) => !n.is_read).length;
     return apiSuccess({ notifications, unreadCount, preferences }, undefined, 200, req);
   },
 });

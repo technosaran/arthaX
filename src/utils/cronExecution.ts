@@ -5,6 +5,7 @@ import { logger } from "@/utils/logger";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { checkPythonServiceReadiness } from "@/utils/pythonService";
 import { getLocalDateString } from "@/utils/monthUtils";
+import { isMissingRpcError } from "@/utils/supabaseErrors";
 import * as rateLimitModule from "@/utils/rateLimit";
 
 export const VERCEL_HOBBY_MONTHLY_EXECUTION_LIMIT = 4000;
@@ -453,18 +454,6 @@ export function computeCronScheduleSlot(
     slot,
     dedupKey: `cron:${jobName}:${slot}`,
   };
-}
-
-function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  const code = String(err.code || "");
-  const msg = String(err.message || "").toLowerCase();
-  return (
-    code === "PGRST202" ||
-    code === "42883" ||
-    msg.includes("does not exist") ||
-    msg.includes("could not find the function")
-  );
 }
 
 async function safeCheckIdempotencyStrict(

@@ -17,6 +17,7 @@ import {
   safeServerErrorMessage,
 } from "@/utils/apiResponse";
 import { logger } from "@/utils/logger";
+import { recordApiFailureTelemetry } from "@/utils/telemetry";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { verifyMutationCsrfOrigin, validateMutationContentType } from "./requestSecurity";
 import { getClientIp } from "./requestIp";
@@ -341,6 +342,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
           status: result.status,
           durationMs,
         });
+        recordApiFailureTelemetry(result.status, pathname);
         return result;
       }
 
@@ -354,6 +356,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
         requestId,
         durationMs,
       });
+      recordApiFailureTelemetry(200, pathname);
       return wrappedResponse;
     } catch (err: unknown) {
       const durationMs = Date.now() - startTime;
@@ -364,6 +367,7 @@ export function createApiRoute<TBody = unknown, TParams = Record<string, string>
       if (fallbackRedisLockKey) {
         await releaseIdempotency(fallbackRedisLockKey);
       }
+      recordApiFailureTelemetry(500, pathname);
       logger.error(`${req.method} ${pathname} failed after ${durationMs}ms: ${rawErrorMsg}`, "API", err, {
         requestId,
         userId,

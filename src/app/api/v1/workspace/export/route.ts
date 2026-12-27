@@ -40,7 +40,7 @@ export const GET = createApiRoute({
     const entity = (query.get("entity") || "all").toLowerCase().trim();
 
     if (!ALLOWED_EXPORT_FORMATS.has(format)) {
-      return apiError("Invalid export format. Supported values: json, csv.", "BAD_REQUEST", 400, undefined, req);
+      return apiError("Invalid export format. Supported values: json, csv, xlsx.", "BAD_REQUEST", 400, undefined, req);
     }
     if (!ALLOWED_EXPORT_ENTITIES.has(entity)) {
       return apiError("Invalid export entity.", "BAD_REQUEST", 400, undefined, req);
@@ -508,6 +508,13 @@ export const GET = createApiRoute({
           },
         });
       }
+
+      logger.info("Workspace export generated", "WorkspaceExportAPI", {
+        userId,
+        format,
+        entity,
+        isPartial: truncatedEntities.length > 0,
+      });
 
       // JSON format
       return apiSuccess(exportBundle, undefined, 200, req);

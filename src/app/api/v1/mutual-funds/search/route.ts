@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { extractRequestId } from "@/utils/apiResponse";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 import {
   inferCategoryAndAsset,
   inferFundHouse,
@@ -270,7 +271,9 @@ export async function GET(req: NextRequest) {
       { headers: { "X-Request-Id": requestId } }
     );
   } catch (err) {
-    console.warn("[Mutual Funds Search] Live search failed, using local match:", err);
+    logger.warn("Live mutual fund search failed, using local match", "MutualFundsSearch", {
+      error: err instanceof Error ? err.message : String(err),
+    });
     return NextResponse.json(
       {
         success: true,

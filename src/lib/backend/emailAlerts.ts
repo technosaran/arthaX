@@ -33,7 +33,7 @@ const REGISTRY_KEY = "arthax:email_alert_users:v1";
 const ALERT_DEDUP_PREFIX = "arthax:email_alert_dedup:v1";
 
 export const DEFAULT_EMAIL_ALERT_PREFERENCES: EmailAlertPreferences = {
-  enabled: true,
+  enabled: false,
   emailOverride: null,
   creditCardDue: true,
   budgetAlerts: true,
@@ -420,16 +420,6 @@ export async function runScheduledEmailAlertsBatch(): Promise<{
           if (id) userIds.add(String(id));
         }
       }
-    }
-
-    // Also include active Gmail integration owners so existing users receive alerts out of the box
-    const { data: gmailRows } = await supabaseAdmin
-      .from("gmail_integrations")
-      .select("user_id")
-      .neq("sync_status", "DISCONNECTED")
-      .limit(40);
-    for (const r of gmailRows || []) {
-      if (r.user_id) userIds.add(String(r.user_id));
     }
 
     const istWeekday = new Intl.DateTimeFormat("en-US", {

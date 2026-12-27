@@ -402,8 +402,17 @@ export default function InteractiveDonutChart({
               ? `1px solid ${activeSegment.color}45`
               : "1px solid var(--app-border-subtle)",
           }}
+          role={selectedIndex !== null ? "button" : undefined}
+          tabIndex={selectedIndex !== null ? 0 : undefined}
+          aria-label={selectedIndex !== null ? "Reset chart selection to total overview" : undefined}
           onClick={() => {
             if (selectedIndex !== null) setSelectedIndex(null);
+          }}
+          onKeyDown={(e) => {
+            if (selectedIndex !== null && (e.key === "Enter" || e.key === " ")) {
+              e.preventDefault();
+              setSelectedIndex(null);
+            }
           }}
           title={selectedIndex !== null ? "Click to reset to total overview" : undefined}
         >

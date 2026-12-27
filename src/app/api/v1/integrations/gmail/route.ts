@@ -15,6 +15,7 @@ const ConnectGmailSchema = z.object({
   pan: z.string().max(20).optional().nullable(),
   dob: z.string().max(30).optional().nullable(),
   phone: z.string().max(25).optional().nullable(),
+  auto_sync_enabled: z.boolean().optional(),
 });
 
 /**
@@ -27,7 +28,7 @@ export const GET = createApiRoute({
     const [intRes, hintsRes, latestJobRes] = await Promise.all([
       supabaseAdmin
         .from("gmail_integrations")
-        .select("id, email_address, sync_status, last_sync_at, error_details, created_at, updated_at")
+        .select("id, email_address, sync_status, auto_sync_enabled, last_sync_at, error_details, created_at, updated_at")
         .eq("user_id", userId!)
         .maybeSingle(),
       supabaseAdmin
@@ -113,6 +114,7 @@ export const GET = createApiRoute({
         ),
         email: integration?.email_address || null,
         syncStatus: integration?.sync_status || "DISCONNECTED",
+        autoSyncEnabled: Boolean(integration?.auto_sync_enabled),
         lastSyncAt: integration?.last_sync_at || null,
         errorDetails: integration?.error_details || null,
         passwordHintsCount: hints.length,
@@ -134,13 +136,13 @@ export const POST = createApiRoute({
   rateLimit: { limit: 20, windowSeconds: 60, failClosed: true },
   schema: ConnectGmailSchema,
   handler: async ({ userId, body, req }) => {
-    const { email, password_hint, bank_name, pan, dob, phone } = body;
+    const { email, password_hint, bank_name, pan, dob, phone, auto_sync_enabled } = body;
     const cleanEmail = email?.trim().toLowerCase();
 
     // 1. Fetch existing integration to check for real OAuth tokens
     const { data: existingInt, error: fetchIntErr } = await supabaseAdmin
       .from("gmail_integrations")
-      .select("id, email_address, access_token_encrypted, refresh_token_encrypted, sync_status, last_sync_at, error_details, created_at, updated_at")
+      .select("id, email_address, access_token_encrypted, refresh_token_encrypted, sync_status, auto_sync_enabled, last_sync_at, error_details, created_at, updated_at")
       .eq("user_id", userId!)
       .maybeSingle();
 
@@ -166,6 +168,10 @@ export const POST = createApiRoute({
     let updatedIntegration: Record<string, unknown> | null = null;
     let syncStatus: string = existingInt?.sync_status || "PENDING_AUTH";
     let isConnected = Boolean(hasRealTokens && syncStatus === "ACTIVE");
+    const effectiveAutoSyncEnabled =
+      typeof auto_sync_enabled === "boolean"
+        ? auto_sync_enabled
+        : Boolean(existingInt?.auto_sync_enabled);
 
     if (cleanEmail) {
       if (existingInt && hasRealTokens) {
@@ -177,11 +183,12 @@ export const POST = createApiRoute({
           .from("gmail_integrations")
           .update({
             email_address: cleanEmail,
+            ...(typeof auto_sync_enabled === "boolean" ? { auto_sync_enabled } : {}),
             updated_at: new Date().toISOString(),
           })
           .eq("id", existingInt.id)
           .eq("user_id", userId!)
-          .select("id, email_address, sync_status, last_sync_at, error_details, created_at, updated_at")
+          .select("id, email_address, sync_status, auto_sync_enabled, last_sync_at, error_details, created_at, updated_at")
           .single();
 
         if (updateErr) {
@@ -203,12 +210,13 @@ export const POST = createApiRoute({
               access_token_encrypted: null,
               refresh_token_encrypted: null,
               sync_status: "PENDING_AUTH",
+              auto_sync_enabled: effectiveAutoSyncEnabled,
               error_details: "OAuth authentication required to grant statement read access",
               updated_at: new Date().toISOString(),
             },
             { onConflict: "user_id" }
           )
-          .select("id, email_address, sync_status, last_sync_at, error_details, created_at, updated_at")
+          .select("id, email_address, sync_status, auto_sync_enabled, last_sync_at, error_details, created_at, updated_at")
           .single();
 
         if (upsertErr) {
@@ -218,15 +226,34 @@ export const POST = createApiRoute({
         updatedIntegration = data;
       }
     } else if (existingInt) {
-      updatedIntegration = {
-        id: existingInt.id,
-        email_address: existingInt.email_address,
-        sync_status: existingInt.sync_status,
-        last_sync_at: existingInt.last_sync_at,
-        error_details: existingInt.error_details,
-        created_at: existingInt.created_at,
-        updated_at: existingInt.updated_at,
-      };
+      if (typeof auto_sync_enabled === "boolean" && auto_sync_enabled !== Boolean(existingInt.auto_sync_enabled)) {
+        const { data: toggledRow, error: toggleErr } = await supabaseAdmin
+          .from("gmail_integrations")
+          .update({
+            auto_sync_enabled,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existingInt.id)
+          .eq("user_id", userId!)
+          .select("id, email_address, sync_status, auto_sync_enabled, last_sync_at, error_details, created_at, updated_at")
+          .single();
+        if (toggleErr) {
+          logger.error("Failed updating Gmail auto-sync preference", "GmailIntegrationAPI", toggleErr, { userId });
+          return apiError(safeServerErrorMessage(toggleErr, "Failed to update Gmail auto-sync setting."), "DATABASE_ERROR", 500, undefined, req);
+        }
+        updatedIntegration = toggledRow;
+      } else {
+        updatedIntegration = {
+          id: existingInt.id,
+          email_address: existingInt.email_address,
+          sync_status: existingInt.sync_status,
+          auto_sync_enabled: Boolean(existingInt.auto_sync_enabled),
+          last_sync_at: existingInt.last_sync_at,
+          error_details: existingInt.error_details,
+          created_at: existingInt.created_at,
+          updated_at: existingInt.updated_at,
+        };
+      }
       syncStatus = existingInt.sync_status;
       isConnected = Boolean(hasRealTokens && syncStatus === "ACTIVE");
     }
@@ -295,6 +322,7 @@ export const POST = createApiRoute({
         connected: isConnected,
         email: cleanEmail || updatedIntegration?.email_address || existingInt?.email_address || null,
         syncStatus,
+        autoSyncEnabled: effectiveAutoSyncEnabled,
         requiresAuth: !isConnected,
         message,
         integration: updatedIntegration,
@@ -339,6 +367,7 @@ export const DELETE = createApiRoute({
       .from("gmail_integrations")
       .update({
         sync_status: "DISCONNECTED",
+        auto_sync_enabled: false,
         access_token_encrypted: null,
         refresh_token_encrypted: null,
         error_details: "Disconnected by user",

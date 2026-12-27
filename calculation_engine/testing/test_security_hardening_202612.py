@@ -677,3 +677,295 @@ def test_sensitive_rate_limit_policies_fail_closed_when_redis_errors(monkeypatch
     fail_open_decision = rl_mod.check_rate_limit("user:calculations_standard:u1", 120, 60, fail_closed=False)
     assert fail_open_decision.allowed is True
     assert fail_open_decision.backend == "memory"
+
+
+# ---------------------------------------------------------------------------
+# 8. Phase 2 & 3 Hardening: Distributed Delegation Replay & Fail-Closed Rate Limits
+# ---------------------------------------------------------------------------
+def test_delegation_jti_redis_replay_concurrent_multi_instance_and_outages(monkeypatch):
+    from calculation_engine.api import auth as auth_mod
+
+    auth_mod.reset_delegation_replay_cache_for_testing()
+    monkeypatch.setenv("INTERNAL_SERVICE_KEY", "prod-internal-service-key-min-32b!")
+    monkeypatch.setenv("SERVICE_DELEGATION_SECRET", "prod-delegation-secret-min-32bytes!")
+    monkeypatch.setenv("ARTHAX_DELEGATION_TEST_REDIS_ENABLED", "1")
+    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_TOKEN", raising=False)
+
+    tok_missing = create_service_delegation_token("tenant-a", ttl_seconds=60)
+    with pytest.raises(auth_mod.DelegationStorageUnavailableError):
+        _verify_service_delegation_token(tok_missing)
+
+    client = TestClient(app)
+    r_missing = client.post(
+        "/api/calculations/expenses",
+        headers={
+            "X-Internal-Service-Key": "prod-internal-service-key-min-32b!",
+            "X-Service-Delegation-Token": tok_missing,
+            "X-User-Id": "tenant-a",
+        },
+        json={"transactions": []},
+    )
+    assert r_missing.status_code == 503
+
+    # Simulate shared Redis across two independent service instances + timeout/outage
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "mock-token")
+    redis_kv: dict[str, str] = {}
+    redis_lock = threading.Lock()
+    mode = {"error": None}
+
+    def fake_urlopen(req, timeout=1.5):
+        if mode["error"] is not None:
+            raise mode["error"]
+        cmd = json.loads(req.data.decode("utf-8"))
+        assert cmd[0] == "SET" and cmd[3] == "NX" and cmd[4] == "EX"
+        ttl = int(cmd[5])
+        assert 1 <= ttl <= 330
+        key = cmd[1]
+        with redis_lock:
+            if key in redis_kv:
+                return _DummyHTTPResp(200, json.dumps({"result": None}))
+            redis_kv[key] = cmd[2]
+            return _DummyHTTPResp(200, json.dumps({"result": "OK"}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    # Multi-instance + concurrent replay simulation
+    tok_multi = create_service_delegation_token("tenant-multi", ttl_seconds=90)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(
+            pool.map(
+                lambda _: _verify_safe_delegation(tok_multi),
+                range(8),
+            )
+        )
+    assert outcomes.count("tenant-multi") == 1
+    assert outcomes.count("REPLAY") == 7
+
+    # Simulate second instance with cleared process-local cache still blocked by Redis
+    auth_mod.reset_delegation_replay_cache_for_testing()
+    with pytest.raises(auth_mod.DelegationReplayError):
+        _verify_service_delegation_token(tok_multi)
+
+    # Redis timeout fails closed (503)
+    mode["error"] = TimeoutError("Redis timed out")
+    tok_timeout = create_service_delegation_token("tenant-timeout", ttl_seconds=60)
+    with pytest.raises(auth_mod.DelegationStorageUnavailableError):
+        _verify_service_delegation_token(tok_timeout)
+
+    r_timeout = client.post(
+        "/api/calculations/expenses",
+        headers={
+            "X-Internal-Service-Key": "prod-internal-service-key-min-32b!",
+            "X-Service-Delegation-Token": tok_timeout,
+            "X-User-Id": "tenant-timeout",
+        },
+        json={"transactions": []},
+    )
+    assert r_timeout.status_code == 503
+
+    # Invalid issuer, invalid audience, missing scope, expired, missing jti
+    secret = "prod-delegation-secret-min-32bytes!"
+    import hmac as _hmac, hashlib as _hl
+    dkey = _hmac.new(secret.encode("utf-8"), b"arthax-service-delegation-v1", _hl.sha256).digest()
+    now = int(time.time())
+    mode["error"] = None
+    bad_claims_cases = [
+        {"sub": "t1", "iss": "evil-issuer", "aud": "arthax-calc-engine", "scope": "service:tenant_act", "iat": now, "exp": now + 60, "jti": "jti-12345678"},
+        {"sub": "t1", "iss": "arthax-nextjs", "aud": "wrong-aud", "scope": "service:tenant_act", "iat": now, "exp": now + 60, "jti": "jti-12345679"},
+        {"sub": "t1", "iss": "arthax-nextjs", "aud": "arthax-calc-engine", "scope": "admin", "iat": now, "exp": now + 60, "jti": "jti-12345680"},
+        {"sub": "t1", "iss": "arthax-nextjs", "aud": "arthax-calc-engine", "scope": "service:tenant_act", "iat": now - 120, "exp": now - 10, "jti": "jti-12345681"},
+        {"sub": "t1", "iss": "arthax-nextjs", "aud": "arthax-calc-engine", "scope": "service:tenant_act", "iat": now, "exp": now + 60},
+    ]
+    for bad_claims in bad_claims_cases:
+        bad_tok = jwt.encode(bad_claims, dkey, algorithm="HS256")
+        with pytest.raises(Exception):
+            _verify_service_delegation_token(bad_tok)
+
+
+def _verify_safe_delegation(tok: str) -> str:
+    from calculation_engine.api import auth as auth_mod
+
+    try:
+        return _verify_service_delegation_token(tok)
+    except auth_mod.DelegationReplayError:
+        return "REPLAY"
+
+
+def test_distributed_rate_limiter_prod_fail_closed_recovery_and_proxy_ip_hardening(monkeypatch):
+    from starlette.requests import Request as StarletteRequest
+    from calculation_engine.api import rate_limit as rl_mod
+
+    # 1. Missing credentials with distributed requirement enabled -> fail closed + startup error
+    monkeypatch.setenv("ARTHAX_RATE_LIMIT_REQUIRE_DISTRIBUTED", "1")
+    monkeypatch.delenv("UPSTASH_REDIS_REST_URL", raising=False)
+    monkeypatch.delenv("UPSTASH_REDIS_REST_TOKEN", raising=False)
+    missing_dec = rl_mod.check_rate_limit("user:calculations_standard:u1", 120, 60)
+    assert missing_dec.allowed is False
+    assert missing_dec.backend == "fail_closed"
+
+    monkeypatch.setattr(rl_mod, "is_production_env", lambda: True)
+    monkeypatch.setattr(rl_mod, "_is_test_runtime_isolated", lambda: False)
+    monkeypatch.setenv("ARTHAX_RATE_LIMIT_STRICT_STARTUP", "1")
+    with pytest.raises(RuntimeError, match="UPSTASH_REDIS_REST_URL"):
+        rl_mod.validate_rate_limit_configuration()
+
+    # 2. Multi-instance shared Redis + outage + recovery
+    monkeypatch.delenv("ARTHAX_RATE_LIMIT_STRICT_STARTUP", raising=False)
+    monkeypatch.setenv("ARTHAX_RATE_LIMIT_TEST_REDIS_ENABLED", "1")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_URL", "https://mock-redis.upstash.io")
+    monkeypatch.setenv("UPSTASH_REDIS_REST_TOKEN", "mock-token")
+    monkeypatch.setattr(rl_mod, "_is_test_runtime_isolated", lambda: False)
+
+    counts: dict[str, int] = {}
+    state = {"down": False}
+
+    def fake_urlopen(req, timeout=1.0):
+        if state["down"]:
+            raise TimeoutError("Redis outage")
+        cmd = json.loads(req.data.decode("utf-8"))
+        redis_key = cmd[3]
+        now_ms = int(cmd[4])
+        limit = int(cmd[6])
+        cur = counts.get(redis_key, 0)
+        if cur >= limit:
+            return _DummyHTTPResp(200, json.dumps({"result": [0, cur, now_ms - 1000]}))
+        counts[redis_key] = cur + 1
+        return _DummyHTTPResp(200, json.dumps({"result": [1, cur + 1, now_ms]}))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    # Instance A and Instance B share Redis quota (limit=2)
+    assert rl_mod.check_rate_limit("user:calc:u-multi", 2, 60, now=1000.0).allowed is True
+    rl_mod.reset_rate_limiter_for_testing()  # Simulate distinct instance local state
+    assert rl_mod.check_rate_limit("user:calc:u-multi", 2, 60, now=1001.0).allowed is True
+    rl_mod.reset_rate_limiter_for_testing()
+    blocked_multi = rl_mod.check_rate_limit("user:calc:u-multi", 2, 60, now=1002.0)
+    assert blocked_multi.allowed is False
+    assert blocked_multi.backend == "redis"
+
+    # Redis outage fails closed in production even on standard calc endpoint
+    state["down"] = True
+    outage = rl_mod.check_rate_limit("user:calc:u-outage", 120, 60, now=1003.0)
+    assert outage.allowed is False
+    assert outage.backend == "fail_closed"
+
+    # Redis recovery resumes normal distributed operation
+    state["down"] = False
+    recovered = rl_mod.check_rate_limit("user:calc:u-outage", 120, 60, now=1004.0)
+    assert recovered.allowed is True
+    assert recovered.backend == "redis"
+
+    # 3. Malformed client identifiers cannot inject ':' delimiters into Redis keys
+    rl_mod.check_rate_limit("user:calc:evil:inject\nkey", 5, 60, now=1005.0)
+    assert any(k.startswith("arthax:py:rl:user:calc:sha256_") for k in counts)
+
+    # 4. Spoofed forwarding headers cannot override real client IP
+    monkeypatch.delenv("VERCEL", raising=False)
+    monkeypatch.setenv("RENDER", "true")
+    req_render_spoof = StarletteRequest(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/py/calculations/expenses",
+            "headers": [
+                (b"x-forwarded-for", b"9.9.9.9, bad:header, 203.0.113.55, 10.0.0.5"),
+            ],
+            "client": ("10.0.0.5", 443),
+        }
+    )
+    assert rl_mod.extract_client_ip(req_render_spoof) == "203.0.113.55"
+
+    # Vercel must ignore spoofed X-Forwarded-For when x-vercel-forwarded-for is absent
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    req_vercel_spoof = StarletteRequest(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/py/calculations/expenses",
+            "headers": [(b"x-forwarded-for", b"1.1.1.1")],
+            "client": ("198.51.100.88", 443),
+        }
+    )
+    assert rl_mod.extract_client_ip(req_vercel_spoof) == "198.51.100.88"
+
+
+# ---------------------------------------------------------------------------
+# 10. Phase 8A Ingestion Hardening Regression Tests
+# ---------------------------------------------------------------------------
+def test_phase8a_ingestion_csv_row_caps_xxe_ifsc_and_cutoff(monkeypatch):
+    from calculation_engine.bank_ingestion import base_adapter as ba_mod
+    from calculation_engine.bank_ingestion.axis_adapter import AxisBankAdapter
+    from calculation_engine.bank_ingestion.hdfc_adapter import HdfcBankAdapter
+    from calculation_engine.bank_ingestion.icici_adapter import IciciBankAdapter
+    from calculation_engine.bank_ingestion.kotak_adapter import KotakBankAdapter
+    from calculation_engine.bank_ingestion.xlsx_reader import _parse_xml_safe
+    from calculation_engine.investment_ingestion.broker_csv_adapter import BrokerCsvAdapter
+    from calculation_engine.utils.launch_cutoff import enforce_query_after_cutoff
+
+    # 1. Late-offset DOCTYPE/ENTITY beyond 8192 bytes is still rejected in XLSX XML
+    padded_xml = b"<!-- " + (b"A" * 9000) + b" --><!DOCTYPE foo [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]><root/>"
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        _parse_xml_safe(padded_xml)
+
+    # 2. Missing IFSC is never fabricated in HDFC/ICICI/Axis/Kotak CSV parsing
+    hdfc_csv = (
+        "Date,Narration,Chq/Ref No,Value Dt,Withdrawal Amt,Deposit Amt,Closing Balance\n"
+        "01/11/2026,UPI COFFEE,REF1,01/11/2026,100.00,,9900.00\n"
+    ).encode("utf-8")
+    res_hdfc = HdfcBankAdapter().parse(hdfc_csv, "hdfc_no_ifsc.csv")
+    assert res_hdfc.metadata.ifsc_code is None
+
+    icici_csv = (
+        "Transaction Date,Value Date,Cheque Number,Transaction Remarks,Withdrawal Amount (INR ),Deposit Amount (INR ),Balance (INR )\n"
+        "01/11/2026,01/11/2026,REF1,UPI COFFEE,100.00,,9900.00\n"
+    ).encode("utf-8")
+    res_icici = IciciBankAdapter().parse(icici_csv, "icici_no_ifsc.csv")
+    assert res_icici.metadata.ifsc_code is None
+
+    # 3. Row limit cap enforced across bank & broker CSV adapters
+    monkeypatch.setattr(ba_mod, "MAX_CSV_ROWS", 3)
+    for mod_attr in (
+        "calculation_engine.bank_ingestion.icici_adapter",
+        "calculation_engine.bank_ingestion.axis_adapter",
+        "calculation_engine.bank_ingestion.kotak_adapter",
+        "calculation_engine.investment_ingestion.broker_csv_adapter",
+    ):
+        import importlib
+        mod = importlib.import_module(mod_attr)
+        monkeypatch.setattr(mod, "MAX_CSV_ROWS", 3)
+
+    big_axis = (
+        "Tran Date,Value Date,Transaction Particulars,Chq No,Debit,Credit,Balance\n"
+        + "\n".join(f"0{i}/11/2026,0{i}/11/2026,TX {i},R{i},10.00,,{1000 - i * 10}.00" for i in range(1, 5))
+    ).encode("utf-8")
+    res_axis_big = AxisBankAdapter().parse(big_axis, "axis_big.csv")
+    assert res_axis_big.success is False
+    assert "ROW_LIMIT_EXCEEDED" in res_axis_big.errors
+
+    big_kotak = (
+        "Date,Description,Chq / Ref No,Debit,Credit,Balance\n"
+        + "\n".join(f"0{i}/11/2026,TX {i},R{i},10.00,,{1000 - i * 10}.00" for i in range(1, 5))
+    ).encode("utf-8")
+    res_kotak_big = KotakBankAdapter().parse(big_kotak, "kotak_big.csv")
+    assert res_kotak_big.success is False
+    assert "ROW_LIMIT_EXCEEDED" in res_kotak_big.errors
+
+    big_broker = (
+        "Instrument,Qty.,Avg. cost,LTP,Cur. val,P&L\n"
+        + "\n".join(f"TCS{i},10,1000,1100,11000,1000" for i in range(1, 5))
+    )
+    res_broker_big = BrokerCsvAdapter().parse_text(big_broker, "zerodha_holdings.csv", "h1")
+    assert res_broker_big.parsing_success is False
+    assert any("maximum allowed limit" in e for e in res_broker_big.errors)
+
+    # 4. launch_cutoff strips older_than:/before: lookback bypass operators
+    monkeypatch.setenv("ENFORCE_LAUNCH_CUTOFF", "1")
+    q = enforce_query_after_cutoff("bank statement older_than:2y before:2025/01/01 newer_than:3y")
+    assert "older_than:" not in q.lower()
+    assert "before:" not in q.lower()
+    assert "newer_than:" not in q.lower()
+    assert "after:2027/01/01" in q
+

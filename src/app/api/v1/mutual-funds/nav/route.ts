@@ -5,6 +5,7 @@ import { extractRequestId } from "@/utils/apiResponse";
 import { getClientIp } from "@/lib/backend/requestIp";
 import { getLocalDateString } from "@/utils/monthUtils";
 import { rateLimit } from "@/utils/rateLimit";
+import { logger } from "@/utils/logger";
 import { inferCategoryAndAsset, inferFundHouse } from "@/utils/mutualFundMetadata";
 
 export interface MutualFundNavQuote {
@@ -64,7 +65,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
       });
 
       if (!res.ok) {
-        console.warn(`[MF NAV] Provider returned HTTP ${res.status} for scheme ${cleanCode}`);
+        logger.warn(`MF NAV provider returned HTTP ${res.status}`, "MutualFundNAV", { schemeCode: cleanCode, status: res.status });
         return null;
       }
 
@@ -73,7 +74,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
       const dataList = json?.data;
 
       if (!dataList || !Array.isArray(dataList) || dataList.length === 0) {
-        console.warn(`[MF NAV] No NAV records found for scheme ${cleanCode}`);
+        logger.warn("No NAV records found for scheme", "MutualFundNAV", { schemeCode: cleanCode });
         return null;
       }
 
@@ -113,7 +114,7 @@ async function fetchSchemeNav(schemeCode: string): Promise<MutualFundNavQuote | 
 
       return quote;
     } catch (err) {
-      console.error(`[MF NAV] Failed to fetch NAV for ${cleanCode}:`, err);
+      logger.error("Failed to fetch mutual fund NAV", "MutualFundNAV", err, { schemeCode: cleanCode });
       return null;
     } finally {
       clearTimeout(timeout);

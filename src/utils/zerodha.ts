@@ -63,7 +63,10 @@ export function isAuthUserNotFoundError(err: unknown): boolean {
 /**
  * Fetch integration status for a given user.
  */
-export async function getZerodhaIntegration(userId: string): Promise<{
+export async function getZerodhaIntegration(
+  userId: string,
+  options?: { allowAutoProvision?: boolean }
+): Promise<{
   configured: boolean;
   connected: boolean;
   integration: ZerodhaIntegrationRecord | null;
@@ -88,7 +91,7 @@ export async function getZerodhaIntegration(userId: string): Promise<{
       (authorizedUserIds.length > 0 && authorizedUserIds.includes(userId)) ||
       (process.env.NODE_ENV !== "production" && userId === "default_user");
 
-    if (!record && envApiKey && envApiSecret && isAuthorizedOwner) {
+    if (!record && options?.allowAutoProvision !== false && envApiKey && envApiSecret && isAuthorizedOwner) {
       let userExists = true;
       let authServiceUnavailable = false;
       const authAdmin = (supabaseAdmin as unknown as {

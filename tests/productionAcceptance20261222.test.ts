@@ -344,7 +344,7 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
 
   it("treats DIVIDEND, SPLIT split_ratio, and DEMERGER properly in reconciliationScanner and Analytics Truth Layer and persists FDs/vehicles in snapshot breakdown", async () => {
     const { scanUserReconciliationIssues } = await import("@/lib/backend/reconciliationScanner");
-    const { GET } = await import("@/app/api/v1/analytics/route");
+    const { GET, POST } = await import("@/app/api/v1/analytics/route");
     const upsertPayloads: Array<Record<string, unknown>> = [];
 
     mocks.from.mockImplementation((table: string) => {
@@ -409,6 +409,10 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     const body = await analyticsRes.json();
     const payload = body.data ?? body;
     expect(payload.truthMetadata.reconciliation.holdingsQuantityMismatches).toBe(0);
+    expect(upsertPayloads).toHaveLength(0);
+
+    const postSnapRes = await POST(new NextRequest("http://localhost:3000/api/v1/analytics", { method: "POST" }));
+    expect(postSnapRes.status).toBe(200);
     expect(upsertPayloads[0]?.breakdown).toMatchObject({
       fixed_deposits: 250000,
       vehicles: 600000,
@@ -552,7 +556,7 @@ describe("Production Acceptance Audit Regressions (2026-12-22)", () => {
     mocks.from.mockImplementation((table: string) => {
       if (table === "gmail_integrations") {
         return makeChain({
-          data: [{ user_id: TEST_USER_ID, email_address: "u@example.com", sync_status: "ACTIVE", last_sync_at: null }],
+          data: [{ user_id: TEST_USER_ID, email_address: "u@example.com", sync_status: "ACTIVE", auto_sync_enabled: true, last_sync_at: null }],
           error: null,
         });
       }

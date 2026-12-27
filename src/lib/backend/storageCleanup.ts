@@ -112,6 +112,59 @@ export async function purgeUserVaultBucket(userId: string): Promise<{
 }
 
 /**
+ * Independently verifies that zero objects remain under a user's private storage prefix.
+ */
+export async function verifyUserVaultBucketEmpty(userId: string): Promise<{
+  verified: boolean;
+  status: "completed" | "skipped" | "failed";
+  remainingCount: number;
+  errorMessage?: string;
+}> {
+  const storageClient = (supabaseAdmin as unknown as {
+    storage?: { from?: (bucket: string) => StorageBucketHandle };
+  }).storage;
+  const vaultBucket = storageClient?.from?.(VAULT_BUCKET);
+  if (!vaultBucket || typeof vaultBucket.list !== "function") {
+    return { verified: true, status: "skipped", remainingCount: 0 };
+  }
+  const foldersToScan: string[] = [userId];
+  const visited = new Set<string>();
+  let remainingCount = 0;
+  while (foldersToScan.length > 0) {
+    const folder = foldersToScan.shift()!;
+    if (visited.has(folder)) continue;
+    visited.add(folder);
+    const { data: items, error } = await vaultBucket.list(folder, { limit: 100, offset: 0 });
+    if (error) {
+      if (isBucketNotFoundError(error)) {
+        return { verified: true, status: "skipped", remainingCount: 0 };
+      }
+      return {
+        verified: false,
+        status: "failed",
+        remainingCount: 0,
+        errorMessage: error.message || "Storage verification listing failed.",
+      };
+    }
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (!item?.name) continue;
+      if (item.id === null) {
+        foldersToScan.push(`${folder}/${item.name}`);
+      } else {
+        remainingCount += 1;
+      }
+    }
+  }
+  return {
+    verified: remainingCount === 0,
+    status: remainingCount === 0 ? "completed" : "failed",
+    remainingCount,
+    errorMessage: remainingCount > 0 ? `${remainingCount} private storage object(s) remained after purge.` : undefined,
+  };
+}
+
+/**
  * Best-effort revocation of stored Google OAuth refresh/access tokens before deleting DB integration rows.
  */
 export async function bestEffortRevokeExternalIntegrations(userId: string): Promise<{ gmailRevoked: number }> {
@@ -132,6 +185,7 @@ export async function bestEffortRevokeExternalIntegrations(userId: string): Prom
         const res = await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(tokenToRevoke)}`, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          signal: AbortSignal.timeout(4000),
         });
         if (res.ok) gmailRevoked += 1;
       } catch (err) {

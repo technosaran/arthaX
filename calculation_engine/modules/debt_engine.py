@@ -20,6 +20,7 @@ from ..core.precision import (
     safe_percentage,
     to_decimal,
 )
+from ..core.validators import validate_currency_code
 
 MAX_SIMULATION_MONTHS = 600
 SEC_24B_MAX_DEDUCTION = Decimal("200000.00")
@@ -851,7 +852,7 @@ class DebtOptimizationEngine(BaseCalculator):
     ENGINE_VERSION = "1.0.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        currency = str(inputs.get("currency") or DEFAULT_CURRENCY)
+        currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
 
         # 1. Reducing-Balance EMI & Amortization
         loan_cfg = inputs.get("loan")

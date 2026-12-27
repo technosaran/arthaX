@@ -179,7 +179,7 @@ export function createPooledSupabaseFetch(options: SupabasePoolOptions = {}) {
 }
 
 const defaultPool = createPooledSupabaseFetch();
-const pooledSupabaseFetch = defaultPool.fetch;
+export const pooledSupabaseFetch = defaultPool.fetch;
 
 export function getSupabasePoolStats() {
   return defaultPool.getStats();

@@ -26,6 +26,8 @@ import {
   computeAttachmentRetryBackoffMs,
   isGenericBankIdentifier,
   normalizeBankName,
+  refreshGoogleAccessTokenDetailed,
+  sanitizePythonHttpErrorText,
 } from "@/utils/gmailHelpers";
 import {
   checkPythonServiceReadiness,
@@ -47,80 +49,6 @@ import {
   isLaunchCutoffActive,
 } from "@/utils/launchCutoff";
 import crypto from "crypto";
-
-interface GoogleTokenRefreshDetailed {
-  ok: boolean;
-  accessToken?: string;
-  expiresIn?: number;
-  revoked?: boolean;
-  error?: string;
-}
-
-async function refreshGoogleAccessTokenDetailed(
-  encryptedRefreshToken: string
-): Promise<GoogleTokenRefreshDetailed> {
-  let refreshToken: string | null = null;
-  try {
-    refreshToken = decryptSensitiveData(encryptedRefreshToken, "gmail-tokens");
-  } catch {
-    refreshToken = null;
-  }
-  if (!refreshToken) {
-    logger.warn("No refresh token available to refresh Google access token", "GmailService");
-    return { ok: false, revoked: true, error: "Missing or undecryptable Google refresh token" };
-  }
-
-  const clientId = process.env.GOOGLE_CLIENT_ID || process.env.GMAIL_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET || process.env.GMAIL_CLIENT_SECRET;
-
-  if (!clientId || !clientSecret) {
-    logger.warn("GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET not configured", "GmailService");
-    return { ok: false, revoked: false, error: "Google OAuth client credentials not configured" };
-  }
-
-  try {
-    const res = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
-        grant_type: "refresh_token",
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      const isRevoked =
-        res.status === 400 ||
-        res.status === 401 ||
-        errText.includes("invalid_grant") ||
-        errText.includes("unauthorized_client");
-      logger.error("Failed to refresh Google OAuth token", "GmailService", undefined, {
-        status: res.status,
-        revoked: isRevoked,
-        error: errText.slice(0, 300),
-      });
-      return { ok: false, revoked: isRevoked, error: `Google OAuth refresh HTTP ${res.status}` };
-    }
-
-    const data = (await res.json().catch(() => null)) as { access_token?: string; expires_in?: number } | null;
-    if (!data?.access_token) {
-      logger.error("Google OAuth refresh returned empty access_token", "GmailService");
-      return { ok: false, revoked: false, error: "Google OAuth refresh returned no access token" };
-    }
-    return {
-      ok: true,
-      accessToken: data.access_token,
-      expiresIn: data.expires_in || 3600,
-    };
-  } catch (err: unknown) {
-    logger.error("Exception during Google OAuth token refresh", "GmailService", err);
-    return { ok: false, revoked: false, error: err instanceof Error ? err.message : "Network error" };
-  }
-}
 
 export interface GmailSyncOptions {
   maxMessages?: number;
@@ -199,15 +127,6 @@ interface PriorAttachmentJobState {
 }
 
 const PYTHON_GATEWAY_RETRY_DELAY_MS = 3500;
-
-function sanitizePythonHttpErrorText(status: number, rawText: string): string {
-  const trimmed = String(rawText || "").trim();
-  if (!trimmed) return `HTTP ${status}`;
-  if (/^\s*<(?:!doctype|html)\b/i.test(trimmed) || /<\/html>/i.test(trimmed)) {
-    return `HTTP ${status}: Calculation engine gateway error`;
-  }
-  return trimmed.slice(0, 500);
-}
 
 async function loadProcessedGmailSkips(
   userId: string,

@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
+from ..core.text_encoding import MAX_CSV_ROWS
 from .base_adapter import (
     BaseInvestmentAdapter,
     assign_occurrence_dedup_hashes,
@@ -187,11 +188,47 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             })
             return None
 
+        processed_rows = 0
+
+        def _row_limit_failure(src: StatementSource) -> InvestmentStatementParseResult:
+            lifecycle_err = resolve_lifecycle_statuses(
+                parsing_success=False,
+                rejected_count=len(rejected_rows),
+                review_reasons=["ROW_LIMIT_EXCEEDED"],
+                is_partial_snapshot=True,
+            )
+            return InvestmentStatementParseResult(
+                parsing_success=False,
+                status=lifecycle_err["status"],
+                parsing_status=lifecycle_err["parsing_status"],
+                completeness_status=lifecycle_err["completeness_status"],
+                import_status=lifecycle_err["import_status"],
+                reconciliation_status=lifecycle_err["reconciliation_status"],
+                status_reasons=lifecycle_err["status_reasons"],
+                source_type=src,
+                file_name=filename,
+                file_hash=file_hash,
+                statement_date=None,
+                pan_masked=None,
+                pan_verification_status=PanVerificationStatus.UNVERIFIED,
+                holdings=[],
+                transactions=[],
+                warnings=warnings,
+                rejected_count=len(rejected_rows),
+                rejected_rows=rejected_rows[:50],
+                is_partial_snapshot=True,
+                detected_source=src.value,
+                errors=[f"CSV exceeds maximum allowed limit of {MAX_CSV_ROWS} rows."],
+            )
+
         if is_zerodha_holdings or is_zerodha_console_holdings:
             source_type = StatementSource.ZERODHA_CSV
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
+                processed_rows += 1
+                if processed_rows > MAX_CSV_ROWS:
+                    return _row_limit_failure(source_type)
                 sym = _sanitize_cell(row.get(hdrs.get("instrument") or hdrs.get("symbol") or ""))
                 if not sym:
                     rejected_rows.append({"row": idx, "field": "symbol", "reason": "MISSING_SYMBOL"})
@@ -248,6 +285,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
+                processed_rows += 1
+                if processed_rows > MAX_CSV_ROWS:
+                    return _row_limit_failure(source_type)
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 isin = _check_csv_isin(raw_isin, idx, sym or "TRADE")
@@ -295,6 +335,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
+                processed_rows += 1
+                if processed_rows > MAX_CSV_ROWS:
+                    return _row_limit_failure(source_type)
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 name = _sanitize_cell(
                     row.get(
@@ -398,6 +441,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
+                processed_rows += 1
+                if processed_rows > MAX_CSV_ROWS:
+                    return _row_limit_failure(source_type)
                 sym = _sanitize_cell(
                     row.get(
                         hdrs.get("symbol")
@@ -476,6 +522,9 @@ class BrokerCsvAdapter(BaseInvestmentAdapter):
             for idx, row in enumerate(reader, start=start_row_num):
                 if _is_blank_csv_row(row):
                     continue
+                processed_rows += 1
+                if processed_rows > MAX_CSV_ROWS:
+                    return _row_limit_failure(source_type)
                 raw_isin = _sanitize_cell(row.get(hdrs.get("isin") or "")).upper() or None
                 sym = _sanitize_cell(row.get(hdrs.get("symbol") or ""))
                 name = _sanitize_cell(row.get(hdrs.get("name") or hdrs.get("scheme_name") or "")) or sym or (raw_isin or "")

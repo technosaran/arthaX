@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   smoke-check:
@@ -107,3 +108,10 @@ jobs:
 
           print("Production smoke check passed (Web, DB, CalcEngine, Vercel Python & Render OCR verified).")
           EOF
+
+      - name: Check Nightly Backup Freshness & Artifact Retention
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node scripts/checkBackupHealth.mjs --max-age-hours 26

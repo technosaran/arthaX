@@ -12,11 +12,20 @@ import re
 from decimal import Decimal
 from typing import Dict, List, Optional
 
-from .base_adapter import BaseBankAdapter, decode_csv_bytes, sanitize_csv_cell
+from .base_adapter import BaseBankAdapter, MAX_CSV_ROWS, decode_csv_bytes, sanitize_csv_cell
 from .generic_pdf_adapter import detect_bank_name_from_text
 from .models import ParsedTransactionItem, StatementMetadata, StatementParseResult, ValidationResult
 from .pdf_decryptor import compute_file_hash, open_pdf_document
 from .sbi_adapter import InvalidAmountError, parse_amount, parse_date
+
+
+def _safe_parse_header_amount(match: Optional[re.Match], default: Optional[Decimal] = None) -> Optional[Decimal]:
+    if not match:
+        return default
+    try:
+        return parse_amount(match.group(1))
+    except InvalidAmountError:
+        return default
 
 
 _CC_HEADER_RE = re.compile(
@@ -142,24 +151,11 @@ class CreditCardStatementAdapter(BaseBankAdapter):
         if not _CC_HEADER_RE.search(header_text) and "credit card" not in filename.lower():
             return self._build_empty_failure(filename, file_hash, "Not a credit card CSV statement")
 
-        prev_bal = Decimal("0.00")
-        tad_reported: Optional[Decimal] = None
-        mad_reported: Optional[Decimal] = None
+        prev_bal = _safe_parse_header_amount(_PREV_BAL_RE.search(header_text), Decimal("0.00")) or Decimal("0.00")
+        tad_reported = _safe_parse_header_amount(_TAD_RE.search(header_text))
+        mad_reported = _safe_parse_header_amount(_MAD_RE.search(header_text))
+        credit_limit = _safe_parse_header_amount(_CREDIT_LIMIT_RE.search(header_text))
         due_date_str: Optional[str] = None
-        credit_limit: Optional[Decimal] = None
-
-        m_prev = _PREV_BAL_RE.search(header_text)
-        if m_prev:
-            prev_bal = parse_amount(m_prev.group(1))
-        m_tad = _TAD_RE.search(header_text)
-        if m_tad:
-            tad_reported = parse_amount(m_tad.group(1))
-        m_mad = _MAD_RE.search(header_text)
-        if m_mad:
-            mad_reported = parse_amount(m_mad.group(1))
-        m_lim = _CREDIT_LIMIT_RE.search(header_text)
-        if m_lim:
-            credit_limit = parse_amount(m_lim.group(1))
         m_due = _DUE_DATE_RE.search(header_text)
         if m_due:
             try:
@@ -197,9 +193,18 @@ class CreditCardStatementAdapter(BaseBankAdapter):
         total_debits = Decimal("0.00")
         total_credits = Decimal("0.00")
 
+        processed_rows = 0
         for r_idx, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
             if not row or len(row) <= col_map["date"]:
                 continue
+            processed_rows += 1
+            if processed_rows > MAX_CSV_ROWS:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {MAX_CSV_ROWS} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
             raw_dt = row[col_map["date"]].strip()
             if not raw_dt:
                 continue
@@ -318,24 +323,11 @@ class CreditCardStatementAdapter(BaseBankAdapter):
         if not _CC_HEADER_RE.search(full_text):
             return self._build_empty_failure(filename, file_hash, "Not a recognized credit card PDF statement")
 
-        prev_bal = Decimal("0.00")
-        tad_reported: Optional[Decimal] = None
-        mad_reported: Optional[Decimal] = None
+        prev_bal = _safe_parse_header_amount(_PREV_BAL_RE.search(full_text), Decimal("0.00")) or Decimal("0.00")
+        tad_reported = _safe_parse_header_amount(_TAD_RE.search(full_text))
+        mad_reported = _safe_parse_header_amount(_MAD_RE.search(full_text))
+        credit_limit = _safe_parse_header_amount(_CREDIT_LIMIT_RE.search(full_text))
         due_date_str: Optional[str] = None
-        credit_limit: Optional[Decimal] = None
-
-        m_prev = _PREV_BAL_RE.search(full_text)
-        if m_prev:
-            prev_bal = parse_amount(m_prev.group(1))
-        m_tad = _TAD_RE.search(full_text)
-        if m_tad:
-            tad_reported = parse_amount(m_tad.group(1))
-        m_mad = _MAD_RE.search(full_text)
-        if m_mad:
-            mad_reported = parse_amount(m_mad.group(1))
-        m_lim = _CREDIT_LIMIT_RE.search(full_text)
-        if m_lim:
-            credit_limit = parse_amount(m_lim.group(1))
         m_due = _DUE_DATE_RE.search(full_text)
         if m_due:
             try:

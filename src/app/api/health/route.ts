@@ -6,7 +6,7 @@ import { checkPythonServiceReadiness, getPythonServiceUrl } from "@/utils/python
 import { rateLimit } from "@/utils/rateLimit";
 import { constantTimeCompare, isPlaceholderSecret, isProductionOrPreviewEnv } from "@/utils/crypto";
 import { logger } from "@/utils/logger";
-import { getOperationalTelemetrySnapshot } from "@/utils/telemetry";
+import { getOperationalTelemetrySnapshot, evaluateOperationalAlerts } from "@/utils/telemetry";
 import { getDurableOperationalTelemetrySnapshot } from "@/lib/backend/durableTelemetry";
 import { getClientIp } from "@/lib/backend/requestIp";
 
@@ -238,6 +238,14 @@ export async function GET(req: Request) {
   const httpStatus = hasCriticalFailure ? 503 : 200;
   const totalDuration = Date.now() - startTime;
 
+  const operationalAlerts = canViewAdminIntegrations
+    ? evaluateOperationalAlerts({
+        redisUnhealthy: redisResult?.status === "unhealthy",
+        pythonUnhealthy: !isCalcHealthy,
+        pythonConsecutiveFailures: calcReadiness.consecutiveFailures,
+      })
+    : [];
+
   return NextResponse.json(
     {
       success: overallSuccess,
@@ -254,6 +262,7 @@ export async function GET(req: Request) {
             workerQueue: outboxQueueResult,
             telemetry: getOperationalTelemetrySnapshot(),
             durableTelemetry: durableTelemetryResult,
+            operationalAlerts,
           }
         : {}),
       services: checks,

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { createApiRoute } from "@/lib/backend/routeHandler";
@@ -105,7 +106,7 @@ export const GET = createApiRoute({
           .maybeSingle(),
         supabaseAdmin
           .from("gmail_integrations")
-          .select("id, email_address, sync_status, last_sync_at, error_details")
+          .select("id, email_address, sync_status, auto_sync_enabled, last_sync_at, error_details")
           .eq("user_id", userId!)
           .maybeSingle(),
         supabaseAdmin
@@ -299,6 +300,7 @@ export const GET = createApiRoute({
             ),
             email: gmailRes.data?.email_address || null,
             syncStatus: gmailRes.data?.sync_status || "DISCONNECTED",
+            autoSyncEnabled: gmailRes.data?.auto_sync_enabled === true,
             lastSyncAt: gmailRes.data?.last_sync_at || null,
             error: gmailRes.data?.error_details || null,
           },
@@ -366,19 +368,22 @@ export const GET = createApiRoute({
   },
 });
 
+const DismissAttachmentSchema = z.object({
+  action: z.literal("dismiss_attachment"),
+  jobId: z.string().uuid("Valid UUID jobId is required."),
+});
+
 export const POST = createApiRoute({
   auth: "required",
   rateLimit: { limit: 60, windowSeconds: 60, failClosed: true, keyPrefix: "automation_status_mut" },
   handler: async ({ userId, req }) => {
     try {
-      const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-      const action = typeof body?.action === "string" ? body.action.trim() : "";
-      const jobId = typeof body?.jobId === "string" ? body.jobId.trim() : "";
-
-      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-      if (action !== "dismiss_attachment" || !jobId || !uuidRegex.test(jobId)) {
+      const rawBody = await req.json().catch(() => null);
+      const parsed = DismissAttachmentSchema.safeParse(rawBody);
+      if (!parsed.success) {
         return apiError("Valid action and UUID jobId are required.", "INVALID_INPUT", 400, undefined, req);
       }
+      const { jobId } = parsed.data;
 
       const { data: existing, error: fetchErr } = await supabaseAdmin
         .from("statement_attachment_jobs")

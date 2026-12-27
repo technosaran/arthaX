@@ -75,41 +75,53 @@ async function main() {
       enc_v1_unreadable: 0,
     };
 
-    const { data, error } = await supabase
-      .from(target.table)
-      .select(`${target.idCol}, ${target.column}`);
+    const pageSize = 500;
+    let offset = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from(target.table)
+        .select(`${target.idCol}, ${target.column}`)
+        .order(target.idCol, { ascending: true })
+        .range(offset, offset + pageSize - 1);
 
-    if (error) {
-      console.warn(`Skipping ${label}: ${error.message}`);
-      continue;
-    }
-
-    for (const row of (data || []) as unknown as Array<Record<string, unknown>>) {
-      const rawVal = row[target.column];
-      const strVal = typeof rawVal === "string" ? rawVal : null;
-      const res = inspectEncryptionLineage(strVal, target.context);
-      counts[res.keySource] += 1;
-
-      if (res.keySource === "enc_v1_unreadable") {
-        totalUnreadable += 1;
+      if (error) {
+        console.warn(`Skipping ${label}: ${error.message}`);
+        break;
       }
-      if (res.needsRotation) {
-        totalNeedsRotation += 1;
-        if (shouldRotate && row[target.idCol]) {
-          const rot = reEncryptToPrimaryMasterKey(strVal, target.context);
-          if (rot.rotated && rot.value) {
-            const { error: updErr } = await supabase
-              .from(target.table)
-              .update({ [target.column]: rot.value })
-              .eq(target.idCol, String(row[target.idCol]));
-            if (!updErr) {
-              totalRotated += 1;
-            } else {
-              console.error(`Rotation update failed on ${label}: ${updErr.message}`);
+
+      const rows = (data || []) as unknown as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        const rawVal = row[target.column];
+        const strVal = typeof rawVal === "string" ? rawVal : null;
+        const res = inspectEncryptionLineage(strVal, target.context);
+        counts[res.keySource] += 1;
+
+        if (res.keySource === "enc_v1_unreadable") {
+          totalUnreadable += 1;
+        }
+        if (res.needsRotation) {
+          totalNeedsRotation += 1;
+          if (shouldRotate && row[target.idCol]) {
+            const rot = reEncryptToPrimaryMasterKey(strVal, target.context);
+            if (rot.rotated && rot.value) {
+              const { error: updErr } = await supabase
+                .from(target.table)
+                .update({ [target.column]: rot.value })
+                .eq(target.idCol, String(row[target.idCol]));
+              if (!updErr) {
+                totalRotated += 1;
+              } else {
+                console.error(`Rotation update failed on ${label}: ${updErr.message}`);
+              }
             }
           }
         }
       }
+
+      if (rows.length < pageSize) {
+        break;
+      }
+      offset += pageSize;
     }
 
     summary[label] = counts;

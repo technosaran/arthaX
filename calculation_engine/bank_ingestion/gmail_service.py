@@ -1350,10 +1350,11 @@ class GmailStatementIngestor:
                 if parsed_alert:
                     from decimal import Decimal
                     from datetime import date as _dt_date
+                    from ..core.validators import today_ist
                     try:
                         parsed_alert_date = _dt_date.fromisoformat(str(parsed_alert["transaction_date"]))
                     except ValueError:
-                        parsed_alert_date = _dt_date.today()
+                        parsed_alert_date = today_ist()
 
                     classification = classifier.classify(
                         TransactionClassificationInput(
@@ -1743,7 +1744,7 @@ class GmailStatementIngestor:
             "has_failures": has_failures,
             "failed_count": len(failed_statements),
             "failed_statements": failed_statements,
-            "messages_scanned": len(combined_messages),
+            "messages_scanned": processed_messages_in_loop,
             "messages_skipped_cached": messages_skipped_cached,
             "statements_processed": len(parsed_statements),
             "total_transactions_extracted": total_transactions,

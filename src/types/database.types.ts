@@ -1908,6 +1908,7 @@ export type Database = {
       gmail_integrations: {
         Row: {
           access_token_encrypted: string | null
+          auto_sync_enabled: boolean
           created_at: string
           email_address: string
           error_details: string | null
@@ -1925,6 +1926,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           access_token_encrypted?: string | null
+          auto_sync_enabled?: boolean
           created_at?: string
           email_address: string
           error_details?: string | null
@@ -1941,6 +1943,7 @@ export type Database = {
         }
         Update: {
           access_token_encrypted?: string | null
+          auto_sync_enabled?: boolean
           created_at?: string
           email_address?: string
           error_details?: string | null
@@ -3653,6 +3656,46 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      workspace_wipe_operations: {
+        Row: {
+          completed_at: string | null
+          created_at: string
+          error_message: string | null
+          id: string
+          idempotency_key: string
+          stages: Json
+          status: string
+          updated_at: string
+          user_id: string
+          verification_report: Json
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          idempotency_key: string
+          stages?: Json
+          status: string
+          updated_at?: string
+          user_id: string
+          verification_report?: Json
+        }
+        Update: {
+          completed_at?: string | null
+          created_at?: string
+          error_message?: string | null
+          id?: string
+          idempotency_key?: string
+          stages?: Json
+          status?: string
+          updated_at?: string
+          user_id?: string
+          verification_report?: Json
+        }
+        Relationships: []
       }
       zerodha_integrations: {
         Row: {

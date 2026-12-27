@@ -18,6 +18,7 @@ from ..core.precision import (
     safe_percentage,
     to_decimal,
 )
+from ..core.validators import validate_currency_code
 
 CANONICAL_SLEEVES: Tuple[str, ...] = ("equity", "debt_bonds", "bullion", "crypto", "cash")
 
@@ -774,7 +775,7 @@ class RiskAllocationEngine(BaseCalculator):
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         holdings: List[Dict[str, Any]] = inputs.get("holdings") or []
-        currency: str = str(inputs.get("currency") or DEFAULT_CURRENCY).strip().upper()
+        currency: str = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
         raw_targets = inputs.get("target_allocation") or inputs.get("target_weights")
         raw_surplus = (
             inputs.get("monthly_investment_surplus")

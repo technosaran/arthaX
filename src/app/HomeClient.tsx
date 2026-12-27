@@ -7,6 +7,7 @@ import { useToast } from "@/context/ToastContext";
 import { getFreshAccessToken } from "@/utils/supabase/client";
 import { invalidateAllFinancialCache } from "@/utils/cacheClient";
 import { runSilentBackgroundAutoSync } from "@/utils/autoSyncClient";
+import { SectionErrorBoundary } from "@/components/SectionErrorBoundary";
 import { Skeleton, StatCardSkeleton, CardSkeleton } from "@/components/ui/Skeleton";
 import { siteConfig } from "@/config/seo";
 
@@ -518,98 +519,134 @@ export default function HomeClient({
           className="flex-1 h-full overflow-hidden relative w-full min-w-0 outline-hidden touch-smooth-scroll"
         >
           <div className={`h-full w-full ${activeTab === "dashboard" ? "block tab-content-enter" : "hidden"}`}>
-            <DashboardSection onNavigate={handleTabChange} />
+            <SectionErrorBoundary sectionName="Dashboard">
+              <DashboardSection onNavigate={handleTabChange} />
+            </SectionErrorBoundary>
           </div>
           {visitedTabs.accounts && (
             <div className={`h-full w-full ${activeTab === "accounts" ? "block tab-content-enter" : "hidden"}`}>
-              <AccountsSection />
+              <SectionErrorBoundary sectionName="Accounts">
+                <AccountsSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.stocks && (
             <div className={`h-full w-full ${activeTab === "stocks" ? "block tab-content-enter" : "hidden"}`}>
-              <StocksSection />
+              <SectionErrorBoundary sectionName="Stocks">
+                <StocksSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.bonds && (
             <div className={`h-full w-full ${activeTab === "bonds" ? "block tab-content-enter" : "hidden"}`}>
-              <BondsSection />
+              <SectionErrorBoundary sectionName="Bonds">
+                <BondsSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs["mutual-funds"] && (
             <div className={`h-full w-full ${activeTab === "mutual-funds" ? "block tab-content-enter" : "hidden"}`}>
-              <MutualFundsSection />
+              <SectionErrorBoundary sectionName="Mutual Funds">
+                <MutualFundsSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs["gold-silver"] && (
             <div className={`h-full w-full ${activeTab === "gold-silver" ? "block tab-content-enter" : "hidden"}`}>
-              <GoldSilverSection />
+              <SectionErrorBoundary sectionName="Gold & Silver">
+                <GoldSilverSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.fno && (
             <div className={`h-full w-full ${activeTab === "fno" ? "block tab-content-enter" : "hidden"}`}>
-              <FnoSection />
+              <SectionErrorBoundary sectionName="F&O">
+                <FnoSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.crypto && (
             <div className={`h-full w-full ${activeTab === "crypto" ? "block tab-content-enter" : "hidden"}`}>
-              <CryptoSection onNavigate={handleTabChange} />
+              <SectionErrorBoundary sectionName="Crypto">
+                <CryptoSection onNavigate={handleTabChange} />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.income && (
             <div className={`h-full w-full ${activeTab === "income" ? "block tab-content-enter" : "hidden"}`}>
-              <IncomeSection />
+              <SectionErrorBoundary sectionName="Income">
+                <IncomeSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.expenses && (
             <div className={`h-full w-full ${activeTab === "expenses" ? "block tab-content-enter" : "hidden"}`}>
-              <ExpensesSection />
+              <SectionErrorBoundary sectionName="Expenses">
+                <ExpensesSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.budgets && (
             <div className={`h-full w-full ${activeTab === "budgets" ? "block tab-content-enter" : "hidden"}`}>
-              <BudgetsSection />
+              <SectionErrorBoundary sectionName="Budgets">
+                <BudgetsSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.goals && (
             <div className={`h-full w-full ${activeTab === "goals" ? "block tab-content-enter" : "hidden"}`}>
-              <GoalsSection />
+              <SectionErrorBoundary sectionName="Goals">
+                <GoalsSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.loans && (
             <div className={`h-full w-full ${activeTab === "loans" ? "block tab-content-enter" : "hidden"}`}>
-              <LoansSection />
+              <SectionErrorBoundary sectionName="Loans">
+                <LoansSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.family && (
             <div className={`h-full w-full ${activeTab === "family" ? "block tab-content-enter" : "hidden"}`}>
-              <FamilySection />
+              <SectionErrorBoundary sectionName="Family">
+                <FamilySection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.wealth && (
             <div className={`h-full w-full ${activeTab === "wealth" ? "block tab-content-enter" : "hidden"}`}>
-              <WealthVaultSection />
+              <SectionErrorBoundary sectionName="Wealth Vault">
+                <WealthVaultSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {visitedTabs.ledger && (
             <div className={`h-full w-full ${activeTab === "ledger" ? "block tab-content-enter" : "hidden"}`}>
-              <LedgerSection />
+              <SectionErrorBoundary sectionName="Ledger">
+                <LedgerSection />
+              </SectionErrorBoundary>
             </div>
           )}
           {(visitedTabs.tax || visitedTabs["tax-harvesting"]) && (
             <div className={`h-full w-full ${activeTab === "tax" || activeTab === "tax-harvesting" ? "block tab-content-enter" : "hidden"}`}>
-              <TaxSection
-                initialTab={activeTab === "tax" ? "overview" : "harvesting"}
-                navigationSeq={tabNavigationSeq}
-                onNavigate={handleTabChange}
-              />
+              <SectionErrorBoundary sectionName="Tax">
+                <TaxSection
+                  initialTab={activeTab === "tax" ? "overview" : "harvesting"}
+                  navigationSeq={tabNavigationSeq}
+                  onNavigate={handleTabChange}
+                />
+              </SectionErrorBoundary>
             </div>
           )}
           {(visitedTabs.settings || visitedTabs.profile) && (
             <div className={`h-full w-full ${activeTab === "settings" || activeTab === "profile" ? "block tab-content-enter" : "hidden"}`}>
-              <SettingsSection
-                initialTab={activeTab === "profile" ? "profile" : "statements"}
-                navigationSeq={tabNavigationSeq}
-              />
+              <SectionErrorBoundary sectionName="Settings">
+                <SettingsSection
+                  initialTab={activeTab === "profile" ? "profile" : "statements"}
+                  navigationSeq={tabNavigationSeq}
+                />
+              </SectionErrorBoundary>
             </div>
           )}
         </main>

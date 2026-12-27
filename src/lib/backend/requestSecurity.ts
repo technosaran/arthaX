@@ -96,6 +96,21 @@ export function validateMutationContentType(
   const contentType = req.headers.get("content-type") || "";
   const normalizedContentType = contentType.split(";")[0].trim().toLowerCase();
   const isMultipart = Boolean(options?.allowMultipart) && normalizedContentType === "multipart/form-data";
+  const contentLength = Number(req.headers.get("content-length") || "0");
+  const hasExplicitBodyPayload = Number.isFinite(contentLength) && contentLength > 0;
+
+  if (!normalizedContentType && hasExplicitBodyPayload) {
+    return {
+      isMultipart: false,
+      errorResponse: apiError(
+        "Unsupported Media Type. Content-Type must be application/json.",
+        "UNSUPPORTED_MEDIA_TYPE",
+        415,
+        undefined,
+        req
+      ),
+    };
+  }
 
   if (
     !isMultipart &&

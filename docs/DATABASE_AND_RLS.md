@@ -1,7 +1,7 @@
 # ArthaX — Database Schema, Atomic RPCs & Row Level Security
 
-**Updated:** 2026-12-19  
-**Migrations Directory:** `supabase/migrations/` (`72` versioned SQL migrations, `20261111000000`–`20261218000005`)  
+**Updated:** 2026-12-27  
+**Migrations Directory:** `supabase/migrations/` (`79` versioned SQL migrations, `20261111000000`–`20261227000002`)  
 **Schema Snapshot:** `supabase_schema.sql`  
 **Replay & Isolation Tests:** `tests/migrationReplay202612.test.ts`, `tests/securityRemediationDb.test.ts`, `tests/sqlFunctionSecurity.test.ts`, `tests/postgresMigrationsAndDbBehavior.test.ts`, `tests/jan2027RolloverAndReconciliation.test.ts`
 
@@ -9,8 +9,8 @@
 
 ## 1. Migration Integrity & Parity
 
-- All `72` migrations apply sequentially from scratch in a clean PostgreSQL (`PGlite` and ephemeral `postgres:17-alpine`) instance with zero SQL errors.
-- Historical migrations are strictly append-only (never rewritten or deleted). Reconciliation fixes (`20261218000001`–`000005`) were applied via forward migrations.
+- All `79` migrations apply sequentially from scratch in a clean PostgreSQL (`PGlite` and ephemeral `postgres:17-alpine`) instance with zero SQL errors.
+- Historical migrations are strictly append-only (never rewritten or deleted). Reconciliation and 2026-12-27 hardening fixes (`20261227000001_durable_workspace_wipe_and_retention.sql`, `20261227000002_gmail_auto_sync_opt_in.sql`) were applied via forward migrations.
 - Both Staging (`vpqsjvnfiilxxqpnfbqb`) and Production (`fvpfzbuoizzjwgekuhot`) are synced to `supabase/migrations/` through `.github/workflows/supabase_migrations.yml`: PGlite replay -> `deploy-staging` (with `verifyStagingIsolation.ts` gate) -> GitHub `production` environment-approved `deploy`.
 - Runtime env guards (`src/utils/envIsolation.ts` and `calculation_engine/api/env_isolation.py`) block `development`, `test`, and `staging` processes from connecting to `fvpfzbuoizzjwgekuhot`.
 
@@ -21,7 +21,7 @@
 - **Core Cash & Ledger:** `accounts` -> `income`, `expenses`, `transfers` (`from_account_id`, `to_account_id`), `ledger_entries` / `canonical_transactions` (`transfer_counterpart_id`, `dedup_hash`), `transaction_revisions` (append-only revision history), `financial_audit_logs`.
 - **Budgeting, Goals & Family:** `budgets` (unique `(user_id, category, month_year)` preventing duplicate category ceilings per month), `family_goals`, `family_members`, `family_responsibilities`, `family_emergency_vault`.
 - **Investments & F&O:** `stock_holdings`, `stock_transactions`, `mutual_fund_holdings`, `mutual_fund_transactions`, `bond_holdings`, `bond_transactions`, `bullion_holdings`, `bullion_transactions`, `crypto_holdings`, `crypto_trades`, `fno_positions`, `fno_executions`.
-- **Ingestion, Integration & Reliability:** `bank_statements`, `investment_statements`, `statement_password_hints` (NULL-safe uniqueness), `user_settings`, `user_classification_rules`, `recurring_rules`, `net_worth_snapshots` (`UNIQUE (user_id, snapshot_date)`), `idempotency_keys`, `oauth_nonces`, `job_outbox`, `automation_jobs`, `gmail_integrations`, `zerodha_integrations`, `binance_integrations`, `telegram_integrations`, `mcp_tokens`.
+- **Ingestion, Integration & Reliability:** `bank_statements`, `investment_statements`, `statement_password_hints` (NULL-safe uniqueness), `user_settings`, `user_classification_rules`, `recurring_rules`, `net_worth_snapshots` (`UNIQUE (user_id, snapshot_date)`, written explicitly via `POST /api/v1/analytics`), `idempotency_keys`, `oauth_nonces`, `job_outbox`, `automation_jobs`, `workspace_wipe_operations` (staged wipe durability & reconciliation audit log), `gmail_integrations` (`auto_sync_enabled` opt-in column defaulting to `false`), `zerodha_integrations`, `binance_integrations`, `telegram_integrations`, `mcp_tokens`.
 
 ---
 

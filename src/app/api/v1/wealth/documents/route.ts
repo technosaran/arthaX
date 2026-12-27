@@ -292,9 +292,27 @@ export const POST = createApiRoute({
       if (!storageClient || typeof storageClient.from !== "function") {
         return apiError("Private storage service is unavailable for file upload.", "SERVICE_UNAVAILABLE", 503, undefined, req);
       }
-      const { error: upErr } = await storageClient
-        .from(VAULT_BUCKET)
-        .upload(pendingUpload.candidatePath, pendingUpload.buf, { contentType: pendingUpload.mime, upsert: false });
+      const uploadTimeoutMs = 15_000;
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      let upErr: { message: string } | null = null;
+      try {
+        const uploadResult = await Promise.race([
+          storageClient
+            .from(VAULT_BUCKET)
+            .upload(pendingUpload.candidatePath, pendingUpload.buf, { contentType: pendingUpload.mime, upsert: false }),
+          new Promise<never>((_, reject) => {
+            timeoutHandle = setTimeout(() => reject(new Error("VAULT_STORAGE_UPLOAD_TIMEOUT")), uploadTimeoutMs);
+          }),
+        ]);
+        upErr = uploadResult?.error || null;
+      } catch (err) {
+        if (err instanceof Error && err.message === "VAULT_STORAGE_UPLOAD_TIMEOUT") {
+          return apiError("Private vault storage upload timed out.", "STORAGE_TIMEOUT", 504, undefined, req);
+        }
+        return apiError("Failed to upload file to private vault storage.", "STORAGE_ERROR", 500, undefined, req);
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      }
       if (upErr) {
         return apiError("Failed to upload file to private vault storage.", "STORAGE_ERROR", 500, undefined, req);
       }

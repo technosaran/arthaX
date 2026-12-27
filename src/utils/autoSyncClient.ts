@@ -149,6 +149,7 @@ async function executeSyncCycle(params: {
   const gmailInfo = (auto.gmail || {}) as {
     connected?: boolean;
     syncStatus?: string;
+    autoSyncEnabled?: boolean;
     lastSyncAt?: string | null;
   };
   const zerodhaInfo = (auto.zerodha || {}) as {
@@ -168,7 +169,8 @@ async function executeSyncCycle(params: {
     const gmailEligible =
       Boolean(gmailInfo.connected) &&
       String(gmailInfo.syncStatus || "").toUpperCase() !== "EXPIRED" &&
-      String(gmailInfo.syncStatus || "").toUpperCase() !== "DISCONNECTED";
+      String(gmailInfo.syncStatus || "").toUpperCase() !== "DISCONNECTED" &&
+      (bypassCooldowns || gmailInfo.autoSyncEnabled === true);
     if (!gmailEligible) return;
 
     const gmailCooldown =

@@ -87,12 +87,21 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
             user_id: "usr-fresh",
             email_address: "fresh@example.com",
             sync_status: "ACTIVE",
+            auto_sync_enabled: true,
             last_sync_at: freshIso,
           },
           {
             user_id: "usr-stale",
             email_address: "stale@example.com",
             sync_status: "ACTIVE",
+            auto_sync_enabled: true,
+            last_sync_at: staleIso,
+          },
+          {
+            user_id: "usr-optout",
+            email_address: "optout@example.com",
+            sync_status: "ACTIVE",
+            auto_sync_enabled: false,
             last_sync_at: staleIso,
           },
         ],
@@ -124,7 +133,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
       lookbackDays: 14,
     });
     expect(json.processedUsers).toBe(1);
-    expect(json.skippedFreshCount).toBe(1);
+    expect(json.skippedFreshCount).toBe(2);
     expect(json.results[0].casStatementsCount).toBe(1);
   });
 
@@ -173,7 +182,7 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
           ok: true,
           json: async () => ({
             automation: {
-              gmail: { connected: true, syncStatus: "ACTIVE", lastSyncAt: staleIso },
+              gmail: { connected: true, syncStatus: "ACTIVE", autoSyncEnabled: true, lastSyncAt: staleIso },
               zerodha: { configured: true, active: true, lastSyncAt: staleIso },
               binance: { connected: true, lastSyncAt: staleIso },
               pendingAttachments: { passwordRequiredCount: 0 },
@@ -376,5 +385,42 @@ describe("Gmail Periodic Cron & Silent Cooldown Auto-Sync", () => {
         message: "Network connection interrupted reaching server. Please refresh and try again.",
       },
     ]);
+  });
+
+  it("keeps silent background Gmail sync disabled unless autoSyncEnabled is explicitly true", async () => {
+    const now = 1_700_000_000_000;
+    const staleIso = new Date(now - 45 * 60 * 1000).toISOString();
+    let gmailSyncCalled = false;
+
+    vi.mocked(global.fetch).mockImplementation(async (url: RequestInfo | URL) => {
+      const s = String(url);
+      if (s.includes("/api/v1/automation/status")) {
+        return {
+          ok: true,
+          json: async () => ({
+            automation: {
+              gmail: { connected: true, syncStatus: "ACTIVE", autoSyncEnabled: false, lastSyncAt: staleIso },
+              zerodha: { configured: false, active: false },
+              binance: { connected: false },
+              pendingAttachments: { passwordRequiredCount: 0 },
+            },
+          }),
+        } as Response;
+      }
+      if (s.includes("/api/v1/integrations/gmail/sync")) {
+        gmailSyncCalled = true;
+        return { ok: true, json: async () => ({ success: true, data: {} }) } as Response;
+      }
+      return { ok: true, json: async () => ({}) } as Response;
+    });
+
+    const outcome = await runSilentBackgroundAutoSync({
+      userId: "usr-gmail-optout-1",
+      accessToken: "tok",
+      nowMs: now,
+    });
+
+    expect(gmailSyncCalled).toBe(false);
+    expect(outcome.syncedProviders).not.toContain("gmail");
   });
 });

@@ -487,6 +487,7 @@ describe("Vercel Schedule Budget, Render Keepalive Consolidation & Cron Idempote
                             user_id: "u1",
                             email_address: "u1@example.com",
                             sync_status: "ACTIVE",
+                            auto_sync_enabled: true,
                             last_sync_at: new Date(Date.now() - 3 * 3600_000).toISOString(),
                           },
                         ],

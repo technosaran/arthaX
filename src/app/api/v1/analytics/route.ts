@@ -3,6 +3,7 @@ import { coalesceInFlight } from "@/utils/coalesce";
 import { getTenantVersionedCache, setTenantVersionedCache } from "@/utils/tenantCache";
 import { getCurrentMonthYear, formatMonthDisplay, getLocalDateString } from "@/utils/monthUtils";
 import { apiSuccess, apiError } from "@/utils/apiResponse";
+import { NextRequest } from "next/server";
 import { createApiRoute } from "@/lib/backend/routeHandler";
 import { getMonthBounds, parseMonthParam, fetchAllPagedRows } from "@/lib/backend/queryParams";
 import { normalizeCategoryName } from "@/utils/budgetUtils";
@@ -146,19 +147,27 @@ export interface AnalyticsSummary {
   }>;
 }
 
-export const GET = createApiRoute({
-  rateLimit: { limit: 90, windowSeconds: 60, keyPrefix: "analytics" },
-  handler: async ({ userId, query, req }) => {
+async function handleAnalytics({
+  userId,
+  query,
+  req,
+  persistSnapshot,
+}: {
+  userId: string;
+  query: URLSearchParams;
+  req: NextRequest;
+  persistSnapshot: boolean;
+}) {
     const rawMonth = query.get("month");
     const monthCheck = parseMonthParam(rawMonth);
     if (!monthCheck.valid) {
       return apiError("Invalid month format. Expected YYYY-MM.", "VALIDATION_ERROR", 400, undefined, req);
     }
     const targetMonth = monthCheck.value || getCurrentMonthYear();
-    const bypassCache = query.get("refresh") === "true";
+    const bypassCache = persistSnapshot || query.get("refresh") === "true";
 
     const cacheLookup = await getTenantVersionedCache<AnalyticsSummary>(
-      userId!,
+      userId,
       "analytics",
       targetMonth,
       {
@@ -173,7 +182,7 @@ export const GET = createApiRoute({
     }
 
     try {
-      const { summary, snapshotNeedsWrite, persistSnapshot } = await coalesceInFlight(
+      const { summary, snapshotNeedsWrite, snapshotBreakdown } = await coalesceInFlight(
         bypassCache ? `${cacheLookup.coalesceKey}:refresh` : cacheLookup.coalesceKey,
         async () => {
           const { start: monthStart, end: monthEnd, lastDay: lastDayNum } = getMonthBounds(targetMonth);
@@ -935,42 +944,6 @@ export const GET = createApiRoute({
       };
       const computedAt = new Date().toISOString();
 
-      const todayStr = getLocalDateString(new Date(), "Asia/Kolkata");
-      const persistSnapshot = async () => {
-        try {
-          await supabaseAdmin
-            .from("net_worth_snapshots")
-            .upsert(
-              {
-                user_id: userId!,
-                snapshot_date: todayStr,
-                total_assets: totalAssets,
-                total_liabilities: totalLiabilities,
-                net_worth: netWorth,
-                currency: "INR",
-                breakdown: {
-                  liquid_cash: liquidAssets,
-                  stocks: stocksValuation,
-                  mutual_funds: mfValuation,
-                  bonds: bondsValuation,
-                  bullion: bullionValuation,
-                  fixed_deposits: fixedDepositsValuation,
-                  vehicles: vehiclesValuation,
-                  real_estate: realEstateValuation,
-                  retirement: retirementCorpus,
-                  liabilities: totalLiabilities,
-                  crypto_usd: cryptoUsdTotal,
-                },
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: "user_id,snapshot_date" }
-            );
-        } catch (err: unknown) {
-          const errMsg = err instanceof Error ? err.message : String(err);
-          logger.warn("Failed to persist net worth snapshot", "AnalyticsAPI", { error: errMsg });
-        }
-      };
-
       // 2. Cash flow calculations (shared authoritative transfer, family, and refund exclusions)
       const rawExpenses = (expensesRes.data || []).filter((e) => !isTransferOrExcludedExpense(e));
       const rawIncome = (incomeRes.data || []).filter((inc) => !isTransferOrExcludedIncome(inc));
@@ -1063,6 +1036,7 @@ export const GET = createApiRoute({
           totalLiabilities: roundMoney(r.total_liabilities || 0),
         }));
 
+      const todayStr = getLocalDateString(now, "Asia/Kolkata");
       const todaySnapshotIdx = netWorthHistory.findIndex((s) => s.date === todayStr);
       const priorSnap =
         todaySnapshotIdx > 0
@@ -1187,16 +1161,50 @@ export const GET = createApiRoute({
               todayExistingSnap.totalAssets !== totalAssets ||
               todayExistingSnap.totalLiabilities !== totalLiabilities)
           );
+          const snapshotBreakdown = {
+            liquid_cash: liquidAssets,
+            stocks: stocksValuation,
+            mutual_funds: mfValuation,
+            bonds: bondsValuation,
+            bullion: bullionValuation,
+            fixed_deposits: fixedDepositsValuation,
+            vehicles: vehiclesValuation,
+            real_estate: realEstateValuation,
+            retirement: retirementCorpus,
+            liabilities: totalLiabilities,
+            crypto_usd: cryptoUsdTotal,
+            snapshot_date: todayStr,
+          };
 
-          return { summary: builtSummary, snapshotNeedsWrite, persistSnapshot };
+          return { summary: builtSummary, snapshotNeedsWrite, snapshotBreakdown };
         }
       );
 
-      // Persist snapshot ONLY when current-month authoritative sources succeeded cleanly and changed
-      if (snapshotNeedsWrite) {
-        await Promise.allSettled([persistSnapshot()]);
+      if (persistSnapshot && snapshotNeedsWrite) {
+        try {
+          const { snapshot_date: snapDate, ...breakdownPayload } = snapshotBreakdown;
+          await supabaseAdmin
+            .from("net_worth_snapshots")
+            .upsert(
+              {
+                user_id: userId,
+                snapshot_date: snapDate,
+                total_assets: summary.portfolio.totalAssets,
+                total_liabilities: summary.portfolio.totalLiabilities,
+                net_worth: summary.portfolio.netWorth,
+                currency: "INR",
+                breakdown: breakdownPayload,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "user_id,snapshot_date" }
+            );
+        } catch (snapErr: unknown) {
+          const errMsg = snapErr instanceof Error ? snapErr.message : String(snapErr);
+          logger.warn("Failed to persist net worth snapshot", "AnalyticsAPI", { error: errMsg });
+        }
       }
-      setTenantVersionedCache(userId!, "analytics", targetMonth, cacheLookup.version, cacheKey, summary, {
+
+      setTenantVersionedCache(userId, "analytics", targetMonth, cacheLookup.version, cacheKey, summary, {
         ttlSeconds: 600,
         legacyCacheKey: cacheLookup.legacyCacheKey,
       });
@@ -1227,5 +1235,16 @@ export const GET = createApiRoute({
       }
       return apiError("Failed to calculate analytics.", "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
-  },
+}
+
+export const GET = createApiRoute({
+  rateLimit: { limit: 90, windowSeconds: 60, keyPrefix: "analytics" },
+  handler: async ({ userId, query, req }) =>
+    handleAnalytics({ userId: userId!, query, req, persistSnapshot: false }),
+});
+
+export const POST = createApiRoute({
+  rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "analytics_snapshot" },
+  handler: async ({ userId, query, req }) =>
+    handleAnalytics({ userId: userId!, query, req, persistSnapshot: true }),
 });

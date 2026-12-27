@@ -1,5 +1,7 @@
 # ArthaX — Final Production Acceptance Audit Report
 
+> **Historical Checkpoint Notice:** This report records the `2026-12-25` audit at commit `998e0e9`. For the current authoritative post-remediation status (`d8bd26e` + 2026-12-27 hardening), see [docs/PRODUCTION_READINESS.md](./PRODUCTION_READINESS.md).
+
 - **Audit Date:** 2026-12-25
 - **Repository:** `technosaran/arthaX`
 - **Audit Baseline Commit:** `52dcbc7e85512a3a8fe0b738c64fb2e99b8767ef`

@@ -67,7 +67,7 @@ export async function sendTelegramMessage({
   const token = process.env.TELEGRAM_BOT_TOKEN;
 
   if (!token) {
-    console.warn("[Telegram API] TELEGRAM_BOT_TOKEN is not configured in environment variables.");
+    logger.warn("TELEGRAM_BOT_TOKEN is not configured", "TelegramAPI");
     return {
       success: false,
       error: "TELEGRAM_BOT_TOKEN is not configured in environment variables.",
@@ -149,7 +149,7 @@ export async function sendTelegramPhoto({
   const token = process.env.TELEGRAM_BOT_TOKEN;
 
   if (!token) {
-    console.warn("[Telegram API] TELEGRAM_BOT_TOKEN is not configured in environment variables.");
+    logger.warn("TELEGRAM_BOT_TOKEN is not configured", "TelegramAPI");
     return {
       success: false,
       error: "TELEGRAM_BOT_TOKEN is not configured in environment variables.",
@@ -403,7 +403,7 @@ export function verifyTelegramSecret(
   const isProdLike = isProductionOrPreviewEnv();
   if (!secret || (isProdLike && isPlaceholderSecret(secret))) {
     if (isProdLike) {
-      console.error("[Telegram Security] TELEGRAM_WEBHOOK_SECRET is missing or placeholder in production. Rejecting incoming webhook.");
+      logger.error("TELEGRAM_WEBHOOK_SECRET missing or placeholder in production", "TelegramSecurity");
       return false;
     }
     if (!secret) {

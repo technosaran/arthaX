@@ -312,14 +312,32 @@ def test_jwt_strict_claims_and_all_routes_require_auth(client, monkeypatch):
         ("/api/calculations/reconciliation", {"accounts": [], "expenses": [], "income": []}),
         ("/api/calculations/tax", {"transactions": []}),
         ("/api/calculations/tax/regimes", {"gross_income": 1000000}),
+        ("/api/calculations/portfolio-risk", {"holdings": []}),
+        ("/api/calculations/debt", {"debts": []}),
+        ("/api/calculations/goals", {"target_amount": 100000, "months_remaining": 12}),
+        ("/api/calculations/fno", {"trades": []}),
+        ("/api/calculations/health-score", {}),
+        ("/api/calculations/forecast/cashflow", {}),
+        ("/api/calculations/wealth-forecast", {}),
+        ("/api/calculations/scenario-simulate", {}),
+        ("/api/calculations/fixed-income", {"instruments": []}),
+        ("/api/calculations/wealth-modules", {}),
         ("/api/transactions/classify", {"transactions": []}),
+        ("/api/statements/parse", {"filename": "a.csv", "content_base64": "YQ=="}),
+        ("/api/investments/parse-statement", {"filename": "a.csv", "content_base64": "YQ=="}),
+        ("/api/statements/gmail/sync", {"access_token": "tok"}),
         ("/api/py/forecast/runway", {"liquid_cash": 1000, "monthly_expenses": [100]}),
         ("/api/py/categorize", {"title": "coffee"}),
         ("/api/py/analytics/anomalies", {"transactions": [{"amount": 100}]}),
+        ("/api/py/analytics/recurring-predict", {"transactions": []}),
         ("/api/py/analytics/tax", {"realized_trades": []}),
     ]
     for path, body in protected_posts:
         assert client.post(path, json=body).status_code == 401
+
+    # Health endpoint remains publicly accessible without auth even when NODE_ENV=production
+    assert client.get("/api/calculations/health").status_code == 200
+    assert client.get("/api/py/calculations/health").status_code == 200
 
     # Spoofed X-User-Id on /api/py/* endpoints is blocked with 403
     assert (

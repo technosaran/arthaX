@@ -1,21 +1,28 @@
 // Mathematical Verification Suite for ArthaX AFCE Engine (Mobile)
 const assert = require('assert');
 
-// 1. Emulate money.ts
+// 1. String-decimal ROUND_HALF_UP integer-paise math matching mobile/src/engine/money.ts
 function toCents(val) {
   if (val === null || val === undefined) return 0;
+  let str = '';
   if (typeof val === 'number') {
     if (isNaN(val) || !isFinite(val)) return 0;
-    return Math.round(val * 100);
+    str = String(val);
+  } else if (typeof val === 'string') {
+    str = val.replace(/[₹$€£,\s]/g, '').trim();
+  } else {
+    return 0;
   }
-  if (typeof val === 'string') {
-    const cleaned = val.replace(/[₹$€£,\s]/g, '').trim();
-    if (cleaned === '') return 0;
-    const num = Number(cleaned);
-    if (isNaN(num) || !isFinite(num)) return 0;
-    return Math.round(num * 100);
-  }
-  return 0;
+  if (!str) return 0;
+  const neg = str.startsWith('-');
+  if (neg || str.startsWith('+')) str = str.slice(1);
+  const [intPartRaw, fracPartRaw = ''] = str.split('.');
+  const intPart = (intPartRaw || '0').replace(/\D/g, '') || '0';
+  const fracDigits = fracPartRaw.replace(/\D/g, '');
+  const padded = (fracDigits + '000').slice(0, 3);
+  let paise = BigInt(intPart) * 100n + BigInt(padded.slice(0, 2));
+  if (Number(padded[2]) >= 5) paise += 1n;
+  return Number(neg ? -paise : paise);
 }
 
 function fromCents(cents) {
@@ -53,6 +60,8 @@ const amounts = Array(1000).fill(0.07);
 const sumResult = sumMoney(amounts);
 console.log('Sum of 1000 * 0.07 paise:', sumResult);
 assert.strictEqual(sumResult, 70.0, 'Failed precision summation test');
+assert.strictEqual(fromCents(toCents('1.005')), 1.01, 'Failed 1.005 ROUND_HALF_UP boundary');
+assert.strictEqual(fromCents(toCents('-1.005')), -1.01, 'Failed -1.005 ROUND_HALF_UP boundary');
 console.log('✓ TEST 1 PASSED: Zero penny rounding errors.\n');
 
 console.log('--- TEST 2: Genuine Cash Flow Engine (Transfer Exclusion) ---');

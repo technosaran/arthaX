@@ -8,7 +8,9 @@ Shared FastAPI Authentication & Scoped Tenant Authorization Helpers.
 
 import hashlib
 import hmac
+import math
 import os
+import re
 import ssl
 import sys
 import threading
@@ -26,11 +28,20 @@ ALLOWED_ASYMMETRIC_ALGS: FrozenSet[str] = frozenset({"RS256", "ES256"})
 ALLOWED_JWT_ALGS: FrozenSet[str] = ALLOWED_SYMMETRIC_ALGS | ALLOWED_ASYMMETRIC_ALGS
 _MAX_DELEGATION_TTL_SECONDS = 300
 _MAX_CONSUMED_DELEGATION_JTIS = 20_000
+_DELEGATION_JTI_RE = re.compile(r"^[A-Za-z0-9._-]{8,128}$")
 
 _JWKS_CLIENTS: Dict[str, jwt.PyJWKClient] = {}
 _JWKS_CLIENTS_LOCK = threading.Lock()
 _CONSUMED_DELEGATION_JTIS: Dict[str, float] = {}
 _CONSUMED_DELEGATION_JTIS_LOCK = threading.Lock()
+
+
+class DelegationReplayError(ValueError):
+    """Raised when a delegation token jti has already been consumed."""
+
+
+class DelegationStorageUnavailableError(RuntimeError):
+    """Raised when distributed delegation replay storage is required in production but unavailable."""
 
 
 def reset_delegation_replay_cache_for_testing() -> None:
@@ -39,25 +50,71 @@ def reset_delegation_replay_cache_for_testing() -> None:
         _CONSUMED_DELEGATION_JTIS.clear()
 
 
-def _consume_delegation_jti_redis(jti: str, ttl_seconds: int) -> Optional[bool]:
-    """
-    Attempts atomic one-time claim of delegation jti in Upstash Redis via SET NX EX.
-    Returns True if newly claimed, False if replayed, or None if Redis is unavailable/test-isolated.
-    """
-    if (
+def _is_delegation_test_runtime() -> bool:
+    return bool(
         os.getenv("PYTEST_CURRENT_TEST")
         or os.getenv("ARTHAX_DISABLE_DOTENV") == "1"
         or (os.getenv("NODE_ENV") or "").strip().lower() == "test"
         or (os.getenv("ARTHAX_ENV") or "").strip().lower() == "test"
-    ):
-        return None
+    )
+
+
+def _is_delegation_redis_required() -> bool:
+    if os.getenv("ARTHAX_DELEGATION_TEST_REDIS_ENABLED") == "1":
+        return True
+    if os.getenv("ARTHAX_DELEGATION_REQUIRE_REDIS") == "1":
+        return True
+    return is_production_env() and not _is_delegation_test_runtime()
+
+
+def _is_delegation_local_fallback_allowed() -> bool:
+    if _is_delegation_redis_required():
+        return False
+    if _is_delegation_test_runtime():
+        return True
+    if os.getenv("ARTHAX_ALLOW_LOCAL_DELEGATION_FALLBACK") == "1":
+        return True
+    return not is_production_env()
+
+
+def _get_delegation_redis_creds() -> Optional[tuple[str, str]]:
     url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
     token = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
     if not url or not token or "dummy" in url.lower():
         return None
+    if not (url.startswith("https://") or url.startswith("http://")):
+        return None
+    return url, token
+
+
+def _consume_delegation_jti_redis(jti: str, ttl_seconds: int) -> Optional[bool]:
+    """
+    Attempts atomic one-time claim of delegation jti in Upstash Redis via SET NX EX.
+    Returns True if newly claimed, False if replayed, or None only in non-Redis dev/test fallback.
+    Raises DelegationStorageUnavailableError when distributed replay protection is required and Redis fails/is missing.
+    """
+    redis_required = _is_delegation_redis_required()
+    if _is_delegation_test_runtime() and not redis_required:
+        return None
+
+    creds = _get_delegation_redis_creds()
+    if creds is None:
+        if redis_required:
+            raise DelegationStorageUnavailableError(
+                "Distributed delegation replay storage credentials missing or invalid"
+            )
+        return None
+
+    url, token = creds
     try:
         import json
         import urllib.request
+
+        raw_timeout = (os.getenv("ARTHAX_DELEGATION_REDIS_TIMEOUT_SECONDS") or "1.5").strip()
+        try:
+            timeout = max(0.1, min(5.0, float(raw_timeout)))
+        except ValueError:
+            timeout = 1.5
 
         bounded_ttl = max(1, min(int(ttl_seconds), _MAX_DELEGATION_TTL_SECONDS + 30))
         cmd = ["SET", f"arthax:py:delegation:jti:{jti}", "1", "NX", "EX", str(bounded_ttl)]
@@ -67,24 +124,55 @@ def _consume_delegation_jti_redis(jti: str, ttl_seconds: int) -> Optional[bool]:
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
-            if not (200 <= getattr(resp, "status", 200) < 300):
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if not (200 <= status < 300):
+                if redis_required:
+                    raise DelegationStorageUnavailableError(
+                        f"Delegation replay store returned HTTP {status}"
+                    )
                 return None
             body = json.loads(resp.read().decode("utf-8") or "{}")
             if not isinstance(body, dict) or body.get("error"):
+                if redis_required:
+                    raise DelegationStorageUnavailableError(
+                        "Delegation replay store returned protocol error"
+                    )
                 return None
-            return body.get("result") == "OK"
-    except Exception:
+            result = body.get("result")
+            if result == "OK":
+                return True
+            if result is None:
+                return False
+            if redis_required:
+                raise DelegationStorageUnavailableError(
+                    "Delegation replay store returned unexpected result"
+                )
+            return None
+    except DelegationStorageUnavailableError:
+        raise
+    except Exception as exc:
+        if redis_required:
+            raise DelegationStorageUnavailableError(
+                f"Distributed delegation replay storage unavailable: {exc}"
+            ) from exc
         return None
 
 
 def _consume_delegation_jti(jti: str, exp_ts: float) -> None:
     now = time.time()
-    ttl = max(1, int(exp_ts - now) + 5)
+    ttl = max(1, min(int(math.ceil(exp_ts - now)) + 5, _MAX_DELEGATION_TTL_SECONDS + 30))
 
     redis_claimed = _consume_delegation_jti_redis(jti, ttl)
     if redis_claimed is False:
-        raise ValueError("Delegation token replay detected")
+        raise DelegationReplayError("Delegation token replay detected")
+    if redis_claimed is True:
+        return
+
+    if not _is_delegation_local_fallback_allowed():
+        raise DelegationStorageUnavailableError(
+            "Distributed delegation replay storage unavailable in production"
+        )
 
     with _CONSUMED_DELEGATION_JTIS_LOCK:
         expired = [k for k, v in _CONSUMED_DELEGATION_JTIS.items() if v <= now]
@@ -92,13 +180,12 @@ def _consume_delegation_jti(jti: str, exp_ts: float) -> None:
             _CONSUMED_DELEGATION_JTIS.pop(k, None)
 
         if jti in _CONSUMED_DELEGATION_JTIS:
-            raise ValueError("Delegation token replay detected")
+            raise DelegationReplayError("Delegation token replay detected")
 
-        while len(_CONSUMED_DELEGATION_JTIS) >= _MAX_CONSUMED_DELEGATION_JTIS:
-            oldest_key = next(iter(_CONSUMED_DELEGATION_JTIS), None)
-            if oldest_key is None:
-                break
-            _CONSUMED_DELEGATION_JTIS.pop(oldest_key, None)
+        if len(_CONSUMED_DELEGATION_JTIS) >= _MAX_CONSUMED_DELEGATION_JTIS:
+            raise DelegationStorageUnavailableError(
+                "Local delegation replay registry capacity exceeded"
+            )
 
         _CONSUMED_DELEGATION_JTIS[jti] = exp_ts + 5.0
 
@@ -300,33 +387,46 @@ def _verify_service_delegation_token(token: str, delegation_secret: Optional[str
     if str(header.get("alg") or "").strip().upper() != "HS256":
         raise ValueError("Unsupported delegation token algorithm")
 
-    payload = jwt.decode(
-        clean_token,
-        key,
-        algorithms=["HS256"],
-        audience="arthax-calc-engine",
-        issuer="arthax-nextjs",
-        options={
-            "require": ["exp", "iat", "sub", "iss", "aud", "scope"],
-            "verify_signature": True,
-            "verify_exp": True,
-            "verify_nbf": True,
-            "verify_aud": True,
-            "verify_iss": True,
-        },
-    )
+    try:
+        payload = jwt.decode(
+            clean_token,
+            key,
+            algorithms=["HS256"],
+            audience="arthax-calc-engine",
+            issuer="arthax-nextjs",
+            options={
+                "require": ["exp", "iat", "sub", "iss", "aud", "scope", "jti"],
+                "verify_signature": True,
+                "verify_exp": True,
+                "verify_nbf": True,
+                "verify_aud": True,
+                "verify_iss": True,
+            },
+        )
+    except jwt.MissingRequiredClaimError as exc:
+        if "jti" in str(exc).lower():
+            raise ValueError("Delegation token missing required 'jti' claim") from exc
+        raise
 
     exp = payload.get("exp")
     iat = payload.get("iat")
     if exp is None or iat is None:
         raise ValueError("Delegation token missing iat/exp claims")
+    now = time.time()
+    if float(iat) > now + 30.0:
+        raise ValueError("Delegation token issued-at timestamp is in the future")
+    if float(exp) <= now:
+        raise ValueError("Delegation token expired")
     if float(exp) - float(iat) > _MAX_DELEGATION_TTL_SECONDS:
         raise ValueError("Delegation token TTL exceeds maximum allowed window")
     if payload.get("scope") != "service:tenant_act":
         raise ValueError("Invalid delegation token scope")
-    jti = str(payload.get("jti") or "").strip()
-    if not jti:
-        raise ValueError("Delegation token missing jti claim")
+    raw_jti = payload.get("jti")
+    if not isinstance(raw_jti, str):
+        raise ValueError("Delegation token missing valid jti claim")
+    jti = raw_jti.strip()
+    if not _DELEGATION_JTI_RE.fullmatch(jti):
+        raise ValueError("Delegation token jti claim has invalid format")
 
     sub = str(payload.get("sub") or "").strip()
     if not sub or sub in ("internal_service", "admin_service", "cron_service", "*"):
@@ -475,6 +575,11 @@ def verify_auth_dependency(
             if x_service_delegation_token:
                 try:
                     delegated_uid = _verify_service_delegation_token(x_service_delegation_token)
+                except DelegationStorageUnavailableError:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Service unavailable: Distributed delegation replay protection unavailable",
+                    )
                 except Exception:
                     raise HTTPException(status_code=401, detail="Unauthorized: Invalid or expired service delegation token")
             return {
@@ -502,7 +607,8 @@ def verify_auth_dependency(
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         try:
-            jwt_secret = (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
+            raw_jwt_secret = (os.getenv("SUPABASE_JWT_SECRET") or "").strip()
+            jwt_secret = raw_jwt_secret if _is_usable_prod_secret(raw_jwt_secret, is_prod) else ""
             jwks_url = _get_jwks_url()
             if not jwt_secret and not jwks_url and is_prod:
                 raise HTTPException(
@@ -646,6 +752,8 @@ def check_startup_env_alignment() -> list[str]:
     sds = (os.getenv("SERVICE_DELEGATION_SECRET") or "").strip()
     if isk and sds and isk == sds:
         warnings.append("unseparated:SERVICE_DELEGATION_SECRET==INTERNAL_SERVICE_KEY")
+    if not (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip() or not (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip():
+        warnings.append("missing:UPSTASH_REDIS_REST_URL|UPSTASH_REDIS_REST_TOKEN")
     if warnings:
         log.warning("Python service env alignment warnings: %s", ", ".join(warnings))
     return warnings

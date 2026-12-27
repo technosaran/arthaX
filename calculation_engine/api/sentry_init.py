@@ -93,8 +93,18 @@ def scrub_sentry_event(event: Dict[str, Any], _hint: Optional[Dict[str, Any]] = 
     req = event.get("request")
     if isinstance(req, dict):
         if "headers" in req and isinstance(req["headers"], dict):
+            redacted_headers = {
+                "authorization",
+                "cookie",
+                "x-service-delegation-token",
+                "x-api-key",
+                "x-internal-service-key",
+                "x-admin-key",
+                "x-cron-secret",
+                "x-vercel-protection-bypass",
+            }
             req["headers"] = {
-                k: ("[REDACTED]" if str(k).lower() in ("authorization", "cookie", "x-service-delegation-token", "x-api-key") else _scrub_value(v))
+                k: ("[REDACTED]" if str(k).lower() in redacted_headers else _scrub_value(v))
                 for k, v in req["headers"].items()
             }
         if "data" in req:

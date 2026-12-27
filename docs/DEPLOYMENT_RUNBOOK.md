@@ -1,7 +1,7 @@
 # ArthaX — Production Deployment & Rollback Runbook
 
-**Updated:** 2026-12-19  
-**Detailed Operational Reference:** [docs/DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [docs/audit/OPERATIONS_AND_RECOVERY.md](./audit/OPERATIONS_AND_RECOVERY.md)
+**Updated:** 2026-12-27  
+**Detailed Operational Reference:** [docs/DEPLOYMENT_GUIDE.md](./DEPLOYMENT_GUIDE.md), [docs/BACKUP_AND_RECOVERY.md](./BACKUP_AND_RECOVERY.md), [docs/audit/OPERATIONS_AND_RECOVERY.md](./audit/OPERATIONS_AND_RECOVERY.md)
 
 ---
 
@@ -14,7 +14,8 @@
 - **Python FastAPI AFCE Tier (Render `singapore` — `render.yaml` & `Dockerfile`):**
   - Python `3.12.10-slim-bookworm` container with `tesseract-ocr` + `tesseract-ocr-eng` for scanned bank PDF OCR.
   - Filtered rebuild triggers only on changes under `calculation_engine/**`, `api/**`, `python_service/**`, `requirements.txt`, `Dockerfile`, or `render.yaml`.
-  - Health endpoint: `GET /api/py/health` (requires `INTERNAL_SERVICE_KEY` for privileged metadata, safe public heartbeat on `/api/health`).
+  - Health endpoint: `GET /api/py/health` (requires `INTERNAL_SERVICE_KEY` for privileged metadata, safe public heartbeat on `/api/health`; admin `GET /api/health` includes operational alert evaluation via `evaluateOperationalAlerts`).
+  - Nightly automated backups run via `.github/workflows/supabase_backup.yml` targeting the unattended `production-backup` GitHub environment and evaluated by `scripts/checkBackupHealth.mjs`.
 - **Database Tier (Supabase PostgreSQL):**
   - Forward SQL migrations under `supabase/migrations/` deployed via `.github/workflows/supabase_migrations.yml`: PGlite replay -> `deploy-staging` (`vpqsjvnfiilxxqpnfbqb` + `verifyStagingIsolation.ts` gate) -> GitHub `production` environment-approved `deploy` (`fvpfzbuoizzjwgekuhot`).
   - Failed staging verification blocks production promotion, and pull requests never run staging or production migration jobs.
@@ -26,9 +27,9 @@
 Run and confirm before any production push/deploy:
 1. `npm run typecheck` (`0` errors)
 2. `npm run lint` (`0` errors, `0` warnings)
-3. `npm run test` (Vitest unit, BFF API, PGlite 72-migration & Jan-2027 rollover, boundary AST)
-4. `node scripts/runPython.mjs -m pyflakes api calculation_engine` + `npm run test:py` (`429+` passing)
-5. `Push-Location mobile; npx tsc --noEmit; node scripts/verifyAfceEngine.js; Pop-Location`
+3. `npm run test` (Vitest unit, BFF API, PGlite 79-migration & Jan-2027 rollover, boundary AST)
+4. `node scripts/runPython.mjs -m pyflakes api calculation_engine` + `npm run test:py` (`484+` passing)
+5. `npx tsc --noEmit -p mobile/tsconfig.json` and `node mobile/scripts/verifyAfceEngine.js` (also verify `mobile/app.json` Android `intentFilters` `"scheme": "arthax"` before native EAS builds)
 6. `npm run build` (`next build`)
 7. `npm run test:e2e` (Playwright Chromium E2E)
 8. Confirm GitHub Actions `CI / Production Quality Gate` (`8/8` jobs green) and post-deploy `Production Smoke Check` (`/api/health` + `/api/py/health`).

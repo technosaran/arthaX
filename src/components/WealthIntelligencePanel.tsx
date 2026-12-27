@@ -280,7 +280,11 @@ export default function WealthIntelligencePanel({
 
   const loadReconciliationIssues = useCallback(async () => {
     try {
-      const res = await fetch("/api/v1/reconciliation/issues?refresh=true");
+      const res = await fetch("/api/v1/reconciliation/issues", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "REFRESH" }),
+      });
       const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
       if (res.ok && json?.data?.issues) {
         setIssues(json.data.issues);
@@ -360,7 +364,11 @@ export default function WealthIntelligencePanel({
       let active = true;
       const run = async () => {
         try {
-          const res = await fetch("/api/v1/reconciliation/issues?refresh=true");
+          const res = await fetch("/api/v1/reconciliation/issues", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "REFRESH" }),
+          });
           const json = (await readJsonSafe(res)) as { data?: { issues?: ReconciliationIssue[] } } | null;
           if (active && res.ok && json?.data?.issues) {
             setIssues(json.data.issues);

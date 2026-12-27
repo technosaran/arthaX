@@ -14,7 +14,7 @@ import { createApiRoute } from "@/lib/backend/routeHandler";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { verifyUserAccountOwnership } from "@/lib/backend/accountOwnership";
 import { isValidUuid } from "@/lib/backend/queryParams";
-import { isMissingRelationOrColumnError } from "@/utils/supabaseErrors";
+import { isMissingRelationOrColumnError, isMissingRpcError } from "@/utils/supabaseErrors";
 import { logger } from "@/utils/logger";
 import { z } from "zod";
 
@@ -114,12 +114,6 @@ const RecordExecutionSchema = z.object({
   executed_at: z.string().max(64).optional().nullable(),
   notes: z.string().max(500).optional().nullable(),
 });
-
-function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  const msg = (err.message || "").toLowerCase();
-  return err.code === "PGRST202" || err.code === "42883" || msg.includes("does not exist");
-}
 
 function parseOptionChainParam(raw: string | null): OptionChainQuote[] {
   if (!raw) return [];
@@ -316,7 +310,7 @@ export const POST = createApiRoute({
     const { data: newPosition, error: posError } = posRes;
 
     if (posError || !newPosition) {
-      console.error("[F&O API] Insert error:", posError);
+      logger.error("Failed to create F&O position", "FnoPositionsAPI", posError, { userId });
       return apiError(safeServerErrorMessage(posError, "Failed to create F&O position."), "INTERNAL_SERVER_ERROR", 500, undefined, req);
     }
 

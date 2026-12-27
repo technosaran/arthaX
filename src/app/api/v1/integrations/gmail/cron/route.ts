@@ -40,7 +40,7 @@ async function handleGmailCron(req: NextRequest) {
   try {
     let query = supabaseAdmin
       .from("gmail_integrations")
-      .select("user_id, email_address, sync_status, last_sync_at")
+      .select("user_id, email_address, sync_status, auto_sync_enabled, last_sync_at")
       .neq("sync_status", "DISCONNECTED") as unknown as {
       order?: (col: string, opts?: { ascending?: boolean }) => typeof query;
       limit?: (n: number) => typeof query;
@@ -49,6 +49,7 @@ async function handleGmailCron(req: NextRequest) {
           user_id: string;
           email_address: string;
           sync_status: string;
+          auto_sync_enabled?: boolean | null;
           last_sync_at?: string | null;
         }> | null;
         error: { message?: string } | null;
@@ -77,6 +78,9 @@ async function handleGmailCron(req: NextRequest) {
 
     const nowMs = Date.now();
     const eligible = (integrations || []).filter((row) => {
+      if (row.auto_sync_enabled !== true) {
+        return false;
+      }
       const status = String(row.sync_status || "").toUpperCase();
       if (status === "DISCONNECTED" || status === "PENDING_AUTH" || status === "EXPIRED") {
         return false;

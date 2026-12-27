@@ -4,6 +4,7 @@ Computes a transparent, explainable 0-100 Financial Health Score across 7 weight
 dimensions without fabricating missing inputs or returning opaque AI-only scores.
 """
 
+import math
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -397,12 +398,19 @@ class HealthScoreEngine(BaseCalculator):
 
         score_delta: Optional[float] = None
         change_explanation: Optional[str] = None
-        if overall_score is not None and previous_score is not None:
-            prev_f = float(previous_score)
-            score_delta = round(overall_score - prev_f, 1)
+        safe_prev_score: Optional[float] = None
+        if previous_score is not None:
+            try:
+                cand_prev = float(previous_score)
+                if math.isfinite(cand_prev):
+                    safe_prev_score = cand_prev
+            except (TypeError, ValueError):
+                safe_prev_score = None
+        if overall_score is not None and safe_prev_score is not None:
+            score_delta = round(overall_score - safe_prev_score, 1)
             direction = "improved" if score_delta > 0 else ("declined" if score_delta < 0 else "remained unchanged")
             change_explanation = (
-                f"Score {direction} by {abs(score_delta):.1f} points vs previous reading ({prev_f:.1f} -> {overall_score:.1f})."
+                f"Score {direction} by {abs(score_delta):.1f} points vs previous reading ({safe_prev_score:.1f} -> {overall_score:.1f})."
             )
 
         passive_income_ratio_pct: Optional[float] = None
@@ -419,7 +427,7 @@ class HealthScoreEngine(BaseCalculator):
             "data_completeness_pct": completeness_pct,
             "observed_weight": observed_weight,
             "total_weight": total_weight,
-            "previous_score": float(previous_score) if previous_score is not None else None,
+            "previous_score": safe_prev_score,
             "score_delta": score_delta,
             "change_explanation": change_explanation,
             "passive_income_ratio_pct": passive_income_ratio_pct,

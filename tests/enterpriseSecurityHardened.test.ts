@@ -236,6 +236,22 @@ describe("ArthaX Enterprise Security Hardening Suite (OAuth, Crypto & Database I
       const loc = res.headers.get("location") || "";
       expect(loc).toContain("already%20been%20used");
     });
+
+    it("rejects OAuth callback when active session is missing or belongs to another user (Fail Closed)", async () => {
+      mockedAuth.mockResolvedValueOnce({
+        user: null,
+        userId: null,
+        error: "Session missing",
+      });
+
+      const state = createSignedOAuthState({ userId: "user-123", nonce: "nonce-no-session" });
+      const req = new NextRequest(`https://arthax.vercel.app/api/v1/integrations/gmail/callback?code=test-code&state=${state}`);
+      const res = await oauthCallback(req);
+
+      expect(res.status).toBe(307);
+      const loc = res.headers.get("location") || "";
+      expect(loc).toContain("User%20session%20mismatch");
+    });
   });
 
   describe("Cryptographic Key Management & Key Rotation", () => {

@@ -17,7 +17,7 @@ from ..core.precision import (
     quantize_currency,
     to_decimal,
 )
-from ..core.validators import parse_iso_date, validate_currency_code
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 
 
 def _round2(val: Any) -> float:
@@ -375,7 +375,7 @@ class FixedIncomeEngine(BaseCalculator):
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
-        as_of = parse_iso_date(inputs.get("as_of_date")) or date.today()
+        as_of = parse_iso_date(inputs.get("as_of_date")) or today_ist()
         instruments = inputs.get("instruments") or inputs.get("bonds") or []
 
         analyzed: List[Dict[str, Any]] = []
@@ -398,7 +398,11 @@ class FixedIncomeEngine(BaseCalculator):
             face_dec = max(Decimal("0"), to_decimal(inst.get("face_value", inst.get("principal", 1000))))
             price_dec = max(Decimal("0"), to_decimal(inst.get("current_price", inst.get("avg_buy_price", face_dec))))
             coupon_dec = max(Decimal("0"), to_decimal(inst.get("coupon_rate", inst.get("interest_rate", 0))))
-            freq = max(1, min(12, int(inst.get("coupon_frequency", 2))))
+            try:
+                raw_freq = inst.get("coupon_frequency", 2)
+                freq = max(1, min(12, int(2 if raw_freq is None else raw_freq)))
+            except (TypeError, ValueError):
+                freq = 2
 
             mat_date = parse_iso_date(inst.get("maturity_date"))
             last_cpn = parse_iso_date(inst.get("last_coupon_date"))

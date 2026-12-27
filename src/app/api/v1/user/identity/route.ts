@@ -9,11 +9,35 @@ import { logger } from "@/utils/logger";
 import { z } from "zod";
 
 const IdentitySchema = z.object({
-  name: z.string().max(100).optional().nullable(),
-  pan: z.string().max(20).optional().nullable(),
-  dob: z.string().max(30).optional().nullable(),
-  phone: z.string().max(25).optional().nullable(),
-  accountNumber: z.string().max(50).optional().nullable(),
+  name: z.string().trim().max(100).optional().nullable(),
+  pan: z
+    .string()
+    .trim()
+    .max(20)
+    .refine((v) => !v || /^[A-Z]{5}\d{4}[A-Z]$/i.test(v), "Invalid PAN format (expected AAAAA9999A)")
+    .optional()
+    .nullable(),
+  dob: z
+    .string()
+    .trim()
+    .max(30)
+    .refine(
+      (v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v) || /^\d{2}[-/]\d{2}[-/]\d{4}$/.test(v),
+      "Invalid DOB format"
+    )
+    .optional()
+    .nullable(),
+  phone: z
+    .string()
+    .trim()
+    .max(25)
+    .refine(
+      (v) => !v || (v.replace(/\D/g, "").length >= 7 && /^[+\d\s()-]{7,25}$/.test(v)),
+      "Invalid phone number format"
+    )
+    .optional()
+    .nullable(),
+  accountNumber: z.string().trim().max(50).optional().nullable(),
   bankPasswords: z
     .record(z.string().min(1).max(100), z.string().max(100))
     .refine((obj) => Object.keys(obj).length <= 30, "Maximum 30 bank passwords allowed per request")

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Lock,
   Eye,
@@ -77,24 +77,25 @@ export const StatementPasswordModal: React.FC<StatementPasswordModalProps> = ({
   const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const [storeForFuture, setStoreForFuture] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [prevModalSignature, setPrevModalSignature] = useState<string>("");
-  const currentModalSignature = `${isOpen ? "1" : "0"}:${banks.join("|")}`;
-
-  if (isOpen && banks.length > 0 && currentModalSignature !== prevModalSignature) {
-    setPrevModalSignature(currentModalSignature);
-    setPasswords((prev) => {
-      const next: Record<string, string> = { ...prev };
-      for (const b of banks) {
-        if (next[b] === undefined) {
-          next[b] = "";
-        }
+  const banksKey = banks.join("|");
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (isOpen && banksKey) {
+        const bankList = banksKey.split("|").filter(Boolean);
+        setPasswords((prev) => {
+          const next: Record<string, string> = { ...prev };
+          for (const b of bankList) {
+            if (next[b] === undefined) {
+              next[b] = "";
+            }
+          }
+          return next;
+        });
+        setErrorMessage(null);
       }
-      return next;
-    });
-    setErrorMessage(null);
-  } else if (!isOpen && prevModalSignature !== "") {
-    setPrevModalSignature("");
-  }
+    }, 0);
+    return () => clearTimeout(t);
+  }, [isOpen, banksKey]);
 
   const handlePasswordChange = (bank: string, val: string) => {
     setPasswords((prev) => ({ ...prev, [bank]: val }));

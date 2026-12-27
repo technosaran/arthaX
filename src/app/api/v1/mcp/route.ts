@@ -47,13 +47,11 @@ export async function GET(req?: NextRequest): Promise<NextResponse> {
   }
 
   let authStatus = false;
-  let authenticatedUserId: string | undefined = undefined;
 
   if (req) {
     const auth = await resolveMcpUser(req);
     if (auth.userId) {
       authStatus = true;
-      authenticatedUserId = auth.userId;
     }
   }
 
@@ -66,7 +64,6 @@ export async function GET(req?: NextRequest): Promise<NextResponse> {
       endpoint: "/api/v1/mcp",
       authentication: "Authorization: Bearer <personal-mcp-token-or-jwt>",
       authenticated: authStatus,
-      ...(authenticatedUserId ? { userId: authenticatedUserId } : {}),
       description: "Remote HTTP MCP server for arthaX sovereign wealth and portfolio intelligence",
     },
     {

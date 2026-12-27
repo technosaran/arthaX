@@ -176,10 +176,13 @@ export function createWebApiClient(deps: WebApiClientDeps) {
       headers['X-Idempotency-Key'] = options.idempotencyKey;
     }
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 15_000) : null;
     try {
       const res = await fetchFn(`${baseUrl}${path}`, {
         method,
         headers,
+        ...(controller ? { signal: controller.signal } : {}),
         ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       });
 
@@ -210,12 +213,19 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         data: payload,
       };
     } catch (err: unknown) {
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
       return {
         ok: false,
         status: 0,
-        code: 'NETWORK_ERROR',
-        error: err instanceof Error ? err.message : 'Network request failed',
+        code: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        error: isTimeout
+          ? 'Request timed out after 15 seconds'
+          : err instanceof Error
+            ? err.message
+            : 'Network request failed',
       };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -247,6 +257,7 @@ export function createWebApiClient(deps: WebApiClientDeps) {
     triggerZerodhaSync() {
       return request<ZerodhaSyncResponse>('/api/v1/integrations/zerodha/sync', {
         method: 'POST',
+        idempotencyKey: `mobile-zerodha-${Date.now()}`,
       });
     },
     fetchEmailAlertSettings() {
@@ -260,6 +271,7 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         {
           method: 'PATCH',
           body: patch as Record<string, unknown>,
+          idempotencyKey: `mobile-email-prefs-${Date.now()}`,
         }
       );
     },
@@ -269,6 +281,7 @@ export function createWebApiClient(deps: WebApiClientDeps) {
         {
           method: 'POST',
           body: { action },
+          idempotencyKey: `mobile-email-action-${action}-${Date.now()}`,
         }
       );
     },

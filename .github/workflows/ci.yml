@@ -202,7 +202,7 @@ jobs:
           if-no-files-found: error
 
       - name: Run Gitleaks Secret & History Scan
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -322,7 +322,7 @@ jobs:
           STAGING_USER_B_PASSWORD: ${{ secrets.STAGING_USER_B_PASSWORD }}
         run: |
           if [ -n "$STAGING_SUPABASE_URL" ] && [ -n "$STAGING_SUPABASE_ANON_KEY" ]; then
-            npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts
+            npx --yes tsx@4.19.2 scripts/verifyStagingIsolation.ts --require-all-migrations
           else
             echo "Staging Supabase secrets are not configured; skipping live staging RLS check."
           fi

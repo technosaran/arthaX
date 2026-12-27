@@ -103,6 +103,7 @@ def enforce_query_after_cutoff(query: str) -> str:
     else:
         updated = f"{query} after:{LAUNCH_CUTOFF_GMAIL_DATE}".strip()
 
-    # Strip relative lookbacks like newer_than:1y / older_than:... if they could bypass floor
-    updated = re.sub(r"\bnewer_than:\S+\s*", "", updated).strip()
+    # Strip relative/upper-bound lookbacks like newer_than:1y, older_than:1y, before:YYYY/MM/DD
+    # so caller queries cannot narrow or contradict the enforced launch floor.
+    updated = re.sub(r"\b(?:newer_than|older_than|before):\S+\s*", "", updated, flags=re.IGNORECASE).strip()
     return updated

@@ -104,7 +104,7 @@ export const fallbackAccounts: Account[] = [
     type: 'CREDIT_CARD',
     institution: 'Axis Bank',
     account_number_mask: '•••• 1044',
-    current_balance: -185000,
+    current_balance: 185000,
     currency: 'INR',
     is_active: true,
     color: '#f43f5e',
@@ -117,7 +117,7 @@ export const fallbackAccounts: Account[] = [
     type: 'CREDIT_CARD',
     institution: 'HDFC Bank',
     account_number_mask: '•••• 7721',
-    current_balance: -135000,
+    current_balance: 135000,
     currency: 'INR',
     is_active: true,
     color: '#a855f7',
@@ -788,14 +788,14 @@ export function createFinancialService(supabase: SupabaseClientLike) {
           upi_vpa: upiVpa,
           is_transfer: Boolean(row.is_transfer),
           account_name: String(row.account_name || accountNameMap[String(row.account_id || '')] || 'Account'),
-          amount: Math.abs(Number(row.amount) || 0),
+          amount: Number(row.amount) || 0,
         };
         combined.push(tx);
         seenKeys.add(`${tx.transaction_date}|${tx.direction}|${tx.amount}|${(tx.clean_merchant || tx.normalized_narration || '').toLowerCase().slice(0, 20)}`);
       }
 
       for (const e of (expensesRes.data || []) as Array<Record<string, unknown>>) {
-        const amt = Math.abs(Number(e.amount) || 0);
+        const amt = Number(e.amount) || 0;
         const dateStr = String(e.expense_date || '');
         const titleStr = String(e.title || 'Expense');
         const key = `${dateStr}|DEBIT|${amt}|${titleStr.toLowerCase().slice(0, 20)}`;
@@ -1293,7 +1293,7 @@ export function createFinancialService(supabase: SupabaseClientLike) {
               tx.transaction_date?.startsWith(currentMonth) &&
               (tx.category || '').toLowerCase() === catLower
           )
-          .reduce((acc, tx) => acc + Math.abs(Number(tx.amount) || 0), 0);
+          .reduce((acc, tx) => acc + (Number(tx.amount) || 0), 0);
         return {
           id: String(b.id),
           name: cat,

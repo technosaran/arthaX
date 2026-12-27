@@ -17,16 +17,18 @@ on:
     paths:
       - '.github/workflows/supabase_backup.yml'
       - 'scripts/backupCrypto.mjs'
+      - 'scripts/checkBackupHealth.mjs'
       - 'scripts/verifyBackupRestore.sh'
       - 'scripts/backupVerify.sql'
       - 'tests/backupSecurityAndRecovery.test.ts'
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: supabase-nightly-backup-${{ github.event_name }}
-  cancel-in-progress: false
+  group: supabase-backup-v2-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number || github.ref_name) || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
 
 jobs:
   backup-restore-drill-smoke:
@@ -239,10 +241,26 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
         run: |
+          retry_cmd() {
+            local max_attempts=3
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "::warning::Transient backup CLI error on attempt ${attempt}/${max_attempts}; retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          }
+
           if [ -n "$SUPABASE_DB_PASSWORD" ]; then
-            supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD" --yes
+            retry_cmd supabase link --project-ref "$SUPABASE_PROJECT_ID" --password "$SUPABASE_DB_PASSWORD" --yes
           else
-            supabase link --project-ref "$SUPABASE_PROJECT_ID" --yes
+            retry_cmd supabase link --project-ref "$SUPABASE_PROJECT_ID" --yes
           fi
 
       - name: Dump, Encrypt (AES-256-GCM) & Verify Pre-Upload Integrity
@@ -268,14 +286,33 @@ jobs:
           }
           trap cleanup EXIT
 
+          retry_dump() {
+            local out_file="$1"
+            shift
+            local max_attempts=3
+            local attempt=1
+            while true; do
+              rm -f "$out_file"
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                return 1
+              fi
+              echo "::warning::supabase db dump attempt ${attempt}/${max_attempts} failed for $(basename "$out_file"); retrying in $((attempt * 5))s..."
+              sleep $((attempt * 5))
+              attempt=$((attempt + 1))
+            done
+          }
+
           if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
-            supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" --role-only -f "$RAW_ROLES"
-            supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" -f "$RAW_SCHEMA"
-            supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" --data-only --use-copy -f "$RAW_DATA"
+            retry_dump "$RAW_ROLES" supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" --role-only -f "$RAW_ROLES"
+            retry_dump "$RAW_SCHEMA" supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" -f "$RAW_SCHEMA"
+            retry_dump "$RAW_DATA" supabase db dump --linked --password "$SUPABASE_DB_PASSWORD" --data-only --use-copy -f "$RAW_DATA"
           else
-            supabase db dump --linked --role-only -f "$RAW_ROLES"
-            supabase db dump --linked -f "$RAW_SCHEMA"
-            supabase db dump --linked --data-only --use-copy -f "$RAW_DATA"
+            retry_dump "$RAW_ROLES" supabase db dump --linked --role-only -f "$RAW_ROLES"
+            retry_dump "$RAW_SCHEMA" supabase db dump --linked -f "$RAW_SCHEMA"
+            retry_dump "$RAW_DATA" supabase db dump --linked --data-only --use-copy -f "$RAW_DATA"
           fi
 
           test -s "$RAW_ROLES"
@@ -331,7 +368,7 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: ephemeral-restore-only-password
           BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
-          BACKUP_VERIFY_STRICT_ALL: "0"
+          BACKUP_VERIFY_STRICT_ALL: "1"
         run: |
           set -euo pipefail
           bash scripts/verifyBackupRestore.sh "${{ steps.dump_encrypt.outputs.enc_file }}" "${{ steps.dump_encrypt.outputs.enc_file }}.sha256"
@@ -346,15 +383,30 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      - name: Publish Backup Verification Summary
+      - name: Publish Backup Verification Summary & Failure Alert
         if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKUP_ALERT_WEBHOOK_URL: ${{ secrets.BACKUP_ALERT_WEBHOOK_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          BACKUP_ALERT_TELEGRAM_CHAT_ID: ${{ secrets.BACKUP_ALERT_TELEGRAM_CHAT_ID }}
         run: |
           echo "### Supabase Encrypted Backup & Restore Verification" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Environment**: ${{ github.event_name == 'workflow_dispatch' && inputs.target_environment || 'production-backup' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Encryption**: AES-256-GCM (v2 ARTHAXBK envelope, scrypt + HKDF-SHA256, 96-bit random IV, 128-bit auth tag, AAD-bound header)" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Pre-Upload Gate**: Non-empty roles/schema/data check, gzip integrity, SHA-256 checksum, AEAD tag round-trip, and isolated Postgres 17 restore drill" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Pre-Upload Gate**: Non-empty roles/schema/data check, gzip integrity, SHA-256 checksum, AEAD tag round-trip, and strict isolated Postgres 17 restore drill (`BACKUP_VERIFY_STRICT_ALL=1`)" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Status**: ${{ job.status == 'success' && 'Encrypted backup verified and uploaded' || 'Backup or restore verification failed' }}" >> "$GITHUB_STEP_SUMMARY"
           if [ "${{ job.status }}" != "success" ]; then
             echo "::error::Nightly Supabase backup or restore verification failed (status=${{ job.status }}). Check job logs immediately."
+            if [ -n "${BACKUP_ALERT_WEBHOOK_URL:-}" ]; then
+              curl -fsS -X POST -H "Content-Type: application/json" \
+                -d "{\"text\":\"[ArthaX] CRITICAL: Nightly Supabase backup/restore failed (run ${GITHUB_RUN_ID}, status=${{ job.status }}).\"}" \
+                "$BACKUP_ALERT_WEBHOOK_URL" >/dev/null || echo "::warning::Failed to deliver webhook backup alert."
+            fi
+            if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${BACKUP_ALERT_TELEGRAM_CHAT_ID:-}" ]; then
+              curl -fsS -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+                -d "chat_id=${BACKUP_ALERT_TELEGRAM_CHAT_ID}" \
+                --data-urlencode "text=[ArthaX] CRITICAL: Nightly Supabase backup/restore failed (run ${GITHUB_RUN_ID}, status=${{ job.status }})." >/dev/null || echo "::warning::Failed to deliver Telegram backup alert."
+            fi
           fi

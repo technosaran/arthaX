@@ -196,7 +196,14 @@ export async function DELETE(req: NextRequest) {
       }
     }
 
-    // Only allow deletion of keys that strictly belong to the current authenticated user
+    const forbiddenKeys = keysToDelete.filter((k) => !isUserKeyAllowed(k, userId));
+    if (forbiddenKeys.length > 0) {
+      return NextResponse.json(
+        { error: "Forbidden: Access to another tenant's cache is denied." },
+        { status: 403, headers: NO_CACHE_HEADERS }
+      );
+    }
+
     const validatedKeys = keysToDelete.filter((k) => isUserKeyAllowed(k, userId));
 
     if (validatedKeys.length === 0) {

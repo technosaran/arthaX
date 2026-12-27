@@ -333,9 +333,18 @@ class ZerodhaPdfAdapter(BaseInvestmentAdapter):
                     # Collect non-NA holding rows if present
                     fmt_ok, chk_ok, _ = validate_isin(isin)
                     if fmt_ok and idx < len(lines):
+                        if _ISIN_ONLY_RE.match(lines[idx].upper()) or _SOT_ISIN_RE.match(lines[idx]):
+                            continue
                         name = lines[idx]
                         vals: List[Decimal] = []
                         for k in range(idx + 1, min(idx + 12, len(lines))):
+                            line_k_upper = lines[k].upper()
+                            if (
+                                _ISIN_ONLY_RE.match(line_k_upper)
+                                or _SOT_ISIN_RE.match(lines[k])
+                                or line_k_upper.startswith(("HOLDINGS AS ON", "MESSAGES:-", "* SYSTEM GENERATED"))
+                            ):
+                                break
                             v = _parse_signed_num(lines[k])
                             if v is not None:
                                 vals.append(v)

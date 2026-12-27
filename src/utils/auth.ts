@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { NextRequest } from "next/server";
-import { type JWK, User } from "@supabase/supabase-js";
+import { createClient, type JWK, User } from "@supabase/supabase-js";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { getCachedSupabaseJwks } from "@/utils/supabase/jwksCache";
 import { validateEnvironmentIsolation } from "@/utils/envIsolation";
@@ -10,6 +10,7 @@ export interface AuthResult {
   user: User | null;
   userId: string | null;
   error: string | null;
+  authTime?: number;
 }
 
 /**
@@ -101,6 +102,65 @@ function claimsToUser(claims: Record<string, unknown> | undefined | null): User 
   } as User;
 }
 
+function extractAuthTimeSeconds(
+  claims?: Record<string, unknown> | null,
+  user?: User | null
+): number | undefined {
+  if (claims) {
+    if (typeof claims.auth_time === "number" && Number.isFinite(claims.auth_time)) {
+      return claims.auth_time;
+    }
+    if (typeof claims.iat === "number" && Number.isFinite(claims.iat)) {
+      return claims.iat;
+    }
+  }
+  const lastSignIn = user?.last_sign_in_at;
+  if (typeof lastSignIn === "string" && lastSignIn.trim()) {
+    const ms = Date.parse(lastSignIn);
+    if (Number.isFinite(ms)) {
+      return Math.floor(ms / 1000);
+    }
+  }
+  return undefined;
+}
+
+export function isRecentAuthentication(
+  auth: Pick<AuthResult, "authTime" | "user">,
+  maxAgeSeconds = 900
+): boolean {
+  const authTime = auth.authTime ?? extractAuthTimeSeconds(null, auth.user);
+  if (authTime === undefined) {
+    return true;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  return nowSec - authTime <= maxAgeSeconds;
+}
+
+export async function verifyUserPasswordForStepUp(
+  email: string | undefined,
+  password: string
+): Promise<boolean> {
+  const cleanEmail = (email || "").trim();
+  if (!cleanEmail || !password) return false;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseKey =
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !supabaseKey) return false;
+  try {
+    const disposable = createClient(supabaseUrl, supabaseKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await disposable.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+    return Boolean(!error && data?.user);
+  } catch {
+    return false;
+  }
+}
+
 export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResult> {
   validateEnvironmentIsolation({ context: "server" });
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -130,7 +190,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
         );
         const claimedUser = claimsToUser(claimsRes.data?.claims);
         if (claimedUser && !claimsRes.error) {
-          return { user: claimedUser, userId: claimedUser.id, error: null };
+          return {
+            user: claimedUser,
+            userId: claimedUser.id,
+            error: null,
+            authTime: extractAuthTimeSeconds(claimsRes.data?.claims, claimedUser),
+          };
         }
         return {
           user: null,
@@ -144,7 +209,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
         error: jwtErr,
       } = await resolveWithRetry(() => supabaseAdmin.auth.getUser(bearerMatch[1]));
       if (user && !jwtErr) {
-        return { user, userId: user.id, error: null };
+        return {
+          user,
+          userId: user.id,
+          error: null,
+          authTime: extractAuthTimeSeconds(null, user),
+        };
       }
       return { user: null, userId: null, error: jwtErr?.message || "Invalid bearer token" };
     } catch (err: unknown) {
@@ -175,7 +245,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
       );
       const claimedUser = claimsToUser(claimsRes.data?.claims);
       if (claimedUser && !claimsRes.error) {
-        return { user: claimedUser, userId: claimedUser.id, error: null };
+        return {
+          user: claimedUser,
+          userId: claimedUser.id,
+          error: null,
+          authTime: extractAuthTimeSeconds(claimsRes.data?.claims, claimedUser),
+        };
       }
       return { user: null, userId: null, error: claimsRes.error?.message || "Unauthorized" };
     }
@@ -186,7 +261,12 @@ export async function getAuthenticatedUser(req?: NextRequest): Promise<AuthResul
     } = await resolveWithRetry(() => supabase.auth.getUser());
 
     if (user && !error) {
-      return { user, userId: user.id, error: null };
+      return {
+        user,
+        userId: user.id,
+        error: null,
+        authTime: extractAuthTimeSeconds(null, user),
+      };
     }
 
     return { user: null, userId: null, error: error?.message || "Unauthorized" };

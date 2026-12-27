@@ -14,6 +14,7 @@ import pymupdf
 
 from .base_adapter import (
     BaseBankAdapter,
+    MAX_CSV_ROWS,
     detect_account_type_from_text,
     is_demat_or_broker_document,
     is_non_financial_document,
@@ -30,6 +31,7 @@ from .models import StatementParseResult, StatementMetadata, ParsedTransactionIt
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
+from ..core.validators import today_ist
 
 
 _ACCOUNT_MASKED_RE = re.compile(
@@ -161,6 +163,13 @@ class IndianBankAdapter(BaseBankAdapter):
                 continue
 
             raw_row_idx += 1
+            if raw_row_idx > MAX_CSV_ROWS:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {MAX_CSV_ROWS} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
             row_dict = {header[idx]: (row[idx].strip() if idx < len(row) else "") for idx in range(len(header))}
 
             txn_date_str = next(
@@ -574,8 +583,8 @@ class IndianBankAdapter(BaseBankAdapter):
     ) -> StatementParseResult:
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
-            statement_period_start=date.today(),
-            statement_period_end=date.today(),
+            statement_period_start=today_ist(),
+            statement_period_end=today_ist(),
             opening_balance=Decimal("0.00"),
             closing_balance=Decimal("0.00"),
         )

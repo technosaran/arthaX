@@ -70,12 +70,12 @@ export async function GET(req: NextRequest) {
     return buildRedirectResponse(`${baseOrigin}/?tab=settings&error=${encodeURIComponent(msg)}`);
   }
 
-  // 2b. Session Binding: Validate current session matches initiating user if session exists
+  // 2b. Fail-closed Session Binding: require active authenticated session matching OAuth state userId
   const currentAuth = await getAuthenticatedUser(req);
-  if (currentAuth.userId && currentAuth.userId !== userId) {
-    logger.error("OAuth callback session mismatch", "GmailOAuthCallback", undefined, {
+  if (!currentAuth.userId || currentAuth.userId !== userId) {
+    logger.error("OAuth callback session missing or mismatched", "GmailOAuthCallback", undefined, {
       expectedUserId: userId,
-      actualUserId: currentAuth.userId,
+      actualUserId: currentAuth.userId || null,
     });
     return buildRedirectResponse(
       `${baseOrigin}/?tab=settings&error=${encodeURIComponent("Security Alert: User session mismatch. Re-authentication required.")}`

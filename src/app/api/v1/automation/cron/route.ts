@@ -234,14 +234,14 @@ async function handleAutomationCron(req: NextRequest) {
       }
     }
 
-    // 3. Discover active Gmail integrations ordered oldest-synced first (avoiding tail starvation)
+    // 3. Discover explicitly opted-in active Gmail integrations ordered oldest-synced first
     let gmailQuery = supabaseAdmin
       .from("gmail_integrations")
-      .select("user_id, email_address, sync_status")
+      .select("user_id, email_address, sync_status, auto_sync_enabled")
       .neq("sync_status", "DISCONNECTED") as unknown as {
       order?: (col: string, opts?: { ascending?: boolean }) => typeof gmailQuery;
       limit?: (n: number) => typeof gmailQuery;
-      then: Promise<{ data: Array<{ user_id: string; email_address: string; sync_status: string }> | null; error: { message?: string } | null }>["then"];
+      then: Promise<{ data: Array<{ user_id: string; email_address: string; sync_status: string; auto_sync_enabled?: boolean | null }> | null; error: { message?: string } | null }>["then"];
     };
     if (typeof gmailQuery?.order === "function") {
       gmailQuery = gmailQuery.order("last_sync_at", { ascending: true });
@@ -268,7 +268,9 @@ async function handleAutomationCron(req: NextRequest) {
       );
     }
 
-    const activeIntegrations = integrations || [];
+    const activeIntegrations = (integrations || []).filter(
+      (row) => row.auto_sync_enabled === true && String(row.sync_status || "").toUpperCase() === "ACTIVE"
+    );
     const results: Array<Record<string, unknown>> = [];
     const inlineIntegrations = activeIntegrations.slice(0, GMAIL_INLINE_MAX_USERS);
     const overflowIntegrations = [...activeIntegrations.slice(GMAIL_INLINE_MAX_USERS)];

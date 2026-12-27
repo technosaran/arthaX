@@ -28,6 +28,7 @@ from .models import StatementParseResult, StatementMetadata, ParsedTransactionIt
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
+from ..core.validators import today_ist
 
 
 class HdfcBankAdapter(BaseBankAdapter):
@@ -236,7 +237,7 @@ class HdfcBankAdapter(BaseBankAdapter):
             transactions=transactions,
             explicit_opening_balance=opening_balance,
             explicit_closing_balance=None,
-            ifsc_code=ifsc_code or "HDFC0000001",
+            ifsc_code=ifsc_code,
             parsing_errors=parsing_errors,
             raw_metadata=decode_meta,
         )
@@ -356,7 +357,7 @@ class HdfcBankAdapter(BaseBankAdapter):
                 explicit_closing_balance=cl_bal,
                 reported_total_credits=rep_credits,
                 reported_total_debits=rep_debits,
-                ifsc_code=ifsc_code or "HDFC0000001",
+                ifsc_code=ifsc_code,
             )
         finally:
             doc.close()
@@ -373,8 +374,8 @@ class HdfcBankAdapter(BaseBankAdapter):
     ) -> StatementParseResult:
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
-            statement_period_start=date.today(),
-            statement_period_end=date.today(),
+            statement_period_start=today_ist(),
+            statement_period_end=today_ist(),
             opening_balance=Decimal("0.00"),
             closing_balance=Decimal("0.00"),
         )

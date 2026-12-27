@@ -4,23 +4,21 @@ import { apiError, apiSuccess } from "@/utils/apiResponse";
 import { supabaseAdmin } from "@/utils/supabase/admin";
 import { syncUserReconciliationIssues } from "@/lib/backend/reconciliationScanner";
 
-const ResolveIssueSchema = z.object({
-  issueId: z.string().uuid(),
-  action: z.enum(["APPROVE", "RESOLVE", "DISMISS"]),
-  resolutionNote: z.string().trim().max(500).optional(),
-});
+const ResolveIssueSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("REFRESH"),
+  }),
+  z.object({
+    issueId: z.string().uuid(),
+    action: z.enum(["APPROVE", "RESOLVE", "DISMISS"]),
+    resolutionNote: z.string().trim().max(500).optional(),
+  }),
+]);
 
 export const GET = createApiRoute({
   auth: "required",
   rateLimit: { limit: 30, windowSeconds: 60, keyPrefix: "reconcile_issues_get" },
   handler: async ({ userId, req }) => {
-    const { searchParams } = new URL(req.url);
-    const refresh = searchParams.get("refresh") !== "false";
-
-    if (refresh) {
-      await syncUserReconciliationIssues(userId!);
-    }
-
     const { data, error } = await supabaseAdmin
       .from("reconciliation_issues")
       .select("*")
@@ -59,7 +57,38 @@ export const POST = createApiRoute({
   rateLimit: { limit: 30, windowSeconds: 60, failClosed: true, keyPrefix: "reconcile_issues_resolve" },
   schema: ResolveIssueSchema,
   handler: async ({ userId, body, req }) => {
-    const statusMap: Record<typeof body.action, "APPROVED" | "RESOLVED" | "DISMISSED"> = {
+    if (body.action === "REFRESH") {
+      await syncUserReconciliationIssues(userId!);
+      const { data, error } = await supabaseAdmin
+        .from("reconciliation_issues")
+        .select("*")
+        .eq("user_id", userId!)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (error) {
+        return apiError("Failed to refresh reconciliation issues.", "DATABASE_ERROR", 500, undefined, req);
+      }
+      const issues = data || [];
+      const openCount = issues.filter((i) => i.status === "OPEN").length;
+      const highSeverityCount = issues.filter((i) => i.status === "OPEN" && ["HIGH", "CRITICAL"].includes(i.severity)).length;
+      return apiSuccess(
+        {
+          issues,
+          summary: {
+            total: issues.length,
+            open: openCount,
+            highSeverityOpen: highSeverityCount,
+            resolved: issues.filter((i) => i.status === "RESOLVED" || i.status === "APPROVED").length,
+            dismissed: issues.filter((i) => i.status === "DISMISSED").length,
+          },
+        },
+        undefined,
+        200,
+        req
+      );
+    }
+
+    const statusMap: Record<"APPROVE" | "RESOLVE" | "DISMISS", "APPROVED" | "RESOLVED" | "DISMISSED"> = {
       APPROVE: "APPROVED",
       RESOLVE: "RESOLVED",
       DISMISS: "DISMISSED",

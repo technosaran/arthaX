@@ -109,7 +109,43 @@ const state = {
     criticalThreshold: false,
     byOperation: {} as Record<string, number>,
   },
+  apiFailures: {
+    total: 0,
+    consecutive: 0,
+    lastStatus: null as number | null,
+    lastPath: null as string | null,
+    lastAt: null as string | null,
+  },
+  reconciliation: {
+    errorsTotal: 0,
+    openHighSeverity: 0,
+    lastAt: null as string | null,
+  },
+  backups: {
+    failedBackups: 0,
+    missedSchedules: 0,
+    failedRestoreVerifications: 0,
+    lastCheckedAt: null as string | null,
+  },
 };
+
+export interface OperationalAlertItem {
+  code:
+    | 'FAILED_BACKUPS'
+    | 'MISSED_BACKUP_SCHEDULE'
+    | 'FAILED_RESTORE_VERIFICATION'
+    | 'REDIS_OUTAGE'
+    | 'PYTHON_ENGINE_OVERLOAD'
+    | 'FAILED_STATEMENT_IMPORTS'
+    | 'RECONCILIATION_ERRORS'
+    | 'STALE_FX_INPUTS'
+    | 'REPEATED_API_FAILURES';
+  severity: 'critical' | 'warning';
+  message: string;
+  actionRequired: string;
+  observedValue: number;
+  threshold: number;
+}
 
 const REDIS_MONTHLY_FREE_TIER_LIMIT = 500_000;
 const REDIS_WARN_MONTHLY_PACE = 300_000;
@@ -452,4 +488,158 @@ export function resetOperationalTelemetryForTests(): void {
     criticalThreshold: false,
     byOperation: {},
   };
+  state.apiFailures = {
+    total: 0,
+    consecutive: 0,
+    lastStatus: null,
+    lastPath: null,
+    lastAt: null,
+  };
+  state.reconciliation = {
+    errorsTotal: 0,
+    openHighSeverity: 0,
+    lastAt: null,
+  };
+  state.backups = {
+    failedBackups: 0,
+    missedSchedules: 0,
+    failedRestoreVerifications: 0,
+    lastCheckedAt: null,
+  };
+}
+
+export function recordApiFailureTelemetry(status: number, path?: string): void {
+  if (status >= 500) {
+    state.apiFailures.total += 1;
+    state.apiFailures.consecutive += 1;
+    state.apiFailures.lastStatus = status;
+    state.apiFailures.lastPath = (path || '').slice(0, 120) || null;
+    state.apiFailures.lastAt = new Date().toISOString();
+  } else if (status > 0 && status < 500) {
+    state.apiFailures.consecutive = 0;
+  }
+}
+
+export function recordReconciliationTelemetry(errorsCount: number, openHighSeverity = 0): void {
+  state.reconciliation.errorsTotal += Math.max(0, Math.round(errorsCount || 0));
+  state.reconciliation.openHighSeverity = Math.max(0, Math.round(openHighSeverity || 0));
+  state.reconciliation.lastAt = new Date().toISOString();
+}
+
+export function recordBackupAlertTelemetry(input: {
+  failedBackups?: number;
+  missedSchedules?: number;
+  failedRestoreVerifications?: number;
+}): void {
+  if (typeof input.failedBackups === 'number') {
+    state.backups.failedBackups = Math.max(0, Math.round(input.failedBackups));
+  }
+  if (typeof input.missedSchedules === 'number') {
+    state.backups.missedSchedules = Math.max(0, Math.round(input.missedSchedules));
+  }
+  if (typeof input.failedRestoreVerifications === 'number') {
+    state.backups.failedRestoreVerifications = Math.max(0, Math.round(input.failedRestoreVerifications));
+  }
+  state.backups.lastCheckedAt = new Date().toISOString();
+}
+
+export function evaluateOperationalAlerts(overrides?: {
+  redisUnhealthy?: boolean;
+  pythonUnhealthy?: boolean;
+  pythonConsecutiveFailures?: number;
+}): OperationalAlertItem[] {
+  const alerts: OperationalAlertItem[] = [];
+  if (state.backups.failedBackups > 0) {
+    alerts.push({
+      code: 'FAILED_BACKUPS',
+      severity: 'critical',
+      message: `${state.backups.failedBackups} failed scheduled database backup(s) detected.`,
+      actionRequired: 'Inspect GitHub Actions supabase_backup.yml logs and production-backup secrets.',
+      observedValue: state.backups.failedBackups,
+      threshold: 0,
+    });
+  }
+  if (state.backups.missedSchedules > 0) {
+    alerts.push({
+      code: 'MISSED_BACKUP_SCHEDULE',
+      severity: 'critical',
+      message: `${state.backups.missedSchedules} missed backup schedule window(s) (>26h without success).`,
+      actionRequired: 'Check pending/stalled backup runs and trigger manual workflow_dispatch backup.',
+      observedValue: state.backups.missedSchedules,
+      threshold: 0,
+    });
+  }
+  if (state.backups.failedRestoreVerifications > 0) {
+    alerts.push({
+      code: 'FAILED_RESTORE_VERIFICATION',
+      severity: 'critical',
+      message: `${state.backups.failedRestoreVerifications} isolated backup restore verification failure(s).`,
+      actionRequired: 'Inspect scripts/verifyBackupRestore.sh and verify BACKUP_ENCRYPTION_PASSPHRASE integrity.',
+      observedValue: state.backups.failedRestoreVerifications,
+      threshold: 0,
+    });
+  }
+  if (overrides?.redisUnhealthy) {
+    alerts.push({
+      code: 'REDIS_OUTAGE',
+      severity: 'critical',
+      message: 'Upstash Redis health ping failed or timed out.',
+      actionRequired: 'Security-sensitive rate limiting and distributed delegation replay fail closed; restore Redis.',
+      observedValue: 1,
+      threshold: 0,
+    });
+  }
+  const pyFailures = overrides?.pythonConsecutiveFailures ?? state.calculations.failed503;
+  if (overrides?.pythonUnhealthy || pyFailures >= 3) {
+    alerts.push({
+      code: 'PYTHON_ENGINE_OVERLOAD',
+      severity: 'critical',
+      message: `Python calculation engine unavailable or experiencing 503 overload (failures=${pyFailures}).`,
+      actionRequired: 'Inspect Render calculation service worker concurrency, timeouts, and /api/py/calculations/health.',
+      observedValue: pyFailures,
+      threshold: 3,
+    });
+  }
+  if (state.parser.failed > 0) {
+    alerts.push({
+      code: 'FAILED_STATEMENT_IMPORTS',
+      severity: 'warning',
+      message: `${state.parser.failed} statement import(s) failed parsing.`,
+      actionRequired: 'Inspect statement_attachment_jobs errors and password/MIME/parser diagnostics.',
+      observedValue: state.parser.failed,
+      threshold: 0,
+    });
+  }
+  if (state.reconciliation.errorsTotal > 0 || state.reconciliation.openHighSeverity > 0) {
+    alerts.push({
+      code: 'RECONCILIATION_ERRORS',
+      severity: 'warning',
+      message: `Reconciliation errors=${state.reconciliation.errorsTotal}, highSeverityOpen=${state.reconciliation.openHighSeverity}.`,
+      actionRequired: 'Review open reconciliation_issues mismatches before trusting portfolio closing valuations.',
+      observedValue: state.reconciliation.errorsTotal + state.reconciliation.openHighSeverity,
+      threshold: 0,
+    });
+  }
+  const staleFxCount = state.marketData.stale + state.marketData.unavailable;
+  if (staleFxCount >= 5) {
+    alerts.push({
+      code: 'STALE_FX_INPUTS',
+      severity: 'warning',
+      message: `${staleFxCount} stale or unavailable market/FX valuation inputs recorded.`,
+      actionRequired: 'Check upstream FX/market quote providers and verify valuationMetadata.isPartialFallback handling.',
+      observedValue: staleFxCount,
+      threshold: 5,
+    });
+  }
+  if (state.apiFailures.consecutive >= 5) {
+    alerts.push({
+      code: 'REPEATED_API_FAILURES',
+      severity: 'critical',
+      message: `${state.apiFailures.consecutive} consecutive HTTP 5xx API failures observed (last=${state.apiFailures.lastPath || 'unknown'}).`,
+      actionRequired: 'Inspect server logs and downstream Supabase/Python/Redis dependency health.',
+      observedValue: state.apiFailures.consecutive,
+      threshold: 5,
+    });
+  }
+  return alerts;
 }

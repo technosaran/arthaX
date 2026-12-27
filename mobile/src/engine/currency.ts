@@ -1,3 +1,5 @@
+import { roundMoney } from './money';
+
 /**
  * Pure Indian numbering currency formatter shared across React Native components and tests.
  */
@@ -5,8 +7,9 @@ export const formatIndianCurrency = (amount: number, compact = false, currency =
   if (!Number.isFinite(amount)) {
     return `${currency} 0`;
   }
-  const negativePrefix = amount < 0 ? '-' : '';
-  const absAmount = Math.abs(amount);
+  const rounded = roundMoney(amount);
+  const negativePrefix = rounded < 0 ? '-' : '';
+  const absAmount = Math.abs(rounded);
 
   if (compact) {
     if (absAmount >= 10000000) {

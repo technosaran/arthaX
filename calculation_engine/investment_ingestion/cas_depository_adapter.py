@@ -158,7 +158,7 @@ def _parse_cdsl_cell(token: str) -> Decimal:
     res = parse_indian_decimal_strict(token, allow_negative=True)
     if res.status == DecimalParseStatus.VALID and res.value is not None:
         return res.value
-    return Decimal("0")
+    raise ValueError(f"UNPARSEABLE_CDSL_NUMERIC:{token}")
 
 
 def _split_cdsl_name_and_particulars(lines: List[str]) -> Tuple[str, str]:
@@ -333,18 +333,26 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
 
             # Row layout: [Op. Bal, Credit, Debit, Cl. Bal, Stamp Duty] (5 tokens)
             # When Op. Bal is blank in CDSL PDF, 4 tokens remain: [Credit, Debit, Cl. Bal, Stamp Duty].
-            if len(ml_num_tokens) >= 5:
-                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
-                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[2]))
-                stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[4]))
-            elif len(ml_num_tokens) == 4:
-                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
-                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
-                stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[3]))
-            else:
-                credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
-                debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
-                stamp_val = Decimal("0")
+            try:
+                if len(ml_num_tokens) >= 5:
+                    credit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                    debit_val = abs(_parse_cdsl_cell(ml_num_tokens[2]))
+                    stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[4]))
+                elif len(ml_num_tokens) == 4:
+                    credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
+                    debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                    stamp_val = abs(_parse_cdsl_cell(ml_num_tokens[3]))
+                else:
+                    credit_val = abs(_parse_cdsl_cell(ml_num_tokens[0]))
+                    debit_val = abs(_parse_cdsl_cell(ml_num_tokens[1]))
+                    stamp_val = Decimal("0")
+            except ValueError as exc:
+                rejected_rows.append({"isin": ml_isin, "field": "cdsl_tx_numeric", "reason": str(exc)})
+                review_reasons.append("UNPARSEABLE_CDSL_NUMERIC")
+                ml_desc_lines = []
+                ml_tx_date = None
+                ml_num_tokens = []
+                return
 
             p_upper = particulars.upper()
             split_ratio: Optional[Decimal] = None
@@ -400,9 +408,17 @@ class DepositoryCasAdapter(BaseInvestmentAdapter):
                 ml_h_tokens = []
                 return
             name = " ".join(ml_h_name_parts).strip(" -–")
-            qty = abs(_parse_cdsl_cell(ml_h_tokens[0]))
-            cur_price = abs(_parse_cdsl_cell(ml_h_tokens[5])) if len(ml_h_tokens) >= 6 else Decimal("0")
-            cur_val = abs(_parse_cdsl_cell(ml_h_tokens[6])) if len(ml_h_tokens) >= 7 else Decimal("0")
+            try:
+                qty = abs(_parse_cdsl_cell(ml_h_tokens[0]))
+                cur_price = abs(_parse_cdsl_cell(ml_h_tokens[5])) if len(ml_h_tokens) >= 6 else Decimal("0")
+                cur_val = abs(_parse_cdsl_cell(ml_h_tokens[6])) if len(ml_h_tokens) >= 7 else Decimal("0")
+            except ValueError as exc:
+                rejected_rows.append({"isin": ml_h_isin, "field": "cdsl_holding_numeric", "reason": str(exc)})
+                review_reasons.append("UNPARSEABLE_CDSL_NUMERIC")
+                ml_h_isin = None
+                ml_h_name_parts = []
+                ml_h_tokens = []
+                return
             _add_holding(
                 isin=ml_h_isin,
                 chk_ok=ml_h_chk_ok,

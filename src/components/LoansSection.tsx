@@ -477,8 +477,17 @@ export default function LoansSection() {
                 return (
                   <div
                     key={loan.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
                     onClick={() => setSelectedLoanId(loan.id)}
-                    className={`p-3.5 rounded-xl border transition-all cursor-pointer ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setSelectedLoanId(loan.id);
+                      }
+                    }}
+                    className={`p-3.5 rounded-xl border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70 ${
                       isSelected
                         ? "border-emerald-500/60 bg-emerald-500/5"
                         : "border-[var(--app-border)] hover:bg-[var(--app-card-hover)]"

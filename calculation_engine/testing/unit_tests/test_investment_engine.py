@@ -309,3 +309,17 @@ def test_zero_investment_exposes_zero_denominator_status(engine):
     assert res["metric_statuses"]["total_return"] == "ZERO_DENOMINATOR"
     assert res["total_return_percent_defined"] is None
     assert res["profit_factor_defined"] is None
+
+
+def test_missing_market_price_flags_stale_market_data_explicitly(engine):
+    res = engine.calculate({
+        "holdings": [
+            {"id": "h-unpriced", "symbol": "UNPRICED", "quantity": "10", "avg_price": "500.00", "current_price": "0"},
+        ],
+        "transactions": [],
+    })
+    assert res["calculation_status"] == "STALE_MARKET_DATA"
+    assert res["valuation_metadata"]["pricing_fidelity"] == "PARTIAL_FALLBACK"
+    assert res["valuation_metadata"]["unpriced_holdings_count"] == 1
+    assert res["total_invested"] == "5000.00"
+    assert res["total_current_value"] == "5000.00"

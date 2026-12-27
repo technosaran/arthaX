@@ -58,7 +58,7 @@ def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining_budget: L
 
 
 def _parse_xml_safe(xml_bytes: bytes) -> ET.Element:
-    if _DTD_OR_ENTITY_RE.search(xml_bytes[:8192]):
+    if _DTD_OR_ENTITY_RE.search(xml_bytes):
         raise ValueError("XLSX XML contains disallowed DOCTYPE or ENTITY declarations")
     return ET.fromstring(xml_bytes)
 

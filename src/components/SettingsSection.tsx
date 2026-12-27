@@ -146,12 +146,8 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     (): SettingsTab | null => null
   );
   const [manualActiveTab, setActiveTab] = useState<SettingsTab | null>(null);
-  const [prevNavSeq, setPrevNavSeq] = useState(navigationSeq);
-  if (navigationSeq !== prevNavSeq) {
-    setPrevNavSeq(navigationSeq);
-    if (initialTab) setActiveTab(initialTab);
-  }
   const activeTab: SettingsTab = manualActiveTab ?? initialTab ?? initialUrlSection ?? "profile";
+  const lastFocusSyncAtRef = useRef<number>(0);
   const [greetingName, setGreetingName] = useState(profile?.name || "");
   const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
   const [copiedAccountId, setCopiedAccountId] = useState(false);
@@ -745,6 +741,15 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
   }, [userId]);
 
+  const getSettingsAuthHeaders = useCallback(async (includeJson = false): Promise<Record<string, string>> => {
+    const token = await getFreshAccessToken();
+    const headers: Record<string, string> = includeJson ? { "Content-Type": "application/json" } : {};
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+    return headers;
+  }, []);
+
   // Fetch Telegram Integration Status with Bearer token authentication
   const fetchTelegramStatus = useCallback(async (showLoading = false) => {
     if (!userId || inFlightTelegramRef.current) return;
@@ -754,12 +759,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setLoadingTelegram(true);
     }
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const res = await fetch("/api/v1/integrations/telegram/link", { headers });
       const data = await readJsonSafe<{
@@ -789,7 +789,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (isMountedRef.current) setLoadingTelegram(false);
       inFlightTelegramRef.current = false;
     }
-  }, [userId, telegramCacheKey]);
+  }, [userId, telegramCacheKey, getSettingsAuthHeaders]);
 
   // Fetch Zerodha Integration Status
   const fetchZerodhaStatus = useCallback(async (showLoading = false) => {
@@ -800,12 +800,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       setLoadingZerodha(true);
     }
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const res = await fetch("/api/v1/integrations/zerodha", { headers });
       const json = await readJsonSafe<{ success?: boolean; data?: ZerodhaStatus }>(res);
@@ -820,7 +815,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       if (isMountedRef.current) setLoadingZerodha(false);
       inFlightZerodhaRef.current = false;
     }
-  }, [userId, zerodhaCacheKey]);
+  }, [userId, zerodhaCacheKey, getSettingsAuthHeaders]);
 
   const fetchBinanceStatus = useCallback(async (showLoading = false) => {
     if (!userId || inFlightBinanceRef.current) return;
@@ -828,12 +823,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     inFlightBinanceRef.current = true;
     if (showLoading) setLoadingBinance(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
       const res = await fetch("/api/v1/crypto/holdings", { headers });
       const json = await readJsonSafe<{
         success?: boolean;
@@ -861,7 +851,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       inFlightBinanceRef.current = false;
       if (isMountedRef.current) setLoadingBinance(false);
     }
-  }, [userId]);
+  }, [userId, getSettingsAuthHeaders]);
 
   const fetchGmailStatus = useCallback(async (showLoading = false) => {
     if (!userId || inFlightGmailRef.current) return;
@@ -869,12 +859,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     inFlightGmailRef.current = true;
     if (showLoading) setLoadingGmail(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const res = await fetch("/api/v1/integrations/gmail", { headers });
       const json = await readJsonSafe<{ success?: boolean; data?: typeof gmailStatus }>(res);
@@ -888,18 +873,13 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       inFlightGmailRef.current = false;
       if (isMountedRef.current) setLoadingGmail(false);
     }
-  }, [userId]);
+  }, [userId, getSettingsAuthHeaders]);
 
   const fetchStoredBankPasswords = useCallback(async () => {
     if (!userId) return;
     const fetchUserId = userId;
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
       const res = await fetch("/api/v1/user/bank-passwords", { headers });
       const json = await readJsonSafe<{ success?: boolean; data?: { bankPasswords?: typeof storedBankPasswords } }>(res);
       if (!isMountedRef.current || activeUserIdRef.current !== fetchUserId) return;
@@ -909,16 +889,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     } catch {
       // Safe fallback
     }
-  }, [userId]);
+  }, [userId, getSettingsAuthHeaders]);
 
   const fetchAutomationStatus = useCallback(async (notify = false) => {
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
       const res = await fetch("/api/v1/automation/status", { headers });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -938,7 +913,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
         showToast("Health Refresh Failed", "Could not retrieve automation engine telemetry.", "error");
       }
     }
-  }, [showToast]);
+  }, [showToast, getSettingsAuthHeaders]);
 
   useEffect(() => {
     const initTimer = setTimeout(() => {
@@ -1015,6 +990,11 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
       }, 0);
 
       const onFocus = () => {
+        const now = Date.now();
+        if (now - lastFocusSyncAtRef.current < 15_000) {
+          return;
+        }
+        lastFocusSyncAtRef.current = now;
         fetchTelegramStatus(false);
         fetchZerodhaStatus(false);
         fetchBinanceStatus(false);
@@ -1099,12 +1079,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
     setSavingZerodha(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/integrations/zerodha", {
         method: "POST",
@@ -1143,12 +1118,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleSyncZerodha = async () => {
     setSyncingZerodha(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/integrations/zerodha/sync", {
         method: "POST",
@@ -1191,12 +1161,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleConnectZerodhaOAuth = async () => {
     setConnectingZerodhaOAuth(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
       const res = await fetch("/api/v1/integrations/zerodha", {
         method: "POST",
         headers,
@@ -1221,12 +1186,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleAutoLoginZerodha = async () => {
     setAutoLoggingInZerodha(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/integrations/zerodha/auto-login", {
         method: "POST",
@@ -1263,12 +1223,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   const executeDisconnectZerodha = async () => {
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const res = await fetch("/api/v1/integrations/zerodha", {
         method: "DELETE",
@@ -1431,12 +1386,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     setSyncingGmail(true);
     setLastSyncResult(null);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const bodyPayload: Record<string, unknown> = { lookbackDays: gmailLookbackDays };
       if (overrideOptions?.bankPasswords) {
@@ -1654,12 +1604,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   const executeDisconnectGmail = async () => {
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const res = await fetch("/api/v1/integrations/gmail", {
         method: "DELETE",
@@ -1716,12 +1661,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
     setSavingIdentity(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/user/identity", {
         method: "POST",
@@ -1766,12 +1706,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
     }
     setSavingBankPassword(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/user/bank-passwords", {
         method: "POST",
@@ -1801,12 +1736,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
   const executeDeleteCustomBankPassword = async (bank: string, hintPattern?: string) => {
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = {};
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders();
 
       const params = new URLSearchParams({ bank });
       if (hintPattern) params.set("hintPattern", hintPattern);
@@ -1853,12 +1783,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleRegenerateToken = async () => {
     setRefreshingTelegram(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/integrations/telegram/link", {
         method: "POST",
@@ -1889,12 +1814,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
   const handleUnlinkTelegram = async () => {
     setRefreshingTelegram(true);
     try {
-      const supabase = createClient();
-      const { data: { session } } = await supabase.auth.getSession();
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (session?.access_token) {
-        headers["Authorization"] = `Bearer ${session.access_token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/integrations/telegram/link", {
         method: "POST",
@@ -2022,16 +1942,7 @@ export default function SettingsSection({ initialTab, navigationSeq = 0 }: Setti
 
     setIsWiping(true);
     try {
-      const supabase = createClient();
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData?.session?.access_token;
-
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (token) {
-        headers["Authorization"] = `Bearer ${token}`;
-      }
+      const headers = await getSettingsAuthHeaders(true);
 
       const res = await fetch("/api/v1/workspace/wipe", {
         method: "POST",

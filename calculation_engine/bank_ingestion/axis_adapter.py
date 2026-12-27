@@ -16,6 +16,7 @@ from typing import Optional, List, Dict, Any
 
 from .base_adapter import (
     BaseBankAdapter,
+    MAX_CSV_ROWS,
     detect_account_type_from_text,
     extract_pdf_reported_summary_totals,
     extract_pdf_table_transactions,
@@ -29,6 +30,7 @@ from .models import StatementParseResult, StatementMetadata, ParsedTransactionIt
 from .pdf_decryptor import open_pdf_document, compute_file_hash
 from .statement_validator import validate_statement_math
 from .sbi_adapter import parse_date, parse_amount, InvalidAmountError
+from ..core.validators import today_ist
 
 
 class AxisBankAdapter(BaseBankAdapter):
@@ -135,10 +137,19 @@ class AxisBankAdapter(BaseBankAdapter):
 
         transactions: List[ParsedTransactionItem] = []
         parsing_errors: List[str] = []
+        processed_rows = 0
 
         for row_idx, row in enumerate(reader, start=header_index + 1):
             if not row or all(not cell.strip() for cell in row):
                 continue
+            processed_rows += 1
+            if processed_rows > MAX_CSV_ROWS:
+                return self._build_empty_failure(
+                    filename,
+                    file_hash,
+                    f"CSV statement exceeds maximum allowed limit of {MAX_CSV_ROWS} rows.",
+                    error_code="ROW_LIMIT_EXCEEDED",
+                )
             if date_col >= len(row):
                 continue
 
@@ -257,7 +268,7 @@ class AxisBankAdapter(BaseBankAdapter):
             transactions=transactions,
             explicit_opening_balance=opening_balance,
             explicit_closing_balance=None,
-            ifsc_code=ifsc_code or "UTIB0000001",
+            ifsc_code=ifsc_code,
             parsing_errors=parsing_errors,
             raw_metadata=decode_meta,
         )
@@ -375,7 +386,7 @@ class AxisBankAdapter(BaseBankAdapter):
                 explicit_closing_balance=cl_bal,
                 reported_total_credits=rep_credits,
                 reported_total_debits=rep_debits,
-                ifsc_code=ifsc_code or "UTIB0000001",
+                ifsc_code=ifsc_code,
             )
         finally:
             doc.close()
@@ -392,8 +403,8 @@ class AxisBankAdapter(BaseBankAdapter):
     ) -> StatementParseResult:
         empty_meta = StatementMetadata(
             bank_name=self.BANK_NAME,
-            statement_period_start=date.today(),
-            statement_period_end=date.today(),
+            statement_period_start=today_ist(),
+            statement_period_end=today_ist(),
             opening_balance=Decimal("0.00"),
             closing_balance=Decimal("0.00"),
         )

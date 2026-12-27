@@ -3,16 +3,24 @@
  * Mirrors calculation_engine/modules/wealth_forecast_engine.py identically.
  */
 
+import {
+  roundMoney,
+  parseDecimalToScaledBigInt,
+  roundHalfAwayFromZeroDivBigInt,
+} from "@/utils/money";
+
 function roundHalfUp2(val: number): number {
-  const sign = val < 0 ? -1 : 1;
-  return (sign * Math.round(Math.abs(val) * 100)) / 100;
+  return roundMoney(val);
 }
 
 function toPaiseBigInt(val: unknown): bigint {
-  const num = Number(val ?? 0) || 0;
-  if (!Number.isFinite(num)) return 0n;
-  const sign = num < 0 ? -1n : 1n;
-  return sign * BigInt(Math.round(Math.abs(num) * 100));
+  try {
+    if (val === null || val === undefined) return 0n;
+    if (typeof val === "number" && !Number.isFinite(val)) return 0n;
+    return parseDecimalToScaledBigInt(String(val), 2) ?? 0n;
+  } catch {
+    return 0n;
+  }
 }
 
 function toNonNegPaiseBigInt(val: unknown): bigint {
@@ -24,17 +32,29 @@ function fromPaise(p: bigint): number {
   return Number(p) / 100;
 }
 
+const RATIO_SCALE_DIGITS = 16;
+const RATIO_SCALE_FACTOR = 10_000_000_000_000_000n;
+
 function mulPaise(p: bigint, ratio: number): bigint {
-  const scaled = Number(p) * ratio;
-  const sign = scaled < 0 ? -1n : 1n;
-  return sign * BigInt(Math.round(Math.abs(scaled)));
+  if (!Number.isFinite(ratio)) return 0n;
+  try {
+    const scaledRatio = parseDecimalToScaledBigInt(ratio.toFixed(RATIO_SCALE_DIGITS), RATIO_SCALE_DIGITS);
+    if (scaledRatio === null) return 0n;
+    return roundHalfAwayFromZeroDivBigInt(p * scaledRatio, RATIO_SCALE_FACTOR);
+  } catch {
+    return 0n;
+  }
 }
 
 function divPaise(p: bigint, divisor: number): bigint {
-  if (divisor === 0) return 0n;
-  const scaled = Number(p) / divisor;
-  const sign = scaled < 0 ? -1n : 1n;
-  return sign * BigInt(Math.round(Math.abs(scaled)));
+  if (!Number.isFinite(divisor) || divisor === 0) return 0n;
+  try {
+    const scaledDiv = parseDecimalToScaledBigInt(divisor.toFixed(RATIO_SCALE_DIGITS), RATIO_SCALE_DIGITS);
+    if (scaledDiv === null || scaledDiv === 0n) return 0n;
+    return roundHalfAwayFromZeroDivBigInt(p * RATIO_SCALE_FACTOR, scaledDiv);
+  } catch {
+    return 0n;
+  }
 }
 
 function minPaise(a: bigint, b: bigint): bigint {

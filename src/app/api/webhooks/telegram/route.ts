@@ -256,6 +256,7 @@ export async function POST(req: NextRequest) {
     // -------------------------------------------------------------
     let userId: string | null = null;
     let userName = senderFirstName;
+    let isFamilyMemberChat = false;
 
     // Check user_settings by telegram_chat_id
     const { data: userRecord } = await supabaseAdmin
@@ -282,6 +283,7 @@ export async function POST(req: NextRequest) {
       if (familyMember?.user_id) {
         userId = familyMember.user_id;
         userName = familyMember.name || userName;
+        isFamilyMemberChat = true;
       }
     }
 
@@ -1082,6 +1084,13 @@ export async function POST(req: NextRequest) {
       /^set\s+budget\s*(?:for)?\s*/i.test(rawText.trim());
 
     if (isSetBudget) {
+      if (isFamilyMemberChat) {
+        await sendTelegramMessage({
+          chatId,
+          text: "🔒 Only the primary account owner can modify monthly budgets.",
+        });
+        return NextResponse.json({ status: "forbidden_family_scope" });
+      }
       let catInput = aiMediaParsed?.category || "";
       let amt = aiMediaParsed?.amount || 0;
 
@@ -1094,7 +1103,8 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (!catInput || !Number.isFinite(amt) || amt <= 0) {
+      const MAX_TELEGRAM_BUDGET = 10_000_000;
+      if (!catInput || catInput.length > 60 || !Number.isFinite(amt) || amt <= 0 || amt > MAX_TELEGRAM_BUDGET) {
         await sendTelegramMessage({
           chatId,
           text:
@@ -1988,7 +1998,7 @@ export async function POST(req: NextRequest) {
       await releaseIdempotency(claimedUpdateKey).catch(() => {});
     }
     const message = safeServerErrorMessage(err, "Internal server error");
-    console.error("[Telegram Webhook] Error:", err);
+    logger.error("Telegram webhook error", "TelegramWebhook", err);
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -8,6 +8,7 @@ import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getProtectedAccountReason } from "@/utils/accountGuards";
 import { roundMoney, subMoney } from "@/utils/money";
 import { logger } from "@/utils/logger";
+import { isMissingRpcError } from "@/utils/supabaseErrors";
 import {
   deleteAccountCreditMetaFallback,
   getUserAccountCreditMetaMap,
@@ -56,13 +57,6 @@ const AccountPatchSchema = z
   .refine((v) => Object.values(v).some((val) => val !== undefined), {
     message: "At least one account field must be provided.",
   });
-
-function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "PGRST202" || err.code === "42883") return true;
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("could not find the function") || msg.includes("does not exist");
-}
 
 interface AccountInspection {
   account: {

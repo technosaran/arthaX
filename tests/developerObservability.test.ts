@@ -655,5 +655,56 @@ describe("Developer Observability & Admin Security Suite", () => {
       expect(formatted).toContain('"access_token":"[REDACTED]"');
       errSpy.mockRestore();
     });
+
+    it("evaluates actionable alerts for backups, Redis, Python engine overload, statement imports, reconciliation, FX, and API 5xx and precaches offline.js", async () => {
+      const fs = await import("fs");
+      const path = await import("path");
+      const swSrc = fs.readFileSync(path.resolve(process.cwd(), "public/sw.js"), "utf8");
+      expect(swSrc).toContain("'/offline.js'");
+
+      const {
+        resetOperationalTelemetryForTests,
+        recordBackupAlertTelemetry,
+        recordParserTelemetry,
+        recordReconciliationTelemetry,
+        recordMarketDataTelemetry,
+        recordApiFailureTelemetry,
+        evaluateOperationalAlerts,
+      } = await import("@/utils/telemetry");
+
+      resetOperationalTelemetryForTests();
+      recordBackupAlertTelemetry({
+        failedBackups: 1,
+        missedSchedules: 1,
+        failedRestoreVerifications: 1,
+      });
+      recordParserTelemetry({ outcome: "failed", fileType: "pdf", durationMs: 10 });
+      recordReconciliationTelemetry(2, 1);
+      for (let i = 0; i < 5; i++) {
+        recordMarketDataTelemetry({ provider: "fx", freshness: "stale", providerLatencyMs: 5 });
+        recordApiFailureTelemetry(502, "/api/v1/analytics");
+      }
+
+      const alerts = evaluateOperationalAlerts({
+        redisUnhealthy: true,
+        pythonUnhealthy: true,
+        pythonConsecutiveFailures: 4,
+      });
+      const codes = alerts.map((a) => a.code);
+      expect(codes).toEqual(
+        expect.arrayContaining([
+          "FAILED_BACKUPS",
+          "MISSED_BACKUP_SCHEDULE",
+          "FAILED_RESTORE_VERIFICATION",
+          "REDIS_OUTAGE",
+          "PYTHON_ENGINE_OVERLOAD",
+          "FAILED_STATEMENT_IMPORTS",
+          "RECONCILIATION_ERRORS",
+          "STALE_FX_INPUTS",
+          "REPEATED_API_FAILURES",
+        ])
+      );
+      resetOperationalTelemetryForTests();
+    });
   });
 });

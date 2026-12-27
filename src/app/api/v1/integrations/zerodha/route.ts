@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const status = await getZerodhaIntegration(userId);
+    const status = await getZerodhaIntegration(userId, { allowAutoProvision: false });
     const autoCreds = getAutoLoginCredentials(status.integration, userId);
 
     return apiSuccess(

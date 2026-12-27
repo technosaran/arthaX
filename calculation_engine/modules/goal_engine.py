@@ -24,7 +24,7 @@ from ..core.precision import (
     quantize_currency,
     to_decimal,
 )
-from ..core.validators import parse_iso_date, today_ist
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 
 
 # Category-specific annual inflation defaults (%)
@@ -658,7 +658,7 @@ class GoalPlanningEngine(BaseCalculator):
         Evaluates a single financial goal (inflation adjustment, exact & step-up SIP solver,
         GBM Monte Carlo feasibility, glide-path allocation) and/or multi-goal surplus allocation.
         """
-        currency = str(inputs.get("currency") or DEFAULT_CURRENCY)
+        currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
         reference_date = inputs.get("reference_date")
         goals_list = inputs.get("goals")
 

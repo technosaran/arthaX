@@ -1,6 +1,6 @@
 # ArthaX Financial Calculation Contracts & Parity Gates
 
-**Updated:** 2026-12-25  
+**Updated:** 2026-12-27  
 **Contract Version:** `2.0.0`  
 **Golden Corpus:** [tests/fixtures/cross_engine_golden_corpus.json](../../tests/fixtures/cross_engine_golden_corpus.json)  
 **Parity Suites:** `tests/crossEngineGoldenParity.test.ts`, `calculation_engine/testing/unit_tests/test_cross_engine_golden_parity.py`, `tests/goldenFinancialParity.test.ts`
@@ -38,8 +38,9 @@ ArthaX supports two explicitly named net-worth valuation policies across Python,
 ## 3. Rounding, Missing Data & Timestamp Semantics
 
 - **Precision & Rounding:**
-  - Python uses `decimal.Decimal` (`ROUND_HALF_UP`, intermediate context precision `>= 60`).
-  - TypeScript uses BigInt integer-paise fixed-point arithmetic (`src/utils/money.ts`, `ROUND_HALF_UP`).
+  - Python uses `decimal.Decimal` (`ROUND_HALF_UP`, intermediate context precision `>= 60`) and `today_ist()` for statutory/ledger dates across bank & investment ingestion.
+  - TypeScript uses BigInt integer-paise fixed-point arithmetic (`src/utils/money.ts` `parseDecimalToScaledBigInt` / `roundHalfAwayFromZeroDivBigInt`, `ROUND_HALF_UP`), including `wealthForecastEngine.ts`.
+  - Mobile (`mobile/src/engine/afceCore.ts`) preserves integer-paise arithmetic and supports signed reversals across balance/transaction adjustments.
   - Both engines must match `cross_engine_golden_corpus.json` (`rounding_half_up`) identically.
 - **Missing-Data Behavior (`CalculationStatus`):**
   - `VALID`: All required inputs and live market/FX quotes present.

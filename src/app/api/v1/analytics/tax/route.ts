@@ -35,7 +35,6 @@ import {
   MfProvenanceAssessment,
 } from "@/utils/mfMetadataVerifier";
 import {
-  checkAndAutoUpdateTaxRules,
   getCachedAutoTaxRecord,
 } from "@/utils/taxAutoUpdater";
 import {
@@ -552,18 +551,8 @@ async function computeTaxAnalysis(
   ]);
 
   const autoRecord = initialAutoRecord;
-  if (
-    !autoRecord &&
-    explicitOverride === undefined &&
-    process.env.NODE_ENV !== "test" &&
-    (process.env.TAX_RULES_FEED_URL || process.env.GEMINI_API_KEY)
-  ) {
-    // Warm Redis in background instead of blocking user GET latency on external feed / Gemini calls
-    void checkAndAutoUpdateTaxRules({ assessmentYear }).catch(() => {});
-  }
-
   // Unapproved AI/feed proposals must never silently alter live tax calculations.
-  // Only explicit per-request overrides or user/admin-approved persisted overrides apply.
+  // GET remains strictly read-only; tax rule updates run only via explicit cron / admin POST endpoints.
   const override = explicitOverride !== undefined ? explicitOverride : savedOverride ?? null;
   const preset = resolveTaxYearPreset(assessmentYear, override);
   const rules = preset.rules;

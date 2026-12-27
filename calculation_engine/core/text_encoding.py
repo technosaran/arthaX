@@ -7,6 +7,8 @@ Preserves raw base64 bytes and diagnostic details when decoding fails.
 import base64
 from typing import Any, Dict, List, Optional, Tuple
 
+MAX_CSV_ROWS = 50_000
+
 
 def decode_csv_bytes(content: bytes) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
     """

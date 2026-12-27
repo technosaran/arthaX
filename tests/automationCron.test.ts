@@ -17,6 +17,7 @@ vi.mock("@/utils/supabase/admin", () => ({
             user_id: "user-123",
             email_address: "test@example.com",
             sync_status: "ACTIVE",
+            auto_sync_enabled: true,
           },
         ],
         error: null,

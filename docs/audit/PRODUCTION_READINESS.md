@@ -1,5 +1,7 @@
 # ArthaX — Production Readiness Report
 
+> **Historical Snapshot Notice:** This report reflects the `2026-12-18` audit checkpoint. The authoritative readiness report is [docs/PRODUCTION_READINESS.md](../PRODUCTION_READINESS.md).
+
 **Audit Date:** 2026-12-18  
 **Verified Commits:** `1c20c49` -> `c61bb70` -> `e091d2f` -> `6030bd7` -> `f26eefa` -> `60d71aef` -> current remediation release (`main`)  
 **Production URL:** `https://arthax.vercel.app`

@@ -17,6 +17,7 @@ import { enrichAmbiguousTransactions } from "@/utils/statementEnricher";
 import { validateUploadedStatementFile } from "@/lib/backend/uploadValidation";
 import { recordParserTelemetry } from "@/utils/telemetry";
 import { emitDurableParserTelemetry } from "@/lib/backend/durableTelemetry";
+import { isMissingRpcError } from "@/utils/supabaseErrors";
 import {
   filterRowsFromLaunchCutoff,
   isBeforeLaunchCutoff,
@@ -28,13 +29,6 @@ export const maxDuration = 120;
 
 const VERCEL_SAFE_MULTIPART_MAX_BYTES = Math.floor(3.2 * 1024 * 1024);
 const STATEMENT_PARSE_TIMEOUT_MS = 90_000;
-
-function isMissingRpcError(err: { code?: string; message?: string } | null | undefined): boolean {
-  if (!err) return false;
-  if (err.code === "PGRST202" || err.code === "42883") return true;
-  const msg = (err.message || "").toLowerCase();
-  return msg.includes("could not find the function") || msg.includes("does not exist");
-}
 
 function buildBlockedStatementResponse(params: {
   reconciliationTier: string;

@@ -3,10 +3,11 @@
  * Handles offline caching, asset delivery, and connectivity fallbacks.
  */
 
-const CACHE_NAME = 'arthax-pwa-v1.0.3';
+const CACHE_NAME = 'arthax-pwa-v1.0.4';
 
 const PRECACHE_RESOURCES = [
   '/offline.html',
+  '/offline.js',
   '/manifest.webmanifest',
   '/icon-192x192.png',
   '/icon-512x512.png',

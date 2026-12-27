@@ -23,6 +23,7 @@ import {
   verifyBackupFile,
   verifySha256File,
 } from "../scripts/backupCrypto.mjs";
+import { evaluateBackupHealth } from "../scripts/checkBackupHealth.mjs";
 
 const TEST_PASSPHRASE = "ArthaX-Test-Backup-Passphrase-2026-Strong!";
 const ALT_PASSPHRASE = "ArthaX-Wrong-Backup-Passphrase-9999-Alt!";
@@ -469,6 +470,9 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
       expect(yml).toContain("scripts/backupCrypto.mjs encrypt");
       expect(yml).toContain("scripts/backupCrypto.mjs verify");
       expect(yml).toContain("scripts/verifyBackupRestore.sh");
+      expect(yml).toContain('BACKUP_VERIFY_STRICT_ALL: "1"');
+      expect(yml).toContain("retry_dump");
+      expect(yml).toContain("supabase-backup-v2-");
       expect(yml).toContain("postgres:17-alpine");
       expect(yml).toContain("gzip -t");
       expect(yml).toContain("sha256sum -c");
@@ -525,6 +529,77 @@ describe("Backup Security, Authenticated Encryption & Recovery Verification", ()
       expect(drDoc).toContain("--allow-legacy-cbc");
       expect(drDoc).toContain("BACKUP_ENCRYPTION_PASSPHRASE");
       expect(drDoc).toContain("postgres:17-alpine");
+    });
+
+    it("detects missed schedules, stalled queues, failed runs, and expired retention artifacts in checkBackupHealth", () => {
+      const now = new Date("2026-12-27T12:00:00Z");
+      const healthy = evaluateBackupHealth({
+        now,
+        runs: [
+          {
+            id: 1001,
+            event: "schedule",
+            status: "completed",
+            conclusion: "success",
+            updated_at: "2026-12-27T02:10:00Z",
+          },
+        ],
+        artifacts: [
+          {
+            name: "supabase-encrypted-backup-1001",
+            expired: false,
+            size_in_bytes: 81920,
+            created_at: "2026-12-27T02:10:00Z",
+            expires_at: "2027-01-26T02:10:00Z",
+          },
+        ],
+      });
+      expect(healthy.healthy).toBe(true);
+      expect(healthy.issues).toHaveLength(0);
+      expect(healthy.warnings).toHaveLength(0);
+      expect(healthy.activeArtifactCount).toBe(1);
+
+      const unhealthy = evaluateBackupHealth({
+        now,
+        runs: [
+          {
+            id: 900,
+            event: "schedule",
+            status: "completed",
+            conclusion: "success",
+            updated_at: "2026-12-25T02:10:00Z",
+          },
+          {
+            id: 901,
+            event: "schedule",
+            status: "completed",
+            conclusion: "failure",
+            updated_at: "2026-12-26T02:10:00Z",
+          },
+          {
+            id: 902,
+            event: "schedule",
+            status: "pending",
+            conclusion: null,
+            updated_at: "2026-12-27T02:10:00Z",
+          },
+        ],
+        artifacts: [
+          {
+            name: "supabase-encrypted-backup-900",
+            expired: true,
+            size_in_bytes: 81920,
+            created_at: "2026-12-25T02:10:00Z",
+            expires_at: "2026-12-26T02:10:00Z",
+          },
+        ],
+      });
+      expect(unhealthy.healthy).toBe(false);
+      const codes = unhealthy.issues.map((i: { code: string }) => i.code);
+      expect(codes).toContain("STALLED_BACKUP_QUEUE");
+      expect(codes).toContain("MISSED_BACKUP_SCHEDULE");
+      expect(codes).toContain("LATEST_BACKUP_FAILED");
+      expect(codes).toContain("BACKUP_RETENTION_ARTIFACT_MISSING");
     });
   });
 

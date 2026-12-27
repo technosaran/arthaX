@@ -5,7 +5,6 @@ import { apiError, apiNotFound, apiSuccess } from "@/utils/apiResponse";
 import { invalidateUserCaches } from "@/lib/backend/cacheInvalidation";
 import { getMonthBounds, isValidUuid, parseIntParam, parseMonthParam } from "@/lib/backend/queryParams";
 import { getLocalDateString } from "@/utils/monthUtils";
-import { reconcileInternalTransfers } from "@/utils/transfers";
 import { isBeforeLaunchCutoff } from "@/utils/launchCutoff";
 import { logger } from "@/utils/logger";
 
@@ -47,35 +46,7 @@ export const GET = createApiRoute({
       cursorDate = cDate;
       cursorId = cId || null;
     }
-    const shouldReconcile = query.get("reconcile") === "1" || query.get("reconcile") === "true";
-
-    let reconciliation: {
-      transfersReconciled: number;
-      expensesCleaned: number;
-      incomeCleaned: number;
-    } | null = null;
-    if (shouldReconcile) {
-      const lookbackDays = parseIntParam(query.get("lookback_days"), 365, 7, 3650);
-      const recRes = await reconcileInternalTransfers(userId!, lookbackDays);
-      if (recRes.success) {
-        reconciliation = {
-          transfersReconciled: recRes.transfersReconciled,
-          expensesCleaned: recRes.expensesCleaned,
-          incomeCleaned: recRes.incomeCleaned,
-        };
-        if (recRes.transfersReconciled > 0 || recRes.expensesCleaned > 0 || recRes.incomeCleaned > 0) {
-          await invalidateUserCaches(userId!, [
-            "EXPENSES",
-            "INCOME",
-            "ACCOUNTS",
-            "TRANSFERS",
-            "LEDGER",
-            "BUDGETS",
-            "ANALYTICS",
-          ]);
-        }
-      }
-    }
+    const reconciliation: null = null;
 
     let q = supabaseAdmin
       .from("transfers")

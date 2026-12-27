@@ -16,7 +16,7 @@ from ..core.precision import (
     quantize_currency,
     to_decimal,
 )
-from ..core.validators import parse_iso_date, validate_currency_code
+from ..core.validators import parse_iso_date, today_ist, validate_currency_code
 
 
 def _round2(val: Any) -> float:
@@ -111,7 +111,7 @@ def analyze_real_estate(inputs: Dict[str, Any]) -> Dict[str, Any]:
 
 def analyze_insurance(inputs: Dict[str, Any]) -> Dict[str, Any]:
     currency = validate_currency_code(inputs.get("currency") or DEFAULT_CURRENCY)
-    as_of = parse_iso_date(inputs.get("as_of_date")) or date.today()
+    as_of = parse_iso_date(inputs.get("as_of_date")) or today_ist()
     policies = inputs.get("policies") or []
 
     annual_income = _d0(inputs.get("annual_income", 0))
