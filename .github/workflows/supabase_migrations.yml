@@ -205,7 +205,9 @@ jobs:
     needs:
       - verify-migrations-pglite
       - deploy-staging
-    if: github.event_name == 'workflow_dispatch' && inputs.apply_production == true
+    # Automatically promote to production only after PGlite validation and staging deployment/RLS verification succeed.
+    # Manual dispatch remains available as an explicit recovery/maintenance path.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.apply_production == true)
     environment: production
 
     steps:
