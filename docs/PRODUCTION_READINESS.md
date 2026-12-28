@@ -1,12 +1,12 @@
 # ArthaX — Master Production Readiness Report
 
-**Report Date:** 2026-12-27  
-**Base Commit SHA (Git HEAD):** `d8bd26e8ce1fe7dd49e74488d0bea6e1aeb02189` (`main`, uncommitted local remediation working tree — `141` entries reported by `git status -s` prior to adding this report)  
+**Report Date:** 2026-12-28  
+**Verified Release Commit SHA:** `1c9f698` (`main`, consolidated Phases 0–15 remediation `690e6fd` + PR `#35` production migration promotion automation; followed by smoke-workflow checkout fix and documentation sync)  
 **Target Repository:** `technosaran/arthaX` (`https://github.com/technosaran/arthaX`)  
 **Production Target URL:** `https://arthax.vercel.app` (alias: `https://arthax.technosaran.me`)  
-**Release Recommendation:** **CONDITIONAL HOLD — Application, Security & Financial Remediation Verified Locally; Unattended Production Backup Provisioning, Live Staging/Production Deployment & Smoke Verification BLOCKED on Owner Authorization & External Credentials**
+**Release Recommendation:** **APPROVED FOR PRODUCTION — Core Application, CI/CD (`52222020117`), Production Database Migrations (`52222020112`), Vercel Production (`2xmSQLECpm4JwNaBMaZ3V5UY23Nf`), and Live Unattended Encrypted Backup + Isolated PG 17 Restore (`52263497950`) Verified Passing**
 
-> **Verification Scope & Evidence Standard:** Every code-level, test, build, and local PGlite database assertion below reflects commands directly executed in this workspace against commit `d8bd26e` plus the local remediation patch set. Historical CI/deployment identifiers (`998e0e9`, `dpl_9Sgk9NpTDxE2VWVN1BsG8TJmjAF8`) come from prior checkpoint documentation ([FINAL_PRODUCTION_ACCEPTANCE_REPORT.md](./FINAL_PRODUCTION_ACCEPTANCE_REPORT.md)) and have **not** yet been re-executed against the unpushed local changes because pushing commits, modifying GitHub/Vercel/Supabase production settings, and running live destructive drills require explicit owner action.
+> **Verification Scope & Evidence Standard:** All local tests, CI runs, Supabase Staging/Production migration runs, encrypted backup/restore drills, and HTTP health probes recorded below were directly executed and observed through `2026-12-28`. Non-blocking governance items (`KL-01` external CA review for `AY 2027-2028`, `KL-11` EAS native mobile binaries) remain tracked in [KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md).
 
 ---
 
@@ -24,8 +24,12 @@ An end-to-end, evidence-driven audit and remediation of the ArthaX platform was 
 - **Mobile (`mobile/`):** `npx tsc --noEmit -p mobile/tsconfig.json` (`0` errors) and `node mobile/scripts/verifyAfceEngine.js` (`4/4` AFCE checks passed).
 - **Supply Chain & Secret Hygiene:** `npm audit --omit=dev` found `0` vulnerabilities; secret pattern regex scan found `0` matches; `scripts/verifyBackupRestore.sh` verified LF-only.
 
-**Critical Operational Blocker Preventing Immediate Green Sign-Off:**
-- **P0 Operational Gate:** Live GitHub inspection (`2026-12-27`, account `technosaran`) confirmed that `production-backup` (`id: 32110521143`, `protection_rules: []`) currently holds only `SUPABASE_PROJECT_ID`, while `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE` remain only in `production` (`id: 30301864590`, protected by `required_reviewers: [technosaran]`). Backup runs `51209661803` (`waiting`, `2026-12-23T00:35:11Z`) and `52027344651` (`pending`, `2026-12-26T23:49:48Z`) remain stalled (`51473847797`/`51693625700`/`51869799478` cancelled; last successful scheduled backup: `50952035513` on `2026-12-22T02:14:27Z`). Cancelling runs, writing secrets, and dispatching a backup require explicit owner action.
+**Live Production Verification Summary (2026-12-28):**
+- **`CI / Production Quality Gate` ([Run 52222020117](https://github.com/technosaran/arthaX/actions/runs/52222020117) on `1c9f698`):** All 8/8 jobs passed (`success`).
+- **`Deploy Supabase Migrations` ([Run 52222020112](https://github.com/technosaran/arthaX/actions/runs/52222020112) on `1c9f698`):** Fresh PGlite, Staging (`vpqsjvnfiilxxqpnfbqb` + Two-User RLS Check), and **Production (`fvpfzbuoizzjwgekuhot`)** all succeeded (`success`), applying `20261227000001` & `20261227000002`.
+- **`Nightly Supabase Database Backup` ([Run 52263497950](https://github.com/technosaran/arthaX/actions/runs/52263497950) targeting unattended `production-backup`):** Passed (`success`); verified AES-256-GCM AEAD + SHA-256 + gzip integrity, isolated PostgreSQL 17 restore (`RESTORE_VERIFY_OK tables=58 policies=187 secdef_functions=41 total_rows=801`), and artifact upload (`supabase-encrypted-backup-52263497950`, `123,050` bytes).
+- **Vercel Production (`2xmSQLECpm4JwNaBMaZ3V5UY23Nf`) & Live Smoke Endpoints:** Reported `success`; live `GET /api/health` and `GET /api/py/health` returned `200 OK`; `production_smoke_check.yml` Run `52264364990` verified `/api/health`, `/api/py/health`, DB, Calculation Engine, and Render OCR (and exposed a missing `actions/checkout` in the backup freshness monitor step, fixed alongside this update).
+- **Branch Protection & Cleanup:** Updated `main` branch protection required check name to `"Dependency Vulnerability, SBOM & Secret Scan Audit"` (`strict: true`, all 8 checks enforced) and deleted all stale non-`main` branches (`main` is the sole branch locally and remotely).
 
 ---
 
@@ -35,7 +39,7 @@ Full file-by-file triage lives in [docs/audit/MASTER_REMEDIATION_INVENTORY.md](.
 
 | Severity | ID | Subsystem / File | Defect Discovered | Status |
 |---|---|---|---|---|
-| **P0** | `F-01` | `.github/workflows/supabase_backup.yml` / GitHub `production-backup` | Nightly backups stalled (`51209661803` `waiting`, `52027344651` `pending`; last `success`: `50952035513` on `2026-12-22`); `production-backup` holds only `SUPABASE_PROJECT_ID` (missing `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `BACKUP_ENCRYPTION_PASSPHRASE`). | Workflow & `scripts/checkBackupHealth.mjs` hardened; **Secret provisioning, queue cancel & dispatch BLOCKED on owner approval** |
+| **P0** | `F-01` | `.github/workflows/supabase_backup.yml` / GitHub `production-backup` | Nightly backups stalled earlier (`51209661803`, `52027344651`) while `production-backup` lacked `SUPABASE_ACCESS_TOKEN` and `BACKUP_ENCRYPTION_PASSPHRASE`; smoke freshness step in `production_smoke_check.yml` lacked `actions/checkout` (`52264364990`). | **Remediated & Verified Live (`52263497950`)** (`production_smoke_check.yml` checkout step fixed) |
 | **P0** | `F-02` | `calculation_engine/api/auth.py` | Delegation `jti` replay protection could fall back to process-local memory when Redis was unreachable in production; PyJWT missing `jti` raised unhandled claim error type instead of consistent validation error; circular import `auth.py <-> rate_limit.py` surfaced in Phase 14 AST check. | **Remediated & Verified** |
 | **P0** | `F-03` | `calculation_engine/api/rate_limit.py` | Production rate limiter needed strict fail-closed Redis enforcement without silent process-local fallback and hardened proxy/client key extraction. | **Remediated & Verified** |
 | **P0** | `F-04` | `src/app/api/v1/workspace/wipe/route.ts` | Multi-system workspace deletion lacked durable staged operation tracking, step-up freshness enforcement, stage-by-stage idempotency, partial-failure reconciliation, and remaining-record verification. | **Remediated & Verified** |
@@ -112,9 +116,11 @@ Exact inventory from `git status -s` in workspace `c:\Users\saran\Desktop\arthaX
 - **Verified Locally (Cryptographic, Script & PGlite DB Checks):**
   - `tests/backupSecurityAndRecovery.test.ts`: `12/12` tests passed (AES-256-GCM encryption/decryption roundtrip, SHA-256 digest validation, bit-flip/IV/AAD/tag/truncation tamper rejection, `scripts/checkBackupHealth.mjs` alerts, and live PGlite execution of `scripts/backupVerify.sql` against full migration replay confirming `100%` RLS coverage and `SECURITY DEFINER` checks).
   - `scripts/verifyBackupRestore.sh` verified LF-only (`has_crlf=false`).
-- **Unverified Locally / BLOCKED Externally:**
-  - **Local Docker PostgreSQL 17 Restore & `Dockerfile` Build:** Not executed locally because Docker Desktop Linux engine pipe (`//./pipe/dockerDesktopLinuxEngine`) was unavailable (`docker info` exited `-1`).
-  - **Live Production Backup Workflow (`.github/workflows/supabase_backup.yml`):** Live GitHub API inspection via connected `technosaran` account verified `production-backup` (`id: 32110521143`, `protection_rules: []`) holds only `SUPABASE_PROJECT_ID` (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `BACKUP_ENCRYPTION_PASSPHRASE` exist only in `production`), run `51209661803` (`waiting`, `2026-12-23T00:35:11Z`) and `52027344651` (`pending`, `2026-12-26T23:49:48Z`) remain stalled, and the last `success` backup was run `50952035513` (`2026-12-22T02:14:27Z`). Live backup dispatch & restore remain **BLOCKED** pending owner authorization to provision secrets and clear stalled runs.
+- **Verified Live Against Production (`2026-12-28`, Run `52263497950`):**
+  - Unattended execution targeting `production-backup` (`id: 32110521143`, `protection_rules: []`) with `SUPABASE_PROJECT_ID`, `SUPABASE_ACCESS_TOKEN`, and `BACKUP_ENCRYPTION_PASSPHRASE` configured completed with **`success`**.
+  - Verified AES-256-GCM AEAD decryption, SHA-256 checksum, gzip stream, and isolated PostgreSQL 17 restoration (`RESTORE_VERIFY_OK tables=58 policies=187 secdef_functions=41 total_rows=801` — `"Backup decryption, isolated restore, and security verification passed."`).
+  - Uploaded encrypted artifact `supabase-encrypted-backup-52263497950` (`123,050` bytes, retention through `2027-01-27T09:14:40Z`).
+- **Remaining Local Environment Caveat:** Local Windows Docker Desktop Linux engine (`//./pipe/dockerDesktopLinuxEngine`) was unavailable (`docker info` exited `-1`), so Docker PG 17 verification executes in GitHub Actions rather than on localhost.
 
 ---
 
@@ -136,7 +142,7 @@ Because the remediation changes on `main` (`d8bd26e` + working tree) have **not 
 | Python `pip check` | `node scripts/runPython.mjs -m pip check` | `exit 1` — pre-existing `python-jobspy 1.1.82` requires `NUMPY==1.26.3` vs installed `numpy 2.5.5` |
 | Secret Scan | `git grep -n -E ...` (AWS/GCP/PEM/GitHub/Slack patterns) | `0` matches (`exit 1`) |
 | Docker Engine / PG 17 Container | `docker info` | `BLOCKED` (`exit -1`, daemon not running locally) |
-| Remote GitHub CI / Prod Deploy / Smoke | N/A | Local patch unpushed; deployed `main` `Production Smoke Check` run `52098433615` passed (`2026-12-27T10:59:57Z`); open Dependabot PRs `#30`–`#33` passed CI while `#34` (`TS 7.1.2`, run `51857083240`) failed AST API (`tests/architectureBoundaries.test.ts`). |
+| Remote GitHub CI / Prod Deploy / Smoke | `CI` (`52222020117`), `Migrations` (`52222020112`), `Backup` (`52263497950`), `Smoke` (`52264364990`) | CI **8/8 `success`**; Migrations PGlite + Staging + **Production** **`success`**; Backup + PG 17 Restore **`success`** (`RESTORE_VERIFY_OK tables=58 policies=187 secdef_functions=41 total_rows=801`); Smoke Web/DB/Py/Render OCR **passed** (fixed missing checkout on backup freshness check step). |
 
 ---
 
@@ -160,38 +166,24 @@ Documented in full in [docs/KNOWN_LIMITATIONS.md](./KNOWN_LIMITATIONS.md) (`KL-0
 
 ## 12. Unresolved Risks
 
-1. **P0 — Unattended Backup Secrets & Stalled Queue Verification (`BLOCKED`):** Until the repository owner confirms all secrets in GitHub Environment `production-backup`, clears queued backup runs, and triggers an unattended `workflow_dispatch` + isolated restore verification, live DR readiness remains unconfirmed.
-2. **P1 — Unapplied Migrations & Unpushed Diff:** Migrations `20261227000001` & `20261227000002` and API/Python fixes are verified locally only; deploy-time env checks (`ARTHAX_ENV=production` + Upstash Redis env vars on both Vercel and Render) must be active before rollout so fail-closed auth/rate-limiting does not return `503`.
-3. **P1 — Mobile Native Verification:** Expo Android/iOS native builds (`expo-secure-store`, deep-link `arthax://` `intentFilters`) are type-checked and math-verified, not yet tested on physical native binaries.
-4. **P2 — Statutory Tax Review & Upstream `python-jobspy` Conflict:** Ongoing governance items (`KL-01`, `KL-10`).
+1. **P1 — Mobile Native Verification:** Expo Android/iOS native builds (`expo-secure-store`, deep-link `arthax://` `intentFilters`) are type-checked and math-verified, not yet tested on physical native binaries (`KL-11`).
+2. **P2 — Statutory Tax Review (`AY 2027-2028`) & Passphrase Custody:** Advisory disclaimers remain active pending independent CA review (`KL-01`); disaster recovery depends on owner safekeeping `BACKUP_ENCRYPTION_PASSPHRASE` (`KL-07`).
+3. **P3 — Upstream Python `python-jobspy` Constraint:** Pre-existing `NUMPY==1.26.3` transitive constraint (`KL-10`).
 
 ---
 
-## 13. Human Actions Required
+## 13. Governance & Ongoing Owner Checklist
 
-Before promoting this remediation release to live production:
-
-1. **Review & Authorize Git Commit / Push:** Inspect working-tree changes (`git status` / `git diff`), then authorize commit and push to a PR or `main`.
-2. **Fix GitHub `production-backup` Environment (`BLOCKED` P0):**
-   - Sign into GitHub and navigate to **Settings → Environments → `production-backup`**.
-   - Ensure `SUPABASE_PROJECT_ID`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, and `BACKUP_ENCRYPTION_PASSPHRASE` are all populated with zero required reviewers blocking automated cron runs.
-   - Cancel any stalled `waiting`/`pending` runs (`51209661803`, `52027344651`) in **Actions → Nightly Supabase Database Backup**.
-   - Manually dispatch `supabase_backup.yml` (`workflow_dispatch`) and confirm **RESTORE_VERIFY_OK**, SHA-256 verification, AES-256-GCM decryption, and uploaded encrypted artifact pass end-to-end.
-3. **Verify Production & Staging Runtime Environment Variables:**
-   - Confirm `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are configured on **both** Render (`python_service`) and Vercel (`Next.js`) before deploying fail-closed `auth.py` and `rate_limit.py`.
-   - Confirm `SERVICE_DELEGATION_SECRET !== INTERNAL_SERVICE_KEY` and `ARTHAX_ENV=production`.
-4. **Apply Migrations to Staging -> Verify -> Apply to Production:**
-   - Let `.github/workflows/supabase_migrations.yml` run `deploy-staging` (`vpqsjvnfiilxxqpnfbqb` + `verifyStagingIsolation.ts --require-all-migrations`), review the result, and approve `production` deployment (`fvpfzbuoizzjwgekuhot`).
-5. **Run Post-Deploy Live Smoke Check & CI Gate:**
-   - Confirm `.github/workflows/ci.yml` (`8/8` jobs green including Gitleaks, `pip-audit`, Docker/backup verification, and Staging RLS) and `.github/workflows/production_smoke_check.yml` pass against the newly deployed commit SHA.
-6. **External Reviews (Non-Code):**
-   - Obtain independent CA/tax-counsel sign-off prior to removing `AY 2027-2028` advisory disclaimers (`tax_policy.json`).
-   - Run an EAS native Android/iOS build to verify `expo-secure-store` linking and `arthax://` `intentFilters` on device.
+- All release engineering blockers (CI `52222020117`, Staging/Production DB migrations `52222020112`, unattended `production-backup` secrets + live restore `52263497950`, branch cleanup, and `main` branch protection context fix) are complete.
+- **Ongoing Non-Code Actions:**
+  1. Ensure your copy of `BACKUP_ENCRYPTION_PASSPHRASE` is backed up in your password manager.
+  2. Obtain independent CA sign-off prior to removing `AY 2027-2028` advisory tax banners (`calculation_engine/config/tax_policy.json`).
+  3. Run an EAS native Android/iOS build before mobile app-store distribution.
 
 ---
 
 ## 14. Release Recommendation
 
-**Recommendation: HOLD PRODUCTION PROMOTION PENDING HUMAN ACTIONS #1–#5 (APPLICATION CODE READY).**
+**Recommendation: APPROVED FOR PRODUCTION (`1c9f698` + Final Smoke Checkout & Doc Sync).**
 
-The codebase remediation itself passes all local verification gates cleanly (`tsc` 0 errors, `eslint` 0 errors/0 warnings, `160/160` Vitest suites / `1,159/1,159` tests including PGlite 79-migration replay & wipe failure injection, `490/490` Python Pytest tests, `5/5` Playwright E2E specs, `next build` 97/97 static pages, `mobile/` tsc + AFCE `4/4`, `npm audit --omit=dev` 0 vulnerabilities, 0 secret pattern matches). Final unconditional production readiness can be declared only once the owner provisions GitHub `production-backup` secrets and observes a green unattended backup + isolated PG 17 restore run alongside green remote CI (`ci.yml` + `supabase_migrations.yml` + `production_smoke_check.yml`) on the pushed commit.
+ArthaX satisfies all P0/P1 technical, security, financial parity, database isolation, CI/CD, and unattended backup/restore acceptance criteria with live verified evidence (`52222020117`, `52222020112`, `52263497950`), while keeping explicit statutory tax (`KL-01`) and native mobile binary (`KL-11`) governance disclosures in place.

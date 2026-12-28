@@ -109,6 +109,13 @@ jobs:
           print("Production smoke check passed (Web, DB, CalcEngine, Vercel Python & Render OCR verified).")
           EOF
 
+      - name: Checkout backup health monitor script
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/checkBackupHealth.mjs
+
       - name: Check Nightly Backup Freshness & Artifact Retention
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
