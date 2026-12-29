@@ -2406,6 +2406,166 @@ export type Database = {
         }
         Relationships: []
       }
+      ledger_accounts: {
+        Row: {
+          account_code: string
+          account_type: string
+          created_at: string
+          currency: string
+          id: string
+          is_active: boolean
+          is_system: boolean
+          linked_account_id: string | null
+          name: string
+          normal_balance: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          account_code: string
+          account_type: string
+          created_at?: string
+          currency?: string
+          id?: string
+          is_active?: boolean
+          is_system?: boolean
+          linked_account_id?: string | null
+          name: string
+          normal_balance: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          account_code?: string
+          account_type?: string
+          created_at?: string
+          currency?: string
+          id?: string
+          is_active?: boolean
+          is_system?: boolean
+          linked_account_id?: string | null
+          name?: string
+          normal_balance?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ledger_accounts_linked_account_id_fkey"
+            columns: ["linked_account_id"]
+            isOneToOne: false
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ledger_journals: {
+        Row: {
+          created_at: string
+          currency: string
+          description: string
+          entry_date: string
+          entry_type: string
+          id: string
+          idempotency_key: string | null
+          metadata: Json
+          reverses_journal_id: string | null
+          source_id: string | null
+          source_table: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          currency?: string
+          description: string
+          entry_date?: string
+          entry_type?: string
+          id?: string
+          idempotency_key?: string | null
+          metadata?: Json
+          reverses_journal_id?: string | null
+          source_id?: string | null
+          source_table?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          currency?: string
+          description?: string
+          entry_date?: string
+          entry_type?: string
+          id?: string
+          idempotency_key?: string | null
+          metadata?: Json
+          reverses_journal_id?: string | null
+          source_id?: string | null
+          source_table?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ledger_journals_reverses_journal_id_fkey"
+            columns: ["reverses_journal_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_journals"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ledger_postings: {
+        Row: {
+          amount_paise: number
+          created_at: string
+          currency: string
+          direction: string
+          id: string
+          journal_id: string
+          ledger_account_id: string
+          memo: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_paise: number
+          created_at?: string
+          currency?: string
+          direction: string
+          id?: string
+          journal_id: string
+          ledger_account_id: string
+          memo?: string | null
+          user_id: string
+        }
+        Update: {
+          amount_paise?: number
+          created_at?: string
+          currency?: string
+          direction?: string
+          id?: string
+          journal_id?: string
+          ledger_account_id?: string
+          memo?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ledger_postings_journal_id_fkey"
+            columns: ["journal_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_journals"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ledger_postings_ledger_account_id_fkey"
+            columns: ["ledger_account_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_accounts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       loans: {
         Row: {
           annual_interest_rate: number
@@ -2893,9 +3053,50 @@ export type Database = {
           },
         ]
       }
+      reconciliation_issue_events: {
+        Row: {
+          actor_role: string
+          created_at: string
+          event_type: string
+          id: string
+          issue_id: string
+          metadata: Json
+          new_status: string | null
+          note: string | null
+          previous_status: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          actor_role?: string
+          created_at?: string
+          event_type: string
+          id?: string
+          issue_id: string
+          metadata?: Json
+          new_status?: string | null
+          note?: string | null
+          previous_status?: string | null
+          user_id: string
+        }
+        Update: {
+          actor_role?: string
+          created_at?: string
+          event_type?: string
+          id?: string
+          issue_id?: string
+          metadata?: Json
+          new_status?: string | null
+          note?: string | null
+          previous_status?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       reconciliation_issues: {
         Row: {
           affected_records: NonNullable<Json>
+          confidence_score: number | null
           created_at: string
           description: string
           id: string
@@ -2904,8 +3105,10 @@ export type Database = {
           resolution_note: string | null
           resolved_at: string | null
           severity: string
+          source_document: string | null
           source_module: string
           status: string
+          suggested_correction: Json | null
           suggested_resolution: string
           title: string
           updated_at: string
@@ -2914,6 +3117,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           affected_records?: NonNullable<Json>
+          confidence_score?: number | null
           created_at?: string
           description: string
           id?: string
@@ -2922,8 +3126,10 @@ export type Database = {
           resolution_note?: string | null
           resolved_at?: string | null
           severity?: string
+          source_document?: string | null
           source_module: string
           status?: string
+          suggested_correction?: Json | null
           suggested_resolution: string
           title: string
           updated_at?: string
@@ -2931,6 +3137,7 @@ export type Database = {
         }
         Update: {
           affected_records?: NonNullable<Json>
+          confidence_score?: number | null
           created_at?: string
           description?: string
           id?: string
@@ -2939,8 +3146,10 @@ export type Database = {
           resolution_note?: string | null
           resolved_at?: string | null
           severity?: string
+          source_document?: string | null
           source_module?: string
           status?: string
+          suggested_correction?: Json | null
           suggested_resolution?: string
           title?: string
           updated_at?: string
@@ -3216,6 +3425,40 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      security_events: {
+        Row: {
+          created_at: string
+          event_type: string
+          id: string
+          ip_address: string | null
+          metadata: Json
+          severity: string
+          user_agent: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          event_type: string
+          id?: string
+          ip_address?: string | null
+          metadata?: Json
+          severity?: string
+          user_agent?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          event_type?: string
+          id?: string
+          ip_address?: string | null
+          metadata?: Json
+          severity?: string
+          user_agent?: string | null
+          user_id?: string
+        }
+        Relationships: []
       }
       stock_holdings: {
         Row: {
@@ -3556,6 +3799,8 @@ export type Database = {
           tax_rule_overrides: NonNullable<Json>
           telegram_chat_id: string | null
           telegram_link_token: string | null
+          telegram_link_token_expires_at: string | null
+          telegram_link_token_hash: string | null
           telegram_linked_at: string | null
           telegram_username: string | null
           theme: string
@@ -3570,6 +3815,8 @@ export type Database = {
           tax_rule_overrides?: NonNullable<Json>
           telegram_chat_id?: string | null
           telegram_link_token?: string | null
+          telegram_link_token_expires_at?: string | null
+          telegram_link_token_hash?: string | null
           telegram_linked_at?: string | null
           telegram_username?: string | null
           theme?: string
@@ -3583,6 +3830,8 @@ export type Database = {
           tax_rule_overrides?: NonNullable<Json>
           telegram_chat_id?: string | null
           telegram_link_token?: string | null
+          telegram_link_token_expires_at?: string | null
+          telegram_link_token_hash?: string | null
           telegram_linked_at?: string | null
           telegram_username?: string | null
           theme?: string
@@ -3964,6 +4213,22 @@ export type Database = {
         }
         Returns: Json
       }
+      fn_post_ledger_journal: {
+        Args: {
+          p_currency?: string
+          p_description: string
+          p_entry_date: string
+          p_entry_type?: string
+          p_idempotency_key?: string
+          p_metadata?: Json
+          p_postings?: Json
+          p_reverses_journal_id?: string
+          p_source_id?: string
+          p_source_table?: string
+          p_user_id: string
+        }
+        Returns: string
+      }
       fn_prune_cron_execution_locks: {
         Args: { p_batch_limit?: number; p_retention_days?: number }
         Returns: number
@@ -4035,6 +4300,17 @@ export type Database = {
           p_user_id: string
         }
         Returns: Json
+      }
+      fn_record_security_event: {
+        Args: {
+          p_event_type: string
+          p_ip_address?: string
+          p_metadata?: Json
+          p_severity?: string
+          p_user_agent?: string
+          p_user_id: string
+        }
+        Returns: string
       }
       fn_record_transfer_atomic: {
         Args: {
