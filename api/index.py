@@ -128,6 +128,22 @@ async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
                 content={"detail": "Invalid Content-Length header.", "requestId": req_id},
                 headers={"X-Request-Id": req_id},
             )
+    elif request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Enforce body-size cap on chunked requests omitting Content-Length before Pydantic buffers into RAM
+        orig_receive = request._receive
+        total_seen = 0
+
+        async def _bounded_receive():
+            nonlocal total_seen
+            msg = await orig_receive()
+            if msg.get("type") == "http.request":
+                body_chunk = msg.get("body") or b""
+                total_seen += len(body_chunk)
+                if total_seen > max_body_bytes:
+                    raise ValueError("__ARTHAX_BODY_TOO_LARGE__")
+            return msg
+
+        request._receive = _bounded_receive
     blocked = await check_preauth_ip_rate_limit_async(request)
     if blocked is not None:
         if blocked.backend == "fail_closed":
@@ -154,7 +170,16 @@ async def _preauth_ip_rate_limit_middleware(request: Request, call_next):
                 "X-RateLimit-Reset": str(blocked.reset_at),
             },
         )
-    response = await execute_with_backpressure(request, call_next, req_id)
+    try:
+        response = await execute_with_backpressure(request, call_next, req_id)
+    except ValueError as ve:
+        if str(ve) == "__ARTHAX_BODY_TOO_LARGE__":
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "Request payload exceeds maximum allowed size.", "requestId": req_id},
+                headers={"X-Request-Id": req_id},
+            )
+        raise
     response.headers.setdefault("X-Request-Id", req_id)
     return response
 

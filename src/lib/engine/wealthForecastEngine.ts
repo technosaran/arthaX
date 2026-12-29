@@ -278,6 +278,93 @@ export function forecastWealthScenariosTS(inputs: Record<string, unknown>) {
   }
 
   const last = trajectory[trajectory.length - 1];
+
+  const milestoneYears = [1, 3, 5, 10];
+  const milestoneHorizons: Record<string, {
+    year: number;
+    base_nominal: number;
+    base_real_inflation_adjusted: number;
+    best_nominal: number;
+    adverse_nominal: number;
+  }> = {};
+  for (const mYr of milestoneYears) {
+    const mMonths = mYr * 12;
+    const mInfl = (1 + inflationPct / 100) ** mYr;
+    const mBase = nonInvDelta + futureValueLumpAndSip(currentInv, monthlyInv, baseReturnPct, mMonths, stepUpPct);
+    const mBest = nonInvDelta + futureValueLumpAndSip(currentInv, monthlyInv, bestReturnPct, mMonths, stepUpPct);
+    const mAdv = nonInvDelta + futureValueLumpAndSip(currentInv, monthlyInv, adverseReturnPct, mMonths, stepUpPct);
+    milestoneHorizons[`${mYr}y`] = {
+      year: mYr,
+      base_nominal: roundMoney(mBase),
+      base_real_inflation_adjusted: roundMoney(mBase / mInfl),
+      best_nominal: roundMoney(mBest),
+      adverse_nominal: roundMoney(mAdv),
+    };
+  }
+
+  // Deterministic-seeded Monte Carlo fan chart (matching Python WealthForecastEngine)
+  const annualVolPct = Math.max(0, Math.min(60, Number(inputs.annual_volatility_pct ?? 15.0) || 0));
+  const numSims = Math.max(100, Math.min(2000, Math.trunc(Number(inputs.num_simulations ?? 500))));
+  const seedVal = inputs.random_seed !== undefined && inputs.random_seed !== null ? Math.trunc(Number(inputs.random_seed)) : 42;
+  let rngState = (seedVal >>> 0) || 1;
+  const nextRand = () => {
+    rngState = (1664525 * rngState + 1013904223) >>> 0;
+    return Math.max(1e-12, rngState / 4294967296);
+  };
+  const nextNormal = () => {
+    const u1 = nextRand();
+    const u2 = nextRand();
+    return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+  };
+
+  const muAnn = baseReturnPct / 100;
+  const sigmaAnn = annualVolPct / 100;
+  const muM = (muAnn - 0.5 * sigmaAnn * sigmaAnn) / 12;
+  const sigmaM = sigmaAnn / Math.sqrt(12);
+  const totalMonths = horizonYears * 12;
+  const checkpoints = Array.from(new Set([1, 3, 5, 10, horizonYears].filter((y) => y >= 1 && y <= horizonYears))).sort((a, b) => a - b);
+  const mcByYear = new Map<number, number[]>();
+  for (const y of checkpoints) mcByYear.set(y, []);
+
+  for (let s = 0; s < numSims; s++) {
+    let balF = currentInv;
+    for (let m = 1; m <= totalMonths; m++) {
+      const yrIdx = Math.floor((m - 1) / 12);
+      const sipM = Math.max(0, monthlyInv * (1 + stepUpPct / 100) ** yrIdx);
+      const rM = Math.exp(muM + sigmaM * nextNormal());
+      balF = balF * rM + sipM;
+      if (m % 12 === 0) {
+        const y = m / 12;
+        const bucket = mcByYear.get(y);
+        if (bucket) bucket.push(balF + nonInvDelta);
+      }
+    }
+  }
+
+  const pctSorted = (arr: number[], q: number) => {
+    if (arr.length === 0) return 0;
+    const pos = q * (arr.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.ceil(pos);
+    const v = lo === hi ? arr[lo] : arr[lo] * (1 - (pos - lo)) + arr[hi] * (pos - lo);
+    return roundMoney(v);
+  };
+
+  const monteCarloBands = checkpoints.map((y) => {
+    const pts = (mcByYear.get(y) || []).sort((a, b) => a - b);
+    const inflF = (1 + inflationPct / 100) ** y;
+    const p50 = pctSorted(pts, 0.5);
+    return {
+      year: y,
+      p10_nominal: pctSorted(pts, 0.1),
+      p25_nominal: pctSorted(pts, 0.25),
+      p50_median_nominal: p50,
+      p75_nominal: pctSorted(pts, 0.75),
+      p90_nominal: pctSorted(pts, 0.9),
+      p50_median_real: roundMoney(p50 / inflF),
+    };
+  });
+
   return {
     currency,
     assumptions: {
@@ -292,6 +379,17 @@ export function forecastWealthScenariosTS(inputs: Record<string, unknown>) {
       base_case_end_real: last.base_real_inflation_adjusted,
       best_case_end_nominal: last.best_nominal,
       adverse_case_end_nominal: last.adverse_nominal,
+    },
+    milestone_horizons: milestoneHorizons,
+    monte_carlo_bands: monteCarloBands,
+    assumptions_vs_historical: {
+      return_model: "ASSUMED_PARAMETRIC_LOGNORMAL",
+      expected_annual_return_pct: roundMoney(baseReturnPct),
+      assumed_annual_volatility_pct: roundMoney(annualVolPct),
+      assumed_inflation_pct: roundMoney(inflationPct),
+      simulations: numSims,
+      is_assumption_driven: true,
+      historical_backtest_used: false,
     },
     trajectory,
     retirement_estimate: retirementEstimate,

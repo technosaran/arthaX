@@ -80,12 +80,16 @@ class ExpenseEngine(BaseCalculator):
         unique_txs = []
         duplicate_count = 0
 
-        for tx in raw_txs:
+        for idx, tx in enumerate(raw_txs):
             tx_id = tx.get("id")
+            dedup_hash = tx.get("dedup_hash")
             if tx_id:
                 key = f"id:{tx_id}"
+            elif dedup_hash:
+                key = f"hash:{dedup_hash}"
             else:
-                key = f"sig:{tx.get('title')}:{tx.get('amount')}:{tx.get('transaction_date') or tx.get('expense_date')}:{tx.get('account_id')}"
+                # Preserve identical same-day ID-less transactions (e.g. multiple coffees)
+                key = f"idx:{idx}"
             
             if key in seen_keys:
                 duplicate_count += 1

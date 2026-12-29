@@ -268,6 +268,8 @@ def _compute_concentration_risk(holdings: List[Dict[str, Any]]) -> Tuple[Dict[st
         active_items.append({
             "symbol": str(h.get("symbol") or h.get("scheme_name") or h.get("name") or "ASSET"),
             "asset_class": sleeve,
+            "sector": str(h.get("sector") or h.get("industry") or "UNSPECIFIED").strip() or "UNSPECIFIED",
+            "market_cap": str(h.get("market_cap") or h.get("cap_tier") or "UNSPECIFIED").strip() or "UNSPECIFIED",
             "value_paise": val_paise,
         })
 
@@ -355,10 +357,95 @@ def _compute_concentration_risk(holdings: List[Dict[str, Any]]) -> Tuple[Dict[st
             "diversification_grade": grade,
             "warnings": warnings,
             "warning_messages": [w["message"] for w in warnings],
+            "sector_concentration": _compute_sector_concentration(active_items, total_paise),
         },
         total_paise,
         sleeve_paise,
     )
+
+
+def _compute_sector_concentration(active_items: List[Dict[str, Any]], total_paise: int) -> Dict[str, Any]:
+    if total_paise <= 0 or not active_items:
+        return {"sectors": [], "sector_hhi": 0.0, "unspecified_weight_pct": 0.0, "metadata_complete": False}
+    sector_paise: Dict[str, int] = {}
+    for item in active_items:
+        sec = item.get("sector") or "UNSPECIFIED"
+        sector_paise[sec] = sector_paise.get(sec, 0) + item["value_paise"]
+    total_dec = Decimal(total_paise)
+    sum_sq = Decimal("0")
+    rows: List[Dict[str, Any]] = []
+    for sec, val_p in sorted(sector_paise.items(), key=lambda kv: -kv[1]):
+        w_frac = Decimal(val_p) / total_dec
+        sum_sq += w_frac * w_frac
+        rows.append({
+            "sector": sec,
+            "current_value": _paise_to_str(val_p),
+            "weight_pct": float(safe_percentage(Decimal(val_p), total_dec)),
+        })
+    unspecified_pct = next((r["weight_pct"] for r in rows if r["sector"] == "UNSPECIFIED"), 0.0)
+    return {
+        "sectors": rows,
+        "sector_hhi": float(quantize_currency(sum_sq * Decimal("10000"))),
+        "unspecified_weight_pct": unspecified_pct,
+        "metadata_complete": unspecified_pct == 0.0,
+    }
+
+
+def _compute_mutual_fund_overlap(holdings: List[Dict[str, Any]]) -> Dict[str, Any]:
+    stop_words = {
+        "direct", "regular", "growth", "idcw", "plan", "fund", "mutual",
+        "scheme", "option", "dividend", "payout", "reinvestment", "etf", "india", "the", "and", "of",
+    }
+    mf_items: List[Dict[str, Any]] = []
+    for h in holdings:
+        raw_ac = str(h.get("asset_class") or h.get("type") or "").strip().lower()
+        name = str(h.get("scheme_name") or h.get("name") or h.get("symbol") or "").strip()
+        if not name:
+            continue
+        if "mutual" in raw_ac or raw_ac in ("mf", "equity_mf", "debt_mf", "hybrid_mf", "elss") or h.get("scheme_name"):
+            val_p = _resolve_holding_value_paise(h)
+            if val_p <= 0:
+                continue
+            tokens = {
+                w for w in "".join(ch if ch.isalnum() else " " for ch in name.lower()).split()
+                if len(w) >= 3 and w not in stop_words
+            }
+            mf_items.append({
+                "name": name,
+                "category": str(h.get("category") or h.get("fund_category") or "").strip(),
+                "amc": str(h.get("amc_name") or h.get("fund_house") or "").strip(),
+                "tokens": tokens,
+                "value_paise": val_p,
+            })
+    pairs: List[Dict[str, Any]] = []
+    for i in range(len(mf_items)):
+        for j in range(i + 1, len(mf_items)):
+            a, b = mf_items[i], mf_items[j]
+            union_sz = len(a["tokens"] | b["tokens"]) or 1
+            jaccard = len(a["tokens"] & b["tokens"]) / union_sz
+            same_cat = bool(a["category"] and b["category"] and a["category"].lower() == b["category"].lower())
+            same_amc = bool(a["amc"] and b["amc"] and a["amc"].lower() == b["amc"].lower())
+            score = round(jaccard * 65 + (25 if same_cat else 0) + (10 if same_amc else 0))
+            a_low, b_low = a["name"].lower(), b["name"].lower()
+            if ("nifty 50" in a_low and "nifty 50" in b_low and "next 50" not in a_low and "next 50" not in b_low) or ("sensex" in a_low and "sensex" in b_low):
+                score = max(score, 95)
+            score = min(99, score)
+            if score >= 45:
+                pairs.append({
+                    "scheme_a": a["name"],
+                    "scheme_b": b["name"],
+                    "overlap_score_pct": score,
+                    "same_category": same_cat,
+                    "same_amc": same_amc,
+                })
+    pairs.sort(key=lambda p: -p["overlap_score_pct"])
+    return {
+        "fund_count": len(mf_items),
+        "redundant_pair_count": sum(1 for p in pairs if p["overlap_score_pct"] >= 70),
+        "pairs": pairs[:12],
+        "methodology": "SCHEME_METADATA_AND_STRATEGY_HEURISTIC",
+        "requires_constituent_holdings_for_exact_overlap": True,
+    }
 
 
 def _resolve_target_allocation_bp(raw_targets: Optional[Dict[str, Any]]) -> Tuple[Dict[str, int], str, bool]:
@@ -795,6 +882,27 @@ class RiskAllocationEngine(BaseCalculator):
             monthly_surplus_paise=monthly_surplus_paise,
         )
         risk_adjusted_metrics = _compute_risk_adjusted_metrics(inputs)
+        mf_overlap = _compute_mutual_fund_overlap(holdings)
+        ann_ret = risk_adjusted_metrics.get("annualized_return_pct")
+        benchmark_comparison = {
+            "available": ann_ret is not None,
+            "portfolio_annualized_return_pct": ann_ret,
+            "reference_benchmarks": [
+                {
+                    "id": "NIFTY_50_TRI",
+                    "name": "Nifty 50 TRI (Long-term Reference)",
+                    "annual_cagr_pct": 12.5,
+                    "excess_return_pct": _round_half_up(ann_ret - 12.5, 2) if ann_ret is not None else None,
+                },
+                {
+                    "id": "CRISIL_GILT",
+                    "name": "CRISIL 10Y Gilt Index Reference",
+                    "annual_cagr_pct": 7.2,
+                    "excess_return_pct": _round_half_up(ann_ret - 7.2, 2) if ann_ret is not None else None,
+                },
+            ],
+            "source_disclosure": "STATIC_LONG_TERM_REFERENCE_BENCHMARKS_NOT_LIVE_TRI_FEED",
+        }
 
         return {
             "currency": currency,
@@ -804,6 +912,8 @@ class RiskAllocationEngine(BaseCalculator):
             "concentration_risk": concentration_risk,
             "asset_allocation": asset_allocation,
             "risk_adjusted_metrics": risk_adjusted_metrics,
+            "mutual_fund_overlap": mf_overlap,
+            "benchmark_comparison": benchmark_comparison,
         }
 
     def summarize_result(self, result: Any) -> Dict[str, Any]:

@@ -193,8 +193,11 @@ def try_gemini_pdf_fallback(
     dates = [t.transaction_date for t in tx_items]
     period_start = parse_iso_date(parsed.get("period_start")) or min(dates)
     period_end = parse_iso_date(parsed.get("period_end")) or max(dates)
-    opening_bal = _to_money_decimal(parsed.get("opening_balance")) or Decimal("0.00")
-    closing_bal = _to_money_decimal(parsed.get("closing_balance")) or Decimal("0.00")
+    opening_raw = _to_money_decimal(parsed.get("opening_balance"))
+    closing_raw = _to_money_decimal(parsed.get("closing_balance"))
+    has_explicit_balances = opening_raw is not None and closing_raw is not None
+    opening_bal = opening_raw if opening_raw is not None else Decimal("0.00")
+    closing_bal = closing_raw if closing_raw is not None else Decimal("0.00")
     bank_name = str(parsed.get("bank_name") or bank_hint or "BANK").strip().upper() or "BANK"
 
     metadata = StatementMetadata(
@@ -207,7 +210,15 @@ def try_gemini_pdf_fallback(
     )
 
     validation = validate_statement_math(metadata, tx_items)
-    if not validation.is_valid:
+    if not has_explicit_balances:
+        validation.is_valid = False
+        validation.reconciliation_tier = "REVIEW_REQUIRED"
+        if "MISSING_EXPLICIT_BALANCES" not in validation.errors:
+            validation.errors.append("MISSING_EXPLICIT_BALANCES")
+        validation.warnings.append(
+            "Vision fallback did not extract explicit opening and closing balances; manual review required."
+        )
+    elif not validation.is_valid:
         validation.reconciliation_tier = "REVIEW_REQUIRED"
 
     return StatementParseResult(

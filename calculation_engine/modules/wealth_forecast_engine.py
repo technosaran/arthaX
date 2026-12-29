@@ -8,8 +8,16 @@ Provides deterministic:
    additional investment, loan prepayment, market correction, monthly savings delta)
 """
 
+import math
+import random
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional
+
+try:
+    import numpy as np
+    _NUMPY_AVAILABLE = True
+except ImportError:
+    _NUMPY_AVAILABLE = False
 
 from ..core.base_calculator import BaseCalculator
 from ..core.precision import (
@@ -268,6 +276,90 @@ def forecast_wealth_scenarios(inputs: Dict[str, Any]) -> Dict[str, Any]:
 
     final_point = yearly_trajectory[-1]
 
+    # Explicit 1 / 3 / 5 / 10-year Net Worth Milestone Projections
+    milestone_years = [1, 3, 5, 10]
+    milestone_horizons: Dict[str, Any] = {}
+    for m_yr in milestone_years:
+        m_months = m_yr * 12
+        m_infl = infl_base ** m_yr
+        m_base = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, base_return_pct, m_months, step_up_pct)
+        m_best = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, best_return_pct, m_months, step_up_pct)
+        m_adv = non_inv_delta + _future_value_lump_and_sip(current_investments, monthly_investment, adverse_return_pct, m_months, step_up_pct)
+        milestone_horizons[f"{m_yr}y"] = {
+            "year": m_yr,
+            "base_nominal": _round2(m_base),
+            "base_real_inflation_adjusted": _round2(m_base / m_infl),
+            "best_nominal": _round2(m_best),
+            "adverse_nominal": _round2(m_adv),
+        }
+
+    # Stochastic Monte Carlo Fan Chart Bands (lognormal annual return shocks; clearly marked as assumption-driven)
+    annual_vol_pct = max(Decimal("0"), min(Decimal("60"), to_decimal(inputs.get("annual_volatility_pct", 15.0))))
+    num_sims = max(100, min(2000, int(inputs.get("num_simulations", 500))))
+    raw_seed = inputs.get("random_seed")
+    seed_val = int(raw_seed) if raw_seed is not None else 42
+    mu_ann = float(base_return_pct) / 100.0
+    sigma_ann = float(annual_vol_pct) / 100.0
+    mu_m = (mu_ann - 0.5 * sigma_ann * sigma_ann) / 12.0
+    sigma_m = sigma_ann / math.sqrt(12.0)
+
+    total_months = horizon_years * 12
+    step_f = float(step_up_pct) / 100.0
+    base_sip_f = float(monthly_investment)
+    inv_start_f = float(current_investments)
+    non_inv_f = float(non_inv_delta)
+    infl_rate_f = float(inflation_pct) / 100.0
+
+    checkpoint_years = sorted({y for y in (1, 3, 5, 10, horizon_years) if 1 <= y <= horizon_years})
+    mc_by_year: Dict[int, List[float]] = {y: [] for y in checkpoint_years}
+
+    if _NUMPY_AVAILABLE:
+        rng = np.random.default_rng(seed_val)
+        z = rng.normal(0.0, 1.0, size=(num_sims, total_months))
+        m_factors = np.exp(mu_m + sigma_m * z)
+        balances = np.full(num_sims, inv_start_f, dtype=np.float64)
+        for m in range(1, total_months + 1):
+            yr_idx = (m - 1) // 12
+            sip_m = max(0.0, base_sip_f * ((1.0 + step_f) ** yr_idx))
+            balances = balances * m_factors[:, m - 1] + sip_m
+            if m % 12 == 0 and (m // 12) in mc_by_year:
+                mc_by_year[m // 12] = (balances + non_inv_f).tolist()
+    else:
+        py_rng = random.Random(seed_val)
+        for _ in range(num_sims):
+            bal_f = inv_start_f
+            for m in range(1, total_months + 1):
+                yr_idx = (m - 1) // 12
+                sip_m = max(0.0, base_sip_f * ((1.0 + step_f) ** yr_idx))
+                r_m = math.exp(mu_m + sigma_m * py_rng.gauss(0.0, 1.0))
+                bal_f = bal_f * r_m + sip_m
+                if m % 12 == 0 and (m // 12) in mc_by_year:
+                    mc_by_year[m // 12].append(bal_f + non_inv_f)
+
+    def _pct_sorted(arr_sorted: List[float], q: float) -> float:
+        if not arr_sorted:
+            return 0.0
+        pos = q * (len(arr_sorted) - 1)
+        lo = int(math.floor(pos))
+        hi = int(math.ceil(pos))
+        val = arr_sorted[lo] if lo == hi else arr_sorted[lo] * (1.0 - (pos - lo)) + arr_sorted[hi] * (pos - lo)
+        return round(val, 2)
+
+    monte_carlo_bands: List[Dict[str, Any]] = []
+    for y in checkpoint_years:
+        pts = sorted(mc_by_year[y])
+        infl_f = (1.0 + infl_rate_f) ** y
+        p50 = _pct_sorted(pts, 0.50)
+        monte_carlo_bands.append({
+            "year": y,
+            "p10_nominal": _pct_sorted(pts, 0.10),
+            "p25_nominal": _pct_sorted(pts, 0.25),
+            "p50_median_nominal": p50,
+            "p75_nominal": _pct_sorted(pts, 0.75),
+            "p90_nominal": _pct_sorted(pts, 0.90),
+            "p50_median_real": round(p50 / infl_f, 2),
+        })
+
     retirement_estimate: Optional[Dict[str, Any]] = None
     if current_age is not None and retirement_age is not None:
         yrs_to_ret = max(0, int(retirement_age) - int(current_age))
@@ -312,6 +404,17 @@ def forecast_wealth_scenarios(inputs: Dict[str, Any]) -> Dict[str, Any]:
             "base_case_end_real": final_point["base_real_inflation_adjusted"],
             "best_case_end_nominal": final_point["best_nominal"],
             "adverse_case_end_nominal": final_point["adverse_nominal"],
+        },
+        "milestone_horizons": milestone_horizons,
+        "monte_carlo_bands": monte_carlo_bands,
+        "assumptions_vs_historical": {
+            "return_model": "ASSUMED_PARAMETRIC_LOGNORMAL",
+            "expected_annual_return_pct": float(_q2(base_return_pct)),
+            "assumed_annual_volatility_pct": float(_q2(annual_vol_pct)),
+            "assumed_inflation_pct": float(_q2(inflation_pct)),
+            "simulations": num_sims,
+            "is_assumption_driven": True,
+            "historical_backtest_used": False,
         },
         "trajectory": yearly_trajectory,
         "retirement_estimate": retirement_estimate,

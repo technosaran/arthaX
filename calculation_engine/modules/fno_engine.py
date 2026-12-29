@@ -1615,6 +1615,8 @@ def evaluate_fno_portfolio(
     has_broker_margin = False
     user_margin_total = Decimal("0.00")
     has_user_margin = False
+    total_notional_exposure = Decimal("0.00")
+    total_estimated_span_margin = Decimal("0.00")
 
     winning_trades = 0
     losing_trades = 0
@@ -2012,6 +2014,27 @@ def evaluate_fno_portfolio(
         else:
             closed_count += 1
 
+        notional_exposure_dec = Decimal("0.00")
+        estimated_margin_advisory_dec: Optional[Decimal] = None
+        if not is_closed and open_qty > 0:
+            ref_px_val = (
+                (live_ltp if (inst == "FUT" and live_ltp is not None and live_ltp > 0) else None)
+                or (theo_eval.get("spot_used") if inst != "FUT" else None)
+                or (strike_val if (inst != "FUT" and strike_val is not None and strike_val > 0) else None)
+                or (live_ltp if (live_ltp is not None and live_ltp > 0) else None)
+                or avg_entry
+            )
+            if ref_px_val is not None and float(ref_px_val) > 0:
+                notional_exposure_dec = quantize_currency(to_decimal(open_qty) * to_decimal(ref_px_val))
+                total_notional_exposure += notional_exposure_dec
+                if inst == "FUT":
+                    estimated_margin_advisory_dec = quantize_currency(notional_exposure_dec * Decimal("0.15"))
+                elif side == "BUY":
+                    estimated_margin_advisory_dec = quantize_currency(to_decimal(avg_entry) * to_decimal(open_qty))
+                else:
+                    estimated_margin_advisory_dec = quantize_currency(notional_exposure_dec * Decimal("0.18"))
+                total_estimated_span_margin += estimated_margin_advisory_dec
+
         evaluated_positions.append({
             "position_id": pid,
             "symbol": sym,
@@ -2029,6 +2052,9 @@ def evaluate_fno_portfolio(
             "capital_deployed": str(capital_dec) if capital_dec is not None else None,
             "margin_source": margin_source,
             "margin_verified": margin_verified,
+            "notional_exposure": str(notional_exposure_dec),
+            "estimated_margin_advisory": str(estimated_margin_advisory_dec) if estimated_margin_advisory_dec is not None else None,
+            "estimated_margin_methodology": "ESTIMATED_EXCHANGE_SPAN_EXPOSURE_NOT_BROKER_REPORTED" if estimated_margin_advisory_dec is not None else None,
             "pnl_percent": pnl_pct,
             "theoretical_greeks": theo_eval,
             "broker_greeks": broker_eval,
@@ -2091,6 +2117,9 @@ def evaluate_fno_portfolio(
             "verified_capital_deployed": str(verified_capital),
             "unverified_margin_positions_count": unverified_margin_count,
             "margin_status": margin_status,
+            "total_notional_exposure": str(quantize_currency(total_notional_exposure)),
+            "estimated_span_exposure_margin_advisory": str(quantize_currency(total_estimated_span_margin)),
+            "estimated_margin_disclosure": "Advisory SPAN+Exposure estimate (~15% FUT / ~18% short options); never replaces broker-reported margin.",
             "long_option_premium_deployed": str(quantize_currency(long_opt_premium)),
             "broker_margin_total": str(quantize_currency(broker_margin_total)) if has_broker_margin else None,
             "user_supplied_margin_total": str(quantize_currency(user_margin_total)) if has_user_margin else None,

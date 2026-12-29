@@ -172,6 +172,19 @@ export interface ConcentrationWarning {
   message: string;
 }
 
+export interface SectorConcentrationRow {
+  sector: string;
+  current_value: string;
+  weight_pct: number;
+}
+
+export interface SectorConcentrationResult {
+  sectors: SectorConcentrationRow[];
+  sector_hhi: number;
+  unspecified_weight_pct: number;
+  metadata_complete: boolean;
+}
+
 export interface ConcentrationRiskResult {
   holding_weights: HoldingWeightItem[];
   hhi: number;
@@ -181,6 +194,7 @@ export interface ConcentrationRiskResult {
   diversification_grade: "DIVERSIFIED" | "MODERATE" | "CONCENTRATED" | "NO_HOLDINGS";
   warnings: ConcentrationWarning[];
   warning_messages: string[];
+  sector_concentration?: SectorConcentrationResult;
 }
 
 export interface SleeveAllocationItem {
@@ -270,6 +284,30 @@ export interface RiskAllocationResult {
   concentration_risk: ConcentrationRiskResult;
   asset_allocation: AssetAllocationResult;
   risk_adjusted_metrics: RiskAdjustedMetricsResult;
+  mutual_fund_overlap?: {
+    fund_count: number;
+    redundant_pair_count: number;
+    pairs: Array<{
+      scheme_a: string;
+      scheme_b: string;
+      overlap_score_pct: number;
+      same_category: boolean;
+      same_amc: boolean;
+    }>;
+    methodology: string;
+    requires_constituent_holdings_for_exact_overlap: boolean;
+  };
+  benchmark_comparison?: {
+    available: boolean;
+    portfolio_annualized_return_pct: number | null;
+    reference_benchmarks: Array<{
+      id: string;
+      name: string;
+      annual_cagr_pct: number;
+      excess_return_pct: number | null;
+    }>;
+    source_disclosure: string;
+  };
 }
 
 export function normalizeSleeve(rawSleeve: unknown): CanonicalSleeve {
@@ -410,7 +448,7 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
     cash: 0,
   };
 
-  const activeItems: Array<{ symbol: string; asset_class: CanonicalSleeve; valuePaise: number }> = [];
+  const activeItems: Array<{ symbol: string; asset_class: CanonicalSleeve; sector: string; valuePaise: number }> = [];
   let totalPaise = 0;
 
   for (const h of holdings) {
@@ -429,10 +467,14 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
       .toLowerCase();
     let effectiveClass = rawAssetClass || "equity";
     if (!rawAssetClass || /mutual_fund|^mf$|^etf$|^fund$/.test(rawAssetClass)) {
-      if (/\b(gold|silver|bullion|commodity)\b/.test(rawMeta)) {
+      if (/\b(gold|silver|bullion|commodity|sgb|sovereign\s*gold)\b/.test(rawMeta)) {
         effectiveClass = "bullion";
-      } else if (/\b(liquid|overnight|money\s*market|debt|gilt|corporate\s*bond|treasury|credit\s*risk|banking\s*&\s*psu|psu\s*debt)\b/.test(rawMeta)) {
+      } else if (/\b(liquid|overnight|money\s*market|arbitrage\s*cash)\b/.test(rawMeta)) {
+        effectiveClass = "cash";
+      } else if (/\b(debt|gilt|corporate\s*bond|treasury|credit\s*risk|banking\s*&\s*psu|psu\s*debt|short\s*duration|medium\s*duration|dynamic\s*bond|floater|target\s*maturity|fixed\s*deposit|ncd)\b/.test(rawMeta)) {
         effectiveClass = "debt";
+      } else if (/\b(crypto|bitcoin|btc|eth|vda)\b/.test(rawMeta)) {
+        effectiveClass = "crypto";
       } else if (/\b(hybrid|balanced|arbitrage)\b/.test(rawMeta)) {
         effectiveClass = "equity";
       }
@@ -441,9 +483,13 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
     if (valPaise <= 0) continue;
     totalPaise += valPaise;
     sleevePaise[sleeve] += valPaise;
+    const rawSector = String(
+      (h as Record<string, unknown>).sector ?? (h as Record<string, unknown>).industry ?? "UNSPECIFIED"
+    ).trim() || "UNSPECIFIED";
     activeItems.push({
       symbol: String(h.symbol || h.scheme_name || h.name || "ASSET"),
       asset_class: sleeve,
+      sector: rawSector,
       valuePaise: valPaise,
     });
   }
@@ -459,6 +505,7 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
         diversification_grade: "NO_HOLDINGS",
         warnings: [],
         warning_messages: [],
+        sector_concentration: { sectors: [], sector_hhi: 0, unspecified_weight_pct: 0, metadata_complete: false },
       },
       totalPaise: 0,
       sleevePaise,
@@ -530,6 +577,24 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
     grade = "CONCENTRATED";
   }
 
+  const sectorPaise = new Map<string, number>();
+  for (const item of activeItems) {
+    sectorPaise.set(item.sector, (sectorPaise.get(item.sector) || 0) + item.valuePaise);
+  }
+  const sectorRows: SectorConcentrationRow[] = [];
+  let sectorSumSq = BigInt(0);
+  for (const [sec, valP] of Array.from(sectorPaise.entries()).sort((a, b) => b[1] - a[1])) {
+    const vBig = BigInt(valP);
+    sectorSumSq += vBig * vBig;
+    sectorRows.push({
+      sector: sec,
+      current_value: formatPaise(valP),
+      weight_pct: percentMoney(fromCents(valP), fromCents(totalPaise), { clamp: false }),
+    });
+  }
+  const sectorHhi = Number(roundHalfUpBigIntDiv(sectorSumSq * BigInt(1_000_000), totalSqBig)) / 100;
+  const unspecifiedWeight = sectorRows.find((r) => r.sector === "UNSPECIFIED")?.weight_pct ?? 0;
+
   return {
     concentrationRisk: {
       holding_weights: holdingWeights,
@@ -540,6 +605,12 @@ function computeConcentrationRisk(holdings: RiskHoldingInput[]): {
       diversification_grade: grade,
       warnings,
       warning_messages: warnings.map((w) => w.message),
+      sector_concentration: {
+        sectors: sectorRows,
+        sector_hhi: sectorHhi,
+        unspecified_weight_pct: unspecifiedWeight,
+        metadata_complete: unspecifiedWeight === 0,
+      },
     },
     totalPaise,
     sleevePaise,
@@ -982,6 +1053,52 @@ export function executeRiskAllocationTS(inputs: RiskAllocationInputs): RiskAlloc
   const assetAllocation = computeAssetAllocation(totalPaise, sleevePaise, rawTargets, monthlySurplusPaise);
   const riskAdjustedMetrics = computeRiskAdjustedMetrics(inputs);
 
+  const stopWords = new Set([
+    "direct", "regular", "growth", "idcw", "plan", "fund", "mutual",
+    "scheme", "option", "dividend", "payout", "reinvestment", "etf", "india", "the", "and", "of",
+  ]);
+  const mfItems = holdings
+    .filter((h) => {
+      const rawAc = String(h.asset_class ?? h.type ?? "").toLowerCase();
+      return rawAc.includes("mutual") || ["mf", "equity_mf", "debt_mf", "hybrid_mf", "elss"].includes(rawAc) || Boolean(h.scheme_name);
+    })
+    .map((h) => {
+      const name = String(h.scheme_name ?? h.name ?? h.symbol ?? "").trim();
+      const tokens = new Set(
+        name.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 3 && !stopWords.has(w))
+      );
+      return {
+        name,
+        category: String((h as Record<string, unknown>).category ?? (h as Record<string, unknown>).fund_category ?? "").trim(),
+        amc: String((h as Record<string, unknown>).amc_name ?? (h as Record<string, unknown>).fund_house ?? "").trim(),
+        tokens,
+      };
+    })
+    .filter((x) => x.name && resolveHoldingValuePaise({ name: x.name, current_value: 1 }) > 0);
+  const overlapPairs: NonNullable<RiskAllocationResult["mutual_fund_overlap"]>["pairs"] = [];
+  for (let i = 0; i < mfItems.length; i++) {
+    for (let j = i + 1; j < mfItems.length; j++) {
+      const a = mfItems[i];
+      const b = mfItems[j];
+      const unionSz = new Set([...a.tokens, ...b.tokens]).size || 1;
+      const shared = [...a.tokens].filter((t) => b.tokens.has(t)).length;
+      const sameCat = Boolean(a.category && b.category && a.category.toLowerCase() === b.category.toLowerCase());
+      const sameAmc = Boolean(a.amc && b.amc && a.amc.toLowerCase() === b.amc.toLowerCase());
+      let score = Math.round((shared / unionSz) * 65 + (sameCat ? 25 : 0) + (sameAmc ? 10 : 0));
+      const al = a.name.toLowerCase();
+      const bl = b.name.toLowerCase();
+      if ((/nifty\s*50\b/.test(al) && /nifty\s*50\b/.test(bl) && !/next\s*50/.test(al) && !/next\s*50/.test(bl)) || (al.includes("sensex") && bl.includes("sensex"))) {
+        score = Math.max(score, 95);
+      }
+      score = Math.min(99, score);
+      if (score >= 45) {
+        overlapPairs.push({ scheme_a: a.name, scheme_b: b.name, overlap_score_pct: score, same_category: sameCat, same_amc: sameAmc });
+      }
+    }
+  }
+  overlapPairs.sort((a, b) => b.overlap_score_pct - a.overlap_score_pct);
+  const annRet = riskAdjustedMetrics.annualized_return_pct;
+
   return {
     currency,
     portfolio_value: formatPaise(totalPaise),
@@ -990,5 +1107,31 @@ export function executeRiskAllocationTS(inputs: RiskAllocationInputs): RiskAlloc
     concentration_risk: concentrationRisk,
     asset_allocation: assetAllocation,
     risk_adjusted_metrics: riskAdjustedMetrics,
+    mutual_fund_overlap: {
+      fund_count: mfItems.length,
+      redundant_pair_count: overlapPairs.filter((p) => p.overlap_score_pct >= 70).length,
+      pairs: overlapPairs.slice(0, 12),
+      methodology: "SCHEME_METADATA_AND_STRATEGY_HEURISTIC",
+      requires_constituent_holdings_for_exact_overlap: true,
+    },
+    benchmark_comparison: {
+      available: annRet !== null,
+      portfolio_annualized_return_pct: annRet,
+      reference_benchmarks: [
+        {
+          id: "NIFTY_50_TRI",
+          name: "Nifty 50 TRI (Long-term Reference)",
+          annual_cagr_pct: 12.5,
+          excess_return_pct: annRet !== null ? roundToDecimals(annRet - 12.5, 2) : null,
+        },
+        {
+          id: "CRISIL_GILT",
+          name: "CRISIL 10Y Gilt Index Reference",
+          annual_cagr_pct: 7.2,
+          excess_return_pct: annRet !== null ? roundToDecimals(annRet - 7.2, 2) : null,
+        },
+      ],
+      source_disclosure: "STATIC_LONG_TERM_REFERENCE_BENCHMARKS_NOT_LIVE_TRI_FEED",
+    },
   };
 }

@@ -622,6 +622,7 @@ class TaxEngine(BaseCalculator):
             if crypto_rules.get("allow_loss_setoff")
             else crypto_gain
         )
+        crypto_tax_base = crypto_taxable * crypto_rules.get("flat_rate", crypto_rules["effective_rate"] / Decimal("1.04"))
         crypto_tax = crypto_taxable * crypto_rules["effective_rate"]
 
         total_realized_gains = (
@@ -649,6 +650,20 @@ class TaxEngine(BaseCalculator):
             + crypto_tax
             + fno_tax
         )
+        total_pre_cess_tax = (
+            equity_ltcg_tax
+            + equity_stcg_tax
+            + non_equity_ltcg_tax
+            + debt_tax
+            + bullion_ltcg_tax
+            + bullion_stcg_tax
+            + bonds_ltcg_tax
+            + bonds_stcg_tax
+            + crypto_tax_base
+            + fno_tax
+        )
+        realized_cess = quantize_currency(total_pre_cess_tax * Decimal("0.04"))
+        total_estimated_tax_with_cess = quantize_currency(total_pre_cess_tax + realized_cess)
 
         # 5. Analyze Unrealized Holdings for Tax-Loss Harvesting Opportunities
         unrealized_holdings: List[Dict[str, Any]] = inputs.get("unrealized_holdings", [])
@@ -925,6 +940,26 @@ class TaxEngine(BaseCalculator):
         # Surcharge + Marginal Relief analysis (with 15% cap on Sec 111A & Sec 112A)
         is_new_regime_flag = str(inputs.get("tax_regime") or "new").strip().lower() != "old"
         normal_inc_for_surcharge = to_decimal(inputs.get("normal_taxable_income", 0))
+        non_equity_surcharge_income = (
+            max(Decimal("0.00"), adjusted_non_equity_ltcg_12_5 + adjusted_non_equity_ltcg_indexed)
+            + max(Decimal("0.00"), adjusted_debt_stcg)
+            + max(Decimal("0.00"), adjusted_bullion_ltcg)
+            + max(Decimal("0.00"), adjusted_bullion_stcg)
+            + max(Decimal("0.00"), adjusted_bonds_ltcg)
+            + max(Decimal("0.00"), adjusted_bonds_stcg)
+            + max(Decimal("0.00"), crypto_taxable)
+            + max(Decimal("0.00"), fno_income)
+        )
+        non_equity_surcharge_base_tax = (
+            non_equity_ltcg_tax
+            + debt_tax
+            + bullion_ltcg_tax
+            + bullion_stcg_tax
+            + bonds_ltcg_tax
+            + bonds_stcg_tax
+            + crypto_tax_base
+            + fno_tax
+        )
         normal_tax_after_rebate = Decimal("0.00")
         explicit_base_tax: Optional[Decimal] = None
         if regime_comparison is not None:
@@ -932,11 +967,17 @@ class TaxEngine(BaseCalculator):
             if normal_inc_for_surcharge <= Decimal("0.00"):
                 normal_inc_for_surcharge = to_decimal(regime_comparison[key]["taxableIncome"])
             normal_tax_after_rebate = to_decimal(regime_comparison[key]["taxAfterRebate"])
-            explicit_base_tax = normal_tax_after_rebate + equity_stcg_tax + equity_ltcg_tax
+            explicit_base_tax = (
+                normal_tax_after_rebate
+                + non_equity_surcharge_base_tax
+                + equity_stcg_tax
+                + equity_ltcg_tax
+            )
+        combined_non_equity_income = normal_inc_for_surcharge + non_equity_surcharge_income
         surcharge_analysis = self.calculate_surcharge_with_marginal_relief(
-            taxable_income=normal_inc_for_surcharge + max(Decimal("0.00"), adjusted_equity_stcg) + taxable_equity_ltcg,
+            taxable_income=combined_non_equity_income + max(Decimal("0.00"), adjusted_equity_stcg) + taxable_equity_ltcg,
             base_tax=explicit_base_tax,
-            normal_income=normal_inc_for_surcharge,
+            normal_income=combined_non_equity_income,
             equity_stcg_income=max(Decimal("0.00"), adjusted_equity_stcg),
             equity_ltcg_taxable=taxable_equity_ltcg,
             equity_stcg_tax=equity_stcg_tax,
@@ -1037,6 +1078,8 @@ class TaxEngine(BaseCalculator):
                 "fnoTax": float(quantize_currency(fno_tax)),
                 "totalRealizedGains": float(quantize_currency(total_realized_gains)),
                 "totalEstimatedTax": float(quantize_currency(total_estimated_tax)),
+                "healthEducationCess": float(realized_cess),
+                "totalEstimatedTaxWithCess": float(total_estimated_tax_with_cess),
             },
             "harvestingOpportunities": harvesting_opportunities,
             "taxGainHarvesting": tax_gain_harvesting,
@@ -1348,6 +1391,9 @@ class TaxEngine(BaseCalculator):
             fy_s = date(fy_start_yr, 4, 1)
             fy_e = date(fy_start_yr + 1, 3, 31)
             eq_r = rules["equity"]
+            bul_r = rules["bullion"]
+            bond_r = rules["bonds_listed"]
+            slab_r = to_decimal(rules.get("slab_rate", "0.30"))
             q_est_tax = {k: Decimal("0.00") for k in cg_map}
             for tr in realized_trades:
                 if tr.get("is_estimated_cost_basis") or str(tr.get("cost_basis_status") or "").upper() in ("INCOMPLETE", "MISSING_DATE"):
@@ -1372,8 +1418,17 @@ class TaxEngine(BaseCalculator):
                     h_days = tr.get("holding_days")
                     b_dt = parse_iso_date(tr.get("buy_date"))
                     days = int(h_days) if h_days is not None else ((s_dt - b_dt).days if b_dt else 0)
-                    is_lt = days >= int(eq_r["holding_threshold_days"])
-                    rate = eq_r["ltcg_rate"] if is_lt else eq_r["stcg_rate"]
+                    if asset in ("debt", "debt_fund", "debt_mf", "liquid_mf", "overnight_mf"):
+                        rate = slab_r
+                    elif asset in ("bullion", "gold", "silver", "gold_etf", "silver_etf", "commodity_etf"):
+                        is_lt = days >= int(bul_r["holding_threshold_days"])
+                        rate = bul_r["ltcg_rate"] if is_lt else slab_r
+                    elif asset in ("bond", "bonds", "ncd", "sgb"):
+                        is_lt = days >= int(bond_r["holding_threshold_days"])
+                        rate = bond_r["ltcg_rate"] if is_lt else slab_r
+                    else:
+                        is_lt = days >= int(eq_r["holding_threshold_days"])
+                        rate = eq_r["ltcg_rate"] if is_lt else eq_r["stcg_rate"]
                     est_t = g_val * rate * Decimal("1.04")
                 if s_dt <= q1_end:
                     q_est_tax["Q1"] += est_t

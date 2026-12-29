@@ -21,10 +21,33 @@ from ..core.fx_policy import resolve_usd_inr_fx
 from ..core.validators import validate_currency_code
 
 
+def _resolve_bullion_purity_pct(bul: Dict[str, Any], metal: str) -> Decimal:
+    raw_pct = bul.get("purity_percentage")
+    if raw_pct is not None and to_decimal(raw_pct, default="0", strict=False) > Decimal("0"):
+        pct = to_decimal(raw_pct)
+        return min(Decimal("100"), max(Decimal("0.1"), pct))
+    label = str(bul.get("purity") or "").strip().upper()
+    if metal == "GOLD":
+        mapping = {
+            "24K": Decimal("99.90"), "999": Decimal("99.90"), "9999": Decimal("99.90"),
+            "22K": Decimal("91.67"), "916": Decimal("91.67"),
+            "18K": Decimal("75.00"), "750": Decimal("75.00"),
+            "14K": Decimal("58.33"), "585": Decimal("58.33"),
+            "10K": Decimal("41.70"), "417": Decimal("41.70"),
+        }
+        return mapping.get(label, Decimal("99.90") if not label else Decimal("91.67"))
+    mapping_silver = {
+        "9999": Decimal("99.99"), "999": Decimal("99.90"), "FINE": Decimal("99.90"),
+        "925": Decimal("92.50"), "STERLING": Decimal("92.50"),
+        "900": Decimal("90.00"), "800": Decimal("80.00"),
+    }
+    return mapping_silver.get(label, Decimal("99.90"))
+
+
 class NetWorthEngine(BaseCalculator):
     CALCULATION_TYPE = "NETWORTH"
     ENGINE_VERSION = "1.0.0"
-    FORMULA_VERSION = "NETWORTH_FX-2.0.0"
+    FORMULA_VERSION = "NETWORTH_FX-2.1.0"
 
     def calculate(self, inputs: Dict[str, Any], context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
@@ -196,9 +219,13 @@ class NetWorthEngine(BaseCalculator):
             bonds_valuation += val
             bonds_invested += inv
 
-        # 5. Bullion (Gold & Silver) Valuation
+        # 5. Bullion (Gold & Silver) Valuation with purity & pure-weight tracking
         gold_valuation = Decimal("0.00")
         silver_valuation = Decimal("0.00")
+        gold_total_weight_grams = Decimal("0.000")
+        gold_pure_weight_grams = Decimal("0.000")
+        silver_total_weight_grams = Decimal("0.000")
+        silver_pure_weight_grams = Decimal("0.000")
         bullion_invested = Decimal("0.00")
         unpriced_bullion_count = 0
         unavailable_bullion_count = 0
@@ -207,7 +234,20 @@ class NetWorthEngine(BaseCalculator):
             weight = to_decimal(bul.get("weight_grams", 0))
             qty = to_decimal(bul.get("quantity") if bul.get("quantity") is not None else 1)
             effective_weight = weight * max(Decimal("0"), qty)
+            purity_pct = _resolve_bullion_purity_pct(bul, metal)
+            pure_weight = effective_weight * (purity_pct / Decimal("100"))
+
+            fine_rate = to_decimal(
+                bul.get("fine_rate_per_gram")
+                if bul.get("fine_rate_per_gram") is not None
+                else bul.get("spot_rate_per_gram", 0)
+            )
             rate = to_decimal(bul.get("current_rate_per_gram", 0))
+            if rate <= Decimal("0") and fine_rate > Decimal("0"):
+                rate = fine_rate * (purity_pct / Decimal("99.9"))
+            elif rate > Decimal("0") and (bul.get("rate_is_24k") is True or bul.get("apply_purity_adjustment") is True):
+                rate = rate * (purity_pct / Decimal("99.9"))
+
             inv = to_decimal(bul.get("total_buy_price", 0))
 
             if rate <= Decimal("0") and effective_weight > Decimal("0"):
@@ -222,10 +262,64 @@ class NetWorthEngine(BaseCalculator):
 
             if metal == "GOLD":
                 gold_valuation += val
+                gold_total_weight_grams += effective_weight
+                gold_pure_weight_grams += pure_weight
             else:
                 silver_valuation += val
+                silver_total_weight_grams += effective_weight
+                silver_pure_weight_grams += pure_weight
 
         total_bullion_valuation = gold_valuation + silver_valuation
+
+        # 5b. Optional Wealth Vault Sleeves (Real Estate, Retirement, Unlinked FDs, Vehicles, Unlinked Loans)
+        account_ids_set = {str(a.get("id")) for a in accounts if a.get("id")}
+        real_estate_list: List[Dict[str, Any]] = inputs.get("real_estate") or inputs.get("real_estate_properties") or []
+        retirement_list: List[Dict[str, Any]] = inputs.get("retirement_accounts") or inputs.get("retirement") or []
+        fixed_deposits_list: List[Dict[str, Any]] = inputs.get("fixed_deposits") or []
+        vehicles_list: List[Dict[str, Any]] = inputs.get("vehicles") or []
+        loans_list: List[Dict[str, Any]] = inputs.get("loans") or []
+
+        real_estate_val = Decimal("0.00")
+        for p in real_estate_list:
+            real_estate_val += max(Decimal("0.00"), to_decimal(p.get("current_valuation", 0)))
+            linked_loan = p.get("linked_loan_account_id")
+            if not (linked_loan and str(linked_loan) in account_ids_set):
+                out_loan = max(Decimal("0.00"), to_decimal(p.get("outstanding_loan", 0)))
+                if out_loan > Decimal("0.00"):
+                    loan_liabilities += out_loan
+                    total_liabilities += out_loan
+
+        retirement_val = Decimal("0.00")
+        for r in retirement_list:
+            retirement_val += max(Decimal("0.00"), to_decimal(r.get("current_balance", 0)))
+
+        vault_fd_val = Decimal("0.00")
+        for fd in fixed_deposits_list:
+            if str(fd.get("status") or "ACTIVE").upper() != "ACTIVE":
+                continue
+            linked_acc = fd.get("linked_account_id")
+            if linked_acc and str(linked_acc) in account_ids_set:
+                continue
+            fd_amt = max(Decimal("0.00"), to_decimal(fd.get("principal_amount", 0)))
+            vault_fd_val += fd_amt
+            fixed_deposits += fd_amt
+
+        vehicles_val = Decimal("0.00")
+        for v in vehicles_list:
+            vehicles_val += max(Decimal("0.00"), to_decimal(v.get("current_estimated_value", 0)))
+
+        for ln in loans_list:
+            if str(ln.get("status") or "ACTIVE").upper() != "ACTIVE":
+                continue
+            linked_acc = ln.get("linked_account_id")
+            if linked_acc and str(linked_acc) in account_ids_set:
+                continue
+            out_p = max(Decimal("0.00"), to_decimal(ln.get("outstanding_principal", 0)))
+            if out_p > Decimal("0.00"):
+                loan_liabilities += out_p
+                total_liabilities += out_p
+
+        wealth_vault_assets = real_estate_val + retirement_val + vault_fd_val + vehicles_val
 
         # 6. Cryptocurrency Valuation
         crypto_usd_valuation = Decimal("0.00")
@@ -267,11 +361,11 @@ class NetWorthEngine(BaseCalculator):
             + bonds_valuation
             + total_bullion_valuation
         )
-        total_assets_inr_only = total_account_assets + total_investments_inr_only
+        total_assets_inr_only = total_account_assets + total_investments_inr_only + wealth_vault_assets
         net_worth_inr_only = total_assets_inr_only - total_liabilities
 
         total_investments_consolidated = total_investments_inr_only + crypto_inr_valuation
-        total_assets_consolidated = total_account_assets + total_investments_consolidated
+        total_assets_consolidated = total_account_assets + total_investments_consolidated + wealth_vault_assets
         net_worth_consolidated_inr = total_assets_consolidated - total_liabilities
 
         total_investments_valuation = (
@@ -294,7 +388,17 @@ class NetWorthEngine(BaseCalculator):
             "silver": str(quantize_currency(silver_valuation, currency=preferred_currency)),
             "crypto_inr": str(quantize_currency(crypto_inr_valuation, currency=preferred_currency)),
             "crypto_usd": str(quantize_currency(crypto_usd_valuation, currency="USD")),
+            "real_estate": str(quantize_currency(real_estate_val, currency=preferred_currency)),
+            "retirement": str(quantize_currency(retirement_val, currency=preferred_currency)),
+            "vehicles": str(quantize_currency(vehicles_val, currency=preferred_currency)),
             "other_assets": str(quantize_currency(other_assets, currency=preferred_currency)),
+        }
+
+        bullion_purity_summary = {
+            "gold_total_weight_grams": str(gold_total_weight_grams.quantize(Decimal("0.001"))),
+            "gold_pure_weight_grams": str(gold_pure_weight_grams.quantize(Decimal("0.001"))),
+            "silver_total_weight_grams": str(silver_total_weight_grams.quantize(Decimal("0.001"))),
+            "silver_pure_weight_grams": str(silver_pure_weight_grams.quantize(Decimal("0.001"))),
         }
 
         allocation_percentages = {}
@@ -491,6 +595,7 @@ class NetWorthEngine(BaseCalculator):
             "total_investments": str(quantize_currency(total_investments_valuation, currency=preferred_currency)),
             "total_investments_inr_only": str(quantize_currency(total_investments_inr_only, currency=preferred_currency)),
             "assets_breakdown": asset_breakdown,
+            "bullion_purity_summary": bullion_purity_summary,
             "liabilities_breakdown": liabilities_breakdown,
             "allocation_percentages": allocation_percentages,
             "liquidity_percentage": float(liquidity_percentage),

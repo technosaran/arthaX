@@ -100,9 +100,15 @@ export interface NetWorthInputs {
   }>;
   bullion?: Array<{
     metal?: string;
+    purity?: string;
+    purity_percentage?: number;
     weight_grams?: number;
     quantity?: number;
     current_rate_per_gram?: number;
+    fine_rate_per_gram?: number;
+    spot_rate_per_gram?: number;
+    rate_is_24k?: boolean;
+    apply_purity_adjustment?: boolean;
     total_buy_price?: number;
   }>;
   crypto?: Array<{
@@ -111,6 +117,11 @@ export interface NetWorthInputs {
     current_price_usd?: number;
     avg_buy_price_usd?: number;
   }>;
+  real_estate?: Array<{ current_valuation?: number; outstanding_loan?: number; linked_loan_account_id?: string | null }>;
+  retirement_accounts?: Array<{ current_balance?: number }>;
+  fixed_deposits?: Array<{ principal_amount?: number; linked_account_id?: string | null; status?: string }>;
+  vehicles?: Array<{ current_estimated_value?: number }>;
+  loans?: Array<{ outstanding_principal?: number; linked_account_id?: string | null; status?: string }>;
   usd_inr_rate?: number | string | null;
   usd_inr_rate_source?: string | null;
   usd_inr_rate_timestamp?: string | null;
@@ -283,20 +294,79 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
   let unpricedBullion = 0;
   let unavailableBullion = 0;
   let bullionValuation = 0;
+  let goldTotalWeightGrams = 0;
+  let goldPureWeightGrams = 0;
+  let silverTotalWeightGrams = 0;
+  let silverPureWeightGrams = 0;
   for (const bul of bullion) {
+    const metal = String(bul.metal || "GOLD").toUpperCase();
     const w = parseCleanNumber(bul.weight_grams || 0);
     const qty = parseCleanNumber(bul.quantity ?? 1);
     if (w <= 0 || qty <= 0) continue;
-    const rate = parseCleanNumber(bul.current_rate_per_gram || 0);
+    const rawPct = Number(bul.purity_percentage || 0);
+    const purityPct = rawPct > 0 ? Math.min(100, Math.max(0.1, rawPct)) : 99.9;
+    let rate = parseCleanNumber(bul.current_rate_per_gram || 0);
+    const fineRate = parseCleanNumber(bul.fine_rate_per_gram ?? bul.spot_rate_per_gram ?? 0);
+    if (rate <= 0 && fineRate > 0) {
+      rate = roundMoney((fineRate * purityPct) / 99.9);
+    } else if (rate > 0 && (bul.rate_is_24k === true || bul.apply_purity_adjustment === true)) {
+      rate = roundMoney((rate * purityPct) / 99.9);
+    }
     const buyTotal = parseCleanNumber(bul.total_buy_price || 0);
     if (rate <= 0) {
       unpricedBullion += 1;
       if (buyTotal <= 0) unavailableBullion += 1;
     }
     const totalWeight = qty === 1 ? w : Number((w * qty).toPrecision(12));
+    const pureWeight = Number((totalWeight * (purityPct / 100)).toFixed(3));
+    if (metal === "GOLD") {
+      goldTotalWeightGrams = Number((goldTotalWeightGrams + totalWeight).toFixed(3));
+      goldPureWeightGrams = Number((goldPureWeightGrams + pureWeight).toFixed(3));
+    } else {
+      silverTotalWeightGrams = Number((silverTotalWeightGrams + totalWeight).toFixed(3));
+      silverPureWeightGrams = Number((silverPureWeightGrams + pureWeight).toFixed(3));
+    }
     const val = mulMoney(rate, totalWeight);
     bullionValuation = addMoney(bullionValuation, val > 0 ? val : buyTotal);
   }
+
+  // Optional Wealth Vault sleeves (deduplicated against linked accounts)
+  const accountIdsSet = new Set(accounts.map((a) => String(a.id || "")).filter(Boolean));
+  let realEstateVal = 0;
+  for (const p of inputs.real_estate || []) {
+    realEstateVal = addMoney(realEstateVal, Math.max(0, roundMoney(p.current_valuation || 0)));
+    if (!(p.linked_loan_account_id && accountIdsSet.has(String(p.linked_loan_account_id)))) {
+      const ol = Math.max(0, roundMoney(p.outstanding_loan || 0));
+      if (ol > 0) {
+        loanLiabilities = addMoney(loanLiabilities, ol);
+        totalLiabilities = addMoney(totalLiabilities, ol);
+      }
+    }
+  }
+  let retirementVal = 0;
+  for (const r of inputs.retirement_accounts || []) {
+    retirementVal = addMoney(retirementVal, Math.max(0, roundMoney(r.current_balance || 0)));
+  }
+  let vaultFdVal = 0;
+  for (const fd of inputs.fixed_deposits || []) {
+    if (String(fd.status || "ACTIVE").toUpperCase() !== "ACTIVE") continue;
+    if (fd.linked_account_id && accountIdsSet.has(String(fd.linked_account_id))) continue;
+    vaultFdVal = addMoney(vaultFdVal, Math.max(0, roundMoney(fd.principal_amount || 0)));
+  }
+  let vehiclesVal = 0;
+  for (const v of inputs.vehicles || []) {
+    vehiclesVal = addMoney(vehiclesVal, Math.max(0, roundMoney(v.current_estimated_value || 0)));
+  }
+  for (const ln of inputs.loans || []) {
+    if (String(ln.status || "ACTIVE").toUpperCase() !== "ACTIVE") continue;
+    if (ln.linked_account_id && accountIdsSet.has(String(ln.linked_account_id))) continue;
+    const op = Math.max(0, roundMoney(ln.outstanding_principal || 0));
+    if (op > 0) {
+      loanLiabilities = addMoney(loanLiabilities, op);
+      totalLiabilities = addMoney(totalLiabilities, op);
+    }
+  }
+  const wealthVaultAssets = sumMoney([realEstateVal, retirementVal, vaultFdVal, vehiclesVal]);
 
   let unpricedCrypto = 0;
   let unavailableCrypto = 0;
@@ -332,11 +402,11 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
     bondsValuation,
     bullionValuation,
   ]);
-  const totalAssetsInrOnly = addMoney(liquidCash, totalInvestmentsInrOnly);
+  const totalAssetsInrOnly = addMoney(addMoney(liquidCash, totalInvestmentsInrOnly), wealthVaultAssets);
   const netWorthInrOnly = subMoney(totalAssetsInrOnly, totalLiabilities);
 
   const totalInvestmentsConsolidated = addMoney(totalInvestmentsInrOnly, cryptoInr);
-  const totalAssetsConsolidated = addMoney(liquidCash, totalInvestmentsConsolidated);
+  const totalAssetsConsolidated = addMoney(addMoney(liquidCash, totalInvestmentsConsolidated), wealthVaultAssets);
   const netWorthConsolidatedInr = subMoney(totalAssetsConsolidated, totalLiabilities);
 
   const totalInvestments = includeCryptoInNetWorth
@@ -424,6 +494,15 @@ export function executeNetWorthTS(inputs: NetWorthInputs) {
       bullion: bullionValuation.toFixed(2),
       crypto_inr: cryptoInr.toFixed(2),
       crypto_usd: cryptoUsd.toFixed(2),
+      real_estate: realEstateVal.toFixed(2),
+      retirement: retirementVal.toFixed(2),
+      vehicles: vehiclesVal.toFixed(2),
+    },
+    bullion_purity_summary: {
+      gold_total_weight_grams: goldTotalWeightGrams.toFixed(3),
+      gold_pure_weight_grams: goldPureWeightGrams.toFixed(3),
+      silver_total_weight_grams: silverTotalWeightGrams.toFixed(3),
+      silver_pure_weight_grams: silverPureWeightGrams.toFixed(3),
     },
     liabilities_breakdown: {
       credit_cards: creditCardDebt.toFixed(2),
@@ -571,9 +650,13 @@ export function executeTaxRegimesTS(inputs: TaxRegimesInputs) {
 
   let oldRebate87a = 0;
   let oldTaxAfterRebate = oldBaseTax;
-  if (oldTaxable + specialRateIncome <= oldRules.rebate87aMaxIncome) {
+  const oldCombinedFor87a = oldTaxable + specialRateIncome;
+  if (oldCombinedFor87a <= oldRules.rebate87aMaxIncome) {
     oldRebate87a = Math.min(oldBaseTax, oldRules.rebate87aMaxAmount);
     oldTaxAfterRebate = Math.max(0, roundMoney(oldBaseTax - oldRebate87a));
+  } else if (oldRules.marginalRelief87a) {
+    const excessOverThreshold = oldCombinedFor87a - oldRules.rebate87aMaxIncome;
+    oldTaxAfterRebate = Math.min(oldBaseTax, roundMoney(excessOverThreshold));
   }
 
   const oldSurchargeRes = calculateSurchargeWithMarginalRelief({

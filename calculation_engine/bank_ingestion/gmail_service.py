@@ -965,7 +965,9 @@ class GmailStatementIngestor:
         return extract_email_body(message_payload)
 
     def extract_attachment_parts(self, message_payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Recursively traverses MIME message structure to find PDF and CSV attachments (including inline data)."""
+        """Recursively traverses MIME message structure to find PDF, CSV, and XLSX attachments (including inline data)."""
+        from .pdf_decryptor import MAX_PDF_SIZE_BYTES
+
         attachments: List[Dict[str, Any]] = []
         seen_keys = set()
 
@@ -992,24 +994,37 @@ class GmailStatementIngestor:
                 attachment_id = body.get("attachmentId")
                 raw_data = body.get("data")
 
+                fn_lower = filename.lower()
+                mime_lower = mime_type.lower()
+                is_xlsx_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" in mime_lower
                 is_target_file = (
-                    filename.lower().endswith(".pdf")
-                    or filename.lower().endswith(".csv")
-                    or "pdf" in mime_type.lower()
-                    or "csv" in mime_type.lower()
+                    fn_lower.endswith(".pdf")
+                    or fn_lower.endswith(".csv")
+                    or (fn_lower.endswith(".xlsx") and not fn_lower.endswith(".xlsm"))
+                    or "pdf" in mime_lower
+                    or "csv" in mime_lower
+                    or is_xlsx_mime
                 )
 
                 if is_target_file and (attachment_id or raw_data):
+                    declared_size = int(body.get("size") or 0)
+                    max_b64_chars = ((MAX_PDF_SIZE_BYTES * 4) // 3) + 1024
                     att_dict: Dict[str, Any] = {
                         "filename": filename or "statement.pdf",
                         "mimeType": mime_type,
-                        "size": body.get("size", 0),
+                        "size": declared_size,
                     }
                     if attachment_id:
                         att_dict["attachmentId"] = attachment_id
                     if raw_data:
+                        if declared_size > MAX_PDF_SIZE_BYTES or len(raw_data) > max_b64_chars:
+                            logger.warning(f"Skipping oversized inline attachment {filename or 'statement'} before decoding")
+                            continue
                         try:
                             decoded = _decode_data(raw_data)
+                            if len(decoded) > MAX_PDF_SIZE_BYTES:
+                                logger.warning(f"Skipping oversized decoded inline attachment {filename or 'statement'} ({len(decoded)} bytes)")
+                                continue
                             att_dict["data"] = decoded
                             if not att_dict["size"]:
                                 att_dict["size"] = len(decoded)
@@ -1496,6 +1511,9 @@ class GmailStatementIngestor:
                         content_bytes = self.download_attachment(msg_id, att_id)
 
                     if not content_bytes:
+                        continue
+                    if len(content_bytes) > MAX_PDF_SIZE_BYTES:
+                        logger.warning(f"Skipping oversized attachment {fn} ({len(content_bytes)} bytes) from msg {msg_id}")
                         continue
 
                     file_hash = compute_file_hash(content_bytes)

@@ -19,6 +19,16 @@ from .pdf_decryptor import compute_file_hash, open_pdf_document
 from .sbi_adapter import InvalidAmountError, parse_amount, parse_date
 
 
+def _safe_parse_header_date(match: Optional[re.Match]) -> Optional[str]:
+    if not match:
+        return None
+    try:
+        parsed = parse_date(match.group(1))
+        return parsed.isoformat() if parsed else None
+    except Exception:
+        return None
+
+
 def _safe_parse_header_amount(match: Optional[re.Match], default: Optional[Decimal] = None) -> Optional[Decimal]:
     if not match:
         return default
@@ -62,17 +72,36 @@ def validate_credit_card_math(
     previous_balance: Decimal,
     total_purchases_debits: Decimal,
     total_payments_credits: Decimal,
-    total_amount_due: Decimal,
+    total_amount_due: Optional[Decimal],
     transaction_count: int = 0,
+    opening_balance_source: str = "EXPLICIT",
 ) -> ValidationResult:
     """
     Credit card liability equation:
       expected_tad = previous_balance + purchases/debits - payments/credits
     """
     expected_tad = (previous_balance + total_purchases_debits - total_payments_credits).quantize(Decimal("0.01"))
+    if total_amount_due is None:
+        return ValidationResult(
+            is_valid=False,
+            opening_balance=previous_balance,
+            total_credits=total_payments_credits,
+            total_debits=total_purchases_debits,
+            reported_total_credits=total_payments_credits,
+            reported_total_debits=total_purchases_debits,
+            calculated_closing_balance=expected_tad,
+            reported_closing_balance=Decimal("0.00"),
+            discrepancy_amount=Decimal("0.00"),
+            transaction_count=transaction_count,
+            opening_balance_source=opening_balance_source,
+            reconciliation_tier="REVIEW_REQUIRED",
+            errors=["CREDIT_CARD_TAD_MISSING"],
+            warnings=["Reported Total Amount Due not found in credit card statement; manual review required."],
+        )
+
     reported_tad = total_amount_due.quantize(Decimal("0.01"))
     discrepancy = abs(expected_tad - reported_tad).quantize(Decimal("0.01"))
-    is_valid = discrepancy <= Decimal("1.00")
+    is_valid = discrepancy <= Decimal("0.01")
 
     warnings: List[str] = []
     errors: List[str] = []
@@ -96,7 +125,7 @@ def validate_credit_card_math(
         reported_closing_balance=reported_tad,
         discrepancy_amount=discrepancy,
         transaction_count=transaction_count,
-        opening_balance_source="EXPLICIT",
+        opening_balance_source=opening_balance_source,
         reconciliation_tier="RECONCILED" if is_valid else "DISCREPANCY",
         errors=errors,
         warnings=warnings,
@@ -151,50 +180,47 @@ class CreditCardStatementAdapter(BaseBankAdapter):
         if not _CC_HEADER_RE.search(header_text) and "credit card" not in filename.lower():
             return self._build_empty_failure(filename, file_hash, "Not a credit card CSV statement")
 
-        prev_bal = _safe_parse_header_amount(_PREV_BAL_RE.search(header_text), Decimal("0.00")) or Decimal("0.00")
+        prev_match = _PREV_BAL_RE.search(header_text)
+        prev_bal_parsed = _safe_parse_header_amount(prev_match)
+        prev_bal = prev_bal_parsed if prev_bal_parsed is not None else Decimal("0.00")
+        opening_source = "EXPLICIT" if prev_bal_parsed is not None else "INFERRED"
         tad_reported = _safe_parse_header_amount(_TAD_RE.search(header_text))
         mad_reported = _safe_parse_header_amount(_MAD_RE.search(header_text))
         credit_limit = _safe_parse_header_amount(_CREDIT_LIMIT_RE.search(header_text))
-        due_date_str: Optional[str] = None
-        m_due = _DUE_DATE_RE.search(header_text)
-        if m_due:
-            try:
-                due_date_str = parse_date(m_due.group(1)).isoformat()
-            except Exception:
-                due_date_str = None
+        due_date_str = _safe_parse_header_date(_DUE_DATE_RE.search(header_text))
 
         reader = csv.reader(io.StringIO(text))
-        rows = list(reader)
         header_idx = -1
         col_map: Dict[str, int] = {}
-        for i, row in enumerate(rows[:30]):
-            low = [c.strip().lower() for c in row]
-            if any("date" in c for c in low) and any(k in c for c in low for k in ("description", "narration", "merchant", "particular", "transaction")):
-                header_idx = i
-                for c_idx, col in enumerate(low):
-                    if "date" in col and "due" not in col and "date" not in col_map:
-                        col_map["date"] = c_idx
-                    elif any(k in col for k in ("description", "narration", "merchant", "particular")):
-                        col_map["desc"] = c_idx
-                    elif "amount" in col:
-                        col_map["amount"] = c_idx
-                    elif any(k in col for k in ("type", "cr/dr", "dr/cr", "indicator")):
-                        col_map["type"] = c_idx
-                    elif "debit" in col:
-                        col_map["debit"] = c_idx
-                    elif "credit" in col:
-                        col_map["credit"] = c_idx
-                break
-
-        if header_idx < 0 or "date" not in col_map:
-            return self._build_empty_failure(filename, file_hash, "Could not locate credit card transaction headers")
-
         txs: List[ParsedTransactionItem] = []
         total_debits = Decimal("0.00")
         total_credits = Decimal("0.00")
-
         processed_rows = 0
-        for r_idx, row in enumerate(rows[header_idx + 1:], start=header_idx + 2):
+
+        for r_idx, row in enumerate(reader, start=1):
+            if header_idx < 0:
+                if r_idx > 30:
+                    break
+                low = [c.strip().lower() for c in row]
+                if any("date" in c for c in low) and any(
+                    k in c for c in low for k in ("description", "narration", "merchant", "particular", "transaction")
+                ):
+                    header_idx = r_idx
+                    for c_idx, col in enumerate(low):
+                        if "date" in col and "due" not in col and "date" not in col_map:
+                            col_map["date"] = c_idx
+                        elif any(k in col for k in ("description", "narration", "merchant", "particular")):
+                            col_map["desc"] = c_idx
+                        elif "amount" in col:
+                            col_map["amount"] = c_idx
+                        elif any(k in col for k in ("type", "cr/dr", "dr/cr", "indicator")):
+                            col_map["type"] = c_idx
+                        elif "debit" in col:
+                            col_map["debit"] = c_idx
+                        elif "credit" in col:
+                            col_map["credit"] = c_idx
+                continue
+
             if not row or len(row) <= col_map["date"]:
                 continue
             processed_rows += 1
@@ -211,6 +237,8 @@ class CreditCardStatementAdapter(BaseBankAdapter):
             try:
                 tx_date = parse_date(raw_dt)
             except Exception:
+                tx_date = None
+            if tx_date is None:
                 continue
 
             desc = sanitize_csv_cell(row[col_map["desc"]].strip()) if "desc" in col_map and len(row) > col_map["desc"] else "Card Transaction"
@@ -267,11 +295,21 @@ class CreditCardStatementAdapter(BaseBankAdapter):
                 )
             )
 
+        if header_idx < 0 or "date" not in col_map:
+            return self._build_empty_failure(filename, file_hash, "Could not locate credit card transaction headers")
+
         if not txs:
             return self._build_empty_failure(filename, file_hash, "No credit card transactions extracted")
 
-        effective_tad = tad_reported if tad_reported is not None else (prev_bal + total_debits - total_credits)
-        val_res = validate_credit_card_math(prev_bal, total_debits, total_credits, effective_tad, transaction_count=len(txs))
+        val_res = validate_credit_card_math(
+            prev_bal,
+            total_debits,
+            total_credits,
+            tad_reported,
+            transaction_count=len(txs),
+            opening_balance_source=opening_source,
+        )
+        effective_tad = tad_reported if tad_reported is not None else val_res.calculated_closing_balance
         inferred_bank = detect_bank_name_from_text(header_text + "\n" + filename)
         bank_label = f"{inferred_bank}_CREDIT_CARD" if inferred_bank != "BANK" else "CREDIT_CARD"
 
@@ -289,6 +327,7 @@ class CreditCardStatementAdapter(BaseBankAdapter):
 
         return StatementParseResult(
             success=val_res.is_valid,
+            status=val_res.reconciliation_tier,
             bank_name=bank_label,
             parser_version=self.PARSER_VERSION,
             file_hash=file_hash,
@@ -296,11 +335,11 @@ class CreditCardStatementAdapter(BaseBankAdapter):
             metadata=metadata,
             transactions=txs,
             validation=val_res,
-            errors=list(val_res.warnings),
+            errors=list(val_res.errors),
             raw_metadata={
                 "source_encoding": enc,
                 "account_type": "CREDIT_CARD",
-                "total_amount_due": str(effective_tad),
+                "total_amount_due": str(tad_reported) if tad_reported is not None else None,
                 "minimum_amount_due": str(mad_reported) if mad_reported is not None else None,
                 "due_date": due_date_str,
                 "credit_limit": str(credit_limit) if credit_limit is not None else None,
@@ -323,17 +362,14 @@ class CreditCardStatementAdapter(BaseBankAdapter):
         if not _CC_HEADER_RE.search(full_text):
             return self._build_empty_failure(filename, file_hash, "Not a recognized credit card PDF statement")
 
-        prev_bal = _safe_parse_header_amount(_PREV_BAL_RE.search(full_text), Decimal("0.00")) or Decimal("0.00")
+        prev_match = _PREV_BAL_RE.search(full_text)
+        prev_bal_parsed = _safe_parse_header_amount(prev_match)
+        prev_bal = prev_bal_parsed if prev_bal_parsed is not None else Decimal("0.00")
+        opening_source = "EXPLICIT" if prev_bal_parsed is not None else "INFERRED"
         tad_reported = _safe_parse_header_amount(_TAD_RE.search(full_text))
         mad_reported = _safe_parse_header_amount(_MAD_RE.search(full_text))
         credit_limit = _safe_parse_header_amount(_CREDIT_LIMIT_RE.search(full_text))
-        due_date_str: Optional[str] = None
-        m_due = _DUE_DATE_RE.search(full_text)
-        if m_due:
-            try:
-                due_date_str = parse_date(m_due.group(1)).isoformat()
-            except Exception:
-                due_date_str = None
+        due_date_str = _safe_parse_header_date(_DUE_DATE_RE.search(full_text))
 
         txs: List[ParsedTransactionItem] = []
         total_debits = Decimal("0.00")
@@ -347,11 +383,32 @@ class CreditCardStatementAdapter(BaseBankAdapter):
                 amt = abs(parse_amount(m_tx.group(3)))
             except Exception:
                 continue
-            if amt <= Decimal("0.00"):
+            if tx_date is None or amt <= Decimal("0.00"):
                 continue
             desc = m_tx.group(2).strip()
             cr_dr = (m_tx.group(4) or "").upper()
-            direction = "CREDIT" if cr_dr in ("CR", "CREDIT") else "DEBIT"
+            if cr_dr in ("CR", "CREDIT"):
+                direction = "CREDIT"
+                dir_conf = 0.95
+                dir_reason = "CREDIT_CARD_PDF_EXPLICIT_CR"
+                requires_review = False
+            elif cr_dr in ("DR", "DEBIT"):
+                direction = "DEBIT"
+                dir_conf = 0.95
+                dir_reason = "CREDIT_CARD_PDF_EXPLICIT_DR"
+                requires_review = False
+            else:
+                desc_upper = desc.upper()
+                if any(k in desc_upper for k in ("PAYMENT", "REFUND", "REVERSAL", "CASHBACK", "BBPS")):
+                    direction = "CREDIT"
+                    dir_conf = 0.70
+                    dir_reason = "CREDIT_CARD_PDF_KEYWORD_INFERRED"
+                    requires_review = True
+                else:
+                    direction = "DEBIT"
+                    dir_conf = 0.60
+                    dir_reason = "CREDIT_CARD_PDF_UNMARKED_LINE"
+                    requires_review = True
             if direction == "DEBIT":
                 total_debits += amt
             else:
@@ -364,16 +421,24 @@ class CreditCardStatementAdapter(BaseBankAdapter):
                     original_narration=desc,
                     normalized_narration=_normalize_card_narration(desc),
                     raw_row_index=idx,
-                    direction_confidence=0.92,
-                    direction_reason="CREDIT_CARD_PDF_LINE",
+                    direction_confidence=dir_conf,
+                    direction_reason=dir_reason,
+                    requires_review=requires_review,
                 )
             )
 
         if not txs:
             return self._build_empty_failure(filename, file_hash, "No credit card transactions extracted from PDF")
 
-        effective_tad = tad_reported if tad_reported is not None else (prev_bal + total_debits - total_credits)
-        val_res = validate_credit_card_math(prev_bal, total_debits, total_credits, effective_tad, transaction_count=len(txs))
+        val_res = validate_credit_card_math(
+            prev_bal,
+            total_debits,
+            total_credits,
+            tad_reported,
+            transaction_count=len(txs),
+            opening_balance_source=opening_source,
+        )
+        effective_tad = tad_reported if tad_reported is not None else val_res.calculated_closing_balance
         inferred_bank = detect_bank_name_from_text(full_text[:3000] + "\n" + filename)
         bank_label = f"{inferred_bank}_CREDIT_CARD" if inferred_bank != "BANK" else "CREDIT_CARD"
         dates = [t.transaction_date for t in txs]
@@ -391,6 +456,7 @@ class CreditCardStatementAdapter(BaseBankAdapter):
 
         return StatementParseResult(
             success=val_res.is_valid,
+            status=val_res.reconciliation_tier,
             bank_name=bank_label,
             parser_version=self.PARSER_VERSION,
             file_hash=file_hash,
@@ -398,10 +464,10 @@ class CreditCardStatementAdapter(BaseBankAdapter):
             metadata=metadata,
             transactions=txs,
             validation=val_res,
-            errors=list(val_res.warnings),
+            errors=list(val_res.errors),
             raw_metadata={
                 "account_type": "CREDIT_CARD",
-                "total_amount_due": str(effective_tad),
+                "total_amount_due": str(tad_reported) if tad_reported is not None else None,
                 "minimum_amount_due": str(mad_reported) if mad_reported is not None else None,
                 "due_date": due_date_str,
                 "credit_limit": str(credit_limit) if credit_limit is not None else None,

@@ -261,18 +261,38 @@ class GenericPdfBankAdapter(BaseBankAdapter):
 
         # Opening & closing balance detection (NEVER manufacture from closing - CR + DR)
         explicit_op_bal = None
-        m_op = re.search(r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
+        m_op = re.search(
+            r"(?i)opening\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(\(?-?[0-9,]+\.[0-9]{2}\)?(?:\s*(?:CR|DR))?)",
+            full_text,
+        )
         if m_op:
             try:
-                explicit_op_bal = parse_amount(m_op.group(1))
+                raw_op = m_op.group(1).strip()
+                is_neg_op = (
+                    (raw_op.startswith("(") and raw_op.endswith(")"))
+                    or raw_op.upper().endswith("DR")
+                )
+                cleaned_op = re.sub(r"(?i)[\(\)\s]|(?:CR|DR)$", "", raw_op)
+                parsed_op = parse_amount(cleaned_op)
+                explicit_op_bal = -abs(parsed_op) if is_neg_op else parsed_op
             except InvalidAmountError:
                 pass
 
         cl_bal = None
-        m_cl = re.search(r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(-?[0-9,]+\.[0-9]{2})", full_text)
+        m_cl = re.search(
+            r"(?i)closing\s*balance[\s:]*(?:rs\.?|inr|₹)?\s*(\(?-?[0-9,]+\.[0-9]{2}\)?(?:\s*(?:CR|DR))?)",
+            full_text,
+        )
         if m_cl:
             try:
-                cl_bal = parse_amount(m_cl.group(1))
+                raw_cl = m_cl.group(1).strip()
+                is_neg_cl = (
+                    (raw_cl.startswith("(") and raw_cl.endswith(")"))
+                    or raw_cl.upper().endswith("DR")
+                )
+                cleaned_cl = re.sub(r"(?i)[\(\)\s]|(?:CR|DR)$", "", raw_cl)
+                parsed_cl = parse_amount(cleaned_cl)
+                cl_bal = -abs(parsed_cl) if is_neg_cl else parsed_cl
             except InvalidAmountError:
                 pass
 
@@ -320,6 +340,8 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         dir_ambiguous = False
         dir_confidence = 1.0
         dir_reason = "EXPLICIT"
+        has_credit_cue = any(k in body_upper for k in ("DEPOSIT", "CREDITED", "SALARY", "DIVIDEND", "INTEREST", "REFUND"))
+        has_debit_cue = any(k in body_upper for k in ("WITHDRAWAL", "DEBITED"))
         if inline_dir:
             direction = inline_dir
             dir_reason = "INLINE_CR_DR"
@@ -329,14 +351,19 @@ class GenericPdfBankAdapter(BaseBankAdapter):
         elif re.search(r"\bDR\b", body_upper):
             direction = "DEBIT"
             dir_reason = "EXPLICIT_DR_MARKER"
-        elif any(k in body_upper for k in ("DEPOSIT", "CREDITED", "SALARY", "DIVIDEND", "INTEREST", "REFUND")):
-            direction = "CREDIT"
-            dir_confidence = 0.85
-            dir_reason = "NARRATION_CREDIT_CUE"
-        elif "WITHDRAWAL" in body_upper or "DEBITED" in body_upper:
+        elif has_debit_cue and has_credit_cue:
+            direction = "DEBIT"
+            dir_confidence = 0.50
+            dir_reason = "CONFLICTING_DEBIT_CREDIT_CUES"
+            dir_ambiguous = True
+        elif has_debit_cue:
             direction = "DEBIT"
             dir_confidence = 0.85
             dir_reason = "NARRATION_DEBIT_CUE"
+        elif has_credit_cue:
+            direction = "CREDIT"
+            dir_confidence = 0.85
+            dir_reason = "NARRATION_CREDIT_CUE"
         else:
             direction = "DEBIT"
             dir_confidence = 0.0

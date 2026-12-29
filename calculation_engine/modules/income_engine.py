@@ -41,7 +41,7 @@ class IncomeEngine(BaseCalculator):
         valid_incomes = []
         transfers_excluded = 0
 
-        for inc in raw_income:
+        for idx, inc in enumerate(raw_income):
             tx_type = str(inc.get("transaction_type") or "income").strip().lower()
             if (
                 bool(inc.get("is_transfer"))
@@ -52,8 +52,8 @@ class IncomeEngine(BaseCalculator):
                 continue
 
             inc_id = inc.get("id")
-            inc_date = inc.get("received_date") or inc.get("date")
-            key = f"id:{inc_id}" if inc_id else f"sig:{inc.get('title')}:{inc.get('amount')}:{inc_date}:{inc.get('account_id')}"
+            dedup_hash = inc.get("dedup_hash")
+            key = f"id:{inc_id}" if inc_id else (f"hash:{dedup_hash}" if dedup_hash else f"idx:{idx}")
             if key in seen_keys:
                 continue
             seen_keys.add(key)
@@ -133,13 +133,13 @@ class IncomeEngine(BaseCalculator):
         from .expense_engine import is_transfer_or_reversal
 
         seen_exp_keys = set()
-        for exp in raw_expenses:
+        for idx, exp in enumerate(raw_expenses):
             exp_id = exp.get("id")
-            exp_date = exp.get("expense_date") or exp.get("transaction_date") or exp.get("date")
+            dedup_hash = exp.get("dedup_hash")
             exp_key = (
                 f"id:{exp_id}"
                 if exp_id
-                else f"sig:{exp.get('title')}:{exp.get('amount')}:{exp_date}:{exp.get('account_id')}"
+                else (f"hash:{dedup_hash}" if dedup_hash else f"idx:{idx}")
             )
             if exp_key in seen_exp_keys:
                 continue

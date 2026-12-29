@@ -17,6 +17,8 @@ from .base_adapter import sanitize_csv_cell
 
 MAX_XLSX_FILE_BYTES = 10 * 1024 * 1024  # 10 MiB compressed upload
 MAX_XLSX_UNCOMPRESSED_BYTES = 35 * 1024 * 1024  # Zip-bomb guard
+MAX_XLSX_ENTRIES = 256
+MAX_XLSX_COMPRESSION_RATIO = 100
 MAX_XLSX_ROWS = 50_000
 _EXCEL_EPOCH = date(1899, 12, 30)
 _CELL_REF_RE = re.compile(r"^([A-Z]+)(\d+)$")
@@ -41,6 +43,14 @@ def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining_budget: L
     info = zf.getinfo(name)
     if info.file_size > remaining_budget[0]:
         raise ValueError("XLSX archive exceeds uncompressed size safety limit")
+    if (
+        isinstance(info.compress_size, (int, float))
+        and isinstance(info.file_size, (int, float))
+        and info.compress_size > 0
+        and info.file_size > 1024
+        and (info.file_size / info.compress_size) > MAX_XLSX_COMPRESSION_RATIO
+    ):
+        raise ValueError("XLSX archive compression ratio exceeds zip-bomb safety limit")
     chunks: List[bytes] = []
     total_read = 0
     chunk_size = 65_536
@@ -58,7 +68,9 @@ def _read_zip_member_bounded(zf: zipfile.ZipFile, name: str, remaining_budget: L
 
 
 def _parse_xml_safe(xml_bytes: bytes) -> ET.Element:
-    if _DTD_OR_ENTITY_RE.search(xml_bytes):
+    # Normalize potential UTF-16 null-padded ASCII declarations before DTD/ENTITY check
+    normalized_probe = xml_bytes[:4096].replace(b"\x00", b"")
+    if _DTD_OR_ENTITY_RE.search(normalized_probe) or _DTD_OR_ENTITY_RE.search(xml_bytes):
         raise ValueError("XLSX XML contains disallowed DOCTYPE or ENTITY declarations")
     return ET.fromstring(xml_bytes)
 
@@ -148,6 +160,8 @@ def extract_xlsx_rows(content: bytes, sheet_index: int = 0) -> Tuple[List[List[s
 
     budget = [MAX_XLSX_UNCOMPRESSED_BYTES]
     with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
+        if len(zf.infolist()) > MAX_XLSX_ENTRIES:
+            raise ValueError("XLSX archive exceeds maximum zip entry count")
         sheet_paths = _resolve_worksheet_paths(zf)
         if not sheet_paths:
             raise ValueError("XLSX workbook contains no worksheets")

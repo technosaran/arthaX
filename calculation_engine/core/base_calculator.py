@@ -24,6 +24,9 @@ class CalculationMetadata(BaseModel):
     input_schema_version: str = "1.0.0"
     output_schema_version: str = "1.0.0"
     authoritative_engine: str = "python_afce"
+    currency: str = "INR"
+    rounding_policy: str = "ROUND_HALF_UP"
+    source_timestamp: Optional[str] = None
     execution_time_ms: float
     timestamp: str
     valuation_date: Optional[str] = None
@@ -32,6 +35,7 @@ class CalculationMetadata(BaseModel):
     user_id: Optional[str] = None
     audit_durability: Optional[Dict[str, Any]] = None
     explanation: Optional[Dict[str, Any]] = None
+    provenance: Optional[Dict[str, Any]] = None
 
 
 class BaseCalculator(ABC):
@@ -130,6 +134,28 @@ class BaseCalculator(ABC):
                 market_ts = str(res_mts).strip()
 
         calc_ts = datetime.now(timezone.utc).isoformat()
+        currency = "INR"
+        if isinstance(inputs, dict) and inputs.get("currency"):
+            currency = str(inputs.get("currency")).strip().upper() or "INR"
+        elif isinstance(result, dict) and result.get("currency"):
+            currency = str(result.get("currency")).strip().upper() or "INR"
+        source_ts = market_ts or val_date or calc_ts
+        explanation_block = self.build_explanation(inputs, result, calc_ts, currency=currency, source_timestamp=source_ts)
+        provenance_block = {
+            "calculation_id": calc_id,
+            "calculation_type": self.CALCULATION_TYPE,
+            "engine_version": self.ENGINE_VERSION,
+            "formula_version": self.FORMULA_VERSION,
+            "authoritative_engine": "python_afce",
+            "currency": currency,
+            "rounding_policy": "ROUND_HALF_UP",
+            "calculated_at": calc_ts,
+            "source_timestamp": source_ts,
+            "inputs": explanation_block.get("inputs_summary", {}),
+            "source_counts": explanation_block.get("source_counts", {}),
+            "data_completeness_status": explanation_block.get("data_completeness_status"),
+            "reconciliation_status": explanation_block.get("reconciliation_status"),
+        }
         metadata = CalculationMetadata(
             calculation_id=calc_id,
             calculation_type=self.CALCULATION_TYPE,
@@ -139,6 +165,9 @@ class BaseCalculator(ABC):
             input_schema_version=self.INPUT_SCHEMA_VERSION,
             output_schema_version=self.OUTPUT_SCHEMA_VERSION,
             authoritative_engine="python_afce",
+            currency=currency,
+            rounding_policy="ROUND_HALF_UP",
+            source_timestamp=source_ts,
             execution_time_ms=elapsed_ms,
             timestamp=calc_ts,
             valuation_date=val_date,
@@ -146,7 +175,8 @@ class BaseCalculator(ABC):
             status=status,
             user_id=user_id,
             audit_durability=audit_durability,
-            explanation=self.build_explanation(inputs, result, calc_ts),
+            explanation=explanation_block,
+            provenance=provenance_block,
         )
 
         return {
@@ -158,13 +188,27 @@ class BaseCalculator(ABC):
     def calculate(self, inputs: Any, context: Optional[Dict[str, Any]] = None) -> Any:
         """Core mathematical calculation logic. Must be deterministic and pure."""
 
-    def build_explanation(self, inputs: Any, result: Any, calculated_at: str) -> Dict[str, Any]:
+    def build_explanation(
+        self,
+        inputs: Any,
+        result: Any,
+        calculated_at: str,
+        currency: str = "INR",
+        source_timestamp: Optional[str] = None,
+    ) -> Dict[str, Any]:
         """Builds a structured, non-PII explanation block for financial auditability."""
         source_counts: Dict[str, int] = {}
+        inputs_summary: Dict[str, Any] = {}
         if isinstance(inputs, dict):
             for key, val in inputs.items():
                 if isinstance(val, list):
                     source_counts[str(key)] = len(val)
+                elif key in (
+                    "currency", "assessment_year", "horizon_years", "mode",
+                    "filter_by_fy", "tax_slab_rate", "valuation_date", "as_of_date",
+                    "target_month", "target_year", "include_crypto_in_net_worth",
+                ) and val is not None:
+                    inputs_summary[str(key)] = val
 
         completeness = "COMPLETE"
         recon_status = "VERIFIED"
@@ -182,10 +226,14 @@ class BaseCalculator(ABC):
         return {
             "formula_version": self.FORMULA_VERSION,
             "rounding_methodology": "ROUND_HALF_UP",
+            "rounding_policy": "ROUND_HALF_UP",
+            "currency": currency,
             "calculated_at": calculated_at,
+            "source_timestamp": source_timestamp or calculated_at,
             "data_completeness_status": completeness,
             "reconciliation_status": recon_status,
             "source_counts": source_counts,
+            "inputs_summary": inputs_summary,
         }
 
     def summarize_result(self, result: Any) -> Dict[str, Any]:
